@@ -37,7 +37,14 @@ pub(super) fn run_request(
         &retry,
         || {
             crate::request::send_stripping_cache(
-                &url, &headers, body, wire.proxy, &retry, &stripped,
+                &url,
+                &headers,
+                body,
+                wire.proxy,
+                &retry,
+                &stripped,
+                wire.codex_turn_state,
+                false,
             )
         },
         |sse| {

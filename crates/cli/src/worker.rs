@@ -1,7 +1,6 @@
 //! `yi worker replace`: swap one root's worker for a freshly built binary, or without `--binary`
 //! the whole server onto the file now at its own path; sessions resume from the ledger.
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -48,42 +47,7 @@ pub(crate) fn run(args: &Args) -> i32 {
 }
 
 pub(crate) fn ask(socket: &Path, line: &str, within: Duration) -> Result<Value, String> {
-    let unreachable = |error: std::io::Error| {
-        format!(
-            "cannot reach the daemon at {}: {error}; run `yi serve` first",
-            socket.display()
-        )
-    };
-    let mut stream = std::os::unix::net::UnixStream::connect(socket).map_err(unreachable)?;
-    let _timeout = stream.set_read_timeout(Some(within));
-    let mut payload = line.as_bytes().to_vec();
-    payload.push(b'\n');
-    stream
-        .write_all(&payload)
-        .map_err(|error| format!("{error}"))?;
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut answer = String::new();
-        let read = reader
-            .read_line(&mut answer)
-            .map_err(|error| format!("the daemon did not answer: {error}"))?;
-        if read == 0 {
-            return Err("the daemon closed before it answered".to_owned());
-        }
-        let Ok(frame) = serde_json::from_str::<Value>(&answer) else {
-            continue;
-        };
-        if frame.get("id").and_then(Value::as_u64) != Some(1) {
-            continue;
-        }
-        if let Some(held) = frame.pointer("/error/data/waiting") {
-            return Ok(json!({"waiting": held}));
-        }
-        if let Some(error) = frame.pointer("/error/message").and_then(Value::as_str) {
-            return Err(error.to_owned());
-        }
-        return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
-    }
+    yi_runtime::reload::daemon_ask(socket, line, within)
 }
 
 fn report(args: &Args, answer: &Value) -> i32 {

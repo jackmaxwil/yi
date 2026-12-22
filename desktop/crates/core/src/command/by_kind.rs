@@ -467,7 +467,7 @@ pub fn turn_of(thread: &Thread, path: &str) -> Option<u32> {
     Some(under_way.number)
 }
 
-const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
+pub const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {
     Command {
         id,
         title,

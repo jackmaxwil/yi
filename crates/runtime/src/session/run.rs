@@ -647,12 +647,14 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         let elided = parts.clone();
         let paused = parts.clone();
         let announce = Arc::clone(&shared);
+        let tail_fn = Arc::new(wire::request_tail(Arc::clone(&shared)));
         config.maybe_compact = Some(crate::compaction::loop_hook(
             compactor,
             Arc::clone(&provider),
             {
                 let (system, tools) = (context.system_prompt.clone(), context.tools.clone());
                 let convert = Arc::clone(&convert);
+                let tail_fn = Arc::clone(&tail_fn);
                 Arc::new(move |effort| {
                     crate::compaction::LoopRequest::new(
                         system.clone(),
@@ -660,6 +662,7 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
                         effort,
                         Arc::clone(&convert),
                     )
+                    .with_tail(tail_fn())
                 })
             },
             Arc::new(move || store_of(&stores)),
@@ -721,18 +724,27 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
         &armed,
     )
     .await;
+    let _ = compactor.as_ref().map(|compactor| compactor.close_run());
     // The end capture must follow the start capture, or undo pairs the wrong trees.
     settled(capture).await;
-    if let Ok(mut messages) = shared.messages.lock() {
-        *messages = context.messages;
+    save_messages(&shared, context.messages);
+    end_turn_extensions(&shared);
+    !failed.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn save_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
+    if let Ok(mut slot) = shared.messages.lock() {
+        *slot = messages;
     }
-    if let Some(host) = extensions_of(&shared) {
+}
+
+fn end_turn_extensions(shared: &Arc<Shared>) {
+    if let Some(host) = extensions_of(shared) {
         let event = host.lock().ok().map(|host| host.turn_end_event());
         if let Some(event) = event {
-            dispatch_ext(&shared, &event);
+            dispatch_ext(shared, &event);
         }
     }
-    !failed.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn emit_event(
@@ -943,7 +955,9 @@ pub(super) fn loop_request(
     let tools = session.tools();
     let reads = tools.iter().any(|tool| tool.name() == "read");
     let convert = crate::reclaim::convert(reads.then_some(session.reclaimed()));
+    let tail = wire::request_tail(Arc::clone(&session.parts().shared))();
     crate::compaction::LoopRequest::new(session.system_prompt(), &tools, effort, convert)
+        .with_tail(tail)
 }
 
 #[cfg(test)]
@@ -980,10 +994,9 @@ mod tests {
             tool_results: &results,
         };
         let stop = config.should_stop_after_turn.as_ref().ok_or("stop hook")?;
-        assert!(stop(&snapshot));
+        assert!(!stop(&snapshot));
         let word = config.last_word.as_ref().ok_or("last word")?(&snapshot);
-        let word = word.ok_or("no forced answer")?;
-        assert!(format!("{word:?}").contains("permissions"), "{word:?}");
+        assert!(word.is_none(), "{word:?}");
         Ok(())
     }
 

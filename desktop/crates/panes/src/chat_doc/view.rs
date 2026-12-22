@@ -687,6 +687,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         search: crate::chat::composer::history::line(pane),
         unattached: None,
         form: Form::Reading { gap: 10.0 },
+        room: 0.0,
         send: Send::Prompt,
     };
     let entries = turn_map::entries(&model.wire, thread, &turns);

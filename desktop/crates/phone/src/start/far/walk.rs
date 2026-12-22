@@ -59,7 +59,7 @@ fn skipped(rules: &[Rule], path: &str, folder: bool) -> bool {
 }
 
 /// A folder's entries, folders with a trailing `/`, and the host's own row under them.
-fn listing(answer: &Value) -> (Vec<&str>, Option<&str>) {
+pub(super) fn listing(answer: &Value) -> (Vec<&str>, Option<&str>) {
     let text = answer
         .get("text")
         .and_then(Value::as_str)

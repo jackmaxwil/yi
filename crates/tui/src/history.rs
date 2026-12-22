@@ -505,7 +505,7 @@ impl History {
         }
     }
 
-    pub fn pictures(&self, index: usize) -> &[yi_types::message::Content] {
+    pub fn pictures(&self, index: usize) -> &[crate::picture::Picture] {
         match self.cells.get(index) {
             Some(Cell::Tool(tool)) => &tool.pictures,
             _ => &[],

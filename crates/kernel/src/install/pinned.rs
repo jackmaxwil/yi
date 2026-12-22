@@ -3,6 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static STAGING: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+#[path = "../../../types/tests/support/gzip.rs"]
+mod gzip_support;
+
 pub struct Pinned<'a> {
     pub label: &'a str,
     pub url: &'a str,
@@ -241,6 +245,8 @@ fn at(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
 pub(crate) mod tests {
     use super::*;
 
+    pub(crate) use super::gzip_support::gzip;
+
     pub(crate) fn tar_entry(out: &mut Vec<u8>, name: &str, typeflag: u8, data: &[u8]) {
         let mut header = [0u8; 512];
         header[..name.len()].copy_from_slice(name.as_bytes());
@@ -250,14 +256,6 @@ pub(crate) mod tests {
         out.extend_from_slice(&header);
         out.extend_from_slice(data);
         out.resize(out.len().div_ceil(512) * 512, 0);
-    }
-
-    pub(crate) fn gzip(tar: &[u8]) -> Vec<u8> {
-        let mut out = vec![0x1f, 0x8b, 8, 0x08, 0, 0, 0, 0, 0, 3];
-        out.extend_from_slice(b"uv.tar\0");
-        out.extend(miniz_oxide::deflate::compress_to_vec(tar, 6));
-        out.extend_from_slice(&[0; 8]);
-        out
     }
 
     #[test]

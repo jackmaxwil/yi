@@ -191,11 +191,12 @@ async fn gate_armed(
     let rules = rules
         .as_deref()
         .map(|rules| (rules, RuleEngine::check_tool as RuleScan));
-    let refused = host_wall(command, rules, wall, walled, &context.cwd);
+    let refused = host_wall(command, rules, walls_of(broker, wall, walled), &context.cwd);
     if refused.is_some() {
         return refused;
     }
-    let (broker, id, owned) = (broker.cloned(), context.call_id.clone(), command.to_owned());
+    let broker = broker.map(Arc::clone);
+    let (id, owned) = (context.call_id.clone(), command.to_owned());
     let container = context.container.is_some();
     tokio::task::spawn_blocking(move || refuse_armed(&owned, container, broker.as_deref(), &id))
         .await
@@ -220,27 +221,42 @@ pub(crate) fn host_gate(
         let rules = rules();
         let rules = rules.as_deref().map(|rules| (rules, scan));
         let wall = wall.clone().everywhere(None);
-        host_wall(command, rules, &wall, (&roots, &spared), &cwd).or_else(|| {
+        let walls = walls_of(broker.as_ref(), &wall, (&roots, &spared));
+        host_wall(command, rules, walls, &cwd).or_else(|| {
             let asking = crate::kernel::client::asking_id();
             refuse_armed(command, contained, broker.as_deref(), &asking)
         })
     })
 }
 
-/// Invariant: a command run on the host meets the user's gate rules, then the wall by its text
-/// alone: the wall's own lists, and its walled roots save a spare (#1001).
-pub(crate) fn host_wall(
+/// A holder's wall beside its walled roots and spares; `None` under yolo, which no wall binds.
+type Walls<'a> = Option<(&'a crate::wall::Wall, (&'a [PathBuf], &'a [PathBuf]))>;
+
+fn walls_of<'a>(
+    broker: Option<&Arc<PermissionBroker>>,
+    wall: &'a crate::wall::Wall,
+    walled: (&'a [PathBuf], &'a [PathBuf]),
+) -> Walls<'a> {
+    let yolo = broker.is_some_and(|broker| broker.mode() == crate::PermissionMode::Yolo);
+    (!yolo).then_some((wall, walled))
+}
+
+/// Invariant: a command run on the host meets the user's gate rules in every mode, then the wall
+/// by its text alone: the wall's own lists, and its walled roots save a spare (#1001).
+fn host_wall(
     command: &str,
     rules: Option<(&RuleEngine, RuleScan)>,
-    wall: &crate::wall::Wall,
-    (roots, spared): (&[PathBuf], &[PathBuf]),
+    walls: Walls<'_>,
     cwd: &std::path::Path,
 ) -> Option<String> {
     let args = bash(command);
     let json = serde_json::to_string(&args).unwrap_or_default();
-    let walled = (rules.and_then(|(rules, scan)| scan(rules, "bash", &json)))
-        .or_else(|| wall.check("bash", yi_tools::ToolKind::Exec, &args, cwd));
-    walled.or_else(|| walled_root_refusal(command, roots, spared, cwd))
+    if let Some(refused) = rules.and_then(|(rules, scan)| scan(rules, "bash", &json)) {
+        return Some(refused);
+    }
+    let (wall, (roots, spared)) = walls?;
+    wall.check("bash", yi_tools::ToolKind::Exec, &args, cwd)
+        .or_else(|| walled_root_refusal(command, roots, spared, cwd))
 }
 
 /// Refuses a command naming a root or a dir above one, but a spare, in most spellings (`~`, a glob,
@@ -448,7 +464,7 @@ impl AgentTool for ToolAdapter {
             Some(address) => format!("{reason}\n{address}"),
             None => reason,
         };
-        if !repeated || !fills {
+        if !repeated || !fills || reason.contains("looks like {") {
             return Err(named(reason));
         }
         Err(named(format!(
@@ -583,10 +599,12 @@ impl ToolAdapter {
                     yi_types::event::ToolErrorKind::Denied,
                 ));
             }
-            let kind = match tool.kind_for(&args) {
+            let call_kind = tool.kind_for(&args);
+            let kind = match call_kind {
                 yi_tools::ToolKind::Write => yi_tools::ToolKind::Write,
                 _ => tool.kind(),
             };
+            let call_irreversible = tool.irreversible(&args);
             let row = match (tool.lent(), tool.user_program()) {
                 (true, _) => "lent:*",
                 (false, true) => "exec:*",
@@ -598,17 +616,24 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
-            if let Some(denial) = (wall.table.gate(row, tool.name(), &wall, lift))
-                .or_else(|| {
-                    wall.table
-                        .unconfined(row, (&wall, contained, network), lift)
+            let walls_apply = permission
+                .as_deref()
+                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
+            if let Some(denial) = walls_apply
+                .then(|| {
+                    (wall.table.gate(row, tool.name(), &wall, lift))
+                        .or_else(|| {
+                            wall.table
+                                .unconfined(row, (&wall, contained, network), lift)
+                        })
+                        .or_else(|| {
+                            (wall.table)
+                                .scope_unconfined(row, contained)
+                                .filter(|_| scoped)
+                        })
+                        .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
                 })
-                .or_else(|| {
-                    (wall.table)
-                        .scope_unconfined(row, contained)
-                        .filter(|_| scoped)
-                })
-                .or_else(|| wall.check(tool.name(), kind, &args, &context.cwd))
+                .flatten()
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
                     &denial,
@@ -645,8 +670,9 @@ impl ToolAdapter {
                 );
             }
             let (mut contained, mut outside): (Option<Arc<PermissionBroker>>, _) = (None, None);
-            if let Some(broker) = permission {
-                let reporter = Arc::clone(&broker);
+            if let Some(broker) = permission.as_ref() {
+                let reporter = Arc::clone(broker);
+                let gate_broker = Arc::clone(broker);
                 let gate_tool = Arc::clone(&tool);
                 let gate_args = args.clone();
                 let gate_cwd = context.cwd.clone();
@@ -656,11 +682,11 @@ impl ToolAdapter {
                     let preview = gate_tool.preview(&gate_args, &gate_cwd);
                     drop(span);
                     let _span = yi_types::trace::span("tool.decide").arg("tool", gate_tool.name());
-                    let (name, kind) = (gate_tool.name(), gate_tool.kind());
-                    let irreversible = gate_tool.irreversible(&gate_args);
+                    let (name, kind) = (gate_tool.name(), call_kind);
+                    let irreversible = call_irreversible;
                     let lent = gate_tool.lent();
                     let call = (name, kind, irreversible, gate_call_id.as_str(), lent);
-                    broker.judge_call(call, &gate_args, preview.as_deref())
+                    gate_broker.judge_call(call, &gate_args, preview.as_deref())
                 })
                 .await;
                 match outcome {
@@ -704,9 +730,10 @@ impl ToolAdapter {
                 .to_owned();
             let guide = (args.get("path").and_then(Value::as_str))
                 .is_some_and(|path| path.starts_with("yi://"));
-            // Outside the sandbox the command text is the only wall left (#1001).
-            let on_host = context.sandbox.is_none() && context.container.is_none();
-            if let Some(denial) = on_host
+            // On the host, or in the secrets broker's own sandbox, the command text is the only wall left (#1001).
+            let on_host = crate::secret::has_placeholder(&command)
+                || context.sandbox.is_none() && context.container.is_none();
+            if let Some(denial) = (walls_apply && on_host)
                 .then(|| walled_root_refusal(&command, &walled_roots, &spared, &context.cwd))
                 .flatten()
             {

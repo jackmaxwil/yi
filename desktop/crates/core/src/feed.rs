@@ -24,6 +24,17 @@ pub struct Commit {
     pub at: u64,
     pub files: usize,
     pub patch: Option<String>,
+    /// On the chat's branch and not on its base: a commit the chat's checkout made.
+    pub ahead: bool,
+}
+
+impl yi_types::lane::Ahead for Commit {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn set_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
 }
 
 /// A shell on a PTY; each terminal tab is one instance.
@@ -32,9 +43,15 @@ pub const TERMINAL: FeedId = FeedId::new("terminal");
 pub const OPEN_FILES: FeedId = FeedId::new("code");
 
 /// Language servers, their problems and answers; the `lsp` source fills it.
-pub const LSP: FeedId = FeedId::new("lsp");
+/// Language servers, their problems and answers; the `lsp` source fills it.
+pub const LSP: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[0]);
 /// One debugging session; the `dap` source fills it.
-pub const DEBUGGER: FeedId = FeedId::new("debugger");
+pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]);
+/// The feeds Desktop puts on its daemon for a paired phone to read, each with its panel.
+pub const SHARED: [(crate::pane::PaneKind, FeedId); 2] = [
+    (crate::pane::PaneKind::LanguageServers, LSP),
+    (crate::pane::PaneKind::Debugger, DEBUGGER),
+];
 /// Containers on this Mac; the `docker` source fills it.
 pub const CONTAINERS: FeedId = FeedId::new("containers");
 /// Machines boxes run on, and the boxes on each; the `hosts` source fills it.

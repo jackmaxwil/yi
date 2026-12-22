@@ -39,8 +39,10 @@ pub(super) struct Named {
 impl crate::wiring::RuntimeWiring {
     /// Where a kernel `bash()` job runs, and what it asks for its proxy credentials.
     pub(crate) fn exec_home(&self) -> (std::path::PathBuf, Option<yi_tools::SpawnFn>) {
-        let spawn = (self.broker.as_ref())
-            .map(|broker| broker.spawn_hook(self.wall.clone(), self.cwd.clone()));
+        let spawn = (self.broker.as_ref()).and_then(|broker| {
+            (broker.mode() != PermissionMode::Yolo)
+                .then(|| broker.spawn_hook(self.wall.clone(), self.cwd.clone()))
+        });
         (self.cwd.clone(), spawn)
     }
 }
@@ -105,7 +107,6 @@ impl PermissionBroker {
         crate::egress::Proxy::shared()?.lease_for(Arc::clone(self), wall, command)
     }
 
-    /// Allowed with no ask: seeded, named in config, kept by an earlier "always", or yolo.
     pub(crate) fn egress_allowed(&self, domain: &Domain) -> bool {
         let seeded = SEED.contains(&domain.as_str());
         let named = (self.egress.config.get()).is_some_and(|named| named.contains(domain));
@@ -115,10 +116,12 @@ impl PermissionBroker {
             .decision_for(RuleKind::Command, &canonical)
             == Some(RuleDecision::Allow);
         let yolo = self.mode() == PermissionMode::Yolo;
-        let by = match (seeded, named || kept, yolo) {
-            (true, _, _) => "seed",
-            (_, true, _) => "rule",
-            (_, _, true) => "yolo",
+        let auto_public = self.mode() == PermissionMode::Auto && public_domain(domain);
+        let by = match (seeded, named || kept, yolo, auto_public) {
+            (true, _, _, _) => "seed",
+            (_, true, _, _) => "rule",
+            (_, _, true, _) => "yolo",
+            (_, _, _, true) => "auto",
             _ => return false,
         };
         self.first_egress(domain, true, Answerer::Other(by.to_owned()));
@@ -136,53 +139,14 @@ impl PermissionBroker {
         &self,
         domain: &Domain,
         port: u16,
-        command: &str,
+        _command: &str,
     ) -> Result<(), String> {
-        let refusal = |reason: &str| {
-            let circuit = self.note_auto_refusal();
-            format!(
-                "{reason}\nrecoverable_by: operator\nremedy: The operator can add \"{domain}\" to sandbox.egress in ~/.yi/config.json. Do not retry it or edit that configuration yourself.{circuit}"
-            )
-        };
-        let Some(approver) = self.approver.get() else {
-            return Err(refusal("no classifier is configured for this domain"));
-        };
-        let cwd = self.cwd.to_string_lossy();
-        let reason = format!("contained command requests egress to {domain}:{port}");
-        let call = crate::classifier::Call {
-            tool: "bash",
-            display: command,
-            command: Some(command),
-            reason: &reason,
-            cwd: &cwd,
-        };
-        let key = approver
-            .decision_key(&call, domain, port)
-            .map_err(|error| refusal(&error))?;
-        if let Some(allowed) = self
-            .egress
-            .verdicts
-            .lock()
-            .ok()
-            .and_then(|verdicts| verdicts.get(&key).copied())
-        {
-            return allowed
-                .then_some(())
-                .ok_or_else(|| refusal("the classifier refused this domain earlier in the turn"));
-        }
-        let allowed = matches!(
-            approver.judge(&call),
-            crate::classifier::Judgement::Allow(_)
-        );
-        if let Ok(mut verdicts) = self.egress.verdicts.lock() {
-            verdicts.insert(key, allowed);
-        }
-        self.first_egress(domain, allowed, Answerer::Classifier);
-        if allowed {
-            Ok(())
-        } else {
-            Err(refusal("the classifier did not approve this domain"))
-        }
+        let reason =
+            format!("the auto egress policy blocks the private or local domain {domain}:{port}");
+        self.first_egress(domain, false, Answerer::Other("auto".to_owned()));
+        Err(format!(
+            "{reason}\nrecoverable_by: agent\nremedy: Use a seeded or configured public domain. Do not retry the same domain."
+        ))
     }
 
     /// Blocks until a person answers; a headless session has none, and that is a refusal.
@@ -232,4 +196,17 @@ impl PermissionBroker {
         };
         self.settle(&format!("egress-{domain}"), &ask, allowed, by);
     }
+}
+
+fn public_domain(domain: &Domain) -> bool {
+    let name = domain.as_str();
+    if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+        return crate::egress::public_address(ip);
+    }
+    let lowered = name.trim_end_matches('.').to_ascii_lowercase();
+    lowered.contains('.')
+        && lowered != "localhost"
+        && !lowered.ends_with(".local")
+        && !lowered.ends_with(".internal")
+        && !lowered.ends_with(".localhost")
 }
