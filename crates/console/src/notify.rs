@@ -64,7 +64,7 @@ pub struct NoteQueue {
 impl NoteQueue {
     pub fn arm(&mut self, session: &SessionId, status: SessionStatus, now: Instant) {
         self.pending.retain(|note| note.session != *session);
-        if matches!(status, SessionStatus::Blocked | SessionStatus::DoneUnseen) {
+        if matches!(status, SessionStatus::Blocked) {
             self.pending.push(PendingNote {
                 session: session.clone(),
                 status,
@@ -102,18 +102,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flicker_rearms_instead_of_stacking() {
+    fn a_finished_session_arms_no_note() {
         let mut queue = NoteQueue::default();
         let session = SessionId("s".to_owned());
         let start = Instant::now();
         queue.arm(&session, SessionStatus::DoneUnseen, start);
-        queue.arm(
-            &session,
-            SessionStatus::Blocked,
-            start + Duration::from_millis(500),
-        );
-        assert!(queue.due(start + NOTIFY_DELAY).is_empty());
-        let fired = queue.due(start + Duration::from_millis(500) + NOTIFY_DELAY);
+        assert!(queue.is_empty());
+        queue.arm(&session, SessionStatus::Blocked, start);
+        let fired = queue.due(start + NOTIFY_DELAY);
         assert_eq!(fired.len(), 1);
         assert!(
             fired

@@ -16,6 +16,7 @@ pub mod method;
 pub mod pair;
 mod quota;
 mod read;
+mod recap;
 pub mod relay;
 pub mod replay;
 mod resident;
@@ -903,7 +904,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/prepare_replace" => {
                             let asked = |key: &str| params.get(key) == Some(&Value::Bool(true));
                             let (inventory, loss) = (asked("inventory"), asked("acceptKernelLoss"));
-                            Some(Ok(state.prepare_replace(inventory, loss).await))
+                            Some(Ok(state
+                                .prepare_replace(inventory, loss, asked("carryInput"))
+                                .await))
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
@@ -911,6 +914,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                             state.set_rewrite_length(&params)
                         }
                         "_yi/suggest" => state.suggest(id.clone(), &params),
+                        "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,

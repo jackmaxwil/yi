@@ -78,7 +78,7 @@ pub fn should_compact(context_tokens: Tokens, context_window: Tokens, settings: 
 pub fn should_compact_with(context_tokens: Tokens, model: &Model, settings: &Settings) -> bool {
     over(
         context_tokens,
-        Tokens(model.context_window),
+        Tokens(model.usable_context_window()),
         settings.reserve_for(model),
         settings,
     )
@@ -92,7 +92,7 @@ fn over(context_tokens: Tokens, window: Tokens, reserve: Tokens, settings: &Sett
 }
 
 pub fn usage_level(sent: Tokens, model: &Model, settings: &Settings) -> ContextUsage {
-    let window = Tokens(model.context_window);
+    let window = Tokens(model.usable_context_window());
     if !settings.enabled || window.0 == 0 {
         return ContextUsage::Ok;
     }

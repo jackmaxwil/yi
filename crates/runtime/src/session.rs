@@ -123,7 +123,7 @@ struct Shared {
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
-    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    /// A checked loop is open or the worker is being replaced: only a tagged prompt starts a run.
     paused: std::sync::atomic::AtomicBool,
     /// Invariant: an interrupt's ask that its run's end start the queued steers; that settle takes
     /// it, and a run start whose signal reset erased the interrupt drops it.
@@ -755,11 +755,7 @@ impl AgentSession {
     }
 
     pub fn context_window(&self) -> u64 {
-        self.shared
-            .model
-            .lock()
-            .map(|model| model.context_window)
-            .unwrap_or_else(|poisoned| poisoned.into_inner().context_window)
+        self.model().usable_context_window()
     }
 
     pub fn summarizer(&self) -> Model {
