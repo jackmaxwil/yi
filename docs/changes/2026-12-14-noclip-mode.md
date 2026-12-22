@@ -12,7 +12,6 @@ shares: #3169 separate edits in crates/cli/src/shells.rs; the two branches merge
 shares: #3165 separate edits in docs/YI_DESIGN.md; the two branches merge without a conflict
 shares: #3161 separate edits in crates/cli/src/shells.rs; the two branches merge without a conflict
 shares: #3158 separate edits in docs/YI_DESIGN.md; the two branches merge without a conflict
-shares: #3157 separate edits in crates/runtime/src/tools.rs; the two branches merge without a conflict
 shares: #3139 separate edits in crates/cli/tests/remote_attach.rs; the two branches merge without a conflict
 shares: #3137 separate edits in crates/cli/src/shells.rs and docs/YI_DESIGN.md; the two branches merge without a conflict
 shares: #3135 separate edits in crates/acp/src/daemon.rs; the two branches merge without a conflict
@@ -45,15 +44,16 @@ It also refuses some harmless commands. It cannot tell a quoted mention from a u
 as any mention of home, its parent or a kept folder is refused too, much as auto does: `cp build.zip
 ~/Desktop && rm build.zip`. Run the two separately.
 
-A limit given to a session holds. With `--deny-read`, `--deny-write`, `--deny-url` or `--scope`, commands
-stay in the sandbox that enforces it. `--isolation container` keeps shell commands in the container,
-and the write and edit tools, which run on this machine, refuse a path outside the session's folder.
-Python in a cell and your own tool programs still run on this machine, in the kernel's sandbox. Switching a parent to
-noclip lifts no wall, scope or container from a running child, and switching back restores nothing.
+A limit given to a session holds. With `--deny-read`, `--deny-write`, `--deny-url` or `--scope`,
+commands stay in the sandbox that enforces it. `--isolation container` keeps shell commands in the
+container, and the write and edit tools, which run on this machine, refuse a path outside the
+session's folder. Python in a cell runs on this machine in the kernel's sandbox; your own tool
+programs run on this machine with no sandbox. Switching a parent to noclip lifts no wall, scope or
+container from a running child, and switching back restores nothing.
 
 Each session you open in a `yi --noclip` run gets the mode, one already going too. It keeps the mode
 after you quit, until you change it or Yi's server unloads it (about ten idle minutes, sooner when
-memory is short, or a restart), and then comes back in your configured mode. Sessions opened by a later
+memory is short, or a restart), and then comes back in the server's own mode. Sessions opened by a later
 plain `yi` do not get it: `permissions.mode` does not accept it, a server that `yi --noclip` starts does
 not hold it as a default, and `yi serve --noclip` is refused: an agent whose workspace is the home
 folder can write those files. An advisor's hold arrives as a warning, since the mode asks no one.

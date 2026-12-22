@@ -124,7 +124,7 @@ yi lanes                  # the worktrees sessions are working in
   folder; it is not a security boundary, and a determined command can still read a key. Each session
   you open in that run gets the mode, one already going too, and keeps it after you quit, until you
   change it or Yi's server unloads the session (about ten idle minutes, or a restart). It then comes
-  back in your configured mode.
+  back in the server's own mode.
 - **Never.** A call that names `.git` to destroy it, or a credential store, is refused in every mode
   but `yolo`, which drops these checks.
 - **Lanes.** Each session edits its own git worktree, so two sessions on one repository never
