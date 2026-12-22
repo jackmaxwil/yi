@@ -397,7 +397,6 @@ fn wire_plan_request(
         && let Some(ends) = deadline.started.checked_add(deadline.total)
     {
         verifier = verifier.with_deadline(ends);
-        host.set_deadline(Some(ends));
     }
     engine = engine.with_verifier(verifier);
     // The staging and verification checkouts come from the lane pool, split with the host's
@@ -807,6 +806,13 @@ fn subagent_host(
         family_live: Arc::clone(&wiring.kernels),
     }));
     host.set_checker(session.checker());
+    // Invariant: the lease clock belongs to this session's own host; a child's plan wiring
+    // borrows its parent's host, so the child's clock must never stamp the parent there.
+    if let Some(deadline) = session.deadline()
+        && let Some(ends) = deadline.started.checked_add(deadline.total)
+    {
+        host.set_deadline(Some(ends));
+    }
     host.set_grant(wiring.wall.clone(), None);
     host.family.get_or_init(|| wiring.family_dir());
     let (handle, own) = (session.rules_handle(), wiring.own_paths(session));
