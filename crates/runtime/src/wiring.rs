@@ -393,9 +393,7 @@ fn wire_plan_request(
     // settle read the session's deadline too.
     let mut verifier = crate::plan::verify::Verifier::new(crate::goal::DEFAULT_CHECK_TIMEOUT_MS)
         .with_checker(session.checker());
-    if let Some(deadline) = session.deadline()
-        && let Some(ends) = deadline.started.checked_add(deadline.total)
-    {
+    if let Some(ends) = session.deadline().and_then(|deadline| deadline.ends()) {
         verifier = verifier.with_deadline(ends);
     }
     engine = engine.with_verifier(verifier);
@@ -808,9 +806,7 @@ fn subagent_host(
     host.set_checker(session.checker());
     // Invariant: the lease clock belongs to this session's own host; a child's plan wiring
     // borrows its parent's host, so the child's clock must never stamp the parent there.
-    if let Some(deadline) = session.deadline()
-        && let Some(ends) = deadline.started.checked_add(deadline.total)
-    {
+    if let Some(ends) = session.deadline().and_then(|deadline| deadline.ends()) {
         host.set_deadline(Some(ends));
     }
     host.set_grant(wiring.wall.clone(), None);
