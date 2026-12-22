@@ -810,3 +810,41 @@ fn words_from_the_wire_lose_what_would_turn_or_clear_the_screen() {
         );
     }
 }
+
+/// Dies when a Mac whose name gives an address nobody listens on first cannot be paired.
+#[test]
+fn a_relay_is_reached_at_whichever_of_its_addresses_answers() -> Check {
+    let shut = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let relay = TcpListener::bind("127.0.0.1:0")?;
+    let open = relay.local_addr()?;
+    let tcp = reach(&[shut, open], Duration::ZERO, |at| {
+        TcpStream::connect_timeout(at, DIAL)
+    })?;
+    assert_eq!(tcp.peer_addr()?, open);
+    Ok(())
+}
+
+/// Dies when pairing fails while iOS still asks about the local network, or when a refusal there
+/// does not say which switch to turn on.
+#[test]
+fn a_pairing_waits_for_the_local_network_answer_and_names_the_switch_when_it_is_no() -> Check {
+    let at = [SocketAddr::from(([192, 168, 1, 9], 7421))];
+    let tries = AtomicUsize::new(0);
+    let asked = |yes: usize| {
+        let tries = &tries;
+        move |_: &SocketAddr| match tries.fetch_add(1, Ordering::Relaxed) {
+            n if n >= yes => Ok(()),
+            // What iOS answers a connect with until the person allows it, its error 65.
+            _ => Err(io::Error::from(ErrorKind::HostUnreachable)),
+        }
+    };
+    reach(&at, Duration::from_secs(5), asked(2))?;
+    assert_eq!(tries.swap(0, Ordering::Relaxed), 3);
+    let no = reach(&at, Duration::ZERO, asked(9))
+        .err()
+        .ok_or("reached")?;
+    assert!(allow(&no).contains("Local Network"), "{no}");
+    let refused = io::Error::from(ErrorKind::ConnectionRefused);
+    assert_eq!(allow(&refused), "", "a relay that is off is no permission");
+    Ok(())
+}

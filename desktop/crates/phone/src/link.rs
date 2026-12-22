@@ -2,9 +2,9 @@
 //! frames, the pairing and connect Noise exchanges, and a link whose stream is the opened bytes.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -26,6 +26,8 @@ type Fixed<'a> = (Option<&'a [u8; 32]>, Option<&'a [u8; 64]>);
 /// The longest one attempt waits to reach the relay, and then for each answer of an exchange.
 const DIAL: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(30);
+/// How long a first pairing keeps trying while iOS asks whether Yi may use the local network.
+const ASKED: Duration = Duration::from_secs(15);
 /// The wire client sets no limit on a write, so a stalled relay ends one here.
 const WRITE: Duration = Duration::from_secs(10);
 /// The most plain bytes one Noise message carries: a frame less its tag.
@@ -244,14 +246,56 @@ fn heard(error: io::Error) -> String {
     }
 }
 
+/// The first of `addresses` that answers. Incident: only a name's first was tried, and a phone
+/// still asking about the local network fails every connect at once, so `wait` outlasts that.
+fn reach<T>(
+    addresses: &[SocketAddr],
+    wait: Duration,
+    connect: impl Fn(&SocketAddr) -> io::Result<T>,
+) -> io::Result<T> {
+    let begun = Instant::now();
+    loop {
+        let mut failed = io::Error::from(ErrorKind::AddrNotAvailable);
+        for address in addresses {
+            match connect(address) {
+                Ok(open) => return Ok(open),
+                Err(_) if failed.kind() == ErrorKind::HostUnreachable => {}
+                Err(error) => failed = error,
+            }
+        }
+        if failed.kind() != ErrorKind::HostUnreachable || begun.elapsed() >= wait {
+            return Err(failed);
+        }
+        std::thread::sleep(Duration::from_millis(250).min(wait));
+    }
+}
+
+/// What to do about a relay iOS would not let the app reach, after the system's own words.
+fn allow(error: &io::Error) -> &'static str {
+    match error.kind() {
+        ErrorKind::HostUnreachable => {
+            "; allow Yi in Settings, Privacy & Security, Local Network, and join the host's Wi-Fi"
+        }
+        _ => "",
+    }
+}
+
 /// Joins `id` at the relay as the peer. The relay answers at once: a host is waiting, or none is.
 fn dial(relay: &str, purpose: &str, id: &str) -> Result<TcpStream, String> {
-    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
-    let mut found = relay.to_socket_addrs().map_err(unreachable)?;
-    let address = found
-        .next()
-        .ok_or_else(|| format!("the relay address {relay} names no machine"))?;
-    let mut tcp = TcpStream::connect_timeout(&address, DIAL).map_err(unreachable)?;
+    let unreachable = |error: io::Error| {
+        let fix = allow(&error);
+        format!("cannot reach the relay at {relay}: {error}{fix}")
+    };
+    let found: Vec<_> = relay.to_socket_addrs().map_err(unreachable)?.collect();
+    if found.is_empty() {
+        return Err(format!("the relay address {relay} names no machine"));
+    }
+    let first = purpose == wire::JOIN_PURPOSE_PAIR;
+    let wait = if first { ASKED } else { Duration::ZERO };
+    let mut tcp = reach(&found, wait, |address| {
+        TcpStream::connect_timeout(address, DIAL)
+    })
+    .map_err(unreachable)?;
     let ready = tcp
         .set_read_timeout(Some(ANSWER))
         .and_then(|()| tcp.set_write_timeout(Some(WRITE)))
