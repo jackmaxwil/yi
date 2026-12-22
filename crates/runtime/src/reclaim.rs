@@ -498,7 +498,7 @@ pub(crate) fn decide(
         .map_or(u64::MAX, |parts| {
             parts.iter().fold(0, |sum, n| u64::saturating_add(sum, *n))
         });
-    let roomy = used.saturating_mul(100) < model.context_window.saturating_mul(pct);
+    let roomy = used.saturating_mul(100) < model.usable_context_window().saturating_mul(pct);
     let unchanged = |index: usize| -> bool {
         let Some(AgentMessage::ToolResult { content, .. }) = messages.get(index) else {
             return false;
