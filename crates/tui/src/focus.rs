@@ -55,6 +55,7 @@ pub(crate) fn set_focus(app: &mut App, target: Option<String>) {
             text: child_rule(&name, of, total),
             accent_name: child_id.clone(),
         });
+        app.focused = Some(child_id.clone());
         match app
             .tasks
             .get(&child_id)
@@ -66,7 +67,6 @@ pub(crate) fn set_focus(app: &mut App, target: Option<String>) {
             }
             None => app.pending_focus = Some(child_id.clone()),
         }
-        app.focused = Some(child_id);
     }
     app.scheduler.request();
 }

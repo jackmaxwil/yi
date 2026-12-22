@@ -683,18 +683,20 @@ impl App {
                 }
                 self.tool_started
                     .insert(tool_call_id.clone(), self.clock.now());
+                let mut details = crate::waitcard::called(&self.history, &tool_name, &args);
+                crate::links::name_targets(&mut details, &tool_name, &args, self.cwd());
                 self.live_tools.push(ToolCell {
                     name: tool_name.clone(),
                     call_id: tool_call_id.clone(),
                     status: ToolStatus::Running,
-                    summary: card_head(&tool_name, &args, self.cwd()),
+                    summary: card_head(&tool_name, &args),
                     digest: None,
                     preview: Vec::new(),
                     elapsed_ms: 0,
                     calls: 1,
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
-                    details: crate::waitcard::called(&self.history, &tool_name, &args),
+                    details,
                     pictures: Vec::new(),
                 });
                 self.scheduler.request();
@@ -721,12 +723,6 @@ impl App {
     }
 
     pub fn reduce_child(&mut self, child_id: &str, event: AgentEvent) {
-        let cwd = self.cwd().to_owned();
-        if let AgentEvent::ToolExecutionEnd { result, .. } = &event
-            && let Some((_, full)) = (self.tasks.get_mut(child_id)).and_then(|s| s.link.as_mut())
-        {
-            crate::transcript::apply_locations(full, &result.details, &cwd);
-        }
         if stream::fold_child(&mut self.tasks, child_id, &event) {
             self.scheduler.request();
         }
@@ -735,8 +731,7 @@ impl App {
         } = &event
             && let Some(state) = self.tasks.get_mut(child_id)
         {
-            state.link = crate::transcript::path_link(tool_name, args, &cwd);
-            let summary = arg_summary(tool_name, args, false, "");
+            let summary = arg_summary(tool_name, args, false);
             state.cell.last_tool = Some(if summary.is_empty() {
                 tool_name.clone()
             } else {

@@ -411,7 +411,7 @@ pub fn review_parts(
                     .map(|row| Line::styled(row.clone(), theme.muted_style())),
             );
         }
-        body.extend(diffview::render(patch, width, theme, DiffBudget::FULL, ""));
+        body.extend(diffview::render(patch, width, theme, DiffBudget::FULL));
         body.push(Line::default());
     }
     Review {

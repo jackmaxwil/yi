@@ -245,15 +245,7 @@ fn detail(tokens: &Tokens, words: &str) -> El {
                 .radius(4.0)
                 .fill(colour(tokens.raised)),
         ),
-        None => {
-            let mut child = plain(words);
-            if let Some(path) = yd_core::address::first_path(words) {
-                child = child.on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    crate::chat::tools::open(win, tx, &path);
-                });
-            }
-            line.child(child)
-        }
+        None => line.child(plain(words)),
     }
 }
 

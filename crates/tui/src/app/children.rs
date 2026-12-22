@@ -19,8 +19,6 @@ pub struct TaskState {
     /// The todo the spawning call named, so the table can say which step its children work for.
     pub(crate) step: Option<String>,
     pub(crate) session: Option<yi_runtime::ChildFeed>,
-    /// The path in the row's last call, as shown and as linked.
-    pub(crate) link: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -31,8 +29,7 @@ pub(crate) struct ChildProjection {
 /// The cause a card carries when the roster stopped listing a child it still showed running.
 const GONE: &str = "gone";
 
-/// The last call's row text, and the link its path needs.
-fn last_tool_of(session: &ChildFeed, cwd: &str) -> Option<(String, Option<(String, String)>)> {
+fn last_tool_of(session: &ChildFeed) -> Option<String> {
     crate::port::branch_in(session.store())
         .iter()
         .rev()
@@ -45,13 +42,12 @@ fn last_tool_of(session: &ChildFeed, cwd: &str) -> Option<(String, Option<(Strin
                     name, arguments, ..
                 } => {
                     let args = serde_json::Value::Object(arguments.clone());
-                    let summary = arg_summary(name, &args, false, "");
-                    let text = if summary.is_empty() {
+                    let summary = arg_summary(name, &args, false);
+                    Some(if summary.is_empty() {
                         name.clone()
                     } else {
                         format!("{name} {summary}")
-                    };
-                    Some((text, crate::transcript::path_link(name, &args, cwd)))
+                    })
                 }
                 _ => None,
             }),
@@ -60,13 +56,6 @@ fn last_tool_of(session: &ChildFeed, cwd: &str) -> Option<(String, Option<(Strin
 }
 
 impl App {
-    /// Each child row's short path links to the whole one, for this frame.
-    pub(crate) fn alias_child_paths(&self) {
-        for (shown, full) in self.tasks.values().filter_map(|state| state.link.as_ref()) {
-            crate::links::alias(shown, full);
-        }
-    }
-
     /// A `/new` or a rewind drops every card with the transcript it belonged to.
     pub(crate) fn reset_transcript(&mut self) {
         self.history.clear();
@@ -91,7 +80,6 @@ impl App {
     /// Invariant: the roster is the truth a card is reconciled against. A card still running
     /// that the roster no longer lists ends as `gone`, which heals every lost update.
     pub fn sync_children(&mut self, children: &[yi_runtime::ChildView]) {
-        let cwd = self.cwd().to_owned();
         for child in children {
             let spawned_by = child.spawned_by.as_deref();
             self.adopt(&child.update, Some(child.session.clone()), spawned_by);
@@ -99,13 +87,9 @@ impl App {
                 continue;
             };
             if state.cell.last_tool.is_none() {
-                let last = (child.update.tool_use_count > 0)
-                    .then(|| last_tool_of(&child.session, &cwd))
+                state.cell.last_tool = (child.update.tool_use_count > 0)
+                    .then(|| last_tool_of(&child.session))
                     .flatten();
-                if let Some((text, link)) = last {
-                    state.cell.last_tool = Some(text);
-                    state.link = link;
-                }
             }
         }
         let gone: Vec<ChildUpdate> = self
@@ -189,7 +173,6 @@ impl App {
                     grace_until: None,
                     step,
                     session,
-                    link: None,
                 },
             );
             self.scheduler.request();

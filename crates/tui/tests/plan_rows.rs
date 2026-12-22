@@ -194,7 +194,6 @@ fn rows(call: &PlanCall, width: usize) -> Result<Vec<String>, Box<dyn Error>> {
         &theme(),
         TranscriptMode::Thinking,
         0,
-        "",
     )))
 }
 
@@ -377,7 +376,7 @@ fn a_dropped_row_says_why_above_the_plan_it_leaves() -> TestResult {
         extra: serde_json::Map::new(),
     });
     let cell = cell(&plan)?;
-    let lines = cell.lines(120, &theme(), TranscriptMode::Thinking, 0, "");
+    let lines = cell.lines(120, &theme(), TranscriptMode::Thinking, 0);
     let shown = common::flat_trimmed(&lines);
     assert_eq!(
         shown.first(),
@@ -463,7 +462,7 @@ fn a_failed_call_that_refused_no_row_keeps_its_error() -> TestResult {
         preview: vec![error.to_owned()],
         ..cell(&call(Vec::new())?)?
     };
-    let shown = flat(&failed.lines(80, &theme(), TranscriptMode::Thinking, 0, ""));
+    let shown = flat(&failed.lines(80, &theme(), TranscriptMode::Thinking, 0));
     assert!(
         !shown.iter().any(|row| row.contains("No change")),
         "{shown:#?}"
@@ -526,7 +525,7 @@ fn old_sessions_verbose_and_running_calls_draw_the_card() -> TestResult {
         details: json!({}),
         ..with.clone()
     };
-    let lines = |cell: &ToolCell, mode| flat(&cell.lines(100, &theme(), mode, 0, ""));
+    let lines = |cell: &ToolCell, mode| flat(&cell.lines(100, &theme(), mode, 0));
     let card = lines(&without, TranscriptMode::Thinking);
     assert!(
         !card.iter().any(|row| row.contains("Not finished")),

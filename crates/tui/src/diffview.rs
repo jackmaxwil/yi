@@ -498,14 +498,7 @@ fn markdown_raw(rows: &[Row]) -> Vec<bool> {
 
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
 /// long change survives; the footer names what it dropped.
-/// The diff's file headers and syntax, with each file named by its absolute path in `cwd`.
-pub fn render(
-    patch: &str,
-    width: usize,
-    theme: &Theme,
-    budget: DiffBudget,
-    cwd: &str,
-) -> Vec<Line<'static>> {
+pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> Vec<Line<'static>> {
     let parsed = parse(patch);
     if parsed.is_empty() {
         return Vec::new();
@@ -518,11 +511,10 @@ pub fn render(
         let prose = [".md", ".markdown"]
             .iter()
             .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
-        let full = yi_types::path::absolute(&file.path, cwd);
-        let mut lang = highlight::lang_for(full.as_str());
+        let mut lang = highlight::lang_for(&file.path);
         if named {
             out.push(Line::from(Span::styled(
-                format!("{INDENT}{full}"),
+                format!("{INDENT}{}", file.path),
                 theme.muted_style(),
             )));
         }

@@ -77,7 +77,7 @@ fn a_thought_folds_to_a_dim_count_and_carries_no_glyph() -> TestResult {
         took: Some(24_000),
     };
     for mode in [TranscriptMode::Normal, TranscriptMode::Thinking] {
-        let lines = cell.lines(80, &theme, mode, 0, "");
+        let lines = cell.lines(80, &theme, mode, 0);
         assert_eq!(lines.len(), 1, "{mode:?}: one row");
         let italic = (lines.iter().flat_map(|line| &line.spans))
             .any(|span| span.style.add_modifier.contains(Modifier::ITALIC));
@@ -88,7 +88,7 @@ fn a_thought_folds_to_a_dim_count_and_carries_no_glyph() -> TestResult {
             "{mode:?}: the measure and no rule"
         );
     }
-    let open = flat(&cell.lines(80, &theme, TranscriptMode::Verbose, 0, "")).join("\n");
+    let open = flat(&cell.lines(80, &theme, TranscriptMode::Verbose, 0)).join("\n");
     assert!(!open.contains('∴'), "{open}");
     assert!(open.contains("one line"), "{open}");
     Ok(())
@@ -101,7 +101,7 @@ fn user_rows_carry_the_bar_and_no_caret() -> TestResult {
     let cell = Cell::User {
         text: prompt.clone(),
     };
-    let rows = flat(&cell.lines(80, &theme, TranscriptMode::Normal, 0, ""));
+    let rows = flat(&cell.lines(80, &theme, TranscriptMode::Normal, 0));
     assert_eq!(rows.len(), 3, "blank, prompt, blank: {rows:?}");
     assert_eq!(rows[1], format!("┃   {prompt}"));
     assert!(!rows.iter().any(|r| r.contains('›')), "{rows:?}");
@@ -416,7 +416,7 @@ fn injected_text_takes_one_callout_shape_and_a_run_is_one_block() -> TestResult 
         text: "This task has outgrown one-shot handling; write the plan now.".to_owned(),
     };
     assert_eq!(
-        flat(&notice.lines(80, &theme, TranscriptMode::Thinking, 0, "")),
+        flat(&notice.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec!["    · This task has outgrown one-shot handling; write the plan now."]
     );
     Ok(())
@@ -459,7 +459,7 @@ fn a_notice_wears_the_mark_and_colour_of_its_kind() -> TestResult {
     ];
     let mut hues = Vec::new();
     for (cell, head, hue) in cells {
-        let lines = cell.lines(100, &theme, TranscriptMode::Thinking, 0, "");
+        let lines = cell.lines(100, &theme, TranscriptMode::Thinking, 0);
         let rows = flat(&lines);
         assert!(
             rows.first().is_some_and(|row| row.starts_with(head)),
@@ -508,7 +508,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
             .to_owned(),
     };
     assert_eq!(
-        flat(&mail.lines(80, &theme, TranscriptMode::Thinking, 0, "")),
+        flat(&mail.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec!["    » mail alice → bob return Vec<String>, not &[String]"]
     );
     // The wrappers `reap` (mailbox.rs) and a goal prompt (goal/prompts/budget_limit.md) put round
@@ -519,7 +519,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
             .to_owned(),
     };
     assert_eq!(
-        flat(&reap.lines(80, &theme, TranscriptMode::Thinking, 0, "")),
+        flat(&reap.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec!["    » reap     Wrote a.py and ran the test."]
     );
     let goal = Cell::Advisory {
@@ -528,7 +528,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
             .to_owned(),
     };
     assert_eq!(
-        flat(&goal.lines(80, &theme, TranscriptMode::Thinking, 0, "")),
+        flat(&goal.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec![
             "    » goal     The goal has reached its token budget.",
             "               finish the port",
@@ -542,7 +542,7 @@ fn a_mail_body_keeps_its_angle_brackets_and_an_advisory_loses_only_its_tags() ->
             .to_owned(),
     };
     assert_eq!(
-        flat(&advisory.lines(80, &theme, TranscriptMode::Thinking, 0, "")),
+        flat(&advisory.lines(80, &theme, TranscriptMode::Thinking, 0)),
         vec!["    · advisory pending bash call is irreversible."]
     );
     Ok(())
@@ -732,7 +732,7 @@ fn a_receipt_wider_than_the_row_is_still_a_rule() -> TestResult {
     let wide = "read 1 · edited 1 · searched 1 · ran 1 · 293ms (model 25ms) · 0 in / 0 out";
     let cell = Cell::Section(yi_tui::section::Mark::Receipt(wide.to_owned()));
     for width in [40, wide.chars().count(), wide.chars().count() + 5] {
-        let rows = flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0, ""));
+        let rows = flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0));
         let [row] = rows.as_slice() else {
             return Err(format!("one row at {width}: {rows:?}").into());
         };

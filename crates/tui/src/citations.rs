@@ -43,12 +43,14 @@ pub(crate) fn lines(
             format!("{verb:<VERB_WIDTH$} "),
             Style::default().fg(theme.accent),
         )];
-        spans.extend(subject_spans(
-            &row.name,
-            subject_of(&row.name, &row.summary),
-            theme,
-            Style::default().fg(theme.text),
-        ));
+        let short = subject_of(&row.name, &row.summary);
+        let style = Style::default().fg(theme.text);
+        let digest = row.digest.as_ref().map_or(0, |digest| digest.width() + 2);
+        let room = inner.saturating_sub(VERB_WIDTH + 1 + digest);
+        match crate::links::subject(row, Some(short), (room, 0), theme, style) {
+            Some(path) => spans.extend(path),
+            None => spans.extend(subject_spans(&row.name, short, theme, style)),
+        }
         if let Some(digest) = &row.digest {
             spans.push(Span::styled(format!("  {digest}"), theme.dim_style()));
         }
@@ -64,36 +66,47 @@ pub(crate) fn lines(
 }
 
 fn citation_row(rows: &[ToolCell], width: usize, theme: &Theme) -> Line<'static> {
-    let mut text = String::new();
+    let dim = theme.dim_style();
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0_usize;
     let mut shown = 0_usize;
     for (index, row) in rows.iter().enumerate() {
-        let piece = format!(
-            "{}{} {}",
-            if index == 0 { "" } else { "  " },
-            glyph(&row.name),
-            subject_of(&row.name, &row.summary)
-        );
+        let gap = if index == 0 { "" } else { "  " };
+        let lead = format!("{gap}{} ", glyph(&row.name));
+        let short = subject_of(&row.name, &row.summary);
         let hidden = rows.len().saturating_sub(index).saturating_sub(1);
-        let tail = tail_of(hidden);
-        let fits = width
-            >= [text.as_str(), piece.as_str(), tail.as_str()]
-                .into_iter()
-                .map(UnicodeWidthStr::width)
-                .fold(0, usize::saturating_add);
-        if fits {
-            text.push_str(&piece);
-        } else if index == 0 {
-            let room = width.saturating_sub(UnicodeWidthStr::width(tail.as_str()));
-            for span in crate::wrap::fit(Line::from(piece), room).spans {
-                text.push_str(&span.content);
+        let tail = tail_of(hidden).width();
+        let room = width.saturating_sub(used + lead.width() + tail);
+        let subject = match crate::links::subject(row, Some(short), (room, 0), theme, dim) {
+            // The dim row keeps one tone: the link is the only thing a path span adds.
+            Some(mut path) => {
+                for span in &mut path {
+                    span.style = Style {
+                        underline_color: span.style.underline_color,
+                        ..dim
+                    };
+                }
+                path
             }
+            None => vec![Span::styled(short.to_owned(), dim)],
+        };
+        let piece: usize = lead.width() + subject.iter().map(Span::width).sum::<usize>();
+        if used + piece + tail <= width {
+            spans.push(Span::styled(lead, dim));
+            spans.extend(subject);
+        } else if index == 0 {
+            let mut all = vec![Span::styled(lead, dim)];
+            all.extend(subject);
+            let room = width.saturating_sub(tail);
+            spans.extend(crate::wrap::fit(Line::from(all), room).spans);
         } else {
             break;
         }
+        used += piece;
         shown = index.saturating_add(1);
     }
-    text.push_str(&tail_of(rows.len().saturating_sub(shown)));
-    Line::from(Span::styled(text, theme.dim_style()))
+    spans.push(Span::styled(tail_of(rows.len().saturating_sub(shown)), dim));
+    Line::from(spans)
 }
 
 /// A cut names what it hid, at the cut: `+N` is the calls the row could not carry.

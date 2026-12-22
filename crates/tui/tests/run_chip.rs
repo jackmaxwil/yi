@@ -123,7 +123,7 @@ fn the_chip_reports_the_columns_it_is_drawn_in() -> TestResult {
     let lines = Cell::Assistant {
         markdown: REPLY.to_owned(),
     }
-    .lines(60, &themed, TranscriptMode::Normal, 0, "");
+    .lines(60, &themed, TranscriptMode::Normal, 0);
     let row = lines
         .iter()
         .find(|line| run_chip(line).is_some())
@@ -135,7 +135,7 @@ fn the_chip_reports_the_columns_it_is_drawn_in() -> TestResult {
     let plain = Cell::Assistant {
         markdown: REPLY.to_owned(),
     }
-    .lines(60, &theme(), TranscriptMode::Normal, 0, "");
+    .lines(60, &theme(), TranscriptMode::Normal, 0);
     assert!(plain.iter().all(|line| run_chip(line).is_none()));
     Ok(())
 }

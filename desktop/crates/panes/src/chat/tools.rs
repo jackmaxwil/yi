@@ -140,29 +140,6 @@ pub fn target(call: &ToolCall) -> Option<String> {
     aim(call).map(|found| line(&found, MAX_LINE))
 }
 
-/// What a call was aimed at, its file path shown as the full path in `folder`.
-pub fn target_in(call: &ToolCall, folder: &str) -> Option<String> {
-    let found = aim(call)?;
-    let found = match call.name.as_str() {
-        "read" | "write" | "edit" => match worker_location(call, &found) {
-            Some(path) => path,
-            None => yd_core::address::resolve(&found, folder),
-        },
-        _ => found,
-    };
-    Some(line(&found, MAX_LINE))
-}
-
-/// The path the worker resolved when it touched the file, when the result carries one.
-pub fn worker_location(call: &ToolCall, raw: &str) -> Option<String> {
-    call.details
-        .get("locations")?
-        .get(raw)?
-        .get("path")?
-        .as_str()
-        .map(str::to_owned)
-}
-
 /// The lines of an aim past its first, which a closed row counts instead of drawing.
 fn more(call: &ToolCall) -> Option<usize> {
     let lines = aim(call)?.trim_end().lines().count();
@@ -187,17 +164,8 @@ fn placed(win: &Win, path: &str) -> Option<Address> {
 
 /// Opens the file a step touched in the code viewer.
 pub(crate) fn open(win: &mut Win, tx: &mut Tx, path: &str) {
-    // Only an absolute path roots the Files view: a relative one is the thread's own file.
-    if std::path::Path::new(path).is_absolute() && std::path::Path::new(path).is_dir() {
-        yd_ui::shown::root_at(win, tx, path);
-    } else if let Some(file) = placed(win, path) {
-        // The press opens the whole path the row shows; `show_me` keeps the pointed pane's address.
-        let folder = win.hub.try_borrow().ok().and_then(|hub| {
-            let thread = yd_ui::shown::thread(&hub, win.window)?;
-            Some(yd_ui::shown::works_in(&hub, thread).to_owned())
-        });
-        let full = yd_core::address::resolve(path, folder.as_deref().unwrap_or(""));
-        open_file(win, tx, Address::new(Kind::File, full).unwrap_or(file));
+    if let Some(file) = placed(win, path) {
+        open_file(win, tx, file);
     }
 }
 
@@ -499,43 +467,34 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                 .color(colour(tokens.fg))
                 .min_w(50.0)
         }))
-        .children(
-            named
-                .or_else(|| target_in(call, folder(frame, call)))
-                .into_iter()
-                .flat_map(|t| {
-                    let words = paint(&t, aim_read(call))
-                        .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0);
-                    // A step that names a file opens it; a pattern or a command is only words.
-                    let opens = file(call)
-                        .map(|raw| worker_location(call, raw).unwrap_or_else(|| raw.to_owned()));
-                    let words = match (opens, pointed(call)) {
-                        (Some(path), _) => words
-                            .key(format!("{key}.path"))
-                            .cursor(Cursor::Pointer)
-                            .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
-                        (None, Some((path, at))) => words
-                            .key(format!("{key}.path"))
-                            .cursor(Cursor::Pointer)
-                            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                                show_me(win, tx, &path, at)
-                            }),
-                        (None, None) => words,
-                    };
-                    let more = more(call).map(|n| {
-                        let said = format!("+{n} {}", if n == 1 { "line" } else { "lines" });
-                        let more = text(said).key(format!("{key}.more")).font(META);
-                        more.color(colour(tokens.faint))
-                    });
-                    // Sized by its words, not by what is left: the command takes the room first.
-                    let aimed = row().shrink().min_w(60.0).gap(6.0).center_y();
-                    let pushed = (!grows).then(spacer);
-                    std::iter::once(aimed.child(words).children(more)).chain(pushed)
-                }),
-        )
+        .children(named.or_else(|| target(call)).into_iter().flat_map(|t| {
+            let words = paint(&t, aim_read(call))
+                .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
+                .truncate()
+                .shrink()
+                .min_w(0.0);
+            // A step that names a file opens it; a pattern or a command is only words.
+            let words = match (file(call).map(str::to_owned), pointed(call)) {
+                (Some(path), _) => words
+                    .key(format!("{key}.path"))
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
+                (None, Some((path, at))) => words
+                    .key(format!("{key}.path"))
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at)),
+                (None, None) => words,
+            };
+            let more = more(call).map(|n| {
+                let said = format!("+{n} {}", if n == 1 { "line" } else { "lines" });
+                let more = text(said).key(format!("{key}.more")).font(META);
+                more.color(colour(tokens.faint))
+            });
+            // Sized by its words, not by what is left: the command takes the room first.
+            let aimed = row().shrink().min_w(60.0).gap(6.0).center_y();
+            let pushed = (!grows).then(spacer);
+            std::iter::once(aimed.child(words).children(more)).chain(pushed)
+        }))
         .children(
             pointed(call)
                 .filter(|_| call.state == ToolState::Done)

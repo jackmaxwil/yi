@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rune::{TextEdit, Tx};
+use rune::TextEdit;
 use std::path::PathBuf;
 
 use yd_core::address::uri::Address;
@@ -58,8 +58,6 @@ pub struct Shown {
     fresh: BTreeMap<WindowId, Fresh>,
     /// The folder each window's New chat was pointed at, while it shows.
     chosen: BTreeMap<WindowId, String>,
-    /// The folder a window's Files, Changes and editor were rooted at by a click.
-    rooted: BTreeMap<WindowId, String>,
     /// Why New chat did not start a thread, in the server's words, until New chat changes.
     refused: BTreeMap<WindowId, String>,
     /// The checkout git named for a thread the server never said worked in one. Kept, since
@@ -98,7 +96,6 @@ fn set_fresh(win: &mut Win, to: impl FnOnce(&Wire) -> Option<Fresh>) -> bool {
         Some(fresh) => shown.fresh.insert(window, fresh).is_some(),
         None => {
             shown.chosen.remove(&window);
-            shown.rooted.remove(&window);
             shown.fresh.remove(&window).is_some()
         }
     }
@@ -143,18 +140,6 @@ pub fn refusal(hub: &Hub, window: WindowId) -> Option<&str> {
     shown.refused.get(&window).map(String::as_str)
 }
 
-/// Roots `window`'s Files, Changes and editor at `folder` and shows the Files pane.
-pub fn root_at(win: &mut Win, tx: &mut Tx, folder: &str) {
-    let window = win.window;
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(shown) = hub.panes.get_mut::<Shown>(None)
-    {
-        shown.rooted.insert(window, folder.to_owned());
-    }
-    sync(win);
-    crate::grid_view::view::show_pane(win, tx, PaneKind::Files);
-}
-
 /// The folder New chat in `window` was pointed at, if one was chosen.
 pub fn chosen(hub: &Hub, window: WindowId) -> Option<&str> {
     let shown = hub.panes.get::<Shown>(None)?;
@@ -197,7 +182,6 @@ fn made(win: &mut Win) {
         shown.picked.insert(window, born.id.clone());
         shown.fresh.remove(&window);
         shown.chosen.remove(&window);
-        shown.rooted.remove(&window);
     } else if let Some(failure) = model.wire.failed(ticket)
         && let Some(Fresh::Sent { pane, words, .. }) = shown.fresh.insert(window, Fresh::Open)
     {
@@ -462,10 +446,9 @@ pub fn sync(win: &mut Win) -> bool {
             // New chat's `@` lists the project it will start in, not the thread behind it.
             folder: chosen(&hub, window)
                 .filter(|_| fresh(&hub, window))
-                .map(str::to_owned)
-                .or_else(|| shown.and_then(|shown| shown.rooted.get(&window).cloned()))
-                .or_else(|| thread.map(|thread| panes_in(&hub, thread).to_owned()))
-                .unwrap_or_default(),
+                .or(thread.map(|thread| panes_in(&hub, thread)))
+                .unwrap_or_default()
+                .to_owned(),
         };
         (was, now)
     };

@@ -98,9 +98,6 @@ fn draw_frame<B>(
 where
     B: ratatui::backend::Backend + std::io::Write,
 {
-    crate::links::set_cwd(app.cwd());
-    app.history.set_cwd(app.cwd());
-    app.alias_child_paths();
     if let Some(title) = app.refresh_title() {
         let osc = crate::term::window_title_osc(&title);
         let _ = terminal.backend_mut().write_all(osc.as_bytes());
@@ -168,11 +165,11 @@ fn live_lines(
     let mut live_lines: Vec<Line<'static>> = Vec::new();
     // Invariant: a held run of reads ended before any live thought began, so it renders first.
     if let Some(held) = app.plan_rows.held() {
-        live_lines.extend(held.lines(content_width, theme, app.mode, spinner, app.cwd()));
+        live_lines.extend(held.lines(content_width, theme, app.mode, spinner));
     }
     if !app.explored.is_empty() {
         let live = crate::cell::explored_cell(app.explored.clone());
-        live_lines.extend(live.lines(content_width, theme, app.mode, spinner, app.cwd()));
+        live_lines.extend(live.lines(content_width, theme, app.mode, spinner));
     }
     let revealed = app.pacing.thought.shown() > app.live_thought_cut;
     if revealed && app.mode != TranscriptMode::Verbose {
@@ -200,20 +197,18 @@ fn live_lines(
         let _span = yi_types::trace::span("tui.live_tail");
         live_lines.extend(app.prose_block(&tail).0);
     }
-    let cwd = app.cwd().to_owned();
     if let Some(pen) = &app.pen {
-        let card = pen.card(app.clock.now(), &cwd);
+        let card = pen.card(app.clock.now());
         let rows = if card.name == "bash" {
-            card.lines_cached_at(
+            card.lines_cached(
                 content_width,
                 theme,
                 app.mode,
                 spinner,
                 &mut app.pen_command_cache,
-                &cwd,
             )
         } else {
-            card.lines(content_width, theme, app.mode, spinner, &cwd)
+            card.lines(content_width, theme, app.mode, spinner)
         };
         live_lines.extend(rows);
     } else {
@@ -228,9 +223,9 @@ fn live_lines(
         }
         let rows = if tool.name == "bash" {
             let cache = app.command_cache.entry(tool.call_id.clone()).or_default();
-            tool.lines_cached_at(content_width, theme, app.mode, spinner, cache, &cwd)
+            tool.lines_cached(content_width, theme, app.mode, spinner, cache)
         } else {
-            tool.lines(content_width, theme, app.mode, spinner, &cwd)
+            tool.lines(content_width, theme, app.mode, spinner)
         };
         live_lines.extend(rows);
     }

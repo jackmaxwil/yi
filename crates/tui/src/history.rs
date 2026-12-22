@@ -18,8 +18,6 @@ pub struct History {
     /// Cells a press opened: each draws as the verbose mode draws it, whatever the mode is.
     opened: std::collections::BTreeSet<usize>,
     rendered: Mutex<Rendered>,
-    /// The working folder of the session this history belongs to, for absolute paths.
-    cwd: std::sync::Mutex<String>,
 }
 
 /// Incident: a scrolled pane re-rendered every cell each frame, 114 ms deep in a session.
@@ -41,21 +39,6 @@ struct Growing {
     marked: bool,
 }
 
-impl History {
-    /// Records the working folder paths in history are shown against.
-    pub fn set_cwd(&self, cwd: &str) {
-        if let Ok(mut held) = self.cwd.lock()
-            && *held != cwd
-        {
-            *held = cwd.to_owned();
-        }
-    }
-
-    fn cwd(&self) -> String {
-        self.cwd.lock().map(|held| held.clone()).unwrap_or_default()
-    }
-}
-
 impl Rendered {
     fn cell_rows(
         &mut self,
@@ -64,7 +47,6 @@ impl Rendered {
         theme: &Theme,
         mode: TranscriptMode,
         open: bool,
-        cwd: &str,
     ) -> Vec<Line<'static>> {
         let Some(cell) = cells.get(index) else {
             return Vec::new();
@@ -73,7 +55,7 @@ impl Rendered {
             return Vec::new();
         }
         let (Cell::Assistant { markdown }, true) = (cell, open && index + 1 == cells.len()) else {
-            return cell.lines(width, theme, mode, 0, cwd);
+            return cell.lines(width, theme, mode, 0);
         };
         let _span = yi_types::trace::span("tui.cell_grow").arg("bytes", markdown.len());
         let grow = match self.growing.take() {
@@ -91,7 +73,7 @@ impl Rendered {
         let inner = width.saturating_sub(crate::cell::gutter_cols());
         let Some((settled, tail)) = grow.settled.advance(markdown, inner, theme) else {
             self.growing = None;
-            return cell.lines(width, theme, mode, 0, cwd);
+            return cell.lines(width, theme, mode, 0);
         };
         let mut rows = std::mem::take(&mut grow.stash);
         rows.truncate(grow.kept.max(1));
@@ -250,9 +232,7 @@ impl History {
         let (mut index, mut held) = (self.cells.len(), 0_usize);
         while index > done && held <= cap {
             index -= 1;
-            let cwd = self.cwd();
-            let rows =
-                rendered.cell_rows((&self.cells, index), width, theme, mode(index), open, &cwd);
+            let rows = rendered.cell_rows((&self.cells, index), width, theme, mode(index), open);
             held = held.saturating_add(kept_rows(&rows));
             fresh.push_front(rows);
         }
@@ -273,9 +253,7 @@ impl History {
         while (held <= cap || rendered.start > back_to) && rendered.start > 0 {
             rendered.start -= 1;
             let start = rendered.start;
-            let cwd = self.cwd();
-            let rows =
-                rendered.cell_rows((&self.cells, start), width, theme, mode(start), open, &cwd);
+            let rows = rendered.cell_rows((&self.cells, start), width, theme, mode(start), open);
             held = held.saturating_add(kept_rows(&rows));
             rendered.rows.push_front(rows);
         }

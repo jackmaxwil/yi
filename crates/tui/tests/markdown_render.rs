@@ -248,7 +248,7 @@ fn widths_count_columns_not_bytes() -> TestResult {
     let prose = Cell::Assistant {
         markdown: "abcdefghij abcdefghij abcdef next".to_owned(),
     }
-    .lines(30, &theme, TranscriptMode::Thinking, 0, "");
+    .lines(30, &theme, TranscriptMode::Thinking, 0);
     let prose: Vec<String> = prose.iter().map(flat).collect();
     assert!(
         prose

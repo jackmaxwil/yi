@@ -525,7 +525,6 @@ pub(crate) fn body(
     running: bool,
     theme: &Theme,
     printed: Option<&Lang>,
-    cwd: &str,
 ) -> Vec<Line<'static>> {
     let dim = theme.dim_style();
     let text = theme.tool_text();
@@ -546,9 +545,8 @@ pub(crate) fn body(
     let mut out = Vec::new();
     let mut file: Option<&str> = None;
     let open = |path: &str, out: &mut Vec<Line<'static>>, painter: &mut Painter| {
-        let full = yi_types::path::absolute(path, cwd);
-        out.push(Line::from(painter.plain(full.as_str(), theme, dim)));
-        *painter = Painter::card(highlight::lang_for(full.as_str()), theme, false);
+        out.push(Line::from(painter.plain(path, theme, dim)));
+        *painter = Painter::card(highlight::lang_for(path), theme, false);
     };
     for raw in preview {
         // Incident: grep marks a hit `:` and the lines around it `-`, so a gutter that drops
@@ -772,7 +770,6 @@ mod shape_tests {
                 &Theme::new(crate::colors::ColorTier::TrueColor, true),
                 crate::cell::TranscriptMode::Verbose,
                 0,
-                "",
             );
             let text: String = lines
                 .iter()

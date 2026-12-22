@@ -104,37 +104,7 @@ pub(super) fn fit(piece: El, width: Width) -> El {
 }
 
 /// One line of words in a column, cut with an ellipsis; a number stands at the right.
-/// An absolute path in the line is its own pressable run, opening the file or folder it names.
 pub(super) fn words(words: &str, font: TextStyle, ink: Color, column: &Col) -> El {
-    if let Some(path) = yd_core::address::first_path(words) {
-        let (before, rest) = words.split_once(&path).unwrap_or(("", words));
-        let after = rest.strip_prefix(path.as_str()).unwrap_or(rest);
-        let file = Address::new(yd_core::kind::Kind::File, path.clone()).ok();
-        let link = text(path).font(font).color(ink).truncate().on_press_tx(
-            move |win: &mut Win, tx: &mut Tx| {
-                if let Some(file) = file.clone() {
-                    if std::fs::metadata(file.id()).is_ok_and(|meta| meta.is_dir()) {
-                        crate::shown::root_at(win, tx, file.id());
-                    } else {
-                        crate::grid_view::view::open_file(win, tx, file);
-                    }
-                }
-            },
-        );
-        let mut children: Vec<El> = Vec::new();
-        if !before.is_empty() {
-            children.push(text(before).font(font).color(ink).truncate());
-        }
-        children.push(link);
-        if !after.is_empty() {
-            children.push(text(after).font(font).color(ink).truncate());
-        }
-        let line = row().children(children);
-        return match column.text {
-            Text::Number => line.align(Align::End),
-            Text::Name | Text::Plain | Text::Mono | Text::Faint | Text::Mark => line,
-        };
-    }
     let words = text(words).font(font).color(ink).truncate();
     match column.text {
         Text::Number => words.align(Align::End),

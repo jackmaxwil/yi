@@ -163,16 +163,16 @@ pub(crate) fn user_text(content: &UserContent) -> String {
 
 /// The edit tool takes only a `patch`; its target lives in the patch's own `[path#TAG]`
 /// headers. Without this the cell renders a bare `edit` naming nothing it touched.
-fn patch_targets(patch: &str, cwd: &str) -> String {
-    let mut paths: Vec<String> = patch
+fn patch_targets(patch: &str) -> String {
+    let mut paths: Vec<&str> = patch
         .lines()
         .filter_map(|line| line.strip_prefix('[')?.split_once('#'))
-        .map(|(path, _)| yi_types::path::absolute(path, cwd).as_str().to_owned())
+        .map(|(path, _)| path)
         .collect();
     paths.dedup();
     match paths.split_first() {
         None => String::new(),
-        Some((first, [])) => first.clone(),
+        Some((first, [])) => (*first).to_owned(),
         Some((first, rest)) => format!("{first} +{} more", rest.len()),
     }
 }
@@ -194,7 +194,15 @@ pub(crate) fn settled(called: &Value, result: Value) -> Value {
         Value::Null => Value::Object(serde_json::Map::new()),
         result => result,
     };
-    for key in ["command", "job", "wait", "kill", "jobCall", "jobCommand"] {
+    for key in [
+        "command",
+        "job",
+        "wait",
+        "kill",
+        "jobCall",
+        "jobCommand",
+        crate::links::KEY,
+    ] {
         let asked = called.get(key).filter(|asked| !asked.is_null());
         if let (Some(asked), Some(kept)) = (asked, details.as_object_mut()) {
             kept.entry(key).or_insert(asked.clone());
@@ -203,11 +211,11 @@ pub(crate) fn settled(called: &Value, result: Value) -> Value {
     details
 }
 
-pub(crate) fn card_head(tool: &str, args: &Value, cwd: &str) -> String {
-    crate::cell::ToolCell::summary_of(tool, &arg_summary(tool, args, true, cwd))
+pub(crate) fn card_head(tool: &str, args: &Value) -> String {
+    crate::cell::ToolCell::summary_of(tool, &arg_summary(tool, args, true))
 }
 
-pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool, cwd: &str) -> String {
+pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool) -> String {
     if tool == "ask_user"
         && let Some(question) = crate::question::Question::from_args(args)
     {
@@ -217,7 +225,7 @@ pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool, cwd: &str) -> S
         let targets = args
             .get("patch")
             .and_then(Value::as_str)
-            .map(|patch| patch_targets(patch, cwd))
+            .map(patch_targets)
             .unwrap_or_default();
         if !targets.is_empty() {
             return targets;
@@ -233,13 +241,9 @@ pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool, cwd: &str) -> S
     };
     match arg.and_then(Value::as_str) {
         Some(text) => {
-            let text: String = match tool {
-                "read" | "edit" | "write" => yi_types::path::absolute(text, cwd).into(),
-                _ => text.to_owned(),
-            };
             let whole = whole && tool == "bash";
             let shown = if whole {
-                text.as_str()
+                text
             } else {
                 text.lines().next().unwrap_or("")
             };
@@ -247,39 +251,6 @@ pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool, cwd: &str) -> S
             crate::wrap::clipped(&text, if whole { usize::MAX } else { 120 })
         }
         None => String::new(),
-    }
-}
-
-/// The path a call names as a narrow row shows it, and the whole path it links to. A child's
-/// own folder is not known here, so it is joined to `cwd` until the worker's location lands.
-pub(crate) fn path_link(tool: &str, args: &Value, cwd: &str) -> Option<(String, String)> {
-    if !matches!(tool, "read" | "edit" | "write") {
-        return None;
-    }
-    let summary = arg_summary(tool, args, false, "");
-    let shown = summary.split(" +").next().filter(|path| !path.is_empty())?;
-    let full = yi_types::path::absolute(shown, cwd);
-    Some((shown.to_owned(), full.into()))
-}
-
-/// Rewrites a card's summary from the paths the worker resolved (`details.locations`),
-/// so a child in its own lane shows the lane's path rather than the parent's guess.
-pub(crate) fn apply_locations(summary: &mut String, details: &Value, cwd: &str) {
-    let Some(locations) = details.get("locations").and_then(Value::as_object) else {
-        return;
-    };
-    for (raw, location) in locations {
-        let Some(path) = location.get("path").and_then(Value::as_str) else {
-            continue;
-        };
-        // Incident: matching the raw spelling inside the joined one doubled the path.
-        let joined = yi_types::path::absolute(raw, cwd);
-        let found = [joined.as_str(), raw.as_str()]
-            .into_iter()
-            .find_map(|held| Some((summary.find(held)?, held.len())));
-        if let Some((at, len)) = found {
-            summary.replace_range(at..at.saturating_add(len), path);
-        }
     }
 }
 
@@ -663,40 +634,5 @@ mod card_tests {
     fn a_trailing_gap_is_counted_after_the_last_window() {
         let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
         assert_eq!(result_preview("", &details), vec!["ok", "… 17 more lines"]);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::arg_summary;
-
-    #[test]
-    fn a_worker_location_replaces_the_summary_path() {
-        let mut summary = "read /work/api/src/lib.rs".to_owned();
-        let details = serde_json::json!({"locations": {"/work/api/src/lib.rs": {"path": "/work/lane/src/lib.rs"}}});
-        super::apply_locations(&mut summary, &details, "/work/api");
-        assert_eq!(summary, "read /work/lane/src/lib.rs");
-
-        // The worker keys by the argument as called, usually relative.
-        let mut summary = "/work/api/src/lib.rs".to_owned();
-        let details = json!({"locations": {"src/lib.rs": {"path": "/work/api/src/lib.rs"}}});
-        super::apply_locations(&mut summary, &details, "/work/api");
-        assert_eq!(summary, "/work/api/src/lib.rs");
-    }
-
-    #[test]
-    fn a_tool_path_summary_is_the_absolute_path() {
-        let args = json!({"path": "src/lib.rs"});
-        assert_eq!(
-            arg_summary("read", &args, false, "/work/api"),
-            "/work/api/src/lib.rs"
-        );
-        let patch = json!({"patch": "[src/a.rs#1A2B]\n+x"});
-        assert_eq!(
-            arg_summary("edit", &patch, false, "/work/api"),
-            "/work/api/src/a.rs"
-        );
     }
 }

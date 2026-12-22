@@ -93,7 +93,7 @@ fn the_expanded_source_is_redacted_too() -> TestResult {
         ToolStatus::Done,
     );
     for mode in [TranscriptMode::Normal, TranscriptMode::Verbose] {
-        let joined = text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0, "")).join("\n");
+        let joined = text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0)).join("\n");
         assert!(
             !joined.contains("sk-live1234567890abcd"),
             "the key reached the screen in {mode:?}: {joined}"
@@ -114,8 +114,7 @@ fn a_tab_before_a_secret_does_not_hide_it_from_redaction() {
         json!({ "code": "password =\t\"hunter2\"" }),
         ToolStatus::Done,
     );
-    let body =
-        text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0, "")).join("\n");
+    let body = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0)).join("\n");
     assert!(!body.contains("hunter2"), "{body}");
 }
 
@@ -134,7 +133,7 @@ fn the_head_line_is_byte_identical_in_every_mode() -> TestResult {
     let expected = "⊙ python · df = pd.read_csv(\"data.csv\")";
     assert_eq!(head(&cell, 0), expected);
     let first = |mode| {
-        let rows = text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0, ""));
+        let rows = text(&Cell::Tool(cell.clone()).lines(120, &theme(), mode, 0));
         head_row(&rows, 120).cloned().unwrap_or_default()
     };
     let normal = first(TranscriptMode::Normal);
@@ -171,7 +170,7 @@ fn a_failed_cell_shows_its_source_and_traceback_in_normal_mode() -> TestResult {
         }),
         ToolStatus::Failed,
     );
-    let rendered = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Normal, 0, ""));
+    let rendered = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Normal, 0));
     let joined = rendered.join("\n");
     assert!(joined.contains("ValueError"), "{joined}");
     assert!(joined.contains("› train(model)"), "{joined}");
@@ -202,10 +201,9 @@ fn a_quiet_cell_collapses_to_one_row() -> TestResult {
         json!({ "code": "x = 1", "stdout": "a\nb\nc\nd\ne\nf\n", "durationMs": 12 }),
         ToolStatus::Done,
     );
-    let normal =
-        text(&Cell::Tool(cell.clone()).lines(120, &theme(), TranscriptMode::Normal, 0, ""));
+    let normal = text(&Cell::Tool(cell.clone()).lines(120, &theme(), TranscriptMode::Normal, 0));
     assert_eq!(normal.len(), 1, "{normal:?}");
-    let verbose = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0, ""));
+    let verbose = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0));
     assert!(verbose.len() > 6, "{verbose:?}");
     assert!(
         verbose.iter().any(|row| row.contains("› x = 1")),
@@ -246,8 +244,7 @@ fn a_loud_failed_cell_is_bounded_and_its_lines_counted() -> TestResult {
         }),
         ToolStatus::Failed,
     );
-    let normal =
-        text(&Cell::Tool(cell.clone()).lines(120, &theme(), TranscriptMode::Normal, 0, ""));
+    let normal = text(&Cell::Tool(cell.clone()).lines(120, &theme(), TranscriptMode::Normal, 0));
     assert!(normal.len() <= 16, "{} rows: {normal:?}", normal.len());
     assert!(
         normal.iter().any(|row| row.contains("… 39 more lines")),
@@ -275,7 +272,7 @@ fn a_loud_failed_cell_is_bounded_and_its_lines_counted() -> TestResult {
         head_row(&normal, 120).is_some_and(|row| row.contains("↓ 49 lines")),
         "the count includes the traceback: {normal:?}"
     );
-    let verbose = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0, ""));
+    let verbose = text(&Cell::Tool(cell).lines(120, &theme(), TranscriptMode::Verbose, 0));
     assert!(verbose.len() > 50, "verbose stays whole: {}", verbose.len());
     Ok(())
 }

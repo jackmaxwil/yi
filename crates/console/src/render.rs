@@ -512,7 +512,7 @@ fn pane_view_content(
             ..
         } => {
             let all = cached(drawn, width, theme.palette(), || {
-                diffview::render(source, width, theme, DiffBudget::FULL, "")
+                diffview::render(source, width, theme, DiffBudget::FULL)
             });
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
             (format!("Δ {}", short_path(path)), lines, scroll)

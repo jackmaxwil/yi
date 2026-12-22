@@ -69,12 +69,10 @@ pub fn inside(root: &Path, rel: &str) -> Option<PathBuf> {
     if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
         return None;
     }
-    contained(root, &root.join(rel))
-}
-
-/// The canonical form of `at` when it lies under `root`, links followed.
-fn contained(root: &Path, at: &Path) -> Option<PathBuf> {
-    let (root, at) = (root.canonicalize().ok()?, at.canonicalize().ok()?);
+    let (root, at) = (
+        root.canonicalize().ok()?,
+        root.join(rel).canonicalize().ok()?,
+    );
     at.starts_with(&root).then_some(at)
 }
 
@@ -258,14 +256,7 @@ pub fn shown(bytes: &[u8]) -> (String, usize, bool) {
 /// The row `file:<path>`: the text, cut at [`MAX_TEXT`], and its line count.
 pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
-    let named = Path::new(path)
-        .is_absolute()
-        .then(|| contained(root, Path::new(path)));
-    let Some(at) = named
-        .flatten()
-        .or_else(|| inside(root, path))
-        .or_else(|| beside(also, path))
-    else {
+    let Some(at) = inside(root, path).or_else(|| beside(also, path)) else {
         return row.text("error", "the path is outside the working folder");
     };
     let mut bytes = Vec::new();

@@ -1001,7 +1001,7 @@ fn thought_cells_are_labeled_and_dim_while_prose_stays_bright() -> TestResult {
         markdown: "weighing the options".to_owned(),
         took: None,
     };
-    let lines = thought.lines(80, &theme, yi_tui::cell::TranscriptMode::Verbose, 0, "");
+    let lines = thought.lines(80, &theme, yi_tui::cell::TranscriptMode::Verbose, 0);
     let text: Vec<String> = lines.iter().map(flat).collect();
     assert!(
         text.iter().any(|l| l.contains("weighing the options"))
@@ -1019,7 +1019,7 @@ fn thought_cells_are_labeled_and_dim_while_prose_stays_bright() -> TestResult {
     let prose = yi_tui::cell::Cell::Assistant {
         markdown: "the answer".to_owned(),
     };
-    let lines = prose.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0, "");
+    let lines = prose.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0);
     assert!(
         lines
             .iter()
@@ -2702,7 +2702,7 @@ fn a_call_head_splits_its_path_into_context_and_name() -> TestResult {
         details: serde_json::Value::Null,
         pictures: Vec::new(),
     };
-    let lines = cell.lines(80, &theme, TranscriptMode::Thinking, 0, "");
+    let lines = cell.lines(80, &theme, TranscriptMode::Thinking, 0);
     let spans: Vec<&Span<'_>> = lines.iter().flat_map(|l| &l.spans).collect();
     let dir = spans
         .iter()
