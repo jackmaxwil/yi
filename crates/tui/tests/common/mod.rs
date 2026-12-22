@@ -471,6 +471,7 @@ pub fn options() -> yi_tui::app::TuiOptions {
         initial_prompt: None,
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
+        subagent_linger: std::time::Duration::from_secs(20),
         assist: None,
         start_notice: None,
     }

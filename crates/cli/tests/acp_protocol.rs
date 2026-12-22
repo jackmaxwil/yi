@@ -1077,6 +1077,7 @@ fn yi_event_stream_is_lossless_for_a_faux_turn() -> TestResult {
         initial_prompt: None,
         pace: 0,
         follow: yi_types::config::FollowMode::default(),
+        subagent_linger: std::time::Duration::from_secs(20),
         assist: None,
         start_notice: None,
     };
