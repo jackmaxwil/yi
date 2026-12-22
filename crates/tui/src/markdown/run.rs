@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 
 use super::{Builder, OPTIONS, paint};
 use crate::colors::Theme;
+use crate::picture::Picture;
 
 const RUN_CHIP: &str = " ▶ run ";
 const VIEW_CHIP: &str = " ◆ view ";
@@ -22,24 +23,22 @@ pub enum Block {
 
 /// A tool result's picture under its card: a view chip, then the cells its image is drawn over
 /// when the surface draws pictures natively, or the rails it keeps otherwise.
-pub fn picture_rows(mime: &str, data: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let head = yi_types::image::strict_base64_head(data).unwrap_or_default();
-    let label = match yi_types::image::image_side(mime, &head) {
+pub fn picture_rows(picture: &Picture, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let label = match picture.side {
         Some((w, h)) => format!("picture {w}×{h}"),
         None => "picture".to_owned(),
     };
     let rail = Span::styled(crate::card::RAIL, theme.dim_style());
-    let id = crate::visual::id_for(data);
-    let over = theme.pictures && data.len() > crate::picture::MAX_CHARS;
-    let broken =
-        theme.pictures && crate::picture::drawable(mime, data) && crate::picture::failed(id);
+    let id = picture.id;
+    let over = theme.pictures && picture.data.len() > crate::picture::MAX_CHARS;
+    let broken = theme.pictures && picture.drawable && crate::picture::failed(id);
     let mut row = vec![rail.clone(), Span::styled(label, theme.muted_style())];
     if over {
         let cap = crate::picture::MAX_CHARS / (1024 * 1024);
         row.push(Span::styled(
             format!(
-                "[…] not drawn: {} chars past the {cap} MiB cap · press view",
-                data.len()
+                "[…] not drawn: {} chars, cap {cap} MiB · press view",
+                picture.data.len()
             ),
             theme.dim_style(),
         ));
@@ -51,12 +50,19 @@ pub fn picture_rows(mime: &str, data: &str, width: usize, theme: &Theme) -> Vec<
     }
     row.extend(view_chip(theme));
     let mut rows = vec![Line::from(row)];
-    let drawable = theme.pictures && crate::picture::drawable(mime, data) && !broken;
+    let drawable = theme.pictures && picture.drawable && !broken;
     if drawable {
         let cols = crate::visual::cols(width);
         let cell = crate::chrome::cell_pixels().unwrap_or((8, 16));
-        let (cols, height) = crate::visual::natural(data, cols, cell);
-        rows.extend(crate::picture::placeholder_rows(&rail, id, cols, height));
+        let (cols, height) = crate::visual::natural_side(picture.side, cols, cell);
+        rows.extend(
+            crate::visual::placeholder_rows("", id, cols, height)
+                .into_iter()
+                .map(|mut line| {
+                    line.spans.insert(0, rail.clone());
+                    line
+                }),
+        );
     } else {
         rows.extend(std::iter::repeat_n(Line::from(rail), VISUAL_ROWS));
     }

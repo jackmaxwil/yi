@@ -6,8 +6,6 @@ use std::io::Write;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, PoisonError};
 
-use ratatui::text::{Line, Span};
-
 /// Base64 characters past which a picture is not sent, matching the linked-page cap.
 pub const MAX_CHARS: usize = 8 * 1024 * 1024;
 /// Pictures decoded at once; a session replay queues the rest.
@@ -25,10 +23,33 @@ struct Job {
 
 type Drawn = (u32, Option<Vec<u8>>);
 
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub mime: String,
+    pub data: String,
+    pub id: u32,
+    pub drawable: bool,
+    pub side: Option<(u32, u32)>,
+}
+
+impl Picture {
+    #[must_use]
+    pub fn new(mime: &str, data: &str) -> Self {
+        let head = yi_types::image::strict_base64_head(data);
+        Self {
+            id: crate::visual::id_for(data),
+            drawable: drawable(mime, data),
+            side: head.and_then(|head| yi_types::image::image_side(mime, &head)),
+            mime: mime.to_owned(),
+            data: data.to_owned(),
+        }
+    }
+}
+
 pub struct Pictures {
     running: usize,
     queue: VecDeque<Job>,
-    requested: BTreeSet<u32>,
+    requested: BTreeSet<(u32, u16, u16)>,
     sent: Sender<Drawn>,
     drawn: Receiver<Drawn>,
 }
@@ -199,17 +220,6 @@ fn box_shrink(src: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u8> {
     out
 }
 
-#[must_use]
-pub fn placeholder_rows(rail: &Span<'static>, id: u32, cols: u16, rows: u16) -> Vec<Line<'static>> {
-    crate::visual::placeholder_rows("", id, cols, rows)
-        .into_iter()
-        .map(|mut line| {
-            line.spans.insert(0, rail.clone());
-            line
-        })
-        .collect()
-}
-
 /// Writes each picture that finished drawing as its kitty escapes; one the decoder refused
 /// repaints history, where its rows fall back to the rails.
 pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
@@ -236,30 +246,46 @@ impl crate::app::App {
         let crate::cell::Cell::Tool(tool) = cell else {
             return;
         };
-        if !self.theme.run || tool.pictures.is_empty() {
+        if !self.theme.run {
             return;
         }
         let cols = crate::visual::cols(self.content_width());
         let cell_pixels = crate::chrome::cell_pixels().unwrap_or((8, 16));
-        for picture in &tool.pictures {
-            let yi_types::message::Content::Image { data, mime_type } = picture else {
+        queue(&mut self.pictures, tool, cols, cell_pixels);
+        self.pictures.start();
+    }
+
+    pub(crate) fn commit_history_pictures(&mut self, width: usize) {
+        if !self.theme.run {
+            return;
+        }
+        let cols = crate::visual::cols(width);
+        let cell_pixels = crate::chrome::cell_pixels().unwrap_or((8, 16));
+        for index in 0..self.history.len() {
+            let Some(crate::cell::Cell::Tool(tool)) = self.history.cell(index) else {
                 continue;
             };
-            if !drawable(mime_type, data) {
-                continue;
-            }
-            let id = crate::visual::id_for(data);
-            if failed(id) || !self.pictures.requested.insert(id) {
-                continue;
-            }
-            self.pictures.queue.push_back(Job {
-                id,
-                data: data.clone(),
-                cols,
-                cell: cell_pixels,
-            });
+            queue(&mut self.pictures, tool, cols, cell_pixels);
         }
         self.pictures.start();
+    }
+}
+
+fn queue(pictures: &mut Pictures, tool: &crate::cell::ToolCell, cols: u16, cell: (usize, usize)) {
+    for picture in &tool.pictures {
+        if !picture.drawable || failed(picture.id) {
+            continue;
+        }
+        let (cols, rows) = crate::visual::natural_side(picture.side, cols, cell);
+        if !pictures.requested.insert((picture.id, cols, rows)) {
+            continue;
+        }
+        pictures.queue.push_back(Job {
+            id: picture.id,
+            data: picture.data.clone(),
+            cols,
+            cell,
+        });
     }
 }
 #[cfg(test)]
@@ -353,18 +379,21 @@ mod tests {
     /// Dies with a cap the model cannot see: a picture over the base64 cap draws its notice.
     #[test]
     fn a_picture_past_the_cap_says_so() {
-        let theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
-        let mut theme = theme;
+        let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
         theme.pictures = true;
         theme.run = true;
         let data = "A".repeat(MAX_CHARS + 4);
-        let rows = crate::markdown::picture_rows("image/png", &data, 80, &theme);
+        let picture = Picture::new("image/png", &data);
+        let rows = crate::markdown::picture_rows(&picture, 80, &theme);
         let text: String = rows
             .iter()
             .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
             .collect();
         assert!(text.contains("[…"), "{text:.160}");
-        assert!(text.contains("8 MiB cap"), "{text:.160}");
+        assert!(
+            text.contains(&format!("{} chars, cap 8 MiB", MAX_CHARS + 4)),
+            "{text:.160}"
+        );
     }
 
     /// Dies with an opaque image over-transparent at its own alpha: the shrink keeps the alpha
@@ -381,16 +410,17 @@ mod tests {
     #[test]
     fn a_png_picture_takes_placeholder_rows() -> Result<(), Box<dyn std::error::Error>> {
         let data = png_rgba(16, 16, |_, _| [255, 0, 0, 0])?;
+        let picture = Picture::new("image/png", &data);
         let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
         theme.run = true;
         theme.pictures = true;
-        let rows = crate::markdown::picture_rows("image/png", &data, 80, &theme);
+        let rows = crate::markdown::picture_rows(&picture, 80, &theme);
         assert!(
             rows.len() >= 2,
             "header and placeholder rows: {}",
             rows.len()
         );
-        let id = crate::visual::id_for(&data);
+        let id = picture.id;
         let text: String = rows[1]
             .spans
             .iter()
@@ -405,8 +435,30 @@ mod tests {
         });
         assert_eq!(ink, Some(((id >> 16) as u8, (id >> 8) as u8, id as u8)));
         theme.pictures = false;
-        let rails = crate::markdown::picture_rows("image/png", &data, 80, &theme);
+        let rails = crate::markdown::picture_rows(&picture, 80, &theme);
         assert_eq!(rails.len(), 1 + crate::markdown::VISUAL_ROWS);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_png_says_so_and_falls_back_to_rails() -> Result<(), Box<dyn std::error::Error>> {
+        let data = png_rgba(9, 7, |x, y| [x as u8, y as u8, 13, 255])?;
+        let picture = Picture::new("image/png", &data);
+        (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).insert(picture.id);
+        let mut theme = crate::colors::Theme::new(crate::colors::ColorTier::TrueColor, true);
+        theme.run = true;
+        theme.pictures = true;
+        let rows = crate::markdown::picture_rows(&picture, 80, &theme);
+        (FAILED.lock().unwrap_or_else(PoisonError::into_inner)).remove(&picture.id);
+        let text: String = rows
+            .iter()
+            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
+            .collect();
+        assert!(
+            text.contains("[…] not drawn: the PNG could not be decoded"),
+            "{text:.160}"
+        );
+        assert_eq!(rows.len(), 1 + crate::markdown::VISUAL_ROWS);
         Ok(())
     }
 }

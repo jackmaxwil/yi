@@ -1,9 +1,11 @@
 ---
 issue: Refs #3151
-growth: +603 the native picture pipeline (picture.rs decode/shrink/send, the placeholder rows in picture_rows, the commit hook, and the picture pane's fitted aspect-ratio placement); weighed for deletion: the page-engine branch for pictures in the console, which this removes, and the twelve-rail fallback kept only for terminals without kitty
-raise: comments +21, crate tui +450, crate console +153, tests +318
+growth: +669 the native picture pipeline (picture.rs decode/shrink/send, the placeholder rows in picture_rows, the commit hook, and the picture pane's fitted aspect-ratio placement); weighed for deletion: the page-engine branch for pictures in the console, which this removes, and the twelve-rail fallback kept only for terminals without kitty
+raise: comments +21, crate tui +520, crate console +149, tests +344
 ledger~: tool result pictures | the focused chat's newest such picture is drawn there live, and a press opens it as a page in a browser pane | the picture's own PNG is sent as kitty placeholder cells under its image id (decoded and box-shrunk with the `png` crate when larger than its twelve-row cell block), so a transparent pixel shows the terminal ground, and a press opens it as a page in a browser pane
 cut: crates/console/src/app/browser.rs | if let Some((mime, data)) = app.chip_picture(cell, ordinal) { | pictures draw natively in the scrollback, never through a browser page
+cut: none crates/tui/src/cell.rs
+cut: none crates/tui/src/markdown/run.rs
 shares: #3145 the console tick one-liner sits beside other console changes in crates/console/src/lib.rs
 shares: #3141 Cargo.toml, the chat test file, the console lib and design §18.3 carry concurrent work
 shares: #3139 crates/console/src/lib.rs has other open edits in flight

@@ -312,16 +312,12 @@ impl BrowserPane {
         match std::fs::read(path) {
             Ok(bytes) => {
                 let data = yi_types::encoding::base64(&bytes);
-                let ext = path
+                let extension = path
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    _ => "",
-                };
+                let mime = yi_browser::mime(&path.with_extension(&extension));
                 pane.dims = yi_types::image::image_side(mime, &bytes);
                 pane.frame = Some((1, data));
                 pane.still = true;
