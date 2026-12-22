@@ -41,6 +41,8 @@ pub const SET_OPTION: CommandId = CommandId("thread.set-option");
 pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
 /// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
 pub const REWRITE: CommandId = CommandId("thread.rewrite");
+/// The text is a length word (`short`, `medium` or `long`) the composer's improve control picked.
+pub const REWRITE_LENGTH: CommandId = CommandId("thread.rewrite-length");
 /// Pins a thread, or takes its pin off.
 pub const PIN: CommandId = CommandId("thread.pin");
 pub const SEEN: CommandId = CommandId("thread.seen");
@@ -329,6 +331,10 @@ impl Wire {
                     self.thread(thread).rewritten = None;
                     (request::REWRITE, params)
                 }
+                None => return,
+            },
+            (REWRITE_LENGTH, Some(text)) => match rewrite::rewrite_length_params(thread, text) {
+                Some(params) => (request::REWRITE_LENGTH, params),
                 None => return,
             },
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),

@@ -14,6 +14,7 @@ pub enum Command {
         length: yi_types::config::RewriteLength,
         draft: String,
     },
+    RewriteLength(yi_types::config::RewriteLength),
     Suggest {
         ask: u64,
     },

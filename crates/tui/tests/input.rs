@@ -1005,3 +1005,21 @@ fn a_fence_offers_no_marker() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with the pick that never reached the session: cycling the improve control sends the
+/// chosen length so the session and the saved default follow it.
+#[test]
+fn cycling_the_rewrite_length_tells_the_session() -> TestResult {
+    let mut app = app();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.apply(Reply::Rewriter(yi_types::config::RewriteLength::Medium));
+    press(&mut app, &tx, KeyCode::Char('i'), KeyModifiers::ALT);
+    let mut picked = Vec::new();
+    while let Ok(command) = rx.try_recv() {
+        if let Command::RewriteLength(length) = command {
+            picked.push(length);
+        }
+    }
+    assert_eq!(picked, vec![yi_types::config::RewriteLength::Long]);
+    Ok(())
+}

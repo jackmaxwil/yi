@@ -5,7 +5,7 @@ use rune::{Cursor, El, Key, KeyEvent, el, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::REWRITE;
+use yd_core::reduce::step::commands::{REWRITE, REWRITE_LENGTH};
 use yd_core::reduce::step::rewrite::rewrite_text;
 use yd_core::reduce::threads::{RewriteLength, Thread};
 use yd_core::tokens::Tokens;
@@ -83,17 +83,25 @@ fn label(position: Option<RewriteLength>) -> &'static str {
     }
 }
 
-/// One pane's control: the length picked, none until ⌘I moves it from the thread's start, and
-/// how far the draft is from typed to sent.
+/// One pane's control: how far the draft is from typed to sent. The length lives on the thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Control {
-    picked: Option<Option<RewriteLength>>,
     phase: Phase,
 }
 
 impl Control {
-    fn position(&self, start: Option<RewriteLength>) -> Option<RewriteLength> {
-        self.picked.unwrap_or(start)
+    fn cyclable(&self, held: &str) -> bool {
+        self.kind(held) != Kind::Rewriting
+    }
+
+    fn position(thread: &Thread) -> Option<Option<RewriteLength>> {
+        thread.rewrite_position()
+    }
+
+    fn next(now: Option<RewriteLength>) -> Option<RewriteLength> {
+        let at = ORDER.iter().position(|slot| *slot == now);
+        let next = at.map_or(0, |at| at.saturating_add(1) % ORDER.len());
+        ORDER.get(next).copied().flatten()
     }
 
     /// Invariant: a phase speaks for the text it was made about; a box that no longer holds it
@@ -112,16 +120,6 @@ impl Control {
         if self.kind(held) == Kind::Draft {
             self.phase = Phase::Draft;
         }
-    }
-
-    fn cycle(&mut self, start: Option<RewriteLength>, held: &str) {
-        if self.kind(held) == Kind::Rewriting {
-            return;
-        }
-        let now = self.position(start);
-        let at = ORDER.iter().position(|slot| *slot == now);
-        let next = at.map_or(0, |at| at.saturating_add(1) % ORDER.len());
-        self.picked = Some(ORDER.get(next).copied().flatten());
     }
 
     fn step(&mut self, event: Event, held: &str, eligible: bool, on: bool) -> Effect {
@@ -177,14 +175,15 @@ impl Control {
     }
 }
 
-/// The thread's start length, the draft and whether anything is attached; none without a
-/// rewriter model.
-fn context(win: &mut Win, pane: PaneId) -> Option<(Option<RewriteLength>, String, bool)> {
+/// The composer draft, whether anything is attached, and the control's position; none without
+/// a rewriter model.
+fn context(win: &mut Win, pane: PaneId) -> Option<(String, bool, Option<RewriteLength>)> {
     let held = super::edit(win, pane).text.clone();
     let hub = win.hub.try_borrow().ok()?;
-    let start = shown(&hub, pane)?.rewriter?;
+    let thread = shown(&hub, pane)?;
+    let now = Control::position(thread)?;
     let attached = !hub.model.attached.things.is_empty();
-    Some((Some(start), held, attached))
+    Some((held, attached, now))
 }
 
 fn control(win: &mut Win, pane: PaneId, f: impl FnOnce(&mut Control) -> Effect) -> Effect {
@@ -199,14 +198,20 @@ fn control(win: &mut Win, pane: PaneId, f: impl FnOnce(&mut Control) -> Effect) 
 /// ⌘I, Return and Esc in a thread's composer; the keys of a draft being rewritten go nowhere.
 /// Option-I types a dead key in a Mac text field, so the terminal's Alt-I is ⌘I here.
 pub(super) fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
-    let Some((start, held, attached)) = context(win, pane) else {
+    let Some((held, attached, now)) = context(win, pane) else {
         return false;
     };
     if event.is_command('i') {
-        control(win, pane, |c| {
-            c.cycle(start, &held);
-            Effect::Hold
+        let locked = control(win, pane, |c| {
+            if c.cyclable(&held) {
+                Effect::Pass
+            } else {
+                Effect::Hold
+            }
         });
+        if locked != Effect::Hold {
+            set_pick(win, pane, Control::next(now));
+        }
         return true;
     }
     let pressed = match event.key {
@@ -221,12 +226,10 @@ pub(super) fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
         }
     };
     let eligible = !held.trim().is_empty() && !attached && matches!(read(&held), Typed::Words(_));
-    let mut length = None;
     let effect = control(win, pane, |c| {
-        length = c.position(start);
-        c.step(pressed, &held, eligible, length.is_some())
+        c.step(pressed, &held, eligible, now.is_some())
     });
-    match (effect, length) {
+    match (effect, now) {
         (Effect::Ask, Some(length)) => {
             let words = Some(rewrite_text(length, &held));
             if let Some(run) = super::thread_run(win, pane, REWRITE, words) {
@@ -294,7 +297,7 @@ pub(super) fn marker(
     thread: Option<&Thread>,
     held: &str,
 ) -> Option<El> {
-    let start = Some(thread?.rewriter?);
+    let now = Control::position(thread?)?;
     let blank = Control::default();
     let kept = kept.unwrap_or(&blank);
     let dim = |words: String| text(words).font(META).color(colour(tokens.faint));
@@ -312,7 +315,6 @@ pub(super) fn marker(
         // A phone picks the length from the plus menu: an idle draft draws no line.
         (_, Kind::Draft) if HIT.of(tokens) > 0.0 => return None,
         (_, Kind::Draft) => {
-            let now = kept.position(start);
             let slots: Vec<El> = ORDER
                 .iter()
                 .enumerate()
@@ -351,11 +353,11 @@ pub(super) fn marker(
 
 /// The plus menu's Improve rows on a phone, `improve=<length>`, the length in use checked; none
 /// without a rewriter model.
-pub(super) fn items(kept: Option<&Control>, thread: Option<&Thread>) -> Vec<rune::PopupItem> {
-    let Some(start) = thread.and_then(|thread| thread.rewriter) else {
+pub(super) fn items(thread: Option<&Thread>) -> Vec<rune::PopupItem> {
+    let Some(position) = thread.and_then(Control::position) else {
         return Vec::new();
     };
-    let now = kept.unwrap_or(&Control::default()).position(Some(start));
+    let now = position;
     let title = |slot| crate::logs::desc::capitalised(label(slot));
     let item = |slot| {
         let id = format!("improve={}", label(slot));
@@ -372,13 +374,42 @@ pub(super) fn picked(win: &mut Win, pane: PaneId, id: &str) -> bool {
 }
 
 fn pick(win: &mut Win, pane: PaneId, slot: Option<RewriteLength>) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(kept) = hub.panes.get_mut::<Control>(Some(pane))
-    {
-        kept.picked = Some(slot);
-    }
+    set_pick(win, pane, slot);
 }
 
+/// Writes the pick on the thread (so a rebuilt pane keeps it) and tells the session a length.
+fn set_pick(win: &mut Win, pane: PaneId, slot: Option<RewriteLength>) {
+    let id = {
+        let Ok(hub) = win.hub.try_borrow() else {
+            return;
+        };
+        let Some(thread) = shown(&hub, pane) else {
+            return;
+        };
+        if thread.rewriter.is_none() {
+            return;
+        }
+        thread.id.clone()
+    };
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        let Some(thread) = hub.model.wire.threads.get_mut(&id) else {
+            return;
+        };
+        match slot {
+            Some(length) => {
+                thread.rewriter = Some(length);
+                thread.rewrite_off = false;
+            }
+            None => thread.rewrite_off = true,
+        }
+    }
+    if let Some(length) = slot {
+        let words = Some(yd_core::reduce::step::rewrite::word(length).to_owned());
+        if let Some(run) = super::thread_run(win, pane, REWRITE_LENGTH, words) {
+            dispatch(win, Msg::Command(Route::Wire, run));
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{Control, Effect, Event, Kind};
@@ -438,9 +469,10 @@ mod tests {
     fn command_i_steps_off_short_medium_long_from_the_threads_start() {
         let mut c = Control::default();
         let mut seen = Vec::new();
+        let mut now = START;
         for _ in 0..4 {
-            c.cycle(START, "");
-            seen.push(c.position(START));
+            now = Control::next(now);
+            seen.push(now);
         }
         let want = [
             Some(RewriteLength::Long),
@@ -450,7 +482,7 @@ mod tests {
         ];
         assert_eq!(seen, want);
         c.step(Event::Enter, "fix it", true, true);
-        c.cycle(START, "fix it");
-        assert_eq!(c.position(START), START, "fixed while a rewrite runs");
+        assert!(!c.cyclable("fix it"), "fixed while a rewrite runs");
+        assert!(!c.cyclable("fix it"), "fixed while a rewrite runs");
     }
 }
