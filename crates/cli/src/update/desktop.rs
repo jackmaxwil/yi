@@ -2,38 +2,25 @@ use std::path::Path;
 
 use yi_runtime::tarball;
 
+use super::Apply;
+
 const APP: &str = "Yi Desktop.app";
 const EXE: &str = "Contents/MacOS/yi-desktop";
 
-struct Job<'a, F, R> {
-    home: &'a Path,
-    target: &'a str,
-    signers: &'a str,
-    downgrade: bool,
-    get: &'a F,
-    running: &'a R,
-}
-
 /// Yi Desktop is updated only where `just install` in `desktop/` puts it, `~/Applications`.
-pub(super) fn run(downgrade: bool) {
-    let outcome = super::absolute_home().and_then(|home| {
-        update(Job {
-            home: &home,
-            target: env!("RELEASE_TRIPLE"),
-            signers: super::SIGNERS,
-            downgrade,
-            get: &super::http_get,
-            running: &running,
-        })
-    });
-    match outcome {
+pub(super) fn run<F, R>(job: &Apply<'_, F>, running: &R)
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+    R: Fn(&Path) -> Result<bool, String>,
+{
+    match update(job, running) {
         Ok(None) => {}
         Ok(Some(line)) => println!("{line}"),
         Err(error) => eprintln!("error: Yi Desktop: {error}"),
     }
 }
 
-fn update<F, R>(job: Job<'_, F, R>) -> Result<Option<String>, String>
+fn update<F, R>(job: &Apply<'_, F>, running: &R) -> Result<Option<String>, String>
 where
     F: Fn(&str) -> Result<Vec<u8>, String>,
     R: Fn(&Path) -> Result<bool, String>,
@@ -62,7 +49,7 @@ where
     }
     // Invariant: a bundle swapped under a live process leaves it reading files that no longer
     // match its code, the rule `just install` in `desktop/` keeps too.
-    let closed = || match (job.running)(&app)? {
+    let closed = || match running(&app)? {
         true => Err(format!(
             "{} is running; quit it, then run yi update again",
             app.display()
@@ -124,7 +111,7 @@ const RUNNING: &str = include_str!("../../../../desktop/tools/package/running.sh
     clippy::disallowed_methods,
     reason = "running.sh lists this Mac's processes; install.py asks the same script"
 )]
-fn running(app: &Path) -> Result<bool, String> {
+pub(super) fn running(app: &Path) -> Result<bool, String> {
     let asked = std::process::Command::new("sh")
         .args(["-c", RUNNING, "running.sh"])
         .arg(app)
@@ -144,7 +131,7 @@ fn running(app: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::super::gzip_support::gzip;
-    use super::super::tests::{Signed, sign, tar_entry};
+    use super::super::tests::{self as yi, Signed, serving, sign, tar_entry};
     use super::*;
     use crate::plan::scratch::Scratch;
 
@@ -204,25 +191,19 @@ mod tests {
         let latest =
             serde_json::json!({"tag_name": format!("v{version}"), "assets": assets}).to_string();
         let asked = std::cell::Cell::new(0);
-        update(Job {
+        let job = Apply {
             home,
+            prefix: home,
+            exe: home,
+            current: "unused",
             target: TARGET,
             signers,
             downgrade: false,
-            get: &|url: &str| {
-                if url == super::super::LATEST {
-                    return Ok(latest.clone().into_bytes());
-                }
-                files
-                    .iter()
-                    .find(|(name, _)| *name == url)
-                    .map(|(_, bytes)| bytes.to_vec())
-                    .ok_or_else(|| format!("downloaded {url}"))
-            },
-            running: &|_: &Path| {
-                let at = asked.replace(asked.get() + 1);
-                Ok(running.get(at).copied().unwrap_or_default())
-            },
+            get: &serving(&latest, files),
+        };
+        update(&job, &|_: &Path| {
+            let at = asked.replace(asked.get() + 1);
+            Ok(running.get(at).copied().unwrap_or_default())
         })
     }
 
@@ -352,6 +333,60 @@ mod tests {
         let newer = "Yi Desktop already 0.1.0, newer than the latest release 0.0.9";
         assert_eq!(older.as_deref(), Some(newer));
         assert_eq!(std::fs::read(app.join(EXE))?, b"old");
+        Ok(())
+    }
+
+    /// The whole command: a yi update that held moves the app, even when the plugin sync after it
+    /// failed, and one that did not leaves the app alone.
+    #[test]
+    fn yi_update_moves_the_app_only_after_yi_itself() -> Result<(), Box<dyn std::error::Error>> {
+        let cases: [(&[u8], i32, &str); 3] = [
+            (yi::FAKE_YI, 0, "0.2.0"),
+            (
+                b"#!/bin/sh\n[ \"$1\" = plugin ] && exit 3\necho yi 0.2.0\n",
+                1,
+                "0.2.0",
+            ),
+            (b"#!/bin/sh\necho yi 0.1.0\n", 1, "0.1.0"),
+        ];
+        for (binary, code, want) in cases {
+            let tmp = Scratch::new("yi-desktop-update")?;
+            let (home, prefix, exe) = yi::layout(&tmp)?;
+            let app = installed(&home, "0.1.0")?;
+            let (mut files, mut signers) = (Vec::new(), String::new());
+            for (name, packed) in [
+                ("yi", yi::archive(binary, b"skill")?),
+                ("yi-desktop", archive(b"new", "0.2.0")?),
+            ] {
+                let dir = tmp.join(name);
+                std::fs::create_dir_all(&dir)?;
+                let signed = sign(&dir, &packed)?;
+                signers.push_str(&signed.signers);
+                let name = format!("{name}-0.2.0-{TARGET}.tar.gz");
+                files.push((format!("{name}.sha256"), signed.digest));
+                files.push((format!("{name}.sig"), signed.signature));
+                files.push((name, packed));
+            }
+            let files: Vec<_> = (files.iter())
+                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+                .collect();
+            let assets: Vec<_> = (files.iter())
+                .map(|(name, _)| serde_json::json!({"name": name, "browser_download_url": name}))
+                .collect();
+            let latest = serde_json::json!({"tag_name": "v0.2.0", "assets": assets}).to_string();
+            let job = Apply {
+                home: &home,
+                prefix: &prefix,
+                exe: &exe,
+                current: "0.1.0",
+                target: TARGET,
+                signers: &signers,
+                downgrade: false,
+                get: &serving(&latest, &files),
+            };
+            assert_eq!(super::super::update(&job, &|_: &Path| Ok(false)), code);
+            assert_eq!(version(&app)?, want, "yi update exited {code}");
+        }
         Ok(())
     }
 }

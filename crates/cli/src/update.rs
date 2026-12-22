@@ -35,18 +35,40 @@ fn run() -> i32 {
             return 2;
         }
     };
-    then_desktop(installed(downgrade), report, || desktop::run(downgrade))
+    let (home, prefix, exe) = match places() {
+        Ok(places) => places,
+        Err(error) => return report(Err(error)),
+    };
+    let job = Apply {
+        home: &home,
+        prefix: &prefix,
+        exe: &exe,
+        current: env!("ARCHITECTURE_VERSION"),
+        target: env!("RELEASE_TRIPLE"),
+        signers: SIGNERS,
+        downgrade,
+        get: &http_get,
+    };
+    update(&job, &desktop::running)
 }
 
-fn then_desktop<T>(
-    installed: Result<T, String>,
-    report: impl FnOnce(Result<T, String>) -> i32,
-    desktop: impl FnOnce(),
-) -> i32 {
+fn places() -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let home = absolute_home()?;
+    let prefix = prefix_dir(&home)?;
+    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
+    Ok((home, prefix, exe))
+}
+
+fn update<F, R>(job: &Apply<'_, F>, running: &R) -> i32
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+    R: Fn(&Path) -> Result<bool, String>,
+{
+    let installed = installed(job);
     let updated = installed.is_ok();
     let code = report(installed);
     if updated {
-        desktop();
+        desktop::run(job, running);
     }
     code
 }
@@ -69,21 +91,12 @@ fn report(installed: Result<(String, PathBuf), String>) -> i32 {
     }
 }
 
-fn installed(downgrade: bool) -> Result<(String, PathBuf), String> {
-    let home = absolute_home()?;
-    let prefix = prefix_dir(&home)?;
-    let exe = std::env::current_exe().map_err(|error| format!("current exe: {error}"))?;
-    let line = apply(Apply {
-        home: &home,
-        prefix: &prefix,
-        exe: &exe,
-        current: env!("ARCHITECTURE_VERSION"),
-        target: env!("RELEASE_TRIPLE"),
-        signers: SIGNERS,
-        downgrade,
-        get: &http_get,
-    })?;
-    let binary = installed_binary(&prefix, read_receipt(&home)?.as_ref());
+fn installed<F>(job: &Apply<'_, F>) -> Result<(String, PathBuf), String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    let line = apply(job)?;
+    let binary = installed_binary(job.prefix, read_receipt(job.home)?.as_ref());
     Ok((line, binary))
 }
 
@@ -152,7 +165,7 @@ struct Release {
     signature: String,
 }
 
-fn apply<F>(job: Apply<'_, F>) -> Result<String, String>
+fn apply<F>(job: &Apply<'_, F>) -> Result<String, String>
 where
     F: Fn(&str) -> Result<Vec<u8>, String>,
 {
@@ -756,19 +769,6 @@ mod tests {
     use super::gzip_support::gzip;
 
     #[test]
-    fn yi_desktop_follows_an_update_that_held_and_never_a_failed_one() {
-        for (installed, exits, follows) in [
-            (Ok("0.2.0"), 0, true),
-            (Ok("0.2.0"), 3, true),
-            (Err("offline".to_owned()), 1, false),
-        ] {
-            let ran = std::cell::Cell::new(false);
-            let code = then_desktop(installed, |_| exits, || ran.set(true));
-            assert_eq!((code, ran.get()), (exits, follows));
-        }
-    }
-
-    #[test]
     fn the_fgj_token_for_this_forge_is_read() {
         let text =
             "hosts:\n    git.example.invalid:\n        token: abc\n    other:\n        token: no\n";
@@ -818,7 +818,7 @@ mod tests {
         Ok(())
     }
 
-    const FAKE_YI: &[u8] = b"#!/bin/sh\necho yi 0.2.0\n";
+    pub(super) const FAKE_YI: &[u8] = b"#!/bin/sh\necho yi 0.2.0\n";
 
     fn fake(skills: &[(String, Vec<u8>)]) -> Unpacked {
         Unpacked {
@@ -863,7 +863,9 @@ mod tests {
         Ok(())
     }
 
-    fn layout(tmp: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    pub(super) fn layout(
+        tmp: &Path,
+    ) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn std::error::Error>> {
         let home = tmp.join("home");
         let prefix = tmp.join("prefix");
         std::fs::create_dir_all(home.join(".yi"))?;
@@ -901,7 +903,7 @@ mod tests {
         Ok(())
     }
 
-    fn archive(binary: &[u8], skill: &[u8]) -> Result<Vec<u8>, String> {
+    pub(super) fn archive(binary: &[u8], skill: &[u8]) -> Result<Vec<u8>, String> {
         let mut tar = Vec::new();
         let root = "yi-0.2.0-aarch64-apple-darwin";
         tar_entry(&mut tar, &format!("{root}/bin/yi"), binary)?;
@@ -955,6 +957,22 @@ mod tests {
         })
     }
 
+    pub(super) fn serving(
+        latest: &str,
+        files: &[(&str, &[u8])],
+    ) -> impl Fn(&str) -> Result<Vec<u8>, String> {
+        move |url| {
+            if url == LATEST {
+                return Ok(latest.as_bytes().to_vec());
+            }
+            files
+                .iter()
+                .find(|(name, _)| *name == url)
+                .map(|(_, bytes)| bytes.to_vec())
+                .ok_or_else(|| format!("downloaded {url}"))
+        }
+    }
+
     fn run_job(
         home: &Path,
         prefix: &Path,
@@ -991,7 +1009,7 @@ mod tests {
             ],
         })
         .to_string();
-        apply(Apply {
+        apply(&Apply {
             home,
             prefix,
             exe,
@@ -999,16 +1017,7 @@ mod tests {
             target: "aarch64-apple-darwin",
             signers,
             downgrade,
-            get: &|url: &str| {
-                if url == LATEST {
-                    return Ok(latest.clone().into_bytes());
-                }
-                files
-                    .iter()
-                    .find(|(name, _)| *name == url)
-                    .map(|(_, bytes)| bytes.to_vec())
-                    .ok_or_else(|| format!("downloaded {url}"))
-            },
+            get: &serving(&latest, files),
         })
     }
 

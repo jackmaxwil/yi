@@ -29,10 +29,12 @@ for need in "${needs[@]}"; do
 done
 command -v rcodesign >/dev/null || { echo "apple_sign: rcodesign is not on PATH"; exit 1; }
 
+notarise() { rcodesign notary-submit --api-key-file "$YI_APPLE_NOTARY_KEY" --wait "$@"; }
+
 rcodesign sign --p12-file "$YI_APPLE_P12" --p12-password-file "$YI_APPLE_P12_PASSWORD" \
   --code-signature-flags runtime "$file"
 if [ -d "$file" ]; then
-  rcodesign notary-submit --api-key-file "$YI_APPLE_NOTARY_KEY" --wait --staple "$file"
+  notarise --staple "$file"
   echo "apple_sign: $file is signed with Developer ID, notarised and stapled"
   exit 0
 fi
@@ -42,5 +44,5 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED).write(sys.argv[1], "yi")' \
   "$file" "$scratch/yi.zip"
-rcodesign notary-submit --api-key-file "$YI_APPLE_NOTARY_KEY" --wait "$scratch/yi.zip"
+notarise "$scratch/yi.zip"
 echo "apple_sign: $file is signed with Developer ID and notarised"

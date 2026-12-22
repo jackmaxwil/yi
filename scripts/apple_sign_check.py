@@ -76,7 +76,7 @@ def package_checks():
         for name in ("package.sh", "apple_sign.sh", "apple_signature.py", "seal_archive.sh"):
             shutil.copy2(scripts / name, repo / "scripts" / name)
         stub = repo / "scripts" / "sign.sh"
-        stub.write_text("#!/usr/bin/env bash\n[ \"${STUB_SIGN_FAIL:-}\" = 1 ] && exit 1\nprintf 'sig\\n' > \"$1.sig\"\n")
+        stub.write_text("#!/usr/bin/env bash\nprintf 'sig\\n' > \"$1.sig\"\n[ \"${STUB_SIGN_FAIL:-}\" != 1 ]\n")
         stub.chmod(0o755)
         (repo / "scripts" / "install.sh").write_text("#!/bin/sh\n")
         for directory in ("python", "skills", "completions"):
@@ -121,9 +121,9 @@ def package_checks():
         if not refused.returncode or archive_of("0.9.1").exists():
             bad.append(f"a failed Apple signature left {archive_of('0.9.1').name} behind ({refused.returncode})")
         unsigned = pack("0.9.2", {"STUB_SIGN_FAIL": "1"})
-        if not unsigned.returncode or archive_of("0.9.2").exists() or archive_of("0.9.2").with_name(
-                archive_of("0.9.2").name + ".sha256").exists():
-            bad.append(f"a failed ssh signature left {archive_of('0.9.2').name} or its sha256 behind ({unsigned.returncode})")
+        left = sorted(path.name for path in archive_of("0.9.2").parent.glob("yi-0.9.2-*.tar.gz*"))
+        if not unsigned.returncode or left:
+            bad.append(f"a failed ssh signature exited {unsigned.returncode} and left {left}")
     return bad
 
 
