@@ -144,6 +144,10 @@ pub struct BranchDiff {
     /// The untracked listing stopped at its byte or time cap: `untracked` is a floor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untracked_cut: bool,
+    /// Each untracked file as a new-file patch, sent with `worktree`; past the patch cap it ends
+    /// on a whole file with a `[…]` row naming the files kept of those listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked_patch: Option<String>,
 }
 
 /// `_yi/branch_diff` params: `worktree` asks for the working tree's edits beside the commits.
@@ -153,6 +157,56 @@ pub struct BranchDiffParams {
     pub worktree: bool,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
+}
+
+/// `_yi/revert_hunk`: puts one hunk of a file's change against the base back in the session's
+/// folder; the result is empty, a refusal says why nothing was put back.
+pub const REVERT_HUNK_METHOD: &str = "_yi/revert_hunk";
+
+/// `_yi/revert_hunk` params: `path` under the folder, and `hunk`, the hunk's lines as shown, each
+/// with its sign and no `@@` header, so a hunk that changed since is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertHunkParams {
+    pub path: String,
+    pub hunk: String,
+}
+
+/// `_yi/merge`: brings a Yi checkout's branch into its project folder with `git merge --no-ff`,
+/// or with `dry` only says what that would take; never a push, never another folder.
+pub const MERGE_METHOD: &str = "_yi/merge";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeParams {
+    #[serde(default)]
+    pub dry: bool,
+}
+
+/// What a merge would take: the checkout's `branch` into `base` in the folder `home`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePlan {
+    pub branch: String,
+    pub base: String,
+    pub home: String,
+    pub commits: u64,
+    pub files: u64,
+}
+
+/// `_yi/merge` result: the `plan`, or why not now (`refused`, with `uncommitted` when the work
+/// is all uncommitted); a merge that ran says how it went in `said`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<MergePlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncommitted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// `_yi/commits`: the commits in a session's folder since a time, newest first, or one's patch.
@@ -179,6 +233,8 @@ pub struct CommitRow {
     pub subject: String,
     pub at: u64,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
 }
 
 /// `_yi/commits` result: a page of commits and whether older ones remain, or one commit's patch.
@@ -196,4 +252,46 @@ pub struct CommitsResult {
 /// The branch a session or child holds in its tree.
 pub fn branch_for_session(session: &str) -> String {
     format!("yi/{session}")
+}
+
+/// The range `git rev-list --left-right` lists the sides of `base` from: `base...HEAD`.
+pub fn sides_range(base: &str) -> String {
+    format!("{base}...HEAD")
+}
+
+/// The commits HEAD has that `base` lacks and the ones `base` has that HEAD lacks, parsed from
+/// `git rev-list --left-right <sides_range(base)>`, as git's full hashes.
+pub fn sides_of(listed: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ahead, mut behind) = (Vec::new(), Vec::new());
+    for line in listed.lines() {
+        if let Some(rest) = line.strip_prefix('>') {
+            ahead.push(rest.to_owned());
+        } else if let Some(rest) = line.strip_prefix('<') {
+            behind.push(rest.to_owned());
+        }
+    }
+    (ahead, behind)
+}
+
+/// A commit row the ahead mark is set on, by its sha.
+pub trait Ahead {
+    fn sha(&self) -> &str;
+    fn set_ahead(&mut self, ahead: bool);
+}
+
+/// Marks each row `ahead` whose sha is one of the full hashes `ahead` lists.
+pub fn mark_ahead<T: Ahead>(rows: &mut [T], ahead: &[String]) {
+    for row in rows {
+        let on = ahead.iter().any(|full| full.starts_with(row.sha()));
+        row.set_ahead(on);
+    }
+}
+
+impl Ahead for CommitRow {
+    fn sha(&self) -> &str {
+        &self.sha
+    }
+    fn set_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
 }

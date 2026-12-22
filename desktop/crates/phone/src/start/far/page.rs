@@ -244,7 +244,7 @@ pub fn page(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), C
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
@@ -256,10 +256,11 @@ mod tests {
     use yd_core::feed::{FeedStatus, Pointer, ScreenInput, WEB};
     use yd_core::inbox::inbox;
     use yd_core::model::Model;
+    use yd_core::row::Row;
     use yd_core::row::Rows;
     use yd_core::wire::client::{Client, Config, Link, Stream};
     use yd_core::wire::event::Down;
-    use yd_core::wire::request::READ;
+    use yd_core::wire::request::{FEED, FEED_GET, READ};
     use yd_ui::screen::surface::Screen;
 
     use super::*;
@@ -293,6 +294,27 @@ mod tests {
                         let hello = json!({"protocolVersion": 2, "info": {"version": "test"}});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": hello})]
                     }
+                    // Desktop has put no debugger set yet, then puts one.
+                    Some(FEED_GET) if params["feed"] == "debugger" => {
+                        let put = json!({"feed": "debugger", "rows": []});
+                        vec![
+                            json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                            json!({"jsonrpc": "2.0", "method": FEED, "params": put}),
+                        ]
+                    }
+                    // Desktop's language servers, the set cut; then a newer, empty set.
+                    Some(FEED_GET) => {
+                        let server = Row::new("server:rust").text("name", "rust-analyzer");
+                        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
+                        let set = json!({"feed": params["feed"], "rows": [server], "cut": cut});
+                        let other = json!({"feed": "plugins", "rows": [server]});
+                        let newer = json!({"feed": params["feed"], "rows": []});
+                        vec![
+                            json!({"jsonrpc": "2.0", "id": id, "result": set}),
+                            json!({"jsonrpc": "2.0", "method": FEED, "params": other}),
+                            json!({"jsonrpc": "2.0", "method": FEED, "params": newer}),
+                        ]
+                    }
                     Some(PAGE_OPEN) if params["url"] == "https://old.example/" => {
                         let error =
                             json!({"code": -32601, "message": "unknown method _yi/page_open"});
@@ -321,6 +343,23 @@ mod tests {
                         let text = json!({"text": "<p>on the host</p>"});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
                     }
+                    // Two plugins Yi is writing under the session's `panes/`: one whole, one
+                    // with its script not saved yet.
+                    Some(READ) if params["address"] == "local://panes/" => {
+                        let text = json!({"text": "half/\nqueue-depth/"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    Some(READ)
+                        if params["address"] == "local://panes/queue-depth/plugin.json"
+                            || params["address"] == "local://panes/half/plugin.json" =>
+                    {
+                        let text = json!({"text": "{\"name\": \"queue-depth\"}"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
+                    Some(READ) if params["address"] == "local://panes/queue-depth/pane.js" => {
+                        let text = json!({"text": "module.exports = {};"});
+                        vec![json!({"jsonrpc": "2.0", "id": id, "result": text})]
+                    }
                     // The host's own words for an address its read does not serve.
                     Some(READ) => {
                         let at = params["address"].as_str().unwrap_or_default();
@@ -339,6 +378,10 @@ mod tests {
                     _ => Vec::new(),
                 };
                 for frame in said {
+                    // A later set comes after the phone has drawn the first, as a put would.
+                    if frame["method"] == FEED {
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
                     writeln!(to, "{frame}").ok()?;
                 }
             }
@@ -368,7 +411,7 @@ mod tests {
         }
     }
 
-    fn until(what: &str, mut done: impl FnMut() -> bool) -> Check {
+    pub(in crate::start::far) fn until(what: &str, mut done: impl FnMut() -> bool) -> Check {
         let began = Instant::now();
         while !done() {
             if began.elapsed() > PATIENCE {
@@ -473,13 +516,13 @@ mod tests {
     }
 
     /// A host that answers only what [`Peer`] answers, what it was asked, and the app's inbox.
-    type Peered = (
+    pub(in crate::start::far) type Peered = (
         Host,
         std::sync::mpsc::Receiver<Value>,
         (Client, yd_core::inbox::Sender, yd_core::inbox::Inbox),
     );
 
-    fn peer() -> Result<Peered, Box<dyn std::error::Error>> {
+    pub(in crate::start::far) fn peer() -> Result<Peered, Box<dyn std::error::Error>> {
         let (heard, said) = channel();
         let (sender, inbox) = inbox(|| {});
         let config = Config {

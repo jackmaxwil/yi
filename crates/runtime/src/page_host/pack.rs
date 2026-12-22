@@ -9,12 +9,6 @@ pub(super) fn packed(data: String) -> String {
     repack(&data).unwrap_or(data)
 }
 
-/// PNG's checksum of a chunk's name and body (CRC-32, reflected, polynomial 0xEDB88320).
-fn crc(bytes: impl Iterator<Item = u8>) -> u32 {
-    let step = |crc: u32, _| (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-    !bytes.fold(!0u32, |crc, byte| (0..8).fold(crc ^ u32::from(byte), step))
-}
-
 fn repack(data: &str) -> Option<String> {
     let png = yi_types::image::strict_base64(data)?;
     let (magic, mut rest) = png.split_at_checked(8)?;
@@ -39,7 +33,7 @@ fn repack(data: &str) -> Option<String> {
             }
             out.extend_from_slice(&u32::try_from(again.len()).ok()?.to_be_bytes());
             out.extend_from_slice(b"IDAT");
-            let sum = crc(b"IDAT".iter().chain(&again).copied());
+            let sum = yi_types::compress::crc32(b"IDAT".iter().chain(&again).copied());
             out.extend_from_slice(&again);
             out.extend_from_slice(&sum.to_be_bytes());
             ended = true;
@@ -61,7 +55,9 @@ mod tests {
             .to_vec();
         chunk.extend_from_slice(name);
         chunk.extend_from_slice(body);
-        chunk.extend_from_slice(&crc(name.iter().chain(body).copied()).to_be_bytes());
+        chunk.extend_from_slice(
+            &yi_types::compress::crc32(name.iter().chain(body).copied()).to_be_bytes(),
+        );
         chunk
     }
 
@@ -86,7 +82,7 @@ mod tests {
     fn a_packed_frame_is_smaller_and_holds_the_same_pixels()
     -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
-            crc(b"IEND".iter().copied()),
+            yi_types::compress::crc32(b"IEND".iter().copied()),
             0xAE42_6082,
             "every PNG's last four bytes"
         );
@@ -109,7 +105,7 @@ mod tests {
         assert_eq!(png.get(37..41), Some(&b"IDAT"[..]));
         let end = png.len().checked_sub(16).ok_or("short")?;
         let idat = png.get(41..end).ok_or("no pixels")?;
-        let sum = crc(b"IDAT".iter().chain(idat).copied()).to_be_bytes();
+        let sum = yi_types::compress::crc32(b"IDAT".iter().chain(idat).copied()).to_be_bytes();
         assert_eq!(
             png.get(end..end + 4),
             Some(&sum[..]),

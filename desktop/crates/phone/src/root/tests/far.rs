@@ -1,7 +1,7 @@
 //! New chat on a far host: a fresh phone knows no folder, so one is typed and the host's own
 //! refusal is shown; a thread's `/new` and Esc reach New chat and the way back from it.
 
-use yd_panes::new_chat::view::{CHOOSE, HOST_FOLDER, PROJECT};
+use yd_panes::new_chat::view::{FOLDERS as MENU, HOST_FOLDER, PROJECT};
 
 use super::*;
 
@@ -65,19 +65,15 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
         .projects();
     assert_eq!(kept, ["/srv/tally"], "a folder used once is kept");
     phone.press(PROJECT)?;
-    let menu = phone
-        .runtime
-        .popup_menu()
-        .ok_or("the chip opened no menu")?;
-    let last = menu.find(CHOOSE).map(|item| item.title().to_owned());
+    let other = format!("{MENU}.other");
     assert_eq!(
-        last.as_deref(),
-        Some("Another folder on studio…"),
+        named(&phone, &other).as_deref(),
+        Some("Other folder on studio…"),
         "the phone's own Files app is not offered as the host's folders"
     );
     // The phone draws its menus in the window: a press off the menu dismisses it.
-    phone.press("window.popup-scrim")?;
-    assert!(!has(&phone, "window.popup-menu"), "the menu went");
+    phone.press(&format!("{MENU}-scrim"))?;
+    assert!(!has(&phone, &other), "the menu went");
 
     phone.press(".composer.send")?;
     phone.until("the session is made", |model| {
@@ -139,28 +135,29 @@ fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
     phone.press("narrow.back")?;
     phone.press("shell.new")?;
     phone.press(PROJECT)?;
-    let menu = phone
-        .runtime
-        .popup_menu()
-        .ok_or("the chip opened no menu")?;
-    let ids: Vec<&str> = menu
-        .entries()
-        .iter()
-        .filter_map(|entry| match entry {
-            rune::PopupEntry::Item(item) => Some(item.id()),
-            _ => None,
-        })
-        .collect();
-    assert!(ids.contains(&"$PROJECT"), "the host's project: {ids:?}");
-    let last = menu.find(CHOOSE).map(|item| item.title().to_owned());
-    assert_eq!(last.as_deref(), Some("Another folder on this Mac…"));
-    phone.runtime.resolve_popup(Some(CHOOSE))?;
+    assert!(
+        has(&phone, &format!("{MENU}.$PROJECT")),
+        "the host's project is offered"
+    );
+    let other = format!("{MENU}.other");
+    assert_eq!(
+        named(&phone, &other).as_deref(),
+        Some("Other folder on this Mac…")
+    );
+    phone.press(&other)?;
     phone.frame();
     assert!(has(&phone, HOST_FOLDER), "a field for a folder on the Mac");
     Ok(())
 }
 
 const FOLDERS: &str = include_str!("../../../../../fixtures/wire/far-folders.jsonl");
+
+/// The spoken name of the element keyed `key`, as a menu row carries its words.
+fn named(phone: &Phone, key: &str) -> Option<String> {
+    let shown = phone.runtime.elements();
+    let found = shown.iter().find(|e| e.key.as_deref() == Some(key));
+    found.and_then(|e| e.label.clone())
+}
 
 /// The text a key's element shows, when it is drawn.
 fn said(phone: &Phone, end: &str) -> Option<String> {

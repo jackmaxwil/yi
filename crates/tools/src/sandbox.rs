@@ -22,31 +22,27 @@ const BASE_POLICY: &str = include_str!("../../../vendor/seatbelt/seatbelt_base_p
 /// put a fake earlier on PATH would otherwise choose the sandbox.
 pub const SEATBELT: &str = "/usr/bin/sandbox-exec";
 
+pub use yi_permission::NetworkPolicy;
+
+/// Public network for auto containment: outbound public traffic and localhost control.
+const PUBLIC_NETWORK_POLICY: &str = "; public network and loopback control\n\
+    (allow network-bind network-inbound (local ip \"localhost:*\"))\n\
+    (allow network-outbound (remote ip \"*:*\"))\n";
+
 /// What a contained command may touch: reads open bar the credential stores, writes confined
 /// to roots a checkpoint can undo, and loopback the only network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sandbox {
     pub writable: Vec<PathBuf>,
     pub deny_read: Vec<PathBuf>,
-    /// Paths inside a writable root that host code runs or reads back (D205).
     pub deny_write: Vec<PathBuf>,
-    /// Directories closed whole to writes, holding the admin dirs and modules a contained process
-    /// would otherwise create under a writable root.
     pub sealed: Vec<Sealed>,
-    /// Stores only the host writes, the session corpus above all (its JSONL is the ledger kept
-    /// rules replay from): denied to writes, save a writable root nested inside one.
     pub host_owned: Vec<PathBuf>,
-    /// Paths reads reach again under a broader denied one, never a denial inside them: a walled
-    /// session's family spills and own transcript, its kernel's dir and board, roots taking writes.
     pub spared: Vec<PathBuf>,
-    /// The `deny_write` entries a wall set, as against git's own files: Linux leaves these out of
-    /// its write grants, where git's are sealed and put back (#2591).
     pub walled: Vec<PathBuf>,
-    /// A session's write scope: its tree and git dirs closed to writes but for what it names.
     pub scope: Option<Scope>,
-    /// The one loopback port a contained process may connect to, the egress proxy's, where a
-    /// launch wall names a loopback address; `None` leaves every loopback port open.
     pub loopback: Option<u16>,
+    pub network: NetworkPolicy,
 }
 
 /// Loopback for every profile (D329). Seatbelt's `localhost` is every address of this host and
@@ -106,6 +102,7 @@ impl Sandbox {
             walled: Vec::new(),
             scope: None,
             loopback: None,
+            network: NetworkPolicy::Off,
         }
     }
 
@@ -295,13 +292,20 @@ impl Sandbox {
                     .to_owned(),
             );
         }
-        match (network, self.loopback) {
-            (false, _) => {}
-            (true, None) => sections.push(NETWORK_POLICY.to_owned()),
-            (true, Some(port)) => sections.push(NETWORK_POLICY.replace(
-                "(remote ip \"localhost:*\")",
-                &format!("(remote ip \"localhost:{port}\")"),
-            )),
+        match (network, self.network, self.loopback) {
+            (false, _, _) => {}
+            (true, NetworkPolicy::Open | NetworkPolicy::Public, _) => {
+                sections.push(PUBLIC_NETWORK_POLICY.to_owned());
+            }
+            (true, NetworkPolicy::Allowlist | NetworkPolicy::Off, None) => {
+                sections.push(NETWORK_POLICY.to_owned());
+            }
+            (true, NetworkPolicy::Allowlist | NetworkPolicy::Off, Some(port)) => {
+                sections.push(NETWORK_POLICY.replace(
+                    "(remote ip \"localhost:*\")",
+                    &format!("(remote ip \"localhost:{port}\")"),
+                ));
+            }
         }
         sections.join("\n")
     }
@@ -564,6 +568,7 @@ fn scrubbed_env() -> Vec<String> {
         .chain(unset)
         .chain(std::iter::once(java_ipv4()))
         .chain(NO_GIT_MAINTENANCE.map(str::to_owned))
+        .chain(std::iter::once("RUSTC_WRAPPER=".to_owned()))
         .collect()
 }
 

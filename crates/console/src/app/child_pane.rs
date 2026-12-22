@@ -47,6 +47,16 @@ impl App {
             return Some((id, session, false));
         }
         self.focus_pane(from);
+        if let Some(PaneContent::Session {
+            chat: Some(chat), ..
+        }) = self
+            .state
+            .panes
+            .get_mut(&from)
+            .map(|pane| &mut pane.content)
+        {
+            chat.app.pin_child(child, true);
+        }
         let _ = self
             .state
             .split_focused_at(ratatui::layout::Direction::Horizontal, 0.5);
@@ -129,6 +139,27 @@ mod tests {
             "the first Enter split beside"
         );
         assert_eq!(app.state.panes.len(), split, "the second Enter reused it");
+        let home_pane = app.state.panes.get(&home).ok_or("the home pane")?;
+        if let PaneContent::Session {
+            chat: Some(chat), ..
+        } = &home_pane.content
+        {
+            assert!(
+                chat.app.is_child_pinned("c1"),
+                "opening a child pane pins it"
+            );
+        }
+        app.state.close_focused_pane();
+        let home_pane = app.state.panes.get(&home).ok_or("the home pane")?;
+        if let PaneContent::Session {
+            chat: Some(chat), ..
+        } = &home_pane.content
+        {
+            assert!(
+                !chat.app.is_child_pinned("c1"),
+                "closing the child pane unpins it"
+            );
+        }
         Ok(())
     }
 }

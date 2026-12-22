@@ -15,15 +15,16 @@ mod safety;
 mod scope;
 pub use browser::{VERSION as BROWSER_VERSION, WEB as BROWSER_WEB, boxed as browser_boxed};
 pub use catastrophic::{
-    CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target, command_reads_alias,
-    command_reads_credentials, credential_stores, denied_file, file_id, git_dirs, identities,
-    is_catastrophic, judge_command_paths, lexical_normalize, lexically_beneath, links,
-    read_is_catastrophic, resolve_links, resolve_target, trunk_of, wraps,
+    CatastrophicContext, Links, OpenHold, ReadGate, Roots, beneath, cd_target,
+    command_reads_above_store, command_reads_alias, command_reads_credentials, credential_stores,
+    denied_file, file_id, git_dirs, identities, is_catastrophic, judge_command_paths,
+    lexical_normalize, lexically_beneath, links, read_is_catastrophic, resolve_links,
+    resolve_target, trunk_of, wraps,
 };
 pub use copies::{same_place, worktrees};
 pub use decide::{
-    Decision, Hold, HoldPattern, HoldSource, PermissionMode, RecoverableBy, ToolCall, decide,
-    mode_fragment,
+    Decision, Hold, HoldPattern, HoldSource, NetworkPolicy, PermissionMode, RecoverableBy,
+    ToolCall, decide, mode_fragment, network_policy, public_address,
 };
 pub use desktop::{drives, source};
 pub use rules::{

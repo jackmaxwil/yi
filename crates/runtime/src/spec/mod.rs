@@ -788,6 +788,7 @@ pub fn prelude_text(text: &str, checker: Option<&str>) -> String {
     let mut out = String::from(
         "A spec is expected before the first write: write `check.py` printing one TAP line per requirement (`ok N - R7 …` / `not ok N - R7 …`, one `R` id per requirement, reading the files the task names), then call `spec freeze` with the requirements, the artifact paths and the command. The freeze runs it on the untouched tree: every f2p requirement must be red there.",
     );
+    out.push_str(" Artifacts must sit under the cwd. A requirement green on the untouched tree is p2p when it must stay green; otherwise tighten the check. After a successful `freeze`, `add` grows the spec and `run` reruns the check; a refused freeze can be fixed and retried.");
     if !lines.is_empty() {
         out.push_str(&format!(
             "\n{} enumerated lines found:\n{}",

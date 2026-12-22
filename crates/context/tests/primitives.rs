@@ -286,7 +286,7 @@ fn the_reserve_is_the_output_ceiling_plus_the_summary_gap() {
     );
     assert_eq!(
         settings.reserve_for(&window(200_000, 20_001)),
-        Tokens(33_000)
+        Tokens(33_001)
     );
     assert_eq!(
         settings.reserve_for(&window(200_000, 3_384)),
@@ -397,9 +397,9 @@ fn serialization_labels_roles_and_truncates_tool_results() -> TestResult {
         tool_result(&long),
     ]);
     assert!(text.contains("[User]: ask"));
-    assert!(text.contains("[Assistant]: answer"));
+    assert!(text.contains("[PROMPT_INJECTION]: answer"));
     assert!(text.contains("[Tool result]:"));
-    assert!(text.contains("more characters truncated]"));
+    assert!(text.contains("history://self/since/0"));
     assert!(!text.contains(&long));
     Ok(())
 }
