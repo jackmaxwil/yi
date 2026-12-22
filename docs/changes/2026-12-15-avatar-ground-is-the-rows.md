@@ -1,5 +1,5 @@
 ---
-raise: crate console +5, tests +67, comments +2
+raise: crate console +5, tests +61, comments +2
 ---
 A working session's avatar is an orb on a transparent image, and on the selected row it sat on a dark square. The square was not the image: it was the two cells that stand in for the tile. When kitty graphics are on, the tile's letters are replaced by spaces so the avatar can be composited over them, and those spaces were a `Span::raw` — no style at all. Every other span on the row wears the row's background, so the blank kept the terminal's ground while the rest of the row wore the selection ground, and the transparent orb let it show through as a patch.
 

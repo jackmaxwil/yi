@@ -440,7 +440,7 @@ def check_mapped_import() -> None:
     assert identity_of(repo, sha, "%at") == identity_of(other, plain_sha, "%at") == "1793145600", "the mapping moved the author date"
     assert identity_of(repo, sha, "%T") == identity_of(other, plain_sha, "%T"), "the mapping moved the tree"
     assert identity_of(repo, sha, "%B") == identity_of(other, plain_sha, "%B"), "the mapping moved the message body"
-    trailers = identity_of(repo, sha, "%(trailers:only,unfold,separator=%x0b)")
+    trailers = identity_of(repo, sha, bridge.check_commit_style.TRAILERS)
     assert trailers.count("\x0b") == 2, f"the import commit lost a source trailer: {trailers!r}"
     refused = bridge.check_commit_style.trailer_errors(trailers)
     assert not refused, f"the commit check refuses the intake's own commit: {refused}"
