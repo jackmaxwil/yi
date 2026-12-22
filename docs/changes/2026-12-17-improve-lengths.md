@@ -1,4 +1,5 @@
 ---
+version: 0.1557.0
 issue: Closes #3124
 shares: #3116 both add one constant block in desktop/crates/core/src/wire/request.rs beside its neighbours
 growth: +228 the improve control's live length and saved default across runtime, ACP, console, TUI and desktop, plus the config-options move out of acp/lib.rs; weighed for deletion the desktop pane's per-pane pick state (replaced by thread state) and the client-side rewriter reset path
