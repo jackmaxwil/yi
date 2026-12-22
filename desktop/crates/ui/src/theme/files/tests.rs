@@ -59,6 +59,11 @@ fn each_built_in_theme_draws_the_values_the_mockup_gives_it() -> Result<(), Box<
             };
             want.set(name, &value)?;
         }
+        // Invariant: Yi Dark draws the mockup's four hues as its sky (2026-12-14, the owner's
+        // round 2b); the mockup's file predates the sky, so this value is the deliberate addition.
+        if drawn.id == ThemeId::new("yi") {
+            want.set("wash.scene", &ThemeValue::Text("yi-dark".into()))?;
+        }
         let got = theme.tokens();
         assert_eq!(
             Tokens {

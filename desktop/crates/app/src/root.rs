@@ -135,6 +135,7 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .on_secondary_press_local(context::press)
         .on_pointer_move_local(peek::moved)
         .on_key(peek::key)
+        .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(body);
     match material(&hub.model.tokens) {
         Some(glass) => root.system_material(glass),
@@ -209,6 +210,10 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     // Invariant: one window looks at the themes folder and asks for the next look's wake;
     // the main one, which polls even while it is closed.
     let themed = win.window == MAIN && yd_ui::theme::files::tick(win, seconds, tx);
+    // The one sky every window shows moves on the main window's clock.
+    if win.window == MAIN {
+        yd_ui::theme::wash::sky::tick(tx);
+    }
     // The same window runs the plugins: their folder is looked at and their timers kept once.
     let scripted = win.window == MAIN && yd_panes::script_pane::pane::tick(win, seconds, tx);
     let asked = win.window == MAIN && windows::single::answer(win);

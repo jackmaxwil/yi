@@ -21,6 +21,8 @@ use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::theme::files::{self, Library, Theme};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, white};
 use yd_ui::theme::scale::{LINE_PICKED, SEMIBOLD};
+use yd_ui::theme::wash::scene::Scene as Sky;
+use yd_ui::theme::wash::scenes;
 use yd_ui::win::{Hub, Win};
 
 use crate::themes::editor;
@@ -102,12 +104,33 @@ const fn choice(label: &'static str, value: &'static str) -> Choice {
     }
 }
 
+const fn sky(scene: Sky) -> Choice {
+    choice(scene.name, scene.id)
+}
+
+/// The built-in themes, then the skies, as the library lists them.
 const BUILT_IN: &[Choice] = &[
     choice("Yi Dark", "yi"),
     choice("Graphite", "graphite"),
     choice("Ink", "ink"),
     choice("Terminal", "terminal"),
     choice("High contrast", "contrast"),
+    sky(scenes::EMBER_SUN),
+    sky(scenes::PRISM_ARC),
+    sky(scenes::GLASS_ORB),
+    sky(scenes::EMBER_LIMB),
+    sky(scenes::BLUE_MOONRISE),
+    sky(scenes::AURORA_RING),
+    sky(scenes::ECLIPSE),
+    sky(scenes::DAWN),
+    sky(scenes::MIST),
+    sky(scenes::MEADOW_DAWN),
+    sky(scenes::AURORA_CURTAIN),
+    sky(scenes::AURORA_ARC),
+    sky(scenes::GREEN_SUN),
+    sky(scenes::OCEAN_SWIRL),
+    sky(scenes::NOIR_SWIRL),
+    sky(scenes::CORAL_SWIRL),
 ];
 const DENSITIES: &[Choice] = &[
     choice("Dense", "dense"),

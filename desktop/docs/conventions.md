@@ -117,7 +117,7 @@ Every colour a view draws is a theme value; `just colours` fails on a colour lit
 | Shadows | `ring.menu`, `ring.card`, `ring.swatch`, `shadow.menu`, `shadow.held`, `shadow.near`, `shadow.tip`, `shadow.button` |
 | Controls | `toggle.knob`, `toggle.off`, `segment.on`, `tab.bar`, `tab.on`, `tab.away`, `slider.track`, `meter.track`, `bar.track`, `bar.quiet`, `tag.fill`, `badge.fill` |
 | Code | `code.breakpoint`, `code.value`, `code.match`, `code.inlay` |
-| Wash | `wash.base`, `wash.from`, `wash.middle`, `wash.to`, `wash.blue`, `wash.teal`, `wash.violet`, `wash.wine`, `wash.edge`, `wash.glow` (strength: the number `wash`) |
+| Wash | `wash.base`, `wash.from`, `wash.middle`, `wash.to`, `wash.blue`, `wash.teal`, `wash.violet`, `wash.wine`, `wash.edge`, `wash.glow` (strength: the number `wash`); `wash.scene` names a sky in `theme::wash::scenes::ALL`, drawn in the wash's place, and a name none has draws the wash |
 | Terminal | `terminal.background`, `terminal.caret_ink` |
 
 ## Tests

@@ -275,6 +275,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
         .on_paste(yd_ui::term::view::paste)
+        .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
         .children(lock::covered(win).then(|| {
             // Over the app, not in its place: the app under it keeps its focus.
@@ -301,6 +302,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let shown = shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
     let orbed = yd_panes::chat::orb::tick(win, tx);
+    yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
     let pushed = push::poll(win, tx);

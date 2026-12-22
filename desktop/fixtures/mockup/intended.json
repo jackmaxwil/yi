@@ -543,5 +543,10 @@
   "pane": "new-chat",
   "string": "Supervised",
   "reason": "the owner, 2026-12-13 (#2965): New chat's permission mode is in the plus menu, as a pane's is, not a chip"
+ },
+ {
+  "pane": "themes",
+  "string": "6 themes",
+  "reason": "the sky themes (#3164) are listed after the mockup's own, so the count is higher"
  }
 ]
