@@ -167,16 +167,20 @@ async fn a_kept_grant_still_applies_after_continue() -> TestResult {
     );
     drop((session, store));
 
-    let (refuse, asks) = answering(AskOutcome::Reject);
-    let (resumed, provider) = held(&project, &project, sandbox, refuse);
+    let (once, asks) = answering(AskOutcome::AllowOnce);
+    let (resumed, provider) = held(&project, &project, sandbox, once);
     resumed.attach_store(repo.open("kept")?)?;
     let ran = turn(&resumed, &provider, &[&touch(&second)]).await?;
     assert!(
         second.exists(),
-        "after --continue the kept grant still applies: {}",
+        "after --continue the kept directory is still open to the sandbox: {}",
         ran[0]
     );
-    assert_eq!(asks.load(Ordering::SeqCst), 0, "and nobody is asked again");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        1,
+        "a new command is still asked"
+    );
     let listing = listed(&resumed);
     assert!(
         listing.contains(&real(&dir.0).display().to_string()),
@@ -632,7 +636,7 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
     let (root, project, sandbox, probe) = workspace("yi-kept-down")?;
     let dir = Probe::new(&probe, "down")?;
     let made = dir.0.join("made");
-    let (asker, asks) = answering(AskOutcome::Reject);
+    let (asker, asks) = answering(AskOutcome::AllowOnce);
     let (session, provider, gate, host) = family_root(&root, &project, sandbox, asker)?;
     let store = support::memory_store("kept-down");
     let grant = yi_permission::write_grant(&real(&dir.0));
@@ -643,6 +647,10 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
         "command".to_owned(),
         Value::from(format!("touch {}", made.display())),
     );
+    let widened = |outcome: &yi_runtime::permission::CallOutcome| match &outcome.containment {
+        yi_runtime::permission::Containment::Contained { widen } => widen.contains(&real(&dir.0)),
+        _ => false,
+    };
     let parent = gate.decide_call(
         "bash",
         yi_tools::ToolKind::Exec,
@@ -652,7 +660,7 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
         None,
     );
     assert!(
-        parent.allowed,
+        parent.allowed && widened(&parent),
         "the parent's grant does not match: {}",
         parent.reason
     );
@@ -664,7 +672,11 @@ async fn a_parents_kept_grant_applies_in_its_child() -> TestResult {
     let finished = || Value::Object(host.status())["members"][0]["state"] == "finished";
     until(|| made.exists() || finished()).await;
     assert!(made.exists(), "the child runs under its parent's grant");
-    assert_eq!(asks.load(Ordering::SeqCst), 0, "and asks nobody");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        2,
+        "each new call is asked once"
+    );
     Ok(())
 }
 

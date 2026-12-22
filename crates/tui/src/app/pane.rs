@@ -1,5 +1,4 @@
 use ratatui::layout::Rect;
-use yi_types::message::Content;
 
 use super::App;
 use crate::render::Chip;
@@ -238,10 +237,8 @@ impl App {
     }
 
     pub fn chip_picture(&self, cell: usize, ordinal: usize) -> Option<(&str, &str)> {
-        match self.history.pictures(cell).get(ordinal)? {
-            Content::Image { data, mime_type } => Some((mime_type, data)),
-            _ => None,
-        }
+        let picture = self.history.pictures(cell).get(ordinal)?;
+        Some((picture.mime.as_str(), picture.data.as_str()))
     }
 
     /// The block the nth chip of `cell` stands for, parsed from the answer once.
