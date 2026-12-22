@@ -34,6 +34,10 @@ pub struct SpawnOutput {
     pub stderr: String,
 }
 
+pub(crate) fn has_placeholder(command: &str) -> bool {
+    command.contains("{{secret:")
+}
+
 impl From<String> for SecretError {
     fn from(value: String) -> Self {
         Self::Refused(value)

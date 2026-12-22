@@ -212,7 +212,9 @@ mod tests {
         let members: Vec<_> = (members.iter())
             .map(|(name, body)| (*name, b'0', "", *body))
             .collect();
-        crate::test_archive::gzip_stored(&crate::test_archive::ustar(&members))
+        Ok(crate::test_archive::gzip(&crate::test_archive::ustar(
+            &members,
+        )))
     }
 
     const BINARY: (&str, &[u8]) = ("tool-2.0/tool", b"#!/bin/sh\necho tool\n");
