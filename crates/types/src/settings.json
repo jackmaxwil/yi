@@ -91,7 +91,7 @@
     "id": "console.sound",
     "label": "Chime",
     "tab": "Interface",
-    "help": "play a short chime when a session finishes or needs you, through the player the platform ships",
+    "help": "play a short chime when a turn you sent from this console ends, through the player the platform ships",
     "kind": {
       "type": "toggle"
     },

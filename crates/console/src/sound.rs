@@ -1,8 +1,7 @@
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-
-use yi_types::event::AgentEvent;
 
 const PING: &[u8] = include_bytes!("../assets/ping.wav");
 
@@ -15,19 +14,23 @@ const PLAYERS: &[(&str, &[&str])] = &[
 
 static CURRENT: Mutex<Option<Child>> = Mutex::new(None);
 
-fn cache_path() -> Option<PathBuf> {
-    let path = std::env::temp_dir().join(format!("yi-ping-{}.wav", PING.len()));
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() == PING.len() as u64) {
-        return Some(path);
+/// Invariant: only a regular file holding [`PING`] is played; anything else there is replaced
+/// by rename, never written through or read.
+fn cached_in(dir: &Path) -> Option<PathBuf> {
+    std::fs::create_dir_all(dir).ok()?;
+    let path = dir.join(format!("ping-{}.wav", PING.len()));
+    let kept = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && meta.len() == PING.len() as u64)
+        && std::fs::read(&path).is_ok_and(|bytes| bytes == PING);
+    if !kept {
+        let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+        let _ = std::fs::remove_file(&staged);
+        std::fs::File::create_new(&staged)
+            .and_then(|mut file| file.write_all(PING))
+            .and_then(|()| std::fs::rename(&staged, &path))
+            .ok()?;
     }
-    std::fs::write(&path, PING).ok()?;
     Some(path)
-}
-
-/// True when the agent has finished its run on this session, which is the moment control is back
-/// with the person reading, watched or not.
-pub fn chime_on_agent_end(sound: bool, event: &AgentEvent) -> bool {
-    sound && matches!(event, AgentEvent::AgentEnd { .. })
 }
 
 /// Plays the finished-turn chime, cutting whatever the last one left running. Silent, without a
@@ -37,7 +40,8 @@ pub fn chime_on_agent_end(sound: bool, event: &AgentEvent) -> bool {
     reason = "the ping is the console's own sound: it runs the player the platform ships, with no tool and no shell in between"
 )]
 pub fn ping() {
-    let Some(path) = cache_path() else {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(path) = home.and_then(|home| cached_in(&home.join(".yi/cache"))) else {
         return;
     };
     let Ok(mut current) = CURRENT.lock() else {
@@ -85,19 +89,34 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_ping_follows_the_agent_ending() {
-        let end = AgentEvent::AgentEnd {
-            messages: Vec::new(),
-            reason: None,
-        };
-        assert!(chime_on_agent_end(true, &end));
+    fn only_a_regular_file_of_the_chime_is_trusted() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("yi-ping-{}", std::process::id()));
+        let path = dir.join(format!("ping-{}.wav", PING.len()));
+        let victim = dir.join("victim");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&victim, b"mine")?;
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(&victim, &path)?;
+        assert_eq!(cached_in(&dir), Some(path.clone()));
+        assert_eq!(std::fs::read(&victim)?, b"mine", "written through the link");
+        assert!(std::fs::symlink_metadata(&path)?.is_file());
+        std::fs::write(&victim, PING)?;
+        std::fs::remove_file(&path)?;
+        std::os::unix::fs::symlink(&victim, &path)?;
+        assert_eq!(cached_in(&dir), Some(path.clone()));
         assert!(
-            !chime_on_agent_end(false, &end),
-            "a silenced console pinged"
+            std::fs::symlink_metadata(&path)?.is_file(),
+            "a link was trusted"
         );
-        for not_end in [AgentEvent::AgentStart, AgentEvent::TurnStart] {
-            assert!(!chime_on_agent_end(true, &not_end), "pinged on {not_end:?}");
-        }
+        std::fs::write(&path, vec![0; PING.len()])?;
+        assert_eq!(cached_in(&dir), Some(path.clone()));
+        assert_eq!(
+            std::fs::read(&path)?,
+            PING,
+            "a same-length stranger was kept"
+        );
+        std::fs::remove_dir_all(&dir)
     }
 }

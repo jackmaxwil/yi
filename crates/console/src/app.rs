@@ -73,6 +73,7 @@ pub struct App {
     notes: NoteQueue,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
+    pub chime: chat::Chime,
     pub hits: Option<crate::render::Hits>,
     /// The live drag over the frame, and the text the last draw read under it.
     pub selection: Option<crate::select::Drag>,
@@ -143,6 +144,7 @@ impl App {
             notes: NoteQueue::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
+            chime: chat::Chime::default(),
             selection: None,
             selected: String::new(),
             flash: None,

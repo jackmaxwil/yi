@@ -57,23 +57,21 @@ const BAND: f64 = 5.0;
 const PAD: f64 = 10.0;
 const FULL: u16 = 255;
 
-pub fn pulse_frame(elapsed_ms: u128) -> char {
+/// The frame showing after `elapsed_ms`, one step per pulse period.
+fn frame_at<T: Copy>(frames: &[T], elapsed_ms: u128) -> Option<T> {
     let step = usize::try_from(elapsed_ms / PULSE_PERIOD_MS).unwrap_or(0);
-    PULSE_FRAMES
-        .get(step % PULSE_FRAMES.len())
-        .copied()
-        .unwrap_or('◆')
+    frames.get(step.checked_rem(frames.len())?).copied()
+}
+
+pub fn pulse_frame(elapsed_ms: u128) -> char {
+    frame_at(&PULSE_FRAMES, elapsed_ms).unwrap_or('◆')
 }
 
 pub const TAB_MARK_FRAMES: [&str; 4] = ["○", "◎", "◉", "◎"];
 
 /// Invariant: OSC 2 stays text-only; its four-frame pulse stays distinct from the kitty orb.
 pub fn tab_title_pulse(elapsed: Duration) -> &'static str {
-    let step = usize::try_from(elapsed.as_millis() / PULSE_PERIOD_MS).unwrap_or(0);
-    TAB_MARK_FRAMES
-        .get(step % TAB_MARK_FRAMES.len())
-        .copied()
-        .unwrap_or("◎")
+    frame_at(&TAB_MARK_FRAMES, elapsed.as_millis()).unwrap_or("◎")
 }
 
 /// What a terminal tab says about the foreground run; the one table the solo TUI and the
@@ -202,7 +200,7 @@ mod tests {
     fn every_working_frame_is_one_cell_wide() {
         for frame in super::TAB_MARK_FRAMES {
             assert_eq!(
-                frame.chars().count(),
+                unicode_width::UnicodeWidthStr::width(frame),
                 1,
                 "a wide frame shifts the label: {frame:?}"
             );

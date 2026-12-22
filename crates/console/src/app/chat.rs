@@ -11,7 +11,8 @@ use yi_tui::app::command_channel;
 use yi_tui::input::handle_terminal_event;
 use yi_tui::{Command, Reply, TuiOptions, UiEvent};
 use yi_types::entry::Entry;
-use yi_types::event::AgentEvent;
+use yi_types::event::{AgentEvent, RunEnd};
+use yi_types::message::AgentMessage;
 use yi_types::subagent::{ChildId, ChildStatus, ChildUpdate};
 
 use super::port::{Config, Decoded, PortRequest, RemotePort, Replay, config_of, decode};
@@ -22,6 +23,14 @@ use crate::layout::PaneId;
 use crate::model::{Chat, PaneContent, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
+
+/// Invariant: the reducer only asks; the terminal loop plays, so a test makes no sound.
+#[derive(Default)]
+pub struct Chime {
+    pub due: bool,
+    /// Prompts and steers typed here and not yet answered, the only runs that chime.
+    waiting: Vec<(SessionId, String, bool)>,
+}
 
 /// A child first heard of at its end (retired before this console saw it run) gets no row;
 /// a full cache gives up its oldest finished row, never the new one.
@@ -234,9 +243,11 @@ impl App {
                     && matches!(*event, AgentEvent::AgentStart | AgentEvent::AgentEnd { .. })
                 {
                     self.state.edged.insert(id.clone());
-                    if crate::sound::chime_on_agent_end(self.state.sound, event.as_ref()) {
-                        crate::sound::ping();
-                    }
+                }
+                if child.is_none()
+                    && let AgentEvent::AgentEnd { messages, reason } = &*event
+                {
+                    self.chime_for(id, messages, *reason == Some(RunEnd::Aborted));
                 }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
@@ -699,27 +710,33 @@ impl App {
                 let blocks = [json!({"type": "text", "text": text})];
                 self.send_prompt(outbound, json!({"sessionId": id, "prompt": blocks}));
             }
-            Command::Steer(text) => self.send_request(
-                outbound,
-                RequestKind::Steer(None),
-                "_yi/steer",
-                json!({"sessionId": id, "text": text}),
-            ),
-            Command::Unsteer(text) => self.send_request(
-                outbound,
-                RequestKind::Steer(Some((session.clone(), text.clone()))),
-                "_yi/unsteer",
-                json!({"sessionId": id, "text": text}),
-            ),
+            Command::Steer(text) => {
+                self.expect_chime(id, &text);
+                let params = json!({"sessionId": id, "text": text});
+                self.send_request(outbound, RequestKind::Steer(None), "_yi/steer", params);
+            }
+            Command::Unsteer(text) => {
+                let taken_back = |(at, said, _): &(SessionId, String, bool)| {
+                    at == session && *said == text
+                };
+                if let Some(at) = self.chime.waiting.iter().rposition(taken_back) {
+                    self.chime.waiting.remove(at);
+                }
+                self.send_request(
+                    outbound,
+                    RequestKind::Steer(Some((session.clone(), text.clone()))),
+                    "_yi/unsteer",
+                    json!({"sessionId": id, "text": text}),
+                );
+            }
             Command::PromptImages(text, images) => {
                 self.send_prompt(outbound, prompt_images_params(id, &text, &images));
             }
-            Command::SteerImages(text, images) => self.send_request(
-                outbound,
-                RequestKind::Steer(None),
-                "_yi/steer",
-                steer_images_params(id, &text, &images),
-            ),
+            Command::SteerImages(text, images) => {
+                self.expect_chime(id, &text);
+                let params = steer_images_params(id, &text, &images);
+                self.send_request(outbound, RequestKind::Steer(None), "_yi/steer", params);
+            }
             Command::Abort | Command::InterruptToSend => self.send_request(
                 outbound,
                 RequestKind::Cancel,
@@ -885,9 +902,37 @@ impl App {
             let (pid, now) = (std::process::id(), yi_types::trace::now_us());
             let id = format!("console-{pid}-{now}-{}", self.next_request);
             params["_meta"] = json!({"yi": {"requestId": id}});
+            if let (Some(session), Some(text)) = (
+                params["sessionId"].as_str(),
+                params["prompt"][0]["text"].as_str(),
+            ) {
+                self.expect_chime(session, text);
+            }
         }
         let kind = RequestKind::Prompt(Resend(params.clone()));
         self.send_request(outbound, kind, "session/prompt", params);
+    }
+
+    fn expect_chime(&mut self, session: &str, text: &str) {
+        let waiting = (SessionId(session.to_owned()), text.to_owned(), false);
+        self.chime.waiting.push(waiting);
+    }
+
+    /// Invariant: a wait outlives one run that did not carry it, since a steer the ending run
+    /// never read opens the next; an aborted run ends its waits without a chime.
+    fn chime_for(&mut self, ended: &SessionId, messages: &[AgentMessage], aborted: bool) {
+        let mut answered = false;
+        self.chime.waiting.retain_mut(|(session, text, missed)| {
+            if session != ended {
+                return true;
+            }
+            let carried = messages.iter().any(|message| {
+                matches!(message, AgentMessage::User { .. }) && message.plain_text() == *text
+            });
+            answered |= carried;
+            !carried && !std::mem::replace(missed, true)
+        });
+        self.chime.due |= self.state.sound && answered && !aborted;
     }
 
     pub(super) fn park_prompts(&mut self) {
@@ -1474,6 +1519,95 @@ mod tests {
             app.state.chat_page.is_none(),
             "a page was opened for the picture"
         );
+        Ok(())
+    }
+
+    fn ended(seq: usize, text: &str, reason: Option<RunEnd>) -> Result<Value, serde_json::Error> {
+        let event = AgentEvent::AgentEnd {
+            messages: vec![AgentMessage::user_input_with_images(text, Vec::new())],
+            reason,
+        };
+        Ok(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {"sessionUpdate": "_yi/event", "seq": seq,
+                           "event": serde_json::to_value(event)?},
+            },
+        }))
+    }
+
+    /// Dies with the chime on every run's end (a tick's, a goal step's, another console's), on
+    /// none, on an Esc-cut run, silent for the steer it sent, or ignoring `console.sound`.
+    #[test]
+    fn a_finished_run_chimes_only_for_a_prompt_typed_here() -> Result<(), serde_json::Error> {
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-chime-no-daemon.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        let prompt = || Command::Prompt("fix it".to_owned());
+        let steer = || Command::Steer("faster".to_owned());
+        let unsteer = Command::Unsteer("faster".to_owned());
+        let aborted = Some(RunEnd::Aborted);
+        for (name, sound, typed, runs) in [
+            (
+                "a prompt",
+                true,
+                vec![prompt()],
+                vec![("fix it", None, true)],
+            ),
+            (
+                "sound off",
+                false,
+                vec![prompt()],
+                vec![("fix it", None, false)],
+            ),
+            (
+                "Esc sends the steer",
+                true,
+                vec![prompt(), steer()],
+                vec![("fix it", aborted.clone(), false), ("faster", None, true)],
+            ),
+            (
+                "a steer taken back",
+                true,
+                vec![prompt(), steer(), unsteer],
+                vec![("faster", None, false)],
+            ),
+            (
+                "behind one tick",
+                true,
+                vec![prompt()],
+                vec![("a tick", None, false), ("fix it", None, true)],
+            ),
+            (
+                "missed twice",
+                true,
+                vec![prompt()],
+                vec![
+                    ("a tick", None, false),
+                    ("a tick", None, false),
+                    ("fix it", None, false),
+                ],
+            ),
+        ] {
+            let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
+            let mut app = App::new("/repo".to_owned(), theme);
+            app.state.sound = sound;
+            let session = SessionId("s1".to_owned());
+            for command in typed {
+                app.send_command(&outbound, &session, command);
+            }
+            for (seq, (ran, reason, want)) in runs.into_iter().enumerate() {
+                let frame = ended(seq + 1, ran, reason)?;
+                app.reduce_client(&outbound, crate::client::ClientEvent::Frame(frame));
+                assert_eq!(
+                    std::mem::take(&mut app.chime.due),
+                    want,
+                    "{name}: run {ran:?}"
+                );
+            }
+        }
         Ok(())
     }
 }

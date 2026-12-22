@@ -442,6 +442,9 @@ fn run_interactive(
         }
         let mut out = std::io::stdout();
         app.flush_osc(&mut out);
+        if std::mem::take(&mut app.chime.due) {
+            sound::ping();
+        }
         if step_frame(app, terminal, &mut scheduler, &mut orb_owners, &mut out).is_err() {
             return 1;
         }
