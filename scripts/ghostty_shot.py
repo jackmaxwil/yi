@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Open a command in a real Ghostty window on macOS and screenshot that window.
 
-    scripts/ghostty_shot.py --title yi-live --out /tmp/live.png -- size 170x50 -- /path/script
+    scripts/ghostty_shot.py --title yi-live --out /tmp/live.png --size 170x50 -- /path/script
 
 Launches /Applications/Ghostty.app/Contents/MacOS/ghostty directly (never `open -na
 Ghostty.app`: a LaunchServices-started instance leaves its /usr/bin/login child spinning at
@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+import tui_see
 
 GHOSTTY = Path("/Applications/Ghostty.app/Contents/MacOS/ghostty")
 SWIFT = r"""
@@ -64,17 +66,19 @@ def main() -> int:
     if not command:
         parser.error("a command to run is required after --")
     cols, rows = args.size.split("x")
-    argv = [str(GHOSTTY), f"--title={args.title}", f"--window-width={cols}",
-            f"--window-height={rows}", "-e", *command]
+    title = f"{args.title} {os.getpid()}"
+    argv = tui_see.terminal_argv("ghostty", cols, rows, command)
+    argv[0] = str(GHOSTTY)
+    argv.insert(1, f"--title={title}")
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # nosemgrep: dangerous-subprocess-use-tainted-env-args Direct argv exec of the chosen command, no shell.
     try:
         deadline = time.time() + args.wait
         wid = 0
         while time.time() < deadline and not wid:
             time.sleep(0.4)
-            wid = window_id(args.title)
+            wid = window_id(title)
         if not wid:
-            print(f"ghostty_shot: no window titled {args.title!r}", file=sys.stderr)
+            print(f"ghostty_shot: no window titled {title!r}", file=sys.stderr)
             return 1
         time.sleep(2.0)
         subprocess.run(["screencapture", "-x", "-l", str(wid), args.out], check=True)
