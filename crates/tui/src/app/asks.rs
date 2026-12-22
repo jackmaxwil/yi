@@ -52,10 +52,7 @@ impl App {
 
     /// The step every live child shares, as the list numbers and names it now.
     pub(crate) fn shared_step(&self) -> Option<(usize, String)> {
-        let live = self
-            .task_order
-            .iter()
-            .filter(|id| !self.committed_tasks.contains(*id));
+        let live = self.task_order.iter();
         let mut steps = live
             .filter_map(|id| self.tasks.get(id))
             .map(|state| state.step.as_deref());
@@ -85,12 +82,21 @@ impl App {
             else {
                 continue;
             };
+            let finished = state.cell.status != TaskStatus::Running;
+            let pinned = self.child_pinned(id);
+            let leaves_in = finished.then(|| {
+                state.grace_until.map_or(std::time::Duration::ZERO, |at| {
+                    at.saturating_duration_since(now)
+                })
+            });
             children.push(crate::roster::Child {
                 cell: &state.cell,
                 elapsed_ms: match state.finished {
                     None => crate::motion::elapsed_ms(state.started, now),
                     Some(_) => state.cell.elapsed_ms,
                 },
+                leaves_in,
+                held: finished && pinned,
             });
         }
         children
@@ -100,20 +106,30 @@ impl App {
         let children = self.roster();
         let (order, rows) = crate::roster::order(&children, pick.filter());
         let ids = order.iter().filter_map(|at| children.get(*at));
-        pick.sync(ids.map(|child| child.cell.child_id.clone()).collect(), rows);
+        let close = children
+            .iter()
+            .any(|child| child.cell.status != TaskStatus::Running);
+        pick.sync(
+            ids.map(|child| child.cell.child_id.clone()).collect(),
+            rows,
+            close,
+        );
     }
 
-    /// Agent mode has work to do once two children share the table; one child is opened outright.
     pub(crate) fn picks_agents(&self) -> bool {
-        let live = self.task_order.iter();
-        let live = live.filter(|id| !self.committed_tasks.contains(*id));
-        self.focused.is_none() && live.count() > 1
+        let finished = self
+            .tasks
+            .values()
+            .any(|state| state.cell.status != TaskStatus::Running);
+        self.focused.is_none() && (self.task_order.len() > 1 || finished)
     }
 
-    /// Enter on a child that asks binds the next draft to its question; on any other it opens it.
     pub(crate) fn act_on_pick(&mut self, act: Option<crate::pick::Act>) {
         match act {
-            Some(crate::pick::Act::Stop(id)) => self.stop_child(&id),
+            Some(crate::pick::Act::Stop(id)) if id != crate::pick::CLOSE => {
+                self.stop_child(&id);
+            }
+            Some(crate::pick::Act::Close) => self.dismiss_finished(),
             Some(crate::pick::Act::Open(id)) => {
                 let asks = self.tasks.get(&id).is_some_and(|state| {
                     let asking = matches!(state.cell.flag, Some(ChildFlag::NeedsYou { .. }));
@@ -126,7 +142,7 @@ impl App {
                     crate::focus::set_focus(self, Some(id));
                 }
             }
-            None => {}
+            Some(crate::pick::Act::Stop(_)) | None => {}
         }
         self.scheduler.request();
     }
