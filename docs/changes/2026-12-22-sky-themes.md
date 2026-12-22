@@ -1,5 +1,7 @@
 ---
 issue: Closes #3164
+shares: #3165 the phone's rustix feature and page answers there, the sky's clock and the Rune pin here; the lines merge cleanly
+shares: #3141 the desktop's language crate there, the Rune pin here; the lines merge cleanly
 ledger~: desktop app | a finished tool row is built once and kept until its call | seventeen themes draw a moving sky in the gradient's place (auroras, eclipses, planet limbs, dawns, eddies and galaxies), painted off the main thread and shared by every window, resting while no Yi window is in front and still under reduced motion; every tier of text keeps its WCAG target over every pixel of each (`theme::wash::tests::every_tier_of_text_keeps_its_contrast_over_every_pixel_of_the_sky`, `theme::wash::tests::a_sky_rests_while_no_window_is_in_front_and_goes_on_from_there`, T0); a finished tool row is built once and kept until its call
 cut: none desktop/Cargo.toml
 ---
