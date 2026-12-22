@@ -1,4 +1,6 @@
 ---
+version: 0.1554.0
+decisions: D909, D910, D911
 ledger~: todo tool + loop coupling | a work call that names none is sent back while a listed item is open | a work call that names none counts toward the running item, gets a `[todo: …]` note once per running item and does not finish it
 ledger~: todo tool + loop coupling | and the environment block; | and the environment block, whose `todos:` line names the running item and the open ids;
 decision: the todo list's live ids ride the environment block's `todos:` line, not the tool schemas | D382 keeps the tool table byte-constant so the cached prefix holds, and the environment block is rendered after the cache marks | restore `header` in environment.rs and delete text::env_line
