@@ -105,9 +105,7 @@ fn trial(
     broker: Option<&PermissionBroker>,
     slot: &Slot,
 ) -> Result<Map<String, Value>, String> {
-    let broker = broker
-        .filter(|broker| !broker.unattended() && broker.can_ask())
-        .ok_or(ALONE)?;
+    let broker = broker.filter(|broker| broker.attended()).ok_or(ALONE)?;
     let source = (slot.source.lock().ok())
         .and_then(|held| held.clone())
         .ok_or(NO_SOURCE)?;
@@ -126,7 +124,7 @@ fn trial(
         stop: None,
         agent: None,
     };
-    if !broker.confirm(&ask).allows() {
+    if !broker.confirm_by_person(&ask).allows() {
         return Err(DECLINED.to_owned());
     }
     let commit = measured.commit;

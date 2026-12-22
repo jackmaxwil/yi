@@ -695,14 +695,12 @@ impl App {
                     let details = details.clone().unwrap_or(Value::Null);
                     let terminate = *terminate == Some(true);
                     self.settle_tool(cell, content, *is_error, details, terminate);
-                    self.commit_finished_tasks();
                 }
                 _ => {}
             }
         }
         self.resume_quiet = false;
         self.saved_at(None, false);
-        self.release_child_rows();
     }
 
     /// The one writer for whatever a port answers, now or later.
@@ -895,6 +893,7 @@ pub fn tick(
     app.poll_suggest(cmd_tx);
     app.poll_quota();
     app.poll_model_picker();
+    app.sweep_finished(app.clock.now());
     app.pacing.receive(events);
     while let Some(ui_event) = app.pacing.held.pop_front() {
         // The end waits behind the reveal, and everything after it waits too, so a tool row

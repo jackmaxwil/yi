@@ -268,6 +268,10 @@ impl PermissionBroker {
         self.unattended || self.mode() != PermissionMode::Ask
     }
 
+    pub(crate) fn attended(&self) -> bool {
+        !self.unattended && self.asker.is_some()
+    }
+
     pub fn with_sandbox(mut self, sandbox: Option<yi_tools::Sandbox>) -> Self {
         self.sandbox = sandbox;
         self

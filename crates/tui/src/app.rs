@@ -145,8 +145,8 @@ pub struct App {
     pub(crate) tool_started: HashMap<String, Instant>,
     pub(crate) tasks: HashMap<String, TaskState>,
     pub(crate) task_order: Vec<String>,
-    pub(crate) committed_tasks: HashSet<String>,
     pub(crate) projection: crate::app::children::ChildProjection,
+    pub(crate) pinned_children: HashSet<String>,
     /// Cards dropped by a reset or the finished-card cap: their late mail stays quiet, and the
     /// roster brings one back only running.
     pub(crate) retired_tasks: HashSet<String>,
@@ -170,6 +170,7 @@ pub struct App {
     pub(crate) mode: TranscriptMode,
     pub(crate) kitty: bool,
     pub(crate) visuals: crate::visual::Visuals,
+    pub(crate) pictures: crate::picture::Pictures,
     pub(crate) title_cover: bool,
     pub(crate) orb_slot: Option<(u16, u16)>,
     /// Where the picker's first model row sits, set by the last paint; the logo slot column.
@@ -220,6 +221,8 @@ pub struct App {
     /// Where the pointer last stood: the row under it lights when its cell can open.
     pub(crate) hover: Option<(u16, u16)>,
     pub(crate) hover_child: Option<String>,
+    pub(crate) hover_close: bool,
+    pub(crate) close_rect: Option<ratatui::layout::Rect>,
 }
 
 mod asks;
@@ -320,7 +323,7 @@ impl App {
             tool_started: HashMap::new(),
             tasks: HashMap::new(),
             task_order: Vec::new(),
-            committed_tasks: HashSet::new(),
+            pinned_children: HashSet::new(),
             projection: crate::app::children::ChildProjection::default(),
             retired_tasks: HashSet::new(),
             dropped_tasks: 0,
@@ -341,6 +344,7 @@ impl App {
             mode: TranscriptMode::default(),
             kitty: false,
             visuals: Default::default(),
+            pictures: Default::default(),
             title_cover: false,
             orb_slot: None,
             logo_rows: None,
@@ -384,6 +388,8 @@ impl App {
             pane_rows: PaneRows::default(),
             hover: None,
             hover_child: None,
+            hover_close: false,
+            close_rect: None,
         };
         app.set_assist(crate::assist::Assist::native(app.options.assist.clone()));
         app.branch = crate::port::git_branch(&app.options.cwd);
@@ -423,6 +429,7 @@ impl App {
 
     pub fn set_kitty(&mut self, kitty: bool) {
         self.kitty = kitty;
+        self.theme.pictures = kitty;
     }
 
     pub fn composer_text(&self) -> String {
@@ -588,7 +595,6 @@ impl App {
                 self.command_cache.clear();
                 self.pen_command_cache = crate::result_paint::CommandCache::default();
                 self.flush_explored();
-                self.release_child_rows();
                 self.commit_turn_footer();
                 self.open_questions();
                 self.scheduler.request();
@@ -897,7 +903,8 @@ pub fn run_tui(
             .min(
                 app.reveal_wake()
                     .min(app.assist_wake())
-                    .min(app.suggest_wake()),
+                    .min(app.suggest_wake())
+                    .min(app.expiry_wake()),
             )
             .min(
                 control

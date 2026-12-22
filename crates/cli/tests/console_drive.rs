@@ -247,7 +247,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
             &dir,
             &socket,
             &root,
-            "wait-frame 8000 !connecting…\nkey alt-b\nkey alt-b\nwait-frame 8000 ⌥b  sidebar\nquit\n",
+            "wait-frame 8000 !connecting…\nkey alt-b\nkey alt-b\nwait-frame 8000 ⌥b sidebar\nquit\n",
             &["--size", "120x34"],
         )?;
         let config = home.join(".yi/config.json");
@@ -272,7 +272,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
             &dir,
             &socket,
             &root,
-            "wait-frame 8000 ⌥b  sidebar\nquit\n",
+            "wait-frame 8000 ⌥b sidebar\nquit\n",
             &[
                 "--size",
                 "120x34",
@@ -282,7 +282,7 @@ fn a_hidden_sidebar_is_still_hidden_in_the_console_opened_next() -> TestResult {
         )?;
         let drawn = frames_text(&frames)?;
         assert!(
-            drawn.contains("⌥b  sidebar"),
+            drawn.contains("⌥b sidebar"),
             "the next console started without the way back:\n{drawn}"
         );
         let railed = drawn.lines().find(|line| {

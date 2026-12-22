@@ -1393,12 +1393,11 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   defaults to `page`. The reveal and `tui.pace` are unchanged.
 - Resize and mode change rebuild scrollback from the transcript; text wraps at width less 2; a
   frame draws only on change.
-- A child commits one `Rule` at admission and one `Rule` per run's end: role and task first, then
-  outcome, elapsed time, tokens, optional cost, `start <child-id>`, and the first result or error
-  line. The full card stays live, while the concise end row replaces the old committed full card.
-  A `spawnedBy` row waits for that antecedent, unresolved references flush at turn or replay
-  settlement, and a late end appends at finish. Entry-zero replay rebuilds the same rows without
-  creating live cards; eviction, resize and every transcript mode preserve them.
+- A child's table sits in the live layer; no child card commits to scrollback. A finished row
+  keeps a deadline from `tui.subagentLingerS` (default 20 s), the header counts down
+  `leaves in Ns` and carries a top-right `✕` that dismisses finished rows early. Focus, hover
+  and the `/agents` popup hold expiry and restart a fresh window; running children never
+  expire. The durable record is the child transcript and the parent's tool result.
 - One row budget, read off the screen's height, sizes reasoning and results. A live thought
   streams its newest rows in a window of rows/4 (4..=12, never shrinking while live) under
   `thinking · <elapsed> · <chars>`, which adds `last N rows · ctrl+o` once the window cuts;
@@ -1588,6 +1587,8 @@ what §18.6 measures: `inherits = "release"`, `opt-level = "z"` (also for
 | `landlock` | — | cli, Linux only | a contained command restricts itself through the kernel's ruleset calls and execs, with no `unsafe` in Yi: `rustix` has no Landlock calls, and doing them by hand needs `syscall` | hand-written syscalls under `#![forbid(unsafe_code)]`: refused; bubblewrap: a setuid or user-namespace helper CI containers lack |
 | `vt100` | — | console (tui: dev) | the terminal pane's screen: a parsed cell grid with attributes, scrollback, DECCKM and bracketed-paste state (#1378) | `alacritty_terminal` (an event loop and a larger tree); a hand-rolled VT parser |
 | `os_info` | host details only; default features off | runtime | reproduce the pinned Codex 0.177.4 public client's OS fields in its user agent, discovered lazily only on Codex traffic | hand-maintained per-platform probes, which would drift from the reference's formatting and fallback behavior |
+| `png` | default features off | tui | decodes a tool-result PNG to box-shrink it to its cell block before the kitty upload | `image`: pulls the whole codec tree; `zune-png`: slower on both benchmark machines |
+
 
 Dev: `vt100`, `proptest` (types, runtime), `rand_core` 0.6 (acp: fixed SPAKE2 scalars for the recorded pairing), `rmcp` with `server`, `transport-io`,
 `macros` (mcp-cli's reference server). Build: `miniz_oxide` (ai, kernel, tui, runtime, compress) packs embedded assets; `two-face`, `syntect` with `dump-create` and `serde_json` (tui) cut bat's grammar set.
