@@ -290,8 +290,8 @@ TUI | `toolcells::a_recorded_sessions_results_fill_their_budgets` (T0)
 TUI | `drive::pressing_a_folded_thought_opens_it_in_place` (T2)
 TUI | `toolcells::a_lone_read_shows_live_as_the_cell_it_commits` (T0)
 TUI | `toolcells::a_source_wider_than_the_row_is_cut_with_an_ellipsis` (T0)
-TUI child cards | `tui_e2e::a_card_lands_under_the_cell_its_record_names` (T0)
-TUI child cards | `tui_e2e::a_card_whose_record_names_no_cell_waits_on_none` (T0)
+TUI child cards | `child_rows::a_finished_child_leaves_when_its_window_expires` (T0)
+TUI child cards | `child_rows::close_finished_keeps_a_running_sibling` (T0)
 TUI child cards | `kernel_cell::a_cell_hands_its_call_id_to_the_kernel` (T0)
 TUI child cards | `roster::two_children_get_a_headline_a_header_and_a_frame_of_one_width` (T0)
 TUI child cards | `roster::past_eight_children_the_calm_ones_become_dots_and_the_count_is_exact` (T0)
@@ -308,7 +308,7 @@ TUI child cards | `child_rows::replay_builds_enriched_and_reduced_legacy_rows` (
 TUI child cards | `child_rows::replayed_rows_match_live_bytes_in_every_mode_and_after_resize` (T0)
 TUI child cards | `child_rows::replayed_rows_reach_a_nonzero_vt100_offset_once` (T0)
 TUI child cards | `child_rows::replay_flushes_an_unresolved_antecedent_at_eof` (T0)
-TUI child cards | `drive::replayed_child_rows_render_in_the_shared_console_reducer` (T0)
+TUI child cards | `drive::a_replayed_finished_child_leaves_no_row` (T0)
 TUI child cards | `child_trail::a_repossession_after_parent_close_journals_that_cause` (T0)
 console right-click menu and pane close mark | `drive::a_right_click_on_a_reply_copies_that_reply`
 console right-click menu and pane close mark | `drive::copy_as_plain_text_drops_the_markdown`
@@ -767,6 +767,15 @@ console notebook pane | `notebook_text::notebook_text_colours_codes_json_and_pat
 openai-codex login | `codex_login::the_login_opens_the_codex_authorize_url_and_exchanges_the_code`
 openai-codex login | `codex_login::a_refresh_keeps_the_account_id_the_response_does_not_repeat`
 openai-codex login | `codex_login::the_codex_login_is_built_in_and_a_user_profile_file_wins`
+openai-codex login | `provider::codex::tests::fixed_headers_match_the_reference_vector_exactly`
+openai-codex login | `provider::codex::tests::conditional_headers_require_real_values_and_are_absent_by_default`
+openai-codex login | `provider::codex::tests::long_identifiers_are_not_truncated`
+openai-codex login | `provider::tests::a_codex_child_stream_uses_its_actual_label`
+openai-codex login | `model_headers::a_response_turn_state_is_captured_and_sent_on_the_next_request`
+openai-codex login | `websocket::tests::handshake_and_frame_roundtrip`
+openai-codex login | `websocket::deflate_tests::inflate_decodes_permessage_deflate_payload`
+openai-codex login | `websocket_parity_tests::deterministic_websocket_headers_match_codex_fixture_exactly`
+openai-codex login | `websocket_parity_tests::websocket_payload_adds_response_create_type_first`
 claude login | `claude_login::a_pasted_code_is_exchanged_as_a_json_body_with_state_and_verifier`
 claude login | `claude_login::a_pasted_state_that_is_not_ours_is_refused_before_any_request`
 claude login | `claude_login::claude_is_built_in_until_a_profile_file_exists_and_anthropic_stays_a_key`
@@ -990,7 +999,33 @@ desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_b
 desktop app | `start::far::tests::a_phone_opens_browser_from_all_and_the_host_opens_the_page` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_phone_shows_the_recorded_machines_screen_in_remote_desktop` (T0, `just check` inside `desktop/`)
 desktop app | `hosts::tests::hosts_lists_the_joined_host_first_with_its_yi_and_its_work` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::shared::tests::a_phone_shows_the_hosts_desktop_language_servers_and_their_cut` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::shared::tests::a_phone_lists_only_the_panels_desktop_on_the_host_has_put` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_lock_turned_off_in_settings_opens_straight_in` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_phone_with_no_passcode_opens_yi` (T0, `just check` inside `desktop/`)
 desktop app | `root::tests::a_failed_check_is_asked_again_once_on_coming_back` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
+desktop app | `root::tests::all::every_panel_the_host_serves_is_a_tile_on_all` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::all::all_reads_the_host_feeds_its_tiles_speak_for` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::all::an_empty_ipython_runs_code_to_start_its_kernel` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::folders::the_folder_chip_opens_an_ios_menu_of_six_folders` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::a_long_draft_grows_new_chats_box_to_two_fifths_of_the_room` (T0, `just check` inside `desktop/`)
+desktop app | `root::tests::hosts_is_the_right_end_of_new_chats_top_row_and_the_lists_heading` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::tests::a_diff_the_host_answered_late_is_asked_again` (T0, `just check` inside `desktop/`)
+desktop app | `client_read::every_role_reads_through_its_own_wall_or_refuses_by_name` (T0, `just check`)
+desktop app | `branch_diff::a_revert_puts_back_the_one_hunk_its_lines_name` (T0, `just check`)
+desktop app | `branch_diff::a_checkouts_branch_merges_into_its_project_folder` (T0, `just check`)
+desktop app | `branch_diff::a_worktree_diff_shows_each_untracked_file_as_new` (T0, `just check`)
+model catalog refresh | `catalog_live::a_model_refreshed_while_the_session_ran_resolves` (T2, `just journeys`; `catalog_refresh::a_miss_on_a_catalog_provider_learns_the_model_once`, T0)
+desktop app | `changes::pane::tests::a_chat_that_made_no_commit_lists_the_folders_recent_ones_as_such` (T0, `just check` inside `desktop/`)
+desktop app | `git::commits::tests::only_a_branchs_commits_past_main_are_ahead` (T0, `just check` inside `desktop/`)
+desktop app | `start::far::plugins::tests::a_plugin_yi_built_on_the_host_is_copied_whole_into_the_phones_folder` (T0, `just check` inside `desktop/`)
+reload tool | `reload::tests::reload_queues_waiting_and_reports_result`
+todo tool + loop coupling | `todo_e2e::the_todo_schema_requires_op` (T0)
+todo tool + loop coupling | `todo_ride::an_unnamed_work_call_gets_one_note_per_running_item` (T0)
+todo tool + loop coupling | `todo_ride::the_todo_field_help_is_constant_and_says_unnamed_does_not_finish` (T0)
+todo tool + loop coupling | `todo_ride::an_answer_closes_the_running_item_only_with_a_held_proof_and_a_clean_summary` (T0)
+todo tool + loop coupling | `todo_ride::an_answer_does_not_close_a_second_open_row_a_drive_row_or_a_red_check` (T0)
+todo tool + loop coupling | `todo_ride::the_environment_todos_line_names_the_running_item_and_open_ids` (T0)
+spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_artifact_rule_and_the_one_shot_freeze` (T0)

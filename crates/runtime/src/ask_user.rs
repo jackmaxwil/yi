@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 pub struct AskUserTool {
     parent: Option<crate::mailbox::ParentLink>,
     unattended: bool,
+    broker: Option<Arc<crate::permission::PermissionBroker>>,
 }
 
 impl AskUserTool {
@@ -16,6 +17,11 @@ impl AskUserTool {
 
     pub fn unattended(mut self, unattended: bool) -> Self {
         self.unattended = unattended;
+        self
+    }
+
+    pub fn with_broker(mut self, broker: Option<Arc<crate::permission::PermissionBroker>>) -> Self {
+        self.broker = broker;
         self
     }
 }
@@ -120,6 +126,20 @@ impl yi_tools::Tool for AskUserTool {
         let Some(text) = question_text(&input) else {
             return yi_tools::error_output("ask_user needs a `question`");
         };
+        let free = self.unattended
+            || self
+                .broker
+                .as_ref()
+                .is_some_and(|broker| broker.unattended());
+        if free {
+            let options = ask_options(input.get("options"));
+            let default = input.get("default").and_then(Value::as_str);
+            let taken = default.or_else(|| options.first().map(|option| option.label));
+            return yi_tools::text_output(format!(
+                "Nobody is attached to answer: {text}\nGo on with {}, and name that assumption in the report.",
+                taken.unwrap_or("your recommendation")
+            ));
+        }
         if let Some(parent) = &self.parent {
             return match parent.ask(&text, &context.cancelled) {
                 Ok(answer) => {
@@ -133,15 +153,6 @@ impl yi_tools::Tool for AskUserTool {
                 Err(refusal) => yi_tools::error_output(refusal),
             };
         }
-        if self.unattended {
-            let options = ask_options(input.get("options"));
-            let default = input.get("default").and_then(Value::as_str);
-            let taken = default.or_else(|| options.first().map(|option| option.label));
-            return yi_tools::text_output(format!(
-                "Nobody is attached to answer: {text}\nGo on with {}, and name that assumption in the report.",
-                taken.unwrap_or("your recommendation")
-            ));
-        }
         let mut output = yi_tools::text_output(format!(
             "Question for the user: {text}\nThe turn ends here; the user's next message is the answer."
         ));
@@ -151,14 +162,52 @@ impl yi_tools::Tool for AskUserTool {
 }
 
 pub fn wire(wiring: &crate::wiring::RuntimeWiring, tools: &mut Vec<Arc<dyn yi_tools::Tool>>) {
-    // Invariant: a question on a root nobody attends would end the run unanswered, so it
-    // returns the default to act on instead; a child's parent always answers.
     let parent = wiring.parent_link.clone();
     let unattended = parent.is_none()
         && wiring
             .broker
             .as_ref()
             .is_some_and(|broker| broker.unattended());
-    let ask = AskUserTool::default().asking(parent).unattended(unattended);
+    let ask = AskUserTool::default()
+        .asking(parent)
+        .unattended(unattended)
+        .with_broker(wiring.broker.clone());
     tools.push(Arc::new(ask));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AskUserTool;
+    use std::sync::Arc;
+    use yi_tools::Tool;
+
+    #[test]
+    fn ask_user_is_non_blocking_in_yolo_and_auto() {
+        for mode in [crate::PermissionMode::Yolo, crate::PermissionMode::Auto] {
+            let (events, _receiver) = tokio::sync::broadcast::channel(4);
+            let broker = Arc::new(crate::permission::PermissionBroker::new(
+                mode,
+                std::env::temp_dir(),
+                Vec::new(),
+                None,
+                events,
+            ));
+            let tool = AskUserTool::default().with_broker(Some(broker));
+            let input = serde_json::json!({
+                "question": "Which base?",
+                "options": ["main", "dev"],
+                "default": "main"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+            let output = tool.execute(input, &yi_tools::ToolContext::new(std::env::temp_dir()));
+            let text = match output.result.content.first() {
+                Some(yi_types::message::Content::Text { text, .. }) => text.clone(),
+                _ => String::new(),
+            };
+            assert_ne!(output.result.terminate, Some(true), "{mode:?}: {text}");
+            assert!(text.contains("Go on with main"), "{mode:?}: {text}");
+        }
+    }
 }

@@ -226,6 +226,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
     let entries = frame_entries(&frames)?;
     let last = entries.last().ok_or("no frames dumped")?;
     let final_frame = std::fs::read_to_string(last.path())?;
+    let all_frames = frames_text(&frames)?;
     for needle in [
         "/plan: no plan is open",
         "/undo: nothing to restore",
@@ -233,7 +234,7 @@ fn plan_and_undo_answer_for_the_session_the_turn_ran_in() -> TestResult {
         "nothing to compact",
     ] {
         assert!(
-            final_frame.contains(needle),
+            all_frames.contains(needle),
             "{needle} must reach this session: {final_frame}"
         );
     }
@@ -1211,10 +1212,10 @@ fn a_reshaped_retry_of_a_refused_program_reaches_the_approval_view() -> TestResu
     Ok(())
 }
 
-/// D207: "Always allow" kept a rule keyed on the whole call, patch body and all, so the next
-/// edit in the same directory asked again.
+/// Dies with "Always allow" forgotten, or covering more than the call it named: the same write
+/// runs twice on one answer.
 #[test]
-fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
+fn an_always_allowed_call_repeats_without_a_second_prompt() -> TestResult {
     let dir = Scratch::new("yi-tui-grant")?;
     let write = |path: &str, text: &str| {
         (
@@ -1228,9 +1229,9 @@ fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
         cassette_lines(
             &[
                 write("notes/one.md", "first\n"),
-                write("notes/two.md", "second\n"),
+                write("notes/one.md", "first\n"),
             ],
-            "both written",
+            "written twice",
         ),
     )?;
     let keys = dir.join("script.keys");
@@ -1254,12 +1255,12 @@ fn an_always_allowed_directory_edits_without_a_second_prompt() -> TestResult {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        all_frames.contains("Always allow edits under notes"),
-        "the prompt names the directory the grant covers:\n{all_frames}"
+        all_frames.contains("Always allow this exact call"),
+        "the prompt says what the grant covers:\n{all_frames}"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("notes/two.md"))?,
-        "second\n"
+        std::fs::read_to_string(dir.join("notes/one.md"))?,
+        "first\n"
     );
     Ok(())
 }

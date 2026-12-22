@@ -57,6 +57,8 @@ pub struct Theme {
     pub run: bool,
     /// Set where html and svg fences draw as pictures (the solo TUI on kitty with Moli).
     pub visuals: bool,
+    /// Set where tool-result pictures draw as kitty placeholders (the console on kitty).
+    pub pictures: bool,
     /// The screen's height, which the [`crate::budget`] sizes thought windows and cards from.
     pub rows: usize,
     /// `theme.callColor`: the code a tool call ran is coloured; off, one tone.
@@ -96,6 +98,7 @@ impl Theme {
             user_bg: None,
             run: false,
             visuals: false,
+            pictures: false,
             rows: 24,
             call_color: true,
             result_color: true,

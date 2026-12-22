@@ -52,9 +52,12 @@ async fn a_pasted_token_is_masked_before_the_model_sees_it() -> Result<(), Box<d
 
 /// Pastes a GitHub token into a session whose user answers the consent ask with `answer`, and
 /// returns the custody the broker recorded for it.
-async fn custody_after(answer: yi_runtime::AskOutcome) -> Result<Custody, Box<dyn Error>> {
+async fn custody_after(
+    mode: yi_runtime::PermissionMode,
+    answer: yi_runtime::AskOutcome,
+) -> Result<Custody, Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!(
-        "yi-secret-consent-{}-{}",
+        "yi-secret-consent-{mode:?}-{}-{}",
         std::process::id(),
         matches!(answer, yi_runtime::AskOutcome::Reject)
     ));
@@ -67,7 +70,7 @@ async fn custody_after(answer: yi_runtime::AskOutcome) -> Result<Custody, Box<dy
     )]);
     let asker: yi_runtime::Asker = Arc::new(move |_ask| answer);
     let broker = Arc::new(yi_runtime::permission::PermissionBroker::new(
-        yi_runtime::PermissionMode::Auto,
+        mode,
         root.clone(),
         Vec::new(),
         Some(asker),
@@ -133,13 +136,21 @@ async fn custody_after(answer: yi_runtime::AskOutcome) -> Result<Custody, Box<dy
 #[tokio::test]
 async fn a_pasted_token_is_spendable_only_after_the_user_says_yes() -> Result<(), Box<dyn Error>> {
     let previous = std::env::var_os("HOME");
-    let denied = custody_after(yi_runtime::AskOutcome::Reject).await?;
-    let granted = custody_after(yi_runtime::AskOutcome::AllowOnce).await?;
+    use yi_runtime::AskOutcome::{AllowOnce, Reject};
+    use yi_runtime::PermissionMode::{Ask, Auto};
+    let denied = custody_after(Ask, Reject).await?;
+    let granted = custody_after(Ask, AllowOnce).await?;
+    let unasked = custody_after(Auto, AllowOnce).await?;
     if let Some(previous) = previous {
         unsafe { std::env::set_var("HOME", previous) };
     }
     assert_eq!(denied, Custody::Never);
     assert_eq!(granted, Custody::Wire);
+    assert_eq!(
+        unasked,
+        Custody::Never,
+        "auto asks nobody, so nobody said yes"
+    );
     Ok(())
 }
 

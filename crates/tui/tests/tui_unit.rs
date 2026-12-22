@@ -1851,7 +1851,6 @@ fn thought_note(line: &str) -> Option<&str> {
 fn antecedent(cell: &Cell) -> Option<&'static str> {
     match cell {
         Cell::Assistant { .. } => Some("a_short_unterminated_thought_still_lands_above_the_answer"),
-        Cell::Agents(_) => Some("an_early_end_waits_for_the_cell_it_was_born_under"),
         Cell::User { .. }
         | Cell::Thought { .. }
         | Cell::Tool(_)
@@ -2426,7 +2425,13 @@ fn a_multibyte_error_never_panics_the_task_cell() -> TestResult {
         outcome: None,
         cost: None,
     };
-    let drawn = yi_tui::roster::cells(std::slice::from_ref(&cell), 120, &theme());
+    let child = yi_tui::roster::Child {
+        cell: &cell,
+        elapsed_ms: cell.elapsed_ms,
+        leaves_in: None,
+        held: false,
+    };
+    let drawn = yi_tui::roster::lines(std::slice::from_ref(&child), 120, &theme());
     let rows: Vec<String> = drawn.iter().map(flat).collect();
     let row = rows
         .iter()

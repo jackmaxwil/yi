@@ -44,6 +44,7 @@ pub const DEF: PaneDef = PaneDef {
     view,
     scenes: scenes::SCENES,
     commands: &[
+        crate::starts::PICK_FILE_COMMAND,
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",

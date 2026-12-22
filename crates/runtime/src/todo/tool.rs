@@ -10,9 +10,9 @@ use super::{Op, Target, TodoError, TodoStore, mirror, text};
 
 pub const NAME: &str = "todo";
 
-pub const DESCRIPTION: &str = "Your task list; the user sees every change live. Create it before multi-step work: set with a checklist (`## Phase`, `- [ ] label`, `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked). Then the list follows your calls: bash, edit, write and ipython each name the item they work on, todo=\"t2\", and the call that finishes it says \"t2 done\"; it is ticked when that call succeeds, and naming a later item closes the one before. Use this tool for set, block, unblock, drop, append, rm, view, and for `done` with evidence when no call proves an item. While a plan is open the plan is the list. Full guide: read(\"yi://tools/todo\").";
+pub const DESCRIPTION: &str = "Your task list; the user sees every change live. Set it before the first changing call with a checklist (`## Phase`, `- [ ] label`, `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked). While an item is open, every bash, edit, write and ipython call names its item, todo=\"t2\", and the call that finishes it says \"t2 done\" (ticked on success; naming a later item closes the one before). This tool moves the rest: start, block, unblock, drop, append, rm, view, and `done` with evidence when no call proves an item. While a plan is open the plan is the list. Full guide: read(\"yi://tools/todo\").";
 
-pub const GUIDE: &str = "Task list; the user sees changes. Before multi-step work, `init` phases or `set` a checklist (`## Phase`, `- [ ] label`; states `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked; two spaces nest). An open plan owns its todos; these ops move only your items. After the list exists, every bash, edit, write and ipython call names the item it works on in its own `todo` argument (`t2`), and the call that finishes the item says `t2 done`: the item is ticked when that call succeeds, with the call as its evidence, and a call that fails or becomes a background job ticks nothing. Naming a later item starts it and closes the one before on its last successful call; `done` on `answer` closes the last. A work call with no `todo` is sent back while an item is open. Ops for the rest: `start` (pending→running, one at a time), `done` with evidence when no call proves the item, `block` on user|external|child or an address with an unblock note, `unblock`, `drop` with a reason, `append` (optionally under a parent), `rm`, `view`. Reminders block on `clock://at <ISO time>`, `clock://in 30m` or `file://<path>` and survive restarts. Repeat with `await rlm.subscribe(\"clock://<cron>\", create={\"label\": ...})` in ipython, never a system scheduler this session cannot see or stop. Labels are verbatim and unique. Batch todo calls with real work. Results end with next: lines to copy. `start check=` sets a row's check once; `done` runs it, closing only on exit 0 with the command as evidence, else leaving the row running with output. No call replaces or blanks it; only `drop` with a reason bypasses a red. After edits the runtime appends a drive row; its `done` needs a quoted line a tool printed and a picture read this request, or `no picture: <surface>` (how: read(\"yi://skills/verify\")).";
+pub const GUIDE: &str = "Task list; the user sees changes. Before multi-step work, `init` phases or `set` a checklist (`## Phase`, `- [ ] label`; states `[>]` running, `[x]` done, `[-]` dropped, `[!]` blocked; two spaces nest). An open plan owns its todos; these ops move only your items. After the list exists, every bash, edit, write and ipython call names the item it works on in its own `todo` argument (`t2`), and the call that finishes the item says `t2 done`: the item is ticked when that call succeeds, with the call as its evidence, and a call that fails or becomes a background job ticks nothing. Naming a later item starts it and closes the one before on its last successful call. `answer` closes the running item only with a held proof, as the only open item, check green or absent, and not under Problem: or Ready:. A work call with no `todo` counts toward the running item and does not finish it, and its result says so; the environment block's `todos:` line names the running item and the open ids. `set` keeps the id of every label it keeps. Ops for the rest: `start` (pending→running, one at a time), `done` with evidence when no call proves the item, `block` on user|external|child or an address with an unblock note, `unblock`, `drop` with a reason, `append` (optionally under a parent), `rm`, `view`. Reminders block on `clock://at <ISO time>`, `clock://in 30m` or `file://<path>` and survive restarts. Repeat with `await rlm.subscribe(\"clock://<cron>\", create={\"label\": ...})` in ipython, never a system scheduler this session cannot see or stop. Labels are verbatim and unique. Batch todo calls with real work. Results end with next: lines to copy. `start check=` sets a row's check once; `done` runs it, closing only on exit 0 with the command as evidence, else leaving the row running with output. No call replaces or blanks it; only `drop` with a reason bypasses a red. After edits the runtime appends a drive row; its `done` needs a quoted line a tool printed and a picture read this request, or `no picture: <surface>` (how: read(\"yi://skills/verify\")).";
 
 const OPS: [&str; 10] = [
     "set", "init", "append", "start", "done", "drop", "block", "unblock", "rm", "view",
@@ -29,35 +29,32 @@ pub(crate) fn wants_own_fault_hint(on: &BlockedOn, has_ask: bool) -> bool {
 pub fn schema() -> Value {
     json!({
         "type": "object",
+        "required": ["op"],
         "properties": {
-            "op": {"type": "string", "enum": OPS, "description": "done/drop/rm also take a phase, or nothing for all"},
+            "op": {"type": "string", "enum": OPS, "description": "required: the move; done/drop/rm also take a phase, or nothing for all"},
             "list": {"type": "string", "description": "set: the checklist; trailing `user://<n>` tokens on a row cite the user messages it serves"},
             "phases": {"type": "array", "items": {"type": "object"}, "description": "init: [{name, items: [label]}]"},
             "items": {"type": "array", "items": {"type": "string"}, "description": "init (flat, one phase) or append: labels to add"},
             "phase": {"type": "string", "description": "append: the phase (created if missing); done/drop/rm: every item in it"},
             "under": {"type": "string", "description": "append: the parent label the items nest under"},
-            "id": {"type": "string", "description": "start/done/drop/block/unblock/rm: the item's id, e.g. t3; or use label"},
+            "id": {"type": "string", "description": "the id from the todos line, e.g. t3; or use label"},
             "label": {"type": "string", "description": "start/done/drop/block/unblock/rm: the item, verbatim"},
-            "check": {"type": "string", "description": "start: a command `done` runs; the row is closed only when it exits 0, and a check is never replaced once set"},
-            "evidence": {"type": "string", "description": "done: the command in backticks and the output line that proves it"},
+            "check": {"type": "string", "description": "start: a command done runs; closed only on exit 0; never replaced"},
+            "evidence": {"type": "string", "description": "done: required unless the row has a check; the command in backticks and the output line that proves it"},
             "reason": {"type": "string", "description": "drop: why the item no longer applies"},
-            "on": {"type": "string", "description": "block: who it waits on: user, external, child, or an address: `clock://at <ISO time>`, `exec://<command>?every=30s`, `file://<path>`, `channel://<name>`; the first message matching `filter` unblocks it"},
+            "on": {"type": "string", "description": "block: who it waits on: user, external, child, or an address: `clock://at <ISO time>`, `exec://<command>?every=30s`, `file://<path>`, `channel://<name>`; the first `filter` match unblocks"},
             "filter": {"type": "string", "description": "block: `key=value&…` matched exactly, or a substring; `ok=true` waits for an exec to pass"},
-            "watch": {"type": "object", "description": "block: durable watcher {probe, every?, success?, fail?, fail_probe?, progress?, stall?, timeout?}; polls with zero LLM tokens across hours/disconnects and wakes with evidence"},
+            "watch": {"type": "object", "description": "block: durable watcher {probe, every?, success?, fail?, fail_probe?, progress?, stall?, timeout?}"},
             "note": {"type": "string", "description": "block: what would unblock it"},
             "options": {"type": "array", "items": {"type": "object"}, "description": "block on user: 3 to 5 answers [{id, label, preview?}] the user picks one of by number, id or label; a preview is light, at most 2048 bytes"},
-            "touched": {"type": "integer", "description": "optional: the touched counter you last saw; on a stale value the call is applied to the list as it is now, and a set keeps every row it left out, so a user edit is never overwritten"}
+            "touched": {"type": "integer", "description": "the touched counter you last saw; a stale value still applies, and a set keeps unnamed rows"}
         }
     })
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArgError {
-    #[error(
-        "op is required; legal ops are {}; a full call looks like {}",
-        OPS.join(", "),
-        example("done")
-    )]
+    #[error("op is required; a full call looks like {}", example("done"))]
     NoOp,
     #[error(
         "unknown op {got:?}; legal ops are {}; a full call looks like {}",

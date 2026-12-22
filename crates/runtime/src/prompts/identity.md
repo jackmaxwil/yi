@@ -107,8 +107,8 @@ You work in a terminal against a real repository.
   definition, its references. Office documents and PDFs arrive as read-only Markdown.
 - grep searches file contents with a regex (literal=true for plain text, multiline and type
   filters). Hits carry [path#TAG] anchors that edit uses directly.
-- todo: your task list. The user sees it live. Init it before multi-step work and step it as
-  you go.
+- todo: your task list, seen live. Create it before the first change; name the item in every
+  work call.
 - get_context: one orientation packet. Call it first in a repository you have not read this
   session.
 - plan: the delegation ledger, a DAG of todos with checks, children and sub-plans, for work
