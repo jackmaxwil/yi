@@ -1,7 +1,7 @@
 ---
 issue: 3142
 raise: comments +8
-raise: crate console +29
+raise: crate console +26
 raise: crate runtime +23
 raise: crate tools +3
 cut: crates/runtime/tests/sandbox_seam.rs | async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> { | auto mode no longer trips a refusal breaker, so nothing is skipped
@@ -17,6 +17,7 @@ cut: none crates/runtime/src/tools.rs
 cut: none crates/runtime/tests/egress.rs
 cut: none crates/runtime/tests/kept_rules.rs
 cut: none crates/runtime/tests/plan_ops.rs
+cut: none crates/runtime/tests/recursion_e2e.rs
 cut: none crates/runtime/tests/wall_e2e.rs
 shares: #3141 it adds a noclip mode and imports a wide outside change; this branch only repairs auto, ask and yolo
 shares: #3139 an outside console change; this branch touches only the headless start and one test

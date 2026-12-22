@@ -694,7 +694,8 @@ fn settle_opening(
     restart: Option<&Restart>,
 ) {
     let until = Instant::now() + Duration::from_secs(2);
-    while app.opening() && Instant::now() < until {
+    while Instant::now() < until && (app.state.link == Link::Connecting || !app.pending.is_empty())
+    {
         drain_headless(app, outbound, events, restart);
         std::thread::sleep(Duration::from_millis(2));
     }
