@@ -731,7 +731,7 @@ impl ToolAdapter {
             let guide = (args.get("path").and_then(Value::as_str))
                 .is_some_and(|path| path.starts_with("yi://"));
             // On the host, or in the secrets broker's own sandbox, the command text is the only wall left (#1001).
-            let on_host = command.contains("{{secret:")
+            let on_host = crate::secret::has_placeholder(&command)
                 || context.sandbox.is_none() && context.container.is_none();
             if let Some(denial) = (walls_apply && on_host)
                 .then(|| walled_root_refusal(&command, &walled_roots, &spared, &context.cwd))

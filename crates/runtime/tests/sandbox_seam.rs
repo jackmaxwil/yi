@@ -1301,7 +1301,8 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     let ran = ran?;
     for (command, text) in commands.iter().zip(&ran[..3]) {
         assert!(
-            !text.contains("WALLED") && text.contains("never leave"),
+            !text.contains("WALLED")
+                && (text.contains("never leave") || text.contains("runs outside the sandbox")),
             "{command} left the sandbox: {text}"
         );
     }

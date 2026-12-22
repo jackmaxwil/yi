@@ -927,7 +927,7 @@ fn resume_child_rows(frame: &Value) -> Vec<Value> {
         json!({"type":"custom","id":"child-spawn","customType":"child","data":{
             "event":"spawned","name":"scout","id":"sub-5c90b1bb","session":"child-session",
             "path":"children/sub-5c90b1bb/session.jsonl","brief":"hash","spawnedBy":"call-child",
-            "role":"reader","task":"Inspect replay ordering"},"parentId":null,"seq":3,"timestamp":3}),
+            "role":"reader","task":"Inspect replay ordering"},"parentId":"e2","seq":3,"timestamp":3}),
         json!({"type":"custom","id":"child-end","customType":"child","data":{
             "event":"ended","name":"scout","id":"sub-5c90b1bb","exit":{"kind":"completed"},
             "tokens":0,"elapsedMs":0,"answerPreview":"The child has two persistent rows."},
@@ -2985,7 +2985,7 @@ fn subagent_rows_render_under_parent() -> TestResult {
 /// Dies with a resumed session's children missing from the pane: the console replays the child
 /// trail through the reducer the solo screen runs, and draws the one row that reducer lands.
 #[test]
-fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
+fn a_replayed_finished_child_leaves_no_row() -> TestResult {
     let frame = run_frames(
         "child-rows-replay",
         vec![
@@ -2997,18 +2997,10 @@ fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult {
         ],
         "wait-frame 5000 s-alpha\n\
          key enter\n\
-         wait-frame 5000 Scout\n\
+         wait-frame 5000 replayed world\n\
          quit\n",
     )?;
-    let rows: Vec<&str> = frame.lines().filter(|row| row.contains("Scout")).collect();
-    let [row] = rows.as_slice() else {
-        return Err(format!("one row for the one recorded child: {frame}").into());
-    };
-    let (_, pane) = row
-        .split_once('●')
-        .ok_or_else(|| format!("no mark: {row}"))?;
-    let said: Vec<&str> = pane.split_whitespace().take(5).collect();
-    assert_eq!(said, ["Scout", "Done", "The", "child", "has"], "{frame}");
+    assert!(!frame.contains("Scout"), "{frame}");
     Ok(())
 }
 

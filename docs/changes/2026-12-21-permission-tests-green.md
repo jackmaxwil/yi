@@ -2,7 +2,7 @@
 issue: 3142
 raise: comments +8
 raise: crate console +26
-raise: crate runtime +23
+raise: crate runtime +27
 raise: crate tools +3
 cut: crates/runtime/tests/sandbox_seam.rs | async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> { | auto mode no longer trips a refusal breaker, so nothing is skipped
 cut: crates/runtime/tests/session_faux.rs | async fn a_classifier_with_no_mode_set_approves_by_default() -> Result<(), Box<dyn Error>> { | no classifier judges a tool call in auto mode
@@ -40,6 +40,7 @@ The tests that still described the old permission rules now describe the ones D9
 - `yi gate` answers as the tool call would: a read-only command runs unasked in ask and auto.
 - Releasing a lane no longer hangs on a Mac whose open-file limit is unlimited: `lsof` closes every descriptor up to that limit first, so it now starts under a limit of 1024.
 - A headless console starts its script once the daemon has answered its hello and the first session list. A script's first key could arrive before the link was up, so console tests failed on a busy machine.
+- Two tests main broke or flaked on: a replayed helper that had finished has no row since D908, and the turn-state header test closed its server on an unread request.
 - `reload` has its row in the wall table and in the client's tool list.
 
 One test ran `rm -rf ~/.ssh` for real once yolo stopped refusing it. It now names a path that cannot exist and runs in the modes that refuse.
