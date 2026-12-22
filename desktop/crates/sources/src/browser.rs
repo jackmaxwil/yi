@@ -23,14 +23,17 @@ pub use yd_core::feed::WEB as FEED;
 
 /// How often an open page is read while no command comes: a frame at most this late.
 const TICK: Duration = Duration::from_millis(16);
-/// Device pixels per CSS pixel: frames come at the Mac's own density.
-pub const SCALE: u32 = 2;
+/// Device pixels a CSS pixel is drawn at, at least and at most: a window that opened on a plain
+/// display is moved to a sharp one with no new size, and an iPhone has three.
+const SHARP: std::ops::RangeInclusive<u32> = 2..=3;
 /// The page size before the surface says its own, in CSS pixels.
 const FIRST_SIZE: (u32, u32) = (800, 600);
 /// The widths `web.width` takes, in CSS pixels.
 const WIDTHS: std::ops::RangeInclusive<u32> = 200..=4_096;
 /// An address, a note or a failure from the page is cut to this many characters.
 const MAX_TEXT: usize = 2_048;
+/// How long after a press a page may still move the keyboard to a field it opened.
+const SETTLES: Duration = Duration::from_secs(1);
 /// Back steps kept per tab; a page that rewrites its own address would grow history forever.
 const MAX_HISTORY: usize = 100;
 
@@ -45,18 +48,11 @@ pub trait Page {
     fn text(&mut self, text: &str);
     fn mouse(&mut self, input: &MouseInput);
     fn key(&mut self, input: &KeyInput);
-    /// A call outside Page, Input and Emulation, under the caller's number. False when the
-    /// link carries none, as Yi's does not yet: its router sends only its own calls.
-    fn call(&mut self, _id: u64, _method: &str, _params: serde_json::Value) -> bool {
-        false
-    }
-    /// The answers to [`Page::call`] that came since the last look.
-    fn answers(&mut self) -> Vec<Answer> {
-        Vec::new()
-    }
+    /// Asks design mode's question; its [`Update::Answer`] comes back under the number given.
+    fn ask(&mut self, args: &serde_json::Map<String, serde_json::Value>) -> u64;
 }
 
-/// The answer to one [`Page::call`]: its number, and the result or what Chrome refused with.
+/// The answer to one [`Page::ask`]: its number, and the result or what the engine refused with.
 pub type Answer = (u64, Result<serde_json::Value, String>);
 
 impl Page for Browser {
@@ -83,6 +79,9 @@ impl Page for Browser {
     }
     fn key(&mut self, input: &KeyInput) {
         self.router.key(input);
+    }
+    fn ask(&mut self, args: &serde_json::Map<String, serde_json::Value>) -> u64 {
+        self.router.ask(args)
     }
 }
 
@@ -288,6 +287,8 @@ struct Tab {
     failed: Option<String>,
     note: Option<String>,
     width: Option<u32>,
+    /// Whether a text field of the page has the keyboard, which a phone raises its own for.
+    typing: bool,
 }
 
 impl Tab {
@@ -336,6 +337,7 @@ impl Tab {
             .text("can_back", flag(self.at > 0))
             .text("can_forward", flag(forward))
             .text("loading", flag(self.asked.is_some()))
+            .text("typing", flag(self.typing))
             .text("note", self.note.clone().unwrap_or_default())
     }
 }
@@ -345,14 +347,15 @@ impl Tab {
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let chrome = Chrome::installed();
     let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
-    serve(launch, |_: Vec<u8>| Ok(()), out, cmds)
+    serve(launch, |_, _| Ok(()), || 0, out, cmds)
 }
 
 /// One page for one feed instance. Chrome starts on the first address and is killed and reaped
 /// when `cmds` closes or says `Close`. `show` gets each frame's PNG and says why it drew none.
 pub fn serve<P: Page>(
     mut launch: impl FnMut(&str, (u32, u32), u32) -> Result<P, Missing>,
-    mut show: impl FnMut(Vec<u8>) -> Result<(), String>,
+    mut show: impl FnMut(Vec<u8>, u32) -> Result<(), String>,
+    glass: impl Fn() -> u32,
     out: FeedTx,
     cmds: Receiver<SourceCmd>,
 ) -> Result<(), Closed> {
@@ -361,6 +364,7 @@ pub fn serve<P: Page>(
     let mut sent: Option<Row> = None;
     let mut pointer = Held::default();
     let mut design = Design::default();
+    let (mut field, mut tapped) = (None::<u64>, None::<Instant>);
     out.send(FeedEvent::Status(FeedStatus::Empty))?;
     loop {
         let cmd = match &page {
@@ -381,6 +385,12 @@ pub fn serve<P: Page>(
             }
             None => size,
         };
+        // As sharp as the pixels the page is shown across.
+        let sharp = |wide: u32| {
+            let wide = wide.max(1);
+            let across = glass().saturating_add(wide / 2) / wide;
+            across.clamp(*SHARP.start(), *SHARP.end())
+        };
         match cmd {
             None => {}
             Some(SourceCmd::Close) => {
@@ -400,7 +410,11 @@ pub fn serve<P: Page>(
                 tab.asked = Some(Instant::now());
                 match page.as_mut() {
                     Some(page) => page.navigate(&url),
-                    None => match launch(&url, viewport(size, tab.width), SCALE) {
+                    None => match launch(
+                        &url,
+                        viewport(size, tab.width),
+                        sharp(viewport(size, tab.width).0),
+                    ) {
                         Ok(started) => {
                             page = Some(started);
                             out.send(FeedEvent::Status(FeedStatus::Live))?;
@@ -414,11 +428,10 @@ pub fn serve<P: Page>(
                 }
             }
             Some(SourceCmd::Run(run)) if Design::owns(run.command) => {
-                if let Some(open) = page.as_mut() {
-                    pointer.css = viewport(size, tab.width);
-                    for event in design.ask(open, &run, |x, y| pointer.page(x, y)) {
-                        out.send(event)?;
-                    }
+                if let Some(open) = page.as_mut()
+                    && let Some(refused) = design.ask(open, &run)
+                {
+                    out.send(refused)?;
                 }
             }
             Some(SourceCmd::Run(Run { command, text, .. })) => {
@@ -434,7 +447,8 @@ pub fn serve<P: Page>(
                 } else if command == web::WIDTH {
                     let wide = text.as_deref().and_then(|t| t.trim().parse::<u32>().ok());
                     tab.width = wide.filter(|w| WIDTHS.contains(w));
-                    open.resize(viewport(size, tab.width), SCALE);
+                    let size = viewport(size, tab.width);
+                    open.resize(size, sharp(size.0));
                 }
             }
             Some(SourceCmd::Refresh) => {
@@ -446,13 +460,24 @@ pub fn serve<P: Page>(
             Some(SourceCmd::Resize { cols, rows }) => {
                 size = (u32::from(cols).max(1), u32::from(rows).max(1));
                 if let Some(open) = page.as_mut() {
-                    open.resize(viewport(size, tab.width), SCALE);
+                    let size = viewport(size, tab.width);
+                    open.resize(size, sharp(size.0));
                 }
             }
             Some(SourceCmd::Screen(input)) => {
                 if let Some(open) = page.as_mut() {
-                    pointer.css = viewport(size, tab.width);
+                    let released = matches!(
+                        input,
+                        ScreenInput::Pointer {
+                            phase: Pointer::Release,
+                            ..
+                        }
+                    );
                     pointer.send(open, input);
+                    if released {
+                        tapped = Some(Instant::now());
+                        field = Some(ask_field(open));
+                    }
                 }
             }
             Some(
@@ -469,12 +494,13 @@ pub fn serve<P: Page>(
             sent = upsert(&out, &tab, instance, sent)?;
             continue;
         };
-        let mut frame = None;
+        let (mut frame, mut answers) = (None, Vec::new());
         for update in open.poll() {
             match update {
                 Update::Frame(data) => frame = Some(data),
                 Update::Url(url) => {
                     tab.landed(cut(&url));
+                    tab.typing = false;
                     for event in design.landed() {
                         out.send(event)?;
                     }
@@ -484,7 +510,14 @@ pub fn serve<P: Page>(
                     tab.failed = Some(cut(&why));
                 }
                 Update::Skipped(why) | Update::PageError(why) => tab.note = Some(cut(&why)),
-                Update::Answer(..) => {}
+                Update::Answer(id, answer) if field == Some(id) => {
+                    field = None;
+                    let on = answer
+                        .ok()
+                        .and_then(|a| a.pointer("/result/value/field")?.as_bool());
+                    tab.typing = on == Some(true);
+                }
+                Update::Answer(id, answer) => answers.push((id, answer)),
                 Update::Failed(why) => {
                     page = None;
                     out.send(FeedEvent::Status(FeedStatus::Error(cut(&why))))?;
@@ -498,17 +531,23 @@ pub fn serve<P: Page>(
         } else {
             Vec::new()
         };
-        let answers = page.as_mut().map(Page::answers).unwrap_or_default();
-        for event in gone
-            .into_iter()
-            .chain(design.heard(answers, tab.url(), pointer.ratio()))
-        {
+        for event in gone.into_iter().chain(design.heard(answers, tab.url())) {
             out.send(event)?;
+        }
+        // A page drawn again may have moved the element that is picked.
+        if let Some(open) = page.as_mut() {
+            design.look(open, frame.is_some());
         }
         if let Some(data) = frame {
             let png = decoded(&data).map_err(|why| why.to_string());
-            pointer.picture = png.as_deref().ok().and_then(sides).or(pointer.picture);
-            if let Err(why) = png.and_then(&mut show) {
+            if let Some(open) = page.as_mut() {
+                // A page may focus its field a moment after the tap, or let go of it by itself.
+                let recent = tapped.is_some_and(|at| at.elapsed() < SETTLES);
+                if field.is_none() && (tab.typing || recent) {
+                    field = Some(ask_field(open));
+                }
+            }
+            if let Err(why) = png.and_then(|png| show(png, viewport(size, tab.width).0)) {
                 tab.note = Some(cut(&format!("a frame was skipped: {why}")));
             }
         }
@@ -516,6 +555,14 @@ pub fn serve<P: Page>(
     }
     drop(page);
     Ok(())
+}
+
+/// Asks the page whether a text field of it has the keyboard.
+fn ask_field(page: &mut impl Page) -> u64 {
+    page.ask(&serde_json::Map::from_iter([(
+        "op".to_owned(),
+        "field".into(),
+    )]))
 }
 
 /// Sends the page's row when it changed since the last one sent.
@@ -545,44 +592,14 @@ pub fn encoded(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The width and height a frame's header gives, when it has one: a PNG's, or a JPEG's from
-/// its first frame segment.
-fn sides(frame: &[u8]) -> Option<(u32, u32)> {
-    let jpeg = frame.starts_with(&[0xFF, 0xD8]);
-    let kind = if jpeg { "image/jpeg" } else { "image/png" };
-    yi_types::image::image_side(kind, frame).filter(|(wide, high)| *wide > 0 && *high > 0)
-}
-
-/// Where the pointer is on the page and whether its button is down, and the two sizes a
-/// point is turned by: the last picture's pixels and the page's CSS pixels.
+/// Where the pointer is on the page, in its CSS pixels, and whether its button is down.
 #[derive(Debug, Default)]
 struct Held {
     at: (u32, u32),
     down: bool,
-    picture: Option<(u32, u32)>,
-    css: (u32, u32),
 }
 
 impl Held {
-    /// A point of the picture as a point of the page: frames can come at the CSS size or at
-    /// the device's, so the ratio is read from the last frame.
-    fn page(&self, x: u32, y: u32) -> (u32, u32) {
-        let Some((pw, ph)) = self.picture else {
-            return (x, y);
-        };
-        let turn = |v: u32, css: u32, picture: u32| {
-            let scaled = u64::from(v).saturating_mul(u64::from(css)) / u64::from(picture.max(1));
-            u32::try_from(scaled).unwrap_or(u32::MAX)
-        };
-        (turn(x, self.css.0, pw), turn(y, self.css.1, ph))
-    }
-
-    /// How many picture pixels one CSS pixel is; one before the first frame.
-    fn ratio(&self) -> f64 {
-        let wide = self.picture.map_or(self.css.0, |(wide, _)| wide);
-        f64::from(wide.max(1)) / f64::from(self.css.0.max(1))
-    }
-
     fn mouse(&self, kind: MouseKind, left: bool, buttons: u8) -> MouseInput {
         MouseInput {
             kind,
@@ -606,7 +623,7 @@ impl Held {
     fn send(&mut self, page: &mut impl Page, input: ScreenInput) {
         match input {
             ScreenInput::Pointer { phase, x, y } => {
-                self.at = self.page(x, y);
+                self.at = (x, y);
                 let said = match phase {
                     Pointer::Press => {
                         self.down = true;

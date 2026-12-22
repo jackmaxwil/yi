@@ -477,8 +477,12 @@ impl Running {
             let chrome = Chrome::installed();
             let launch = move |url: &str, size, scale| chrome.launch(url, size, scale);
             // The frame is decoded here, on the source's thread, into the pane's own picture.
-            let show = move |png: Vec<u8>| screen.push_picture(&png).map_err(|why| why.to_string());
-            builder.spawn(move || browser::serve(launch, show, out, rx).ok())
+            let laid = screen.clone();
+            let show = move |png: Vec<u8>, points| {
+                let shown = screen.push_page(&png, points);
+                shown.map_err(|why| why.to_string())
+            };
+            builder.spawn(move || browser::serve(launch, show, || laid.glass(), out, rx).ok())
         } else if feed.source == REMOTE.source {
             let screen = self.page(feed).ok_or("no pane shows this screen")?;
             let show = move |w, h, rgba| screen.push(w, h, rgba).map_err(|why| why.to_string());

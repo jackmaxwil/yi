@@ -411,6 +411,34 @@ fn a_recorded_page_note_and_a_phones_inputs_read_as_their_types() -> Result<(), 
     Ok(())
 }
 
+/// Dies with a pick's question or its answer renamed on either side: the phone then never learns
+/// what it pressed. The answer is the pinned page engine's own, as its journey printed it.
+#[test]
+fn a_recorded_pick_is_what_its_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, PageInput};
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp");
+    let text = std::fs::read_to_string(dir.join("page/page-v2.jsonl"))?;
+    let frames = text.lines().map(serde_json::from_str::<Value>);
+    let frames = frames.collect::<Result<Vec<_>, _>>()?;
+    let [ask, found, gone] = frames.as_slice() else {
+        return Err("three frames".into());
+    };
+    let asked: AcpPageInputParams = serde_json::from_value(ask["params"].clone())?;
+    let Some(PageInput::Ask { id: 1, args }) = &asked.input else {
+        return Err(format!("read as {:?}", asked.input).into());
+    };
+    assert_eq!(args.get("op"), Some(&Value::from("at")));
+    assert_eq!(serde_json::to_value(&asked)?, ask["params"]);
+    for (frame, id, answered) in [(found, 1, true), (gone, 2, false)] {
+        let note: AcpPageNote = serde_json::from_value(frame["params"].clone())?;
+        assert_eq!(serde_json::to_value(&note)?, frame["params"]);
+        let answer = note.answer.ok_or("no answer")?;
+        assert_eq!((answer.id, answer.result.is_some()), (id, answered));
+        assert_eq!(answer.error.is_some(), !answered);
+    }
+    Ok(())
+}
+
 /// Dies with a `_yi/pty_*` key renamed on either side of a far terminal: each recorded request
 /// is what [`AcpPtyParams`] writes, each open's result and each output frame keeps its body.
 #[test]

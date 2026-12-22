@@ -14,14 +14,17 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::row::Row;
 use yd_ui::chrome::tabs::{Tab, Tabs};
+use yd_ui::grid_view::view::narrow;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::screen::input::Input;
-use yd_ui::screen::surface::{Mark, Screen, marks, surface};
+use yd_ui::screen::surface::{Mark, Screen, marks, measured, surface};
+use yd_ui::theme::look::{colour, white};
+use yd_ui::theme::scale;
 use yd_ui::win::{Win, dispatch};
 
 use super::bar::{SWITCH_FROM, bar, note};
-use crate::design::handles;
+use crate::design::{handles, pane as design};
 pub use sample::Sample;
 use yd_ui::states::status::{Status, view as state_view};
 
@@ -156,24 +159,44 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let wide = cx
         .layout_size(&key)
         .is_some_and(|size| size[0] >= SWITCH_FROM);
-    let design = handles::layer(pane, cx, &key, &state.screen);
+    let over = handles::layer(pane, cx, &key, &state.screen);
+    let window = pane.model().grid.home_of(pane.pane);
+    let small = window.is_some_and(|window| narrow::of(pane.hub, window).is_some());
+    let zoom = if small { scale::zoom(tokens) } else { 1.0 };
+    let designing = design::mode(pane.hub).is_some_and(|mode| mode.on);
     let row = page(pane, FEED);
     let status = pane.model().tables.get(FEED).map(|t| t.status());
     let id = pane.pane;
+    let typing = scale::HIT.of(tokens) > 0.0
+        && !designing
+        && row.and_then(|row| row.words("typing")) == Some("yes");
+    let on = move |win: &mut Win, input: Input| {
+        // The page is as wide as it is on the glass, not as the zoomed view counts it.
+        let input = match input {
+            Input::Resized { width, height } => Input::Resized {
+                width: (width as f32 * zoom).round() as u32,
+                height: (height as f32 * zoom).round() as u32,
+            },
+            input => input,
+        };
+        if let Some(input) = handles::took(win, input) {
+            send(win, id, FEED, input);
+        }
+    };
+    let none = |status: Status| {
+        // Measured with no page yet, so the first one opens at the pane's size and not at a guess.
+        let at = col()
+            .key(format!("{key}.none"))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0);
+        measured(at, &state.screen, on).child(state_view(pane, &key, &status, &WORDS))
+    };
     let body = match (status, row, &state.sample) {
-        (Some(FeedStatus::Error(why)), _, None) => {
-            state_view(pane, &key, &Status::Error(why.clone()), &WORDS)
-        }
-        (Some(FeedStatus::Offline), None, None) => {
-            state_view(pane, &key, &Status::Offline(None), &WORDS)
-        }
-        (_, None, None) => state_view(pane, &key, &Status::Empty, &WORDS),
+        (Some(FeedStatus::Error(why)), _, None) => none(Status::Error(why.clone())),
+        (Some(FeedStatus::Offline), None, None) => none(Status::Offline(None)),
+        (_, None, None) => none(Status::Empty),
         _ => {
-            let on = move |win: &mut Win, input: Input| {
-                if let Some(input) = handles::took(win, input) {
-                    send(win, id, FEED, input);
-                }
-            };
             let words = state.sample.as_ref().map(|s| sample::page(s, &key));
             el().w_full()
                 .grow(1.0)
@@ -182,7 +205,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .child(surface(&format!("{key}.page"), &state.screen, on))
                 .children(words.map(|w| w.absolute(0.0, 0.0)))
                 .child(marks(tokens, &state.screen, &state.marks).absolute(0.0, 0.0))
-                .children(design)
+                .children(over)
+                // Invariant: iOS raises its keyboard only for an input-method caret, unseen here.
+                .children(typing.then(|| {
+                    let caret = el().key(format!("{key}.typing")).absolute(0.0, 0.0);
+                    caret.size(1.0, 1.0).ime_cursor()
+                }))
         }
     };
     let said_line = state
@@ -194,7 +222,15 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(bar(pane, &key, row, wide))
+        .child(bar(pane, &key, row, wide, small))
         .children(note(tokens, &key, said_line))
         .child(body)
+        .children((small && designing).then(|| {
+            let line = colour(white(tokens.inner_lines));
+            let under = col().key(format!("{key}.design-under")).w_full();
+            let under = under.grow(1.0).min_h(0.0);
+            under
+                .border_sides([1.0, 0.0, 0.0, 0.0], line)
+                .child(design::values(pane))
+        }))
 }

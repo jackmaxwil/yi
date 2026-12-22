@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use yi_browser::{Browser, BrowserEngine, Update};
-use yi_types::acp_page::{AcpPageInputParams, AcpPageNote, AcpPageOpenParams, MAX_HTML, PageInput};
+use yi_types::acp_page::{
+    AcpPageInputParams, AcpPageNote, AcpPageOpenParams, MAX_HTML, PageAnswer, PageInput,
+};
 use yi_types::cdp::{KeyInput, MouseButton, MouseInput, MouseKind};
 
 use crate::fetch::Resolver;
@@ -36,6 +38,8 @@ const SETTLED: Duration = Duration::from_secs(1);
 const ATTACH: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(16);
 const SIDES: std::ops::RangeInclusive<u32> = 200..=2_048;
+/// Device pixels a CSS pixel may be drawn at; an iPhone has three.
+const SHARPEST: u32 = 3;
 
 /// One frame on its way to the watcher.
 #[derive(Debug, PartialEq, Eq)]
@@ -114,7 +118,8 @@ impl Flow {
 /// What the page loop asks of a browser: Yi's own, or a test's stand-in.
 trait Drive {
     fn poll(&mut self) -> Vec<Update>;
-    fn apply(&mut self, input: &PageInput) -> Result<(), String>;
+    /// Carries out `input`; a question gives back the id its answer comes under.
+    fn apply(&mut self, input: &PageInput) -> Result<Option<u64>, String>;
     /// Paints a frame of the page as it stands, for a watcher that has none.
     fn repaint(&mut self);
     /// Requests of the page's that the wall refused since the last look.
@@ -167,8 +172,9 @@ impl Drive for Browser {
         self.router.lossy();
     }
 
-    fn apply(&mut self, input: &PageInput) -> Result<(), String> {
+    fn apply(&mut self, input: &PageInput) -> Result<Option<u64>, String> {
         match input {
+            PageInput::Ask { args, .. } => return Ok(Some(self.router.ask(args))),
             PageInput::Tap { x, y } => {
                 let at = (*x, *y);
                 self.router
@@ -198,13 +204,13 @@ impl Drive for Browser {
                 scale,
             } => {
                 let size = (side(Some(*width), 390), side(Some(*height), 700));
-                self.router.resize(size, (*scale).clamp(1, 2));
+                self.router.resize(size, (*scale).clamp(1, SHARPEST));
             }
             PageInput::Other => {
                 return Err("this host does not know that kind of page input".to_owned());
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -253,6 +259,8 @@ fn serve(
     // Inputs the engine had been sent before the frames now read from it were painted.
     let mut written = 0u64;
     let mut away: Option<Instant> = None;
+    // The device's number for each question the engine has not answered, by the engine's own.
+    let mut asked = BTreeMap::new();
     // Requests the wall refused in this page view, when the last one was, and whether it was said.
     let (mut blocked, mut blocked_at, mut blocked_said) = (0u64, Instant::now(), false);
     let frame = |sent: Sent| {
@@ -314,7 +322,15 @@ fn serve(
                         _ => None,
                     };
                     match refused.map_or_else(|| page.apply(&input), Err) {
-                        Ok(()) => after = after.saturating_add(1),
+                        Ok(raw) => {
+                            after = after.saturating_add(1);
+                            if let (Some(raw), PageInput::Ask { id, .. }) = (raw, &input) {
+                                asked.insert(raw, *id);
+                            }
+                            if asked.len() > INPUTS {
+                                asked.pop_first();
+                            }
+                        }
                         Err(why) => say(why),
                     }
                 }
@@ -355,7 +371,25 @@ fn serve(
                     say(why);
                 }
                 Update::Failed(why) => break 'open Some(why),
-                Update::Answer(..) => {}
+                Update::Answer(raw, answer) => {
+                    let Some(id) = asked.remove(&raw) else {
+                        continue;
+                    };
+                    let (result, error) = match answer {
+                        Ok(result) => (Some(result), None),
+                        Err(why) => (None, Some(cut(&why))),
+                    };
+                    let answer = PageAnswer {
+                        id,
+                        result,
+                        error,
+                        ..PageAnswer::default()
+                    };
+                    tell(AcpPageNote {
+                        answer: Some(answer),
+                        ..blank.clone()
+                    });
+                }
             }
         }
         written = after;
@@ -694,7 +728,7 @@ fn launch(
     let engine = BrowserEngine::default();
     let program = crate::browser_host::program(engine, home)?;
     let size = (side(ask.width, 390), side(ask.height, 700));
-    let scale = ask.scale.unwrap_or(1).clamp(1, 2);
+    let scale = ask.scale.unwrap_or(1).clamp(1, SHARPEST);
     let profile = yi_browser::profile_dir();
     let mut browser = Browser::launch_with(
         shim,
@@ -708,6 +742,9 @@ fn launch(
         &[],
     )
     .map_err(|error| format!("page: {} did not start: {error}", program.display()))?;
+    if ask.phone {
+        browser.router.phone();
+    }
     // Every request the page makes is judged as its own address was; a local file is never one.
     let wall = Arc::clone(judge);
     browser.gate(Arc::new(move |address: &str| {

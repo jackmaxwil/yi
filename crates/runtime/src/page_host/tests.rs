@@ -34,12 +34,20 @@ impl Drive for Fake {
         self.updates.try_iter().collect()
     }
 
-    fn apply(&mut self, input: &PageInput) -> Result<(), String> {
+    fn apply(&mut self, input: &PageInput) -> Result<Option<u64>, String> {
         let _stalled = self.stalled.lock();
         if *input == PageInput::Other {
             return Err("this host does not know that kind of page input".to_owned());
         }
-        self.applied.send(input.clone()).map_err(|e| e.to_string())
+        self.applied
+            .send(input.clone())
+            .map_err(|e| e.to_string())?;
+        // The engine numbers its own calls: a question is never known by the device's number.
+        let raw = |id: u64| id.saturating_add(40);
+        Ok(match input {
+            PageInput::Ask { id, .. } => Some(raw(*id)),
+            _ => None,
+        })
     }
 
     fn repaint(&mut self) {
@@ -663,6 +671,37 @@ fn a_page_with_no_room_for_input_still_hears_its_device_left() -> TestResult {
     Ok(())
 }
 
+/// Dies with a pick's answer lost, sent under the engine's number, or said to a device that
+/// never asked: the phone then shows no element, or another question's.
+#[test]
+fn a_question_is_answered_under_the_devices_own_number() -> TestResult {
+    let page = opened(&Arc::default(), "phone", 1)?;
+    let ask = |id| PageInput::Ask {
+        id,
+        args: serde_json::Map::new(),
+    };
+    page.input(None, Some(ask(7)))?;
+    page.input(None, Some(ask(8)))?;
+    for _ in 0..2 {
+        page.applied.recv_timeout(WAIT)?;
+    }
+    let found = serde_json::json!({"result": {"value": {"name": "p.é"}}});
+    page.updates
+        .send(Update::Answer(99, Ok(serde_json::json!("not asked"))))?;
+    page.updates.send(Update::Answer(48, Err("gone".into())))?;
+    page.updates.send(Update::Answer(47, Ok(found.clone())))?;
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        let answer = page.notes.recv_timeout(WAIT)?.answer.ok_or("no answer")?;
+        said.push((answer.id, answer.result, answer.error));
+    }
+    assert_eq!(
+        said,
+        [(8, None, Some("gone".to_owned())), (7, Some(found), None)]
+    );
+    Ok(())
+}
+
 /// A link held to [`RATE`] and [`LATENCY`]: each message leaves once the ones before it have,
 /// takes its bytes' time, and lands a latency later.
 fn held<T: Send + 'static>(deliver: impl Fn(T) + Send + 'static) -> Sender<(usize, T)> {
@@ -952,3 +991,4 @@ fn a_walled_address_inside_an_allowed_page_is_never_asked_for() -> TestResult {
 }
 
 mod jpeg;
+mod real;

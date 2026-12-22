@@ -49,7 +49,7 @@ pub struct Fit {
     pub per: f32,
 }
 
-/// The element of `row` over a picture of `picture` pixels fitted to a surface of `surface`
+/// The element of `row` over a page of `picture` points fitted to a surface of `surface`
 /// points. None before the first picture, and for a row whose numbers do not read.
 pub fn fit(row: &Row, picture: (u32, u32), surface: [f32; 2]) -> Option<Fit> {
     let points = scale(picture, surface[0], surface[1])?;
@@ -60,10 +60,9 @@ pub fn fit(row: &Row, picture: (u32, u32), surface: [f32; 2]) -> Option<Fit> {
             .filter(|n| n.is_finite())
     };
     let at = |cell: &str| Some(number(cell)? * points);
-    let ratio = number("ratio").filter(|ratio| *ratio > 0.0)?;
     Some(Fit {
         rect: [at("x")?, at("y")?, at("w")?, at("h")?],
-        per: points * ratio,
+        per: points,
     })
 }
 
@@ -149,12 +148,12 @@ fn guide(
 }
 
 /// The design box over the page of the web pane keyed `key`: none while design mode is off,
-/// before an element is picked, or before the page has a picture.
+/// while the next press picks, before an element is picked, or before the page has a picture.
 pub fn layer(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, screen: &Screen) -> Option<El> {
     // Invariant: the read is made on every run, found or not, or it answers a run late.
     let surface = cx.layout_size(&format!("{key}.page"));
     let tokens = pane.tokens();
-    mode(pane.hub).filter(|mode| mode.on)?;
+    mode(pane.hub).filter(|mode| mode.on && !mode.picking)?;
     let row = element(pane.model())?;
     let Fit { rect, per } = fit(row, screen.size()?, surface?)?;
     let word = |cell: &str| row.words(cell).unwrap_or_default();
@@ -234,7 +233,7 @@ pub fn layer(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, screen: &Screen) ->
 }
 
 /// What design mode does with the page's input: off, it is the page's; on, a press picks
-/// when a pick is wanted, the size passes, and the rest is held back (scroll in Browse).
+/// when a pick is wanted, the size and a scroll pass, and the rest is held back.
 pub fn took(win: &mut Win, input: Input) -> Option<Input> {
     let (on, picking) = {
         let hub = win.hub.try_borrow().ok()?;
@@ -244,18 +243,14 @@ pub fn took(win: &mut Win, input: Input) -> Option<Input> {
         return Some(input);
     }
     match input {
-        Input::Resized { .. } => Some(input),
+        // A scroll is where the pointer last was, so the moves that say where pass with it.
+        Input::Resized { .. } | Input::Move(_) | Input::Wheel { .. } => Some(input),
         Input::Press(at) if picking => {
             set(win, |mode| mode.picking = false);
             ask(win, AT, Some(format!("{},{}", at.x, at.y)));
             None
         }
-        Input::Press(_)
-        | Input::Move(_)
-        | Input::Release(_)
-        | Input::Wheel { .. }
-        | Input::Text(_)
-        | Input::Key(_) => None,
+        Input::Press(_) | Input::Release(_) | Input::Text(_) | Input::Key(_) => None,
     }
 }
 

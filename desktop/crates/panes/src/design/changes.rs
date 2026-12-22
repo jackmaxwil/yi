@@ -110,7 +110,10 @@ pub fn prompt(changes: &[Change]) -> String {
         if under != Some(change.number) {
             under = Some(change.number);
             let (name, page, source) = (&change.element, &change.page, &change.source);
-            text.push_str(&format!("\n{name} on {page}, drawn at {source}\n"));
+            let source = Some(source).filter(|source| lines(source, None).is_some());
+            let drawn = source.map(|source| format!(", drawn at {source}"));
+            let drawn = drawn.unwrap_or_default();
+            text.push_str(&format!("\n{name} on {page}{drawn}\n"));
         }
         let (noun, was, now) = (change.property.noun(), &change.was, &change.now);
         let line = match change.property {
