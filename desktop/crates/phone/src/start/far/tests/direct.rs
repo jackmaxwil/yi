@@ -2,10 +2,13 @@
 //! shape is too large to record, answers in the host's own spelling.
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::mpsc::sync_channel;
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use yd_core::command::table::Run;
+use yd_core::command::tools::changes::MERGE;
 use yd_core::feed::{CHANGES, FILES, FeedStatus, SourceCmd};
 use yd_core::ids::ThreadId;
 use yd_core::inbox::{Inbox, Sender, inbox};
@@ -18,7 +21,8 @@ use yd_core::wire::request::BranchDiff;
 use super::super::diff::{renamed, rows, unquoted};
 use super::super::{changes, files, walk};
 use super::{
-    CHANGES_RECORDED, Check, FILES_RECORDED, Host, PATIENCE, asked, changes_project, matches_git,
+    CHANGES_RECORDED, Check, FILES_RECORDED, Host, PATIENCE, asked, changes_project, find,
+    matches_git,
 };
 use crate::start::far;
 
@@ -188,6 +192,92 @@ fn an_untracked_count_the_host_cut_is_shown_as_a_floor() -> Check {
     tree["untracked"] = Value::from(0);
     let uncounted = "with uncommitted edits · untracked files not counted";
     assert_eq!(commit(&tree).as_deref(), Some(uncounted));
+    Ok(())
+}
+
+/// Dies with an untracked file the host sends as a new-file patch shown as "not shown", or with
+/// its lines missing from the project's counts.
+#[test]
+fn an_untracked_file_the_host_sends_as_a_patch_is_a_change_row() -> Check {
+    let (at, mut tree) = recorded_tree("untracked")?;
+    tree["untracked"] = Value::from(1);
+    let was: u64 = rows(&at, &dto(&tree)?)
+        .first()
+        .and_then(|repo| repo.words("added"))
+        .ok_or("no added total")?
+        .parse()?;
+    let patch = "diff --git a/loose.txt b/loose.txt\nnew file mode 100644\nindex 0000000..3e5b3a1\n--- /dev/null\n+++ b/loose.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+    tree["untrackedPatch"] = Value::from(patch);
+    let shown = rows(&at, &dto(&tree)?);
+    let row = shown
+        .iter()
+        .find(|row| row.words("path") == Some("loose.txt"))
+        .ok_or("no untracked row")?;
+    assert_eq!(row.words("status"), Some("A"));
+    assert_eq!(row.words("added"), Some("2"));
+    assert_eq!(row.words("removed"), Some("0"));
+    let repo = shown.first().ok_or("no repo row")?;
+    assert_eq!(
+        repo.words("added").ok_or("no added")?.parse::<u64>()?,
+        was.saturating_add(2),
+        "the project's added lines"
+    );
+    let held = "with uncommitted edits · 1 untracked file shown";
+    assert_eq!(repo.words("commit"), Some(held));
+    Ok(())
+}
+
+/// Dies when the phone puts a hunk back on its own, when its merge row is not the host's dry
+/// plan, or when merging does not ask the host for one.
+#[test]
+fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
+    let at = changes_project("verbs")?;
+    let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
+    let hunk = "@@ -1 +1 @@".to_owned();
+    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?
+        .with(
+            "_yi/revert_hunk",
+            json!({"path": "src/main.rs", "hunk": hunk}),
+            json!({}),
+        )
+        .with("_yi/merge", json!({"dry": true}), json!({"plan": plan}))
+        .with(
+            "_yi/merge",
+            json!({"dry": false}),
+            json!({"plan": plan, "said": "Merged yi/0f3e into main in /p: 3 files."}),
+        );
+    let mut joined = joined(&host)?;
+    let (tx, rx) = sync_channel(8);
+    tx.send(SourceCmd::Root(at.clone()))?;
+    tx.send(SourceCmd::Revert {
+        file: PathBuf::from("src/main.rs"),
+        hunk: hunk.clone(),
+    })?;
+    tx.send(SourceCmd::Run(Run::new(MERGE)))?;
+    drop(tx);
+    changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
+    joined.inbox.drain(&mut joined.model);
+    let heard = host.heard();
+    let revert = heard
+        .iter()
+        .find(|call| call["method"] == "_yi/revert_hunk")
+        .ok_or("the host's revert was not asked")?;
+    assert_eq!(revert["params"]["path"], Value::from("src/main.rs"));
+    assert_eq!(revert["params"]["hunk"], Value::from(hunk));
+    assert!(
+        heard
+            .iter()
+            .any(|call| call["method"] == "_yi/merge" && call["params"]["dry"] == false),
+        "the host's merge was not asked"
+    );
+    let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
+    assert_eq!(merge.words("base"), Some("main"));
+    assert_eq!(merge.words("branch"), Some("yi/0f3e"));
+    assert_eq!(merge.words("done"), Some("1"));
+    assert_eq!(
+        merge.words("said"),
+        Some("Merged yi/0f3e into main in /p: 3 files.")
+    );
     Ok(())
 }
 

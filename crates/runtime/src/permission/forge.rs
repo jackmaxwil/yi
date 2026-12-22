@@ -57,7 +57,7 @@ impl PermissionBroker {
         else {
             return decision;
         };
-        if self.mode() == yi_permission::PermissionMode::Yolo
+        if self.mode() != yi_permission::PermissionMode::Ask
             || matches!(decision, Decision::Deny { .. })
         {
             return decision;
@@ -81,7 +81,7 @@ impl PermissionBroker {
     /// followed the recipe would leave with it.
     pub(super) fn host_recipe(&self, command: Option<&str>) -> Option<CallOutcome> {
         let command = command?;
-        if self.mode() == yi_permission::PermissionMode::Yolo
+        if self.mode() != yi_permission::PermissionMode::Ask
             || self.sandbox.is_none()
             || self.kept_inside()
         {
@@ -124,12 +124,6 @@ impl PermissionBroker {
             stop: None,
             agent: None,
         };
-        if self.mode() == yi_permission::PermissionMode::Auto {
-            return Some(self.auto_agent(
-                description,
-                "restore every pin to the trunk on origin and a clean state, then retry.",
-            ));
-        }
         let (outcome, _classifier) = self.confirm_judged(&ask, None);
         Some(match outcome {
             AskOutcome::Reject => self.denied(description),

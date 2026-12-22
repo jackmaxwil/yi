@@ -11,6 +11,9 @@ use crate::session::{AgentSession, EnvironmentFn};
 use crate::subagent::SubagentHost;
 use crate::wiring::RuntimeWiring;
 
+mod merge;
+pub use merge::merge;
+
 const PROBE: Duration = Duration::from_secs(5);
 
 type Summary = Option<(String, usize, usize)>;
@@ -166,6 +169,11 @@ fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::Bra
         None,
     );
     let untracked_cut = untracked.as_ref().map_or(true, |out| out.truncated);
+    let untracked_patch = untracked
+        .as_ref()
+        .ok()
+        .filter(|_| worktree)
+        .map(|out| new_files(root, &out.stdout, cap));
     Some(yi_types::lane::BranchDiff {
         base: base.chars().take(8).collect(),
         files,
@@ -175,7 +183,100 @@ fn diffed(root: &Path, cap: usize, worktree: bool) -> Option<yi_types::lane::Bra
         numstat_z: z("--numstat"),
         name_status_z: z("--name-status"),
         untracked_cut,
+        untracked_patch,
     })
+}
+
+/// The files `listed` names as new-file patches against nothing, as `git diff` writes one; a
+/// file holding a NUL is named binary. Past `cap` bytes it ends on a whole file with a `[…]` row.
+fn new_files(root: &Path, listed: &str, cap: usize) -> String {
+    let names: Vec<&str> = listed.lines().filter(|name| !name.is_empty()).collect();
+    let mut out = String::new();
+    for (shown, name) in names.iter().enumerate() {
+        match new_file(root, name, cap.saturating_sub(out.len())) {
+            Some(one) if out.len().saturating_add(one.len()) <= cap => out.push_str(&one),
+            _ => {
+                out.push_str(&format!(
+                    "[… {shown} of {} untracked files shown: the patch cap is {cap} bytes; `git status` in the folder lists the rest]\n",
+                    names.len()
+                ));
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn new_file(root: &Path, name: &str, remaining: usize) -> Option<String> {
+    let head = format!("diff --git a/{name} b/{name}\nnew file mode 100644\n");
+    let path = root.join(name);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) => return Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    };
+    if !meta.is_file() {
+        return Some(format!(
+            "{head}[… b/{name} is not a regular file, so it was not read]\n"
+        ));
+    }
+    if meta.len() > remaining as u64 {
+        return None;
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) if bytes.contains(&0) => Some(format!(
+            "{head}Binary files /dev/null and b/{name} differ\n"
+        )),
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            let added: String = lines.iter().map(|line| format!("+{line}\n")).collect();
+            let at = format!("@@ -0,0 +1,{} @@\n", lines.len());
+            Some(format!("{head}--- /dev/null\n+++ b/{name}\n{at}{added}"))
+        }
+        Err(error) => Some(format!("{head}[… b/{name} was not read: {error}]\n")),
+    }
+}
+
+/// Puts back the hunk of `path`'s change against the base whose lines are `shown`, in the
+/// working tree; a hunk that changed since is refused, and a new file is never deleted.
+pub fn revert_hunk(root: &Path, path: &str, shown: &str) -> Result<(), String> {
+    let git = |args: &[&str]| crate::lane::capture(root, "git", args, PROBE);
+    let trunk = crate::lane::hostgit::trunk(root);
+    let base = git(&["merge-base", "HEAD", &format!("origin/{trunk}")])
+        .or_else(|_| git(&["merge-base", "HEAD", trunk.as_str()]))?;
+    let patch = git(&["diff", "--no-color", base.trim(), "--", path])?;
+    if patch.lines().any(|line| line == "--- /dev/null") {
+        return Err("a new file has no earlier version to put back".to_owned());
+    }
+    let one = (0..)
+        .map_while(|n| hunk(&patch, n))
+        .find(|one| hunk_lines(one) == shown)
+        .ok_or("the hunk changed since it was shown; nothing was put back")?;
+    crate::lane::hostgit::git_fed(root, &["apply", "-R", "--whitespace=nowarn"], &one, None)
+        .map(drop)
+        .map_err(|why| format!("the hunk was not put back: {why}"))
+}
+
+/// The file header of `patch` with its `n`th hunk alone.
+fn hunk(patch: &str, n: usize) -> Option<String> {
+    let (head, hunks) = patch.split_once("\n@@")?;
+    let body = ["@@", hunks].concat();
+    let piece = body
+        .split("\n@@")
+        .map(|p| p.trim_start_matches("@@"))
+        .nth(n)?;
+    let end = if piece.ends_with('\n') { "" } else { "\n" };
+    Some([head, "\n@@", piece, end].concat())
+}
+
+/// A hunk's lines past its `@@` header, each with its sign, as a client shows them.
+fn hunk_lines(hunk: &str) -> String {
+    let lines = hunk
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .skip(1);
+    let lines: Vec<&str> = lines.filter(|line| !line.starts_with('\\')).collect();
+    lines.join("\n")
 }
 
 /// Commits one `_yi/commits` page lists; `more` says older ones remain.
@@ -201,6 +302,7 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
             subject: subject.to_owned(),
             at: at.trim().parse().ok()?,
             files: files.collect(),
+            ahead: false,
         })
     };
     let listed: Vec<CommitRow> = out.split('\x1e').filter_map(row).collect();
@@ -211,6 +313,9 @@ pub fn commits(root: &Path, since: Option<u64>, skip: u64) -> Option<CommitsResu
         .take_while(|c| c.at >= since)
         .cloned()
         .collect();
+    let base = crate::lane::hostgit::trunk(root).to_string();
+    let (ahead, _) = crate::lane::sides(root, &base, std::time::Instant::now() + PROBE).ok()?;
+    yi_types::lane::mark_ahead(&mut commits, &ahead);
     let more = commits.len() > COMMITS_PAGE;
     commits.truncate(COMMITS_PAGE);
     Some(CommitsResult {
@@ -489,10 +594,7 @@ pub fn hook(
         if let Some(list) = todos().map(|store| store.list())
             && list.progress().total > 0
         {
-            lines.push(format!(
-                "todos: {}",
-                crate::todo::text::header(&list).trim_start_matches("Todos ")
-            ));
+            lines.push(format!("todos: {}", crate::todo::text::env_line(&list)));
         }
         if let Some(line) = secrets
             .as_ref()

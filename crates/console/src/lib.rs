@@ -75,6 +75,7 @@ pub struct ConsoleOptions {
     pub project_order: Vec<String>,
     pub pace: u16,
     pub follow: yi_types::config::FollowMode,
+    pub subagent_linger: std::time::Duration,
     pub browser: Option<PathBuf>,
     pub engine: yi_types::config::BrowserEngine,
     pub chrome_pin: Option<crate::browser::Pinned>,
@@ -533,7 +534,8 @@ fn chat_wake(app: &App) -> Duration {
                 let orb =
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
                 let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
-                    .min(chat.app.suggest_wake());
+                    .min(chat.app.suggest_wake())
+                    .min(chat.app.expiry_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }
             _ => None,
@@ -574,6 +576,7 @@ fn place_chat_orbs(app: &mut App, out: &mut impl std::io::Write) {
         };
         if shown.contains(id) {
             yi_tui::orb::tick(&mut chat.app, out, &mut chat.orb, Some(*id) == focused);
+            yi_tui::picture::tick(&mut chat.app, out);
             yi_tui::question::tick(&chat.app, out, &mut chat.card);
         } else {
             chat.orb.hide(out);
@@ -686,6 +689,33 @@ fn drive_idle(app: &App) -> bool {
         || app.state.link == Link::Connecting
 }
 
+/// Invariant: a script waits up to 2 s for the daemon's hello and first session list.
+fn settle_opening(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && (app.state.link == Link::Connecting || !app.pending.is_empty())
+    {
+        drain_headless(app, outbound, events, restart);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain_headless(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let connected = drain(app, outbound, events);
+    if restart_due(app, connected, restart) {
+        eprintln!("console: this program's file was replaced; a headless console carries on");
+    }
+}
+
 /// The same loop over an in-memory screen, driven by a script (the
 /// .ruler/085-tui.md drive contract for this crate).
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
@@ -732,16 +762,15 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let deadline = Deadline::new(drive.deadline_secs);
     let (mut exit_code, mut type_ms, mut pending_snap) = (0, 0, None);
 
+    let restart = options.restart.as_ref();
+    settle_opening(&mut app, &outbound, &events, restart);
     while !app.state.quit {
         if deadline.passed() {
             deadline.report();
             exit_code = 1;
             break;
         }
-        let connected = drain(&mut app, &outbound, &events);
-        if restart_due(&mut app, connected, options.restart.as_ref()) {
-            eprintln!("console: this program's file was replaced; a headless console carries on");
-        }
+        drain_headless(&mut app, &outbound, &events, restart);
 
         let step = match current.take() {
             Some(pending) => pending,
@@ -757,6 +786,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             (ConsoleStep::Tui(Step::Key(key)), _) => {
                 app.handle_event(&outbound, CtEvent::Key(key_event(&key)));
             }
+            (ConsoleStep::Tui(Step::Click(..)), _) => {}
             (ConsoleStep::Cmd(key), _) => {
                 let mut event = key_event(&key);
                 event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
@@ -854,6 +884,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.side.order = options.project_order.clone();
     app.state.chat_pace = options.pace;
     app.state.chat_follow = options.follow;
+    app.state.chat_subagent_linger = options.subagent_linger;
     app.state.chat_assist = options.assist.clone();
     app.state.follow_fallback = options.follow;
     app.state.home.clone_from(&options.home);

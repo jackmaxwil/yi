@@ -51,3 +51,4 @@ path = "tests/behavior.rs"
 [[test]]
 name = "request_budget"
 path = "tests/request_budget.rs"
+

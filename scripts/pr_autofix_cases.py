@@ -1473,6 +1473,45 @@ def base_lane_selfcheck(m):
     return errs
 
 
+def scratch_build_selfcheck(m):
+    """A base trial leaves the clone's next build alone: real cargo over two crates, where the head adds a method the base lacks.
+    With one target dir for both, the build after an edit to the crate that calls it is #3134's E0599, on a method the head has."""
+    errs, home = [], m.pathlib.Path(m.tempfile.mkdtemp(prefix="yi-autofix-scratch-"))
+    toolchain = m.re.search(r'^channel = "([^"]+)"', (m.ROOT / "rust-toolchain.toml").read_text(), m.re.M)[1]
+    kinds = lambda method: f"pub struct Kind;\n{method}"
+    try:
+        for name, suffix in (("own", m.SCRATCH), ("shared", "")):
+            clone = home / name / "clone"
+            git = lambda *a: m.sh(clone, "git", "-c", "user.name=t", "-c", "user.email=t@t", *a)
+            for crate, needs in (("kinds", ""), ("calls", '[dependencies]\nkinds = { path = "../kinds" }\n')):
+                (clone / crate / "src").mkdir(parents=True)
+                (clone / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\nversion = "0.1.0"\nedition = "2021"\n{needs}')
+            (clone / "Cargo.toml").write_text('[workspace]\nmembers = ["kinds", "calls"]\nresolver = "2"\n')
+            (clone / "kinds/src/lib.rs").write_text(kinds(""))
+            (clone / "calls/src/lib.rs").write_text("pub fn call() {}\n")
+            git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "base"); git("update-ref", "refs/remotes/origin/main", "HEAD")
+            (clone / "kinds/src/lib.rs").write_text(kinds("impl Kind {\n    pub fn priority(&self) {}\n}\n"))
+            (clone / "calls/src/lib.rs").write_text("pub fn call() {\n    kinds::Kind.priority()\n}\n")
+            git("add", "-A"); git("commit", "-qm", "head")
+            check = lambda cwd: m.subprocess.run(["cargo", "check", "--offline"], cwd=cwd, capture_output=True, text=True, env=m.scrubbed())
+            with m.mock.patch.dict(m.os.environ, {"CARGO_TARGET_DIR": str(home / name / "target"), "RUSTUP_TOOLCHAIN": toolchain}), \
+                    m.mock.patch.object(m, "SCRATCH", suffix):
+                ran = [check(clone), m.at_base(clone, "main", set(), lambda base, _: (check(base),))]
+                with (clone / "calls/src/lib.rs").open("a") as edited:
+                    edited.write("// a fix\n")
+                ran.append(check(clone))
+                kept = m.os.environ["CARGO_TARGET_DIR"]
+            if ran[0].returncode or ran[1].returncode or kept != str(home / name / "target"):
+                errs.append(f"the {name} trial's own builds failed or it left CARGO_TARGET_DIR at {kept}: {(ran[0].stderr + ran[1].stderr)[-400:]}")
+            elif name == "own" and ran[2].returncode:
+                errs.append(f"a base trial broke the clone's next build: {ran[2].stderr[-400:]}")
+            elif name == "shared" and "error[E0599]" not in ran[2].stderr:
+                errs.append(f"one target dir for the clone and a base trial still built the head, so this case proves nothing: {ran[2].stderr[-400:]}")
+    finally:
+        m.shutil.rmtree(home, ignore_errors=True)
+    return errs
+
+
 def paid_misses_selfcheck(m):
     """#2867's paid misses: a desktop test the worker fails at the base too (a socket path the clone made too long) buys no turn;
     the lane runs on past it, so a red it hid in a later binary goes to the model and a lane green without it is handed off at $0;

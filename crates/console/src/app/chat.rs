@@ -93,6 +93,7 @@ impl App {
             initial_prompt: None,
             pace: self.state.chat_pace,
             follow: self.state.chat_follow,
+            subagent_linger: self.state.chat_subagent_linger,
             assist: self.state.chat_assist.clone(),
             start_notice: None,
         };
@@ -1410,6 +1411,65 @@ mod tests {
         assert!(
             written.contains(",a=t,") && written.contains("\x1b_Ga=p,"),
             "the next orb frame is sent and placed: {written:?}"
+        );
+        Ok(())
+    }
+
+    /// Dies with the white page still over a tool picture in the console: on a kitty terminal the
+    /// chat pane draws placeholder cells, sends the picture's own PNG under its image id, and
+    /// opens no page for it.
+    #[test]
+    fn a_kitty_picture_in_a_chat_pane_draws_placeholders_and_sends_its_png()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/r".to_owned(), theme);
+        app.kitty = true;
+        app.state.zone = crate::model::Zone::Panes;
+        let session = SessionId("s-pic".to_owned());
+        let mut chat = app.make_chat(&session);
+        let recorded = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tui/tests/fixtures/sessions/01a24cbc.jsonl"
+        );
+        let entries: Vec<Entry> = std::fs::read_to_string(recorded)?
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        chat.app.apply(Reply::History(entries));
+        if let Some(focused) = app.state.focused_pane_mut() {
+            focused.content = PaneContent::Session {
+                session: Some(session.clone()),
+                chat: Some(chat),
+            };
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40))?;
+        let mut owners = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !String::from_utf8_lossy(&out).contains("a=p,U=1,i=") {
+            if std::time::Instant::now() > deadline {
+                return Err("5 s of frames never sent the picture".into());
+            }
+            out.clear();
+            crate::present(&mut app, &mut terminal, &theme, &mut owners, &mut out)?;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let written = String::from_utf8_lossy(&out).into_owned();
+        assert!(written.contains("f=100,a=t,i="), "{written:.120}");
+        let cells: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            cells.contains('\u{10EEEE}'),
+            "no placeholder cells on screen"
+        );
+        assert!(
+            app.state.chat_page.is_none(),
+            "a page was opened for the picture"
         );
         Ok(())
     }
