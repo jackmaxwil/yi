@@ -488,7 +488,7 @@ impl ToolCell {
         let mut rows = crate::card::card(Line::from(spans), &chips, body, width, theme, fold);
         for picture in self.pictures.iter().filter(|_| theme.run) {
             if let Content::Image { data, mime_type } = picture {
-                rows.extend(markdown::picture_rows(mime_type, data, theme));
+                rows.extend(markdown::picture_rows(mime_type, data, width, theme));
             }
         }
         rows

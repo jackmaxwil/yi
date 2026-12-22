@@ -235,7 +235,7 @@ pub fn tick(app: &mut crate::app::App, out: &mut impl Write) {
 
 /// The picture's own size in cells, at most the `cols` x [`ROWS`] its placeholders hold, so it
 /// is drawn at its pixels from the top left rather than stretched over the whole block.
-fn natural(png: &str, cols: u16, (cell_w, cell_h): (usize, usize)) -> (u16, u16) {
+pub(crate) fn natural(png: &str, cols: u16, (cell_w, cell_h): (usize, usize)) -> (u16, u16) {
     let head = yi_types::image::strict_base64_head(png).unwrap_or_default();
     let side = yi_types::image::image_side("image/png", &head);
     let cells = |px: u32, cell: usize, cap: u16| {

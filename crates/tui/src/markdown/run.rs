@@ -20,19 +20,47 @@ pub enum Block {
     Picture(String, String),
 }
 
-/// A tool result's picture under its card: a view chip, then the rows a pane draws it over.
-pub fn picture_rows(mime: &str, data: &str, theme: &Theme) -> Vec<Line<'static>> {
+/// A tool result's picture under its card: a view chip, then the cells its image is drawn over
+/// when the surface draws pictures natively, or the rails it keeps otherwise.
+pub fn picture_rows(mime: &str, data: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let head = yi_types::image::strict_base64_head(data).unwrap_or_default();
     let label = match yi_types::image::image_side(mime, &head) {
         Some((w, h)) => format!("picture {w}×{h}"),
         None => "picture".to_owned(),
     };
     let rail = Span::styled(crate::card::RAIL, theme.dim_style());
+    let id = crate::visual::id_for(data);
+    let over = theme.pictures && data.len() > crate::picture::MAX_CHARS;
+    let broken =
+        theme.pictures && crate::picture::drawable(mime, data) && crate::picture::failed(id);
     let mut row = vec![rail.clone(), Span::styled(label, theme.muted_style())];
+    if over {
+        let cap = crate::picture::MAX_CHARS / (1024 * 1024);
+        row.push(Span::styled(
+            format!(
+                "[…] not drawn: {} chars past the {cap} MiB cap · press view",
+                data.len()
+            ),
+            theme.dim_style(),
+        ));
+    } else if broken {
+        row.push(Span::styled(
+            "[…] not drawn: the PNG could not be decoded · press view",
+            theme.dim_style(),
+        ));
+    }
     row.extend(view_chip(theme));
-    std::iter::once(Line::from(row))
-        .chain(std::iter::repeat_n(Line::from(rail), VISUAL_ROWS))
-        .collect()
+    let mut rows = vec![Line::from(row)];
+    let drawable = theme.pictures && crate::picture::drawable(mime, data) && !broken;
+    if drawable {
+        let cols = crate::visual::cols(width);
+        let cell = crate::chrome::cell_pixels().unwrap_or((8, 16));
+        let (cols, height) = crate::visual::natural(data, cols, cell);
+        rows.extend(crate::picture::placeholder_rows(&rail, id, cols, height));
+    } else {
+        rows.extend(std::iter::repeat_n(Line::from(rail), VISUAL_ROWS));
+    }
+    rows
 }
 
 /// A linked file a page engine draws: an image link to one ends its paragraph in a view chip.
