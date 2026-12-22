@@ -27,7 +27,10 @@ where
 {
     let app = job.home.join("Applications").join(APP);
     if !app.join(EXE).is_file() {
-        return Ok(None);
+        return Ok(left_aside(&app).map(|old| {
+            let (app, old) = (app.display(), old.display());
+            format!("{app} is missing; an update cut short left the old one at {old}")
+        }));
     }
     let current = version(&app)?;
     let body = (job.get)(super::LATEST)?;
@@ -67,6 +70,20 @@ where
         release.version,
         app.display()
     )))
+}
+
+/// Invariant: `tarball::swap_in` moves the app to `Yi Desktop.old-<pid>` before the new one moves
+/// in, so a kill between the two renames leaves only that.
+fn left_aside(app: &Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(app.parent()?)
+        .ok()?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|path| {
+            path.file_stem() == app.file_stem()
+                && (path.extension().and_then(|end| end.to_str()))
+                    .is_some_and(|end| end.starts_with("old-"))
+                && path.join(EXE).is_file()
+        })
 }
 
 fn install(
@@ -223,6 +240,13 @@ mod tests {
         std::fs::create_dir_all(home.join("Applications"))?;
         assert_eq!(job(&home, "0.2.0", true, &[], "unused\n", &[])?, None);
         assert!(left(&home)?.is_empty());
+        let old = home.join("Applications/Yi Desktop.old-41");
+        std::fs::rename(installed(&home, "0.1.0")?, &old)?;
+        let line = job(&home, "0.2.0", true, &[], "unused\n", &[])?.ok_or("said nothing")?;
+        assert!(
+            line.ends_with(&format!("left the old one at {}", old.display())),
+            "{line}"
+        );
         Ok(())
     }
 
