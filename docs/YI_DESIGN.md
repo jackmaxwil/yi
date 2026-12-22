@@ -1525,7 +1525,9 @@ reads only `yi-types`, `yi-browser` and `yi-orb` (the thought-orb its chat draws
 owner's fork, and gates itself with `desktop/justfile`. Yi's gates read none of it; the repository-wide
 ones take four exemptions: the mirror's address substitutions, the scan's journey fixtures, two blobs,
 the spelling check's wire recordings.
-It needs a Mac with a GPU, so no forge runner builds it.
+Its scenes need a Mac with a GPU, so only a Mac runs its whole gate. The nightly release cross-builds
+it for Apple silicon on the forge's Linux runner, through zig against the macOS SDK's link stubs, and
+ships the sealed bundle as a signed archive that `yi update` installs over `~/Applications/Yi Desktop.app`.
 - Owner: [`desktop/docs/architecture.md`](../desktop/docs/architecture.md), [`desktop/docs/deps.md`](../desktop/docs/deps.md)
 - Settled by: D603, D604
 
