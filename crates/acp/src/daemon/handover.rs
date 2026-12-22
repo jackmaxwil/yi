@@ -466,6 +466,19 @@ async fn replies(
     answers
 }
 
+/// Sends one request to a root's worker, and returns its id with whether the worker took it.
+async fn send_ask(
+    sup: &mut Supervisor,
+    root: &str,
+    method: &str,
+    params: &Value,
+) -> (String, bool) {
+    let id = format!("{}up{}", crate::swap::SWAP_ID, sup.swap.fresh_id());
+    let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let sent = sup.write_worker(root, line.to_string()).await;
+    (id, sent)
+}
+
 /// Sends one request to every root's worker and waits for all of their answers.
 async fn ask_all(
     sup: &mut Supervisor,
@@ -478,11 +491,10 @@ async fn ask_all(
     let mut waiting = HashMap::new();
     let mut answers = HashMap::new();
     for (root, params) in params {
-        let id = format!("{}up{}", crate::swap::SWAP_ID, sup.swap.fresh_id());
-        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let generation = sup.workers.get(root).map(|worker| worker.generation);
+        let (id, sent) = send_ask(sup, root, method, params).await;
         match generation {
-            Some(generation) if sup.write_worker(root, line.to_string()).await => {
+            Some(generation) if sent => {
                 waiting.insert(id, (root.clone(), generation));
             }
             _ => {
@@ -732,10 +744,8 @@ async fn attempt(
         let refusal = refused(named, *stop);
         // An inventory resumes the wakes a prepared worker paused, one that answered late included.
         for root in roots.keys() {
-            let id = format!("{}up{}", crate::swap::SWAP_ID, sup.swap.fresh_id());
-            let line = json!({"jsonrpc": "2.0", "id": id, "method": "_yi/prepare_replace",
-                "params": {"inventory": true}});
-            let _gone = sup.write_worker(root, line.to_string()).await;
+            let resume = json!({"inventory": true});
+            let _gone = send_ask(sup, root, "_yi/prepare_replace", &resume).await;
         }
         reaccept(sup, served, stop)?;
         return Err(refusal);
