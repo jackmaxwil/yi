@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(format_window_title("", None, Duration::ZERO), "Yi >");
         assert_eq!(
             format_window_title("focused", Some(SessionStatus::Working), Duration::ZERO),
-            "Yi ◌ focused"
+            "Yi ○ focused"
         );
         assert_eq!(
             format_window_title("focused", Some(SessionStatus::Blocked), Duration::ZERO),
@@ -203,12 +203,12 @@ mod tests {
     #[test]
     fn working_title_pulse_changes_at_shared_period_boundaries() {
         let markers = [
-            (0, "◌"),
-            (249, "◌"),
-            (250, "◍"),
+            (0, "○"),
+            (249, "○"),
+            (250, "◎"),
             (500, "◉"),
-            (750, "◍"),
-            (1_000, "◌"),
+            (750, "◎"),
+            (1_000, "○"),
         ];
         for (elapsed, expected) in markers {
             assert_eq!(
@@ -245,11 +245,11 @@ mod tests {
         title_tick(&mut app);
         assert_eq!(title_wake(&app), Some(Duration::from_millis(250)));
         assert!(app.dirty, "the changed marker redraws the title");
-        assert_eq!(window_title(&app), "Yi ◍ focused");
+        assert_eq!(window_title(&app), "Yi ◎ focused");
         crate::set_window_title(&mut app);
         assert_eq!(
             app.osc_out.last().map(String::as_str),
-            Some("\x1b]2;Yi ◍ focused\x07")
+            Some("\x1b]2;Yi ◎ focused\x07")
         );
         let written = app.osc_out.len();
         crate::set_window_title(&mut app);
