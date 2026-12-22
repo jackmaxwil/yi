@@ -24,6 +24,7 @@ mod manage;
 mod page;
 mod peer;
 mod pending;
+mod ps;
 mod pty;
 mod push;
 mod replay;
@@ -76,6 +77,7 @@ pub(crate) enum Input {
     PushDue(String, u64),
     Upgrade(handover::Trigger),
     Shutdown,
+    ShutdownNow,
 }
 
 /// Asks parked for a detached session; past this the worker is refused
@@ -93,9 +95,10 @@ struct ClientRequest {
     turns: Option<bool>,
     /// The session a prompt naming a schema went to: its run's record is its client's.
     schema: Option<String>,
+    /// The session a `session/close` unloaded, marked unloaded when the worker answers.
+    closes: Option<String>,
     lends: Option<Value>,
 }
-
 pub(crate) struct Worker {
     pub(crate) child: Child,
     pub(crate) stdin: ChildStdin,
@@ -375,6 +378,7 @@ impl Supervisor {
                 .map(str::to_owned);
             let (turns, schema) = self.turn_asks(client, resumed.as_ref(), &mut frame);
             let lends = self.lend_through(client, &mut frame);
+            let closes = ps::closes_of(&frame);
             let request = ClientRequest {
                 client,
                 original,
@@ -383,6 +387,7 @@ impl Supervisor {
                 blocking: host::blocking_session(&frame),
                 turns,
                 schema,
+                closes,
                 lends,
             };
             self.requests.insert(rewritten, request);
@@ -506,13 +511,7 @@ impl Supervisor {
                 ));
                 self.send_client(client, result_frame(id, list));
             }
-            "_yi/shutdown" => {
-                if let Some(id) = id {
-                    self.send_client(client, result_frame(id, crate::method::empty()));
-                }
-                let _ = std::fs::write(stopped_marker(&self.options.socket), b"");
-                let _ = self.input.send(Input::Shutdown);
-            }
+            "_yi/shutdown" | "_yi/ps" => self.control(client, id, &frame),
             "_yi/pending" => self.pending(client, id, &frame),
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
@@ -593,7 +592,7 @@ impl Supervisor {
             Input::Mail(waiting) => self.wake(waiting).await,
             Input::Answer(client, line) => self.send_client(client, line),
             Input::PushDue(session_id, number) => self.push_due(session_id, number),
-            Input::Upgrade(_) | Input::Shutdown => {}
+            Input::Upgrade(_) | Input::Shutdown | Input::ShutdownNow => {}
         }
     }
 
@@ -696,6 +695,7 @@ impl Supervisor {
                 resumed,
                 turns,
                 schema,
+                closes,
                 lends,
                 ..
             }) = self.requests.remove(&rewritten)
@@ -703,6 +703,7 @@ impl Supervisor {
                 return;
             };
             let answered = frame.get("result").is_some();
+            self.closes(closes, answered);
             self.schema_taken(&frame, schema, client);
             let viewer = (client != SUPERVISOR).then_some(client);
             if client == SUPERVISOR && !answered {
@@ -941,8 +942,9 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
         supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
-        handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
-        mail::poll(&supervisor.options.session_dir, input_tx.clone());
+        if !handover::adopt(&mut supervisor, &mut input_rx, adopt).await {
+            return 1;
+        }
         if let Err(error) = served.accept(input_tx.clone()) {
             eprintln!(
                 "error: cannot accept on {}: {error}",
@@ -950,7 +952,8 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             );
             return 1;
         }
-        let (mut handed_over, mut stop) = (false, crate::stop::Stop::listen());
+        let (mut handed_over, mut drop_workers, mut stop) =
+            (false, false, crate::stop::Stop::listen());
         loop {
             let event = tokio::select! {
                 event = input_rx.recv() => event,
@@ -970,16 +973,16 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
                     }
                 }
                 Input::Shutdown => break,
+                Input::ShutdownNow => {
+                    drop_workers = true;
+                    break;
+                }
                 event => supervisor.step(event).await,
             }
         }
         supervisor.clients.clear();
         let workers = supervisor.workers.drain().map(|(_, worker)| worker.child);
-        let settle = if handed_over {
-            std::time::Duration::ZERO
-        } else {
-            crate::stop::SETTLE
-        };
+        let settle = ps::settle(handed_over, drop_workers);
         let code = crate::stop::settle(workers.collect(), settle, &mut stop).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         let socket = supervisor.options.socket.clone();
@@ -1198,6 +1201,7 @@ mod tests {
             blocking: None,
             turns,
             schema: schema.map(str::to_owned),
+            closes: None,
             lends: None,
         };
         supervisor.requests.insert(at, request);

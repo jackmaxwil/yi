@@ -735,42 +735,6 @@ impl ConsoleState {
         }
     }
 
-    /// Starts a reveal for the row whose name just arrived, and only after the row was seen blank.
-    pub fn tick_names(&mut self, now: std::time::Instant) {
-        let Self {
-            sessions,
-            unnamed,
-            named_at,
-            ..
-        } = self;
-        for (id, row) in sessions {
-            if row.name.as_deref().is_some_and(|name| !name.is_empty()) {
-                if unnamed.remove(id) {
-                    named_at.entry(id.clone()).or_insert(now);
-                }
-            } else {
-                unnamed.insert(id.clone());
-            }
-        }
-    }
-
-    /// The name a row draws now: a prefix while it prints in, whole after or if it never had to.
-    pub fn name_shown(&self, row: &SessionRow, now: std::time::Instant) -> String {
-        let elapsed = self
-            .named_at
-            .get(&row.id)
-            .map(|at| now.saturating_duration_since(*at));
-        crate::chrome::name_shown(&row.label(), elapsed)
-    }
-
-    /// How long until the print-in finishes, while any row is still printing; `None` once settled.
-    pub fn name_wake(&self, now: std::time::Instant) -> Option<std::time::Duration> {
-        self.named_at
-            .values()
-            .any(|at| now.saturating_duration_since(*at) < crate::chrome::NAME_REVEAL)
-            .then_some(crate::chrome::NAME_FRAME)
-    }
-
     pub fn cursor(&self) -> Slot {
         match &self.header {
             Some(root) => Slot::Group(root.clone()),
@@ -1027,53 +991,5 @@ impl ConsoleState {
             self.zone = Zone::Sidebar;
             self.sidebar_focus = false;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    fn row(id: &str, name: Option<&str>) -> SessionRow {
-        SessionRow {
-            id: SessionId(id.to_owned()),
-            root: "/repo".to_owned(),
-            status: SessionStatus::Idle,
-            attached: true,
-            name: name.map(str::to_owned),
-            created_ms: 0,
-            last_ms: 0,
-            pinned: None,
-        }
-    }
-
-    /// Dies with a resumed session reprinting the title it came back with, or a first name that
-    /// never prints: only a row this console saw blank prints its name in.
-    #[test]
-    fn only_a_row_seen_blank_prints_its_name_in() {
-        let mut state = ConsoleState::new("/repo".to_owned());
-        let start = Instant::now();
-        let restored = row("s-old", Some("restored title"));
-        state.upsert_row(restored.clone());
-        state.upsert_row(row("s-new", None));
-        state.tick_names(start);
-        assert_eq!(state.name_shown(&restored, start), "restored title");
-        assert!(
-            state.name_wake(start).is_none(),
-            "a stored name prints nothing"
-        );
-
-        let named = row("s-new", Some("name this chat"));
-        state.upsert_row(named.clone());
-        let seen = start + Duration::from_secs(1);
-        state.tick_names(seen);
-        assert_eq!(state.name_shown(&named, seen), "n");
-        assert_eq!(
-            state.name_shown(&named, seen + crate::chrome::NAME_REVEAL),
-            "name this chat"
-        );
-        assert!(state.name_wake(seen).is_some());
-        assert!(state.name_wake(seen + crate::chrome::NAME_REVEAL).is_none());
     }
 }

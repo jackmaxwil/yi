@@ -6,7 +6,8 @@ description: >
   laptop. No SSH and no Tailscale needed.
 ---
 
-Usage on the host: `yi serve --relay` (yi-host starts it so); `yi daemon pair` prints the link
+Usage on the host: `yi serve --relay` (yi-host starts it so; once a device is paired, a plain start
+waits at the relay too); `yi daemon pair` prints the link
 `yi://pair/<26 characters>?relay=<host:port>&host=<name>` and, in a terminal, the square code that
 holds it; `yi daemon pair code` prints `Pairing code:  7K4M-2P9Q     (expires in 10 minutes)`;
 `yi daemon unpair <name>` (drops the key and cuts that device's open

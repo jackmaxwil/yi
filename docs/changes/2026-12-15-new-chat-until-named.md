@@ -1,5 +1,7 @@
 ---
-raise: crate console +160, tests +138, comments +11
+issue: Refs #1719
+raise: crate console +160, tests +127, comments +12
+growth: +160 the label and the one-time print-in of a new name; weighed dropping the print-in, which is most of the size, and naming with a model call at submit
 ledger~: console sidebar | one line per session: its slot, tile, label and state glyph | one line per session: its slot, tile, label (New chat until the first prompt names it, printed in once over a third of a second) and state glyph
 ---
 An unstarted chat says `New chat`, not `untitled`. The word was document vocabulary — an artifact saved before it had a name — and a chat nobody has typed into is not an artifact. `New chat` is what the session is, it is what every other chat product calls it, and it is still findable by search.

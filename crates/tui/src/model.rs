@@ -886,4 +886,12 @@ impl App {
         self.commit_cell(&Cell::Notice { text: text.into() });
         self.scheduler.request();
     }
+
+    pub fn advisory(&mut self, source: &str, text: impl Into<String>) {
+        self.commit_cell(&Cell::Advisory {
+            source: source.to_owned(),
+            text: text.into(),
+        });
+        self.scheduler.request();
+    }
 }

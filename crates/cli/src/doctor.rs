@@ -295,9 +295,12 @@ fn served(socket: &Path) -> String {
         return "daemon answers".to_owned();
     };
     let version = answer.pointer("/info/version").and_then(Value::as_str);
+    let pid = crate::ps::query(socket, std::time::Duration::from_secs(2))
+        .and_then(|ps| ps.get("pid").and_then(Value::as_u64));
     let mut said = format!(
-        "daemon answers: yi {}",
-        version.unwrap_or("of unknown version")
+        "daemon answers: yi {}{}; stop it with `yi kill`",
+        version.unwrap_or("of unknown version"),
+        pid.map_or_else(String::new, |pid| format!(" (pid {pid})"))
     );
     let waiting = answer
         .pointer("/_meta/yi/upgrade/waiting")

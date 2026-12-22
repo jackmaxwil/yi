@@ -14,10 +14,11 @@ Call `reload` once after a new `yi` binary is installed globally. The tool asks 
 upgrade the running server onto the installed binary, so it works from a lane worktree as well as
 the repository root.
 
-The daemon answers immediately with the blockers still busy (usually this turn), then performs the
-swap when the session is idle and resumes it from the ledger. Finish the answer normally; do not
-ask the user to type `/reload`.
+Bare `/reload` affects every session. A busy turn finishes normally. The server carries unread
+input into the next worker. Leave sessions alone while it switches.
 
-If answers keep reporting a missing root worker or a stale binary, run the same action with the
-daemon's `_yi/worker_replace` request and `acceptKernelLoss`, or check `yi --version` against the
-installed version.
+If a kernel cannot save all its variables, keep the current process. Only the person at the
+terminal can authorize dropping those variables with `/reload --accept-kernel-loss`.
+
+Reload waits for running turns and kernel cells to finish. It never interrupts them.
+`--accept-kernel-loss` only consents to losing kernel values, not to stopping active work.

@@ -284,10 +284,7 @@ impl App {
     }
 
     fn tick_animations(&mut self, now: Instant) {
-        self.state.tick_names(now);
-        if self.state.name_wake(now).is_some() {
-            self.dirty = true;
-        }
+        self.dirty |= self.state.tick_names(now);
         let mut index = 0;
         while index < self.animations.len() {
             let Some(anim) = self.animations.get(index) else {
@@ -329,14 +326,14 @@ impl App {
             if !still {
                 continue;
             }
+            let SessionStatus::Blocked = note.status else {
+                continue;
+            };
             let short = self.state.sessions.get(&note.session).map_or_else(
                 || note.session.0.chars().take(12).collect(),
                 SessionRow::label,
             );
-            let body = match note.status {
-                SessionStatus::Blocked => "needs your approval",
-                _ => "done while you were away",
-            };
+            let body = "needs your approval";
             self.note(&format!("{short} {body}"));
             if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
                 self.osc_out.push(seq);
@@ -472,6 +469,7 @@ impl App {
             }
             RequestKind::BranchDiff(session) => self.absorb_branch(&session, &result),
             RequestKind::Why(session) => self.absorb_why(&session, &result),
+            RequestKind::Recap(session) => self.absorb_recap(&session, value),
             RequestKind::SetConfig(_)
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
@@ -549,7 +547,7 @@ impl App {
                 self.send_request(outbound, RequestKind::ListDaemon, "session/list", json!({}));
             }
             RequestKind::Pin(session) => self.absorb_pin(&session, &result),
-            RequestKind::Cancel | RequestKind::Seen => {}
+            RequestKind::Cancel | RequestKind::Seen | RequestKind::SetRewriteLength(_) => {}
         }
         self.dirty = true;
     }
@@ -588,7 +586,7 @@ impl App {
                 row.last_ms = row.last_ms.max(now_ms());
             }
             match status {
-                SessionStatus::Blocked | SessionStatus::DoneUnseen => {
+                SessionStatus::Blocked => {
                     self.notes.arm(&id, status, Instant::now());
                 }
                 _ => self.notes.disarm(&id),
@@ -607,17 +605,22 @@ impl App {
 
     fn mark_seen(&mut self, outbound: &Outbound, session: &SessionId) {
         self.notes.disarm(session);
-        if let Some(row) = self.state.sessions.get_mut(session)
-            && row.status == SessionStatus::DoneUnseen
-        {
-            row.status = SessionStatus::Idle;
-        }
+        let unseen = self.state.sessions.get_mut(session).is_some_and(|row| {
+            let unseen = row.status == SessionStatus::DoneUnseen;
+            if unseen {
+                row.status = SessionStatus::Idle;
+            }
+            unseen
+        });
         self.send_request(
             outbound,
             RequestKind::Seen,
             "_yi/seen",
             json!({"sessionId": session.0}),
         );
+        if unseen {
+            self.ask_recap(outbound, session);
+        }
     }
 
     fn open_navigator(&mut self, query: &str) {
@@ -977,6 +980,7 @@ mod mouse;
 mod navigator;
 mod notebook;
 pub mod port;
+mod recap;
 mod remote;
 mod review;
 mod rewrite;

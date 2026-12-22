@@ -896,7 +896,7 @@ fn setup_offers_a_model_for_a_stored_login() -> TestResult {
     assert!(saved.status.success(), "{saved:?}");
     let said = String::from_utf8_lossy(&saved.stderr);
     assert!(said.contains("(login found)"), "{said}");
-    assert_eq!(config_of(&journey)?["model"], "openai-codex/gpt-5.5");
+    assert_eq!(config_of(&journey)?["model"], "openai-codex/gpt-6.3-astra");
     journey.reclaim();
     Ok(())
 }

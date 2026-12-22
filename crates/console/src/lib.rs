@@ -19,6 +19,7 @@ pub mod kitty;
 pub mod layout;
 pub mod menu;
 pub mod model;
+mod names;
 pub mod notify;
 pub mod palette;
 pub mod panes;
