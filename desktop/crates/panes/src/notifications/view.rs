@@ -20,7 +20,7 @@ use yd_core::reduce::step::commands::ANSWER;
 use yd_core::reduce::threads::Want;
 use yd_core::row::Dot;
 use yd_core::tokens::{Tokens, rgba};
-use yd_ui::grid_view::view::{Act, act, open_file};
+use yd_ui::grid_view::view::{Act, act};
 use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::status::dot;
 use yd_ui::shown::show;
@@ -248,15 +248,8 @@ fn detail(tokens: &Tokens, words: &str) -> El {
         None => {
             let mut child = plain(words);
             if let Some(path) = yd_core::address::first_path(words) {
-                let file = Address::new(Kind::File, path).ok();
                 child = child.on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    if let Some(file) = file.clone() {
-                        if std::fs::metadata(file.id()).is_ok_and(|meta| meta.is_dir()) {
-                            yd_ui::shown::root_at(win, tx, file.id());
-                        } else {
-                            open_file(win, tx, file);
-                        }
-                    }
+                    crate::chat::tools::open(win, tx, &path);
                 });
             }
             line.child(child)

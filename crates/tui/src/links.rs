@@ -42,6 +42,7 @@ pub struct Span {
 
 fn path_char(c: char) -> bool {
     !c.is_whitespace()
+        && !c.is_control()
         && !matches!(
             c,
             '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ',' | ';' | ':' | '`'
@@ -124,12 +125,8 @@ fn rows_of(buffer: &Buffer) -> Vec<Row> {
         let mut raw: Vec<(char, Option<usize>)> = Vec::with_capacity(width);
         for col in 0..width {
             let index = base.saturating_add(col);
-            let symbol = buffer
-                .content
-                .get(index)
-                .map(|cell| cell.symbol().to_owned())
-                .unwrap_or_default();
-            let mut chars = symbol.chars();
+            let symbol = buffer.content.get(index).map(|cell| cell.symbol());
+            let mut chars = symbol.unwrap_or_default().chars();
             match (chars.next(), chars.next()) {
                 (Some(one), None) => raw.push((one, Some(index))),
                 _ => raw.push((' ', None)),
@@ -154,24 +151,28 @@ fn rows_of(buffer: &Buffer) -> Vec<Row> {
 }
 
 /// The longest prefix of `tail` that names an existing file or folder, spaces and punctuation
-/// included, so a path like `/Users/me/My File.txt` is still linked whole.
+/// included, so a path like `/Users/me/My File.txt` is still linked whole. Only prefixes that
+/// end before a space or punctuation, or at the end, are stat'ed.
 fn existing_prefix(tail: &str) -> Option<String> {
-    let chars: Vec<char> = tail.chars().collect();
-    for end in (2..=chars.len()).rev() {
-        let candidate: String = chars.iter().take(end).collect();
-        let trimmed = candidate
-            .trim_end_matches(|c: char| {
-                matches!(
-                    c,
-                    ' ' | ',' | '.' | ';' | ':' | ')' | ']' | '}' | '\'' | '"'
-                )
-            })
-            .to_owned();
-        if trimmed.chars().count() < 2 || !trimmed.starts_with('/') {
+    let stop = |c: char| {
+        matches!(
+            c,
+            ' ' | ',' | '.' | ';' | ':' | ')' | ']' | '}' | '\'' | '"'
+        )
+    };
+    let stops = tail.char_indices().filter(|(_, c)| stop(*c));
+    let mut ends: Vec<usize> = stops.map(|(at, _)| at).collect();
+    ends.push(tail.len());
+    let mut tried = None;
+    for end in ends.into_iter().rev() {
+        let trimmed = tail.get(..end)?.trim_end_matches(stop);
+        if tried == Some(trimmed.len()) || trimmed.chars().count() < 2 || !trimmed.starts_with('/')
+        {
             continue;
         }
-        if std::fs::symlink_metadata(&trimmed).is_ok() {
-            return Some(trimmed);
+        tried = Some(trimmed.len());
+        if std::fs::symlink_metadata(trimmed).is_ok() {
+            return Some(trimmed.to_owned());
         }
     }
     None
@@ -357,6 +358,14 @@ mod tests {
         decorate(&mut buffer);
         let cell = buffer.content[0].symbol().to_owned();
         assert!(!cell.starts_with("\x1b]8;;"), "not a link: {cell:?}");
+        buffer.set_string(0, 0, "/a/b/cd", ratatui::style::Style::default());
+        buffer.content[4].set_symbol("\x1b");
+        decorate(&mut buffer);
+        let esc = buffer.content[4].symbol().to_owned();
+        assert!(
+            !esc.starts_with("\x1b]8;;"),
+            "an ESC in a path is not linked: {esc:?}"
+        );
     }
 
     #[test]

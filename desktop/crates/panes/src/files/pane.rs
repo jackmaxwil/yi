@@ -417,7 +417,7 @@ impl Rows {
                 section(tokens, words, None, *note).key(key).mt(8.0)
             }
             Some(Item::Flat(path)) => self
-                .line(key, path, 0, None, path)
+                .line(key, path, 0, None)
                 .opacity(if self.data.bright(path, self.filter) {
                     1.0
                 } else {
@@ -438,9 +438,7 @@ impl Rows {
                 } else {
                     self.data.bright(path, self.filter)
                 };
-                let line = self
-                    .line(key, path, *depth, Some(fold), name)
-                    .child(spacer());
+                let line = self.line(key, path, *depth, Some(fold)).child(spacer());
                 let line = if *dir {
                     line
                 } else {
@@ -453,14 +451,7 @@ impl Rows {
     }
 
     /// A 20 tall row: indent, chevron column in the tree, icon, name.
-    fn line(
-        &self,
-        key: String,
-        path: &str,
-        depth: u32,
-        fold: Option<Option<bool>>,
-        _name: &str,
-    ) -> El {
+    fn line(&self, key: String, path: &str, depth: u32, fold: Option<Option<bool>>) -> El {
         let tokens = &self.tokens;
         let id = if fold.is_none() {
             ["change:", path].concat()

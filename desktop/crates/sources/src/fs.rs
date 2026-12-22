@@ -256,9 +256,13 @@ pub fn shown(bytes: &[u8]) -> (String, usize, bool) {
 /// The row `file:<path>`: the text, cut at [`MAX_TEXT`], and its line count.
 pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
-    let named = Path::new(path).is_absolute().then(|| path.to_owned());
+    let named = Path::new(path)
+        .is_absolute()
+        .then(|| Path::new(path).canonicalize().ok());
+    let under = |at: &PathBuf| root.canonicalize().is_ok_and(|root| at.starts_with(root));
     let Some(at) = named
-        .and_then(|path| Path::new(&path).canonicalize().ok())
+        .flatten()
+        .filter(under)
         .or_else(|| inside(root, path))
         .or_else(|| beside(also, path))
     else {

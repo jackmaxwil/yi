@@ -39,8 +39,6 @@ pub fn first_path(text: &str) -> Option<String> {
             }
             if std::fs::symlink_metadata(trimmed).is_ok() {
                 Some(trimmed.to_owned())
-            } else if bare != trimmed && std::fs::symlink_metadata(bare).is_ok() {
-                Some(bare.to_owned())
             } else {
                 Some(bare.to_owned())
             }
