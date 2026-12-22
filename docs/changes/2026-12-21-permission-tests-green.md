@@ -13,6 +13,7 @@ cut: none crates/cli/tests/acp_protocol.rs
 cut: none crates/cli/tests/cli_surfaces.rs
 cut: none crates/cli/tests/launch_wall.rs
 cut: none crates/cli/tests/tui_drive.rs
+cut: crates/console/tests/drive.rs | fn replayed_child_rows_render_in_the_shared_console_reducer() -> TestResult { | D908 gives a helper that already finished no row on replay
 cut: none crates/runtime/src/tools.rs
 cut: none crates/runtime/tests/egress.rs
 cut: none crates/runtime/tests/kept_rules.rs
