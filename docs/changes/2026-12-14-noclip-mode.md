@@ -1,0 +1,13 @@
+---
+raise: crate permission +71, crate runtime +69, crate tools +4, crate cli +8, crate types +1, tests +172, comments +10
+growth: +153 the fourth mode and the paths that answer nothing under it; weighed making yolo do this and keeping a hidden escape hatch, and a named mode is the one a person can choose and a reviewer can see
+decision: `PermissionMode::NoClip` is a fourth mode that keeps one invariant, for the owner who wants the authority their own shell has: `decide` answers Allow before the catastrophic list, a credential-store read, a write scope, a configured deny, a session rule or a hold, except a destructive command naming the home directory or one of its wholesale-destruction paths, which stays denied; `PermissionBroker::judge` answers the same before a host recipe, `contains` and `confines_walled` are false so no sandbox profile is built, the composition root replaces the wall with `Wall::default()`, the tool seam skips the user's gate rules and the armed-command gate, and `ToolContext::full_access` makes the `CatastrophicContext` behind every `ReadGate` answer nothing, so read, write, edit, delete, grep, fetch and the kernel open any path the user can; the mode is `--noclip`, `permissions.mode: "noclip"` and the setup menu's "NoClip (no walls)" | the owner, 2026-12-14: "I never have to auth. We just have full access. We want the same parity", after a yolo session on 2026-12-13 was denied by the sandbox and then by its remembered refusal for every command naming one path; yolo is no-prompt-but-invariants-on by contract (§8, D15), so parity is a named mode rather than weakening yolo; the owner, 2026-12-17: "with noclip, lets remove teh ability to delete your home dir. thats bad" | drop the variant, the `--noclip` flag and the settings option; nothing stored needs migrating
+---
+
+`--noclip` is a fourth permission mode with the authority the owner's own shell has. It answers
+allow before the catastrophic list, a credential-store read, a write scope, a configured deny, a
+session rule or a hold, except a destructive command that names the home directory or one of its
+wholesale-destruction paths; it builds no sandbox; the composition root empties the wall; and the
+file tools' read gate answers no protected path or tree. Destroying home is the one line kept,
+because losing it is not a trade a mode may make. Yolo keeps its contract (no prompts, invariants
+on); noclip is the mode that names the trade: the game mode where collision is off, so the wall no longer stops the command. An advisor Hold degrades to a delivered warning: the advice still reaches the model, and no ignored hold is left in the broker to arm after a switch back.

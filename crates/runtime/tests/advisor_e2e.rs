@@ -404,3 +404,83 @@ fn promotion_writes_a_rule_the_discovery_parser_accepts() -> TestResult {
     assert!(path.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn noclip_degrades_an_advisor_hold_to_a_warn() -> TestResult {
+    let root = Scratch::new("yi-noclip-advisor")?;
+    let provider = Arc::new(ProviderStream::new(None));
+    let asks = Arc::new(std::sync::Mutex::new(0_usize));
+    let counted = Arc::clone(&asks);
+    let asker: yi_runtime::Asker = Arc::new(move |_ask| {
+        if let Ok(mut count) = counted.lock() {
+            *count += 1;
+        }
+        yi_runtime::AskOutcome::Reject
+    });
+    let broker = Arc::new(yi_runtime::permission::PermissionBroker::new(
+        yi_runtime::PermissionMode::NoClip,
+        root.to_path_buf(),
+        Vec::new(),
+        Some(asker),
+        tokio::sync::broadcast::channel(8).0,
+    ));
+    let mut session = session(Arc::clone(&provider));
+    yi_runtime::attach_runtime(
+        &mut session,
+        yi_runtime::RuntimeWiring {
+            compact: Default::default(),
+            provider: Arc::clone(&provider),
+            system_prompt: "sys".to_owned(),
+            tool_execution: ExecutionMode::Sequential,
+            cwd: root.to_path_buf(),
+            home: root.join("home"),
+            lane_slots: 1,
+            broker: Some(Arc::clone(&broker)),
+            tools: Arc::new(yi_tools::builtin_tools),
+            depth: 0,
+            max_depth: 1,
+            rlm_dir: root.join("rlm"),
+            summarizer: None,
+            exits_idle: false,
+            advisor: Some(faux_model(128_000)),
+            plan_stale_turns: None,
+            plans_dir: Some(root.join("plans")),
+            parent_link: None,
+            wall: yi_runtime::Wall::default(),
+            auto_background: None,
+            deadline: None,
+            kernel_prewarm: false,
+            mcp_read: None,
+            sessions_dir: None,
+            kernels: yi_runtime::fetch::KernelServiceMap::new(),
+            family_dir: None,
+        },
+    );
+    let advisor = session.advisor().ok_or("attach_runtime wires an advisor")?;
+    advisor.deliver_reviewed(
+        vec![Advice {
+            severity: AdvisorySeverity::Hold,
+            kind: AdviceKind::Stop,
+            target: Some("bash".to_owned()),
+            text: "Read the migration before running that command".to_owned(),
+        }],
+        0,
+    );
+
+    let mut ls = Map::new();
+    ls.insert("command".to_owned(), Value::String("ls".to_owned()));
+    let outcome = broker.decide_call("bash", yi_tools::ToolKind::Exec, false, "c1", &ls, None);
+    let asked = *asks.lock().map_err(|_| "poisoned")?;
+    assert!(
+        outcome.allowed && asked == 0,
+        "noclip never asks: allowed={}, reason={:?}, asks={asked}",
+        outcome.allowed,
+        outcome.reason
+    );
+    let stats = advisor.stats();
+    assert!(
+        stats.contains("1 warn(s) / 0 hold(s)"),
+        "an advisor Hold in noclip must degrade to a Warn, not a silent hold: {stats}"
+    );
+    Ok(())
+}

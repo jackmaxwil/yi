@@ -34,7 +34,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 
 | key | what it does | takes effect |
 |---|---|---|
-| `permissions.mode` | the mode a run starts in; unset is auto. One of `auto`, `ask`, `yolo`. | next session |
+| `permissions.mode` | the mode a run starts in; unset is auto. One of `auto`, `ask`, `yolo`, `noclip`. | next session |
 | `permissions.allowWrite` | directories the sandbox lets a run write besides the workspace, comma separated; --allow-write adds more. | next session |
 | `permissions.allow` | calls that run unasked, one per entry as TOOL PATTERN (bash cargo test*); a headless refusal prints the entry that would allow it. | next session |
 | `sandbox.egress` | hosts a contained command reaches unasked, beside the registries Yi seeds; any other host asks. | next session |

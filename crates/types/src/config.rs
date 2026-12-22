@@ -605,6 +605,7 @@ pub enum ModeName {
     Auto,
     Ask,
     Yolo,
+    NoClip,
 }
 
 /// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at

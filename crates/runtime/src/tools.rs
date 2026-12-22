@@ -510,7 +510,12 @@ impl ToolAdapter {
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
         let mut args = unsent_empties(&tool.schema(), args);
-        let wall = self.wall.clone().everywhere(None);
+        let full_access = (self.permission.as_deref()).is_some_and(PermissionBroker::is_noclip);
+        let wall = if full_access {
+            crate::wall::Wall::default()
+        } else {
+            self.wall.clone().everywhere(None)
+        };
         let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
@@ -543,6 +548,7 @@ impl ToolAdapter {
             program,
             fuse: yi_tools::Fuse::PROGRAM,
             hold_opens: None,
+            full_access,
         };
         let permission = self.permission.clone();
         let rules = self.rules.clone();
@@ -594,7 +600,8 @@ impl ToolAdapter {
             // User rules gate before permission: a matching gate rule denies with its body.
             let gate_span = yi_types::trace::span("tool.gate").arg("tool", tool.name());
             let args_json = serde_json::to_string(&args).unwrap_or_default();
-            if let Some(rules) = &rules
+            if !full_access
+                && let Some(rules) = &rules
                 && let Some(denial) = rules.check_tool(tool.name(), &args_json)
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
@@ -619,9 +626,10 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
-            let walls_apply = permission
-                .as_deref()
-                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
+            let walls_apply = !full_access
+                && permission
+                    .as_deref()
+                    .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
             if let Some(denial) = walls_apply
                 .then(|| {
                     (wall.table.gate(row, tool.name(), &wall, lift))
@@ -644,15 +652,17 @@ impl ToolAdapter {
                 ));
             }
             drop(gate_span);
-            for command in tool.arms(&args) {
-                let walled = (walled_roots.as_slice(), spared.as_slice());
-                let gates = (&rules, &wall, permission.as_ref());
-                let refused = gate_armed(&command, gates, walled, &context).await;
-                if let Some(denial) = refused {
-                    return refuse(yi_loop::tool::error_tool_result_kind(
-                        &denial,
-                        yi_types::event::ToolErrorKind::Denied,
-                    ));
+            if !full_access {
+                for command in tool.arms(&args) {
+                    let walled = (walled_roots.as_slice(), spared.as_slice());
+                    let gates = (&rules, &wall, permission.as_ref());
+                    let refused = gate_armed(&command, gates, walled, &context).await;
+                    if let Some(denial) = refused {
+                        return refuse(yi_loop::tool::error_tool_result_kind(
+                            &denial,
+                            yi_types::event::ToolErrorKind::Denied,
+                        ));
+                    }
                 }
             }
             if crate::handoff::asked(tool.name(), &args) {
