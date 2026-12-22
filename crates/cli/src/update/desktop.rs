@@ -1,0 +1,339 @@
+use std::path::Path;
+
+use yi_runtime::tarball;
+
+const APP: &str = "Yi Desktop.app";
+const EXE: &str = "Contents/MacOS/yi-desktop";
+
+struct Job<'a, F, R> {
+    home: &'a Path,
+    target: &'a str,
+    signers: &'a str,
+    downgrade: bool,
+    get: &'a F,
+    running: &'a R,
+}
+
+/// Yi Desktop is updated only where `just install` in `desktop/` puts it, `~/Applications`.
+pub(super) fn run(downgrade: bool) {
+    let outcome = super::absolute_home().and_then(|home| {
+        update(Job {
+            home: &home,
+            target: env!("RELEASE_TRIPLE"),
+            signers: super::SIGNERS,
+            downgrade,
+            get: &super::http_get,
+            running: &running,
+        })
+    });
+    match outcome {
+        Ok(None) => {}
+        Ok(Some(line)) => println!("{line}"),
+        Err(error) => eprintln!("error: Yi Desktop: {error}"),
+    }
+}
+
+fn update<F, R>(job: Job<'_, F, R>) -> Result<Option<String>, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+    R: Fn(&Path) -> Result<bool, String>,
+{
+    let app = job.home.join("Applications").join(APP);
+    if !app.join(EXE).is_file() {
+        return Ok(None);
+    }
+    let current = version(&app)?;
+    let body = (job.get)(super::LATEST)?;
+    let latest: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|error| error.to_string())?;
+    // Invariant: a night whose desktop build failed publishes without it, and yi still updates.
+    let release = match super::release_asset(&latest, "yi-desktop", job.target) {
+        Ok(release) => release,
+        Err(why) => return Ok(Some(format!("Yi Desktop {current} left as it is: {why}"))),
+    };
+    if release.version == current {
+        return Ok(Some(format!("Yi Desktop already {current}")));
+    }
+    if !job.downgrade && super::older(&release.version, &current)? {
+        return Ok(Some(format!(
+            "Yi Desktop already {current}, newer than the latest release {}",
+            release.version
+        )));
+    }
+    // Invariant: a bundle swapped under a live process leaves it reading files that no longer
+    // match its code, the rule `just install` in `desktop/` keeps too.
+    if (job.running)(&app)? {
+        return Err(format!(
+            "{} is running; quit it, then run yi update again",
+            app.display()
+        ));
+    }
+    let archive = super::fetched(&release, job.get, job.home, job.signers)?;
+    let staging = app.with_file_name(format!(".yi-desktop-new-{}", std::process::id()));
+    let installed = install(&archive, &staging, &app, &release.version);
+    let _ = std::fs::remove_dir_all(&staging);
+    installed?;
+    Ok(Some(format!(
+        "installed Yi Desktop {current} → {} at {}",
+        release.version,
+        app.display()
+    )))
+}
+
+fn install(archive: &[u8], staging: &Path, app: &Path, want: &str) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(staging);
+    tarball::untar(archive, staging).map_err(|error| format!("the release archive {error}"))?;
+    let staged = staging.join(APP);
+    if !staged.join(EXE).is_file() {
+        return Err(format!("the release archive carries no {APP}/{EXE}"));
+    }
+    let said = version(&staged)?;
+    if said != want {
+        return Err(format!(
+            "the release's {APP} is version {said}, not {want}; Yi Desktop was left as it is"
+        ));
+    }
+    tarball::swap_in(&staged, app)?.commit();
+    Ok(())
+}
+
+/// The bundle's `CFBundleShortVersionString`, from the XML `Info.plist` package.py writes.
+fn version(app: &Path) -> Result<String, String> {
+    let path = app.join("Contents/Info.plist");
+    let text = std::fs::read_to_string(&path).map_err(super::io(&path))?;
+    text.split_once("<key>CFBundleShortVersionString</key>")
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix("<string>"))
+        .and_then(|rest| rest.split_once("</string>"))
+        .map(|(value, _)| value.trim().to_owned())
+        .ok_or_else(|| format!("{} names no CFBundleShortVersionString", path.display()))
+}
+const RUNNING: &str = include_str!("../../../../desktop/tools/package/running.sh");
+
+/// Whether a process command line names the executable inside `app`; raises when ps fails.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "running.sh lists this Mac's processes; install.py asks the same script"
+)]
+fn running(app: &Path) -> Result<bool, String> {
+    let asked = std::process::Command::new("sh")
+        .args(["-c", RUNNING, "running.sh"])
+        .arg(app)
+        .output()
+        .map_err(|error| format!("running.sh: {error}"))?;
+    match asked.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "ps {}, so nothing was installed: {}",
+            asked.status,
+            String::from_utf8_lossy(&asked.stderr).trim()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::gzip_support::gzip;
+    use super::super::tests::{Signed, sign, tar_entry};
+    use super::*;
+    use crate::plan::scratch::Scratch;
+
+    const TARGET: &str = "aarch64-apple-darwin";
+
+    fn plist(version: &str) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\
+             \t<key>CFBundleExecutable</key>\n\t<string>yi-desktop</string>\n\
+             \t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n</dict>\n</plist>\n"
+        )
+    }
+
+    fn installed(home: &Path, version: &str) -> Result<std::path::PathBuf, std::io::Error> {
+        let app = home.join("Applications").join(APP);
+        std::fs::create_dir_all(app.join("Contents/MacOS"))?;
+        std::fs::write(app.join(EXE), b"old")?;
+        std::fs::write(app.join("Contents/Info.plist"), plist(version))?;
+        std::fs::write(app.join("Contents/stale"), b"dropped by the release")?;
+        Ok(app)
+    }
+
+    fn archive(exe: &[u8], version: &str) -> Result<Vec<u8>, String> {
+        let mut tar = Vec::new();
+        tar_entry(&mut tar, &format!("{APP}/{EXE}"), exe)?;
+        tar_entry(
+            &mut tar,
+            &format!("{APP}/Contents/Info.plist"),
+            plist(version).as_bytes(),
+        )?;
+        tar.extend_from_slice(&[0; 1024]);
+        Ok(gzip(&tar))
+    }
+
+    fn job(
+        home: &Path,
+        version: &str,
+        desktop: bool,
+        files: &[(&str, &[u8])],
+        signers: &str,
+        running: bool,
+    ) -> Result<Option<String>, String> {
+        let name = format!("yi-desktop-{version}-{TARGET}.tar.gz");
+        let yi = format!("yi-{version}-{TARGET}.tar.gz");
+        let mut assets = vec![serde_json::json!({"name": yi, "browser_download_url": "yi"})];
+        if desktop {
+            for (suffix, url) in [
+                ("", "archive"),
+                (".sha256", "digest"),
+                (".sig", "signature"),
+            ] {
+                assets.push(
+                    serde_json::json!({"name": format!("{name}{suffix}"), "browser_download_url": url}),
+                );
+            }
+        }
+        let latest =
+            serde_json::json!({"tag_name": format!("v{version}"), "assets": assets}).to_string();
+        update(Job {
+            home,
+            target: TARGET,
+            signers,
+            downgrade: false,
+            get: &|url: &str| {
+                if url == super::super::LATEST {
+                    return Ok(latest.clone().into_bytes());
+                }
+                files
+                    .iter()
+                    .find(|(name, _)| *name == url)
+                    .map(|(_, bytes)| bytes.to_vec())
+                    .ok_or_else(|| format!("downloaded {url}"))
+            },
+            running: &|_: &Path| Ok(running),
+        })
+    }
+
+    fn left(home: &Path) -> Result<Vec<String>, std::io::Error> {
+        let mut names = std::fs::read_dir(home.join("Applications"))?
+            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        names.sort();
+        Ok(names)
+    }
+
+    #[test]
+    fn no_installed_app_is_left_alone_and_nothing_is_fetched()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = Scratch::new("yi-desktop-update")?;
+        let home = tmp.join("home");
+        std::fs::create_dir_all(home.join("Applications"))?;
+        assert_eq!(job(&home, "0.2.0", true, &[], "unused\n", false)?, None);
+        assert!(left(&home)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_signed_release_replaces_the_installed_app() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = Scratch::new("yi-desktop-update")?;
+        let home = tmp.join("home");
+        let app = installed(&home, "0.1.0")?;
+        let packed = archive(b"new", "0.2.0")?;
+        let Signed {
+            digest,
+            signature,
+            signers,
+        } = sign(&tmp, &packed)?;
+        let files = [
+            ("archive", &packed),
+            ("digest", &digest),
+            ("signature", &signature),
+        ]
+        .map(|(name, bytes)| (name, bytes.as_slice()));
+        let line = job(&home, "0.2.0", true, &files, &signers, false)?;
+        let want = format!("installed Yi Desktop 0.1.0 → 0.2.0 at {}", app.display());
+        assert_eq!(line, Some(want));
+        assert_eq!(std::fs::read(app.join(EXE))?, b"new");
+        assert_eq!(version(&app)?, "0.2.0");
+        assert!(
+            !app.join("Contents/stale").exists(),
+            "the whole bundle was replaced"
+        );
+        assert_eq!(left(&home)?, [APP], "no staging or old bundle left behind");
+        let again = job(&home, "0.2.0", true, &files, &signers, false)?;
+        assert_eq!(again.as_deref(), Some("Yi Desktop already 0.2.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_failing_any_check_leaves_the_app() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = Scratch::new("yi-desktop-update")?;
+        let home = tmp.join("home");
+        let app = installed(&home, "0.1.0")?;
+        let (good, other) = (archive(b"new", "0.2.0")?, archive(b"new", "0.1.5")?);
+        let Signed {
+            digest,
+            signature,
+            signers,
+        } = sign(&tmp, &good)?;
+        let zeros = format!("{}  x\n", "0".repeat(64)).into_bytes();
+        let elsewhere = tmp.join("other");
+        std::fs::create_dir_all(&elsewhere)?;
+        let Signed {
+            digest: other_digest,
+            signature: other_signature,
+            signers: other_signers,
+        } = sign(&elsewhere, &other)?;
+        let mut bad = signature.clone();
+        let mid = bad.len() / 2;
+        *bad.get_mut(mid).ok_or("empty signature")? ^= 0x01;
+        let cases: [([&[u8]; 3], &str, &str); 3] = [
+            (
+                [&good, &zeros, &signature],
+                &signers,
+                "the release digest does not match",
+            ),
+            (
+                [&good, &digest, &bad],
+                &signers,
+                "the release signature does not verify",
+            ),
+            (
+                [&other, &other_digest, &other_signature],
+                &other_signers,
+                "is version 0.1.5, not 0.2.0",
+            ),
+        ];
+        for ([packed, sum, sig], trusted, want) in cases {
+            let files = [("archive", packed), ("digest", sum), ("signature", sig)];
+            let error = job(&home, "0.2.0", true, &files, trusted, false).expect_err(want);
+            assert!(error.contains(want), "{error}");
+            assert_eq!(std::fs::read(app.join(EXE))?, b"old");
+            assert_eq!(version(&app)?, "0.1.0");
+            assert_eq!(left(&home)?, [APP]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_running_app_or_a_release_without_it_downloads_nothing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = Scratch::new("yi-desktop-update")?;
+        let home = tmp.join("home");
+        let app = installed(&home, "0.1.0")?;
+        let error = job(&home, "0.2.0", true, &[], "unused\n", true).expect_err("running");
+        assert!(
+            error.ends_with("is running; quit it, then run yi update again"),
+            "{error}"
+        );
+        let line = job(&home, "0.2.0", false, &[], "unused\n", false)?;
+        let missing = "the release has no yi-desktop-0.2.0-aarch64-apple-darwin.tar.gz";
+        assert_eq!(
+            line,
+            Some(format!("Yi Desktop 0.1.0 left as it is: {missing}"))
+        );
+        let older = job(&home, "0.0.9", true, &[], "unused\n", false)?;
+        let newer = "Yi Desktop already 0.1.0, newer than the latest release 0.0.9";
+        assert_eq!(older.as_deref(), Some(newer));
+        assert_eq!(std::fs::read(app.join(EXE))?, b"old");
+        Ok(())
+    }
+}

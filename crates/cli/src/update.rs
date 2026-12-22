@@ -9,6 +9,8 @@ mod gzip_support;
 use yi_runtime::tarball;
 use yi_types::install::InstallReceipt;
 
+mod desktop;
+
 const FORGE: &str = "https://git.example.invalid";
 /// Invariant: spelled whole, so the mirror's replace rule makes a public build read GitHub's.
 const LATEST: &str = "https://api.github.com/repos/jackmaxwil/yi/releases/latest";
@@ -33,7 +35,13 @@ fn run() -> i32 {
             return 2;
         }
     };
-    report(installed(downgrade))
+    let installed = installed(downgrade);
+    let updated = installed.is_ok();
+    let code = report(installed);
+    if updated {
+        desktop::run(downgrade);
+    }
+    code
 }
 
 fn report(installed: Result<(String, PathBuf), String>) -> i32 {
@@ -184,6 +192,13 @@ fn verified<F>(release: &Release, get: &F, home: &Path, signers: &str) -> Result
 where
     F: Fn(&str) -> Result<Vec<u8>, String>,
 {
+    unpack(&fetched(release, get, home, signers)?)
+}
+
+fn fetched<F>(release: &Release, get: &F, home: &Path, signers: &str) -> Result<Vec<u8>, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
     let archive = get(&release.archive)?;
     let digest = get(&release.digest)?;
     let got = tarball::sha256_hex(&archive);
@@ -193,7 +208,7 @@ where
     }
     let signature = get(&release.signature)?;
     verify_signature(home, &archive, &signature, signers)?;
-    unpack(&archive)
+    Ok(archive)
 }
 
 /// The verified `bin/yi` of release `version` for `target`: what `yi daemon send` copies to a
@@ -288,12 +303,16 @@ fn read_receipt(home: &Path) -> Result<Option<InstallReceipt>, String> {
 }
 
 fn release_from(body: &serde_json::Value, target: &str) -> Result<Release, String> {
+    release_asset(body, "yi", target)
+}
+
+fn release_asset(body: &serde_json::Value, prefix: &str, target: &str) -> Result<Release, String> {
     let tag = body
         .get("tag_name")
         .and_then(|value| value.as_str())
         .ok_or("the release names no version")?;
     let version = tag.strip_prefix('v').unwrap_or(tag);
-    let name = format!("yi-{version}-{target}.tar.gz");
+    let name = format!("{prefix}-{version}-{target}.tar.gz");
     let assets = body
         .get("assets")
         .and_then(|value| value.as_array())
@@ -834,7 +853,7 @@ mod tests {
         Ok((home, prefix, exe))
     }
 
-    fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) -> Result<(), String> {
+    pub(super) fn tar_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) -> Result<(), String> {
         if name.len() > 100 {
             return Err(format!("fixture name {name} exceeds the ustar field"));
         }
@@ -876,17 +895,17 @@ mod tests {
         Ok(gzip(&tar))
     }
 
-    struct Signed {
-        digest: Vec<u8>,
-        signature: Vec<u8>,
-        signers: String,
+    pub(super) struct Signed {
+        pub(super) digest: Vec<u8>,
+        pub(super) signature: Vec<u8>,
+        pub(super) signers: String,
     }
 
     #[expect(
         clippy::disallowed_methods,
         reason = "the fixture is signed with ssh-keygen, the same command a release uses"
     )]
-    fn sign(dir: &Path, bytes: &[u8]) -> Result<Signed, Box<dyn std::error::Error>> {
+    pub(super) fn sign(dir: &Path, bytes: &[u8]) -> Result<Signed, Box<dyn std::error::Error>> {
         let key = dir.join("key");
         let made = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", "yi-test", "-f"])

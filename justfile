@@ -385,13 +385,15 @@ publish version:
     auth="$(mktemp)"
     trap 'rm -f "$auth"' EXIT
     printf 'Authorization: token %s\n' "$FORGEJO_TOKEN" > "$auth"
-    assets=(target/package/yi-{{version}}-*.tar.gz*)
-    [ -e "${assets[0]}" ] || { echo "nothing built for {{version}} -- run: just prerelease {{version}}"; exit 1; }
-    for archive in target/package/yi-{{version}}-*.tar.gz; do
+    # Yi Desktop's archive is optional: a night whose desktop build failed publishes without it.
+    shopt -s nullglob
+    assets=(target/package/yi-{{version}}-*.tar.gz* target/package/yi-desktop-{{version}}-*.tar.gz*)
+    [ "${#assets[@]}" -gt 0 ] || { echo "nothing built for {{version}} -- run: just prerelease {{version}}"; exit 1; }
+    for archive in target/package/yi-{{version}}-*.tar.gz target/package/yi-desktop-{{version}}-*.tar.gz; do
       [ -e "$archive.sig" ] || { echo "$archive has no .sig; run: just prerelease {{version}}"; exit 1; }
     done
     # scripts/install.sh finds the latest archive for its machine, and its digest, in this one file.
-    { echo "# yi {{version}} forge build of commit $(git rev-parse HEAD)"; cat target/package/yi-{{version}}-*.tar.gz.sha256; } \
+    { echo "# yi {{version}} forge build of commit $(git rev-parse HEAD)"; cat target/package/yi{,-desktop}-{{version}}-*.tar.gz.sha256; } \
       > target/package/SHA256SUMS
     assets+=(target/package/SHA256SUMS)
     # A draft until every asset is up: a run that dies leaves nothing yi update reads, and the

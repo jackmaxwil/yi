@@ -1,6 +1,7 @@
 # The nightly release: main's version, built on the forge for the Mac (cross-linked through zig
-# against a trimmed macOS SDK) and for static x86_64 and arm64 Linux, signed with the release key,
-# published on the forge, then built again from the public mirror's tree and published on GitHub.
+# against a trimmed macOS SDK) and for static x86_64 and arm64 Linux, with Yi Desktop for Apple
+# silicon beside them, signed with the release key, published on the forge, then built again from
+# the public mirror's tree and published on GitHub.
 # Each half is skipped once its release is live; a release stays a draft until every asset is up,
 # so a rerun finishes whichever half failed.
 # Forge v* releases past the newest seven are deleted; their tags stay, as does macos-sdk-15.4.
@@ -21,8 +22,12 @@ permissions:
 env:
   CARGO_BUILD_JOBS: "5"
   FORGE_RELEASES: ${{ github.api_url }}/repos/${{ github.repository }}/releases
-  SDK_URL: https://git.example.invalid/apex/yi/releases/download/macos-sdk-15.4/MacOSX15.4-yi.sdk.tar.xz
-  SDK_SHA256: de070744ae36dac9981d33784c5fe1becffe64a08965b6b13da560de336d8935
+  # The Command Line Tools' MacOSX15.4.sdk cut to link stubs: the first trim kept CoreFoundation and
+  # Security, enough for yi; this one adds every framework's .tbd, which Yi Desktop links.
+  SDK_URL: https://git.example.invalid/apex/yi/releases/download/macos-sdk-15.4/MacOSX15.4-yi-app.sdk.tar.xz
+  SDK_SHA256: 4facc9cadb0616152a6a9535eef4f0ac3c2a07665f84ee02b7c64d571f1fb3fa
+  RCODESIGN_URL: https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+  RCODESIGN_SHA256: dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 
 jobs:
   release:
@@ -82,6 +87,8 @@ jobs:
           echo "YI_SIGNING_KEY=$RUNNER_TEMP/yi-release" >> "$GITHUB_ENV"
           apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xz-utils >/dev/null
           rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin
+          # desktop/ pins its own toolchain, which needs the Mac target too.
+          (cd desktop && rustup target add aarch64-apple-darwin)
           uv tool install -q cargo-zigbuild==0.24.0
           uv tool install -q ziglang==0.17.0
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -90,12 +97,54 @@ jobs:
           echo "$SDK_SHA256  $RUNNER_TEMP/sdk.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/sdk" && tar -C "$RUNNER_TEMP/sdk" -xJf "$RUNNER_TEMP/sdk.tar.xz"
           echo "SDKROOT=$RUNNER_TEMP/sdk/MacOSX15.4.sdk" >> "$GITHUB_ENV"
+          # scripts/apple_sign_app.sh seals Yi Desktop with it every night, ad hoc until a certificate is set.
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" "$RCODESIGN_URL"
+          echo "$RCODESIGN_SHA256  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/rcodesign"
+          tar -C "$RUNNER_TEMP/rcodesign" --strip-components=1 -xzf "$RUNNER_TEMP/rcodesign.tar.gz"
+          echo "$RUNNER_TEMP/rcodesign" >> "$GITHUB_PATH"
+      # The Developer ID certificate and the notary key reach scripts/apple_sign.sh and
+      # scripts/apple_sign_app.sh as files, and only the steps that build an archive see their
+      # paths. With none of the five secrets the Mac binary ships unsigned and Yi Desktop ad hoc.
+      - name: the Developer ID certificate and the notary key
+        id: apple
+        if: steps.plan.outputs.forge == 'todo' || steps.plan.outputs.github == 'todo'
+        env:
+          APPLE_SIGNING_P12: ${{ secrets.APPLE_SIGNING_P12 }}
+          APPLE_SIGNING_P12_PASSWORD: ${{ secrets.APPLE_SIGNING_P12_PASSWORD }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_SIGNING_P12:-}" ] && [ -z "${APPLE_NOTARY_KEY:-}" ]; then
+            echo "no APPLE_SIGNING_P12 secret: the Mac binary ships without a Developer ID signature and Yi Desktop ad hoc"
+            exit 0
+          fi
+          for name in APPLE_SIGNING_P12 APPLE_SIGNING_P12_PASSWORD APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_KEY_ID APPLE_NOTARY_KEY; do
+            [ -n "${!name:-}" ] || { echo "$name is unset, and signing the release needs all five APPLE_* secrets"; exit 1; }
+          done
+          umask 077
+          printf '%s' "$APPLE_SIGNING_P12" | base64 -d > "$RUNNER_TEMP/apple.p12"
+          printf '%s' "$APPLE_SIGNING_P12_PASSWORD" > "$RUNNER_TEMP/apple.p12.password"
+          printf '%s\n' "$APPLE_NOTARY_KEY" > "$RUNNER_TEMP/apple-notary.p8"
+          rcodesign encode-app-store-connect-api-key -o "$RUNNER_TEMP/apple-notary.json" \
+            "$APPLE_NOTARY_ISSUER_ID" "$APPLE_NOTARY_KEY_ID" "$RUNNER_TEMP/apple-notary.p8"
+          rm "$RUNNER_TEMP/apple-notary.p8"
+          {
+            echo "p12=$RUNNER_TEMP/apple.p12"
+            echo "p12_password=$RUNNER_TEMP/apple.p12.password"
+            echo "notary=$RUNNER_TEMP/apple-notary.json"
+          } >> "$GITHUB_OUTPUT"
       - name: the forge release
         if: steps.plan.outputs.forge == 'todo'
         env:
           FORGEJO_URL: ${{ github.server_url }}
           FORGEJO_REPO: ${{ github.repository }}
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          YI_APPLE_P12: ${{ steps.apple.outputs.p12 }}
+          YI_APPLE_P12_PASSWORD: ${{ steps.apple.outputs.p12_password }}
+          YI_APPLE_NOTARY_KEY: ${{ steps.apple.outputs.notary }}
         run: |
           set -euo pipefail
           scripts/release_build.sh "$VERSION"
@@ -130,6 +179,9 @@ jobs:
         if: steps.plan.outputs.github == 'todo'
         env:
           MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+          YI_APPLE_P12: ${{ steps.apple.outputs.p12 }}
+          YI_APPLE_P12_PASSWORD: ${{ steps.apple.outputs.p12_password }}
+          YI_APPLE_NOTARY_KEY: ${{ steps.apple.outputs.notary }}
         run: |
           set -euo pipefail
           # Incident 2026-11-05: a job's /tmp is a 2 GB tmpfs inside its memory limit, and the Mac
@@ -153,6 +205,11 @@ jobs:
             echo "published without: $(sort -u "$RELEASE_MISSING" | tr '\n' ' ')"
             exit 1
           fi
+      - name: remove the signing credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/apple.p12" "$RUNNER_TEMP/apple.p12.password" \
+            "$RUNNER_TEMP/apple-notary.json" "$RUNNER_TEMP/apple-notary.p8"
   # Its own job, so a release job that timed out or lost its container is reported too.
   alert:
     needs: release
