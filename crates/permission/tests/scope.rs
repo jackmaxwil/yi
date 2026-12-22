@@ -11,7 +11,7 @@ use crate::scratch::Scratch;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const MODES: [PermissionMode; 1] = [PermissionMode::Ask];
+const MODES: [PermissionMode; 2] = [PermissionMode::Ask, PermissionMode::Auto];
 
 struct Tree {
     _scratch: Scratch,

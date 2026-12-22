@@ -1,5 +1,4 @@
 use ratatui::layout::Rect;
-use yi_types::message::Content;
 
 use super::App;
 use crate::render::Chip;
@@ -18,6 +17,8 @@ pub(crate) struct PaneRows {
     pub(crate) offers: Vec<Option<(usize, usize)>>,
     /// Each child row of the roster on the last paint, with the subagent it opens.
     pub(crate) children: Vec<(Rect, String)>,
+    /// The header close control drawn on the last paint, when there is one.
+    pub(crate) close: Option<Rect>,
 }
 impl App {
     pub fn child_spot(&self, id: &str) -> (String, usize, usize) {
@@ -79,16 +80,42 @@ impl App {
             ),
             offers: self.action_chips(&self.pane_rows.offers, crate::cell::ToolCell::offer_actions),
             children: self.pane_rows.children.clone(),
+            close: self.pane_rows.close,
         }
     }
 
     /// The roster row under the pointer: the next paint tints its name, so the row answers.
     pub fn set_hover_child(&mut self, child: Option<String>) {
+        if self.hover_child == child {
+            return;
+        }
+        if let Some(previous) = self.hover_child.take() {
+            self.resume_deadline(&previous, self.clock.now());
+        }
         self.hover_child = child;
+    }
+
+    pub fn dismiss_finished(&mut self) {
+        let now = self.clock.now();
+        self.close_finished(now);
+    }
+
+    pub fn set_hover_close(&mut self, on: bool) {
+        if self.hover_close != on {
+            self.hover_close = on;
+            self.scheduler.request();
+        }
     }
 
     pub fn hover_child(&self) -> Option<&str> {
         self.hover_child.as_deref()
+    }
+    pub fn hover_close(&self) -> bool {
+        self.hover_close
+    }
+
+    pub fn is_child_pinned(&self, id: &str) -> bool {
+        self.pinned_children.contains(id)
     }
 
     fn action_chips<T: Clone>(
@@ -210,10 +237,8 @@ impl App {
     }
 
     pub fn chip_picture(&self, cell: usize, ordinal: usize) -> Option<(&str, &str)> {
-        match self.history.pictures(cell).get(ordinal)? {
-            Content::Image { data, mime_type } => Some((mime_type, data)),
-            _ => None,
-        }
+        let picture = self.history.pictures(cell).get(ordinal)?;
+        Some((picture.mime.as_str(), picture.data.as_str()))
     }
 
     /// The block the nth chip of `cell` stands for, parsed from the answer once.

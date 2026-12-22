@@ -1,3 +1,5 @@
+use std::io::Read;
+
 use serde_json::{Value, json};
 
 use crate::Result;
@@ -163,7 +165,7 @@ fn post_token(
         }
         request = request
             .set("accept", "*/*")
-            .set("accept-encoding", "zstd,gzip")
+            .set("accept-encoding", "gzip")
             .set("host", host)
             .set("content-length", &body.len().to_string());
     }
@@ -174,19 +176,47 @@ fn finish_token_response(
     response: std::result::Result<ureq::Response, ureq::Error>,
     token_url: &str,
 ) -> Result<Credential> {
-    let text = match response {
-        Ok(ok) => ok
-            .into_string()
-            .map_err(|error| format!("token response: {error}"))?,
+    let body = match response {
+        Ok(ok) => read_body(ok)?,
         Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
+            let body = match read_body(resp) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                Err(error) => format!("<{error}>"),
+            };
             return Err(
                 format!("token request failed: {token_url}: status code {code}: {body}").into(),
             );
         }
         Err(error) => return Err(format!("token request failed: {error}").into()),
     };
-    parse_tokens(&serde_json::from_str(&text).map_err(|error| format!("token response: {error}"))?)
+    parse_tokens(
+        &serde_json::from_slice(&body).map_err(|error| format!("token response: {error}"))?,
+    )
+}
+
+const TOKEN_BODY_LIMIT: usize = 10 * 1_024 * 1_024;
+
+fn read_body(response: ureq::Response) -> Result<Vec<u8>> {
+    let encoding = response
+        .header("content-encoding")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let mut raw = Vec::new();
+    response
+        .into_reader()
+        .take((TOKEN_BODY_LIMIT.saturating_add(1)) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("token response: {error}"))?;
+    if raw.len() > TOKEN_BODY_LIMIT {
+        return Err(format!("token response is larger than {TOKEN_BODY_LIMIT} bytes").into());
+    }
+    match encoding.as_str() {
+        "" | "identity" => Ok(raw),
+        "gzip" | "x-gzip" => yi_compress::gunzip(&raw, TOKEN_BODY_LIMIT)
+            .map_err(|error| format!("token response {error}").into()),
+        other => Err(format!("token response uses unsupported content-encoding {other}").into()),
+    }
 }
 
 pub fn desktop_opener() -> &'static str {

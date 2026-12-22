@@ -52,6 +52,7 @@ pub struct ChatHits {
     pub offers: Vec<(Rect, OfferAction)>,
     /// Each child row of the live roster: where it stands and the subagent it opens.
     pub children: Vec<(Rect, String)>,
+    pub close: Option<Rect>,
 }
 
 /// Where the live roster's child rows land on screen, given the painted layout.
@@ -72,4 +73,34 @@ pub fn roster_rects(
             (row < area.height).then_some((rect, id.clone()))
         })
         .collect()
+}
+
+pub fn roster_close_rect(
+    close: Option<(usize, std::ops::Range<usize>)>,
+    (live, shown, below): (usize, usize, usize),
+    area: Rect,
+) -> Option<Rect> {
+    let (at, range) = close?;
+    let offset = i64::try_from(shown.saturating_add(below))
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(live).unwrap_or(i64::MAX));
+    let row = offset.saturating_add(i64::try_from(at).ok()?);
+    let row = u16::try_from(usize::try_from(row).ok()?).ok()?;
+    if row >= area.height {
+        return None;
+    }
+    let col = u16::try_from(range.start).ok()?;
+    if col >= area.width {
+        return None;
+    }
+    let width = u16::try_from(range.end.saturating_sub(range.start))
+        .unwrap_or(1)
+        .max(1)
+        .min(area.width.saturating_sub(col));
+    Some(Rect::new(
+        area.left().saturating_add(col),
+        area.top().saturating_add(row),
+        width,
+        1,
+    ))
 }
