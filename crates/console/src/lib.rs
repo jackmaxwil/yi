@@ -684,6 +684,19 @@ fn drive_idle(app: &App) -> bool {
         || app.state.link == Link::Connecting
 }
 
+/// Invariant: a script starts on a console that said hello and holds its first session list.
+fn settle_opening(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while app.opening() && Instant::now() < until {
+        drain(app, outbound, events);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// The same loop over an in-memory screen, driven by a script (the
 /// .ruler/085-tui.md drive contract for this crate).
 pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
@@ -730,6 +743,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let deadline = Deadline::new(drive.deadline_secs);
     let (mut exit_code, mut type_ms, mut pending_snap) = (0, 0, None);
 
+    settle_opening(&mut app, &outbound, &events);
     while !app.state.quit {
         if deadline.passed() {
             deadline.report();

@@ -196,6 +196,8 @@ fn a_remote_childs_ask_reaches_the_person_and_a_rejection_stops_its_write() -> T
     let script = faux_script(&far.remote, &turns)?;
     let mut client = parent(&far, &format!("--faux {script} --confirm"))?;
     let session = new_faux_session(&mut client, &far.dir)?;
+    let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
+    client.request("mode", "session/set_config_option", ask)?;
     let admitted = host(&mut client, "run", &session, "rlm.run", far_run("far"));
     assert!(admitted["result"].is_object(), "{admitted}");
     let ask = client

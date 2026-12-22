@@ -772,6 +772,17 @@ fn run_console(
     Ok(())
 }
 
+/// Incident: a script's first key was pressed before the link was up and the console refused it, so
+/// drive tests that open a session failed under load.
+#[test]
+fn a_scripts_first_key_reaches_a_connected_console() -> TestResult {
+    run(
+        "first-key",
+        new_session_steps(),
+        "key alt-n\nwait-frame 5000 s-new\nquit\n",
+    )
+}
+
 /// A paced type step sleeps per character while it holds the wall clock, so a
 /// long line otherwise outruns the deadline the scene author asked for.
 #[test]

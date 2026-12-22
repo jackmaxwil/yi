@@ -2265,15 +2265,6 @@ fn a_clients_command_is_asked_about_and_a_rejection_arms_nothing() -> TestResult
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
     let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
     let session = new_faux_session(&mut client, &dir)?;
-    let doomed = json!({"probe": "rm -f gone", "every": "1h"});
-    let (ask, reply) = answered(
-        &mut client,
-        "auto",
-        &session,
-        ("rlm_watch.create", &doomed),
-        ("rm -f", "reject_once"),
-    )?;
-    assert!(ask.is_some(), "the default mode ran rm unasked: {reply}");
     let ask = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
     client.request("mode", "session/set_config_option", ask)?;
     for (n, (verb, payload)) in commanded(&dir, "ran").into_iter().enumerate() {
@@ -3391,13 +3382,16 @@ fn journal_of(dir: &Path, id: &str) -> Result<String, Box<dyn Error>> {
 }
 
 /// Dies with a check or acceptance command a client's plan op sets, at any depth or in any form,
-/// stored without the ask a `bash` call with it gets in the default mode, a rejected op leaving
+/// stored without the ask a `bash` call with it gets in ask mode, a rejected op leaving
 /// anything in the plan, an approval reaching a changed check, or `done` running another string.
 #[test]
 fn a_clients_plan_check_is_asked_about_and_a_rejection_stores_nothing() -> TestResult {
     let dir = plan_repo("yi-host-plancmd")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let mut client = spawn(&dir, &["--model", "faux/faux-1", "--faux", &script])?;
+    let mut client = spawn(
+        &dir,
+        &["--model", "faux/faux-1", "--faux", &script, "--confirm"],
+    )?;
     let session = new_faux_session(&mut client, &dir)?;
     // Sent first, with no plan open, so only the gate stands between it and a plan named other.
     let first =
@@ -4361,7 +4355,7 @@ fn a_supersede_frees_the_waits_of_the_todos_it_removes() -> TestResult {
 fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
     let dir = plan_repo("yi-host-plannext")?;
     let script = faux_script(&dir, &[json!({"text": "hi"})])?;
-    let flags = ["--model", "faux/faux-1", "--faux", &script];
+    let flags = ["--model", "faux/faux-1", "--faux", &script, "--confirm"];
     let mut client = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut client, &dir)?;
     let made = op(

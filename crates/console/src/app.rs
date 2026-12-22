@@ -229,6 +229,10 @@ impl App {
         self.state.link == Link::Connected
     }
 
+    pub(crate) fn opening(&self) -> bool {
+        self.state.link == Link::Connecting || !self.pending.is_empty()
+    }
+
     pub fn tick(&mut self, outbound: &Outbound) {
         let now = Instant::now();
         let expired: Vec<RequestId> = self
