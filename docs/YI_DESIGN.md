@@ -9,7 +9,7 @@ D-rows in [ARCHITECTURE.md](ARCHITECTURE.md) that settle it.
 ### 1.1 What Yi is
 | Topic | Decision | Settled by |
 |---|---|---|
-| Language | Rust workspace of 17 crates (§2); every dependency declared once in `[workspace.dependencies]` (§18) | D31 |
+| Language | Rust workspace of 18 crates (§2); every dependency declared once in `[workspace.dependencies]` (§18) | D31 |
 | Session file | Pi's v4 session JSONL format: a header, then one `Mutation` per line; any other version is rejected (§4.1) | D32 |
 | Pi RPC | `yi rpc` serves Pi's RPC JSONL command names plus Yi's own (§17.1) | |
 | Providers | Five wire APIs (Anthropic messages, OpenAI completions, OpenAI responses, Cursor agent, Antigravity Code Assist) plus `faux`; a compiled-in model catalog, plus providers `config.json` declares on any of the first three (§5) | |
@@ -27,7 +27,7 @@ A top-level feature enters only when one leaves, and this list changes in the sa
 documents carry, cut at `HEAD` and merged by commit (§14) ·
 A resident MCP client or MCP as a registered tool · ACP v1 · unattended skill creation or
 self-modification (a `just refine` variant lands only as a PR the owner merges) · embeddings and
-semantic search · resident LSP or DAP servers · a JavaScript runtime or Node sidecar · embedding
+semantic search · resident DAP servers · a JavaScript runtime or Node sidecar that is not a language server · embedding
 `yi-runtime` through N-API or WASM · document converters compiled into the binary · Windows · dynamically loaded plugins (extensions are
 in-process Rust, §6; a `yi plugin` is a pinned external program whose reader is compiled in,
 §17.1) · a GUI that is not `desktop/`, the Mac client of `yi serve` (§17.5) · a model tool for the console's browser pane, which shows the user a page and gives
@@ -67,7 +67,8 @@ fails on an undeclared edge, an unlisted crate or a stale entry. Size ceilings a
 | `yi-tools` | `Tool` trait, builtin tools, hashline edits, bash jobs, sandbox, checkpoints | yi-types, yi-permission |
 | `yi-mcp-cli` | The `yi mcp` one-shot JSON-RPC client | yi-oauth, yi-types |
 | `yi-kernel` | Jupyter client: connection file, ZMQ framing, HMAC, snapshot, uv install | yi-types |
-| `yi-runtime` | `AgentSession` and everything that composes the crates above | yi-types, yi-loop, yi-ai, yi-session, yi-context, yi-permission, yi-tools, yi-kernel, yi-browser |
+| `yi-lsp` | Language-server registry, stdio protocol, process lifecycle, documents and capabilities | none |
+| `yi-runtime` | `AgentSession` and everything that composes the crates above | yi-types, yi-loop, yi-ai, yi-session, yi-context, yi-permission, yi-tools, yi-kernel, yi-lsp, yi-browser |
 | `yi-acp` | ACP v2 server and the `yi serve` daemon | yi-types, yi-runtime |
 | `yi-tui` | The ratatui shell | yi-types, yi-runtime, yi-orb |
 | `yi-console` | The multi-pane workspace, an ACP client of the daemon; links `yi-runtime` through `yi-tui` | yi-types, yi-tui, yi-browser |
@@ -616,15 +617,19 @@ journey is `web_search_offline_citations_and_cost`.
 A pure `decide` over the call, mode, rules, grants, holds and catastrophic context, then a terminal
 execution or refusal at the broker.
 
-- Modes `Ask`, `Auto`, `Yolo`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`, `--yolo`); one prompt
-  fragment each. Order: catastrophic (every mode), write scope (every mode), configured deny, session
-  rule or grant, configured allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
+- Modes `Ask`, `Auto`, `Yolo`, `NoClip`; default `permissions.mode`, else `Auto` (`--confirm`, `--auto`,
+  `--yolo`, `--noclip`); one prompt fragment each. Order (skipped whole in `NoClip`): catastrophic
+  (every mode), write scope (every mode), configured deny, session rule or grant, configured
+  allow/ask, credential-store deny/ask (every mode), hold, mode; `Yolo`
   skips configured asks and holds, so it never asks past a credential store. Commands are decided per segment; an unparseable
   command is its own input. Auto never emits a permission request or waits for a person, interactive
   or headless. Its state machine is `Static Allow -> Run`, `Uncertain -> classifier -> Run (contained)
   or Refuse`, and everything else `Refuse`. Destructive, host-needed, credential-suspicious,
   protected, held and client-owned calls get no classifier-approved host route. `Ask` keeps the
   person, delayed confirmations and grants; `Yolo` keeps its existing allowances.
+- `NoClip` answers allow first, builds no sandbox and empties the wall: it is the owner's own
+  authority, named so the trade is deliberate. It reads and writes any path the user can, including
+  a key store and `.git`, and no rule or hold applies.
 - A refusal carries `why`, `recoverable_by` and `remedy`. `agent` means the model can apply the named
   rewrite once, such as splitting a compound or moving a write under the tree or tmp. `operator`
   means stop that operation and report the exact rule, pin repair or other action; the model never
@@ -1427,7 +1432,7 @@ ledger `~/.yi/daemon.ledger.json` is rewritten whole by rename and reloads with 
   console's settings pane and solo `/theme` preview a theme live and save it. A tool card has two switches, the call on and the result off unless set: `theme.callColor` colours the code a call ran, a shell command or a notebook cell, and `theme.resultColor` colours its result, code by language, a verdict word at the start of an output row and a path's hue; a shell result takes its language from the files its command printed and each search hit from its own file. Off, that side is one tone on the plain ground with no colour of its own or the program's. `theme.toolColor`, the older switch, colours both sides when on and the result alone when off, so an old false never greys a call. A call about a background job (the command that became one, a wait on it, a stop, a result that arrived on its own) is a wait card in place of a tool card: a titled rule in the one colour of how the job stands, the command in the text colour, a bar with a bead where the job changed and a thin closing rule, read from the records the bash tool already writes by one vocabulary in yi-types that the desktop app shares. A job records when its command began, its limit and when it became a job; every result about it, and the result that reaches the session on its own, says how long it ran against that limit, so the card measures the job and not the call that waited. A durable watcher keeps each time its probe's output changed (the latest 32), and its wake is shown as a card of those changes and of how the watch ended; before, the wake was a message only the model read. Code is coloured by kind, and the built-in dark truecolor colours are measured to sit apart from each other and from the text; a shell line bolds its commands and gives flags, strings, variables and operators a colour each. The orb is [`yi-orb`](../crates/orb/src/lib.rs) over kitty graphics: the `Yi` mark at rest and one
   exact loop per agent state, left only at its exit points by a least-travel morph.
 - The solo TUI's OSC 2 title is `Yi > <prompt>` while ready, `Yi ! <prompt>` while an approval
-  or question waits, and `Yi` plus `◌ ◍ ◉ ◍` every 250 ms while the foreground run is live, which
+  or question waits, and `Yi` plus `○ ◎ ◉ ◎` every 250 ms while the foreground run is live, which
   includes retries, compaction and waiting on children (`Delegating`). The label is the first 40
   characters of the latest typed prompt; the solo TUI has no summarizer, so it shows no title.
   Background jobs and child sessions that outlive the run do not keep the title pulsing.
@@ -1462,7 +1467,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s.
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn that ends
+  plays one short chime through the platform's player, watched or not, unless `console.sound` is
+  false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
   sessions in pin order (⌥p, ⌘⇧K or the menu; the daemon's ledger keeps a pin), then one group
   per workspace, the console's own root first: a header with the root's name, a fold mark and a

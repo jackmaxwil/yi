@@ -48,6 +48,7 @@ impl Report {
                 self.decision,
                 Decision::Allow { .. } | Decision::Contain { .. }
             ),
+            PermissionMode::NoClip => matches!(self.decision, Decision::Allow { .. }),
         }
     }
 
@@ -92,6 +93,7 @@ pub fn policy_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Yolo => {
             "approval=never filesystem=unconfined network=open deny=configuration"
         }
+        PermissionMode::NoClip => "approval=never filesystem=unconfined network=open deny=home",
     }
 }
 
@@ -234,6 +236,7 @@ pub fn mode_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Ask => "ask",
         PermissionMode::Auto => "auto",
         PermissionMode::Yolo => "yolo",
+        PermissionMode::NoClip => "noclip",
     }
 }
 
@@ -347,6 +350,16 @@ mod tests {
     use super::{Report, compile_ask, headless_refusal, headless_split, named_rule};
     use crate::permission::{CallOutcome, Containment};
     use yi_permission::Decision;
+
+    /// Dies with `yi gate --noclip` explaining a denial the mode cannot make.
+    #[test]
+    fn noclip_explains_every_command_as_allowed() {
+        let cwd = std::path::Path::new("/tmp");
+        for command in ["rm -rf ~", "cat ~/.ssh/id_rsa", "curl https://example.com"] {
+            let report = super::explain(command, yi_permission::PermissionMode::NoClip, cwd);
+            assert!(report.allowed(), "{command}: {report:?}");
+        }
+    }
 
     /// Dies with pathless advice allowing every later call of that tool, not only the denied one.
     #[test]

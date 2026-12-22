@@ -434,12 +434,23 @@ fn a_named_root_is_found_by_its_name_from_a_second_process() -> TestResult {
         );
     }
 
-    let flags = ["--model", "faux/faux-1", "--name", "Ledger pass", "--here"];
+    let script = crate::acp_protocol::faux_script(&rig.project, &[json!({"text": "hi"})])?;
+    let flags = [
+        "--model",
+        "faux/faux-1",
+        "--name",
+        "Ledger pass",
+        "--here",
+        "--faux",
+        &script,
+    ];
     let mut client = AcpClient::spawn_in(yi_command(&rig.home), &rig.project, &flags)?;
     client.request("1", "initialize", json!({"protocolVersion": 2}))?;
     let cwd = rig.project.display().to_string();
     let new = client.request("2", "session/new", json!({"cwd": cwd, "mcpServers": []}))?;
     let acp_id = new.last().ok_or("no reply")?["result"]["sessionId"].clone();
+    let acp_id_text = acp_id.as_str().ok_or("no session id")?;
+    crate::acp_protocol::prompt_until_idle(&mut client, "2b", acp_id_text, "hi")?;
     let list = client.request("3", "session/list", json!({}))?;
     let rows = list.last().ok_or("no reply")?["result"]["sessions"].clone();
     let titled = rows

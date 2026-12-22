@@ -10,12 +10,13 @@
 "yi-tools" = ["yi-types", "yi-permission"]
 "yi-mcp-cli" = ["yi-oauth", "yi-types"]
 "yi-kernel" = ["yi-types", "yi-compress"]
-"yi-runtime" = ["yi-types", "yi-loop", "yi-ai", "yi-session", "yi-context", "yi-permission", "yi-tools", "yi-kernel", "yi-browser"]
-"yi-acp" = ["yi-types", "yi-runtime"]
+"yi-lsp" = []
+"yi-runtime" = ["yi-types", "yi-loop", "yi-ai", "yi-session", "yi-context", "yi-permission", "yi-tools", "yi-kernel", "yi-lsp", "yi-browser"]
+"yi-acp" = ["yi-types", "yi-runtime", "yi-lsp"]
 "yi-tui" = ["yi-types", "yi-runtime", "yi-orb"]
 "yi-console" = ["yi-types", "yi-tui", "yi-browser"]
 "yi-browser" = ["yi-types"]
-"yi-cli" = ["yi-types", "yi-runtime", "yi-acp", "yi-tui", "yi-console", "yi-mcp-cli", "yi-browser"]
+"yi-cli" = ["yi-types", "yi-runtime", "yi-lsp", "yi-acp", "yi-tui", "yi-console", "yi-mcp-cli", "yi-browser"]
 
 # Test-only edges, each one a dev-dependency the crate's tests reach past its own row above.
 [dev]

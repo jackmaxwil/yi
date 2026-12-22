@@ -528,6 +528,7 @@ fn a_worker_lost_right_after_session_new_keeps_the_wall() -> TestResult {
     let mut client = rig.client()?;
     let new = rig.open(&mut client, Some(json!({"denyRead": ["secret.txt"]})))?;
     let session = id_of(&new)?;
+    run(&mut client, &session, "hello")?;
     assert!(
         rig.journal(&session)?.contains("\"launch_wall\""),
         "answered before the wall was on disk"
@@ -562,6 +563,7 @@ fn a_daemon_sessions_limits_hold_across_a_worker_swap() -> TestResult {
     let clock = id_of(&rig.open(&mut client, Some(json!({"deadlineS": 2})))?)?;
     run(&mut client, &tokens, "hello")?;
     run(&mut client, &tokens, "again")?;
+    run(&mut client, &clock, "hello")?;
     let journal = rig.journal(&clock)?;
     assert!(journal.contains("\"launch_limits\""), "{journal}");
     rig.swap(&mut client)?;
@@ -681,6 +683,7 @@ fn a_reopen_runs_with_its_own_deadline_never_a_journaled_past_one() -> TestResul
         .and_then(|f| f["result"]["sessionId"].as_str())
         .ok_or("no session")?
         .to_owned();
+    run(&mut acp, &session, "hello")?;
     acp.finish()?;
     // Yesterday's launch: the record's instant moved into the past, every other byte as written.
     for file in rig.sessions()? {

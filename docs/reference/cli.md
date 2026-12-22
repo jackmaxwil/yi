@@ -14,6 +14,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `yi trust` | trust this repository, or list or revoke |
 | `yi gate` | say whether a command would run, and why |
 | `yi fetch` | resolve one URL through the wall |
+| `yi lsp` | read language-server status, navigation and diagnostics |
 | `yi catalog` | show or refresh the model catalog |
 | `yi models` | suggest models per role from OpenRouter benchmarks |
 | `yi doctor` | check session invariants, --fix repairs |
@@ -57,6 +58,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--no-deltas` | with ask --json: drop the per-token message_update lines |
 | `--no-tools` | with ask: offer the model no tools |
 | `--yolo` | run without permission prompts |
+| `--noclip` | run with no prompts, sandbox, wall or protected path, except deleting home |
 | `--auto` | let the policy judge each call (the default) |
 | `--confirm` | ask before every write or command |
 | `--allow-write <dir>` | let the sandbox write dir too; repeatable |

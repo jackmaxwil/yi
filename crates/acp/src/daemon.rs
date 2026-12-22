@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::mpsc;
 use yi_runtime::post::Waiting;
-use yi_runtime::slash::{daemon_ledger_path, read_daemon_ledger};
+use yi_runtime::slash::daemon_ledger_path;
 use yi_types::acp::{DaemonLedger, DaemonLedgerEntry};
 use yi_types::mail::Envelope;
 
@@ -156,7 +156,7 @@ impl SessionEntry {
 
     /// Invariant: no worker survives the daemon, so a stored `running` or
     /// `requires_action` is a turn that died; it reloads as idle.
-    fn from_stored(stored: DaemonLedgerEntry) -> Self {
+    pub(crate) fn from_stored(stored: DaemonLedgerEntry) -> Self {
         Self {
             last_state: stored.last_state.map(|_| "idle".to_owned()),
             unseen: stored.unseen,
@@ -225,18 +225,6 @@ fn spawn_ledger_writer(
     (sender, writer)
 }
 
-fn load_ledger(socket: &std::path::Path) -> HashMap<String, SessionEntry> {
-    read_daemon_ledger(socket)
-        .map(|ledger| {
-            ledger
-                .sessions
-                .into_iter()
-                .map(|(id, entry)| (id, SessionEntry::from_stored(entry)))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn prompt_title(frame: &Value) -> Option<String> {
     let text = frame
         .pointer("/params/prompt")?
@@ -285,6 +273,7 @@ pub(crate) struct Supervisor {
     shared: feed::Shared,
     pushes: push::Pushes,
     terminals: pty::Terminals,
+    lsp_permits: yi_lsp::admission::Permits,
 }
 
 impl Supervisor {
@@ -405,23 +394,7 @@ impl Supervisor {
         // A frame with an id and no method is a response to a
         // worker-originated request (the permission bridge).
         if method.is_empty() {
-            if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = ["show_", "handoff_"]
-                    .iter()
-                    .any(|kind| request_id.starts_with(kind));
-                let held = self.worker_requests.get(request_id);
-                let foreign = held
-                    .and_then(|held| held.only)
-                    .is_some_and(|only| only != client);
-                let asked = if (frame.get("error").is_some() && shown) || foreign {
-                    None
-                } else {
-                    self.worker_requests.remove(request_id)
-                };
-                if let Some(held) = asked {
-                    self.forward_response_to_worker(&held.root, frame).await;
-                }
-            }
+            self.worker_response(client, frame).await;
             return;
         }
         match method.as_str() {
@@ -484,6 +457,19 @@ impl Supervisor {
                 self.forward_to_worker(&root, client, id, frame).await;
             }
             "session/list" => {
+                // A row whose file went is dropped, unless a worker, a client or a resume still
+                // holds the session: the deferred open has no file yet and must keep routing.
+                let present = yi_runtime::session_files::ids(&self.options.session_dir);
+                let before = self.sessions.len();
+                self.sessions.retain(|id, entry| {
+                    present.contains(id)
+                        || entry.loaded
+                        || entry.provisional
+                        || !entry.attached.is_empty()
+                });
+                if self.sessions.len() != before {
+                    self.persist();
+                }
                 // With a cwd the list is the worker's persisted repo; without
                 // one it is the daemon's live map plus the unseen ledger.
                 if let Some(root) = frame
@@ -532,7 +518,7 @@ impl Supervisor {
             verb if feed::VERBS.contains(&verb) => self.feed(client, id, &method, &frame),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
-            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
+            verb if page::handles(verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -824,6 +810,7 @@ impl Supervisor {
     }
 
     fn handle_worker_closed(&mut self, root: String) {
+        self.lsp_permits.release_root(&root);
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
@@ -914,7 +901,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
         let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
         let adopt = options.adopt;
         let mut supervisor = Supervisor {
-            sessions: load_ledger(&options.socket),
+            sessions: crate::ledger::load(&options.socket, &options.session_dir),
             woken: HashSet::new(),
             cwd_from_disk: HashMap::new(),
             options,
@@ -933,6 +920,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1039,6 +1027,45 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a list naming a conversation whose file a shell deleted, or dropping one whose
+    /// file is still there.
+    #[test]
+    fn only_a_stored_row_whose_file_is_still_there_reloads() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("yi-ledger-load-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let socket = dir.join("daemon.sock");
+        let sessions = dir.join("sessions");
+        std::fs::create_dir_all(sessions.join("proj")).map_err(|error| error.to_string())?;
+        std::fs::write(sessions.join("proj/1_kept.jsonl"), "")
+            .map_err(|error| error.to_string())?;
+        let (ledger, writer) = spawn_ledger_writer(daemon_ledger_path(&socket));
+        let entry = |cwd: &str| DaemonLedgerEntry {
+            cwd: cwd.to_owned(),
+            unseen: 0,
+            last_state: None,
+            last_event_ms: 0,
+            name: None,
+            pinned_ms: None,
+            extra: BTreeMap::new(),
+        };
+        ledger
+            .send(DaemonLedger {
+                sessions: [
+                    ("kept".to_owned(), entry("/repo")),
+                    ("gone".to_owned(), entry("/repo")),
+                ]
+                .into_iter()
+                .collect(),
+            })
+            .map_err(|error| error.to_string())?;
+        drop(ledger);
+        writer.join().map_err(|_| "writer panicked".to_owned())?;
+        let rows = crate::ledger::load(&socket, &sessions);
+        assert_eq!(rows.keys().collect::<Vec<_>>(), ["kept"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     /// A supervisor with no worker, its pinned and unpinned `/repo` rows mid-turn for client 7.
     pub(super) fn supervisor_with_rows() -> Supervisor {
         let (ledger, _stored) = std::sync::mpsc::channel();
@@ -1072,6 +1099,7 @@ mod tests {
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {

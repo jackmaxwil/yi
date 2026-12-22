@@ -41,6 +41,12 @@ pub mod lease;
 pub mod levers;
 mod listed;
 pub mod local;
+pub mod lsp_broker;
+pub mod lsp_config;
+pub mod lsp_distribution;
+pub mod lsp_semantic;
+pub mod lsp_service;
+pub mod lsp_tool;
 mod mail;
 pub mod mailbox;
 pub mod manage;
@@ -74,6 +80,7 @@ mod scratch;
 pub mod secret;
 pub mod select;
 pub mod session;
+pub mod session_files;
 pub mod session_tools;
 pub mod settings;
 mod show;
@@ -130,7 +137,7 @@ pub use provider::{
     catalog_age, catalog_cache_dir, catalog_is_stale, catalog_list_url, catalog_needs_credential,
     catalog_rejected, dynamic_model_count, listed_models, pickable_models, pickable_models_cached,
     proxy_from_env, refresh_catalog, resolve_model, select_model, set_catalog_cache_dir,
-    set_custom_providers, usable_routes,
+    set_custom_providers, usable_routes, warm_routes,
 };
 pub use rewind::{BranchStub, Rewound, ensure_idle, rewind_to, summarize_branch};
 pub use session::{AgentSession, SessionConfig, SessionError, Status, next_event};

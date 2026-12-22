@@ -43,7 +43,20 @@ impl Supervisor {
                         let models = if save {
                             Vec::new()
                         } else {
-                            yi_runtime::usable_routes()
+                            let mut routes = yi_runtime::usable_routes();
+                            if let Some(current) = rows
+                                .iter()
+                                .find(|row| row.id == "model")
+                                .and_then(|row| row.value.as_str())
+                                .filter(|current| !current.is_empty())
+                                && !routes.iter().any(|route| route == current)
+                            {
+                                routes.push(current.to_owned());
+                            }
+                            // The reply never waits on a provider; the next open sees what
+                            // this background pass cached.
+                            std::thread::spawn(yi_runtime::warm_routes);
+                            routes
                         };
                         result_frame(id, crate::method::settings(rows, models))
                     }

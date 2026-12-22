@@ -284,6 +284,10 @@ impl App {
     }
 
     fn tick_animations(&mut self, now: Instant) {
+        self.state.tick_names(now);
+        if self.state.name_wake(now).is_some() {
+            self.dirty = true;
+        }
         let mut index = 0;
         while index < self.animations.len() {
             let Some(anim) = self.animations.get(index) else {

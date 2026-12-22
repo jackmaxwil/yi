@@ -184,6 +184,7 @@ pub(crate) fn keyed(name: &str) -> Result<(Scratch, CatastrophicContext), Box<dy
         working_dir: Some(workspace),
         workspace_git: Vec::new(),
         host_owned: Vec::new(),
+        full_access: false,
     };
     Ok((scratch, context))
 }

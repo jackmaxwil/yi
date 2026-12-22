@@ -85,6 +85,7 @@ async fn custody_after(answer: yi_runtime::AskOutcome) -> Result<Custody, Box<dy
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             provider,
             system_prompt: "sys".to_owned(),
             tool_execution: ExecutionMode::Sequential,

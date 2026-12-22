@@ -198,6 +198,30 @@ pub(crate) fn title_mark(status: crate::model::SessionStatus) -> String {
     }
 }
 
+/// A name prints in over this long, whole, whatever its length: a cap on the sentence, not the word.
+pub(crate) const NAME_REVEAL: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The scheduler's step while a name prints: the console's ordinary animation tick.
+pub(crate) const NAME_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// A name that just arrived, cut to what it has printed by `elapsed`; `None` is a name already there.
+pub(crate) fn name_shown(name: &str, elapsed: Option<std::time::Duration>) -> String {
+    let Some(elapsed) = elapsed else {
+        return name.to_owned();
+    };
+    let length = name.chars().count();
+    if length == 0 {
+        return String::new();
+    }
+    let length = u128::try_from(length).unwrap_or(u128::MAX);
+    let step = (NAME_REVEAL.as_millis() / length).max(1);
+    // The first character lands with the name, so the row never blanks a frame between the two.
+    let shown = (1 + elapsed.as_millis() / step).min(length);
+    name.chars()
+        .take(usize::try_from(shown).unwrap_or(usize::MAX))
+        .collect()
+}
+
 pub(crate) fn status_style(theme: &Theme, status: SessionStatus) -> Style {
     match status {
         SessionStatus::Blocked => Style::default().fg(theme.error),
@@ -493,5 +517,41 @@ fn glyph(up: bool, down: bool, left: bool, right: bool) -> &'static str {
         (false, true, true, false) => "╮",
         (false, true, false, true) => "╭",
         (false, false, false, false) => " ",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Dies with a long title still printing at the cap, or a short one cut early: 300 ms is the
+    /// whole sentence, so a title and its neighbour land together whatever their length.
+    #[test]
+    fn a_name_prints_in_whole_within_the_cap_at_any_length() {
+        let long = "word ".repeat(10);
+        for name in [
+            "Hi".to_owned(),
+            "name this chat".to_owned(),
+            long.trim_end().to_owned(),
+        ] {
+            assert_eq!(
+                name_shown(&name, Some(Duration::ZERO)),
+                name.chars().take(1).collect::<String>(),
+                "{name:?}"
+            );
+            assert_eq!(name_shown(&name, Some(NAME_REVEAL)), name);
+            let half = name_shown(&name, Some(NAME_REVEAL / 2));
+            assert!(!half.is_empty(), "{name:?} printed nothing at half");
+            assert!(name.starts_with(&half), "{name:?} at half: {half:?}");
+            if name.chars().count() > 4 {
+                assert!(
+                    half.chars().count() < name.chars().count(),
+                    "{name:?} finished at half"
+                );
+            }
+        }
+        assert_eq!(name_shown("name this chat", None), "name this chat");
+        assert_eq!(name_shown("", Some(Duration::ZERO)), "");
     }
 }

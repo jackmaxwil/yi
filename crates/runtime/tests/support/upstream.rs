@@ -106,6 +106,7 @@ pub(crate) fn root_at(
     let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider,
             system_prompt: String::new(),

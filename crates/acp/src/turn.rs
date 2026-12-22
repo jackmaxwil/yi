@@ -218,6 +218,9 @@ impl crate::AcpState {
         if let Some(id) = params.get("sessionId").and_then(Value::as_str) {
             let id = id.to_owned();
             self.ensure_loaded(&id);
+            if let Err(refused) = self.record_input(&id) {
+                return Some(Err(refused));
+            }
         }
         let request_id = match request_id(params) {
             Ok(id) => id,

@@ -1628,6 +1628,7 @@ fn wired_root(root: &std::path::Path, reply: &str) -> Result<AgentSession, Box<d
     yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             system_prompt: String::new(),
             cwd,

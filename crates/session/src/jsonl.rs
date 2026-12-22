@@ -163,7 +163,7 @@ fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
         .map_err(|error| storage_error("Failed to append session", path, error))
 }
 
-fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+pub(crate) fn publish_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
     replace_file(path, bytes)
         .map_err(|error| storage_error("Failed to publish staged file", path, error))
 }
@@ -223,6 +223,8 @@ pub struct JsonlRepo {
     /// holds one session does not, so its file is where the caller looks.
     nested: bool,
     ids: IdGenerator,
+    /// Sessions whose file waits for their first line, with the path and header it will take.
+    deferred: std::collections::HashMap<String, (PathBuf, JsonlV4Header)>,
 }
 
 /// Creates the one session a private directory holds, skipping the per-cwd segment
@@ -237,6 +239,7 @@ pub fn create_flat_session(
         cwd: cwd.into(),
         nested: false,
         ids: IdGenerator::new(),
+        deferred: std::collections::HashMap::new(),
     }
     .create(CreateOptions {
         parent_session_id,
@@ -251,6 +254,7 @@ impl JsonlRepo {
             cwd: cwd.into(),
             nested: true,
             ids: IdGenerator::new(),
+            deferred: std::collections::HashMap::new(),
         }
     }
 
@@ -314,6 +318,47 @@ impl JsonlRepo {
             metadata: options.metadata.clone(),
         };
         Ok((header, path))
+    }
+
+    /// A session whose file waits for its first line: the id and the path exist now, and a session
+    /// nobody types into writes nothing at all.
+    pub fn create_deferred(
+        &mut self,
+        options: CreateOptions,
+    ) -> Result<SharedSession, SessionError> {
+        let (header, path) = self.prepare_create(&options)?;
+        let store = SessionStore::in_memory(metadata_from_header(&header));
+        self.deferred.insert(header.id.clone(), (path, header));
+        Ok(Arc::new(Mutex::new(store)))
+    }
+
+    /// Writes the file a deferred session's first line belongs in, once, and reports where.
+    pub fn materialize(
+        &mut self,
+        session: &SharedSession,
+    ) -> Result<Option<PathBuf>, SessionError> {
+        let mut store = lock_session(session);
+        if store.file_path().is_some() {
+            return Ok(None);
+        }
+        let id = store.metadata().id.clone();
+        let Some((path, header)) = self.deferred.remove(&id) else {
+            return Ok(None);
+        };
+        let encoded = encode_header(&header)?;
+        store.attach_file(path.clone(), &encoded)?;
+        Ok(Some(path))
+    }
+
+    /// Drops what a session that never got its first line was holding, so a daemon that opens and
+    /// closes many panes keeps nothing for them.
+    pub fn forget_deferred(&mut self, id: &str) {
+        self.deferred.remove(id);
+    }
+
+    /// Where this repo keeps every project's sessions, which is where the boards beside them live.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 }
 

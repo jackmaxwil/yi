@@ -122,6 +122,14 @@ pub(crate) fn render_navigator(
                         .get(id)
                         .map_or(&id.0, crate::avatar::hue_seed),
                 );
+                // Invariant: a palette row with no name yet reads as the session it is, never as
+                // a blank line, and a shortened id beats a wrapped uuid.
+                let label = label_of(&app.state.sessions, id, inner.saturating_sub(10));
+                let label = if label.is_empty() {
+                    id.0.chars().take(8).collect()
+                } else {
+                    label
+                };
                 (
                     "sessions",
                     vec![
@@ -132,10 +140,7 @@ pub(crate) fn render_navigator(
                             status_style(theme, row_status),
                         ),
                         Span::styled(pin_mark(app, id), theme.dim_style()),
-                        Span::styled(
-                            label_of(&app.state.sessions, id, inner.saturating_sub(10)),
-                            row_style,
-                        ),
+                        Span::styled(label, row_style),
                     ],
                 )
             }

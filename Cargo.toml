@@ -13,6 +13,7 @@ members = [
   "crates/tools",
   "crates/mcp-cli",
   "crates/kernel",
+  "crates/lsp",
   "crates/runtime",
   "crates/acp",
   "crates/tui",
@@ -43,6 +44,7 @@ yi-permission = { path = "crates/permission" }
 yi-tools = { path = "crates/tools" }
 yi-mcp-cli = { path = "crates/mcp-cli" }
 yi-kernel = { path = "crates/kernel" }
+yi-lsp = { path = "crates/lsp" }
 yi-runtime = { path = "crates/runtime" }
 yi-acp = { path = "crates/acp" }
 yi-tui = { path = "crates/tui" }

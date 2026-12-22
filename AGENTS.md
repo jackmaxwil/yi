@@ -58,6 +58,18 @@ stale-cache explanation tempts you, `touch` the crate's lib.rs and rerun before
 believing it. Ratchet growth is intentional only as a `raise:` line in the change file, or for
 the stored baselines as `--update` in its own commit.
 
+## Live binary
+
+Rebuild only when a Rust change affects the binary and you need to run it; batch
+edits and rebuild once. Docs, change files, and test-only edits need no build.
+
+- `just dev` rebuilds the debug binary, swaps the running root worker to it, and
+  starts it while the daemon and console stay up.
+- To refresh the installed binary, run `scripts/build_dist.sh --bin yi`, write
+  the new file beside the installed one and `mv` it into place, then `yi worker
+  replace`. Never copy over a running `yi`.
+- Validation is `just check` and `just test`; no install or daemon swap.
+
 
 
 <!-- Source: .ruler/020-architecture.md -->

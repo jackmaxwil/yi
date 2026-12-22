@@ -1,0 +1,39 @@
+{
+ "initialize": [
+  {
+   "result": {
+    "capabilities": {
+     "textDocumentSync": 1,
+     "hoverProvider": true
+    },
+    "serverInfo": {
+     "name": "early-fake",
+     "version": "1"
+    }
+   }
+  }
+ ],
+ "initialized": [
+  {
+   "notify": [
+    {
+     "jsonrpc": "2.0",
+     "method": "textDocument/publishDiagnostics",
+     "params": {
+      "uri": "$ROOT/src/lib.rs",
+      "version": 1,
+      "diagnostics": [
+       {
+        "range": {
+         "start": {"line": 0, "character": 0},
+         "end": {"line": 0, "character": 1}
+        },
+        "message": "early issue"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

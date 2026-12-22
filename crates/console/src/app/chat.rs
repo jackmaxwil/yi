@@ -233,6 +233,9 @@ impl App {
                     && matches!(*event, AgentEvent::AgentStart | AgentEvent::AgentEnd { .. })
                 {
                     self.state.edged.insert(id.clone());
+                    if crate::sound::chime_on_agent_end(self.state.sound, event.as_ref()) {
+                        crate::sound::ping();
+                    }
                 }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {

@@ -1,5 +1,5 @@
 use crate::{
-    Args, catalog, debug, doctor, fetch, lanes, memory, models, run_acp, run_ask, run_attach,
+    Args, catalog, debug, doctor, fetch, lanes, lsp, memory, models, run_acp, run_ask, run_attach,
     run_console_command, run_gate, run_gc, run_plan, run_rpc, run_serve_command, run_sessions,
     run_stats, run_tui, run_undo, run_version, run_why, secret_cmd, todo, tool_import, trust,
     watch, worker,
@@ -45,6 +45,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "trust", route: Run(trust::run), words: Any, summary: "trust this repository, or list or revoke" },
     Verb { name: "gate", route: Run(run_gate), words: Any, summary: "say whether a command would run, and why" },
     Verb { name: "fetch", route: Run(fetch::run), words: Any, summary: "resolve one URL through the wall" },
+    Verb { name: "lsp", route: Run(lsp::run), words: Any, summary: "read language-server status, navigation and diagnostics" },
     Verb { name: "catalog", route: Run(catalog::run), words: Any, summary: "show or refresh the model catalog" },
     Verb { name: "models", route: Run(models::run), words: Only(&["recommend", "refresh"]), summary: "suggest models per role from OpenRouter benchmarks" },
     Verb { name: "doctor", route: Run(doctor::run), words: Only(&[]), summary: "check session invariants, --fix repairs" },
@@ -89,6 +90,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "no-deltas", value: None, summary: "with ask --json: drop the per-token message_update lines" },
     Flag { name: "no-tools", value: None, summary: "with ask: offer the model no tools" },
     Flag { name: "yolo", value: None, summary: "run without permission prompts" },
+    Flag { name: "noclip", value: None, summary: "run with no prompts, sandbox, wall or protected path, except deleting home" },
     Flag { name: "auto", value: None, summary: "let the policy judge each call (the default)" },
     Flag { name: "confirm", value: None, summary: "ask before every write or command" },
     Flag { name: "allow-write", value: Some("dir"), summary: "let the sandbox write dir too; repeatable" },

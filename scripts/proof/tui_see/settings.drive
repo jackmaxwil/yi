@@ -3,7 +3,7 @@
 # then the Local tab, one row per inference engine with its state and its install/start/remove keys.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 key alt-,
 wait-frame 5000 Settings
 wait-frame 5000 Thinking

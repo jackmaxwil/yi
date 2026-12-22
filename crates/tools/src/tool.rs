@@ -65,13 +65,16 @@ pub struct ToolContext {
     pub program: bool,
     pub fuse: Fuse,
     pub hold_opens: Option<yi_permission::OpenHold>,
+    /// Set only by `PermissionMode::NoClip`: no protected path, key store or wall is judged.
+    pub full_access: bool,
 }
 
 impl ToolContext {
     /// The gate every file a call names opens through, so the file judged is the file opened
     /// (#890). Built once per call: each guarded directory costs a stat.
     pub(crate) fn read_gate(&self) -> yi_permission::ReadGate {
-        let context = yi_permission::CatastrophicContext::detect(&self.cwd);
+        let mut context = yi_permission::CatastrophicContext::detect(&self.cwd);
+        context.full_access = self.full_access;
         let own = self.recovery_dir.iter().chain(&self.transcript).cloned();
         let mut gate = yi_permission::ReadGate::new(&context).except(own.collect());
         gate.hold_opens(self.hold_opens.clone());
@@ -126,6 +129,7 @@ impl ToolContext {
             program: false,
             fuse: Fuse::PROGRAM,
             hold_opens: None,
+            full_access: false,
         }
     }
 }

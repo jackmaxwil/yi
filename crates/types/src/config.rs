@@ -38,11 +38,59 @@ pub struct ModelRoles {
     pub recent: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LspConfig {
+    pub enabled: Option<bool>,
+    pub provider: Option<LspProvider>,
+    pub trust: Option<LspTrust>,
+    pub max_servers: Option<usize>,
+    pub multi_server: Option<bool>,
+    pub broker: Option<bool>,
+    pub servers: Option<Vec<LspServerConfig>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LspServerConfig {
+    pub name: String,
+    pub language: String,
+    pub id: String,
+    pub extensions: Vec<String>,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub inherit: Vec<String>,
+    #[serde(default)]
+    pub quiescent: bool,
+    #[serde(default)]
+    pub offline: std::collections::BTreeMap<String, String>,
+    pub options: Option<serde_json::Value>,
+    pub restricted_options: Option<serde_json::Value>,
+    pub convenient_options: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LspProvider {
+    Ripwire,
+    Lsp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LspTrust {
+    Restricted,
+    Convenient,
+}
+
 /// `~/.yi/config.json` is the whole user surface. Config is not durable state, so §20's
 /// unknown-data rule does not apply: an unknown key is a typo to name, not a field to preserve.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UserConfig {
+    pub lsp: Option<LspConfig>,
     pub model: Option<String>,
     pub thinking: Option<crate::model::Effort>,
     pub models: Option<ModelRoles>,
@@ -605,6 +653,7 @@ pub enum ModeName {
     Auto,
     Ask,
     Yolo,
+    NoClip,
 }
 
 /// `classifier`: the endpoint's URL, one decision's deadline, and the confidence it points at
@@ -863,6 +912,7 @@ pub struct CatalogConfig {
 pub struct ConsoleConfig {
     pub auto_side: Option<bool>,
     pub auto_watch: Option<bool>,
+    pub sound: Option<bool>,
     pub title_intro: Option<bool>,
     pub title_weights: Option<std::collections::BTreeMap<String, u32>>,
     pub sidebar: Option<SidebarState>,

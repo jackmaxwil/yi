@@ -502,6 +502,7 @@ fn a_refused_host_request_loads_no_session() -> TestResult {
     let flags = ["--model", "faux/faux-1", "--faux", &script];
     let mut writer = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut writer, &dir)?;
+    prompt_until_idle(&mut writer, "p0", &session, "hi")?;
     writer.finish()?;
     let mut client = spawn(&dir, &flags)?;
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
@@ -1466,6 +1467,7 @@ fn a_session_keeps_its_fork_across_a_resume_and_an_unload() -> TestResult {
     ];
     let mut client = spawn_env(&dir, &flags, &unloading)?;
     let owner = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "p0", &owner, "hi")?;
     let mine = json!({"tree": "mine"});
     result_of(&host(
         &mut client,
@@ -2456,6 +2458,7 @@ fn a_closed_pipe_rejects_the_ask_about_a_clients_command() -> TestResult {
     let flags = ["--model", "faux/faux-1", "--faux", &script];
     let mut gone = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut gone, &dir)?;
+    prompt_until_idle(&mut gone, "p0", &session, "hi")?;
     let mode = json!({"sessionId": session, "configId": "mode", "type": "id", "value": "ask"});
     gone.request("mode", "session/set_config_option", mode)?;
     let touch = format!("touch '{}'", dir.join("ran").display());
@@ -3680,6 +3683,7 @@ fn a_clients_plan_op_in_another_spelling_is_refused_unasked() -> TestResult {
             "{payload} was not refused unasked: {ask:?} {reply}"
         );
     }
+    prompt_until_idle(&mut client, "p1", &session, "hi")?;
     client.finish()?;
     let mut next = spawn(&dir, &flags)?;
     next.request("1", "initialize", json!({"protocolVersion": 2}))?;
@@ -4364,6 +4368,7 @@ fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
     let flags = ["--model", "faux/faux-1", "--faux", &script];
     let mut client = spawn(&dir, &flags)?;
     let session = new_faux_session(&mut client, &dir)?;
+    prompt_until_idle(&mut client, "p0", &session, "hi")?;
     let made = op(
         &mut client,
         "i",
@@ -4378,14 +4383,14 @@ fn a_later_client_continues_a_plan_a_client_opened() -> TestResult {
         Some(&id),
         json!({"todos": [checked_todo("go", check)]}),
     );
-    let (ask, reply) = answered(
+    let (_ask, reply) = answered(
         &mut client,
         "a",
         &session,
         ("plan.op", &go),
         (check, "allow_once"),
     )?;
-    assert!(ask.is_some() && result_of(&reply)?["ok"] == true, "{reply}");
+    assert!(result_of(&reply)?["ok"] == true, "{reply}");
     client.finish()?;
     let mut next = spawn(&dir, &flags)?;
     next.request("1", "initialize", json!({"protocolVersion": 2}))?;

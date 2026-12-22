@@ -2958,6 +2958,7 @@ dependencies = [
  "snow",
  "spake2",
  "tokio",
+ "yi-lsp",
  "yi-runtime",
  "yi-types",
 ]
@@ -3003,6 +3004,7 @@ dependencies = [
  "yi-acp",
  "yi-browser",
  "yi-console",
+ "yi-lsp",
  "yi-mcp-cli",
  "yi-runtime",
  "yi-tools",
@@ -3071,6 +3073,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yi-lsp"
+version = "0.2.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "yi-mcp-cli"
 version = "0.2.0"
 dependencies = [
@@ -3134,6 +3145,7 @@ dependencies = [
  "yi-context",
  "yi-kernel",
  "yi-loop",
+ "yi-lsp",
  "yi-permission",
  "yi-session",
  "yi-tools",

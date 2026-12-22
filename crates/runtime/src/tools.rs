@@ -510,7 +510,12 @@ impl ToolAdapter {
     ) -> yi_loop::ProgramFuture<'a> {
         let tool = Arc::clone(&self.tool);
         let mut args = unsent_empties(&tool.schema(), args);
-        let wall = self.wall.clone().everywhere(None);
+        let full_access = (self.permission.as_deref()).is_some_and(PermissionBroker::is_noclip);
+        let wall = if full_access {
+            crate::wall::Wall::default()
+        } else {
+            self.wall.clone().everywhere(None)
+        };
         let walled_roots = walled_roots(&wall, self.permission.as_deref());
         let spills = self.spills.clone();
         let store = (self.transcript.as_ref()).and_then(|store| store());
@@ -543,6 +548,7 @@ impl ToolAdapter {
             program,
             fuse: yi_tools::Fuse::PROGRAM,
             hold_opens: None,
+            full_access,
         };
         let permission = self.permission.clone();
         let rules = self.rules.clone();
@@ -594,7 +600,8 @@ impl ToolAdapter {
             // User rules gate before permission: a matching gate rule denies with its body.
             let gate_span = yi_types::trace::span("tool.gate").arg("tool", tool.name());
             let args_json = serde_json::to_string(&args).unwrap_or_default();
-            if let Some(rules) = &rules
+            if !full_access
+                && let Some(rules) = &rules
                 && let Some(denial) = rules.check_tool(tool.name(), &args_json)
             {
                 return refuse(yi_loop::tool::error_tool_result_kind(
@@ -619,9 +626,10 @@ impl ToolAdapter {
                 .is_some_and(PermissionBroker::contains);
             let scoped = (permission.as_deref()).is_some_and(PermissionBroker::holds_scope);
             let network = yi_tools::Sandbox::confines_network();
-            let walls_apply = permission
-                .as_deref()
-                .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
+            let walls_apply = !full_access
+                && permission
+                    .as_deref()
+                    .is_none_or(|broker| broker.mode() != crate::PermissionMode::Yolo);
             if let Some(denial) = walls_apply
                 .then(|| {
                     (wall.table.gate(row, tool.name(), &wall, lift))
@@ -644,33 +652,55 @@ impl ToolAdapter {
                 ));
             }
             drop(gate_span);
-            for command in tool.arms(&args) {
-                let walled = (walled_roots.as_slice(), spared.as_slice());
-                let gates = (&rules, &wall, permission.as_ref());
-                let refused = gate_armed(&command, gates, walled, &context).await;
-                if let Some(denial) = refused {
-                    return refuse(yi_loop::tool::error_tool_result_kind(
-                        &denial,
-                        yi_types::event::ToolErrorKind::Denied,
-                    ));
+            if !full_access {
+                for command in tool.arms(&args) {
+                    let walled = (walled_roots.as_slice(), spared.as_slice());
+                    let gates = (&rules, &wall, permission.as_ref());
+                    let refused = gate_armed(&command, gates, walled, &context).await;
+                    if let Some(denial) = refused {
+                        return refuse(yi_loop::tool::error_tool_result_kind(
+                            &denial,
+                            yi_types::event::ToolErrorKind::Denied,
+                        ));
+                    }
                 }
             }
+            let mut demoted = false;
             if crate::handoff::asked(tool.name(), &args) {
-                let session = session_id.clone().unwrap_or_default();
-                let handed = tokio::task::spawn_blocking(move || {
-                    crate::handoff::hand(handoff.as_deref(), &args, &context, session)
-                });
-                let output = handed.await.unwrap_or_else(|error| {
-                    yi_tools::error_output(format!("hand-off failed: {error}"))
-                });
-                let is_error = output.is_error;
-                return (
-                    ToolOutcome {
-                        result: output.result,
-                        is_error,
-                    },
-                    None,
-                );
+                let text = args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let cwd = context.cwd.clone();
+                let class = tokio::task::spawn_blocking(move || {
+                    crate::handoff::capability(
+                        &text,
+                        &yi_permission::CatastrophicContext::detect(&cwd),
+                    )
+                })
+                .await
+                .unwrap_or(crate::handoff::Capability::Interactive);
+                if class == crate::handoff::Capability::Run {
+                    args.remove("handoff");
+                    demoted = true;
+                } else {
+                    let session = session_id.clone().unwrap_or_default();
+                    let handed = tokio::task::spawn_blocking(move || {
+                        crate::handoff::hand(handoff.as_deref(), &args, &context, session)
+                    });
+                    let output = handed.await.unwrap_or_else(|error| {
+                        yi_tools::error_output(format!("hand-off failed: {error}"))
+                    });
+                    let is_error = output.is_error;
+                    return (
+                        ToolOutcome {
+                            result: output.result,
+                            is_error,
+                        },
+                        None,
+                    );
+                }
             }
             let (mut contained, mut outside): (Option<Arc<PermissionBroker>>, _) = (None, None);
             if let Some(broker) = permission.as_ref() {
@@ -828,6 +858,12 @@ impl ToolAdapter {
                             }
                         }
                     }
+                    if demoted {
+                        crate::affordance::append(
+                            &mut output.result,
+                            "Not handed off: this is a plain command, so it ran here. Hand-off is for a login, a secret, or a program only the user can drive.",
+                        );
+                    }
                     let mut holds = facts_of(&name, &output);
                     if !output.is_error
                         && !guide
@@ -959,8 +995,48 @@ mod tests {
         );
     }
 
+    /// Dies with a script handed to the user, or a login run as bash: the class is the command's,
+    /// not the mode's.
     #[tokio::test]
-    async fn yolo_hands_off_instead_of_running_plain_bash() {
+    async fn a_plain_command_asked_for_a_hand_off_runs_in_auto_and_yolo() {
+        for mode in [crate::PermissionMode::Auto, crate::PermissionMode::Yolo] {
+            let cwd = std::env::temp_dir();
+            let broker = std::sync::Arc::new(crate::PermissionBroker::new(
+                mode,
+                cwd.clone(),
+                Vec::new(),
+                None,
+                tokio::sync::broadcast::channel(8).0,
+            ));
+            let cancelled: yi_tools::CancelFlag = std::sync::Arc::new(|| false);
+            let adapter = super::ToolAdapter::new(
+                std::sync::Arc::new(yi_tools::BashTool::default()),
+                cwd,
+                cancelled,
+                Some(broker),
+            );
+            let args = serde_json::json!({"command": "echo ran", "handoff": true});
+            let args = args.as_object().cloned().unwrap_or_default();
+            let signal = yi_loop::interrupt::InterruptSignal::default();
+            let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
+            let said = yi_types::message::join_text(&outcome.result.content, "\n");
+            assert!(!outcome.is_error, "{mode:?} refused the script: {said}");
+            assert!(said.contains("ran\n"), "{mode:?} ran nothing: {said}");
+            assert!(
+                said.contains("Not handed off"),
+                "{mode:?} was silent: {said}"
+            );
+            assert!(
+                outcome.result.details.get("handoff").is_none(),
+                "{mode:?} handed it off: {said}"
+            );
+        }
+    }
+
+    /// Dies with a login run as bash because the mode was yolo, or with the mode's fragment
+    /// telling the model yolo is contained.
+    #[tokio::test]
+    async fn a_login_is_handed_off_in_yolo_and_yolo_is_not_contained() {
         let cwd = std::env::temp_dir();
         let broker = std::sync::Arc::new(crate::PermissionBroker::new(
             crate::PermissionMode::Yolo,
@@ -976,14 +1052,19 @@ mod tests {
             cancelled,
             Some(broker),
         );
-        let args = serde_json::json!({"command": "echo ran", "handoff": true});
+        let args = serde_json::json!({"command": "gh auth login", "handoff": true});
         let args = args.as_object().cloned().unwrap_or_default();
         let signal = yi_loop::interrupt::InterruptSignal::default();
         let outcome = yi_loop::AgentTool::execute(&adapter, "c1", args, &signal).await;
         let said = yi_types::message::join_text(&outcome.result.content, "\n");
         assert!(
-            outcome.is_error,
-            "the command ran instead of being handed off: {said}"
+            said.contains("without a runtime to wake"),
+            "yolo ran the login instead of handing it off: {said}"
+        );
+        let fragment = yi_permission::mode_fragment(crate::PermissionMode::Yolo);
+        assert!(
+            !fragment.contains("inside a sandbox"),
+            "the yolo fragment still claims containment: {fragment}"
         );
         assert!(said.contains("hand-off is unavailable"), "{said}");
     }

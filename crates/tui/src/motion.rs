@@ -65,14 +65,15 @@ pub fn pulse_frame(elapsed_ms: u128) -> char {
         .unwrap_or('◆')
 }
 
+pub const TAB_MARK_FRAMES: [&str; 4] = ["○", "◎", "◉", "◎"];
+
 /// Invariant: OSC 2 stays text-only; its four-frame pulse stays distinct from the kitty orb.
 pub fn tab_title_pulse(elapsed: Duration) -> &'static str {
-    match elapsed.as_millis() / PULSE_PERIOD_MS % 4 {
-        0 => "◌",
-        1 => "◍",
-        2 => "◉",
-        _ => "◍",
-    }
+    let step = usize::try_from(elapsed.as_millis() / PULSE_PERIOD_MS).unwrap_or(0);
+    TAB_MARK_FRAMES
+        .get(step % TAB_MARK_FRAMES.len())
+        .copied()
+        .unwrap_or("◎")
 }
 
 /// What a terminal tab says about the foreground run; the one table the solo TUI and the
@@ -84,7 +85,7 @@ pub enum TabMark {
     Ready,
 }
 
-/// `Yi > label` ready, `Yi ! label` waiting on you, `Yi ◌ label` working; no label keeps the mark.
+/// `Yi > label` ready, `Yi ! label` waiting on you, `Yi ○ label` working; no label keeps the mark.
 pub fn tab_title(label: &str, mark: TabMark, elapsed: Duration) -> String {
     let glyph = match mark {
         TabMark::Working => tab_title_pulse(elapsed),
@@ -185,15 +186,26 @@ mod tests {
     #[test]
     fn tab_title_pulse_changes_at_250ms_boundaries() {
         for (millis, frame) in [
-            (0, "◌"),
-            (249, "◌"),
-            (250, "◍"),
-            (499, "◍"),
+            (0, "○"),
+            (249, "○"),
+            (250, "◎"),
+            (499, "◎"),
             (500, "◉"),
-            (750, "◍"),
-            (1_000, "◌"),
+            (750, "◎"),
+            (1_000, "○"),
         ] {
             assert_eq!(tab_title_pulse(Duration::from_millis(millis)), frame);
+        }
+    }
+
+    #[test]
+    fn every_working_frame_is_one_cell_wide() {
+        for frame in super::TAB_MARK_FRAMES {
+            assert_eq!(
+                frame.chars().count(),
+                1,
+                "a wide frame shifts the label: {frame:?}"
+            );
         }
     }
 
@@ -208,7 +220,7 @@ mod tests {
         );
         assert_eq!(
             at("Fix the gauge", TabMark::Working, 250),
-            "Yi ◍ Fix the gauge"
+            "Yi ◎ Fix the gauge"
         );
     }
 }

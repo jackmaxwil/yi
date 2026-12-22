@@ -1,5 +1,6 @@
 //! What Yi keeps under its home and when an unused entry goes. Each row judges an entry by
 //! liveness first and age second; an entry whose liveness cannot be read is kept.
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -111,6 +112,76 @@ fn trim_checkpoint(dir: &Path) -> bool {
     yi_tools::checkpoint::prune(dir, SNAPSHOTS_KEPT).is_ok()
 }
 
+/// A conversation that never took a message is a launch, not history: it goes an hour after it was
+/// written, with the boards beside it, so a window closed before its first line leaves no trace.
+fn sweep_conversations(home: &Path, dry_run: bool) -> Report {
+    const BESIDE: [&str; 4] = ["family", "kernels", "schedules", "channels"];
+    let root = crate::session_files::root(home);
+    let mut report = Report {
+        store: "conversations",
+        ..Report::default()
+    };
+    let Ok(projects) = std::fs::read_dir(&root) else {
+        return report;
+    };
+    for project in projects.flatten() {
+        let path = project.path();
+        if !path.is_dir() || BESIDE.iter().any(|beside| path.ends_with(*beside)) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            report.found = report.found.saturating_add(1);
+            let idle = file
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|at| at.elapsed().ok())
+                .unwrap_or_default();
+            if idle > SWEEP_EVERY && !holds_message(&path) && (dry_run || forget(&root, &path)) {
+                report.removed = report.removed.saturating_add(1);
+            }
+        }
+    }
+    report
+}
+
+/// Reads only until the first message the person wrote, so a long conversation answers at once.
+fn holds_message(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    let mut header = true;
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        if !header && line.contains("\"role\":\"user\"") {
+            return true;
+        }
+        header = false;
+        line.clear();
+    }
+    false
+}
+
+fn forget(root: &Path, path: &Path) -> bool {
+    let Some(id) = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.split_once('_'))
+        .map(|(_, id)| id.to_owned())
+    else {
+        return false;
+    };
+    std::fs::remove_file(path).is_ok() && crate::session_files::remove(root, &id).is_ok()
+}
+
 /// One store's sweep, printed by `yi gc`: kept over found is what survived.
 #[derive(Default)]
 pub struct Report {
@@ -137,9 +208,12 @@ impl std::fmt::Display for Report {
 }
 
 pub fn sweep(home: &Path, dry_run: bool) -> Vec<Report> {
-    ROWS.iter()
+    let mut reports: Vec<Report> = ROWS
+        .iter()
         .map(|row| sweep_row(row, home, dry_run))
-        .collect()
+        .collect();
+    reports.push(sweep_conversations(home, dry_run));
+    reports
 }
 
 fn sweep_row(row: &Row, home: &Path, dry_run: bool) -> Report {
@@ -203,4 +277,42 @@ pub fn sweep_home_hourly(home: &Path) -> Option<std::thread::JoinHandle<()>> {
         let _ = std::fs::write(stamp, DONE);
         drop(lock);
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a conversation nobody typed into kept, or one holding a message swept: the sweep
+    /// deletes what it cannot see a person in, and only that.
+    #[test]
+    fn only_a_conversation_with_no_message_is_forgotten() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let home = std::env::temp_dir().join(format!("yi-sweep-{}", std::process::id()));
+        let project = home.join(".yi/sessions/--work--");
+        std::fs::create_dir_all(&project)?;
+        let old = std::time::UNIX_EPOCH;
+        let write = |name: &str, body: &str| -> Result<(), Box<dyn std::error::Error>> {
+            let path = project.join(name);
+            std::fs::write(&path, body)?;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(old)?;
+            Ok(())
+        };
+        write(
+            "1_01arzaaaaaaaaaaaaaaaaaaa.jsonl",
+            "{\"kind\":\"header\"}\n",
+        )?;
+        write(
+            "2_01arzaaaaaaaaaaaaaaaaaab.jsonl",
+            "{\"kind\":\"header\"}\n{\"role\":\"user\"}\n",
+        )?;
+        let report = sweep_conversations(&home, true);
+        assert_eq!(report.found, 2, "both sessions are seen");
+        assert_eq!(report.removed, 1, "only the one with no message goes");
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
 }

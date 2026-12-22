@@ -351,8 +351,8 @@ fn a_hanging_model_list_does_not_hold_up_session_new_or_list() -> TestResult {
     assert!(
         listed["result"]["sessions"]
             .as_array()
-            .is_some_and(|sessions| sessions.iter().any(|row| row["sessionId"] == session)),
-        "{listed}"
+            .is_some_and(|sessions| sessions.iter().all(|row| row["sessionId"] != session)),
+        "an untouched session is not listed yet: {listed}"
     );
     release_tx.send(())?;
     let frames = client.read_until(|frame| {
@@ -1443,6 +1443,12 @@ fn prompting_a_session_after_the_daemon_was_killed_resumes_and_answers() -> Test
         let mut first = DaemonClient::connect(&socket)?;
         first.request("1", "initialize", json!({"protocolVersion": 2}))?;
         let session_id = new_session(&mut first, "2", &dir)?;
+        first.send(
+            "2b",
+            "session/prompt",
+            json!({"sessionId": session_id, "prompt": [{"type": "text", "text": "hi"}]}),
+        )?;
+        first.read_until(|frame| frame["params"]["update"]["state"] == "idle")?;
         drop(first);
 
         daemon.kill()?;

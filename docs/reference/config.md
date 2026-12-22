@@ -34,7 +34,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 
 | key | what it does | takes effect |
 |---|---|---|
-| `permissions.mode` | the mode a run starts in; unset is auto. One of `auto`, `ask`, `yolo`. | next session |
+| `permissions.mode` | the mode a run starts in; unset is auto. One of `auto`, `ask`, `yolo`, `noclip`. | next session |
 | `permissions.allowWrite` | directories the sandbox lets a run write besides the workspace, comma separated; --allow-write adds more. | next session |
 | `permissions.allow` | calls that run unasked, one per entry as TOOL PATTERN (bash cargo test*); a headless refusal prints the entry that would allow it. | next session |
 | `sandbox.egress` | hosts a contained command reaches unasked, beside the registries Yi seeds; any other host asks. | next session |
@@ -57,6 +57,13 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `bash.autoBackgroundMs` | a command running longer moves to the background; unset, never. | next session |
 | `edit.freeformGrammar` | send the patch language as a provider grammar. | next session |
 | `mcp.enabled` | turn MCP servers on. | next session |
+| `lsp.enabled` | start one language server per session on demand. | next session |
+| `lsp.provider` | ripwire keeps legacy behavior; lsp enables the shared language-server engine. One of `ripwire`, `lsp`. | next session |
+| `lsp.trust` | restricted disables external discovery where supported; convenient enables it. One of `restricted`, `convenient`. | next session |
+| `lsp.maxServers` | maximum concurrent language-server processes admitted by the daemon or local process. | next session |
+| `lsp.multiServer` | query every applicable server and attribute each result by provider. | next session |
+| `lsp.broker` | reuse services across sessions in this worker and expose saved views. | next session |
+| `lsp.servers` | user-owned server definitions and trust-specific launch options; edit in config.json. | next session |
 | `mcp.tokenStore` | where MCP OAuth tokens are kept. | next session |
 | `kernel.prewarm` | boot the Python kernel at session open; unset is on. | next session |
 | `skills.global` | home-root skills the catalog lists; edit in config.json. | next session |
@@ -118,6 +125,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
 | `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
+| `console.sound` | play a short chime when a session finishes or needs you, through the player the platform ships. | console restart |
 
 ## Local
 

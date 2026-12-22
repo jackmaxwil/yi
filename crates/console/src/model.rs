@@ -11,6 +11,8 @@ use crate::app::port::RemotePort;
 use crate::layout::{PaneId, PaneIds, TileLayout};
 pub use crate::primes::Primes;
 
+mod name;
+
 pub use yi_types::wire::SessionId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,9 +93,9 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    /// A session is named by its first prompt; until then it is what it is.
+    /// A session is named by its first prompt; until then it is a new chat, not a name.
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| "untitled".to_owned())
+        self.name.clone().unwrap_or_else(|| "New chat".to_owned())
     }
 
     pub fn seed(&self) -> &str {
@@ -465,6 +467,10 @@ pub struct ConsoleState {
     pub route: Option<String>,
     pub sessions: BTreeMap<SessionId, SessionRow>,
     pub order: Vec<SessionId>,
+    /// Invariant: a row the console first saw unnamed prints its name once when it arrives; a row
+    /// restored with its name already stored never does, so a resumed session does not reprint it.
+    pub named_at: BTreeMap<SessionId, std::time::Instant>,
+    pub unnamed: std::collections::BTreeSet<SessionId>,
     pub selected: usize,
     /// Invariant: the cursor rests on a header or a session, never both, so landing on a
     /// folded group's header leaves the session it came from in `selected`.
@@ -493,6 +499,7 @@ pub struct ConsoleState {
     pub edged: std::collections::BTreeSet<SessionId>,
     pub auto_side: bool,
     pub auto_watch: bool,
+    pub sound: bool,
     pub title: Option<yi_tui::title::Scene>,
     pub title_start: std::time::Instant,
     pub title_frame: Option<std::time::Instant>,
@@ -536,6 +543,8 @@ impl ConsoleState {
             link: Link::Connecting,
             sessions: BTreeMap::new(),
             order: Vec::new(),
+            named_at: BTreeMap::new(),
+            unnamed: std::collections::BTreeSet::new(),
             selected: 0,
             header: None,
             tabs: vec![Tab {
@@ -564,6 +573,7 @@ impl ConsoleState {
             edged: std::collections::BTreeSet::new(),
             auto_side: true,
             auto_watch: false,
+            sound: true,
             title: None,
             title_start: std::time::Instant::now(),
             title_frame: None,
@@ -970,5 +980,53 @@ impl ConsoleState {
             self.zone = Zone::Sidebar;
             self.sidebar_focus = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn row(id: &str, name: Option<&str>) -> SessionRow {
+        SessionRow {
+            id: SessionId(id.to_owned()),
+            root: "/repo".to_owned(),
+            status: SessionStatus::Idle,
+            attached: true,
+            name: name.map(str::to_owned),
+            created_ms: 0,
+            last_ms: 0,
+            pinned: None,
+        }
+    }
+
+    /// Dies with a resumed session reprinting the title it came back with, or a first name that
+    /// never prints: only a row this console saw blank prints its name in.
+    #[test]
+    fn only_a_row_seen_blank_prints_its_name_in() {
+        let mut state = ConsoleState::new("/repo".to_owned());
+        let start = Instant::now();
+        let restored = row("s-old", Some("restored title"));
+        state.upsert_row(restored.clone());
+        state.upsert_row(row("s-new", None));
+        state.tick_names(start);
+        assert_eq!(state.name_shown(&restored, start), "restored title");
+        assert!(
+            state.name_wake(start).is_none(),
+            "a stored name prints nothing"
+        );
+
+        let named = row("s-new", Some("name this chat"));
+        state.upsert_row(named.clone());
+        let seen = start + Duration::from_secs(1);
+        state.tick_names(seen);
+        assert_eq!(state.name_shown(&named, seen), "n");
+        assert_eq!(
+            state.name_shown(&named, seen + crate::chrome::NAME_REVEAL),
+            "name this chat"
+        );
+        assert!(state.name_wake(seen).is_some());
+        assert!(state.name_wake(seen + crate::chrome::NAME_REVEAL).is_none());
     }
 }

@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 use yi_types::config::{
     BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, CompactionConfig,
-    ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig, MemoryConfig,
-    ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RelayConfig, RewriteConfig,
-    RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig,
-    UserConfig, WebSearchConfig, YiConfig,
+    ConsoleConfig, EditConfig, KernelConfig, LocalConfig, LspConfig, MailConfig, McpConfig,
+    MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RelayConfig,
+    RewriteConfig, RlmConfig, SandboxConfig, SkillsConfig, SpendConfig, TelemetryConfig,
+    ThemeConfig, TuiConfig, UserConfig, WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -39,6 +39,7 @@ fn leaves() -> Vec<String> {
         model,
         thinking,
         models,
+        lsp,
         bash,
         plan,
         plans,
@@ -90,6 +91,18 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("web_search", fields!(WebSearchConfig { engine })),
+        (
+            "lsp",
+            fields!(LspConfig {
+                enabled,
+                provider,
+                trust,
+                max_servers,
+                multi_server,
+                broker,
+                servers
+            }),
+        ),
         ("bash", fields!(BashConfig { auto_background_ms })),
         (
             "plan",
@@ -112,6 +125,7 @@ fn leaves() -> Vec<String> {
             fields!(ConsoleConfig {
                 auto_side,
                 auto_watch,
+                sound,
                 title_intro,
                 title_weights,
                 sidebar,
@@ -262,6 +276,9 @@ fn sample(row: &SettingRow) -> Value {
         SettingKind::Json if row.id == "sandbox.hostRecipes" => {
             json!([{"call": "just pr", "pin": ["justfile"]}])
         }
+        SettingKind::Json if row.id == "lsp.servers" => {
+            json!([{"name": "rust", "language": "Rust", "id": "rust", "extensions": ["rs"], "program": "rust-analyzer"}])
+        }
         SettingKind::Json => json!({}),
         SettingKind::Other(_) => Value::Null,
     }
@@ -351,7 +368,7 @@ fn a_value_past_a_bound_or_of_the_wrong_type_is_refused_with_the_rule() -> Resul
     let mode = find("permissions.mode")?;
     assert_eq!(
         refusal(mode, &json!("never")).as_deref(),
-        Some("permissions.mode takes one of auto, ask, yolo")
+        Some("permissions.mode takes one of auto, ask, yolo, noclip")
     );
     assert_eq!(refusal(mode, &Value::Null), None, "unset is always allowed");
     Ok(())

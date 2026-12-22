@@ -2498,7 +2498,7 @@ fn a_solo_window_title_tracks_orb_state_and_pulse_without_repeating() -> TestRes
     app.reduce_agent(yi_types::event::AgentEvent::AgentStart);
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let written = terminal.backend_mut().take_written();
-    assert!(written.contains("\x1b]2;Yi ◌ hello\x07"), "{written:?}");
+    assert!(written.contains("\x1b]2;Yi ○ hello\x07"), "{written:?}");
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let written = terminal.backend_mut().take_written();
     assert!(!written.contains("\x1b]2;"), "{written:?}");
@@ -2506,7 +2506,7 @@ fn a_solo_window_title_tracks_orb_state_and_pulse_without_repeating() -> TestRes
     app.advance_clock(Duration::from_millis(250));
     yi_tui::render::draw(&mut app, &mut terminal, None);
     let written = terminal.backend_mut().take_written();
-    assert!(written.contains("\x1b]2;Yi ◍ hello\x07"), "{written:?}");
+    assert!(written.contains("\x1b]2;Yi ◎ hello\x07"), "{written:?}");
 
     let (reply, _answered) = std::sync::mpsc::channel();
     app.open_approval(yi_tui::AskRequest {
