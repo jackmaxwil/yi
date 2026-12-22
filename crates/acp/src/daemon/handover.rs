@@ -604,7 +604,11 @@ pub(crate) async fn probe(image: &Path) -> Result<String, String> {
 }
 
 /// Starts the successor on the listening socket and reads its one ready line.
-async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplaceResult, String> {
+async fn successor(
+    sup: &Supervisor,
+    served: &Served,
+    carry: bool,
+) -> Result<AcpServerReplaceResult, String> {
     let socket = &sup.options.socket;
     let log = socket.with_extension("worker.log");
     let listener = served
@@ -617,6 +621,7 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .arg("--socket")
         .arg(socket)
         .arg("--adopt")
+        .args(carry.then_some("--carry"))
         .args(sup.options.relay.is_some().then_some("--relay"))
         .args(&sup.options.worker_args)
         .stdin(Stdio::from(listener))
@@ -763,7 +768,7 @@ async fn attempt(
         hold_ledger(sup, served);
         let written = write_record(&sup.options.socket, &record);
         match written {
-            Ok(()) => successor(sup, served).await,
+            Ok(()) => successor(sup, served, adopt::carried(&record).next().is_some()).await,
             Err(why) => Err(why),
         }
         .map_err(|why| (why, Then::Remember))

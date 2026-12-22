@@ -352,11 +352,10 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     Ok(())
 }
 
-/// Dies with a successor that reports ready although a session with unread input did not load on
-/// it: the old server then exited, and the message was nowhere.
-#[test]
-fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
-    let dir = Scratch::new("yi-handover-lost")?;
+/// Reloads a session with an unread steer onto a release whose `serve` first runs the shell line
+/// `boot`: the refusal says `why` and the steer comes back once. A reload without it says `then`.
+fn hands_unread_input_back(name: &str, boot: &str, why: &str, then: &str) -> TestResult {
+    let dir = Scratch::new(name)?;
     let home = dir.home()?;
     install(&home, &shipped(&home))?;
     let root = dir.join("repo");
@@ -376,12 +375,12 @@ fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
     let steer = json!({"sessionId": session, "text": "unread steer"});
     client.request("s", "_yi/steer", steer.clone())?;
 
-    // A release that serves, but whose workers find none of the sessions.
-    let script = dir.join("lost-yi");
-    let (bin, empty) = (shipped(&home), dir.join("empty"));
-    let (bin, empty) = (bin.display(), empty.display());
+    let script = dir.join("next-yi");
+    let bin = shipped(&home);
     let body = format!(
-        "#!/bin/sh\n[ \"$1\" = serve ] && set -- \"$@\" --session-dir '{empty}'\nexec '{bin}' \"$@\"\n"
+        "#!/bin/sh\nrecord=\"${{3%.sock}}.handover.json\"\n\
+         if [ \"$1\" = serve ]; then {boot}\nfi\nexec '{}' \"$@\"\n",
+        bin.display()
     );
     std::fs::write(&script, body)?;
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -390,10 +389,9 @@ fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
     let reload = json!({"sessionId": session, "line": "reload"});
     let said = client.request("r", "_yi/slash", reload)?;
     let text = said["result"]["text"].as_str().unwrap_or_default();
-    let named = format!("unread input not restored: session {session}: ");
     assert!(
-        text.contains(&named) && text.ends_with("; this server keeps serving"),
-        "the refusal does not name the session that did not load: {said}"
+        text.contains(why) && text.ends_with("; this server keeps serving"),
+        "the refusal does not say {why:?}: {said}"
     );
     assert!(old.0.try_wait()?.is_none(), "the old server exited");
     let mut next = DaemonClient::connect(&socket)?;
@@ -404,7 +402,46 @@ fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
     assert!(kept.get("result").is_some(), "the message is lost: {kept}");
     let again = next.request("u2", "_yi/unsteer", steer)?;
     assert!(again.get("error").is_some(), "{again}");
+    let reload = json!({"sessionId": session, "line": "reload"});
+    let said = next.request("r2", "_yi/slash", reload)?;
+    assert!(said.to_string().contains(then), "not {then:?}: {said}");
     Ok(())
+}
+
+/// Dies with a successor that reports ready although a session with unread input did not load on
+/// it: the old server then exited, and the message was nowhere.
+#[test]
+fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-lost",
+        "set -- \"$@\" --session-dir \"$record.none\"",
+        "unread input not restored: session ",
+        "; not loaded: session ",
+    )
+}
+
+/// Dies with a reload onto a build from before input was carried: it ignored the record's input
+/// and served. Such a build refuses a flag it does not know, and still takes a move without input.
+#[test]
+fn a_build_that_cannot_carry_unread_input_refuses_it() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-older",
+        "for flag; do [ \"$flag\" = --carry ] && exit 2; done; \
+         sed 's/\"input\"/\"unknown\"/' \"$record\" > \"$record.old\"; mv \"$record.old\" \"$record\"",
+        "did not take over (exit status: 2)",
+        "; 1 session(s) loaded again",
+    )
+}
+
+/// Dies with a successor that cannot read its record reporting ready with no sessions.
+#[test]
+fn a_successor_that_cannot_read_its_record_hands_every_session_back() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-unread",
+        "echo '{' > \"$record\"",
+        "the handover record could not be read",
+        "the handover record could not be read",
+    )
 }
 
 /// A turn in flight in one root holds the upgrade, named, before the idle root's kernel is

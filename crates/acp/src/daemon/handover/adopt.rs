@@ -14,6 +14,12 @@ fn take_record(socket: &Path) -> Option<DaemonHandover> {
     serde_json::from_str(&text?).ok()
 }
 
+/// The sessions whose unread input a record carries.
+pub(super) fn carried(record: &DaemonHandover) -> impl Iterator<Item = &String> {
+    let inputs = (record.roots.iter()).filter_map(|root| root.extra.get("input")?.as_object());
+    inputs.flat_map(|input| input.keys())
+}
+
 /// The old server's roots load again before anyone is accepted, then one line goes to stdout: ready,
 /// or false and the unread input this server lost, which its predecessor still holds.
 pub(crate) async fn adopt(
@@ -23,17 +29,16 @@ pub(crate) async fn adopt(
 ) -> bool {
     let Some(record) = take_record(&sup.options.socket) else {
         if announce {
-            say_ready(sup, Vec::new(), Vec::new());
+            say("the handover record could not be read");
         }
-        return true;
+        return !announce;
     };
     let mut stop = false;
     let (pid, version) = (std::process::id(), &sup.options.agent_version);
     let moved =
         format!("server pid {pid} now serves yi {version}; this session loaded again from disk");
     let (sessions, failed) = restore(sup, rx, &record, Some(&moved), &mut stop).await;
-    let inputs = (record.roots.iter()).filter_map(|root| root.extra.get("input")?.as_object());
-    if announce && !(inputs.flat_map(|input| input.keys())).all(|id| sessions.contains(id)) {
+    if announce && !carried(&record).all(|id| sessions.contains(id)) {
         let roots: Vec<String> = sup.workers.keys().cloned().collect();
         retire(sup, rx, &roots, &mut stop).await;
         let why = failed.join("; ").replace('\n', " ");

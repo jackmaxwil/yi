@@ -636,8 +636,9 @@ pub(super) fn parse_from(
     let mut parser = lexopt::Parser::from_iter(argv);
     while let Some(argument) = parser.next()? {
         if let Long(name) = argument {
-            // Invariant: --adopt is internal, passed only by a retiring server to its successor.
-            if name != "adopt" && crate::commands::find_flag(name).is_none() {
+            // Invariant: --adopt and --carry are internal, a retiring server's to its successor. Each
+            // build takes --carry without reading it: one that cannot restore unread input refuses it.
+            if !matches!(name, "adopt" | "carry") && crate::commands::find_flag(name).is_none() {
                 return Err(argument.unexpected());
             }
             given.push(name.to_owned());
@@ -669,7 +670,7 @@ pub(super) fn parse_from(
             Long("binary") => binary = Some(parser.value()?.string()?),
             Long("if-running") => if_running = true,
             Long("accept-kernel-loss") => accept_kernel_loss = true,
-            Long(flag @ ("adopt" | "relay")) => adopt |= flag == "adopt",
+            Long(flag @ ("adopt" | "carry" | "relay")) => adopt |= flag == "adopt",
             Long("socket") => socket = Some(parser.value()?.string()?),
             Long("on") => on = Some(parser.value()?.string()?),
             Long("headless") => headless = true,
