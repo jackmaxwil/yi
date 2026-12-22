@@ -1611,7 +1611,7 @@ fn a_hand_off_runs_on_the_users_enter_and_reports_the_exit() -> TestResult {
 fn handoff_request() -> Vec<Value> {
     vec![json!({
         "jsonrpc": "2.0", "id": "handoff_s-alpha_1", "method": "_yi/handoff",
-        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf 'hi\\n'; exit 3",
+        "params": {"sessionId": "s-alpha", "handoff": 1, "line": "printf '\\nhi\\n'; exit 3",
                    "cwd": env!("CARGO_MANIFEST_DIR")},
     })]
 }
@@ -1867,7 +1867,7 @@ fn mouse_focuses_opens_and_drags() -> TestResult {
 }
 
 #[test]
-fn background_session_notifies_after_delay() -> TestResult {
+fn background_session_recaps_when_returned_to() -> TestResult {
     run_sidebar(
         "notify",
         vec![
@@ -1885,13 +1885,17 @@ fn background_session_notifies_after_delay() -> TestResult {
             Step::Expect("_yi/seen", |frame| {
                 vec![
                     ok(frame, json!({})),
-                    // s-alpha finishes while s-beta holds focus: this must
-                    // surface as a delayed, re-validated note.
+                    // s-alpha finishes while s-beta holds focus: returning to it asks for its recap.
                     update(
                         "s-alpha",
                         json!({"sessionUpdate": "state_update", "state": "idle"}),
                     ),
                 ]
+            }),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", |frame| vec![ok(frame, json!({}))]),
+            Step::Expect("_yi/recap", |frame| {
+                vec![ok(frame, json!({"text": "Finished the sidebar work."}))]
             }),
         ],
         "wait-frame 5000 1 SA\n\
@@ -1901,7 +1905,12 @@ fn background_session_notifies_after_delay() -> TestResult {
          key tab\n\
          key down\n\
          key enter\n\
-         wait-frame 5000 done while you were away\n\
+         wait-frame 5000 s-beta\n\
+         key alt-v\n\
+         key tab\n\
+         key up\n\
+         key enter\n\
+         wait-frame 5000 Finished the sidebar work.\n\
          quit\n",
         false,
         SidebarMode::Rail,

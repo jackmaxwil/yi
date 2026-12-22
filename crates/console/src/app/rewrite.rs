@@ -54,18 +54,50 @@ pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<Strin
 
 impl App {
     /// A press on a position of a chat's improve control.
-    pub(super) fn pick_rewrite(&mut self, pane: PaneId, position: Option<RewriteLength>) {
-        if let Some(PaneContent::Session {
-            chat: Some(chat), ..
-        }) = self
+    pub(super) fn pick_rewrite(
+        &mut self,
+        outbound: &Outbound,
+        pane: PaneId,
+        position: Option<RewriteLength>,
+    ) {
+        let session = match self
             .state
             .panes
             .get_mut(&pane)
             .map(|pane| &mut pane.content)
         {
-            chat.app.pick_rewrite(position);
+            Some(PaneContent::Session {
+                session: Some(session),
+                chat: Some(chat),
+            }) => {
+                chat.app.pick_rewrite(position);
+                Some(session.clone())
+            }
+            _ => None,
+        };
+        if let (Some(session), Some(length)) = (session, position) {
+            self.send_rewrite_length(outbound, &session, length);
         }
         self.dirty = true;
+    }
+
+    pub(super) fn send_rewrite_length(
+        &mut self,
+        outbound: &Outbound,
+        session: &SessionId,
+        length: RewriteLength,
+    ) {
+        self.state.rewriters.insert(session.clone(), length);
+        if !self.connected() {
+            return;
+        }
+        let params = json!({"sessionId": session.0, "length": length});
+        self.send_request(
+            outbound,
+            RequestKind::SetRewriteLength(session.clone()),
+            yi_types::acp_method::REWRITE_LENGTH_METHOD,
+            params,
+        );
     }
 
     pub(super) fn send_rewrite(
@@ -106,8 +138,11 @@ impl App {
     /// The session's chats learn their composer control from its open result; a chat built
     /// after that is told by [`App::make_chat`].
     pub(super) fn learn_rewriter(&mut self, session: &SessionId, start: RewriteLength) {
+        let changed = self.state.rewriters.get(session) != Some(&start);
         self.state.rewriters.insert(session.clone(), start);
-        self.fan_out(session, || UiEvent::Reply(Reply::Rewriter(start)));
+        if changed {
+            self.fan_out(session, || UiEvent::Reply(Reply::Rewriter(start)));
+        }
     }
 }
 
@@ -174,6 +209,58 @@ mod tests {
             after.contains("improve: off \u{b7} short \u{b7} medium \u{b7} [long]"),
             "{after}"
         );
+        Ok(())
+    }
+
+    /// The pick reaches the session and a config frame with the same length leaves the chat's
+    /// pick alone; a frame with a new length moves it.
+    #[test]
+    fn a_length_pick_is_saved_per_session_and_an_unchanged_frame_keeps_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use yi_types::config::RewriteLength;
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let session = crate::model::SessionId("s-improve-sticky".to_owned());
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let mut chat = app.make_chat(&session);
+        chat.app
+            .apply(yi_tui::Reply::Rewriter(RewriteLength::Medium));
+        if let Some(slot) = app.state.panes.get_mut(&pane) {
+            slot.content = crate::model::PaneContent::Session {
+                session: Some(session.clone()),
+                chat: Some(chat),
+            };
+        }
+        let (events, _received) = crate::client::events();
+        let socket = std::env::temp_dir().join("yi-improve-sticky-no-daemon.sock");
+        let (outbound, _threads) = crate::client::spawn(socket, events);
+        app.pick_rewrite(&outbound, pane, Some(RewriteLength::Long));
+        assert_eq!(
+            app.state.rewriters.get(&session),
+            Some(&RewriteLength::Long),
+            "the pick is stored per session"
+        );
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30))?;
+        let mut paint = |app: &mut App| -> Result<String, Box<dyn std::error::Error>> {
+            let mut out = Vec::new();
+            let mut cache = std::collections::HashMap::new();
+            present(app, &mut terminal, &theme, &mut cache, &mut out)?;
+            Ok(painted(&terminal))
+        };
+        assert!(paint(&mut app)?.contains("[long]"));
+        app.learn_rewriter(&session, RewriteLength::Long);
+        app.pump_chats(&outbound);
+        assert!(
+            paint(&mut app)?.contains("[long]"),
+            "an unrelated frame with the same length keeps the pick"
+        );
+        app.learn_rewriter(&session, RewriteLength::Short);
+        app.pump_chats(&outbound);
+        assert!(
+            paint(&mut app)?.contains("[short]"),
+            "a frame with a new length moves the control"
+        );
+        outbound.shutdown();
         Ok(())
     }
 }

@@ -63,10 +63,10 @@ impl Compactor {
         loop_request: &LoopRequest,
     ) -> Result<(String, Vec<AgentMessage>), OverheadTooLarge> {
         let charge = self.charge();
-        let window = Tokens(if model.context_window == 0 {
+        let window = Tokens(if model.usable_context_window() == 0 {
             4_000_000
         } else {
-            model.context_window
+            model.usable_context_window()
         });
         let cap = Tokens(output_cap(model));
         let tools = tools_json(loop_request.tools.as_ref());
@@ -121,7 +121,7 @@ impl Compactor {
     ) -> Result<String, String> {
         let charge = self.charge();
         let rules = FitRules::default();
-        let raw_window = summarizer.context_window;
+        let raw_window = summarizer.usable_context_window();
         let window = Tokens(if raw_window == 0 {
             4_000_000
         } else {
@@ -408,7 +408,7 @@ impl Compactor {
             extra: &[],
             messages,
         });
-        let window = Tokens(model.context_window);
+        let window = Tokens(model.usable_context_window());
         let wall = window.saturating_sub(Tokens(output_cap(model)));
         charged > wall || self.sent(messages) > wall
     }
@@ -425,10 +425,10 @@ impl Compactor {
         }
         let charge = self.charge();
         let rules = FitRules::default();
-        let window = Tokens(if model.context_window == 0 {
+        let window = Tokens(if model.usable_context_window() == 0 {
             4_000_000
         } else {
-            model.context_window
+            model.usable_context_window()
         });
         let cap = Tokens(output_cap(model));
         let tools = tools_json(loop_request.tools.as_ref());

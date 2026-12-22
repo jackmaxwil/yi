@@ -57,6 +57,7 @@ pub mod post;
 pub mod provider;
 pub mod push;
 pub mod quota_view;
+pub mod recap;
 mod reclaim;
 pub mod reload;
 pub mod retention;

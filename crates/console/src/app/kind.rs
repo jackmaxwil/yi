@@ -30,7 +30,9 @@ pub enum RequestKind {
     Steer(Option<(SessionId, String)>),
     Shutdown,
     Rewrite(SessionId, u64),
+    SetRewriteLength(SessionId),
     Suggest(SessionId, u64),
+    Recap(SessionId),
     Watch(PaneId),
     Handoff,
 }

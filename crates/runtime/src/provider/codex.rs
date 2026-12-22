@@ -37,6 +37,15 @@ pub struct RequestContext {
     pub analytics_enabled: bool,
     pub turn_started_at_unix_ms: u64,
     pub workspace: std::sync::OnceLock<(String, Value)>,
+    pub prompt_cache_key: PromptCacheKey,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PromptCacheKey {
+    #[default]
+    SessionDerived,
+    Custom(String),
+    Omit,
 }
 
 impl RequestContext {
@@ -70,6 +79,22 @@ impl RequestContext {
             analytics_enabled: true,
             turn_started_at_unix_ms: now,
             workspace: std::sync::OnceLock::new(),
+            prompt_cache_key: PromptCacheKey::SessionDerived,
+        }
+    }
+
+    pub fn cache_key(&self) -> Option<String> {
+        match &self.prompt_cache_key {
+            PromptCacheKey::SessionDerived => {
+                let session = self.session_id.as_deref()?;
+                if self.thread_source == "user" || self.subagent.is_none() {
+                    Some(session.to_owned())
+                } else {
+                    Some(format!("{}:{session}", self.thread_source))
+                }
+            }
+            PromptCacheKey::Custom(key) => Some(key.clone()),
+            PromptCacheKey::Omit => None,
         }
     }
 

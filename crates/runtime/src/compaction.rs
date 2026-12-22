@@ -748,7 +748,7 @@ impl Compactor {
         } else {
             estimate_context(messages).tokens
         };
-        let context_window = model.context_window;
+        let context_window = model.usable_context_window();
         let charged = self.sent(messages);
         CompactStatus {
             tokens: tokens.0,
@@ -782,11 +782,17 @@ impl Compactor {
         }
         let sent = self.sent(messages);
         let reserve = self.settings.reserve_for(model);
+        let usable = model.usable_context_window();
+        let base_window = if model.codex_meta().is_some() {
+            usable.min(model.auto_compact_token_limit())
+        } else {
+            usable
+        };
         let window = match self.ceiling.load(Ordering::Relaxed) {
-            0 => model.context_window,
+            0 => base_window,
             at => {
                 let capped = at.saturating_add(reserve.0);
-                match model.context_window {
+                match base_window {
                     0 => capped,
                     window => window.min(capped),
                 }

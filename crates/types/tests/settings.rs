@@ -38,6 +38,10 @@ fn leaves() -> Vec<String> {
     let top = fields!(UserConfig {
         model,
         thinking,
+        prompt_cache_ttl,
+        reasoning_summary,
+        verbosity,
+        output_encrypted_content,
         models,
         bash,
         plan,
