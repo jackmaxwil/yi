@@ -534,11 +534,13 @@ pub fn serve<P: Page>(
         for event in gone.into_iter().chain(design.heard(answers, tab.url())) {
             out.send(event)?;
         }
+        // A page drawn again may have moved the element that is picked.
+        if let Some(open) = page.as_mut() {
+            design.look(open, frame.is_some());
+        }
         if let Some(data) = frame {
             let png = decoded(&data).map_err(|why| why.to_string());
-            // A page drawn again may have moved the element that is picked.
             if let Some(open) = page.as_mut() {
-                design.look(open);
                 // A page may focus its field a moment after the tap, or let go of it by itself.
                 let recent = tapped.is_some_and(|at| at.elapsed() < SETTLES);
                 if field.is_none() && (tab.typing || recent) {

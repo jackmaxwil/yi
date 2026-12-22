@@ -131,6 +131,8 @@ pub struct Design {
     waiting: VecDeque<(u64, Op)>,
     changed: BTreeSet<String>,
     last: Option<Row>,
+    /// The page was drawn since the picked element was last asked about.
+    drawn: bool,
 }
 
 impl Design {
@@ -173,10 +175,12 @@ impl Design {
         None
     }
 
-    /// Asks the page where the picked element is now; with none picked, nothing. Incident: a
-    /// host's engine answered a new size with the layout before it, so the box sat a step behind.
-    pub fn look(&mut self, page: &mut impl Page) {
-        if self.last.is_some() {
+    /// Asks where the picked element is once the page is `drawn` again: one question at a time,
+    /// and one more after its answer if the page moved meanwhile, so a slow link is never filled.
+    pub fn look(&mut self, page: &mut impl Page, drawn: bool) {
+        self.drawn = self.last.is_some() && (self.drawn || drawn);
+        if self.drawn && !self.waiting.iter().any(|(_, op)| *op == Op::Look) {
+            self.drawn = false;
             self.put(page, Op::Look, &json!({"op": "look"}));
         }
     }

@@ -214,7 +214,7 @@ fn header(width: u32, height: u32) -> String {
 }
 
 /// Incident: a phone's keyboard halved the page and the design box stayed where the element was.
-/// Every picture is asked about: an engine answers a new size with the layout before it.
+/// One question at a time, then one more: an engine answers a new size with the layout before it.
 #[test]
 fn a_page_drawn_again_is_asked_where_its_picked_element_went() -> Result<(), Box<dyn Error>> {
     let script = Script::default();
@@ -238,20 +238,24 @@ fn a_page_drawn_again_is_asked_where_its_picked_element_went() -> Result<(), Box
     settle(|| !calls().is_empty())?;
     let look =
         serde_json::json!({"result": {"value": {"name": "button#buy", "now": {}, "was": {}}}});
-    feed(Update::Answer(0, Ok(look)))?;
+    feed(Update::Answer(0, Ok(look.clone())))?;
     cmds.send(sized(172))?;
     settle(|| calls().iter().any(|call| call.starts_with("resize")))?;
-    for _ in 0..2 {
+    for _ in 0..3 {
         feed(Update::Frame(header(360, 200)))?;
     }
+    let looks = || calls().iter().filter(|call| call.contains("look")).count();
+    settle(|| looks() > 0)?;
+    assert_eq!(looks(), 1, "asked again before it was answered");
+    feed(Update::Answer(0, Ok(look)))?;
+    settle(|| looks() == 2)?;
     let (phase, x, y) = (yd_core::feed::Pointer::Press, 100, 150);
     cmds.send(SourceCmd::Screen(ScreenInput::Pointer { phase, x, y }))?;
     settle(|| calls().iter().any(|call| call.starts_with("MousePressed")))?;
     drop(cmds);
     source.join().map_err(|_| "the source died")??;
+    assert_eq!(looks(), 2, "asked about a page that had not moved since");
     let calls = calls();
-    let looks = calls.iter().filter(|call| call.contains("look")).count();
-    assert_eq!(looks, 2, "once a picture, from the pick on: {calls:?}");
     let pressed = calls.iter().find(|call| call.starts_with("MousePressed"));
     assert!(
         pressed.is_some_and(|call| call.contains(" 100,150 ")),

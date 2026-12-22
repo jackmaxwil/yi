@@ -30,9 +30,17 @@ const TAP: u32 = 8;
 /// Whether this is an iPhone and no iPad: a size cannot say, for an iPad's keyboard leaves its
 /// page as low as a phone's. A simulator's own model is the Mac's.
 fn iphone() -> bool {
+    let simulated = std::env::var("SIMULATOR_MODEL_IDENTIFIER").ok();
+    modelled(
+        rustix::system::uname().machine().to_bytes(),
+        simulated.as_deref(),
+    )
+}
+
+/// [`iphone`] of the kernel's machine name, and of the model a simulator plays.
+fn modelled(machine: &[u8], simulated: Option<&str>) -> bool {
     let is = |model: &[u8]| model.starts_with(b"iPhone");
-    let simulated = std::env::var("SIMULATOR_MODEL_IDENTIFIER");
-    is(rustix::system::uname().machine().to_bytes()) || simulated.is_ok_and(|m| is(m.as_bytes()))
+    is(machine) || simulated.is_some_and(|model| is(model.as_bytes()))
 }
 
 /// One page on the host, under its feed's own number, so a page opened again after a lost
@@ -668,5 +676,15 @@ pub(super) mod tests {
         );
         std::fs::remove_dir_all(dir)?;
         Ok(())
+    }
+    /// Dies when an iPhone's pages get a desktop's layout, or an iPad's a phone's.
+    #[test]
+    fn a_page_is_told_iphone_by_the_devices_model_alone() {
+        // `uname -m` on an iPhone 14 Pro Max, an iPad Pro and a Mac.
+        assert!(modelled(b"iPhone15,3", None));
+        assert!(!modelled(b"iPad16,3", None));
+        assert!(!modelled(b"arm64", None));
+        assert!(modelled(b"arm64", Some("iPhone18,1")), "a simulated iPhone");
+        assert!(!modelled(b"arm64", Some("iPad16,3")), "a simulated iPad");
     }
 }
