@@ -691,7 +691,8 @@ fn settle_opening(
     events: &std::sync::mpsc::Receiver<ClientEvent>,
 ) {
     let until = Instant::now() + Duration::from_secs(2);
-    while app.opening() && Instant::now() < until {
+    while Instant::now() < until && (app.state.link == Link::Connecting || !app.pending.is_empty())
+    {
         drain(app, outbound, events);
         std::thread::sleep(Duration::from_millis(2));
     }

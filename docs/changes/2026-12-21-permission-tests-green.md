@@ -1,7 +1,7 @@
 ---
 issue: 3142
 raise: comments +8
-raise: crate console +18
+raise: crate console +15
 raise: crate runtime +22
 raise: crate tools +3
 cut: crates/runtime/tests/sandbox_seam.rs | async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> { | auto mode no longer trips a refusal breaker, so nothing is skipped

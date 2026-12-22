@@ -40,7 +40,7 @@ struct Anim {
 mod kind;
 pub use kind::RequestKind;
 
-struct Pending {
+pub(crate) struct Pending {
     kind: RequestKind,
     deadline: Instant,
     sent_us: u64,
@@ -51,7 +51,7 @@ pub struct App {
     pub theme: Theme,
     pub kitty: bool,
     pub pointer: Option<(u16, u16)>,
-    pending: HashMap<RequestId, Pending>,
+    pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
     next_list_poll: Instant,
     pub dirty: bool,
@@ -227,10 +227,6 @@ impl App {
 
     fn connected(&self) -> bool {
         self.state.link == Link::Connected
-    }
-
-    pub(crate) fn opening(&self) -> bool {
-        self.state.link == Link::Connecting || !self.pending.is_empty()
     }
 
     pub fn tick(&mut self, outbound: &Outbound) {
