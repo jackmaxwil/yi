@@ -498,8 +498,6 @@ pub fn parse_list_names(stdout: &str) -> Option<Vec<String>> {
 /// The cells this many apart get a full pass, which catches a mutation no cell's text named.
 const FULL_SNAPSHOT_EVERY: u64 = 20;
 
-/// User cells run against the count the last written checkpoint had seen: a dispose whose
-/// checkpoint already holds every cell re-serialized the whole namespace for nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotState {
     Clean,
@@ -507,6 +505,8 @@ pub enum SnapshotState {
     Lossy,
 }
 
+/// User cells run against the count the last written checkpoint had seen: a dispose whose
+/// checkpoint already holds every cell re-serialized the whole namespace for nothing.
 #[derive(Default)]
 pub(crate) struct Checkpoints {
     cells: AtomicU64,
@@ -595,11 +595,6 @@ impl KernelManager {
     pub fn unsaved(&self) -> bool {
         let checkpoints = &self.inner.checkpoints;
         self.is_running() && (checkpoints.behind() || checkpoints.lossy.load(Ordering::SeqCst))
-    }
-
-    /// A namespace the snapshot could not hold whole: disposing this kernel drops names.
-    pub fn lossy(&self) -> bool {
-        self.is_running() && self.inner.checkpoints.lossy.load(Ordering::SeqCst)
     }
 
     /// Whether the last written snapshot could hold the whole namespace.
