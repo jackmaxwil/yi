@@ -12,6 +12,7 @@ mod forward;
 pub mod host;
 mod launch;
 pub use launch::{Admit, Admitted};
+mod ledger;
 pub mod method;
 pub mod pair;
 mod quota;
@@ -501,6 +502,7 @@ impl AcpState {
             }
             "session/close" => {
                 let id = Self::session_id(params)?;
+                self.reap_untyped(&id);
                 if self.building.contains_key(&id) {
                     self.settle(&id);
                 }
