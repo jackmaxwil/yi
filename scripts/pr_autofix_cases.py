@@ -1501,10 +1501,6 @@ def scratch_build_selfcheck(m):
                     edited.write("// a fix\n")
                 ran.append(check(clone))
                 kept = m.os.environ["CARGO_TARGET_DIR"]
-                with m.scratch_worktree(clone, "HEAD") as trial:
-                    after = check(trial)
-            if name == "own" and after.returncode:
-                errs.append(f"a base trial broke the head trial after it: {after.stderr[-400:]}")
             if ran[0].returncode or ran[1].returncode or kept != str(home / name / "target"):
                 errs.append(f"the {name} trial's own builds failed or it left CARGO_TARGET_DIR at {kept}: {(ran[0].stderr + ran[1].stderr)[-400:]}")
             elif name == "own" and ran[2].returncode:

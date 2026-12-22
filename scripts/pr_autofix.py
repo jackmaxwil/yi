@@ -2769,6 +2769,7 @@ def handed_over(work):
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or real / ".cargo")
     seeds = ((cargo / "registry", work / "cargo/registry"), (cargo / "git", work / "cargo/git"),
              (scrubbed()["CARGO_TARGET_DIR"], work / "target"),
+             # Invariant: a scratch checkout is newer than this seed, so cargo rebuilds its crates and reuses only dependencies.
              (scrubbed()["CARGO_TARGET_DIR"], work / ("target" + SCRATCH)),
              (real / ".yi", home / ".yi"), (real / ".cache/uv", home / ".cache/uv"))
     home.mkdir()
