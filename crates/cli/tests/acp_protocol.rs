@@ -3501,6 +3501,51 @@ fn a_worker_with_a_live_ask_refuses_replacement_and_keeps_serving() -> TestResul
     Ok(())
 }
 
+/// Dies with a wake starting a turn on a worker whose unread steer was already copied for the next
+/// one: that turn read the steer and the next worker restored it. A swap refused after the copy
+/// asks for the inventory again, and the wake it held back starts.
+#[test]
+fn a_prepared_worker_holds_its_wakes_until_the_inventory_is_asked_again() -> TestResult {
+    let dir = temp_dir("prepared-holds")?;
+    let mut client = AcpClient::spawn(&dir)?;
+    let session_id = new_faux_session(&mut client, &dir)?;
+    // Halted, the session leaves the follow-up its goal queues when a turn ends for later.
+    let goal = json!({"sessionId": session_id, "action": "create", "objective": "ship it"});
+    client.request("g", "_yi/goal", goal)?;
+    let slash = |line: &str| json!({"sessionId": session_id, "line": line});
+    client.request("h", "_yi/slash", slash("heartbeat halt"))?;
+    prompt(
+        &mut client,
+        "p",
+        &session_id,
+        json!([{"type": "text", "text": "hello"}]),
+    )?;
+    client.read_until(is_idle)?;
+    let steer = json!({"sessionId": session_id, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
+    let prepared = client.request("w", "_yi/prepare_replace", json!({"carryInput": true}))?;
+    let prepared = prepared.last().ok_or("no answer")?;
+    assert_eq!(prepared["result"]["prepared"], true, "{prepared}");
+    let copied = prepared["result"]["input"][&session_id].to_string();
+    assert_eq!(copied.matches("unread steer").count(), 1, "{prepared}");
+
+    client.request("resume", "_yi/slash", slash("heartbeat resume"))?;
+    let kept = client.request("u", "_yi/unsteer", steer)?;
+    let kept = kept.last().ok_or("no answer")?;
+    assert!(
+        kept.get("error").is_none(),
+        "a wake read the copied steer: {kept}"
+    );
+
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "r", "method": "_yi/prepare_replace",
+        "params": {"inventory": true, "carryInput": true}}),
+    )?;
+    client.read_until(|frame| frame["params"]["update"]["state"] == "running")?;
+    client.finish()?;
+    Ok(())
+}
+
 fn with_rewriter(dir: &std::path::Path, role: bool) -> TestResult {
     let path = dir.join("home/.yi/config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;

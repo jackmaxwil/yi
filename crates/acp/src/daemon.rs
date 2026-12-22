@@ -941,7 +941,10 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
         supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
-        handover::adopt(&mut supervisor, &mut input_rx, adopt).await;
+        if !handover::adopt(&mut supervisor, &mut input_rx, adopt).await {
+            supervisor.swap.image.unpin();
+            return 1;
+        }
         mail::poll(&supervisor.options.session_dir, input_tx.clone());
         if let Err(error) = served.accept(input_tx.clone()) {
             eprintln!(

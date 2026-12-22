@@ -18,13 +18,17 @@ use yi_types::acp_method::{AcpServerReplaceResult, AcpUpgradeWaiting};
 use super::{ClientId, Input, SessionEntry, Supervisor, error_frame, result_frame};
 use crate::swap::{BUSY, PREPARE_TIMEOUT, RESTORE_TIMEOUT};
 
-/// Boot, the restore and the ready line; past this the successor is killed and the old server
-/// resumes.
-const READY: Duration = Duration::from_secs(RESTORE_TIMEOUT.as_secs() + 30);
+/// Boot, the restore and the ready line, or the retirement of workers that lost unread input; past
+/// this the successor is killed and the old server resumes.
+const READY: Duration =
+    Duration::from_secs(RESTORE_TIMEOUT.as_secs() + PREPARE_TIMEOUT.as_secs() + 30);
 /// Invariant: a held upgrade is tried again on a clock, not on state changes, since a turn reports
 /// idle before its worker stops counting it as running, and some blockers end with no report.
 pub(crate) const RETRY: Duration = Duration::from_secs(2);
 const RESTARTING: &str = "the server is restarting onto a new build; nothing was sent; retry";
+
+mod adopt;
+pub(crate) use adopt::adopt;
 
 use yi_runtime::image::Stamp;
 
@@ -185,15 +189,6 @@ pub(crate) fn listen(options: &super::DaemonOptions) -> Result<std::os::fd::Owne
 
 fn record_path(socket: &Path) -> PathBuf {
     socket.with_extension("handover.json")
-}
-
-/// Reads and deletes the record a retiring server left; a record that does not parse is dropped,
-/// since its sessions still load from the ledger when a client resumes them.
-pub(crate) fn take_record(socket: &Path) -> Option<DaemonHandover> {
-    let path = record_path(socket);
-    let text = std::fs::read_to_string(&path).ok();
-    let _gone = std::fs::remove_file(&path);
-    serde_json::from_str(&text?).ok()
 }
 
 fn write_record(socket: &Path, record: &DaemonHandover) -> Result<(), String> {
@@ -633,16 +628,14 @@ async fn successor(sup: &Supervisor, served: &Served) -> Result<AcpServerReplace
         .map_err(|error| format!("{}: {error}", sup.swap.image.path().display()))?;
     let stdout = child.stdout.take().ok_or("the successor has no stdout")?;
     let line = tokio::time::timeout(READY, BufReader::new(stdout).lines().next_line()).await;
-    let ready = match line {
-        Ok(Ok(Some(line))) => serde_json::from_str::<AcpServerReplaceResult>(&line).ok(),
-        Ok(Ok(None) | Err(_)) | Err(_) => None,
-    };
-    if let Some(ready) = ready {
+    let line = line.map(Result::ok).ok().flatten().flatten();
+    if let Some(Ok(ready)) = line.as_deref().map(serde_json::from_str) {
         return Ok(ready);
     }
     let _killed = child.start_kill();
     let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     let ended = match status {
+        _ if line.is_some() => line.unwrap_or_default(),
         Ok(Ok(status)) => status.to_string(),
         Ok(Err(_)) | Err(_) => format!("no ready line within {} s", READY.as_secs()),
     };
@@ -732,6 +725,13 @@ async fn attempt(
     let named = blockers(&answers);
     if !named.is_empty() || *stop {
         let refusal = refused(named, *stop);
+        // An inventory resumes the wakes a prepared worker paused, one that answered late included.
+        for root in roots.keys() {
+            let id = format!("{}up{}", crate::swap::SWAP_ID, sup.swap.fresh_id());
+            let line = json!({"jsonrpc": "2.0", "id": id, "method": "_yi/prepare_replace",
+                "params": {"inventory": true}});
+            let _gone = sup.write_worker(root, line.to_string()).await;
+        }
         reaccept(sup, served, stop)?;
         return Err(refusal);
     }
@@ -858,9 +858,12 @@ pub(crate) async fn upgrade(
         }
         (Ok(ready), Trigger::Slash(client, id, _)) => {
             let (pid, version, loaded) = (ready.pid, ready.version, ready.sessions.len());
-            let moved = format!(
+            let mut moved = format!(
                 "server pid {pid} now serves yi {version}; {loaded} session(s) loaded again"
             );
+            if !ready.failed.is_empty() {
+                moved.push_str(&format!("; not loaded: {}", ready.failed.join("; ")));
+            }
             sup.send_client(client, said(id, moved));
         }
         (Ok(_), Trigger::Connect(..) | Trigger::Idle) => {}
@@ -935,53 +938,6 @@ fn tell_held(sup: &mut Supervisor, trigger: Trigger, waiting: &AcpUpgradeWaiting
         Trigger::Connect(client, id, frame) => sup.initialize(client, id, &frame),
         Trigger::Idle => {}
     }
-}
-
-/// A successor's boot: the old server's roots are loaded again before anyone is accepted, then
-/// the one ready line goes to stdout, the only thing a server ever writes there.
-pub(crate) async fn adopt(
-    sup: &mut Supervisor,
-    rx: &mut mpsc::UnboundedReceiver<Input>,
-    announce: bool,
-) {
-    let Some(record) = take_record(&sup.options.socket) else {
-        if announce {
-            say_ready(sup, Vec::new(), Vec::new());
-        }
-        return;
-    };
-    let mut stop = false;
-    let (pid, version) = (std::process::id(), &sup.options.agent_version);
-    let moved =
-        format!("server pid {pid} now serves yi {version}; this session loaded again from disk");
-    let (sessions, failed) = restore(sup, rx, &record, Some(&moved), &mut stop).await;
-    sup.persist();
-    if stop {
-        let _ = sup.input.send(Input::Shutdown);
-    }
-    if announce {
-        say_ready(sup, sessions, failed);
-    }
-}
-
-fn ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) -> AcpServerReplaceResult {
-    AcpServerReplaceResult {
-        pid: std::process::id(),
-        version: sup.options.agent_version.clone(),
-        binary: sup.swap.image.path().display().to_string(),
-        sessions,
-        failed,
-        extra: serde_json::Map::new(),
-    }
-}
-
-fn say_ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) {
-    use std::io::Write;
-    let line = serde_json::to_string(&ready(sup, sessions, failed)).unwrap_or_default();
-    // Incident: the old server exits after reading this, so a later write would hit a closed
-    // pipe; this is the last write to stdout and a failed one is ignored.
-    let mut stdout = std::io::stdout().lock();
-    let _said = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
 }
 
 /// A refusal no client asked for goes to the log beside the socket, where `yi serve` already

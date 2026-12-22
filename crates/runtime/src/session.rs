@@ -123,7 +123,7 @@ struct Shared {
     turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
-    /// A checked loop is open: nothing but its own tagged prompt starts a run.
+    /// A checked loop is open or the worker is being replaced: only a tagged prompt starts a run.
     paused: std::sync::atomic::AtomicBool,
     /// Invariant: an interrupt's ask that its run's end start the queued steers; that settle takes
     /// it, and a run start whose signal reset erased the interrupt drops it.

@@ -669,7 +669,8 @@ impl AcpState {
             .collect();
         for (id, handle) in &self.sessions {
             let session = &handle.session;
-            if session.status() == yi_runtime::Status::Running || session.settling() {
+            let running = session.status() == yi_runtime::Status::Running;
+            if running || session.settling() || handle.checks.is_open() {
                 blockers.push(format!("session {id} is running a turn"));
             }
             if !crate::update::queued(&handle.prompts).is_empty() {
@@ -709,8 +710,15 @@ impl AcpState {
         blockers
     }
 
+    /// Invariant: an open checked loop owns its session's pause, and its end lifts it.
+    fn pause_wakes(&self, on: bool) {
+        for handle in self.sessions.values().filter(|h| !h.checks.is_open()) {
+            handle.session.pause_wakes(on);
+        }
+    }
+
     /// `_yi/prepare_replace`: the inventory, then a checked flush of every kernel so the next worker
-    /// boots the same variables; `inventory` stops before the flush, so no root flushes alone.
+    /// boots the same variables; `inventory` stops before the flush, and resumes paused wakes.
     pub(crate) async fn prepare_replace(
         &mut self,
         inventory: bool,
@@ -718,10 +726,17 @@ impl AcpState {
         carry: bool,
     ) -> Value {
         self.writes_settled().await;
+        if inventory {
+            self.pause_wakes(false);
+        }
         let blockers = self.replace_blockers(accept_loss, carry);
         if !blockers.is_empty() || inventory {
             let prepared = blockers.is_empty();
             return json!({"prepared": prepared, "blockers": blockers, "sessions": []});
+        }
+        // Invariant: a queue copied for the next worker is neither read nor added to by a wake here.
+        if carry {
+            self.pause_wakes(true);
         }
         let sessions: Vec<String> = self.sessions.keys().cloned().collect();
         for handle in self.sessions.values() {
@@ -729,23 +744,20 @@ impl AcpState {
                 kernel.dispose().await;
             }
         }
-        // A scheduler wake can start a turn while the disposes are awaited, so ask again.
-        let blockers = self.replace_blockers(accept_loss, carry);
-        if !blockers.is_empty() {
-            return json!({"prepared": false, "blockers": blockers, "sessions": []});
-        }
+        // A wake can start a turn before the pause or, uncarried, during a dispose, so ask again.
+        let mut blockers = self.replace_blockers(accept_loss, carry);
         let mut input = serde_json::Map::new();
-        if carry {
-            for (id, handle) in &self.sessions {
-                if handle.session.pending_count() != 0 {
-                    match handle.session.pending_input() {
-                        Ok(queue) => {
-                            input.insert(id.clone(), queue);
-                        }
-                        Err(why) => return json!({"prepared":false,"blockers":[why]}),
-                    }
+        for (id, handle) in self.sessions.iter().filter(|_| carry) {
+            if handle.session.pending_count() != 0 {
+                match handle.session.pending_input() {
+                    Ok(queue) => drop(input.insert(id.clone(), queue)),
+                    Err(why) => blockers.push(why),
                 }
             }
+        }
+        if !blockers.is_empty() {
+            self.pause_wakes(false);
+            return json!({"prepared": false, "blockers": blockers, "sessions": []});
         }
         json!({"prepared": true, "blockers": [], "sessions": sessions,"input":input})
     }

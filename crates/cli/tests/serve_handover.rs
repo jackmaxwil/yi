@@ -45,13 +45,16 @@ fn put(bin: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
 }
 
 /// A new install that runs the shipped binary for the commands `serves` matches and exits 3 for
-/// the rest, `--version` always passing: a release the probe cannot tell from a good one.
+/// the rest, `--version` always passing: a release the probe cannot tell from a good one. A refused
+/// `serve` first adds the record it was handed to `handed`.
 fn install_script(home: &Path, dir: &Path, serves: &str) -> Result<(), Box<dyn Error>> {
     let script = dir.join("new-yi");
     let bin = shipped(home);
     let bin = bin.display();
     let body = format!(
-        "#!/bin/sh\ncase \"$1\" in --version|{serves}) exec '{bin}' \"$@\";; esac\nexit 3\n"
+        "#!/bin/sh\ncase \"$1\" in --version|{serves}) exec '{bin}' \"$@\";; esac\n\
+         {{ cat \"${{3%.sock}}.handover.json\"; echo; }} >> '{}'\nexit 3\n",
+        dir.join("handed").display()
     );
     std::fs::write(&script, body)?;
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -267,7 +270,14 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let session = new_session(&mut client, "n", &root)?;
+    // Halted, a session leaves the follow-up its goal queues when a turn ends unread.
+    let goal = json!({"sessionId": session, "action": "create", "objective": "unread goal"});
+    client.request("g", "_yi/goal", goal)?;
+    let halt = json!({"sessionId": session, "line": "heartbeat halt"});
+    client.request("h", "_yi/slash", halt)?;
     prompt(&mut client, "p", &session, "before the failed handover")?;
+    let steer = json!({"sessionId": session, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
 
     install_script(&home, &dir, "--never")?;
 
@@ -309,6 +319,25 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
             .any(|frame| frame.to_string().contains("before the failed handover")),
         "the session did not load again on the old server: {resumed:?}"
     );
+    // The next attempt hands on whatever the rollback put back.
+    next.request("w2", "_yi/worker_replace", json!({}))?;
+    let handed = std::fs::read_to_string(dir.join("handed"))?;
+    let queues = (handed.lines())
+        .map(serde_json::from_str::<Value>)
+        .map(|record| Ok(record?["roots"][0]["input"][&session].clone()))
+        .collect::<Result<Vec<Value>, serde_json::Error>>()?;
+    let [first, second] = queues.as_slice() else {
+        return Err(format!("not two handovers: {handed}").into());
+    };
+    assert_eq!(first, second, "the rollback changed the unread input");
+    for (queue, text) in [(&second[0], "unread steer"), (&second[1], "unread goal")] {
+        assert_eq!(queue.as_array().map(Vec::len), Some(1), "{second}");
+        assert!(queue.to_string().contains(text), "{second}");
+    }
+    let kept = next.request("u", "_yi/unsteer", steer.clone())?;
+    assert!(kept.get("result").is_some(), "{kept}");
+    let again = next.request("u2", "_yi/unsteer", steer)?;
+    assert!(again.get("error").is_some(), "{again}");
     prompt(&mut next, "q", &session, "still served")?;
     assert!(old.0.try_wait()?.is_none(), "the old server exited");
     next.request(
@@ -320,6 +349,61 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     wait_until(Instant::now() + Duration::from_secs(10), || {
         Ok(std::fs::read_to_string(&ledger)?.contains("pinnedMs"))
     })?;
+    Ok(())
+}
+
+/// Dies with a successor that reports ready although a session with unread input did not load on
+/// it: the old server then exited, and the message was nowhere.
+#[test]
+fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
+    let dir = Scratch::new("yi-handover-lost")?;
+    let home = dir.home()?;
+    install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&home.join(".local/bin/yi"), &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    prompt(&mut client, "p", &session, "before the reload")?;
+    let steer = json!({"sessionId": session, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
+
+    // A release that serves, but whose workers find none of the sessions.
+    let script = dir.join("lost-yi");
+    let (bin, empty) = (shipped(&home), dir.join("empty"));
+    let (bin, empty) = (bin.display(), empty.display());
+    let body = format!(
+        "#!/bin/sh\n[ \"$1\" = serve ] && set -- \"$@\" --session-dir '{empty}'\nexec '{bin}' \"$@\"\n"
+    );
+    std::fs::write(&script, body)?;
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    install(&home, &script)?;
+
+    let reload = json!({"sessionId": session, "line": "reload"});
+    let said = client.request("r", "_yi/slash", reload)?;
+    let text = said["result"]["text"].as_str().unwrap_or_default();
+    let named = format!("unread input not restored: session {session}: ");
+    assert!(
+        text.contains(&named) && text.ends_with("; this server keeps serving"),
+        "the refusal does not name the session that did not load: {said}"
+    );
+    assert!(old.0.try_wait()?.is_none(), "the old server exited");
+    let mut next = DaemonClient::connect(&socket)?;
+    next.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": root});
+    next.request("resume", "session/resume", resume)?;
+    let kept = next.request("u", "_yi/unsteer", steer.clone())?;
+    assert!(kept.get("result").is_some(), "the message is lost: {kept}");
+    let again = next.request("u2", "_yi/unsteer", steer)?;
+    assert!(again.get("error").is_some(), "{again}");
     Ok(())
 }
 

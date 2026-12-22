@@ -1,0 +1,74 @@
+use std::path::Path;
+
+use tokio::sync::mpsc;
+use yi_types::acp::DaemonHandover;
+use yi_types::acp_method::AcpServerReplaceResult;
+
+use super::{Input, Supervisor, record_path, restore, retire};
+
+/// Reads and deletes the record; one that does not parse is dropped, its sessions still on disk.
+fn take_record(socket: &Path) -> Option<DaemonHandover> {
+    let path = record_path(socket);
+    let text = std::fs::read_to_string(&path).ok();
+    let _gone = std::fs::remove_file(&path);
+    serde_json::from_str(&text?).ok()
+}
+
+/// The old server's roots load again before anyone is accepted, then one line goes to stdout: ready,
+/// or false and the unread input this server lost, which its predecessor still holds.
+pub(crate) async fn adopt(
+    sup: &mut Supervisor,
+    rx: &mut mpsc::UnboundedReceiver<Input>,
+    announce: bool,
+) -> bool {
+    let Some(record) = take_record(&sup.options.socket) else {
+        if announce {
+            say_ready(sup, Vec::new(), Vec::new());
+        }
+        return true;
+    };
+    let mut stop = false;
+    let (pid, version) = (std::process::id(), &sup.options.agent_version);
+    let moved =
+        format!("server pid {pid} now serves yi {version}; this session loaded again from disk");
+    let (sessions, failed) = restore(sup, rx, &record, Some(&moved), &mut stop).await;
+    let inputs = (record.roots.iter()).filter_map(|root| root.extra.get("input")?.as_object());
+    if announce && !(inputs.flat_map(|input| input.keys())).all(|id| sessions.contains(id)) {
+        let roots: Vec<String> = sup.workers.keys().cloned().collect();
+        retire(sup, rx, &roots, &mut stop).await;
+        let why = failed.join("; ").replace('\n', " ");
+        say(&format!("unread input not restored: {why}"));
+        return false;
+    }
+    sup.persist();
+    if stop {
+        let _ = sup.input.send(Input::Shutdown);
+    }
+    if announce {
+        say_ready(sup, sessions, failed);
+    }
+    true
+}
+
+fn ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) -> AcpServerReplaceResult {
+    AcpServerReplaceResult {
+        pid: std::process::id(),
+        version: sup.options.agent_version.clone(),
+        binary: sup.swap.image.path().display().to_string(),
+        sessions,
+        failed,
+        extra: serde_json::Map::new(),
+    }
+}
+
+fn say_ready(sup: &Supervisor, sessions: Vec<String>, failed: Vec<String>) {
+    say(&serde_json::to_string(&ready(sup, sessions, failed)).unwrap_or_default());
+}
+
+fn say(line: &str) {
+    use std::io::Write;
+    // Incident: the old server exits after reading this, so a later write would hit a closed
+    // pipe; this is the last write to stdout and a failed one is ignored.
+    let mut stdout = std::io::stdout().lock();
+    let _said = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+}
