@@ -5,7 +5,7 @@ shares: #3137 a console setting there, whether the server waits at the relay her
 shares: #3136 a permission word there, whether the server waits at the relay here; the lines merge cleanly
 shares: #3123 this change replaces it: the entitlements come from two system tools, with no helper script
 shares: #2823 one sentence of the pairing skill changes here; it adds a section above it
-raise: tests +31, comments +2, crate cli +3
+raise: tests +26, comments +2, crate cli +3
 ledger~: daemon (ACP-router supervisor + worker/root) | `yi serve --relay` waits at the relay under its host key's rendezvous id | `yi serve --relay`, or any start of a host that has a paired device (`host_pair::a_host_with_a_paired_device_waits_at_the_relay_without_the_flag`), waits at the relay under its host key's rendezvous id
 ---
 A host with a paired device now waits at its relay however its server was started. The console
