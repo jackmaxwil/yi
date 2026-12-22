@@ -270,6 +270,11 @@ fn reach<T>(
     }
 }
 
+/// An error's words for a relay that could not be reached.
+fn unreachable(relay: &str) -> impl Fn(io::Error) -> String + Copy {
+    move |error| format!("cannot reach the relay at {relay}: {error}")
+}
+
 /// Opens the relay for `purpose`. iOS asks about the local network at a first pairing, so only
 /// that waits for the answer, and only its failure names the switch: a no and no route look alike.
 fn open<T>(
@@ -277,7 +282,7 @@ fn open<T>(
     purpose: &str,
     connect: impl Fn(&SocketAddr) -> io::Result<T>,
 ) -> Result<T, String> {
-    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
+    let unreachable = unreachable(relay);
     let found: Vec<_> = relay.to_socket_addrs().map_err(unreachable)?.collect();
     if found.is_empty() {
         return Err(format!("the relay address {relay} names no machine"));
@@ -296,7 +301,7 @@ fn open<T>(
 
 /// Joins `id` at the relay as the peer. The relay answers at once: a host is waiting, or none is.
 fn dial(relay: &str, purpose: &str, id: &str) -> Result<TcpStream, String> {
-    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
+    let unreachable = unreachable(relay);
     let mut tcp = open(relay, purpose, |address| {
         TcpStream::connect_timeout(address, DIAL)
     })?;
