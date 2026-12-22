@@ -415,7 +415,7 @@ async fn aside(sup: &mut Supervisor, event: Input, stop: &mut bool) {
         // Incident: the mail poll finds a waiting request again every two seconds, so whichever
         // server serves next wakes it; a wake now would start a turn on a retiring worker.
         Input::Mail(_) => {}
-        Input::Shutdown => *stop = true,
+        Input::Shutdown | Input::ShutdownNow => *stop = true,
         event => sup.step(event).await,
     }
 }
