@@ -6,6 +6,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
 
@@ -138,9 +139,7 @@ fn no_mail(sessions: &Path, id: &str) -> bool {
 
 /// The job on the session's own mailbox is the one it is born with; any other is the person's.
 fn no_schedule(sessions: &Path, id: &str) -> bool {
-    let jobs = yi_runtime::schedule::schedules_root(sessions)
-        .join(id)
-        .join("scheduled-jobs.json");
+    let jobs = jobs_path(&schedules_root(sessions), id);
     let bytes = match small(&jobs) {
         Ok(bytes) => bytes,
         Err(error) => return error.kind() == ErrorKind::NotFound,
