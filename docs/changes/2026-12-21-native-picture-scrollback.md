@@ -1,4 +1,5 @@
 ---
+version: 0.1556.0
 issue: Refs #3151
 growth: +669 the native picture pipeline (picture.rs decode/shrink/send, the placeholder rows in picture_rows, the commit hook, and the picture pane's fitted aspect-ratio placement); weighed for deletion: the page-engine branch for pictures in the console, which this removes, and the twelve-rail fallback kept only for terminals without kitty
 raise: comments +21, crate tui +520, crate console +149, tests +344
