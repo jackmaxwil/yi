@@ -191,7 +191,13 @@ pub(crate) fn open(win: &mut Win, tx: &mut Tx, path: &str) {
     if std::path::Path::new(path).is_absolute() && std::path::Path::new(path).is_dir() {
         yd_ui::shown::root_at(win, tx, path);
     } else if let Some(file) = placed(win, path) {
-        open_file(win, tx, file);
+        // The press opens the whole path the row shows; `show_me` keeps the pointed pane's address.
+        let folder = win.hub.try_borrow().ok().and_then(|hub| {
+            let thread = yd_ui::shown::thread(&hub, win.window)?;
+            Some(yd_ui::shown::works_in(&hub, thread).to_owned())
+        });
+        let full = yd_core::address::resolve(path, folder.as_deref().unwrap_or(""));
+        open_file(win, tx, Address::new(Kind::File, full).unwrap_or(file));
     }
 }
 
