@@ -9,6 +9,6 @@ archive="${1:?usage: seal_archive.sh <archive>}"
 [ -f "$archive" ] || { echo "seal_archive: no archive at $archive"; exit 1; }
 ( cd "$(dirname "$archive")" && shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256" )
 if ! scripts/sign.sh "$archive"; then
-  rm -f "$archive" "$archive.sha256"
+  rm -f "$archive" "$archive.sha256" "$archive.sig"
   exit 1
 fi

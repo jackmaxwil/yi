@@ -30,5 +30,6 @@ drop() {
 { just package "$version" "$linux" && python3 scripts/check_elf.py "target/$linux/dist/yi" "$linux"; } || drop "yi-$version-$linux"
 { scripts/build_dist.sh --target "$mac" && scripts/package.sh "$version" "$mac"; } || drop "yi-$version-$mac"
 just package-musl "$version" "$arm" || drop "yi-$version-$arm"
+# Invariant: a night with no yi archive publishes nothing, since a release holding only the app is one `yi update` cannot read.
+[ "$dropped" -lt 3 ]
 scripts/package_desktop.sh "$version" "$mac" || drop "yi-desktop-$version-$mac"
-[ "$dropped" -lt 4 ]

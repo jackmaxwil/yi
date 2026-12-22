@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Yi Desktop's release archive: the app built for <target> (linked through zig against SDKROOT off
-# a Mac), laid out by desktop/tools/package/package.py, signed by scripts/apple_sign_app.sh, and
+# a Mac), laid out by desktop/tools/package/package.py, signed by scripts/apple_sign.sh, and
 # packed as a gzipped tar holding `Yi Desktop.app`, with its sha256 and ssh signature beside it.
 # A tar, not a dmg: nothing off a Mac makes a dmg, and `yi update` unpacks a tar it has verified
 # beside the installed app and swaps it in by one rename.
@@ -27,7 +27,7 @@ python3 desktop/tools/package/package.py --binary "$binary"
 said=$(python3 -c 'import pathlib, sys; sys.path.insert(0, "desktop/tools/package"); from install import version; print(version(pathlib.Path(sys.argv[1])))' \
   "$app")
 [ "$said" = "$version" ] || { echo "package_desktop: the app says $said, not $version"; exit 1; }
-scripts/apple_sign_app.sh "$app"
+scripts/apple_sign.sh "$app"
 
 mkdir -p target/package
 # Incident: a Mac's tar put AppleDouble `._` files inside the bundle, past its sealed file list.

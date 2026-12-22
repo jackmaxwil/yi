@@ -258,6 +258,7 @@ for ROUND in $([ "$BOTS" -eq 1 ] && seq 0 $((FAST ? 0 : $("$PY" -c "$KIT; print(
   run "${SWITCHED[@]}" "$PY" scripts/bot_meter.py --selfcheck
 done
 run "$PY" scripts/apple_signature.py --selfcheck
+run "$PY" scripts/apple_sign_check.py
 # The orphan scans are heuristics over text, so the flag is where they are proved to
 # judge anything at all: each scan is disabled in turn and the selfcheck must fail
 # for that scan's own reason (D109).

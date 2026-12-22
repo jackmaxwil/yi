@@ -62,15 +62,17 @@ where
     }
     // Invariant: a bundle swapped under a live process leaves it reading files that no longer
     // match its code, the rule `just install` in `desktop/` keeps too.
-    if (job.running)(&app)? {
-        return Err(format!(
+    let closed = || match (job.running)(&app)? {
+        true => Err(format!(
             "{} is running; quit it, then run yi update again",
             app.display()
-        ));
-    }
+        )),
+        false => Ok(()),
+    };
+    closed()?;
     let archive = super::fetched(&release, job.get, job.home, job.signers)?;
     let staging = app.with_file_name(format!(".yi-desktop-new-{}", std::process::id()));
-    let installed = install(&archive, &staging, &app, &release.version);
+    let installed = install(&archive, &staging, &app, &release.version, closed);
     let _ = std::fs::remove_dir_all(&staging);
     installed?;
     Ok(Some(format!(
@@ -80,7 +82,13 @@ where
     )))
 }
 
-fn install(archive: &[u8], staging: &Path, app: &Path, want: &str) -> Result<(), String> {
+fn install(
+    archive: &[u8],
+    staging: &Path,
+    app: &Path,
+    want: &str,
+    closed: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(staging);
     tarball::untar(archive, staging).map_err(|error| format!("the release archive {error}"))?;
     let staged = staging.join(APP);
@@ -93,6 +101,8 @@ fn install(archive: &[u8], staging: &Path, app: &Path, want: &str) -> Result<(),
             "the release's {APP} is version {said}, not {want}; Yi Desktop was left as it is"
         ));
     }
+    // The download takes long enough for someone to open the app.
+    closed()?;
     tarball::swap_in(&staged, app)?.commit();
     Ok(())
 }
@@ -175,7 +185,7 @@ mod tests {
         desktop: bool,
         files: &[(&str, &[u8])],
         signers: &str,
-        running: bool,
+        running: &[bool],
     ) -> Result<Option<String>, String> {
         let name = format!("yi-desktop-{version}-{TARGET}.tar.gz");
         let yi = format!("yi-{version}-{TARGET}.tar.gz");
@@ -193,6 +203,7 @@ mod tests {
         }
         let latest =
             serde_json::json!({"tag_name": format!("v{version}"), "assets": assets}).to_string();
+        let asked = std::cell::Cell::new(0);
         update(Job {
             home,
             target: TARGET,
@@ -208,7 +219,10 @@ mod tests {
                     .map(|(_, bytes)| bytes.to_vec())
                     .ok_or_else(|| format!("downloaded {url}"))
             },
-            running: &|_: &Path| Ok(running),
+            running: &|_: &Path| {
+                let at = asked.replace(asked.get() + 1);
+                Ok(running.get(at).copied().unwrap_or_default())
+            },
         })
     }
 
@@ -226,7 +240,7 @@ mod tests {
         let tmp = Scratch::new("yi-desktop-update")?;
         let home = tmp.join("home");
         std::fs::create_dir_all(home.join("Applications"))?;
-        assert_eq!(job(&home, "0.2.0", true, &[], "unused\n", false)?, None);
+        assert_eq!(job(&home, "0.2.0", true, &[], "unused\n", &[])?, None);
         assert!(left(&home)?.is_empty());
         Ok(())
     }
@@ -248,7 +262,11 @@ mod tests {
             ("signature", &signature),
         ]
         .map(|(name, bytes)| (name, bytes.as_slice()));
-        let line = job(&home, "0.2.0", true, &files, &signers, false)?;
+        let opened = job(&home, "0.2.0", true, &files, &signers, &[false, true])
+            .expect_err("opened during the download");
+        assert!(opened.contains("is running; quit it"), "{opened}");
+        assert_eq!(std::fs::read(app.join(EXE))?, b"old");
+        let line = job(&home, "0.2.0", true, &files, &signers, &[])?;
         let want = format!("installed Yi Desktop 0.1.0 → 0.2.0 at {}", app.display());
         assert_eq!(line, Some(want));
         assert_eq!(std::fs::read(app.join(EXE))?, b"new");
@@ -258,7 +276,7 @@ mod tests {
             "the whole bundle was replaced"
         );
         assert_eq!(left(&home)?, [APP], "no staging or old bundle left behind");
-        let again = job(&home, "0.2.0", true, &files, &signers, false)?;
+        let again = job(&home, "0.2.0", true, &files, &signers, &[])?;
         assert_eq!(again.as_deref(), Some("Yi Desktop already 0.2.0"));
         Ok(())
     }
@@ -304,7 +322,7 @@ mod tests {
         ];
         for ([packed, sum, sig], trusted, want) in cases {
             let files = [("archive", packed), ("digest", sum), ("signature", sig)];
-            let error = job(&home, "0.2.0", true, &files, trusted, false).expect_err(want);
+            let error = job(&home, "0.2.0", true, &files, trusted, &[]).expect_err(want);
             assert!(error.contains(want), "{error}");
             assert_eq!(std::fs::read(app.join(EXE))?, b"old");
             assert_eq!(version(&app)?, "0.1.0");
@@ -319,18 +337,18 @@ mod tests {
         let tmp = Scratch::new("yi-desktop-update")?;
         let home = tmp.join("home");
         let app = installed(&home, "0.1.0")?;
-        let error = job(&home, "0.2.0", true, &[], "unused\n", true).expect_err("running");
+        let error = job(&home, "0.2.0", true, &[], "unused\n", &[true]).expect_err("running");
         assert!(
             error.ends_with("is running; quit it, then run yi update again"),
             "{error}"
         );
-        let line = job(&home, "0.2.0", false, &[], "unused\n", false)?;
+        let line = job(&home, "0.2.0", false, &[], "unused\n", &[])?;
         let missing = "the release has no yi-desktop-0.2.0-aarch64-apple-darwin.tar.gz";
         assert_eq!(
             line,
             Some(format!("Yi Desktop 0.1.0 left as it is: {missing}"))
         );
-        let older = job(&home, "0.0.9", true, &[], "unused\n", false)?;
+        let older = job(&home, "0.0.9", true, &[], "unused\n", &[])?;
         let newer = "Yi Desktop already 0.1.0, newer than the latest release 0.0.9";
         assert_eq!(older.as_deref(), Some(newer));
         assert_eq!(std::fs::read(app.join(EXE))?, b"old");

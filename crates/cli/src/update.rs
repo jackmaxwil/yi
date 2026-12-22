@@ -35,11 +35,18 @@ fn run() -> i32 {
             return 2;
         }
     };
-    let installed = installed(downgrade);
+    then_desktop(installed(downgrade), report, || desktop::run(downgrade))
+}
+
+fn then_desktop<T>(
+    installed: Result<T, String>,
+    report: impl FnOnce(Result<T, String>) -> i32,
+    desktop: impl FnOnce(),
+) -> i32 {
     let updated = installed.is_ok();
     let code = report(installed);
     if updated {
-        desktop::run(downgrade);
+        desktop();
     }
     code
 }
@@ -747,6 +754,19 @@ mod tests {
     use crate::plan::scratch::Scratch;
 
     use super::gzip_support::gzip;
+
+    #[test]
+    fn yi_desktop_follows_an_update_that_held_and_never_a_failed_one() {
+        for (installed, exits, follows) in [
+            (Ok("0.2.0"), 0, true),
+            (Ok("0.2.0"), 3, true),
+            (Err("offline".to_owned()), 1, false),
+        ] {
+            let ran = std::cell::Cell::new(false);
+            let code = then_desktop(installed, |_| exits, || ran.set(true));
+            assert_eq!((code, ran.get()), (exits, follows));
+        }
+    }
 
     #[test]
     fn the_fgj_token_for_this_forge_is_read() {
