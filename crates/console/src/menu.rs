@@ -106,7 +106,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
-            .map(|(at, root)| item(crate::render::short_path(root), Verb::NewIn(at), ""))
+            .map(|(at, root)| item(root, Verb::NewIn(at), ""))
             .collect(),
         Target::Session(_) => vec![
             item("Open", Verb::Open, "enter"),

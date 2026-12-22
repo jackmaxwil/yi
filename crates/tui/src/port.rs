@@ -684,7 +684,7 @@ impl App {
                         name: tool_name.clone(),
                         call_id: tool_call_id.clone(),
                         status: ToolStatus::Running,
-                        summary: card_head(tool_name, args),
+                        summary: card_head(tool_name, args, self.cwd()),
                         digest: None,
                         preview: Vec::new(),
                         elapsed_ms: 0,
@@ -719,6 +719,7 @@ impl App {
                         &entries,
                         leaf.as_deref(),
                         TreeFilter::Default,
+                        self.cwd(),
                     ));
                 }
             }

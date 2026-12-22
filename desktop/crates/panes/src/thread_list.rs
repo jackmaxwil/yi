@@ -586,7 +586,7 @@ pub fn thing(kind: Kind, id: &str) -> Option<Target> {
 
 /// The project a thread belongs to: the last folder of where it runs.
 pub fn project(cwd: &str) -> &str {
-    cwd.rsplit('/').find(|part| !part.is_empty()).unwrap_or(cwd)
+    cwd
 }
 
 /// A thread's dot: a held approval needs you, a question asked without one is a ring.

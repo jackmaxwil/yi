@@ -281,7 +281,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 }
 
 fn thing_of(found: &Reference) -> Option<Thing> {
-    let name = found.path.rsplit('/').next().unwrap_or(&found.path);
+    let name = found.path.as_str();
     let part = format!("L{}", found.line.get());
     Some(Thing {
         label: format!("{name}:{}", found.line.get()),

@@ -367,10 +367,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
     } else {
         (NONE, tokens.dim)
     };
-    let name = file
-        .path
-        .rsplit_once('/')
-        .map_or(file.path.as_str(), |(_, name)| name);
+    let name = file.path.as_str();
     let count = |sign: &str, n: &str, ink| {
         (n != "0").then(|| text([sign, n].concat()).font(CODE_LINE).color(colour(ink)))
     };

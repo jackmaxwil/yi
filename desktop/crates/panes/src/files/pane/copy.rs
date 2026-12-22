@@ -23,7 +23,7 @@ fn said(pane: &PaneCx<'_>) -> Option<(String, &'static str)> {
     if shown::works_in(pane.hub, thread).trim_end_matches('/') == project {
         return None;
     }
-    let name = project.rsplit('/').next().unwrap_or(project);
+    let name = project;
     if shown::in_project(pane.hub, &thread.id) {
         return Some((format!("Project folder · {name}"), "Show agent's copy"));
     }

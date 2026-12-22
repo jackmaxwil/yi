@@ -297,7 +297,8 @@ fn line_cap_keeps_its_exact_boundary() -> TestResult {
 #[test]
 fn a_diff_body_is_highlighted_from_the_path_in_its_header() -> TestResult {
     let patch = "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-let a = 1;\n+let a = 2;\n";
-    let lines = yi_tui::diffview::render(patch, 80, &theme(), yi_tui::diffview::DiffBudget::FULL);
+    let lines =
+        yi_tui::diffview::render(patch, 80, &theme(), yi_tui::diffview::DiffBudget::FULL, "");
     let keyword = theme().syntax_style(Token::Keyword);
     assert!(
         lines
@@ -327,7 +328,7 @@ fn a_bash_cell_shows_the_command_and_its_exit() -> TestResult {
         details: json!({ "exitCode": 1 }),
         pictures: Vec::new(),
     };
-    let lines = Cell::Tool(cell).lines(100, &theme(), TranscriptMode::Normal, 0);
+    let lines = Cell::Tool(cell).lines(100, &theme(), TranscriptMode::Normal, 0, "");
     let rendered: Vec<String> = lines
         .iter()
         .map(|line| {
@@ -537,7 +538,7 @@ fn tool_spans(name: &str, argument: &str, preview: &[&str]) -> Vec<(String, Styl
         pictures: Vec::new(),
     };
     Cell::Tool(cell)
-        .lines(100, &theme(), TranscriptMode::Verbose, 0)
+        .lines(100, &theme(), TranscriptMode::Verbose, 0, "")
         .iter()
         .flat_map(|line| line.spans.clone())
         .map(|span| (span.content.into_owned(), span.style))

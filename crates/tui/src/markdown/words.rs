@@ -92,7 +92,8 @@ pub(crate) fn marked_words(text: &str, style: Style, theme: &Theme) -> Vec<Span<
         if !plain.is_empty() {
             out.push(Span::styled(std::mem::take(&mut plain), style));
         }
-        out.push(Span::styled(core.to_owned(), style.fg(hue)));
+        let whole = crate::links::prose_path(core).unwrap_or_else(|| core.to_owned());
+        out.push(Span::styled(whole, style.fg(hue)));
         plain.push_str(
             piece
                 .get(at.saturating_add(core.len())..)

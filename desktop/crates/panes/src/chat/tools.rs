@@ -3,7 +3,6 @@
 use rune::{
     Align, Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, spacer, text,
 };
-use yd_core::address::in_folder;
 use yd_core::address::uri::Address;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::Millis;
@@ -140,6 +139,29 @@ pub fn target(call: &ToolCall) -> Option<String> {
     aim(call).map(|found| line(&found, MAX_LINE))
 }
 
+/// What a call was aimed at, its file path shown as the full path in `folder`.
+pub fn target_in(call: &ToolCall, folder: &str) -> Option<String> {
+    let found = aim(call)?;
+    let found = match call.name.as_str() {
+        "read" | "write" | "edit" => match worker_location(call, &found) {
+            Some(path) => path,
+            None => yd_core::address::resolve(&found, folder),
+        },
+        _ => found,
+    };
+    Some(line(&found, MAX_LINE))
+}
+
+/// The path the worker resolved when it touched the file, when the result carries one.
+pub fn worker_location(call: &ToolCall, raw: &str) -> Option<String> {
+    call.details
+        .get("locations")?
+        .get(raw)?
+        .get("path")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The lines of an aim past its first, which a closed row counts instead of drawing.
 fn more(call: &ToolCall) -> Option<usize> {
     let lines = aim(call)?.trim_end().lines().count();
@@ -152,19 +174,27 @@ fn file(call: &ToolCall) -> Option<&str> {
     arg("path").or_else(|| arg("file_path"))
 }
 
-/// The file at `path` as the files source names it: a path inside the shown thread's folder
-/// by its place in it, any other as written.
+/// The file at `path` named by its full absolute path in the shown thread's folder, the
+/// path the row showed, so a press opens exactly the file the person read.
 fn placed(win: &Win, path: &str) -> Option<Address> {
     let folder = win.hub.try_borrow().ok().and_then(|hub| {
         let thread = yd_ui::shown::thread(&hub, win.window)?;
         Some(yd_ui::shown::works_in(&hub, thread).to_owned())
     });
-    Address::new(Kind::File, in_folder(path, folder.as_deref().unwrap_or(""))).ok()
+    Address::new(
+        Kind::File,
+        yd_core::address::resolve(path, folder.as_deref().unwrap_or("")),
+    )
+    .ok()
 }
 
 /// Opens the file a step touched in the code viewer.
 pub(crate) fn open(win: &mut Win, tx: &mut Tx, path: &str) {
     if let Some(file) = placed(win, path) {
+        if std::fs::metadata(file.id()).is_ok_and(|meta| meta.is_dir()) {
+            yd_ui::shown::root_at(win, tx, file.id());
+            return;
+        }
         open_file(win, tx, file);
     }
 }
@@ -467,34 +497,41 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                 .color(colour(tokens.fg))
                 .min_w(50.0)
         }))
-        .children(named.or_else(|| target(call)).into_iter().flat_map(|t| {
-            let words = paint(&t, aim_read(call))
-                .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
-                .truncate()
-                .shrink()
-                .min_w(0.0);
-            // A step that names a file opens it; a pattern or a command is only words.
-            let words = match (file(call).map(str::to_owned), pointed(call)) {
-                (Some(path), _) => words
-                    .key(format!("{key}.path"))
-                    .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
-                (None, Some((path, at))) => words
-                    .key(format!("{key}.path"))
-                    .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at)),
-                (None, None) => words,
-            };
-            let more = more(call).map(|n| {
-                let said = format!("+{n} {}", if n == 1 { "line" } else { "lines" });
-                let more = text(said).key(format!("{key}.more")).font(META);
-                more.color(colour(tokens.faint))
-            });
-            // Sized by its words, not by what is left: the command takes the room first.
-            let aimed = row().shrink().min_w(60.0).gap(6.0).center_y();
-            let pushed = (!grows).then(spacer);
-            std::iter::once(aimed.child(words).children(more)).chain(pushed)
-        }))
+        .children(
+            named
+                .or_else(|| target_in(call, folder(frame, call)))
+                .into_iter()
+                .flat_map(|t| {
+                    let words = paint(&t, aim_read(call))
+                        .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0);
+                    // A step that names a file opens it; a pattern or a command is only words.
+                    let words = match (file(call).map(str::to_owned), pointed(call)) {
+                        (Some(path), _) => words
+                            .key(format!("{key}.path"))
+                            .cursor(Cursor::Pointer)
+                            .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
+                        (None, Some((path, at))) => words
+                            .key(format!("{key}.path"))
+                            .cursor(Cursor::Pointer)
+                            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                                show_me(win, tx, &path, at)
+                            }),
+                        (None, None) => words,
+                    };
+                    let more = more(call).map(|n| {
+                        let said = format!("+{n} {}", if n == 1 { "line" } else { "lines" });
+                        let more = text(said).key(format!("{key}.more")).font(META);
+                        more.color(colour(tokens.faint))
+                    });
+                    // Sized by its words, not by what is left: the command takes the room first.
+                    let aimed = row().shrink().min_w(60.0).gap(6.0).center_y();
+                    let pushed = (!grows).then(spacer);
+                    std::iter::once(aimed.child(words).children(more)).chain(pushed)
+                }),
+        )
         .children(
             pointed(call)
                 .filter(|_| call.state == ToolState::Done)

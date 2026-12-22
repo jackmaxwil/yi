@@ -103,7 +103,11 @@ pub fn target(address: &str, cwd: &str) -> Option<(String, Option<u32>)> {
             _ => (address.to_owned(), None),
         },
     };
-    let path = in_folder(&path, cwd);
+    let inside = in_folder(&path, cwd);
+    if std::path::Path::new(&path).is_absolute() && inside == path && !cwd.is_empty() {
+        return None;
+    }
+    let path = inside;
     (!path.is_empty()).then(|| (path.to_owned(), line))
 }
 

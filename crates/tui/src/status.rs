@@ -305,7 +305,7 @@ fn left_spans(fit: &Fit, theme: &Theme) -> Vec<Span<'static>> {
     if fit.place {
         let (kind, place) = match &input.lane {
             Some(lane) => ("worktree", lane.clone()),
-            None => ("dir", shrink_left(&input.cwd, fit.path_max)),
+            None => ("dir", input.cwd.clone()),
         };
         segs.push((
             kind,

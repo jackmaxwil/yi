@@ -128,7 +128,7 @@ fn file_tabs(pane: &PaneCx<'_>) -> Tabs {
     // A pane about one file has that file as its one tab, whatever else is open.
     if let Some(shown) = shown.as_ref().filter(|shown| shown.about) {
         let tab = Tab {
-            title: name(shown.path).to_owned(),
+            title: shown.path.to_owned(),
             meta: shown.meta(pane.hub),
             ..Tab::of(PaneKind::Code)
         };
@@ -325,11 +325,11 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
 /// right the server that reads it, by its dot and name (record 6.4.2).
 fn breadcrumb(tokens: &Tokens, key: &str, path: &str, server: Vec<El>) -> El {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let folders: String = folders
-        .split('/')
-        .filter(|folder| !folder.is_empty())
-        .flat_map(|folder| [folder, " / "])
-        .collect();
+    let folders: String = if folders.is_empty() {
+        String::new()
+    } else {
+        format!("{folders}/")
+    };
     row()
         .key(format!("{key}.breadcrumb"))
         .w_full()

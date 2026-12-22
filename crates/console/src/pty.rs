@@ -16,7 +16,6 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::client::ClientEvent;
-use crate::render::short_path;
 
 const SCROLLBACK_ROWS: usize = 5_000;
 const WRITE_QUEUE: usize = 64;
@@ -132,11 +131,7 @@ impl Pty {
             child: Some(child),
             exited: None,
             size: (rows, cols),
-            title: format!(
-                ">_ {} · {}",
-                short_path(argv.first().map_or("", String::as_str)),
-                short_path(cwd)
-            ),
+            title: format!(">_ {} · {}", argv.first().map_or("", String::as_str), cwd),
             watch: None,
         })
     }

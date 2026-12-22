@@ -61,7 +61,8 @@ impl App {
             let spinner = self.spinner_phase();
             let width = self.content_width();
             let rendering = yi_types::trace::span("tui.cell_lines");
-            let mut lines = cell.lines(width, &self.theme, self.mode, spinner);
+            let cwd = self.cwd().to_owned();
+            let mut lines = cell.lines(width, &self.theme, self.mode, spinner, &cwd);
             drop(rendering);
             let blank = crate::history::is_blank;
             // A blank separates blocks, never a run of one-line calls, measured
@@ -142,11 +143,13 @@ impl App {
         self.last_commit_blank = false;
         self.last_commit_rule = false;
         for cell in cells {
+            let cwd = self.cwd().to_owned();
             let mut lines = cell.lines(
                 self.content_width(),
                 &self.theme,
                 self.mode,
                 self.spinner_phase(),
+                &cwd,
             );
             let edge = (self.last_commit_blank, self.last_commit_rule);
             if crate::history::separated(self.last_commit_rows, edge, &lines) {

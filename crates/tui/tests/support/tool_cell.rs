@@ -31,5 +31,5 @@ pub fn tool_cell(
 }
 
 pub fn rendered(cell: &ToolCell, width: usize, mode: TranscriptMode) -> Vec<String> {
-    flat(&Cell::Tool(cell.clone()).lines(width, &Theme::new(ColorTier::Ansi16, true), mode, 0))
+    flat(&Cell::Tool(cell.clone()).lines(width, &Theme::new(ColorTier::Ansi16, true), mode, 0, ""))
 }

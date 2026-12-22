@@ -115,7 +115,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         .and_then(|session| source::stand(pane.hub, pane.pane, session))
         .map(|at| Tab {
             id: TabId(1),
-            title: at.path.rsplit('/').next().unwrap_or(&at.path).to_owned(),
+            title: at.path.clone(),
             fixed: true,
             ..Tab::of(PaneKind::Code)
         });

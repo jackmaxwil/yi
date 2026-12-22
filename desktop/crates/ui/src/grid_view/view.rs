@@ -252,7 +252,7 @@ pub fn tabs_of(context: &PaneCx<'_>, kind: PaneKind) -> Tabs {
 /// on its own bar, any other by its kind.
 pub fn named(grid: &Windows, pane: PaneId, kind: PaneKind) -> String {
     let about = grid.thing(pane).filter(|thing| thing.kind() == Kind::File);
-    let name = about.and_then(|file| file.id().rsplit('/').next());
+    let name = about.map(|file| file.id());
     name.unwrap_or(kind.title()).to_owned()
 }
 

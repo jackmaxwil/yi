@@ -684,7 +684,7 @@ impl App {
                     name: tool_name.clone(),
                     call_id: tool_call_id.clone(),
                     status: ToolStatus::Running,
-                    summary: card_head(&tool_name, &args),
+                    summary: card_head(&tool_name, &args, self.cwd()),
                     digest: None,
                     preview: Vec::new(),
                     elapsed_ms: 0,
@@ -718,6 +718,7 @@ impl App {
     }
 
     pub fn reduce_child(&mut self, child_id: &str, event: AgentEvent) {
+        let cwd = self.cwd().to_owned();
         if stream::fold_child(&mut self.tasks, child_id, &event) {
             self.scheduler.request();
         }
@@ -726,7 +727,7 @@ impl App {
         } = &event
             && let Some(state) = self.tasks.get_mut(child_id)
         {
-            let summary = arg_summary(tool_name, args, false);
+            let summary = arg_summary(tool_name, args, false, &cwd);
             state.cell.last_tool = Some(if summary.is_empty() {
                 tool_name.clone()
             } else {

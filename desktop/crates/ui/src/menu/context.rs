@@ -170,7 +170,7 @@ pub fn heading(thing: &Thing) -> String {
     });
     match (address.kind(), lines) {
         (Kind::Lines, Some((first, last))) => {
-            let name = address.id().rsplit('/').next().unwrap_or(address.id());
+            let name = address.id();
             if first == last {
                 format!("{name} line {first}")
             } else {

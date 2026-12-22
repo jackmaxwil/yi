@@ -256,7 +256,12 @@ pub fn shown(bytes: &[u8]) -> (String, usize, bool) {
 /// The row `file:<path>`: the text, cut at [`MAX_TEXT`], and its line count.
 pub fn read(root: &Path, also: Option<&Path>, path: &str) -> Row {
     let row = Row::new(["file:", path].concat()).text("path", path);
-    let Some(at) = inside(root, path).or_else(|| beside(also, path)) else {
+    let named = Path::new(path).is_absolute().then(|| path.to_owned());
+    let Some(at) = named
+        .and_then(|path| Path::new(&path).canonicalize().ok())
+        .or_else(|| inside(root, path))
+        .or_else(|| beside(also, path))
+    else {
         return row.text("error", "the path is outside the working folder");
     };
     let mut bytes = Vec::new();

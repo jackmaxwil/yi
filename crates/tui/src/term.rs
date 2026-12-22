@@ -117,6 +117,12 @@ impl<B: ratatui::backend::Backend> ratatui::backend::Backend for ControlPictures
         let cells: Vec<(u16, u16, Cow<'a, Cell>)> = content
             .map(|(x, y, cell)| {
                 // One glyph for the cell: ratatui gives the CRLF grapheme one cell, not two.
+                // Invariant: only the OSC 8 wrapper links.rs writes passes through untouched;
+                // every other control character is drawn as its picture.
+                if cell.symbol().starts_with("\x1b]8;;") && cell.symbol().ends_with("\x1b]8;;\x07")
+                {
+                    return (x, y, Cow::Borrowed(cell));
+                }
                 let Some(control) = cell.symbol().chars().find(|c| c.is_control()) else {
                     return (x, y, Cow::Borrowed(cell));
                 };
@@ -195,10 +201,12 @@ pub fn build_terminal(
     height: u16,
     tier: crate::colors::ColorTier,
 ) -> std::io::Result<Terminal<Backend>> {
-    Terminal::new(
+    let mut terminal = Terminal::new(
         ControlPictures(CrosstermBackend::new(Squiggle::new(writer, tier))),
         height,
-    )
+    )?;
+    terminal.enable_links();
+    Ok(terminal)
 }
 
 /// The synchronized bracket lives on the whole frame ([`sync_frame`]), not here: bracketing

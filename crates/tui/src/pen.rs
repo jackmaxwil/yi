@@ -25,7 +25,7 @@ impl Pen {
         }
     }
 
-    pub fn card(&self, now: Instant) -> ToolCell {
+    pub fn card(&self, now: Instant, cwd: &str) -> ToolCell {
         let args = Value::Object(yi_types::json_salvage::parse_streaming_json(&self.raw));
         let body = args
             .as_object()
@@ -40,7 +40,7 @@ impl Pen {
             name: self.name.clone(),
             call_id: String::new(),
             status: ToolStatus::Running,
-            summary: card_head(&self.name, &args),
+            summary: card_head(&self.name, &args, cwd),
             digest: (lines.len() > 1).then(|| format!("{} lines so far", lines.len())),
             preview: lines
                 .iter()

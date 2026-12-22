@@ -48,7 +48,7 @@ fn card_in(
         pictures: Vec::new(),
     };
     Cell::Tool(cell)
-        .lines(100, theme, TranscriptMode::Verbose, 0)
+        .lines(100, theme, TranscriptMode::Verbose, 0, "")
         .iter()
         .flat_map(|line| line.spans.clone())
         .map(|span| (span.content.into_owned(), span.style))
@@ -954,7 +954,7 @@ fn a_frame_paints_within_the_budget() -> Result<(), Box<dyn std::error::Error>> 
     for _ in 0..5 {
         let start = std::time::Instant::now();
         for cell in &cells {
-            let _ = Cell::Tool(cell.clone()).lines(100, &theme, TranscriptMode::Verbose, 0);
+            let _ = Cell::Tool(cell.clone()).lines(100, &theme, TranscriptMode::Verbose, 0, "");
         }
         slowest = slowest.max(start.elapsed());
     }

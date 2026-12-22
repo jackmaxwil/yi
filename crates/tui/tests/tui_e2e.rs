@@ -217,7 +217,7 @@ fn commit_lines_land_in_a_real_vt100_screen() -> TestResult {
     };
     yi_tui::term::commit_lines(
         &mut terminal,
-        cell.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0),
+        cell.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0, ""),
     )?;
     let contents = terminal.backend().contents();
     assert!(
@@ -258,7 +258,7 @@ fn a_diff_body_lands_on_a_real_screen_below_a_viewport_offset() -> TestResult {
     });
     yi_tui::term::commit_lines(
         &mut terminal,
-        cell.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0),
+        cell.lines(80, &theme, yi_tui::cell::TranscriptMode::Normal, 0, ""),
     )?;
     let contents = terminal.backend().contents();
     assert!(

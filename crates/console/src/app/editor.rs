@@ -4,7 +4,6 @@ use std::time::{Instant, SystemTime};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tui_textarea::{CursorMove, TextArea};
-use yi_tui::colors::leaf_name;
 
 use crate::client::Outbound;
 use crate::editor_view::Tabs;
@@ -84,7 +83,7 @@ impl Editor {
             self.stale = true;
             return Err(STALE.to_owned());
         }
-        let fail = |error: std::io::Error| format!("save {}: {error}", leaf_name(&self.path));
+        let fail = |error: std::io::Error| format!("save {}: {error}", self.path);
         let target = std::fs::canonicalize(&self.path).map_err(fail)?;
         let mut tmp = target.clone().into_os_string();
         tmp.push(".yi-tmp");
@@ -104,7 +103,7 @@ impl Editor {
         }
         self.dirty = false;
         self.mtime = mtime_of(&self.path);
-        Ok(format!("saved {}", leaf_name(&self.path)))
+        Ok(format!("saved {}", self.path))
     }
 
     fn reload(&mut self) -> Result<(), String> {

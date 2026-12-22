@@ -29,7 +29,7 @@ pub(crate) struct ChildProjection {
 /// The cause a card carries when the roster stopped listing a child it still showed running.
 const GONE: &str = "gone";
 
-fn last_tool_of(session: &ChildFeed) -> Option<String> {
+fn last_tool_of(session: &ChildFeed, _cwd: &str) -> Option<String> {
     crate::port::branch_in(session.store())
         .iter()
         .rev()
@@ -42,7 +42,7 @@ fn last_tool_of(session: &ChildFeed) -> Option<String> {
                     name, arguments, ..
                 } => {
                     let args = serde_json::Value::Object(arguments.clone());
-                    let summary = arg_summary(name, &args, false);
+                    let summary = arg_summary(name, &args, false, "");
                     Some(if summary.is_empty() {
                         name.clone()
                     } else {
@@ -80,6 +80,7 @@ impl App {
     /// Invariant: the roster is the truth a card is reconciled against. A card still running
     /// that the roster no longer lists ends as `gone`, which heals every lost update.
     pub fn sync_children(&mut self, children: &[yi_runtime::ChildView]) {
+        let cwd = self.cwd().to_owned();
         for child in children {
             let spawned_by = child.spawned_by.as_deref();
             self.adopt(&child.update, Some(child.session.clone()), spawned_by);
@@ -88,7 +89,7 @@ impl App {
             };
             if state.cell.last_tool.is_none() {
                 state.cell.last_tool = (child.update.tool_use_count > 0)
-                    .then(|| last_tool_of(&child.session))
+                    .then(|| last_tool_of(&child.session, &cwd))
                     .flatten();
             }
         }

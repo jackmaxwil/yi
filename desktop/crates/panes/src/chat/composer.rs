@@ -338,7 +338,7 @@ fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
         let Ok(address) = Address::new(Kind::File, path) else {
             return;
         };
-        let label = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let label = path.to_owned();
         let thing = Thing {
             label,
             address,

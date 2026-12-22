@@ -751,6 +751,7 @@ impl ToolAdapter {
                 return result;
             }
             let cwd = context.cwd.clone();
+            let named_paths = worker_paths(&args);
             let mutating = !matches!(kind, yi_tools::ToolKind::Read | yi_tools::ToolKind::Ledger);
             let output = tokio::task::spawn_blocking(move || {
                 let _span = yi_types::trace::span("tool.execute").arg("tool", tool.name());
@@ -762,6 +763,11 @@ impl ToolAdapter {
             }
             match output {
                 Ok(mut output) => {
+                    attach_locations(
+                        &mut output.result.details,
+                        &named_paths,
+                        &cwd.to_string_lossy(),
+                    );
                     let _after = yi_types::trace::span("tool.after").arg("tool", name.as_str());
                     let value = output.value.take();
                     // A contained command the sandbox refused asks the next time, rather than failing the same way forever.
@@ -904,6 +910,77 @@ impl ToolAdapter {
 
 mod options;
 mod secret;
+/// The path arguments a call named: its `path`, and each patch header's target.
+fn worker_paths(args: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(path) = args.get("path").and_then(Value::as_str) {
+        paths.push(path.to_owned());
+    }
+    if let Some(patch) = args.get("patch").and_then(Value::as_str) {
+        for line in patch.lines() {
+            if let Some((path, _)) = line.strip_prefix('[').and_then(|l| l.split_once('#')) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Records each path the worker resolved when it touched the file, beside the raw spelling.
+fn attach_locations(details: &mut Value, paths: &[String], cwd: &str) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(map) = details.as_object_mut() else {
+        return;
+    };
+    let home = std::env::var("HOME").ok();
+    let entries = paths.iter().map(|raw| {
+        let expanded = yi_types::expand_tilde(raw, home.as_deref());
+        let named = yi_types::path::absolute(&expanded, cwd);
+        let path = std::fs::canonicalize(named.as_str())
+            .map(|path| yi_types::path::AbsPath::from(path.to_string_lossy().into_owned()))
+            .unwrap_or(named);
+        let identity = identity_of(path.as_str());
+        let location = yi_types::path::Location { path, identity };
+        (
+            raw.clone(),
+            serde_json::to_value(location).unwrap_or(Value::Null),
+        )
+    });
+    map.insert("locations".to_owned(), Value::Object(entries.collect()));
+}
+
+/// The device and inode of the file at `path`, so a later open can notice a reuse.
+fn identity_of(path: &str) -> Option<yi_types::path::FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        Some(yi_types::path::FileIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[test]
+fn worker_locations_name_the_resolved_path() {
+    let cwd = env!("CARGO_MANIFEST_DIR").to_owned();
+    let mut details = serde_json::json!({});
+    attach_locations(&mut details, &["x.txt".to_owned()], &cwd);
+    let path = details["locations"]["x.txt"]["path"].as_str().unwrap_or("");
+    assert!(path.ends_with("x.txt"), "{path}");
+    assert!(std::path::Path::new(path).is_absolute(), "{path}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

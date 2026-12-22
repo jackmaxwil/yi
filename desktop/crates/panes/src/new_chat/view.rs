@@ -309,9 +309,6 @@ pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
 /// A folder's name: its last part.
 pub fn name(folder: &str) -> &str {
     folder
-        .rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or(folder)
 }
 
 /// Keeps `folder` first among the known projects, in the settings file.

@@ -63,7 +63,7 @@ pub fn thing(path: &str, doc: &Doc, lines: Lines) -> Option<Thing> {
     } else {
         (format!("L{first}-L{last}"), format!("{first}-{last}"))
     };
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path;
     let fits = doc.lines_within(lines.first().index(), EXCERPT);
     let end = fits.min(lines.last().index().saturating_add(1));
     let excerpt = doc.slice(lines.first().index(), end).trim_end();

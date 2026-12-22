@@ -24,7 +24,7 @@ fn styles(lines: &[Line<'static>], row: usize) -> Vec<Style> {
 #[test]
 fn a_row_carries_its_sign_and_the_line_it_belongs_to() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
-    let rendered = text(&render(REPLACEMENT, 80, &theme, DiffBudget::FULL));
+    let rendered = text(&render(REPLACEMENT, 80, &theme, DiffBudget::FULL, ""));
     assert_eq!(
         rendered,
         vec![
@@ -46,7 +46,7 @@ fn the_gutter_does_not_widen_when_a_diff_crosses_line_100() -> TestResult {
     let early = "--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-a\n+b\n";
     let late = "--- a/x\n+++ b/x\n@@ -99,3 +99,3 @@\n ctx\n-a\n+b\n";
     let prefix = |patch: &str| -> Option<usize> {
-        let rendered = text(&render(patch, 80, &theme, DiffBudget::FULL));
+        let rendered = text(&render(patch, 80, &theme, DiffBudget::FULL, ""));
         rendered.first().and_then(|row| row.find('│'))
     };
     assert_eq!(prefix(early), prefix(late));
@@ -59,7 +59,7 @@ fn the_gutter_does_not_widen_when_a_diff_crosses_line_100() -> TestResult {
 fn hunks_are_separated_and_a_repeated_number_is_blanked() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
     let patch = "--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-a\n+b\n@@ -9,1 +9,1 @@\n-c\n+d\n";
-    let rendered = text(&render(patch, 80, &theme, DiffBudget::FULL));
+    let rendered = text(&render(patch, 80, &theme, DiffBudget::FULL, ""));
     assert!(rendered.iter().any(|row| row.contains('⋮')), "{rendered:?}");
     // The `+` row of a one-for-one replacement repeats the `-` row's number.
     assert_eq!(rendered.get(1).map(String::as_str), Some("    +    │ b"));
@@ -71,7 +71,7 @@ fn hunks_are_separated_and_a_repeated_number_is_blanked() -> TestResult {
 #[test]
 fn a_one_for_one_replacement_marks_only_the_changed_tokens() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
-    let lines = render(REPLACEMENT, 80, &theme, DiffBudget::FULL);
+    let lines = render(REPLACEMENT, 80, &theme, DiffBudget::FULL, "");
     let added = styles(&lines, 2);
     let marked: Vec<usize> = added
         .iter()
@@ -95,7 +95,7 @@ fn a_one_for_one_replacement_marks_only_the_changed_tokens() -> TestResult {
 
     // A rewrite is not a replacement: two-for-two marks nothing.
     let rewrite = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n-b\n+c\n+d\n";
-    let plain = render(rewrite, 80, &theme, DiffBudget::FULL);
+    let plain = render(rewrite, 80, &theme, DiffBudget::FULL, "");
     assert!(
         !plain
             .iter()
@@ -112,7 +112,7 @@ fn a_one_for_one_replacement_marks_only_the_changed_tokens() -> TestResult {
 fn indentation_is_never_emphasised() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
     let patch = "--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-        let a = 1;\n+        let a = 2;\n";
-    let lines = render(patch, 80, &theme, DiffBudget::FULL);
+    let lines = render(patch, 80, &theme, DiffBudget::FULL, "");
     let first = lines
         .get(1)
         .and_then(|line| {
@@ -137,8 +137,8 @@ fn the_normal_budget_drops_hunks_and_says_how_many() -> TestResult {
             n
         ));
     }
-    let full = render(&patch, 80, &theme, DiffBudget::FULL);
-    let cut = render(&patch, 80, &theme, DiffBudget::NORMAL);
+    let full = render(&patch, 80, &theme, DiffBudget::FULL, "");
+    let cut = render(&patch, 80, &theme, DiffBudget::NORMAL, "");
     assert!(cut.len() < full.len());
 
     let rendered = text(&cut);
@@ -161,10 +161,16 @@ fn the_normal_budget_drops_hunks_and_says_how_many() -> TestResult {
 #[test]
 fn the_palette_forks_on_the_colour_tier() -> TestResult {
     let added_bg = |tier, dark| {
-        render(REPLACEMENT, 80, &Theme::new(tier, dark), DiffBudget::FULL)
-            .get(2)
-            .and_then(|line| line.spans.last().map(|span| span.style.bg))
-            .flatten()
+        render(
+            REPLACEMENT,
+            80,
+            &Theme::new(tier, dark),
+            DiffBudget::FULL,
+            "",
+        )
+        .get(2)
+        .and_then(|line| line.spans.last().map(|span| span.style.bg))
+        .flatten()
     };
     assert!(added_bg(ColorTier::TrueColor, true).is_some());
     assert!(added_bg(ColorTier::Ansi256, true).is_some());
@@ -193,7 +199,7 @@ fn an_edit_cell_renders_its_diff_in_normal_mode() -> TestResult {
         details: json!({ "patch": REPLACEMENT, "added": 1, "removed": 1 }),
         pictures: Vec::new(),
     };
-    let rendered = text(&Cell::Tool(cell).lines(80, &theme, TranscriptMode::Normal, 0));
+    let rendered = text(&Cell::Tool(cell).lines(80, &theme, TranscriptMode::Normal, 0, ""));
     assert!(
         rendered
             .iter()
@@ -274,7 +280,7 @@ fn a_recorded_markdown_write_and_edit_draw_markdown_where_the_rows_are_known() -
         })
         .ok_or("no recorded write patch")?;
     let theme = Theme::new(ColorTier::TrueColor, true);
-    let full = text(&render(&written, 100, &theme, DiffBudget::FULL));
+    let full = text(&render(&written, 100, &theme, DiffBudget::FULL, ""));
     let at = |sign, number| row(&full, sign, number).ok_or(format!("no {sign}{number}: {full:#?}"));
     let link = at('+', 8)?;
     assert!(
@@ -297,7 +303,7 @@ fn a_recorded_markdown_write_and_edit_draw_markdown_where_the_rows_are_known() -
     }
     assert!(!at('+', 15)?.contains("**") && at('+', 15)?.contains("Install the tools"));
     assert!(!at('+', 35)?.starts_with('>') && at('+', 35)?.contains("the gauge drifts"));
-    let cut = text(&render(&written, 100, &theme, DiffBudget::NORMAL));
+    let cut = text(&render(&written, 100, &theme, DiffBudget::NORMAL, ""));
     assert_eq!(
         row(&cut, '+', 21).as_deref(),
         Some("# install deps"),
@@ -313,7 +319,7 @@ fn a_recorded_markdown_write_and_edit_draw_markdown_where_the_rows_are_known() -
 fn a_markdown_hunk_from_mid_file_is_drawn_as_source() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
     let patch = "--- a/NOTES.md\n+++ b/NOTES.md\n@@ -11,4 +11,4 @@\n # install deps\n-pip install x\n+pip install y\n ```\n after **bold**\n";
-    let rows = text(&render(patch, 80, &theme, DiffBudget::FULL));
+    let rows = text(&render(patch, 80, &theme, DiffBudget::FULL, ""));
     assert_eq!(
         row(&rows, ' ', 11).as_deref(),
         Some("# install deps"),
@@ -333,7 +339,7 @@ fn a_markdown_hunk_from_mid_file_is_drawn_as_source() -> TestResult {
 fn a_markdown_replacement_is_drawn_whole_and_other_files_stay_source() -> TestResult {
     let theme = Theme::new(ColorTier::TrueColor, true);
     let patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Prefix **old** suffix\n+Prefix **new** suffix\n";
-    let lines = render(patch, 80, &theme, DiffBudget::FULL);
+    let lines = render(patch, 80, &theme, DiffBudget::FULL, "");
     let added = lines.get(1).ok_or("no added row")?;
     assert!(
         !added
@@ -361,6 +367,7 @@ fn a_markdown_replacement_is_drawn_whole_and_other_files_stay_source() -> TestRe
         80,
         &theme,
         DiffBudget::FULL,
+        "",
     ));
     assert_eq!(
         row(&plain, '-', 1).as_deref(),

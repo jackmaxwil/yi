@@ -70,10 +70,10 @@ fn a_running_tool_holds_no_rows_for_a_result_that_has_not_come() -> TestResult {
         details: serde_json::Value::Null,
         pictures: Vec::new(),
     };
-    let running = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
+    let running = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0, ""));
     cell.status = ToolStatus::Done;
     cell.preview = vec!["one".to_owned()];
-    let done = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0));
+    let done = flat(&cell.lines(80, &theme(), TranscriptMode::Thinking, 0, ""));
     assert_eq!(running.len(), 1, "a running card is its head: {running:?}");
     assert_eq!(done.last().map(String::as_str), Some("│ one"), "{done:?}");
     assert_eq!(
@@ -157,10 +157,10 @@ fn verbose_mode_still_lists_every_call_of_the_run() -> TestResult {
         read.digest = Some("2 lines".to_owned());
     }
     let sources = Cell::Explored(rows);
-    let row = flat(&sources.lines(80, &theme(), TranscriptMode::Normal, 0));
+    let row = flat(&sources.lines(80, &theme(), TranscriptMode::Normal, 0, ""));
     assert_eq!(row, ["→ src/lib.rs  ✱ ToolCell"]);
     assert!(!row.join("").contains("2 lines"), "{row:?}");
-    let block = flat(&sources.lines(80, &theme(), TranscriptMode::Verbose, 0));
+    let block = flat(&sources.lines(80, &theme(), TranscriptMode::Verbose, 0, ""));
     let joined = block.join("\n");
     assert!(joined.contains("✱ Explored ×2"), "{joined}");
     assert!(joined.contains("Read   src/lib.rs"), "{joined}");
@@ -198,7 +198,7 @@ fn nine_sources_are_one_row_cut_with_the_count() -> TestResult {
     let long = |n: usize| format!("crates/yi-collector-{n}/src/a-rather-long-module-name-{n}.rs");
     let rows: Vec<ToolCell> = (1..=9).map(|n| source("read", &long(n))).collect();
     let cell = Cell::Explored(rows);
-    let at = |width: usize| flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0));
+    let at = |width: usize| flat(&cell.lines(width, &theme(), TranscriptMode::Normal, 0, ""));
     let one = ["→ crates/yi-collector-1/src/a-rather-long-module-name-1.rs +8"];
     let three = [
         "→ crates/yi-collector-1/src/a-rather-long-module-name-1.rs  → crates/yi-collector-2/src/a-rather-long-module-name-2.rs  → crates/yi-collector-3/src/a-rather-long-module-name-3.rs +6",
@@ -215,7 +215,7 @@ fn nine_sources_are_one_row_cut_with_the_count() -> TestResult {
 fn a_source_wider_than_the_row_is_cut_with_an_ellipsis() -> TestResult {
     let long = |n: usize| format!("crates/yi-collector-{n}/src/a-rather-long-module-name-{n}.rs");
     let at = |rows: Vec<ToolCell>, width: usize| {
-        flat(&Cell::Explored(rows).lines(width, &theme(), TranscriptMode::Normal, 0)).join("")
+        flat(&Cell::Explored(rows).lines(width, &theme(), TranscriptMode::Normal, 0, "")).join("")
     };
     let run: Vec<ToolCell> = (1..=9).map(|n| source("read", &long(n))).collect();
     let row = at(run, 40);
@@ -232,12 +232,12 @@ fn a_source_wider_than_the_row_is_cut_with_an_ellipsis() -> TestResult {
 fn one_source_is_a_row_and_no_source_is_none() -> TestResult {
     let one = Cell::Explored(vec![source("read", "src/lib.rs")]);
     assert_eq!(
-        flat(&one.lines(80, &theme(), TranscriptMode::Normal, 0)),
+        flat(&one.lines(80, &theme(), TranscriptMode::Normal, 0, "")),
         ["→ src/lib.rs"]
     );
     let none = Cell::Explored(Vec::new());
     assert!(
-        flat(&none.lines(80, &theme(), TranscriptMode::Normal, 0)).is_empty(),
+        flat(&none.lines(80, &theme(), TranscriptMode::Normal, 0, "")).is_empty(),
         "no source is no row"
     );
     Ok(())
@@ -500,7 +500,7 @@ fn a_long_command_shows_whole_and_one_past_its_cards_rows_is_cut() -> TestResult
             details: serde_json::Value::Null,
             pictures: Vec::new(),
         };
-        flat(&cell.lines(80, &theme(), mode, 0))
+        flat(&cell.lines(80, &theme(), mode, 0, ""))
     };
     // Each row holds 78 after its two-column lead: `$ ` on the first, the inset on the second.
     let word = "y".repeat(78);
@@ -854,7 +854,7 @@ fn every_syntax_error_row_under_a_diff_carries_the_error_colour() -> TestResult 
         "b.py: syntax: error b.py:9: unterminated string".to_owned(),
         "syntax: ok".to_owned(),
     ];
-    let rows = cell.lines(80, &theme, TranscriptMode::Normal, 0);
+    let rows = cell.lines(80, &theme, TranscriptMode::Normal, 0, "");
     let spans: Vec<(String, Option<ratatui::style::Color>)> = rows
         .iter()
         .flat_map(|row| row.spans.iter())
@@ -1452,7 +1452,7 @@ fn a_session_tool_card_shows_an_open_action_for_each_session() -> TestResult {
     ]});
     let actions = cell.session_actions();
     assert_eq!(actions.len(), 2, "{actions:?}");
-    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0, "");
     let text = flat(&lines).join("\n");
     assert!(text.contains("↗ Open session Fix the parser"), "{text}");
     assert!(text.contains("↗ Open session Investigate cache"), "{text}");
@@ -1474,7 +1474,7 @@ fn an_offer_click_sends_the_prompt_as_the_card_shows_it() -> TestResult {
         .prompt
         .clone();
     assert_eq!(sent, "run \\u{202e}tset\\u{1b}[2J");
-    let shown = flat(&cell.lines(100, &theme(), TranscriptMode::Normal, 0)).join("\n");
+    let shown = flat(&cell.lines(100, &theme(), TranscriptMode::Normal, 0, "")).join("\n");
     assert!(shown.contains(&sent), "{shown}");
     Ok(())
 }
@@ -1486,7 +1486,7 @@ fn an_offer_card_shows_do_here_and_a_new_parent() -> TestResult {
         {"title": "Fix the flaky test", "prompt": "Fix it", "why": "It fails"}
     ]});
     assert_eq!(cell.offer_actions().len(), 2);
-    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0);
+    let lines = cell.lines(100, &theme(), TranscriptMode::Normal, 0, "");
     let text = flat(&lines).join("\n");
     assert!(text.contains("✓ Do Fix the flaky test here"), "{text}");
     assert!(
@@ -1509,7 +1509,7 @@ fn an_offer_shows_the_full_model_proposal_before_its_actions() -> TestResult {
         TranscriptMode::Thinking,
         TranscriptMode::Verbose,
     ] {
-        let lines = cell.lines(40, &theme(), mode, 0);
+        let lines = cell.lines(40, &theme(), mode, 0, "");
         let rows = common::flat(&lines);
         let text = rows.join("\n");
         assert!(text.contains("Model proposal"), "{text}");

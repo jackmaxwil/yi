@@ -739,6 +739,7 @@ fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
             &theme,
             TranscriptMode::Verbose,
             0,
+            "",
         ));
         assert!(
             rows.iter().all(|row| row.width() <= width),
@@ -746,7 +747,7 @@ fn a_wait_card_keeps_to_a_width_too_narrow_for_its_title() {
         );
     }
     for width in [0, 1, 9, 24] {
-        let rows = common::flat(&cell.lines(width, &theme, TranscriptMode::Verbose, 0));
+        let rows = common::flat(&cell.lines(width, &theme, TranscriptMode::Verbose, 0, ""));
         let marked = rows.iter().any(|row| row.contains('◷'));
         assert!(marked || width < 9, "{width}: {rows:#?}");
         assert!(

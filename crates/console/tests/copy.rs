@@ -58,7 +58,7 @@ fn drawn(source: &str) -> (Buffer, Rect) {
     let cell = yi_tui::cell::Cell::Assistant {
         markdown: source.to_owned(),
     };
-    let lines = cell.lines(44, &theme, yi_tui::cell::TranscriptMode::Normal, 0);
+    let lines = cell.lines(44, &theme, yi_tui::cell::TranscriptMode::Normal, 0, "");
     let height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let mut buffer = Buffer::empty(Rect::new(0, 0, 52, height));
     for y in 0..height {

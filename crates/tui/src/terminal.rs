@@ -37,6 +37,7 @@ pub struct Terminal<B: Backend> {
     viewport_area: Rect,
     screen_size: Size,
     last_cursor: Position,
+    links: bool,
 }
 
 impl<B: Backend> Terminal<B> {
@@ -62,6 +63,7 @@ impl<B: Backend> Terminal<B> {
             viewport_area: area,
             screen_size,
             last_cursor: Position { x: 0, y: row },
+            links: false,
         })
     }
 
@@ -215,6 +217,11 @@ impl<B: Backend> Terminal<B> {
         }
     }
 
+    /// Draws every absolute path on screen as an OSC 8 link to its `file://` URI.
+    pub fn enable_links(&mut self) {
+        self.links = true;
+    }
+
     pub fn draw<F: FnOnce(&mut Frame)>(&mut self, render: F) -> io::Result<usize> {
         let viewport_area = self.viewport_area;
         let mut frame = Frame {
@@ -222,6 +229,9 @@ impl<B: Backend> Terminal<B> {
             buffer: self.current_buffer_mut(),
         };
         render(&mut frame);
+        if self.links {
+            crate::links::decorate(&mut self.buffers[self.current]);
+        }
         let written = self.flush()?;
         self.backend.hide_cursor()?;
         self.previous_buffer_mut().reset();

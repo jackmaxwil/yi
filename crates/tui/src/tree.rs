@@ -42,7 +42,7 @@ pub struct TreeView {
     pub filter: TreeFilter,
 }
 
-fn entry_label(entry: &Entry) -> Option<(&'static str, String)> {
+fn entry_label(entry: &Entry, cwd: &str) -> Option<(&'static str, String)> {
     match entry {
         Entry::Message { message, .. } => match message {
             AgentMessage::User { content, .. } => {
@@ -58,7 +58,7 @@ fn entry_label(entry: &Entry) -> Option<(&'static str, String)> {
                             let args = serde_json::Value::Object(arguments.clone());
                             Some(format!(
                                 "⚙ {name} {}",
-                                crate::transcript::arg_summary(name, &args, false)
+                                crate::transcript::arg_summary(name, &args, false, cwd)
                             ))
                         }
                         _ => None,
@@ -92,7 +92,7 @@ fn keep(role: &str, filter: TreeFilter) -> bool {
 impl TreeView {
     /// Flatten the session entry tree depth-first with connector metadata;
     /// the branch containing `leaf` is marked so the active path renders lit.
-    pub fn new(entries: &[Entry], leaf: Option<&str>, filter: TreeFilter) -> Self {
+    pub fn new(entries: &[Entry], leaf: Option<&str>, filter: TreeFilter, cwd: &str) -> Self {
         let mut children: HashMap<Option<&str>, Vec<&Entry>> = HashMap::new();
         for entry in entries {
             children.entry(entry.parent_id()).or_default().push(entry);
@@ -119,7 +119,7 @@ impl TreeView {
             .unwrap_or_default();
         while let Some((entry, depth, is_last)) = stack.pop() {
             let id = entry.id();
-            if let Some((role, text)) = entry_label(entry) {
+            if let Some((role, text)) = entry_label(entry, cwd) {
                 let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 let mut label = compact;
                 if label.chars().count() > 70 {
