@@ -979,27 +979,22 @@ mod tests {
         let mut wired = wiring(&stream, &dir, None);
         wired.deadline = Some(std::time::Duration::from_secs(1_000));
         let host = crate::attach_runtime(&mut root, wired);
-        let lease = yi_types::lease::Lease {
-            holder: String::new(),
-            parent: String::new(),
-            deadline_ms: Some(host.lease_now().saturating_add(60_000)),
-            tokens: None,
-            granted_at: 0,
-            revoked: None,
+        let spawn = |name: &str| -> Result<Arc<super::AgentSession>, Box<dyn std::error::Error>> {
+            let kwargs = serde_json::json!({"name": name, "role": "root", "deadline_s": 60});
+            let kwargs = kwargs.as_object().cloned().ok_or("kwargs")?;
+            let reply = host.spawn("hold".to_owned(), kwargs)?;
+            let id = reply["rlm_child_id"].as_str().ok_or("no child id")?;
+            let children = host.children.lock().map_err(|_| "poisoned")?;
+            Ok(Arc::clone(&children.get(id).ok_or("no child")?.session))
         };
-        let build = |name: &str| {
-            let model = settle_test_config().model;
-            let cast = (model, Effort::Low, crate::wall::Wall::default(), None);
-            host.build(cast, name, &dir.join(name), None, &lease, None)
-        };
-        let ((extended, _), (sibling, _)) = (build("extended")?, build("sibling")?);
+        let (extended, sibling) = (spawn("extended")?, spawn("sibling")?);
         let checks = |session: &super::AgentSession| {
             let (engine, _) = session.plan_service()?.engine()?;
             engine.verifier.deadline()
         };
         let before = (checks(&extended), checks(&sibling), host.deadline());
         let by = std::time::Duration::from_secs(600);
-        extended.extend_deadline(by)?;
+        host.extend("extended", 600_000)?;
         let after = (checks(&extended), checks(&sibling), host.deadline());
         let end = before.0.ok_or("the worker's plan check has no clock")?;
         assert_eq!(after, (end.checked_add(by), before.1, before.2));
