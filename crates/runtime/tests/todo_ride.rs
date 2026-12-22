@@ -699,7 +699,7 @@ fn the_environment_todos_line_names_the_running_item_and_open_ids() -> TestResul
     let capped = yi_runtime::todo::text::env_line(&bench.todos.list());
     assert_eq!(
         capped,
-        "0/8 · running: t1 a · open: t2, t3, t4, t5, t6 (+2 more of 7; ENV_TODO_IDS=5; todo view)"
+        "0/8 · running: t1 a · open: t2, t3, t4, t5, t6 [… 5 of 7 todo ids (ENV_TODO_IDS 5); the rest: todo view]"
     );
     Ok(())
 }

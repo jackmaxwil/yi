@@ -2,6 +2,7 @@ use yi_types::plan::doc::{AgentId, BlockedOn, Todo, TodoState, TodoStateName};
 use yi_types::todo::{PhaseName, TodoId, TodoList, TodoPhase};
 
 use super::{DEFAULT_PHASE, TodoError, id_needle};
+use crate::listed;
 
 pub const NEXT_LINES: usize = 3;
 
@@ -263,19 +264,8 @@ pub fn env_line(list: &TodoList) -> String {
         .map(|item| id_needle(item).as_str().to_owned())
         .collect();
     if !open.is_empty() {
-        let shown: Vec<&str> = (open.iter())
-            .take(ENV_TODO_IDS)
-            .map(String::as_str)
-            .collect();
-        line.push_str(&format!(" · open: {}", shown.join(", ")));
-        if open.len() > ENV_TODO_IDS {
-            line.push_str(&format!(
-                " (+{} more of {}; ENV_TODO_IDS={}; todo view)",
-                open.len() - ENV_TODO_IDS,
-                open.len(),
-                ENV_TODO_IDS
-            ));
-        }
+        let notice = listed::listed(&open, "todo ids", "ENV_TODO_IDS", ENV_TODO_IDS, "todo view");
+        line.push_str(&format!(" · open: {notice}"));
     }
     line
 }

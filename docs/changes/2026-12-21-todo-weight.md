@@ -19,7 +19,7 @@ cut: none crates/runtime/src/spec/tool.rs
 cut: none crates/runtime/src/prompts/identity.md
 cut: none crates/runtime/src/tools.rs
 cut: none scripts/guardrails/baselines/tool_surface.json
-raise: crate runtime +107
+raise: crate runtime +97
 raise: tests +204
 ---
 

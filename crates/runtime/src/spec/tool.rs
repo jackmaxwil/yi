@@ -21,7 +21,7 @@ pub fn schema() -> Value {
         "properties": {
             "op": {"type": "string", "enum": OPS, "description": "freeze: the requirements, artifacts and check, then the baseline run; run: the harness runs the check now; add: one requirement after the freeze; view: the spec and the last run"},
             "requirements": {"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}, "kind": {"type": "string", "enum": ["f2p", "p2p", "metric"]}}, "required": ["text"]}, "description": "freeze: in order; R1 is the first"},
-            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "freeze: the paths the task names as products, under the cwd"},
+            "artifacts": {"type": "array", "items": {"type": "string"}, "description": "freeze: the paths the task names as products, absolute or relative to the cwd"},
             "check": {"type": "string", "description": "freeze: the command, run with sh -c in the cwd, e.g. python3 check.py"},
             "text": {"type": "string", "description": "add: the requirement, quoted from the request"},
             "kind": {"type": "string", "enum": ["f2p", "p2p", "metric"], "description": "add: f2p by default"}
