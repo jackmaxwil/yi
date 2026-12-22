@@ -183,6 +183,13 @@ mod tests {
         Ok(gzip(&tar))
     }
 
+    fn release(version: &str, assets: &[(&str, &str)]) -> String {
+        let assets: Vec<_> = (assets.iter())
+            .map(|(name, url)| serde_json::json!({"name": name, "browser_download_url": url}))
+            .collect();
+        serde_json::json!({"tag_name": format!("v{version}"), "assets": assets}).to_string()
+    }
+
     fn job(
         home: &Path,
         version: &str,
@@ -193,20 +200,16 @@ mod tests {
     ) -> Result<Option<String>, String> {
         let name = format!("yi-desktop-{version}-{TARGET}.tar.gz");
         let yi = format!("yi-{version}-{TARGET}.tar.gz");
-        let mut assets = vec![serde_json::json!({"name": yi, "browser_download_url": "yi"})];
+        let (digest, signature) = (format!("{name}.sha256"), format!("{name}.sig"));
+        let mut assets = vec![(yi.as_str(), "yi")];
         if desktop {
-            for (suffix, url) in [
-                ("", "archive"),
-                (".sha256", "digest"),
-                (".sig", "signature"),
-            ] {
-                assets.push(
-                    serde_json::json!({"name": format!("{name}{suffix}"), "browser_download_url": url}),
-                );
-            }
+            assets.extend([
+                (name.as_str(), "archive"),
+                (digest.as_str(), "digest"),
+                (signature.as_str(), "signature"),
+            ]);
         }
-        let latest =
-            serde_json::json!({"tag_name": format!("v{version}"), "assets": assets}).to_string();
+        let latest = release(version, &assets);
         let asked = std::cell::Cell::new(0);
         let job = Apply {
             home,
@@ -394,10 +397,8 @@ mod tests {
             let files: Vec<_> = (files.iter())
                 .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
                 .collect();
-            let assets: Vec<_> = (files.iter())
-                .map(|(name, _)| serde_json::json!({"name": name, "browser_download_url": name}))
-                .collect();
-            let latest = serde_json::json!({"tag_name": "v0.2.0", "assets": assets}).to_string();
+            let assets: Vec<_> = files.iter().map(|(name, _)| (*name, *name)).collect();
+            let latest = release("0.2.0", &assets);
             let job = Apply {
                 home: &home,
                 prefix: &prefix,
