@@ -594,10 +594,7 @@ pub fn hook(
         if let Some(list) = todos().map(|store| store.list())
             && list.progress().total > 0
         {
-            lines.push(format!(
-                "todos: {}",
-                crate::todo::text::header(&list).trim_start_matches("Todos ")
-            ));
+            lines.push(format!("todos: {}", crate::todo::text::env_line(&list)));
         }
         if let Some(line) = secrets
             .as_ref()

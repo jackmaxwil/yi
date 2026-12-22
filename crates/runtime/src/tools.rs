@@ -464,7 +464,7 @@ impl AgentTool for ToolAdapter {
             Some(address) => format!("{reason}\n{address}"),
             None => reason,
         };
-        if !repeated || !fills {
+        if !repeated || !fills || reason.contains("looks like {") {
             return Err(named(reason));
         }
         Err(named(format!(

@@ -211,7 +211,7 @@ fn open_moves(list: &TodoList) -> String {
 pub fn prelude_text(list: &TodoList) -> String {
     let open = list.progress().open.saturating_add(list.progress().blocked);
     if open == 0 {
-        return "Before substantive work, write the todo list yourself: one `init` (phases and items) or `set` (a checklist), in your own words, covering what this request needs plus investigation and verification, in the same message as your first reads. Nothing was written for you; the list holds only what you put in it. A pasted document, log or output is context, not a checklist: take from it only what the request asks for. Then continue.".to_owned();
+        return "Before substantive work, write the todo list yourself: one `init` (phases and items) or `set` (a checklist), in your own words, covering what this request needs plus investigation and verification, in the same message as your first reads. Nothing was written for you; the list holds only what you put in it. A pasted document, log or output is context, not a checklist: take from it only what the request asks for. Then put `todo=\"t1\"` on your first work call.".to_owned();
     }
     format!(
         "The todo list still holds {open} open item(s) from before. Reconcile first: `drop` with a reason what no longer applies, keep what does, and `append` this request's items; then continue.\n{}",
@@ -379,7 +379,7 @@ pub fn artifact_text(path: &str, figures: &[String]) -> String {
 
 pub fn nudge_text(list: &TodoList) -> String {
     format!(
-        "Work has landed since the todo list last moved. Step what you finished (`done` with its evidence), `start` what you are on, and batch the op with your next real call.\n{}",
+        "Work has landed since the todo list last moved. Put todo=\"<id>\" on your next bash, edit, write or ipython call, and todo=\"<id> done\" on the call that finishes it. Do not fix the list with a todo call alone.\n{}",
         open_moves(list)
     )
 }
