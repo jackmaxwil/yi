@@ -2223,14 +2223,11 @@ SCRATCH = "-scratch"
 @contextlib.contextmanager
 def scratch_worktree(clone, rev):
     """A detached worktree of `clone` at `rev`, gone when the block ends however it ends.
-    Incident: 37 of 48 misses built main into the clone's target dir, and the clone's next lane ran main's newer artifacts (E0599)."""
-    shared = os.environ.get("CARGO_TARGET_DIR")
-    with pr_review.scratch_worktree(lambda *a, **k: sh(clone, "git", *a, **k), rev, "yi-autofix-tree-") as tree:
-        os.environ["CARGO_TARGET_DIR"] = scrubbed()["CARGO_TARGET_DIR"] + SCRATCH
-        try:
-            yield tree
-        finally:
-            os.environ.pop("CARGO_TARGET_DIR") if shared is None else os.environ.update(CARGO_TARGET_DIR=shared)
+    Incident: 37 of 48 misses built a scratch tree into the clone's target dir, and the clone's next lane ran its newer artifacts (E0599)."""
+    target = scrubbed()["CARGO_TARGET_DIR"] + SCRATCH
+    with without_env("CARGO_TARGET_DIR"), pr_review.scratch_worktree(lambda *a, **k: sh(clone, "git", *a, **k), rev, "yi-autofix-tree-") as tree:
+        os.environ["CARGO_TARGET_DIR"] = target
+        yield tree
 
 
 def filter_of(pairs):
@@ -2772,7 +2769,7 @@ def handed_over(work):
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or real / ".cargo")
     seeds = ((cargo / "registry", work / "cargo/registry"), (cargo / "git", work / "cargo/git"),
              (scrubbed()["CARGO_TARGET_DIR"], work / "target"),
-             (scrubbed()["CARGO_TARGET_DIR"], work / "target-scratch"),
+             (scrubbed()["CARGO_TARGET_DIR"], work / ("target" + SCRATCH)),
              (real / ".yi", home / ".yi"), (real / ".cache/uv", home / ".cache/uv"))
     home.mkdir()
     # Incident: OpenSSH needs a passwd row; only CI gets one, and workspace removes it with the box.
