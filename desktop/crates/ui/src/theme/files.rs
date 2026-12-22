@@ -12,6 +12,7 @@ use yd_core::tokens::{ThemeFile, ThemeValue, TokenError, Tokens};
 
 use crate::disk::Disk;
 use crate::theme::scale::{Fallback, check, load};
+use crate::theme::wash::{derive, scenes};
 use crate::win::{Hub, Win, dispatch};
 
 /// A theme file larger than this is not read: a theme is a few dozen values.
@@ -28,7 +29,8 @@ pub const BASE: &str = "yi";
 /// Built-in themes: the file, and why one cannot be picked.
 const BUILT_IN: &[(&str, Option<&str>)] = &[
     (
-        r#"{"id": "yi", "name": "Yi Dark", "note": "yours · the default", "dark": true}"#,
+        r#"{"id": "yi", "name": "Yi Dark", "note": "yours · the default", "dark": true,
+        "values": {"wash.scene": "yi-dark"}}"#,
         None,
     ),
     (
@@ -185,17 +187,26 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Self {
-        let themes = BUILT_IN
+        let built = |file: ThemeFile, unavailable: Option<&'static str>| Theme {
+            file,
+            origin: Origin::BuiltIn,
+            unavailable,
+            dirty: false,
+        };
+        let files = BUILT_IN.iter().filter_map(|(text, unavailable)| {
+            Some(built(ThemeFile::parse(text).ok()?, *unavailable))
+        });
+        let mut themes: Vec<Theme> = files.collect();
+        // The skies follow the drawn built-ins; Yi Dark's own sky is the first scene.
+        let skies = scenes::ALL
             .iter()
-            .filter_map(|(text, unavailable)| {
-                Some(Theme {
-                    file: ThemeFile::parse(text).ok()?,
-                    origin: Origin::BuiltIn,
-                    unavailable: *unavailable,
-                    dirty: false,
-                })
-            })
-            .collect();
+            .skip(1)
+            .map(|scene| built(derive::file(scene), None));
+        let drawn = themes
+            .iter()
+            .take_while(|t| t.unavailable.is_none())
+            .count();
+        themes.splice(drawn..drawn, skies);
         Self {
             themes,
             active: ThemeId::new(BASE),

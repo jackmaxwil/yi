@@ -1,7 +1,17 @@
-//! The wash every window paints under its glass: Desktop's and the phone's one gradient.
+//! The wash every window paints under its glass: Desktop's and the phone's one gradient, or
+//! a theme's sky scene.
 
-use rune::{Cx, El, col, el};
-use yd_core::tokens::Tokens;
+mod colour;
+pub mod derive;
+mod paint;
+pub mod scene;
+pub mod scenes;
+pub mod sky;
+#[cfg(test)]
+mod tests;
+
+use rune::{Cx, El, TextShadow, col, el};
+use yd_core::tokens::{ThemeValue, Tokens};
 
 use crate::theme::look::colour;
 use crate::theme::scale::{
@@ -56,6 +66,21 @@ fn wash(tokens: &Tokens, size: [f32; 2]) -> Vec<El> {
     layers
 }
 
+/// The sky `tokens` name, if their theme has one.
+pub fn sky_of(tokens: &Tokens) -> Option<&'static scene::Scene> {
+    match tokens.extra.get(derive::SCENE)? {
+        ThemeValue::Text(id) => scenes::find(id),
+        ThemeValue::Number(_) | ThemeValue::Flag(_) => None,
+    }
+}
+
+/// Every word over a sky gets a halo of the sky's base colour, so each tier keeps its contrast.
+fn halo(body: El, scene: &scene::Scene) -> El {
+    let base = colour(scene.palette.base);
+    let halo = derive::HALO.map(|(blur, a)| TextShadow::new(0.0, 0.0, blur, base.alpha(a)));
+    body.inherit_text_shadows(halo)
+}
+
 /// What every window draws under `layers`, keyed `key`: the wash, then the glass layer's tint.
 pub fn backdrop(
     hub: &Hub,
@@ -66,8 +91,19 @@ pub fn backdrop(
     let tokens = &hub.model.tokens;
     // Invariant: the root carries the window's one material; this tint is the glass layer's.
     let tint = colour(tokens.window_tint.alpha(tokens.glass_window));
-    let washed = cx.layout_size(key).map(|size| wash(tokens, size));
+    let still = cx.is_reduced_motion();
+    let washed = cx.layout_size(key).map(|size| match sky_of(tokens) {
+        Some(scene) => vec![sky::layer(scene, size, still)],
+        None => {
+            sky::clear();
+            wash(tokens, size)
+        }
+    });
     let body = col().w_full().h_full().fill(tint).children(layers);
+    let body = match sky_of(tokens) {
+        Some(scene) => halo(body, scene),
+        None => body,
+    };
     col()
         .key(key)
         .w_full()
