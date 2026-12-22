@@ -402,6 +402,12 @@ impl yi_console::client::Remote for Tailnet {
     }
 }
 
+/// Incident: a server the console started had no `--relay`, so every restart cut a paired phone off.
+/// An unreadable list counts as paired: the relay then says why no client gets in.
+fn has_paired() -> bool {
+    !yi_acp::pair::paired(crate::home()).is_ok_and(|list| list.clients.is_empty())
+}
+
 pub fn run_serve_command(args: &Args) -> i32 {
     let runtime = match crate::current_thread() {
         Ok(runtime) => runtime,
@@ -418,10 +424,7 @@ pub fn run_serve_command(args: &Args) -> i32 {
             session_dir: crate::default_session_dir(args),
             adopt: args.adopt,
             upgrade_when_stale: crate::update::runs_installed(),
-            relay: args
-                .flags
-                .iter()
-                .any(|flag| flag == "relay")
+            relay: (args.flags.iter().any(|flag| flag == "relay") || has_paired())
                 .then(crate::shells::hosts::relay_url),
         },
         runtime,

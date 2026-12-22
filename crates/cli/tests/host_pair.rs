@@ -65,6 +65,37 @@ fn a_host_that_cannot_reach_its_relay_says_so_instead_of_showing_a_code()
     Ok(())
 }
 
+/// Dies when a server started without `--relay`, as the console starts one, strands a paired phone.
+#[test]
+fn a_host_with_a_paired_device_waits_at_the_relay_without_the_flag() -> Result<(), Box<dyn Error>> {
+    let short = Scratch::new("yh-p")?;
+    let home = short.join("home");
+    std::fs::create_dir_all(home.join(".yi"))?;
+    std::fs::write(
+        home.join(".yi/config.json"),
+        r#"{"relay": {"url": "127.0.0.1:9"}}"#,
+    )?;
+    let key = "24".repeat(32);
+    std::fs::write(
+        home.join(".yi/paired.json"),
+        format!(r#"{{"version": 1, "clients": {{"phone": {{"key": "{key}", "pairedMs": 1}}}}}}"#),
+    )?;
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_with(&short, &home, &flags)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let status = yi_command(&home)
+        .args([
+            "daemon",
+            "status",
+            "--socket",
+            &socket.display().to_string(),
+        ])
+        .output()?;
+    let said = text(&status);
+    assert!(said.contains("127.0.0.1:9"), "{said}");
+    Ok(())
+}
+
 /// `yi host pair` with `link` pasted at its prompt, as a person copies it from the host.
 fn pasted(home: &std::path::Path, link: &str) -> Result<String, Box<dyn Error>> {
     use std::io::Write;
