@@ -4,6 +4,9 @@ ledger~: todo tool + loop coupling | and the environment block; | and the enviro
 decision: the todo list's live ids ride the environment block's `todos:` line, not the tool schemas | D382 keeps the tool table byte-constant so the cached prefix holds, and the environment block is rendered after the cache marks | restore `header` in environment.rs and delete text::env_line
 decision: a work call with no `todo` gets one note per running item and does not finish the row (amends D695) | no refusal existed in the code and a refused call costs a turn | delete note_unnamed and the noted slot in ride.rs
 decision: `answer` closes the running item only with a held proof for it, as the only open item, not a drive row, check green or absent, and not under Problem: or Ready: (amends D695) | closing unfinished work on the summary text would tick rows no call proved | remove answer_adoption in ride.rs
+shares: #3145 crates/runtime/src/tools.rs: this branch edits one line in validate (skip the template echo when the reason already shows a call)
+shares: #3141 crates/runtime/src/tools.rs: this branch edits one line in validate (skip the template echo when the reason already shows a call)
+shares: #3136 crates/runtime/src/tools.rs: this branch edits one line in validate (skip the template echo when the reason already shows a call)
 cut: crates/runtime/src/prompts/doctrine.md | - pending → running: name the item on its first call. One item runs at | the section is rewritten compactly; the environment block's `todos:` line and the tool's `next:` lines carry the mechanism
 cut: crates/runtime/src/prompts/doctrine.md | every item the user named, each as its own todo, verbatim | the rewritten section keeps the no-summary rule in one line
 cut: none crates/runtime/src/todo/tool.rs
