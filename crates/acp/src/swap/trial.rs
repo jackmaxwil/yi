@@ -73,7 +73,7 @@ impl Supervisor {
         swap.stage = Stage::Held;
         let (id, client, request) = (swap.id, swap.client, swap.request.take());
         let mut held = format!(
-            "worker replacement {id} for {root} held until these finish: {}; it then runs by itself",
+            "Worker replacement {id} for {root} queued. Waiting for active work: {}",
             waiting.join("; ")
         );
         if let Some(old) = swap.superseded {
