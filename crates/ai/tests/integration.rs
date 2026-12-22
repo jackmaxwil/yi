@@ -34,6 +34,7 @@ mod openrouter;
 mod plain;
 mod provider_stream;
 mod proxy;
+mod proxy_bypass;
 mod pump_stop;
 mod quota;
 mod read_timeout;

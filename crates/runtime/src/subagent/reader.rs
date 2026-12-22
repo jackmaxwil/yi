@@ -571,7 +571,7 @@ pub(super) fn seed_for_fork(
             .unwrap_or(0)
     });
     let tail = parent.get(start..).unwrap_or_default();
-    let window = model.context_window;
+    let window = model.usable_context_window();
     let reserve = yi_context::Settings::default().reserve_for(model).0;
     let share = window.saturating_mul(FORK_CEILING_PERCENT) / 100;
     let below = window.saturating_sub(reserve);

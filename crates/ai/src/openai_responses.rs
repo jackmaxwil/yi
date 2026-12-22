@@ -57,6 +57,11 @@ struct ToolSlot {
     freeform: bool,
 }
 
+#[derive(Debug, Default)]
+pub struct ResponseContinuation {
+    previous_properties: Option<Value>,
+}
+
 pub struct EventMapper {
     output: AgentMessage,
     model: Model,

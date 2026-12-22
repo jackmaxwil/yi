@@ -23,6 +23,7 @@ pub(crate) fn http_builder(proxy: Option<&ureq::Proxy>) -> ureq::AgentBuilder {
 
 fn agent_builder(proxy: Option<&ureq::Proxy>, user_agent: Option<&str>) -> ureq::AgentBuilder {
     let mut builder = crate::tls::agent()
+        .try_proxy_from_env(false)
         .timeout_connect(std::time::Duration::from_secs(10))
         .timeout_read(std::time::Duration::from_secs(30));
     match user_agent {
