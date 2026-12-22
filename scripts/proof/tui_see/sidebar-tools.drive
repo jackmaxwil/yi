@@ -3,9 +3,10 @@
 # the wheel sliding the rows.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 key alt-b
 wait-frame 5000 Search
+wait 400
 snap sidebar
 mouse down 8 1
 mouse up 8 1
