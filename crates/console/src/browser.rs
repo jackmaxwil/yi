@@ -833,7 +833,7 @@ mod tests {
 
     #[test]
     fn a_picture_pane_carries_the_files_own_bytes() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yi-picture-bytes-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let shot = dir.join("shot.png");
         let png = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -956,7 +956,7 @@ mod tests {
             html.contains(&data) && html.contains("max-width:100%"),
             "{html:.80}"
         );
-        let dir = std::env::temp_dir().join(format!("yi-picture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yi-picture-linked-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let page = dir.join("report.HTML");
         std::fs::write(&page, "<h1>made by the model</h1>")?;
