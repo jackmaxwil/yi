@@ -2,9 +2,9 @@
 //! frames, the pairing and connect Noise exchanges, and a link whose stream is the opened bytes.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -26,6 +26,8 @@ type Fixed<'a> = (Option<&'a [u8; 32]>, Option<&'a [u8; 64]>);
 /// The longest one attempt waits to reach the relay, and then for each answer of an exchange.
 const DIAL: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(30);
+/// How long a first pairing keeps trying while iOS asks whether Yi may use the local network.
+const ASKED: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 15_000 });
 /// The wire client sets no limit on a write, so a stalled relay ends one here.
 const WRITE: Duration = Duration::from_secs(10);
 /// The most plain bytes one Noise message carries: a frame less its tag.
@@ -244,14 +246,65 @@ fn heard(error: io::Error) -> String {
     }
 }
 
+/// The first of `addresses` that answers. Incident: only a name's first was tried, and a phone
+/// still asking about the local network fails every connect at once, so `wait` outlasts that.
+fn reach<T>(
+    addresses: &[SocketAddr],
+    wait: Duration,
+    connect: impl Fn(&SocketAddr) -> io::Result<T>,
+) -> io::Result<T> {
+    let begun = Instant::now();
+    loop {
+        let mut failed = io::Error::from(ErrorKind::AddrNotAvailable);
+        for address in addresses {
+            match connect(address) {
+                Ok(open) => return Ok(open),
+                Err(_) if failed.kind() == ErrorKind::HostUnreachable => {}
+                Err(error) => failed = error,
+            }
+        }
+        if failed.kind() != ErrorKind::HostUnreachable || begun.elapsed() >= wait {
+            return Err(failed);
+        }
+        std::thread::sleep(Duration::from_millis(250).min(wait));
+    }
+}
+
+/// An error's words for a relay that could not be reached.
+fn unreachable(relay: &str) -> impl Fn(io::Error) -> String + Copy {
+    move |error| format!("cannot reach the relay at {relay}: {error}")
+}
+
+/// Opens the relay for `purpose`. iOS asks about the local network at a first pairing, so only
+/// that waits for the answer, and only its failure names the switch: a no and no route look alike.
+fn open<T>(
+    relay: &str,
+    purpose: &str,
+    connect: impl Fn(&SocketAddr) -> io::Result<T>,
+) -> Result<T, String> {
+    let unreachable = unreachable(relay);
+    let found: Vec<_> = relay.to_socket_addrs().map_err(unreachable)?.collect();
+    if found.is_empty() {
+        return Err(format!("the relay address {relay} names no machine"));
+    }
+    if purpose != wire::JOIN_PURPOSE_PAIR {
+        return reach(&found, Duration::ZERO, connect).map_err(unreachable);
+    }
+    reach(&found, ASKED, connect).map_err(|error| match error.kind() {
+        ErrorKind::HostUnreachable => format!(
+            "{}; check that this phone is on the host's Wi-Fi and that Settings, Privacy & Security, Local Network lets Yi in",
+            unreachable(error)
+        ),
+        _ => unreachable(error),
+    })
+}
+
 /// Joins `id` at the relay as the peer. The relay answers at once: a host is waiting, or none is.
 fn dial(relay: &str, purpose: &str, id: &str) -> Result<TcpStream, String> {
-    let unreachable = |error: io::Error| format!("cannot reach the relay at {relay}: {error}");
-    let mut found = relay.to_socket_addrs().map_err(unreachable)?;
-    let address = found
-        .next()
-        .ok_or_else(|| format!("the relay address {relay} names no machine"))?;
-    let mut tcp = TcpStream::connect_timeout(&address, DIAL).map_err(unreachable)?;
+    let unreachable = unreachable(relay);
+    let mut tcp = open(relay, purpose, |address| {
+        TcpStream::connect_timeout(address, DIAL)
+    })?;
     let ready = tcp
         .set_read_timeout(Some(ANSWER))
         .and_then(|()| tcp.set_write_timeout(Some(WRITE)))
