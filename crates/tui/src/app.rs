@@ -170,6 +170,7 @@ pub struct App {
     pub(crate) mode: TranscriptMode,
     pub(crate) kitty: bool,
     pub(crate) visuals: crate::visual::Visuals,
+    pub(crate) pictures: crate::picture::Pictures,
     pub(crate) title_cover: bool,
     pub(crate) orb_slot: Option<(u16, u16)>,
     /// Where the picker's first model row sits, set by the last paint; the logo slot column.
@@ -343,6 +344,7 @@ impl App {
             mode: TranscriptMode::default(),
             kitty: false,
             visuals: Default::default(),
+            pictures: Default::default(),
             title_cover: false,
             orb_slot: None,
             logo_rows: None,
@@ -427,6 +429,7 @@ impl App {
 
     pub fn set_kitty(&mut self, kitty: bool) {
         self.kitty = kitty;
+        self.theme.pictures = kitty;
     }
 
     pub fn composer_text(&self) -> String {

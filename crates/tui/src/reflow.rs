@@ -134,6 +134,7 @@ pub(crate) fn run_reflow<B>(
     if app.history.is_empty() {
         return;
     }
+    app.commit_history_pictures(width);
     let lines = app
         .history
         .replay(width, theme, app.mode(), reflow_max_rows());
