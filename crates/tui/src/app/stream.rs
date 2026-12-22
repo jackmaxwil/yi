@@ -964,7 +964,6 @@ impl App {
             result.details.clone(),
             result.terminate == Some(true),
         );
-        self.commit_finished_tasks();
     }
 
     pub(crate) fn settle_tool(
@@ -978,7 +977,6 @@ impl App {
         let text = &text_of(content);
         cell.pictures = crate::cell::pictures(content);
         let is_error = yi_types::event::shown_failed(is_error, &details);
-        self.projection.settled_calls.insert(cell.call_id.clone());
         cell.status = if is_error {
             ToolStatus::Failed
         } else {
