@@ -1029,6 +1029,8 @@ kill and ps | `kill_ps::kill_takes_a_unique_name_and_refuses_an_ambiguous_one` (
 kill and ps | `kill_ps::ps_lists_held_and_orphan_lanes_and_watchers_with_their_stop_commands` (T2)
 kill and ps | `kill_ps::a_stop_word_a_missing_daemon_and_the_ps_view_answer_without_the_model` (T2)
 kill and ps | `kill_ps::sessions_rm_refuses_a_live_session_and_names_kill` (T2)
+console away recap | `drive::background_session_recaps_when_returned_to` (T2)
+console away recap | `a_finished_turn_gets_a_recap_of_the_work_since_the_last_message`
 todo tool + loop coupling | `todo_e2e::the_todo_schema_requires_op` (T0)
 todo tool + loop coupling | `todo_ride::an_unnamed_work_call_gets_one_note_per_running_item` (T0)
 todo tool + loop coupling | `todo_ride::the_todo_field_help_is_constant_and_says_unnamed_does_not_finish` (T0)

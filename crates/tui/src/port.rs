@@ -59,6 +59,7 @@ pub enum Reply {
         entries: Vec<Entry>,
     },
     Notice(String),
+    Advisory(&'static str, String),
     Hosts {
         note: Option<String>,
         state: Box<yi_types::place_state::PlaceState>,
@@ -781,6 +782,7 @@ impl App {
                 }
             }
             Reply::Notice(text) => self.notice(text),
+            Reply::Advisory(source, text) => self.advisory(source, text),
             Reply::Hosts { note, state } => {
                 self.commit_cell(&Cell::Hosts { state, note });
                 self.scheduler.request();
