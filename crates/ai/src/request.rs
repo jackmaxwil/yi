@@ -11,7 +11,6 @@ use pool::{at_helper_cap, pooled_idle_from_now, send_on_pooled, stream_agent};
 mod pool;
 mod reply;
 mod send;
-
 pub use reply::{Stripped, note_reply, note_resend, note_stripped, note_upstream, record_stripped};
 pub use send::{CodexTurnState, openai_bearer_post, send_stripping_cache, send_with_retry};
 
@@ -162,7 +161,7 @@ impl ProxyConfig {
             .no_proxy
             .iter()
             .any(|entry| entry == "*" || host == *entry || host.ends_with(&format!(".{entry}")));
-        (!bypass).then_some(&self.proxy)
+        (!bypass && !loopback(&host)).then_some(&self.proxy)
     }
 }
 
@@ -187,7 +186,25 @@ fn netloc(url: &str) -> &str {
 
 pub fn host_of(url: &str) -> &str {
     let rest = netloc(url);
+    if rest.starts_with('[') {
+        return rest
+            .find(']')
+            .and_then(|end| rest.get(..=end))
+            .unwrap_or(rest);
+    }
     rest.split_once(':').map_or(rest, |(host, _)| host)
+}
+
+/// Invariant: an endpoint on this machine is never proxied, because a local relay behind a
+/// proxy is unreachable and an ambient `HTTP_PROXY` must not capture it.
+fn loopback(host: &str) -> bool {
+    let url = ureq::get(&format!("http://{host}/")).request_url();
+    let host = url.as_ref().map_or(host, |url| url.host());
+    let host = host.trim_matches(['[', ']']);
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -213,6 +230,7 @@ fn build_agent(
     read_timeout: std::time::Duration,
 ) -> ureq::Agent {
     let mut builder = builder
+        .try_proxy_from_env(false)
         .timeout_connect(std::time::Duration::from_secs(5))
         .timeout_read(read_timeout)
         .timeout_write(read_timeout);
