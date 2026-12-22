@@ -921,6 +921,9 @@ pub struct AcpHostReleaseParams {
     pub extra: Map<String, Value>,
 }
 
+/// The composer's chosen rewrite length, set live on the session and saved as the config default.
+pub const REWRITE_LENGTH_METHOD: &str = "_yi/rewrite_length";
+
 /// A far client's read of one address, served by the resolver the agent's own `read` uses.
 pub const READ_METHOD: &str = "_yi/read";
 

@@ -39,7 +39,7 @@ use agent_client_protocol_schema::v2 as acp;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use yi_runtime::session_store::{JsonlRepo, SessionRepo, SharedSession, lock_session};
-use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, pickable_models_cached, select_model};
+use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
@@ -49,7 +49,7 @@ use yi_types::subagent::ChildId;
 
 use crate::forward::{Forward, Parent, forward_parent, session_name};
 use crate::permission::PendingAsks;
-use crate::update::{IdMap, PendingPrompts, update_notification};
+use crate::update::{IdMap, PendingPrompts, config_options, update_notification};
 
 pub const PROTOCOL_VERSION: u16 = 2;
 pub const VERSION_MISMATCH_ERROR: &str =
@@ -82,6 +82,7 @@ pub type LineSink = Arc<dyn Fn(&Value) + Send + Sync>;
 pub struct AcpOptions {
     pub session_dir: PathBuf,
     pub cwd: PathBuf,
+    pub home: PathBuf,
     pub build: SessionBuilder,
     pub admit: Admit,
     pub agent_version: String,
@@ -177,63 +178,8 @@ struct AcpState {
     name: Option<String>,
     initialized: bool,
     cwd: PathBuf,
+    home: PathBuf,
     prompt_serial: u64,
-}
-
-fn mode_value(mode: Option<yi_runtime::PermissionMode>) -> &'static str {
-    mode.map_or("ask", yi_runtime::gate::mode_label)
-}
-
-fn config_options(session: &AgentSession) -> Vec<acp::SessionConfigOption> {
-    options_for(
-        &session.model(),
-        session.effort(),
-        mode_value(session.permission_broker().map(|broker| broker.mode())),
-    )
-}
-
-fn options_for(
-    model: &yi_types::model::Model,
-    effort: yi_types::model::Effort,
-    mode: &str,
-) -> Vec<acp::SessionConfigOption> {
-    let choice = |value: String, name: String| acp::SessionConfigSelectOption::new(value, name);
-    let mut offered = pickable_models_cached(model);
-    if offered.is_empty() {
-        offered.push(model.clone());
-    }
-    let models: Vec<_> = offered
-        .iter()
-        .map(|candidate| {
-            let value = format!("{}/{}", candidate.provider, candidate.id);
-            choice(value, candidate.name.clone())
-        })
-        .collect();
-    let modes: Vec<_> = ["ask", "auto", "yolo"]
-        .iter()
-        .map(|mode| choice((*mode).to_owned(), (*mode).to_owned()))
-        .collect();
-    let levels: Vec<_> = model
-        .supported_efforts()
-        .iter()
-        .map(|level| choice(level.to_string(), level.to_string()))
-        .collect();
-    let select = acp::SessionConfigOption::select;
-    vec![
-        select(
-            "model",
-            "Model",
-            format!("{}/{}", model.provider, model.id),
-            models,
-        ),
-        select(
-            "thought_level",
-            "Thinking level",
-            effort.to_string(),
-            levels,
-        ),
-        select("mode", "Permission mode", mode.to_owned(), modes),
-    ]
 }
 
 impl AcpState {
@@ -359,7 +305,7 @@ impl AcpState {
         let update = crate::update::config_update(
             options.collect(),
             handle.session.model().context_window,
-            handle.session.rewriter().map(|rewriter| rewriter.start()),
+            handle.session.rewriter().map(|rewriter| rewriter.length()),
             Some(self.suggester_on(session_id)),
         );
         (self.sink)(&update_notification(session_id, update));
@@ -892,6 +838,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         notice: options.notice,
         build: options.build,
         admit: options.admit,
+        home: options.home,
         launched: HashMap::new(),
         replay_to: None,
         sink: Arc::clone(&sink),
@@ -960,6 +907,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
+                        yi_types::acp_method::REWRITE_LENGTH_METHOD => {
+                            state.set_rewrite_length(&params)
+                        }
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),

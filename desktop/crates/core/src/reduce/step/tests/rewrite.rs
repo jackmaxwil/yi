@@ -87,3 +87,54 @@ fn a_rewrite_asks_with_the_draft_and_length_and_keeps_the_answer_for_that_draft(
     );
     Ok(())
 }
+
+#[test]
+fn a_length_pick_tells_the_server_and_an_unchanged_config_keeps_the_off_pick() -> Check {
+    use crate::ids::ThreadId;
+    use crate::reduce::step::commands::REWRITE_LENGTH;
+    let mut model = configured()?;
+    let target = address(Kind::Thread, THREAD)?;
+    let frames = sent(&run(
+        &mut model,
+        REWRITE_LENGTH,
+        target.clone(),
+        Some("long"),
+    ))?;
+    let [frame] = frames.as_slice() else {
+        return Err(format!("one frame, not {frames:?}").into());
+    };
+    assert_eq!(frame["method"], "_yi/rewrite_length");
+    assert_eq!(
+        frame["params"],
+        json!({"sessionId": THREAD, "length": "long"})
+    );
+    if let Some(held) = model.wire.threads.get_mut(&ThreadId::new(THREAD)) {
+        held.rewriter = Some(RewriteLength::Long);
+    }
+    assert_eq!(thread(&model, THREAD)?.rewriter, Some(RewriteLength::Long));
+    assert!(
+        sent(&run(&mut model, REWRITE_LENGTH, target, Some("huge")))?.is_empty(),
+        "a length Yi refuses is not sent"
+    );
+
+    if let Some(held) = model.wire.threads.get_mut(&ThreadId::new(THREAD)) {
+        held.rewrite_off = true;
+    }
+    let (_, mut frame) = rows("turn.jsonl")?.into_iter().nth(7).ok_or("no row 7")?;
+    frame["params"]["update"]["rewriter"] = Value::from("long");
+    feed(&mut model, 1_000, &frame);
+    assert_eq!(
+        thread(&model, THREAD)?.rewrite_position(),
+        Some(None),
+        "an unrelated config frame keeps off"
+    );
+
+    frame["params"]["update"]["rewriter"] = Value::from("short");
+    feed(&mut model, 1_000, &frame);
+    assert_eq!(
+        thread(&model, THREAD)?.rewrite_position(),
+        Some(Some(RewriteLength::Short)),
+        "another client's length moves the thread and clears off"
+    );
+    Ok(())
+}
