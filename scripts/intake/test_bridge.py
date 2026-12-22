@@ -440,6 +440,10 @@ def check_mapped_import() -> None:
     assert identity_of(repo, sha, "%at") == identity_of(other, plain_sha, "%at") == "1793145600", "the mapping moved the author date"
     assert identity_of(repo, sha, "%T") == identity_of(other, plain_sha, "%T"), "the mapping moved the tree"
     assert identity_of(repo, sha, "%B") == identity_of(other, plain_sha, "%B"), "the mapping moved the message body"
+    trailers = identity_of(repo, sha, "%(trailers:only,unfold,separator=%x0b)")
+    assert trailers.count("\x0b") == 2, f"the import commit lost a source trailer: {trailers!r}"
+    refused = bridge.check_commit_style.trailer_errors(trailers)
+    assert not refused, f"the commit check refuses the intake's own commit: {refused}"
     objects = "".join(bridge.git(["-C", str(repo), "cat-file", "-p", row]).stdout.decode() for row in bridge.git_text(["-C", str(repo), "rev-list", "--all"]).split())
     assert mapped.login not in objects and mapped.contributor["emails"][0] not in objects, "an imported commit object carries the source account"
     audit = bridge.audit_payload(mapped, sha, bridge.run_checks(mapped), "jack", None)

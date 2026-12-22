@@ -566,7 +566,8 @@ trailing blanks and the counts drift (the duplicated-list bug).
   `Plan: plan://<plan>/<todo>` on a commit that lands work under a plan, the trailers git writes
   itself, and `GitHub-Commit: <40-hex sha>`, written by yi-bot's history-preserving GitHub import
   on an imported commit to record the GitHub-side commit it came from. The current squash intake in
-  `scripts/intake/bridge.py` spells that source head `GitHub-Head:`. Assistant co-author trailers
+  `scripts/intake/bridge.py` spells that source head `GitHub-Head:`, beside its `Mirror-Base:` and
+  `Forge-Base:`, each a 40-hex sha. Assistant co-author trailers
   stay banned outright. The `Plan:` value is checked as a URL, because a trailer nothing can resolve
   indexes nothing: it is what makes `git blame` → commit → todo → goal → the user's own words resolve
   with no inference, and the index only holds what was trailered when it landed, so it is written
