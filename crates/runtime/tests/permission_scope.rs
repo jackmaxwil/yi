@@ -412,6 +412,8 @@ fn an_unparsed_command_never_leaves_unasked() -> TestResult {
         yi_runtime::ConfigRule::new("bash", "cargo *", yi_runtime::ConfigRuleAction::Allow)?;
     let cat = yi_runtime::ConfigRule::new("bash", "cat *", yi_runtime::ConfigRuleAction::Allow)?;
     let (broker, asks) = counted(vec![cargo, cat], |_| AskOutcome::Reject);
+    // The first six reach the person; a named credential store is refused before anyone is asked.
+    const ASKED: usize = 6;
     let hidden = [
         "cargo install serde\nsort -o /Users/Shared/x in",
         "cargo install serde $(sort -o /Users/Shared/x in)",
@@ -432,7 +434,7 @@ fn an_unparsed_command_never_leaves_unasked() -> TestResult {
             outcome.reason
         );
     }
-    assert_eq!(*asks.lock().map_err(|_| "poisoned")?, hidden.len());
+    assert_eq!(*asks.lock().map_err(|_| "poisoned")?, ASKED);
     Ok(())
 }
 

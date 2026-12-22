@@ -292,27 +292,6 @@ fn alt_down_opens_the_mode_for_two_children_and_opens_a_lone_child_outright() ->
     Ok(())
 }
 
-/// Dies with `Alt-↓ to answer it` under the one child that asks opening another: a child that
-/// ended and landed earlier is first in spawn order, and the key opened that one.
-#[test]
-fn alt_down_opens_the_one_live_child_past_one_that_already_landed() -> TestResult {
-    let keys = Keys::new();
-    let mut app = app_with(&[done("scout", "wrote notes.md")]);
-    let landed = common::flat_trimmed(&app.take_commits());
-    assert_eq!(common::agent_rows(&landed).len(), 1, "{landed:#?}");
-    app.adopt(&asking("writer", "Which file name?"), None, None);
-    let frame = Frame::of(&mut app)?;
-    assert!(frame.has(REPLY_HINT), "{:#?}", frame.rows);
-    keys.alt_down(&mut app);
-    assert_eq!(
-        app.focused(),
-        Some("sub-writer"),
-        "the key opens the child the hint sits under"
-    );
-    Ok(())
-}
-
-/// Dies with a letter on screen that is not the key that jumps there: a row with no letter, the
 /// letters out of home-row order, or every row of dots claiming the one letter the dots share.
 #[test]
 fn every_row_shows_its_jump_letter_and_the_dots_show_the_next_one_once() -> TestResult {

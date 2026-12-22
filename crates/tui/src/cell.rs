@@ -125,8 +125,6 @@ pub enum Cell {
     },
     Tool(ToolCell),
     Explored(Vec<ToolCell>),
-    /// Children that ended together, drawn as one table.
-    Agents(Vec<TaskCell>),
     Advisory {
         source: String,
         text: String,
@@ -772,7 +770,6 @@ impl Cell {
                 Cell::Thought { markdown, .. } => ("thought", markdown.len()),
                 Cell::Tool(tool) => ("tool", tool.digest.as_ref().map_or(0, String::len)),
                 Cell::Explored(rows) => ("explored", rows.len()),
-                Cell::Agents(cells) => ("agents", cells.len()),
                 Cell::Advisory { text, .. } => ("advisory", text.len()),
                 Cell::Notice { text } => ("notice", text.len()),
                 Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
@@ -814,7 +811,6 @@ impl Cell {
             }
             Cell::Tool(tool) => tool.lines(width, theme, mode, spinner_phase),
             Cell::Explored(rows) => crate::citations::lines(rows, width, theme, mode),
-            Cell::Agents(cells) => crate::roster::cells(cells, width, theme),
             Cell::Advisory { source, text } => callout(Some(source), text, width, theme),
             Cell::Notice { text } => callout(None, text, width, theme),
             Cell::Hosts { state, note } => {
