@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "python/yi_sdk/src/yi_sdk/kit")]
 sys.path.insert(0, str(ROOT / "scripts/guardrails"))
+import check_commit_style
 import check_public_surface as surface
 import checkout_guard
 import forge
@@ -819,7 +820,8 @@ def remap_signoff(message: str, original: str, mapping: dict[str, str]) -> str:
 
 
 def imported_message(case: Case) -> str:
-    message = f"Import GitHub PR #{case.number}\n\nGitHub-Head: {case.head}\nMirror-Base: {case.merge_base}\nForge-Base: {case.forge_base}\n"
+    trailers = zip(check_commit_style.INTAKE, (case.head, case.merge_base, case.forge_base), strict=True)
+    message = f"Import GitHub PR #{case.number}\n\n" + "".join(f"{key}: {value}\n" for key, value in trailers)
     mapping = case.contributor.get("import_as")
     return remap_signoff(message, case.contributor["emails"][0], mapping) if mapping else message
 
