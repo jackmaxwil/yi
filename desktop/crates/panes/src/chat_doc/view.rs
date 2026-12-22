@@ -237,6 +237,7 @@ fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
         .inline_code_bg(colour(tokens.raised))
         .inline_code_font(12.0 / 13.5, 400.0)
         .list(18.0, 2.0);
+    let style = yd_ui::theme::scale::fenced(style, tokens);
     let plain = shown.replace('`', "");
     let body = Markdown::new(unlisted(&shown))
         .streaming(streaming)

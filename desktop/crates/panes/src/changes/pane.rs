@@ -8,6 +8,8 @@ mod scenes;
 mod tests;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -27,6 +29,7 @@ use yd_ui::kit::segmented::segmented;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{CODE_LINE, META, NONE, colour, white};
+use yd_ui::theme::scale::{code_line, line_hit};
 use yd_ui::win::{Hub, Win};
 
 use lines::Draw;
@@ -191,8 +194,42 @@ impl File {
     }
 }
 
+/// How many parsed lists are kept: a chat's edits, its open commit and the folder's, twice over.
+const KEPT: usize = 6;
+
+type Files = Rc<[Rc<File>]>;
+
+thread_local! {
+    static PARSED: RefCell<VecDeque<(u64, Files)>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// The files `parse` makes, made once for as long as `what` they come from hashes the same.
+/// Incident: every redraw parsed every patch again, up to four times, while a chat was streaming.
+fn parsed(what: impl Hash, parse: impl FnOnce() -> Vec<File>) -> Files {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    let key = hasher.finish();
+    let found = |kept: &VecDeque<(u64, Files)>| {
+        let files = kept.iter().find(|(of, _)| *of == key);
+        files.map(|(_, files)| Rc::clone(files))
+    };
+    if let Some(files) = PARSED.with_borrow(found) {
+        return files;
+    }
+    let files: Files = parse().into_iter().map(Rc::new).collect();
+    PARSED.with_borrow_mut(|kept| {
+        kept.truncate(KEPT - 1);
+        kept.push_front((key, Rc::clone(&files)));
+    });
+    files
+}
+
 /// The changed files in the order the feed sent them.
-pub fn files(table: Option<&Table>) -> Vec<File> {
+pub fn files(table: Option<&Table>) -> Files {
+    parsed(("feed", table.map(Rows::version)), || listed(table))
+}
+
+fn listed(table: Option<&Table>) -> Vec<File> {
     let rows = table
         .into_iter()
         .flat_map(|t| (0..t.len()).filter_map(|i| t.get(i)));
@@ -277,7 +314,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
-    let ours = pane.thread().map(edits::edits).unwrap_or_default();
+    let ours = pane.thread().map(edits::edits);
     let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
     let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
         _ if made => "Commits in this chat".to_owned(),
@@ -289,19 +326,19 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let open = state.commit.as_ref();
     let open = open.and_then(|sha| commits.iter().position(|c| &c.sha == sha));
     let patch = open.and_then(|c| commits.get(c)?.patch.as_deref());
-    let opened: Vec<File> = patch
-        .map(parse)
-        .unwrap_or_default()
-        .into_iter()
-        .map(File::of)
-        .collect();
+    let opened = patch.map(|patch| {
+        let files = || parse(patch).into_iter().map(File::of).collect();
+        parsed(("commit", patch), files)
+    });
+    let (ours, opened) = (ours.as_deref(), opened.as_deref());
+    let (ours, opened) = (ours.unwrap_or_default(), opened.unwrap_or_default());
     let parts = lines::Parts {
         ours: ours.len(),
         commits: commits.len(),
         open: open.map(|c| (c, opened.len())),
         more,
     };
-    let files: Vec<File> = ours.into_iter().chain(opened).chain(files(table)).collect();
+    let files: Vec<Rc<File>> = [ours, opened, &files(table)].concat();
     if files.is_empty() && commits.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
@@ -326,7 +363,7 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let bar = row()
         .key(format!("{key}.chips"))
         .w_full()
-        .h(22.0)
+        .min_h(22.0)
         .px(8.0)
         .gap(5.0)
         .center_y()
@@ -377,7 +414,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
     let (path, header) = (file.path.clone(), format!("{key}.row.{}", file.path));
     row()
         .key(format!("{key}.chip.{}", file.path))
-        .h(18.0)
+        .h(line_hit(tokens).max(18.0))
         .px(6.0)
         .gap(4.0)
         .center_y()
@@ -398,7 +435,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
 fn body(
     pane: &PaneCx<'_>,
     key: &str,
-    (files, parts): (Vec<File>, lines::Parts),
+    (files, parts): (Vec<Rc<File>>, lines::Parts),
     (commits, heading, state): (Vec<Commit>, String, &State),
 ) -> El {
     let (tokens, now) = (pane.tokens(), pane.model().now);
@@ -430,7 +467,7 @@ fn body(
         .growth(GrowthSpec::default())
         .virtual_rows(
             draw.items.len(),
-            16.0,
+            code_line(tokens).line_px(),
             move |_: &Win, at| Cow::Owned(keyed.key_at(at)),
             move |_: &Win, at| built.row_at(at),
         )

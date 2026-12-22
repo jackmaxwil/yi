@@ -1,4 +1,5 @@
-//! The scenes a phone draws, at a phone's size: nothing a finger must hit is under 44 points.
+//! The scenes a phone draws, at a phone's size: nothing a finger must hit is under 44 points, but
+//! a conversation's own lines, which run its whole width and only open what they say.
 
 use super::*;
 use yd_ui::grid_view::view::narrow::{self, One};
@@ -16,6 +17,8 @@ const PHONE: [&str; 6] = [
 const SIZE: (f32, f32) = (390.0, 844.0);
 /// The smallest target a finger hits reliably (Apple's Human Interface Guidelines).
 const FINGER: f32 = 44.0;
+/// The least height of a line of a conversation: the owner asked for more of one on a screen.
+const LINE: f32 = 32.0;
 /// The roles a press acts on, as Rune's focus table lists them.
 const PRESSED: [&str; 9] = [
     "button", "link", "tab", "checkbox", "switch", "radio", "combobox", "treeitem", "gridcell",
@@ -34,10 +37,22 @@ fn small_hits(name: &str) -> Result<(usize, Vec<String>), Box<dyn Error>> {
     // A phone's view is zoomed: an element's points times the zoom are the glass's.
     let small = hits
         .iter()
-        .filter(|e| e.rect[2].min(e.rect[3]) * zoom < FINGER - 0.01)
+        .filter(|e| {
+            let line = e.key.as_deref().is_some_and(is_line) && e.rect[2] * zoom > SIZE.0 * 0.9;
+            let least = if line { LINE } else { FINGER };
+            e.rect[2].min(e.rect[3]) * zoom < least - 0.01
+        })
         .map(|e| format!("{} {:?}", e.key.as_deref().unwrap_or(&e.path), e.rect))
         .collect();
     Ok((hits.len(), small))
+}
+
+/// Whether `key` is a message's or a step's of a chat, not a thing beside them.
+fn is_line(key: &str) -> bool {
+    let of = key
+        .strip_prefix("chat-")
+        .and_then(|key| key.split_once('.'));
+    of.is_some_and(|(_, part)| part.starts_with("message.") || part.starts_with("step."))
 }
 
 /// Dies with every thread row 20 points tall when the scene draws with the Mac's tokens.

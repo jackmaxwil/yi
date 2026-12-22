@@ -1,6 +1,7 @@
-//! The diff as rows: a header per file, a 16 tall row per line, comments under their lines.
+//! The diff as rows: a header per file, a row per line, comments under their lines.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
 use rune_kit::diff::LineKind;
@@ -14,7 +15,7 @@ use yd_core::row::Row;
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::open_file;
 use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
-use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD};
+use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
 use super::{Commit, Draft, FEED, File, State, change, faint};
@@ -70,7 +71,7 @@ impl Parts {
 
 /// The rows in order, by section: each file's header, its lines, and after a line its comments;
 /// a commit's row, and under it its files when it is open.
-pub fn items(files: &[File], state: &State, parts: &Parts) -> Vec<Item> {
+pub fn items(files: &[Rc<File>], state: &State, parts: &Parts) -> Vec<Item> {
     let (fixed, mut items) = (parts.fixed(), Vec::new());
     if parts.ours > 0 {
         items.push(Item::Section(0));
@@ -103,7 +104,7 @@ pub fn items(files: &[File], state: &State, parts: &Parts) -> Vec<Item> {
 
 /// One file's header and lines, and under its own lines the comments and the revert's question;
 /// the first `fixed` files take neither.
-fn file_items(items: &mut Vec<Item>, files: &[File], f: usize, state: &State, fixed: usize) {
+fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State, fixed: usize) {
     let Some(file) = files.get(f) else {
         return;
     };
@@ -150,7 +151,7 @@ pub struct Draw {
     pub tokens: Tokens,
     pub key: String,
     pub pane: PaneId,
-    pub files: Vec<File>,
+    pub files: Vec<Rc<File>>,
     pub items: Vec<Item>,
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
@@ -353,7 +354,7 @@ impl Draw {
     /// A line: its number (press it to comment), its sign, its text, and on a hunk's first
     /// line the revert and its question.
     fn code(&self, key: String, file: usize, hunk: usize, at: usize) -> El {
-        let tokens = &self.tokens;
+        let (tokens, face) = (&self.tokens, code_line(&self.tokens));
         let Some(line) = self.line(file, hunk, at) else {
             return col();
         };
@@ -373,7 +374,7 @@ impl Draw {
             .pr(8.0)
             .justify_end()
             .cursor(Cursor::Pointer)
-            .child(faint(tokens, &n.map(|n| n.to_string()).unwrap_or_default()).font(CODE_LINE))
+            .child(faint(tokens, &n.map(|n| n.to_string()).unwrap_or_default()).font(face))
             .on_press(move |win: &mut Win| {
                 if let Some(line) = commentable {
                     change(win, pane, |s| {
@@ -394,17 +395,17 @@ impl Draw {
             .min_w(0.0)
             .flex_wrap()
             .justify_end()
-            .min_h(16.0)
+            .min_h(face.line_px())
             .fill(colour(fill))
             .child(gutter)
-            .child(row().w(11.0).child(faint(tokens, sign).font(CODE_LINE)))
+            .child(row().w(11.0).child(faint(tokens, sign).font(face)))
             .child(
                 text(line.text.as_str())
-                    .font(CODE_LINE)
+                    .font(face)
                     .color(colour(tokens.fg))
                     .wrap_anywhere()
                     .grow(1.0)
-                    .min_w(60.0_f32.min(rune::text::advance(&line.text, CODE_LINE))),
+                    .min_w(60.0_f32.min(rune::text::advance(&line.text, face))),
             )
             .children((at == 0 && file >= self.fixed).then(|| self.controls(file, hunk)))
     }

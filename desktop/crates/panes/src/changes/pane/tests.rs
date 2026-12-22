@@ -826,3 +826,62 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
     assert_eq!(ran(&sent), [(COMMITS_MORE, None)]);
     Ok(())
 }
+
+/// Dies with every patch parsed again at each redraw, which a chat being written asks for some
+/// sixty times a second: files that did not change are the same ones, not equal ones.
+#[test]
+fn a_redraw_with_nothing_changed_parses_no_patch_again() -> Result<(), Box<dyn Error>> {
+    let (mut rt, _) = window()?;
+    let of = |rt: &Runtime<Win>| -> Result<super::Files, Box<dyn Error>> {
+        let hub = rt.state.hub.try_borrow()?;
+        Ok(super::files(hub.model.tables.get(FEED)))
+    };
+    let (first, again) = (of(&rt)?, of(&rt)?);
+    assert!(!first.is_empty());
+    assert!(Rc::ptr_eq(&first, &again), "parsed again");
+    checkout(&mut rt, merge_row())?;
+    assert!(!Rc::ptr_eq(&first, &of(&rt)?), "a new feed is read");
+    Ok(())
+}
+
+/// Dies with a phone's diff set at the size of its chat: a line of it is 16 points of the glass
+/// and as many characters fit across as a phone's editor shows.
+#[test]
+fn a_phones_diff_line_is_small() {
+    let mac = yd_core::tokens::Tokens::default();
+    let phone = yd_ui::theme::scale::phone(mac.clone(), 1.0);
+    let k = yd_ui::theme::scale::zoom(&phone);
+    let face = yd_ui::theme::scale::code_line(&phone);
+    let glass = (face.size * k, face.line_px() * k);
+    assert!(
+        (10.5..11.5).contains(&glass.0) && glass.1 < 16.5,
+        "{glass:?}"
+    );
+    let desk = yd_ui::theme::scale::code_line(&mac);
+    assert_eq!((desk.size, desk.line_px()), (10.5, mac.line));
+}
+
+/// Dies with a phone's Merge button taller than the bar it sits in, cut above and over the diff
+/// below: seen on the owner's own session.
+#[test]
+fn a_phones_merge_button_is_whole_inside_its_bar() -> Result<(), Box<dyn Error>> {
+    let (mut rt, _) = window()?;
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let mac = hub.model.tokens.clone();
+        hub.model.tokens = yd_ui::theme::scale::phone(mac, 1.0);
+    }
+    rt.set_viewport((320.0, 700.0), 1.0);
+    checkout(&mut rt, merge_row())?;
+    // The bar grows to its new size over some frames.
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    let all = keys(&rt);
+    let of = |key: &str| all.iter().find(|(k, _)| k == key).map(|(_, rect)| *rect);
+    let bar = of("changes-0.chips").ok_or("no bar")?;
+    let button = of("changes-0.merge").ok_or("no merge button")?;
+    let inside = button[1] >= bar[1] && button[1] + button[3] <= bar[1] + bar[3];
+    assert!(inside, "the button {button:?} runs out of its bar {bar:?}");
+    Ok(())
+}

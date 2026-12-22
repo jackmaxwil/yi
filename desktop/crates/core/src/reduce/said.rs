@@ -26,6 +26,19 @@ pub struct Said {
     pub output: u64,
     /// An answer the user's Stop cut short.
     pub stopped: bool,
+    /// The turn's final reply as its `answer` call has it so far.
+    pub answer: Option<Answer>,
+}
+
+/// The tool a model ends its turn with, whose words are the reply.
+pub const ANSWER_TOOL: &str = "answer";
+
+/// The reply an `answer` call carries, headed as the host heads the one it stores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    /// The call's id; empty while the call is being written.
+    pub call: String,
+    pub words: String,
 }
 
 /// A notice as a pane draws it: its kind, the source that said it, a tag and its lines.
@@ -118,10 +131,39 @@ impl Message {
                 model: format!("{provider}/{model}"),
                 output: self.spent().map_or(0, |spent| spent.output),
                 stopped: matches!(stop_reason, StopReason::Aborted),
+                answer: content.iter().rev().find_map(answer),
             }),
             _ => None,
         }
     }
+}
+
+/// The reply `block` carries when it is an `answer` call. A summary alone is none: over a reply
+/// already on screen the host keeps it for a parent agent and shows nothing of it.
+fn answer(block: &Content) -> Option<Answer> {
+    let Content::ToolCall {
+        id,
+        name,
+        arguments,
+        ..
+    } = block
+    else {
+        return None;
+    };
+    let word = |field: &str| arguments.get(field).and_then(|word| word.as_str());
+    let text = word("text").filter(|text| name == ANSWER_TOOL && !text.trim().is_empty())?;
+    let (line, body) = (word("summary").unwrap_or("").trim(), text.trim_start());
+    let whole = line.is_empty()
+        || body.starts_with(line)
+        || line.starts_with(body)
+        || body.starts_with(['{', '[']);
+    Some(Answer {
+        call: id.clone(),
+        words: match whole {
+            true => text.to_owned(),
+            false => format!("{line}\n\n{text}"),
+        },
+    })
 }
 
 fn plain(content: &[Content]) -> Vec<Block> {

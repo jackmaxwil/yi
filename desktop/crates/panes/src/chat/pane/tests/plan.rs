@@ -347,3 +347,35 @@ fn a_group_of_only_dropped_steps_is_not_drawn() -> Check {
     assert!(!shows(&tree, "chat-0.plan-panel.finished"));
     Ok(())
 }
+
+/// Dies with a plan that takes a third of a phone's screen: it is one line that says a question
+/// waits, and opened, every word of it stays inside the screen.
+#[test]
+fn a_phones_plan_is_one_line_until_it_is_opened() -> Check {
+    let phone = |hub: &mut Hub| {
+        plan_needs_you(hub);
+        hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+    };
+    let mut rt = draw(phone, (320.0, 700.0))?;
+    let tree = rt.elements();
+    assert_eq!(
+        inside(&tree, "chat-0.plan-fold")?,
+        "▸ Plan 0/5 Needs you Add budget rows that measure the three lags, red today"
+    );
+    assert!(inside(&tree, "chat-0.plan-panel").is_err());
+    press(&mut rt, "chat-0.plan-fold")?;
+    let tree = rt.elements();
+    let panel = inside(&tree, "chat-0.plan-panel")?;
+    assert!(panel.contains("Build it with these limits"), "{panel:?}");
+    let under = |e: &&ElementInfo| {
+        let key = e.key.as_deref();
+        key.is_some_and(|key| key.starts_with("chat-0.plan-panel"))
+    };
+    for e in tree.iter().filter(under) {
+        let [x, _, w, _] = e.rect;
+        assert!(x + w <= 320.5, "{:?} runs to {}", e.key, x + w);
+    }
+    press(&mut rt, "chat-0.plan-fold")?;
+    assert!(inside(&rt.elements(), "chat-0.plan-panel").is_err());
+    Ok(())
+}

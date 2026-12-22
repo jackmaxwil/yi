@@ -714,10 +714,6 @@ pub(crate) fn stopped(hub: &mut Hub) {
 /// A turn that meets each kind of notice once: three host words to the model, a spend alert, an
 /// advisor's hold, a finished child and a start the lane pool refused, as the server sends them.
 pub(crate) fn notices(hub: &mut Hub) {
-    let mut s = Script {
-        model: &mut hub.model,
-        seq: 0,
-    };
     let custom = |kind: &str, text: &str, details: &str| {
         let content = quote(text);
         format!(
@@ -727,7 +723,7 @@ pub(crate) fn notices(hub: &mut Hub) {
     let child = quote(
         "[subagent scout (01a2f3c9) finished]\nLast answer: the parser is fixed and its three tests pass.",
     );
-    let said = [
+    let messages = [
         user(&quote("Ship the notice kinds")),
         custom("reminder", "Relevant: skill://plan (matched \"plan\")", ""),
         custom(
@@ -750,6 +746,25 @@ pub(crate) fn notices(hub: &mut Hub) {
             r#"{{"role":"user","content":{child},"timestamp":0,"attribution":{{"host":"lifecycle"}}}}"#
         ),
     ];
+    said(hub, &messages);
+    let refused = quote(
+        "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 exited 128: fatal: 'yi/01a22b49' is already used by worktree at '~/.yi/lanes/8/24'\n [refusal:lane]",
+    );
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 100,
+    };
+    s.at(ASKED + 4_000).line(&update(&format!(
+        r#""sessionUpdate":"_yi/notice","text":{refused}"#
+    )));
+}
+
+/// A thread whose turn holds `messages`, each a message's JSON.
+fn said(hub: &mut Hub, messages: &[String]) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
     s.at(ASKED)
         .line(&recv(
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
@@ -759,18 +774,27 @@ pub(crate) fn notices(hub: &mut Hub) {
             r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
         )))
         .event(r#"{"type":"agent_start"}"#);
-    for message in &said {
+    for message in messages {
         s.event(&format!(
             r#"{{"type":"message_start","message":{message}}}"#
         ))
         .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
-    let refused = quote(
-        "the session could not start: lane: git worktree add -q --lock -B yi/01a22b49 exited 128: fatal: 'yi/01a22b49' is already used by worktree at '~/.yi/lanes/8/24'\n [refusal:lane]",
+}
+
+/// The note a real session of 2026-12 began with, its names as they were.
+#[cfg(test)]
+const REVIVED: &str = "<ipython_state_restored>\nYour IPython kernel state was revived from your previous session. These names are available again: bad, c, cnt, collections, d, fs, glob, hits, i, idx, json, l, m, os, p, prompts, re, root, sid, t, titles, ts, txt, types, usermsgs.\nThese could not be restored and must be recreated if needed: rows, raw. Why each failed: _yi_restore_failures.\n</ipython_state_restored>";
+
+#[cfg(test)]
+pub(crate) fn revived(hub: &mut Hub) {
+    let note = quote(REVIVED);
+    said(
+        hub,
+        &[format!(
+            r#"{{"role":"user","content":{note},"timestamp":0,"attribution":{{"host":"restore"}}}}"#
+        )],
     );
-    s.at(ASKED + 4_000).line(&update(&format!(
-        r#""sessionUpdate":"_yi/notice","text":{refused}"#
-    )));
 }
 
 /// [`notices`] with the words to the model opened.

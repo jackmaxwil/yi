@@ -157,16 +157,26 @@ fn bar(pane: &PaneCx<'_>, id: PaneId, feed: FeedId, ctrl: bool) -> El {
         chip(name, shown, false)
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
     });
-    rune::row()
+    // Outside the row that scrolls, so it is always in reach.
+    let hide = chip("hide", "⌄", false)
+        .label("Hide the keyboard")
+        .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.blur());
+    let keys = rune::row()
         .key(format!("{at}.keys"))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(6.0)
+        .preserve_focus_on_press(true)
+        .scroll_x()
+        .child(held)
+        .children(keys);
+    rune::row()
         .w_full()
         .gap(6.0)
         .px(8.0)
         .py(6.0)
-        .preserve_focus_on_press(true)
-        .scroll_x()
-        .child(held)
-        .children(keys)
+        .child(keys)
+        .child(hide)
 }
 
 /// Gives the keyboard to the shell `pane` shows, once its screen is drawn: a new or chosen

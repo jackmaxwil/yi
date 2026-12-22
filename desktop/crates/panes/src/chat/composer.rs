@@ -28,7 +28,7 @@ use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, LABEL, META, READ_PROSE, colour};
 use yd_ui::theme::scale::{
-    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, PRESS, RADIUS_BUTTON, RADIUS_COMPOSER,
+    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, PRESS, RADIUS_BUTTON, RADIUS_COMPOSER, line_hit,
 };
 use yd_ui::win::{Hub, Win, dispatch, field};
 
@@ -48,6 +48,10 @@ mod slash;
 mod suggest;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
+static HIDE: Icon = line_icon!(
+    "hide-keyboard",
+    r#"<path d="M4 4h16a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM7 7.5h.01M12 7.5h.01M17 7.5h.01M8 11h8M9 18l3 3 3-3"/>"#
+);
 static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 
 /// Chips in the reading-size box: 11.5 dim on 22.
@@ -966,6 +970,7 @@ impl Composer<'_> {
                     .w_full()
                     .items_end()
                     .gap(4.0)
+                    .children(draft.focused.then(|| self.hide()))
                     .child(self.plus())
                     .child(auto_grow(field, 1, lines).grow(1.0).min_w(0.0))
                     .child(self.button(22.0, HIT.of(tokens) / 2.0)),
@@ -1126,6 +1131,21 @@ impl Composer<'_> {
             .label("Attach, permission mode and view")
             .child(glyph(&PLUS, 14.0, tokens.dim))
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, pane, &open, fresh))
+    }
+
+    /// Puts the keyboard away: shown on a touch screen while the box has it. At the far end from
+    /// Send, so a miss sends nothing.
+    fn hide(&self) -> El {
+        let tokens = self.tokens;
+        row()
+            .key(format!("{}.composer.hide", self.key))
+            .size(line_hit(tokens), HIT.of(tokens))
+            .center()
+            .radius(RADIUS_BUTTON.of(tokens))
+            .press(colour(PRESS.of(tokens)))
+            .label("Hide the keyboard")
+            .child(glyph(&HIDE, 15.0, tokens.dim))
+            .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.blur())
     }
 
     /// A reading-size chip: 11.5 dim on 22, after the icon `lead`.

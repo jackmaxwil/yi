@@ -8,10 +8,12 @@ use std::mem;
 use serde_json::Value;
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
+use yi_types::json_salvage::parse_streaming_json;
 use yi_types::message::{AgentMessage, Content, UserContent, join_text};
 use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};
+use crate::reduce::said::ANSWER_TOOL;
 use crate::reduce::usage::Spend;
 use crate::wire::frame::{Kept, MAX_FRAME};
 
@@ -64,6 +66,8 @@ pub struct Transcript {
     projection_sources: BTreeMap<EntryId, EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
+    /// The arguments of the `answer` call being written, as far as they came.
+    answering: String,
 }
 
 /// One message of a transcript. A tool's result is not one: it settles its [`ToolCall`].
@@ -638,6 +642,29 @@ impl Transcript {
         else {
             return;
         };
+        // The final reply is written in this call: its words are read as they come.
+        if let AssistantMessageEvent::ToolCallDelta {
+            content_index,
+            delta,
+        } = event
+            && let AgentMessage::Assistant { content, .. } = message.as_mut()
+            && let Some(Content::ToolCall {
+                name, arguments, ..
+            }) = content.get_mut(*content_index)
+            && name == ANSWER_TOOL
+        {
+            let grown = self.streamed.saturating_add(delta.len());
+            if u64::try_from(grown).is_ok_and(|grown| grown <= MAX_FRAME) {
+                self.streamed = grown;
+                self.answering.push_str(delta);
+                // ponytail: reads the whole call again each time, for a reply is a few KB.
+                *arguments = parse_streaming_json(&self.answering);
+            }
+            return;
+        }
+        if matches!(event, AssistantMessageEvent::ToolCallStart { .. }) {
+            self.answering.clear();
+        }
         let grows = match event {
             AssistantMessageEvent::TextDelta { delta, .. }
             | AssistantMessageEvent::ThinkingDelta { delta, .. } => delta.len(),
