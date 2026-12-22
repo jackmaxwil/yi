@@ -810,3 +810,50 @@ fn words_from_the_wire_lose_what_would_turn_or_clear_the_screen() {
         );
     }
 }
+
+/// Dies when a Mac whose name gives an address nobody listens on first cannot be paired.
+#[test]
+fn a_relay_is_reached_at_whichever_of_its_addresses_answers() -> Check {
+    let shut = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let relay = TcpListener::bind("127.0.0.1:0")?;
+    let open = relay.local_addr()?;
+    let tcp = reach(&[shut, open], Duration::ZERO, |at| {
+        TcpStream::connect_timeout(at, DIAL)
+    })?;
+    assert_eq!(tcp.peer_addr()?, open);
+    Ok(())
+}
+
+/// Dies when a first pairing fails while iOS still asks about the local network, when its failure
+/// does not say what to check, or when any other connect waits or says so too.
+#[test]
+fn only_a_first_pairing_waits_for_the_local_network_answer_and_says_what_to_check() -> Check {
+    let tries = AtomicUsize::new(0);
+    let opened = |purpose: &str, yes: usize, held: ErrorKind| {
+        tries.store(0, Ordering::Relaxed);
+        open("192.0.2.9:7421", purpose, |_| {
+            // What iOS answers a connect with until the person allows it, its error 65.
+            match tries.fetch_add(1, Ordering::Relaxed) {
+                n if n >= yes => Ok(()),
+                _ => Err(io::Error::from(held)),
+            }
+        })
+    };
+    let (pair, connect) = (wire::JOIN_PURPOSE_PAIR, wire::JOIN_PURPOSE_CONNECT);
+    let (held, never) = (ErrorKind::HostUnreachable, usize::MAX);
+    opened(pair, 2, held)?;
+    let bare = |kind| {
+        let error = io::Error::from(kind);
+        format!("cannot reach the relay at 192.0.2.9:7421: {error}")
+    };
+    let no = format!(
+        "{}; check that this phone is on the host's Wi-Fi and that Settings, Privacy & Security, Local Network lets Yi in",
+        bare(held)
+    );
+    assert_eq!(opened(pair, never, held), Err(no));
+    assert_eq!(opened(connect, 2, held), Err(bare(held)));
+    assert_eq!(tries.load(Ordering::Relaxed), 1, "a later connect waited");
+    let off = ErrorKind::ConnectionRefused;
+    assert_eq!(opened(pair, 2, off), Err(bare(off)));
+    Ok(())
+}
