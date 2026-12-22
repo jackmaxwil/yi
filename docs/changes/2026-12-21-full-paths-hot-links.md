@@ -1,7 +1,7 @@
 ---
 issue: Refs #3155
-raise: crate tui +521, crate runtime +77, crate types +134, tests +208, comments +30, over-cap +4
-growth: +718 full-path presenter, OSC 8 links and the surface sweep; deleted the global identity map, the old-line wrappers, the dead warning and the scan test's shared temp file
+raise: crate tui +554, crate runtime +77, crate types +134, tests +273, comments +30, over-cap +3
+growth: +751 full-path presenter, OSC 8 links and the surface sweep; deleted the global identity map, the old-line wrappers, the dead warning and the scan test's shared temp file
 cut: none crates/tui/src/cell.rs
 cut: none crates/tui/src/render.rs
 cut: none crates/tui/src/transcript.rs

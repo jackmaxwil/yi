@@ -427,7 +427,7 @@ impl Rows {
                 .children(self.marks(path, true)),
             Some(Item::Node {
                 path,
-                name,
+                name: _,
                 depth,
                 dir,
                 open,

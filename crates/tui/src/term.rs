@@ -119,12 +119,14 @@ impl<B: ratatui::backend::Backend> ratatui::backend::Backend for ControlPictures
                 // One glyph for the cell: ratatui gives the CRLF grapheme one cell, not two.
                 // Invariant: only the OSC 8 wrapper links.rs writes passes through untouched;
                 // every other control character is drawn as its picture.
-                let inner = cell
+                let link = cell
                     .symbol()
                     .strip_prefix("\x1b]8;;")
+                    .and_then(|s| s.strip_suffix("\x1b]8;;\x07"))
                     .and_then(|s| s.split_once('\x07'));
-                let inner = inner.and_then(|(_, rest)| rest.strip_suffix("\x1b]8;;\x07"));
-                if inner.is_some_and(|glyph| !glyph.contains(char::is_control)) {
+                if link.is_some_and(|(uri, glyph)| {
+                    !uri.contains(char::is_control) && !glyph.contains(char::is_control)
+                }) {
                     return (x, y, Cow::Borrowed(cell));
                 }
                 let Some(control) = cell.symbol().chars().find(|c| c.is_control()) else {

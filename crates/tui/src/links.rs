@@ -1,6 +1,7 @@
 //! OSC 8 hyperlinks: every absolute path drawn on screen becomes a clickable link.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use ratatui::buffer::Buffer;
 
@@ -150,32 +151,32 @@ fn rows_of(buffer: &Buffer) -> Vec<Row> {
     rows
 }
 
-/// The longest prefix of `tail` that names an existing file or folder, spaces and punctuation
-/// included, so a path like `/Users/me/My File.txt` is still linked whole. Only prefixes that
-/// end before a space or punctuation, or at the end, are stat'ed.
-fn existing_prefix(tail: &str) -> Option<String> {
-    let stop = |c: char| {
-        matches!(
-            c,
-            ' ' | ',' | '.' | ';' | ':' | ')' | ']' | '}' | '\'' | '"'
-        )
-    };
-    let stops = tail.char_indices().filter(|(_, c)| stop(*c));
-    let mut ends: Vec<usize> = stops.map(|(at, _)| at).collect();
-    ends.push(tail.len());
-    let mut tried = None;
-    for end in ends.into_iter().rev() {
-        let trimmed = tail.get(..end)?.trim_end_matches(stop);
-        if tried == Some(trimmed.len()) || trimmed.chars().count() < 2 || !trimmed.starts_with('/')
-        {
-            continue;
-        }
-        tried = Some(trimmed.len());
-        if std::fs::symlink_metadata(trimmed).is_ok() {
-            return Some(trimmed.to_owned());
-        }
-    }
-    None
+/// How many places past a path token are tried for a longer file name, which bounds the stats.
+const MAX_ENDS: usize = 32;
+
+fn mark(c: char) -> bool {
+    !c.is_alphanumeric() && !matches!(c, '/' | '_' | '-')
+}
+
+/// The longest prefix of `tail` naming a file or folder that covers the token of `token` bytes,
+/// its trailing punctuation aside; `seen` stats each candidate once a frame.
+fn existing_prefix(tail: &str, token: usize, seen: &mut HashMap<String, bool>) -> Option<String> {
+    let floor = tail.get(..token)?.trim_end_matches(mark).len();
+    let marks = tail.char_indices().filter(|(_, c)| mark(*c));
+    let ends = marks.map(|(at, _)| at).chain(std::iter::once(tail.len()));
+    let ends: Vec<usize> = ends.filter(|at| *at >= floor).take(MAX_ENDS).collect();
+    ends.into_iter().rev().find_map(|end| {
+        let path = tail.get(..end)?.trim_end();
+        let found = match seen.get(path) {
+            Some(found) => *found,
+            None => {
+                let found = std::fs::symlink_metadata(path).is_ok();
+                seen.insert(path.to_owned(), found);
+                found
+            }
+        };
+        (found && path.len() > 1 && path.starts_with('/')).then(|| path.to_owned())
+    })
 }
 
 /// Wraps every absolute path on screen in an OSC 8 `file://` link. A token cut at a row edge is
@@ -187,62 +188,55 @@ pub fn decorate(buffer: &mut Buffer) {
     }
     let rows = rows_of(buffer);
     let mut linked: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    let mut checked: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut checked: HashMap<String, bool> = HashMap::new();
+    let mut seen: HashMap<String, bool> = HashMap::new();
     for (index, row) in rows.iter().enumerate() {
         let edge = index.saturating_add(1) < rows.len();
         for span in spans(&row.text, edge) {
-            let Some(slice) = row
-                .cells
-                .get(span.start..span.start.saturating_add(span.len))
-            else {
+            let Some(slice) = row.cells.get(span.start..) else {
                 continue;
             };
-            let mut cell_indices: Vec<usize> = slice.iter().filter_map(|cell| *cell).collect();
+            let mut cells: Vec<Option<usize>> = slice.to_vec();
             let mut path = span.path.clone();
+            let mut tail = span.path.clone();
+            let mut joined = false;
             if span.cut {
+                cells.truncate(span.len);
                 let mut at = index;
-                let mut tail = span.path.clone();
-                let mut cells = cell_indices.clone();
-                let mut joined = false;
                 while at.saturating_add(1) < rows.len() {
                     let Some(next) = rows.get(at + 1) else { break };
                     let take = next.text.chars().take_while(|c| path_char(*c)).count();
                     if take == 0 {
                         break;
                     }
-                    let piece: String = next.text.chars().take(take).collect();
-                    tail.push_str(&piece);
+                    tail.extend(next.text.chars().take(take));
                     joined = true;
-                    if let Some(next_cells) = next.cells.get(..take) {
-                        cells.extend(next_cells.iter().filter_map(|cell| *cell));
-                    }
+                    cells.extend_from_slice(next.cells.get(..take).unwrap_or_default());
                     at += 1;
                     if take < next.text.chars().count() {
                         break;
                     }
                 }
-                if joined && cells.len() == tail.chars().count() {
-                    if std::fs::symlink_metadata(&tail).is_ok() {
-                        path = tail;
-                        cell_indices = cells;
-                    } else {
-                        // A whole path that happens to end the row, with unrelated text after it.
-                        continue;
-                    }
-                }
-            } else if let Some(rest) = tail_after(&row.text, span.start.saturating_add(span.len))
-                && rest.starts_with(' ')
-                && let Some(found) = existing_prefix(&format!("{}{}", span.path, rest))
-            {
-                let extra = found.chars().count().saturating_sub(span.len);
-                path = found;
-                if let Some(cells) = row
-                    .cells
-                    .get(span.start..span.start.saturating_add(span.len.saturating_add(extra)))
-                {
-                    cell_indices = cells.iter().filter_map(|cell| *cell).collect();
-                }
             }
+            let rest = tail_after(&row.text, span.start.saturating_add(span.len));
+            let spaced = !span.cut && rest.is_some_and(|rest| rest.starts_with(' '));
+            if spaced {
+                tail.push_str(rest.unwrap_or_default());
+            }
+            let found = (joined || spaced || span.path.ends_with(mark))
+                .then(|| existing_prefix(&tail, span.path.len(), &mut seen))
+                .flatten();
+            let len = match found {
+                Some(found) => {
+                    path = found;
+                    path.chars().count()
+                }
+                // A whole path that happens to end the row, with unrelated text after it.
+                None if joined => continue,
+                None => span.len,
+            };
+            cells.truncate(len);
+            let cell_indices: Vec<usize> = cells.into_iter().flatten().collect();
             let runs = *checked
                 .entry(path.clone())
                 .or_insert_with(|| executable(&path));
@@ -351,13 +345,9 @@ mod tests {
     }
 
     #[test]
-    fn a_control_character_cell_is_not_mistaken_for_a_link() {
+    fn a_control_character_cell_is_never_linked() {
         use ratatui::layout::Rect;
         let mut buffer = Buffer::empty(Rect::new(0, 0, 8, 1));
-        buffer.set_string(0, 0, "\x1b[31m", ratatui::style::Style::default());
-        decorate(&mut buffer);
-        let cell = buffer.content[0].symbol().to_owned();
-        assert!(!cell.starts_with("\x1b]8;;"), "not a link: {cell:?}");
         buffer.set_string(0, 0, "/a/b/cd", ratatui::style::Style::default());
         buffer.content[4].set_symbol("\x1b");
         decorate(&mut buffer);
@@ -388,6 +378,47 @@ mod tests {
             .symbol()
             .to_owned();
         assert!(last.contains(&uri), "last cell linked: {last:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn punctuation_after_a_path_is_left_out_of_its_link() {
+        use ratatui::layout::Rect;
+        let file = scratch_path();
+        let name = file.to_string_lossy().into_owned();
+        let _ = std::fs::write(&file, "x");
+        let uri = yi_types::path::file_uri(&yi_types::path::AbsPath::from(name.as_str()));
+        let last = name.chars().count() - 1;
+        for after in ["! ok", "!", "?! ok", ".", "!\nnext"] {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 200, 2));
+            for (y, line) in (0..).zip(format!("{name}{after}").lines()) {
+                buffer.set_string(0, y, line, ratatui::style::Style::default());
+            }
+            decorate(&mut buffer);
+            let end = buffer.content[last].symbol();
+            assert!(end.contains(&format!("{uri}\x07")), "{after:?}: {end:?}");
+            let mark = buffer.content[last + 1].symbol();
+            assert!(!mark.contains("\x1b]8"), "{after:?} linked: {mark:?}");
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn the_search_for_a_longer_name_stops_at_its_cap_and_asks_once() {
+        let dir = scratch_path();
+        let _ = std::fs::create_dir_all(&dir);
+        let head = format!("{}/a", dir.to_string_lossy());
+        for (spaces, linked) in [(MAX_ENDS - 1, true), (MAX_ENDS, false)] {
+            let name = format!("{head}{}", " b".repeat(spaces));
+            let _ = std::fs::write(&name, "x");
+            let mut seen = HashMap::new();
+            let found = existing_prefix(&name, head.len(), &mut seen);
+            assert_eq!(found.is_some(), linked, "{spaces} spaces");
+            assert_eq!(seen.len(), if linked { 1 } else { MAX_ENDS }, "stats");
+            let _ = std::fs::remove_file(&name);
+            let again = existing_prefix(&name, head.len(), &mut seen);
+            assert_eq!(again.is_some(), linked, "answered from this frame's cache");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

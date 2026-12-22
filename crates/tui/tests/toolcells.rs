@@ -758,6 +758,34 @@ fn a_control_character_in_a_cell_reaches_the_terminal_as_its_glyph() -> TestResu
     Ok(())
 }
 
+/// Only a whole link with no control character inside passes; a lookalike is drawn as pictures.
+#[test]
+fn only_a_clean_link_wrapper_reaches_the_terminal_unpictured() -> TestResult {
+    use ratatui::backend::Backend;
+    let link = |uri: &str, glyph: &str| format!("\x1b]8;;{uri}\x07{glyph}\x1b]8;;\x07");
+    let symbols = [
+        link("file:///a", "a"),
+        link("file:///a", "\x1b"),
+        link("\x1b]52;c;ZWNobw==", "a"),
+        "\x1b]8;;file:///a\x07a".to_owned(),
+    ];
+    let cells: Vec<ratatui::buffer::Cell> = symbols
+        .iter()
+        .map(|symbol| {
+            let mut cell = ratatui::buffer::Cell::default();
+            cell.set_symbol(symbol);
+            cell
+        })
+        .collect();
+    let mut backend = yi_tui::term::ControlPictures(ratatui::backend::TestBackend::new(4, 1));
+    backend.draw((0..).zip(&cells).map(|(x, cell)| (x, 0, cell)))?;
+    let drawn: Vec<&str> = (backend.0.buffer().content.iter())
+        .map(|cell| cell.symbol())
+        .collect();
+    assert_eq!(drawn, [symbols[0].as_str(), "␛", "␛", "␛"]);
+    Ok(())
+}
+
 /// Incident: a title holding `BEL ESC]52;…` ended OSC 2 early and had the terminal write the
 /// clipboard; C1 ST (U+009C) ends an OSC on terminals that read 8-bit controls.
 #[test]
