@@ -1279,6 +1279,7 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     let commands = [
         format!("curl -s file://{}", other.display()),
         "curl -s http://127.0.0.1:9/".to_owned(),
+        format!(": '{{{{secret:}}}}'; cat {}", other.display()),
         format!("ls {}", home.join(".yi/spills").display()),
     ];
     let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
@@ -1298,21 +1299,21 @@ async fn a_walled_call_never_leaves_the_sandbox_even_allowed() -> TestResult {
     let ran = run_held(&project, &project, sandbox, &commands, gate).await;
     let _ = std::fs::remove_dir_all(&home);
     let ran = ran?;
-    for (command, text) in commands.iter().zip(&ran[..2]) {
+    for (command, text) in commands.iter().zip(&ran[..3]) {
         assert!(
             !text.contains("WALLED") && text.contains("never leave"),
             "{command} left the sandbox: {text}"
         );
     }
     let contained = (
-        ran[2].contains("Operation not permitted"),
-        ran[2].contains("reviewer wall"),
+        ran[3].contains("Operation not permitted"),
+        ran[3].contains("reviewer wall"),
     );
     assert_eq!(
         contained,
         (true, false),
         "Seatbelt, not the text check: {}",
-        ran[2]
+        ran[3]
     );
     Ok(())
 }

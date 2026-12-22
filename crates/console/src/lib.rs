@@ -684,16 +684,29 @@ fn drive_idle(app: &App) -> bool {
         || app.state.link == Link::Connecting
 }
 
-/// Invariant: a script starts on a console that said hello and holds its first session list.
+/// Invariant: a script waits up to 2 s for the daemon's hello and first session list.
 fn settle_opening(
     app: &mut App,
     outbound: &Outbound,
     events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
 ) {
     let until = Instant::now() + Duration::from_secs(2);
     while app.opening() && Instant::now() < until {
-        drain(app, outbound, events);
+        drain_headless(app, outbound, events, restart);
         std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain_headless(
+    app: &mut App,
+    outbound: &Outbound,
+    events: &std::sync::mpsc::Receiver<ClientEvent>,
+    restart: Option<&Restart>,
+) {
+    let connected = drain(app, outbound, events);
+    if restart_due(app, connected, restart) {
+        eprintln!("console: this program's file was replaced; a headless console carries on");
     }
 }
 
@@ -743,17 +756,15 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
     let deadline = Deadline::new(drive.deadline_secs);
     let (mut exit_code, mut type_ms, mut pending_snap) = (0, 0, None);
 
-    settle_opening(&mut app, &outbound, &events);
+    let restart = options.restart.as_ref();
+    settle_opening(&mut app, &outbound, &events, restart);
     while !app.state.quit {
         if deadline.passed() {
             deadline.report();
             exit_code = 1;
             break;
         }
-        let connected = drain(&mut app, &outbound, &events);
-        if restart_due(&mut app, connected, options.restart.as_ref()) {
-            eprintln!("console: this program's file was replaced; a headless console carries on");
-        }
+        drain_headless(&mut app, &outbound, &events, restart);
 
         let step = match current.take() {
             Some(pending) => pending,

@@ -4274,8 +4274,8 @@ async fn a_gated_host_still_runs_an_allowed_check_and_holds_a_red_one() -> TestR
     Ok(())
 }
 
-/// Dies with a merge's check reaching the host past the gate: a sandboxed auto session only
-/// contains `rm -rf ..`, so it is refused before it runs and the lane is still there to merge.
+/// Dies with a merge's check reaching the host past the gate: auto denies the
+/// metadata address, so the check is refused before it runs and the lane is still there to merge.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_check_the_gate_refuses_never_runs() -> TestResult {
     use yi_kernel::client::HostHandlers as _;

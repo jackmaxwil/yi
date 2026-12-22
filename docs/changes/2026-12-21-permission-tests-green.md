@@ -1,8 +1,8 @@
 ---
 issue: 3142
 raise: comments +8
-raise: crate console +18
-raise: crate runtime +22
+raise: crate console +29
+raise: crate runtime +23
 raise: crate tools +3
 cut: crates/runtime/tests/sandbox_seam.rs | async fn the_refusal_breaker_skips_the_fourth_call_in_one_batch() -> Result<(), Box<dyn Error>> { | auto mode no longer trips a refusal breaker, so nothing is skipped
 cut: crates/runtime/tests/session_faux.rs | async fn a_classifier_with_no_mode_set_approves_by_default() -> Result<(), Box<dyn Error>> { | no classifier judges a tool call in auto mode
@@ -35,7 +35,7 @@ The tests that still described the old permission rules now describe the ones D9
 - The user's own gate rules bind a command armed to run later (a heartbeat, a watcher, a check) in yolo too, as they already bound a tool call.
 - Auto's own yes to a plan acceptance is recorded as auto's, never as a sentence the user typed, and it no longer confirms an op reserved for the user.
 - A trial build asks the person in every mode, as D866 says; auto and yolo had refused it.
-- The command-text wall check judges a command that runs on the host, not one the sandbox already holds, so a contained command that merely names a folder is no longer refused.
+- The command-text wall check judges a command that runs on the host, not one the sandbox already holds, so a contained command that merely names a folder is no longer refused. A command holding a secret placeholder is still judged by its text, because the secrets broker runs it in a sandbox that does not know the walled folders.
 - `yi gate` answers as the tool call would: a read-only command runs unasked in ask and auto.
 - Releasing a lane no longer hangs on a Mac whose open-file limit is unlimited: `lsof` closes every descriptor up to that limit first, so it now starts under a limit of 1024.
 - A headless console starts its script once the daemon has answered its hello and the first session list. A script's first key could arrive before the link was up, so console tests failed on a busy machine.
