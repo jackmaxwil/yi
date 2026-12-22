@@ -3,6 +3,7 @@
 use rune::{
     Align, Cursor, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, memo, rich, row, spacer, text,
 };
+use yd_core::address::in_folder;
 use yd_core::address::uri::Address;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::Millis;
@@ -174,27 +175,22 @@ fn file(call: &ToolCall) -> Option<&str> {
     arg("path").or_else(|| arg("file_path"))
 }
 
-/// The file at `path` named by its full absolute path in the shown thread's folder, the
-/// path the row showed, so a press opens exactly the file the person read.
+/// The file at `path` as the files source names it: a path inside the shown thread's folder
+/// by its place in it, any other as written.
 fn placed(win: &Win, path: &str) -> Option<Address> {
     let folder = win.hub.try_borrow().ok().and_then(|hub| {
         let thread = yd_ui::shown::thread(&hub, win.window)?;
         Some(yd_ui::shown::works_in(&hub, thread).to_owned())
     });
-    Address::new(
-        Kind::File,
-        yd_core::address::resolve(path, folder.as_deref().unwrap_or("")),
-    )
-    .ok()
+    Address::new(Kind::File, in_folder(path, folder.as_deref().unwrap_or(""))).ok()
 }
 
 /// Opens the file a step touched in the code viewer.
 pub(crate) fn open(win: &mut Win, tx: &mut Tx, path: &str) {
-    if let Some(file) = placed(win, path) {
-        if std::fs::metadata(file.id()).is_ok_and(|meta| meta.is_dir()) {
-            yd_ui::shown::root_at(win, tx, file.id());
-            return;
-        }
+    // Only an absolute path roots the Files view: a relative one is the thread's own file.
+    if std::path::Path::new(path).is_absolute() && std::path::Path::new(path).is_dir() {
+        yd_ui::shown::root_at(win, tx, path);
+    } else if let Some(file) = placed(win, path) {
         open_file(win, tx, file);
     }
 }
@@ -508,7 +504,9 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                         .shrink()
                         .min_w(0.0);
                     // A step that names a file opens it; a pattern or a command is only words.
-                    let words = match (file(call).map(str::to_owned), pointed(call)) {
+                    let opens = file(call)
+                        .map(|raw| worker_location(call, raw).unwrap_or_else(|| raw.to_owned()));
+                    let words = match (opens, pointed(call)) {
                         (Some(path), _) => words
                             .key(format!("{key}.path"))
                             .cursor(Cursor::Pointer)

@@ -876,7 +876,7 @@ fn tree_flattens_branches_and_rewinds_to_selection() -> TestResult {
         entry("b", Some("a"), 2, "first follow-up"),
         entry("c", Some("a"), 3, "branched follow-up"),
     ];
-    let mut view = TreeView::new(&entries, Some("c"), TreeFilter::Default, "");
+    let mut view = TreeView::new(&entries, Some("c"), TreeFilter::Default);
     let lines = view.lines(80, &theme(), 10);
     let text: Vec<String> = lines.iter().map(flat).collect();
     assert!(text.iter().any(|l| l.contains("root prompt")));
@@ -1345,7 +1345,7 @@ fn tree_panel_matches_the_reference_layout() -> TestResult {
         assistant_entry("r", Some("a"), 2, "root answer"),
         entry("b", Some("r"), 3, "follow-up"),
     ];
-    let view = TreeView::new(&entries, Some("b"), TreeFilter::Default, "");
+    let view = TreeView::new(&entries, Some("b"), TreeFilter::Default);
     let lines = view.lines(60, &theme(), 5);
     let text: Vec<String> = lines.iter().map(flat).collect();
     let first = text.first().ok_or("no lines")?;
@@ -1401,7 +1401,7 @@ fn tree_scrolls_around_the_selection_with_a_scrollbar() -> TestResult {
             &format!("prompt {index}"),
         ));
     }
-    let view = TreeView::new(&entries, Some("e11"), TreeFilter::Default, "");
+    let view = TreeView::new(&entries, Some("e11"), TreeFilter::Default);
     let lines = view.lines(60, &theme(), 4);
     let text: Vec<String> = lines.iter().map(flat).collect();
     let rows: Vec<&String> = text
@@ -1427,7 +1427,7 @@ fn a_query_that_hides_the_selection_moves_it_to_a_visible_row() -> TestResult {
         assistant_entry("a1", Some("u1"), 2, "alpha answer"),
         entry("u2", Some("a1"), 3, "beta ask"),
     ];
-    let mut view = TreeView::new(&entries, Some("u2"), TreeFilter::Default, "");
+    let mut view = TreeView::new(&entries, Some("u2"), TreeFilter::Default);
     for c in "alpha".chars() {
         view.handle_key(&yi_tui::keymap::SingleKey {
             code: yi_tui::keymap::KeyCodeValue::Char(c),
@@ -1452,7 +1452,7 @@ fn alt_arrows_step_whole_turns() -> TestResult {
         entry("u2", Some("a1"), 3, "second ask"),
         assistant_entry("a2", Some("u2"), 4, "second answer"),
     ];
-    let mut view = TreeView::new(&entries, Some("a2"), TreeFilter::Default, "");
+    let mut view = TreeView::new(&entries, Some("a2"), TreeFilter::Default);
     let up = yi_tui::keymap::SingleKey::parse("alt-up")?;
     view.handle_key(&up);
     let enter = yi_tui::keymap::SingleKey::parse("enter")?;

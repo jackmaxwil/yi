@@ -509,7 +509,8 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         .into_iter()
         .take(MAX_OUTPUTS)
         .map(|path| {
-            let shown = path.clone();
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+            let shown = (folder.to_owned(), name.to_owned());
             row()
                 .key(format!("{key}.environment.output.{path}"))
                 .label(format!("Open {path}"))
@@ -519,7 +520,19 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
                 .gap(6.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
-                .child(text(shown).font(LABEL).color(colour(tokens.fg)).truncate())
+                .child(
+                    text(shown.1)
+                        .font(LABEL)
+                        .color(colour(tokens.fg))
+                        .truncate(),
+                )
+                .child(
+                    text(shown.0)
+                        .font(META)
+                        .color(colour(tokens.faint))
+                        .truncate()
+                        .min_w(0.0),
+                )
                 .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path))
         })
         .collect();

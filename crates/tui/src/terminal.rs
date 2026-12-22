@@ -4,6 +4,7 @@
 // Incident: ratatui's `Viewport::Inline(h)` fixes the height at construction, so a live
 // region cannot follow it, and rebuilding the terminal appends blanks into scrollback.
 use std::io;
+use unicode_width::UnicodeWidthStr;
 
 use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::{Buffer, Cell};
@@ -243,7 +244,7 @@ impl<B: Backend> Terminal<B> {
     fn flush(&mut self) -> io::Result<usize> {
         let previous = &self.buffers[1 - self.current];
         let current = &self.buffers[self.current];
-        let updates = previous.diff(current);
+        let updates = diff(previous, current);
         // The anchor `reanchor_after_resize` compares against: where the
         // terminal's cursor sits once this frame has been written.
         if let Some(&(x, y, _)) = updates.last() {
@@ -284,6 +285,9 @@ impl<B: Backend> Terminal<B> {
         };
         let mut buffer = Buffer::empty(area);
         draw_fn(&mut buffer);
+        if self.links {
+            crate::links::decorate(&mut buffer);
+        }
         let mut cells = buffer.content.as_slice();
 
         let viewport_top = self.viewport_area.top();
@@ -366,11 +370,43 @@ impl<B: Backend> Terminal<B> {
                 area,
                 content: to_draw.to_vec(),
             };
-            self.backend.draw(old.diff(&new).into_iter())?;
+            self.backend.draw(diff(&old, &new).into_iter())?;
             self.backend.flush()?;
         }
         Ok(remainder)
     }
+}
+
+/// Ratatui's `Buffer::diff`, but a linked cell is as wide as its glyph: counting the escape
+/// as width skipped the cells after it, and a linked path drew as its first `/` alone.
+fn diff<'a>(previous: &Buffer, next: &'a Buffer) -> Vec<(u16, u16, &'a Cell)> {
+    let width = |cell: &Cell| {
+        let symbol = cell.symbol();
+        crate::links::wrapper(symbol)
+            .map_or(symbol, |(_, glyph)| glyph)
+            .width()
+    };
+    let columns = usize::from(next.area.width).max(1);
+    let (mut skip, mut invalidated) = (0_usize, 0_usize);
+    let mut updates = Vec::new();
+    let cells = next.content.iter().zip(previous.content.iter());
+    for (index, (current, before)) in cells.enumerate() {
+        if !current.skip && (current != before || invalidated > 0) && skip == 0 {
+            let x = u16::try_from(index % columns).unwrap_or(u16::MAX);
+            let y = u16::try_from(index / columns).unwrap_or(u16::MAX);
+            updates.push((
+                next.area.x.saturating_add(x),
+                next.area.y.saturating_add(y),
+                current,
+            ));
+        }
+        skip = width(current).saturating_sub(1);
+        invalidated = width(current)
+            .max(width(before))
+            .max(invalidated)
+            .saturating_sub(1);
+    }
+    updates
 }
 
 impl<B: Backend + std::io::Write> Terminal<B> {

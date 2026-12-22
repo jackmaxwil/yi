@@ -94,7 +94,7 @@ fn placed(path: &str, cwd: &str, named: Option<&str>) -> (String, Option<String>
 /// A tree a file landed in as a person names it: Yi's checkout by its slot, any other whole.
 fn folder(tree: &str) -> String {
     match tree.contains(yd_core::address::LANES) {
-        true => tree.to_owned(),
+        true => format!("checkout {}", tree.rsplit('/').next().unwrap_or(tree)),
         false => tree.to_owned(),
     }
 }

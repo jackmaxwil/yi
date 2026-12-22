@@ -250,9 +250,21 @@ pub(crate) fn arg_summary(tool: &str, args: &Value, whole: bool, cwd: &str) -> S
     }
 }
 
+/// The path a call names as a narrow row shows it, and the whole path it links to. A child's
+/// own folder is not known here, so it is joined to `cwd` until the worker's location lands.
+pub(crate) fn path_link(tool: &str, args: &Value, cwd: &str) -> Option<(String, String)> {
+    if !matches!(tool, "read" | "edit" | "write") {
+        return None;
+    }
+    let summary = arg_summary(tool, args, false, "");
+    let shown = summary.split(" +").next().filter(|path| !path.is_empty())?;
+    let full = yi_types::path::absolute(shown, cwd);
+    Some((shown.to_owned(), full.into()))
+}
+
 /// Rewrites a card's summary from the paths the worker resolved (`details.locations`),
 /// so a child in its own lane shows the lane's path rather than the parent's guess.
-pub(crate) fn apply_locations(summary: &mut String, details: &Value) {
+pub(crate) fn apply_locations(summary: &mut String, details: &Value, cwd: &str) {
     let Some(locations) = details.get("locations").and_then(Value::as_object) else {
         return;
     };
@@ -260,8 +272,13 @@ pub(crate) fn apply_locations(summary: &mut String, details: &Value) {
         let Some(path) = location.get("path").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(at) = summary.find(raw.as_str()) {
-            summary.replace_range(at..at.saturating_add(raw.len()), path);
+        // Incident: matching the raw spelling inside the joined one doubled the path.
+        let joined = yi_types::path::absolute(raw, cwd);
+        let found = [joined.as_str(), raw.as_str()]
+            .into_iter()
+            .find_map(|held| Some((summary.find(held)?, held.len())));
+        if let Some((at, len)) = found {
+            summary.replace_range(at..at.saturating_add(len), path);
         }
     }
 }
@@ -659,8 +676,14 @@ mod tests {
     fn a_worker_location_replaces_the_summary_path() {
         let mut summary = "read /work/api/src/lib.rs".to_owned();
         let details = serde_json::json!({"locations": {"/work/api/src/lib.rs": {"path": "/work/lane/src/lib.rs"}}});
-        super::apply_locations(&mut summary, &details);
+        super::apply_locations(&mut summary, &details, "/work/api");
         assert_eq!(summary, "read /work/lane/src/lib.rs");
+
+        // The worker keys by the argument as called, usually relative.
+        let mut summary = "/work/api/src/lib.rs".to_owned();
+        let details = json!({"locations": {"src/lib.rs": {"path": "/work/api/src/lib.rs"}}});
+        super::apply_locations(&mut summary, &details, "/work/api");
+        assert_eq!(summary, "/work/api/src/lib.rs");
     }
 
     #[test]

@@ -3446,3 +3446,110 @@ fn a_dirty_count_is_read_once_per_idle_period() -> TestResult {
     );
     settled(2)
 }
+
+fn uri(path: &str) -> String {
+    yi_types::path::file_uri(&yi_types::path::AbsPath::from(path))
+}
+
+/// Incident: ratatui's diff counted the link escape as cell width, so every linked path drew
+/// as its first `/` alone, and a committed row carried no link at all.
+#[test]
+fn a_linked_path_draws_whole_live_and_in_scrollback() -> TestResult {
+    let path = "/work/api/src/lib.rs";
+    let backend = VT100Backend::with_scrollback(60, 6, 50);
+    let mut screen = yi_tui::terminal::Terminal::new(backend, 2)?;
+    screen.enable_links();
+    for line in [
+        format!("see {path} and more"),
+        format!("xxx {path} AND MORE"),
+    ] {
+        screen.draw(|frame| {
+            let y = frame.area().y;
+            frame
+                .buffer_mut()
+                .set_string(0, y, &line, ratatui::style::Style::default());
+        })?;
+        assert_eq!(screen.backend().row_text(0).trim_end(), line);
+    }
+
+    screen.insert_before(1, |buf| {
+        buf.set_string(0, 0, "/committed/row/x", ratatui::style::Style::default());
+    })?;
+    let links = &screen.backend().links;
+    let want = (uri("/committed/row/x"), "/committed/row/x".to_owned());
+    assert!(links.contains(&want), "{links:?}");
+    Ok(())
+}
+
+/// The narrow forms keep their short text and carry the whole path in the link alone.
+#[test]
+fn a_short_path_on_a_status_or_child_row_links_the_whole_one() -> TestResult {
+    use yi_runtime::ChildStatus;
+    let cwd = "/Users/someone/Development/some/deep/project";
+    let mut app = yi_tui::app::App::new(
+        yi_tui::app::TuiOptions {
+            cwd: cwd.to_owned(),
+            ..common::options()
+        },
+        Theme::new(ColorTier::TrueColor, true),
+        yi_tui::keymap::default_keymap(),
+        80,
+    );
+    let backend = VT100Backend::with_scrollback(80, 30, 200);
+    let mut terminal = yi_tui::terminal::Terminal::new(backend, 3)?;
+    terminal.enable_links();
+    app.reduce_agent(yi_types::event::AgentEvent::AgentStart);
+    app.sync_children(&[yi_runtime::ChildView {
+        update: reader("reader-g1", ChildStatus::Running, 0),
+        session: yi_runtime::ChildFeed::of(Arc::new(faux_session("read it"))),
+        spawned_by: None,
+    }]);
+    app.reduce_child(
+        "reader-g1",
+        yi_types::event::AgentEvent::ToolExecutionStart {
+            tool_call_id: "r1".to_owned(),
+            tool_name: "read".to_owned(),
+            args: serde_json::json!({ "path": "src/b.rs" }),
+        },
+    );
+    yi_tui::render::draw(&mut app, &mut terminal, None);
+    let links = terminal.backend().links.clone();
+    let joined = (uri(&format!("{cwd}/src/b.rs")), "src/b.rs".to_owned());
+    assert!(links.contains(&joined), "{links:#?}");
+    let whole = uri(cwd);
+    assert!(
+        links
+            .iter()
+            .any(|(to, shown)| *to == whole && shown.starts_with('…')),
+        "{links:#?}"
+    );
+    let rows: Vec<String> = (0..30)
+        .map(|row| terminal.backend().row_text(row))
+        .collect();
+    assert!(
+        rows.iter().any(|row| row.contains("Read src/b.rs")),
+        "{rows:#?}"
+    );
+
+    // The worker's resolved path replaces the join, which a child in its own lane needs.
+    app.reduce_child(
+        "reader-g1",
+        yi_types::event::AgentEvent::ToolExecutionEnd {
+            tool_call_id: "r1".to_owned(),
+            tool_name: "read".to_owned(),
+            result: yi_types::event::ToolResult {
+                content: Vec::new(),
+                details: serde_json::json!({"locations": {"src/b.rs": {"path": "/lane/src/b.rs"}}}),
+                usage: None,
+                added_tool_names: None,
+                terminate: None,
+            },
+            is_error: false,
+        },
+    );
+    yi_tui::render::draw(&mut app, &mut terminal, None);
+    let links = &terminal.backend().links;
+    let lane = (uri("/lane/src/b.rs"), "src/b.rs".to_owned());
+    assert!(links.contains(&lane), "{links:#?}");
+    Ok(())
+}

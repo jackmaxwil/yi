@@ -162,7 +162,13 @@ fn strip(tabs: &mut Tabs, area: Rect, theme: &Theme) -> Line<'static> {
         .files()
         .map(|file| {
             let mark = if file.dirty { " ●" } else { "" };
-            format!(" {}{mark} ", &file.path)
+            format!(
+                " {}{mark} ",
+                crate::render::short_path(&file.path)
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("")
+            )
         })
         .collect();
     let width = |i: usize| {
@@ -387,7 +393,7 @@ pub(crate) fn view(
     editor.drawn = drawn;
     let mark = if editor.dirty { " ●" } else { "" };
     let extent = (total > height).then_some((total, editor.scroll_top));
-    let title = format!("✎ {}{mark}", &editor.path);
+    let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
     let mut out = rows;
     out.insert(0, bar);
     (title, out, extent)

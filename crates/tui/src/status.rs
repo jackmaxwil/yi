@@ -305,7 +305,7 @@ fn left_spans(fit: &Fit, theme: &Theme) -> Vec<Span<'static>> {
     if fit.place {
         let (kind, place) = match &input.lane {
             Some(lane) => ("worktree", lane.clone()),
-            None => ("dir", input.cwd.clone()),
+            None => ("dir", shrink_left(&input.cwd, fit.path_max)),
         };
         segs.push((
             kind,
@@ -493,6 +493,11 @@ fn render_with(
         None => spans.push(Span::raw(" ".repeat(gap))),
     }
     spans.extend(right);
+    if fit.place && fit.input.lane.is_none() {
+        // The row shows the short form; the link still carries the whole path.
+        let cwd = &fit.input.cwd;
+        crate::links::alias(&shrink_left(cwd, fit.path_max), cwd);
+    }
     Line::from(spans)
 }
 

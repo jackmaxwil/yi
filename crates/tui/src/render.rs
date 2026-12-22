@@ -100,6 +100,7 @@ where
 {
     crate::links::set_cwd(app.cwd());
     app.history.set_cwd(app.cwd());
+    app.alias_child_paths();
     if let Some(title) = app.refresh_title() {
         let osc = crate::term::window_title_osc(&title);
         let _ = terminal.backend_mut().write_all(osc.as_bytes());

@@ -141,7 +141,7 @@ fn a_tool_only_assistant_entry_summarizes_its_calls() -> TestResult {
         seq: 1,
         timestamp: 0,
     }];
-    let view = TreeView::new(&entries, Some("a1"), TreeFilter::Default, "");
+    let view = TreeView::new(&entries, Some("a1"), TreeFilter::Default);
     let rows = flat(&view.lines(80, &theme(), 10));
     assert!(
         rows.iter()

@@ -209,7 +209,7 @@ fn group_header(
     width: usize,
     theme: &Theme,
 ) -> SidebarRow {
-    let label = root;
+    let label = root.rsplit('/').next().unwrap_or(root);
     let mut tail = vec![
         Span::styled(format!(" {}", rows.len()), theme.dim_style()),
         Span::styled(

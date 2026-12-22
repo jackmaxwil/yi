@@ -134,7 +134,7 @@ pub fn chip(win: &Win, hub: &Hub) -> Option<El> {
     let carried = held(hub, win.window)?;
     let (tokens, kind) = (&hub.model.tokens, pane_about(&carried.thing)?);
     let id = carried.thing.id();
-    let name = id;
+    let name = id.rsplit('/').next().unwrap_or(id);
     let chip = row()
         .key(CHIP)
         .absolute(carried.at.x + HANG[0], carried.at.y + HANG[1])

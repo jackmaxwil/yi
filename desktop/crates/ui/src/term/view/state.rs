@@ -86,7 +86,7 @@ impl Shell {
     }
 
     pub fn name(&self) -> &str {
-        self.program.as_str()
+        self.program.rsplit('/').next().unwrap_or(&self.program)
     }
 }
 

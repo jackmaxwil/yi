@@ -187,7 +187,7 @@ fn resized(win: &mut Win, pane: PaneId, input: Input, scale: f32) {
 
 fn bar(pane: &PaneCx<'_>, key: &str, written: &Written, scale: f32) -> El {
     let tokens = pane.tokens();
-    let name = written.path.as_str();
+    let name = written.path.rsplit('/').next().unwrap_or(&written.path);
     let turn = written.turn.map(|turn| format!("turn {turn}"));
     let faint = |words: String| text(words).font(LABEL).color(colour(tokens.faint));
     let reload = row()

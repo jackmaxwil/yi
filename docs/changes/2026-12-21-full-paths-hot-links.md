@@ -1,7 +1,7 @@
 ---
 issue: Refs #3155
-raise: crate tui +554, crate runtime +77, crate types +134, tests +273, comments +30, over-cap +3
-growth: +751 full-path presenter, OSC 8 links and the surface sweep; deleted the global identity map, the old-line wrappers, the dead warning and the scan test's shared temp file
+raise: crate tui +686, crate runtime +77, crate types +134, tests +412, comments +42, over-cap +3
+growth: +884 full-path presenter, OSC 8 links and the surface sweep; deleted the global identity map, the old-line wrappers, the dead warning and the scan test's shared temp file
 cut: none crates/tui/src/cell.rs
 cut: none crates/tui/src/render.rs
 cut: none crates/tui/src/transcript.rs
@@ -11,7 +11,6 @@ cut: none crates/tui/tests/pycell.rs
 cut: none crates/tui/tests/toolcells.rs
 cut: none crates/tui/tests/tui_unit.rs
 cut: none desktop/crates/panes/src/chat/tools.rs
-cut: none desktop/crates/panes/src/files/pane.rs
 shares: #3152 shares crates/tui/src/app.rs, app/commit.rs, cell.rs, history.rs, lib.rs and tests/run_chip.rs; this branch edits the same TUI cwd/lines plumbing only
 shares: #3150 shares crates/runtime/src/tools.rs; this branch adds Location attachment beside the existing tool flow
 shares: #3141 shares crates/console/src/sidebar.rs, crates/runtime/src/tools.rs, crates/tui/tests/tui_e2e.rs and tests/waits.rs; path display edits touch the same files
@@ -43,8 +42,9 @@ critique of it.
   page; joined consoles show the full path with no link.
 - Lexical `..` collapse was dropped in favour of the OS-verified path the tool
   touched, and `Place` was renamed `Location` to avoid the existing kind.
-- Tabs become a wrapping list of full paths, tree rows become wrapped rows, and
-  model prose links resolved paths at render time.
+- Narrow labels (status bar, child rows, tree picker, console labels, Desktop tabs, chips, checkout names and
+  settings rows) and the Files pane rows keep their short form rather than clip a
+  full path.
 - Verification uses a unique long-path fixture, presence plus correctness plus
   decoded-target checks, and asserts file contents after a click.
 
@@ -52,9 +52,9 @@ critique of it.
 
 - `yi-types` `path`: `absolute(raw, cwd)` and `file_uri(path)` are the one
   presenter every surface uses.
-- TUI tool cards (read, write, edit targets, patch headers), tree summaries and
-  the status bar cwd render the resolved absolute path; the status bar drops
-  the place segment whole instead of shortening it.
+- TUI tool cards (read, write, edit targets, patch headers) and tree summaries
+  render the resolved absolute path. The status bar and child rows keep their
+  short text, and their link carries the whole path.
 - Desktop, console and the OSC 8 terminal link carry the same absolute path.
 
 ## Limits

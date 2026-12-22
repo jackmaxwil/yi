@@ -719,7 +719,6 @@ impl App {
                         &entries,
                         leaf.as_deref(),
                         TreeFilter::Default,
-                        self.cwd(),
                     ));
                 }
             }

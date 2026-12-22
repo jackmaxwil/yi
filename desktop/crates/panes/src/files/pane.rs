@@ -202,15 +202,7 @@ fn listed(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(filter_row)
         .child(search_box(tokens, &key, pane.pane, state))
-        .child(list(
-            tokens,
-            &key,
-            pane.pane,
-            data,
-            state,
-            At::of(cx),
-            pane.thread().map(folder).unwrap_or(""),
-        ))
+        .child(list(tokens, &key, pane.pane, data, state, At::of(cx)))
         .children(cut)
         .children(
             state
@@ -340,15 +332,7 @@ fn hints(tokens: &Tokens, key: &str) -> El {
 }
 
 /// Everything below the box on virtual rows: sections, changed files, the tree.
-fn list(
-    tokens: &Tokens,
-    key: &str,
-    pane: PaneId,
-    data: Rc<Data>,
-    state: &State,
-    at: At,
-    folder: &str,
-) -> El {
+fn list(tokens: &Tokens, key: &str, pane: PaneId, data: Rc<Data>, state: &State, at: At) -> El {
     let (selected, filter) = (state.selected.clone(), state.filter);
     let mut version = DefaultHasher::new();
     (&data.items, &selected, filter).hash(&mut version);
@@ -360,7 +344,6 @@ fn list(
         selected,
         filter,
         at,
-        folder: folder.to_owned(),
     });
     let (keyed, built) = (rows.clone(), rows.clone());
     let stack = col()
@@ -395,8 +378,6 @@ struct Rows {
     filter: Filter,
     /// Where the grid is drawn: a file row dragged out is dropped on it.
     at: At,
-    /// The folder the rows' paths are relative to; shown whole, so every row names its file absolutely.
-    folder: String,
 }
 
 impl Rows {
@@ -416,18 +397,26 @@ impl Rows {
             Some(Item::Section { words, note }) => {
                 section(tokens, words, None, *note).key(key).mt(8.0)
             }
-            Some(Item::Flat(path)) => self
-                .line(key, path, 0, None)
-                .opacity(if self.data.bright(path, self.filter) {
-                    1.0
-                } else {
-                    0.4
-                })
-                .child(spacer())
-                .children(self.marks(path, true)),
+            Some(Item::Flat(path)) => {
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let sub = text(folder)
+                    .font(META)
+                    .color(colour(tokens.faint))
+                    .truncate()
+                    .min_w(0.0);
+                self.line(key, path, 0, None, name)
+                    .opacity(if self.data.bright(path, self.filter) {
+                        1.0
+                    } else {
+                        0.4
+                    })
+                    .child(sub)
+                    .child(spacer())
+                    .children(self.marks(path, true))
+            }
             Some(Item::Node {
                 path,
-                name: _,
+                name,
                 depth,
                 dir,
                 open,
@@ -438,7 +427,9 @@ impl Rows {
                 } else {
                     self.data.bright(path, self.filter)
                 };
-                let line = self.line(key, path, *depth, Some(fold)).child(spacer());
+                let line = self
+                    .line(key, path, *depth, Some(fold), name)
+                    .child(spacer());
                 let line = if *dir {
                     line
                 } else {
@@ -451,7 +442,14 @@ impl Rows {
     }
 
     /// A 20 tall row: indent, chevron column in the tree, icon, name.
-    fn line(&self, key: String, path: &str, depth: u32, fold: Option<Option<bool>>) -> El {
+    fn line(
+        &self,
+        key: String,
+        path: &str,
+        depth: u32,
+        fold: Option<Option<bool>>,
+        name: &str,
+    ) -> El {
         let tokens = &self.tokens;
         let id = if fold.is_none() {
             ["change:", path].concat()
@@ -472,11 +470,9 @@ impl Rows {
             &FILE
         };
         let ink = if on { tokens.fg } else { tokens.dim };
-        let shown = yd_core::address::resolve(path, &self.folder);
         let (pane, path, dir) = (self.pane, path.to_owned(), matches!(fold, Some(Some(_))));
-        let kept = shown.clone();
-        let for_press = shown.clone();
-        let (at, carried) = (self.at, Address::new(Kind::File, shown.as_str()).ok());
+        let kept = path.clone();
+        let (at, carried) = (self.at, Address::new(Kind::File, path.as_str()).ok());
         // A finger's hold is the row's menu, as a right-click is: on a phone no drag takes it.
         let carried = carried.filter(|_| !dir && !touch(tokens));
         let built = a11y::item(row(), tokens, on)
@@ -496,14 +492,14 @@ impl Rows {
             .children(chevron)
             .child(glyph(drawing, 11.0, ink))
             .child(
-                text(shown)
+                text(name)
                     .font(BODY)
                     .color(colour(ink))
                     .truncate()
                     .min_w(0.0),
             )
             .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                pressed(win, tx, pane, &id, &path, dir, &for_press);
+                pressed(win, tx, pane, &id, &path, dir);
             })
             .on_double_press_tx(move |win: &mut Win, tx: &mut Tx| {
                 if let (false, Ok(file)) = (dir, Address::new(Kind::File, kept.as_str())) {
@@ -546,7 +542,7 @@ impl Rows {
 
 /// A press on a row: a folder opens or shuts; a file is selected and shown in the viewer's
 /// preview tab, which a second press on the row keeps.
-fn pressed(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &str, path: &str, dir: bool, shown: &str) {
+fn pressed(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &str, path: &str, dir: bool) {
     change(win, pane, |s| {
         if !dir {
             s.selected = Some(id.to_owned());
@@ -554,7 +550,7 @@ fn pressed(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &str, path: &str, dir: 
             s.toggled.insert(path.to_owned());
         }
     });
-    if let (false, Ok(file)) = (dir, Address::new(Kind::File, shown)) {
+    if let (false, Ok(file)) = (dir, Address::new(Kind::File, path)) {
         preview_file(win, tx, file);
     }
 }

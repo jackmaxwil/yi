@@ -211,6 +211,9 @@ impl Write for SharedParser {
 pub struct VT100Backend {
     parser: SharedParser,
     crossterm_backend: CrosstermBackend<SharedParser>,
+    /// Every link drawn so far as (URI, visible text): the emulator drops OSC 8.
+    #[allow(dead_code, reason = "the shared harness serves several test binaries")]
+    pub links: Vec<(String, String)>,
 }
 
 impl VT100Backend {
@@ -233,6 +236,7 @@ impl VT100Backend {
         Self {
             parser: parser.clone(),
             crossterm_backend: CrosstermBackend::new(parser),
+            links: Vec::new(),
         }
     }
 
@@ -373,7 +377,16 @@ impl Backend for VT100Backend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.crossterm_backend.draw(content)
+        let links = &mut self.links;
+        self.crossterm_backend.draw(content.inspect(|(_, _, cell)| {
+            let Some((uri, glyph)) = yi_tui::links::wrapper(cell.symbol()) else {
+                return;
+            };
+            match links.last_mut() {
+                Some((held, shown)) if held == uri => shown.push_str(glyph),
+                _ => links.push((uri.to_owned(), glyph.to_owned())),
+            }
+        }))
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {

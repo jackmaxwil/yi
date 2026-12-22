@@ -7,11 +7,26 @@ use ratatui::buffer::Buffer;
 
 thread_local! {
     static PROSE_CWD: RefCell<String> = const { RefCell::new(String::new()) };
+    static ALIASES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The working folder prose paths are resolved against for this frame.
+/// The working folder prose paths are resolved against for this frame, whose aliases start empty.
 pub fn set_cwd(cwd: &str) {
     PROSE_CWD.with(|slot| *slot.borrow_mut() = cwd.to_owned());
+    ALIASES.with(|slot| slot.borrow_mut().clear());
+}
+
+/// Links the text `shown` to `path` for this frame, for a row too narrow for the whole path.
+pub fn alias(shown: &str, path: &str) {
+    if !shown.is_empty() {
+        ALIASES.with(|slot| slot.borrow_mut().push((shown.to_owned(), path.to_owned())));
+    }
+}
+
+/// The URI and visible text of a cell [`decorate`] wrapped.
+pub fn wrapper(symbol: &str) -> Option<(&str, &str)> {
+    let body = symbol.strip_prefix("\x1b]8;;")?;
+    body.strip_suffix("\x1b]8;;\x07")?.split_once('\x07')
 }
 
 fn prose_cwd() -> String {
@@ -237,25 +252,59 @@ pub fn decorate(buffer: &mut Buffer) {
             };
             cells.truncate(len);
             let cell_indices: Vec<usize> = cells.into_iter().flatten().collect();
-            let runs = *checked
-                .entry(path.clone())
-                .or_insert_with(|| executable(&path));
-            if cell_indices.len() != path.chars().count() || runs {
+            if cell_indices.len() != path.chars().count() {
                 continue;
             }
-            let uri = yi_types::path::file_uri(&yi_types::path::AbsPath::from(path.as_str()));
-            for index_cell in cell_indices {
-                if linked.contains(&index_cell) {
-                    continue;
-                }
-                let Some(cell) = buffer.content.get_mut(index_cell) else {
-                    continue;
-                };
-                let symbol = cell.symbol().to_owned();
-                cell.set_symbol(&format!("\x1b]8;;{uri}\x07{symbol}\x1b]8;;\x07"));
-                linked.insert(index_cell);
-            }
+            wrap(buffer, cell_indices, &path, &mut checked, &mut linked);
         }
+        ALIASES.with(|slot| {
+            for (shown, path) in slot.borrow().iter() {
+                for (at, _) in row.text.match_indices(shown.as_str()) {
+                    let after = at.saturating_add(shown.len());
+                    let (Some(before), Some(rest)) = (row.text.get(..at), row.text.get(after..))
+                    else {
+                        continue;
+                    };
+                    if before.chars().next_back().is_some_and(path_char)
+                        || rest.chars().next().is_some_and(path_char)
+                    {
+                        continue;
+                    }
+                    let start = before.chars().count();
+                    let cells = row.cells.iter().skip(start).take(shown.chars().count());
+                    let cells = cells.filter_map(|cell| *cell).collect();
+                    wrap(buffer, cells, path, &mut checked, &mut linked);
+                }
+            }
+        });
+    }
+}
+
+/// Wraps `cells` in a link to `path`, unless the OS would run it.
+fn wrap(
+    buffer: &mut Buffer,
+    cells: Vec<usize>,
+    path: &str,
+    checked: &mut HashMap<String, bool>,
+    linked: &mut std::collections::HashSet<usize>,
+) {
+    let runs = *checked
+        .entry(path.to_owned())
+        .or_insert_with(|| executable(path));
+    if runs {
+        return;
+    }
+    let uri = yi_types::path::file_uri(&yi_types::path::AbsPath::from(path));
+    for index in cells {
+        if linked.contains(&index) {
+            continue;
+        }
+        let Some(cell) = buffer.content.get_mut(index) else {
+            continue;
+        };
+        let symbol = cell.symbol().to_owned();
+        cell.set_symbol(&format!("\x1b]8;;{uri}\x07{symbol}\x1b]8;;\x07"));
+        linked.insert(index);
     }
 }
 

@@ -503,7 +503,7 @@ fn pane_view_content(
                 yi_tui::markdown::render(source, width, theme)
             });
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
-            (format!("¶ {path}"), lines, scroll)
+            (format!("¶ {}", short_path(path)), lines, scroll)
         }
         PaneContent::Diff {
             path,
@@ -515,7 +515,7 @@ fn pane_view_content(
                 diffview::render(source, width, theme, DiffBudget::FULL, "")
             });
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
-            (format!("Δ {path}"), lines, scroll)
+            (format!("Δ {}", short_path(path)), lines, scroll)
         }
         PaneContent::Editor(editor) => crate::editor_view::view(editor, inner, theme),
         PaneContent::Browser(browser) => {
@@ -579,6 +579,8 @@ fn pane_view_content(
         }
     }
 }
+
+pub(crate) use yi_tui::colors::leaf_name as short_path;
 
 pub(crate) use crate::chrome::status_style;
 

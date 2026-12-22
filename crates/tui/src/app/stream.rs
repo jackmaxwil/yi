@@ -989,7 +989,8 @@ impl App {
             cell.preview = Vec::new();
         }
         cell.details = crate::transcript::settled(&cell.details, details);
-        crate::transcript::apply_locations(&mut cell.summary, &cell.details);
+        let cwd = &self.options.cwd;
+        crate::transcript::apply_locations(&mut cell.summary, &cell.details, cwd);
         self.settle_call(cell, text);
     }
 }
