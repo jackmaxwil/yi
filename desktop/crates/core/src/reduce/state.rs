@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
 
@@ -71,6 +72,9 @@ pub struct Wire {
     pub defaults: Vec<(String, String)>,
     /// New chat's checkout, `(project, path)`: [`crate::reduce::step::commands::CHECKOUT`].
     pub checkout: Option<(String, String)>,
+    /// New chat's pick on the improve control: a length, or `None` for off; unpicked, the
+    /// server's own length.
+    pub improve: Option<Option<RewriteLength>>,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -135,10 +139,11 @@ pub enum Asked {
     /// The threads of one folder, or with none the server's live ones.
     Threads(Option<String>),
     /// A new thread in `cwd`, and the options it is set to and the prompt it is sent once
-    /// it exists.
+    /// it exists; `improve` puts the prompt's words in its composer to be rewritten first.
     New {
         cwd: String,
         first: Vec<Value>,
+        improve: bool,
         set: Vec<(String, String)>,
     },
     Resume(ThreadId),
@@ -237,6 +242,7 @@ impl Asked {
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
+                improve: false,
                 set: Vec::new(),
             },
             (request::PROMPT, Some(thread)) => Self::Prompt {
@@ -278,6 +284,13 @@ impl Wire {
         let picked = |id: &String| self.starting.iter().any(|(option, _)| option == id);
         let unpicked = self.defaults.iter().filter(|(id, _)| !picked(id));
         self.starting.iter().chain(unpicked).cloned().collect()
+    }
+
+    /// What New chat's improve control shows: none while no thread's server has a rewriter
+    /// model, `Some(None)` when off.
+    pub fn improving(&self) -> Option<Option<RewriteLength>> {
+        let known = self.threads.values().find_map(|thread| thread.rewriter)?;
+        Some(self.improve.unwrap_or(Some(known)))
     }
 
     /// The wire's own clock: never earlier than the latest time an event carried.

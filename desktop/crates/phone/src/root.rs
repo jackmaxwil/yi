@@ -46,7 +46,6 @@ pub fn init() -> Win {
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
-        yd_core::settings::store::bar::declare_bar(&mut hub.model.settings.rows);
         hub.model.settings.rows.push(lock::SETTING);
         command_box::install(&mut hub, &[], carry);
         let saved = BLANK.slug;
@@ -185,7 +184,8 @@ fn word(tokens: &Tokens, key: &str, said: &str) -> El {
         .child(text(said.to_owned()).font(BODY).color(colour(tokens.dim)))
 }
 
-/// The row over a narrow New chat: back to the thread list. Themes are Settings'.
+/// The row over a narrow New chat: back to the thread list, and the host's chip while its link
+/// is down. Themes are Settings'.
 fn back(win: &Win, hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     let list = word(tokens, "phone.back", "‹ Sessions").label("All sessions");
@@ -195,7 +195,7 @@ fn back(win: &Win, hub: &Hub) -> El {
         .center_y()
         .pr(4.0)
         .child(list.on_press(home))
-        .child(hosts::chip(win, hub))
+        .children(hosts::wanted(win, hub).then(|| hosts::chip(win, hub)))
 }
 
 /// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
@@ -241,7 +241,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         (body, [0.0; 4], k)
     } else if narrow {
         // The narrow view zooms its own text and keeps clear of the insets itself.
-        let host = Some(hosts::chip(win, &hub));
+        let list = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Screen::Threads);
+        let host = (list || hosts::wanted(win, &hub)).then(|| hosts::chip(win, &hub));
         let body = compact::noted(win, &hub, cx, saved(&hub), host);
         (body, [0.0; 4], scale::zoom(&hub.model.tokens))
     } else {
@@ -303,13 +304,14 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let rested = yd_panes::has::tell(win, tx);
     yd_panes::chat::pane::put_away(win, tx);
     let orbed = yd_panes::chat::orb::tick(win, tx);
+    let written = yd_panes::chat::pace::tick(win, tx);
     yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
     let pushed = push::poll(win, tx);
     let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
     let heard = asked || paired || settled || drained || shown || rested || orbed || bound;
-    heard || pushed || scripted
+    heard || pushed || scripted || written
 }
 
 fn spec(native: bool) -> AppSpec<Win> {

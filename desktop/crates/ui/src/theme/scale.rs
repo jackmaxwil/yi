@@ -1,7 +1,7 @@
 //! The scale beyond the token table: weights, radii and a few part colours (record
 //! 1.3, 1.4, 1.5), and Yi Dark's file read into tokens, falling back by name.
 
-use rune::TextStyle;
+use rune::{El, TextStyle};
 use rune_kit::MarkdownStyle;
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
@@ -92,6 +92,15 @@ pub fn phone(theme: Tokens, scale: f32) -> Tokens {
     let hit = ThemeValue::Number(f64::from(phone.row));
     phone.extra.insert(HIT.0.to_owned(), hit);
     phone
+}
+
+/// A scroll area whose hidden rows fade out at its top and bottom on a touch screen, which draws
+/// no line under a heading or over a message box. A Mac's is returned as it came.
+pub fn soft_edges(tokens: &Tokens, scroll: El) -> El {
+    match HIT.of(tokens) > 0.0 {
+        true => scroll.scroll_edge_fade(18.0),
+        false => scroll,
+    }
 }
 
 /// `theme` for a wide touch window, drawn unzoomed at the Mac's type size: [`Tokens::touch`]'s

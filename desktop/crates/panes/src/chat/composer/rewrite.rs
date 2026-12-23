@@ -5,6 +5,7 @@ use rune::{Cursor, El, Key, KeyEvent, el, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
+use yd_core::reduce::state::Wire;
 use yd_core::reduce::step::commands::{REWRITE, REWRITE_LENGTH};
 use yd_core::reduce::step::rewrite::rewrite_text;
 use yd_core::reduce::threads::{RewriteLength, Thread};
@@ -90,10 +91,6 @@ pub struct Control {
 }
 
 impl Control {
-    fn cyclable(&self, held: &str) -> bool {
-        self.kind(held) != Kind::Rewriting
-    }
-
     fn position(thread: &Thread) -> Option<Option<RewriteLength>> {
         thread.rewrite_position()
     }
@@ -195,40 +192,49 @@ fn control(win: &mut Win, pane: PaneId, f: impl FnOnce(&mut Control) -> Effect) 
         .map_or(Effect::Pass, f)
 }
 
-/// ⌘I, Return and Esc in a thread's composer; the keys of a draft being rewritten go nowhere.
-/// Option-I types a dead key in a Mac text field, so the terminal's Alt-I is ⌘I here.
+/// ⌘I (the terminal's Alt-I, a dead key in a Mac text field) and Esc in a thread's composer; a
+/// draft being rewritten takes no key but Return, which is [`submitted`]'s.
 pub(super) fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
-    let Some((held, attached, now)) = context(win, pane) else {
+    let Some((held, _, now)) = context(win, pane) else {
         return false;
     };
+    let held_back = |win: &mut Win| {
+        let kind = |c: &mut Control| match c.kind(&held) {
+            Kind::Rewriting => Effect::Hold,
+            Kind::Draft | Kind::Proposed | Kind::AsTyped => Effect::Pass,
+        };
+        control(win, pane, kind) == Effect::Hold
+    };
     if event.is_command('i') {
-        let locked = control(win, pane, |c| {
-            if c.cyclable(&held) {
-                Effect::Pass
-            } else {
-                Effect::Hold
-            }
-        });
-        if locked != Effect::Hold {
+        if !held_back(win) {
             set_pick(win, pane, Control::next(now));
         }
         return true;
     }
-    let pressed = match event.key {
-        Key::Enter if !event.mods.shift => Event::Enter,
-        Key::Escape => Event::Escape,
-        _ => {
-            let locked = control(win, pane, |c| match c.kind(&held) {
-                Kind::Rewriting => Effect::Hold,
-                Kind::Draft | Kind::Proposed | Kind::AsTyped => Effect::Pass,
-            });
-            return locked == Effect::Hold;
-        }
+    match event.key {
+        Key::Enter if !event.mods.shift => false,
+        Key::Escape => take(win, pane, Event::Escape),
+        _ => held_back(win),
+    }
+}
+
+/// Return or Send on the draft: true while it is rewritten, or about to be, so nothing is sent.
+/// Incident: only Return asked, so a draft sent with the button, a phone's one way, never was.
+pub(super) fn submitted(win: &mut Win, pane: PaneId) -> bool {
+    take(win, pane, Event::Enter)
+}
+
+/// Whether `held` with nothing attached is words a rewrite may take: no slash command.
+pub(super) fn eligible(held: &str, attached: bool) -> bool {
+    !held.trim().is_empty() && !attached && matches!(read(held), Typed::Words(_))
+}
+
+fn take(win: &mut Win, pane: PaneId, event: Event) -> bool {
+    let Some((held, attached, now)) = context(win, pane) else {
+        return false;
     };
-    let eligible = !held.trim().is_empty() && !attached && matches!(read(&held), Typed::Words(_));
-    let effect = control(win, pane, |c| {
-        c.step(pressed, &held, eligible, now.is_some())
-    });
+    let eligible = eligible(&held, attached);
+    let effect = control(win, pane, |c| c.step(event, &held, eligible, now.is_some()));
     match (effect, now) {
         (Effect::Ask, Some(length)) => {
             let words = Some(rewrite_text(length, &held));
@@ -254,6 +260,31 @@ pub(super) fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
         (Effect::Hold | Effect::Ask, _) => true,
         (Effect::Send | Effect::Pass, _) => false,
     }
+}
+
+/// Puts the words the thread hands back ([`Thread::prefill`]) in its empty box, and has New
+/// chat's rewritten there; drawn only while it holds some.
+pub(super) fn handed(key: &str, pane: PaneId, thread: Option<&Thread>, held: &str) -> Option<El> {
+    let thread = thread.filter(|thread| thread.prefill.is_some() && held.is_empty())?;
+    let id = thread.id.clone();
+    let give = move |win: &mut Win, _: [f32; 4], _: &mut rune::Tx| {
+        let given = {
+            let Ok(mut hub) = win.hub.try_borrow_mut() else {
+                return;
+            };
+            let thread = hub.model.wire.threads.get_mut(&id);
+            thread.and_then(|t| Some((t.prefill.take()?, std::mem::take(&mut t.improve))))
+        };
+        let Some((words, improve)) = given else {
+            return;
+        };
+        super::put(win, pane, words);
+        if improve {
+            submitted(win, pane);
+        }
+    };
+    let key = format!("{key}.composer.handed");
+    Some(el().key(key).size(0.0, 0.0).on_layout_tx(give))
 }
 
 /// Puts the rewrite in the box once Yi answers for the draft still waiting; drawn only then.
@@ -288,32 +319,51 @@ pub(super) fn arrived(
     Some(el().key(key).size(0.0, 0.0).on_layout_tx(take))
 }
 
-/// The control's line under the box: the lengths to pick from, or where the draft is.
+/// The control's line under the box: the lengths to pick from, or where the draft is, with
+/// the way back to the typed words a press as well as Esc.
 pub(super) fn marker(
-    tokens: &Tokens,
-    key: &str,
-    pane: PaneId,
+    (tokens, key, pane): (&Tokens, &str, PaneId),
     kept: Option<&Control>,
-    thread: Option<&Thread>,
+    now: Option<RewriteLength>,
     held: &str,
+    fresh: bool,
 ) -> Option<El> {
-    let now = Control::position(thread?)?;
     let blank = Control::default();
     let kept = kept.unwrap_or(&blank);
     let dim = |words: String| text(words).font(META).color(colour(tokens.faint));
     let key = format!("{key}.composer.rewrite");
-    let said = match (&kept.phase, kept.kind(held)) {
-        (_, Kind::Rewriting) => "improving… · esc keeps your words".to_owned(),
-        (_, Kind::Proposed) => "improved · enter sends · esc restores".to_owned(),
-        (Phase::AsTyped { why: Some(why), .. }, Kind::AsTyped) => {
-            format!(
-                "no rewrite: {} · enter sends your draft as typed",
-                line(why, 120)
-            )
+    let touch = HIT.of(tokens) > 0.0;
+    let back = |words: &'static str| {
+        text(words)
+            .key(format!("{key}.back"))
+            .role("button")
+            .font(META)
+            .color(colour(tokens.accent))
+            .cursor(Cursor::Pointer)
+            .on_press(move |win: &mut Win| {
+                take(win, pane, Event::Escape);
+            })
+    };
+    let (said, back) = match (&kept.phase, kept.kind(held)) {
+        (_, Kind::Rewriting) if touch => ("Improving…".to_owned(), Some(back("Keep my words"))),
+        (_, Kind::Rewriting) => ("improving…".to_owned(), Some(back("esc keeps your words"))),
+        (_, Kind::Proposed) if touch => ("Improved".to_owned(), Some(back("Undo"))),
+        (_, Kind::Proposed) => {
+            let said = "improved · enter sends".to_owned();
+            (said, Some(back("esc restores")))
         }
-        (_, Kind::AsTyped) => "as typed · enter sends".to_owned(),
+        (Phase::AsTyped { why: Some(why), .. }, Kind::AsTyped) if touch => {
+            (format!("Not improved: {}", line(why, 120)), None)
+        }
+        (Phase::AsTyped { why: Some(why), .. }, Kind::AsTyped) => {
+            let why = line(why, 120);
+            let said = format!("no rewrite: {why} · enter sends your draft as typed");
+            (said, None)
+        }
+        (_, Kind::AsTyped) if touch => return None,
+        (_, Kind::AsTyped) => ("as typed · enter sends".to_owned(), None),
         // A phone picks the length from the plus menu: an idle draft draws no line.
-        (_, Kind::Draft) if HIT.of(tokens) > 0.0 => return None,
+        (_, Kind::Draft) if touch => return None,
         (_, Kind::Draft) => {
             let slots: Vec<El> = ORDER
                 .iter()
@@ -332,32 +382,39 @@ pub(super) fn marker(
                         .color(colour(ink))
                         .cursor(Cursor::Pointer)
                         .label(format!("Rewrite {}", label(slot)))
-                        .on_press(move |win: &mut Win| pick(win, pane, slot))
+                        .on_press(move |win: &mut Win| match fresh {
+                            true => pick_new(win, slot),
+                            false => set_pick(win, pane, slot),
+                        })
                 })
                 .collect();
             let lead = dim("improve:".to_owned());
-            // A finger's theme has no ⌘ to press: its lengths are tapped.
-            let hint = (HIT.of(tokens) == 0.0).then(|| dim("⌘I".to_owned()));
-            return Some(
-                row()
-                    .key(key)
-                    .gap(6.0)
-                    .children([lead])
-                    .children(slots)
-                    .children(hint),
-            );
+            let hint = (!fresh).then(|| dim("⌘I".to_owned()));
+            let line = row().key(key).gap(6.0);
+            return Some(line.child(lead).children(slots).children(hint));
         }
     };
-    Some(row().key(key).child(dim(said)))
+    Some(row().key(key).gap(8.0).child(dim(said)).children(back))
+}
+
+/// The position the control shows: the thread's own, or New chat's for the thread it will make.
+pub(crate) fn position(
+    wire: &Wire,
+    thread: Option<&Thread>,
+    fresh: bool,
+) -> Option<Option<RewriteLength>> {
+    match fresh {
+        true => wire.improving(),
+        false => thread.and_then(Control::position),
+    }
 }
 
 /// The plus menu's Improve rows on a phone, `improve=<length>`, the length in use checked; none
 /// without a rewriter model.
-pub(super) fn items(thread: Option<&Thread>) -> Vec<rune::PopupItem> {
-    let Some(position) = thread.and_then(Control::position) else {
+pub(super) fn items(position: Option<Option<RewriteLength>>) -> Vec<rune::PopupItem> {
+    let Some(now) = position else {
         return Vec::new();
     };
-    let now = position;
     let title = |slot| crate::logs::desc::capitalised(label(slot));
     let item = |slot| {
         let id = format!("improve={}", label(slot));
@@ -366,15 +423,24 @@ pub(super) fn items(thread: Option<&Thread>) -> Vec<rune::PopupItem> {
     ORDER.iter().map(|slot| item(*slot)).collect()
 }
 
-/// The length the plus menu's `improve=<length>` row picked.
-pub(super) fn picked(win: &mut Win, pane: PaneId, id: &str) -> bool {
+/// The length the plus menu's `improve=<length>` row picked, on the thread or for New chat's.
+pub(super) fn picked(win: &mut Win, pane: PaneId, fresh: bool, id: &str) -> bool {
     let named = id.strip_prefix("improve=");
     let slot = ORDER.into_iter().find(|slot| named == Some(label(*slot)));
-    slot.map(|slot| pick(win, pane, slot)).is_some()
+    let Some(slot) = slot else {
+        return false;
+    };
+    match fresh {
+        true => pick_new(win, slot),
+        false => set_pick(win, pane, slot),
+    }
+    true
 }
 
-fn pick(win: &mut Win, pane: PaneId, slot: Option<RewriteLength>) {
-    set_pick(win, pane, slot);
+fn pick_new(win: &mut Win, slot: Option<RewriteLength>) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        hub.model.wire.improve = Some(slot);
+    }
 }
 
 /// Writes the pick on the thread (so a rebuilt pane keeps it) and tells the session a length.
@@ -482,7 +548,6 @@ mod tests {
         ];
         assert_eq!(seen, want);
         c.step(Event::Enter, "fix it", true, true);
-        assert!(!c.cyclable("fix it"), "fixed while a rewrite runs");
-        assert!(!c.cyclable("fix it"), "fixed while a rewrite runs");
+        assert_eq!(c.kind("fix it"), Kind::Rewriting, "fixed while it runs");
     }
 }

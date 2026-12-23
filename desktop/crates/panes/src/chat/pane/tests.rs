@@ -1348,6 +1348,39 @@ fn a_thought_in_an_earlier_turn_opens_on_a_press() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// Dies with reasoning that is a folded line from its first word: the newest of it must be read
+/// as it comes, in a window that never pushes the chat away, then fold to one line with its time.
+#[test]
+fn a_thought_is_read_as_it_is_reasoned_and_folds_once_the_answer_starts()
+-> Result<(), Box<dyn Error>> {
+    let live = "chat-0.message.0.thought.0.live";
+    let end = "Write the answer now, mark todos done.";
+    for width in [390.0, 480.0] {
+        let rt = draw(scenes::thinking, (width, 900.0))?;
+        let all = rt.elements();
+        assert!(has(&all, "Thinking · 12 s · 2.9K chars"), "its measure");
+        let read = inside(&all, live)?;
+        assert!(read.contains(end), "its newest words: {read:?}");
+        let at = |key: &str| {
+            let of = all.iter().find(|e| e.key.as_deref() == Some(key));
+            of.map(|e| e.rect).ok_or_else(|| format!("no {key}"))
+        };
+        let (words, window) = (at(live)?, at("chat-0.message.0.thought.0.window")?);
+        assert!(window[3] < 200.0, "a window, not the whole: {window:?}");
+        let (last, bottom) = (words[1] + words[3], window[1] + window[3]);
+        assert!((last - bottom).abs() < 1.0, "it ends on the newest line");
+    }
+    let rt = draw(scenes::thinking_over, (480.0, 900.0))?;
+    let all = rt.elements();
+    assert!(
+        has(&all, "Thought · 12 s · 2.9K chars"),
+        "folded, with its time"
+    );
+    assert!(!has(&all, end), "folded");
+    assert!(has(&all, "There are 53."), "the answer is under it");
+    Ok(())
+}
+
 #[test]
 fn a_press_opens_a_long_thought_whole_in_place_and_a_second_folds_it() -> Result<(), Box<dyn Error>>
 {

@@ -24,6 +24,7 @@ use yi_desktop::root;
 type Check = Result<(), Box<dyn Error>>;
 
 const FRAME: f64 = 1.0 / 120.0;
+const PHONE: (f32, f32) = (390.0, 844.0);
 
 fn window(lines: &str) -> Result<Runtime<Win>, Box<dyn Error>> {
     let win = fresh()?;
@@ -225,6 +226,114 @@ fn a_turn_of_many_tool_calls_with_life_sized_outputs() -> Check {
     println!("\nbudget scroll_long_turn_ms {scrolled:.3}");
     println!("\nbudget type_long_turn_ms {typed:.3}");
     println!("\nbudget stream_long_turn_ms {streamed:.3}");
+    Ok(())
+}
+
+/// A long night's work in one turn: what a frame costs must not follow how much was done.
+#[test]
+fn a_turn_of_a_thousand_tool_calls() -> Check {
+    let (lines, seq) = tool_lines(400);
+    let mut rt = window(&lines)?;
+    scroll("scroll_thousand", &mut rt);
+    typing("type_thousand", &mut rt)?;
+    flip("flip_thousand", &mut rt);
+    hover("hover_thousand", &mut rt);
+    stream_into("stream_thousand", &mut rt, seq, 9_000);
+    Ok(())
+}
+
+/// The same conversations on a phone's glass, where every turn is drawn open.
+#[test]
+fn a_phone_scrolls_back_through_a_long_thread() -> Check {
+    for (what, (lines, seq, message)) in [
+        ("answers", answers(60, 40)),
+        ("tools", {
+            let (lines, seq) = tool_lines(100);
+            (lines, seq, 9_000)
+        }),
+    ] {
+        let win = fresh()?;
+        feed(&win, &lines)?;
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            root::blank(&mut hub, root::MAIN);
+            hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
+            hub.model.wire.served = Some(PaneKind::WIRED.to_vec());
+            hub.stage = yd_ui::pane::Stage::View(yd_panes::compact::view);
+            yd_ui::grid_view::view::narrow::set(&mut hub, root::MAIN, true);
+        }
+        let mut rt = Runtime::new(win, root::view, PHONE, Env::new(true, 1.0));
+        rt.poll = Some(root::poll);
+        rt.on_key = Some(root::on_key);
+        for _ in 0..30 {
+            rt.frame(FRAME);
+        }
+        let mut frames = Vec::new();
+        for _ in 0..600 {
+            // A hard flick: a phone's height every seven frames.
+            rt.wheel_xy(PHONE.0 * 0.5, PHONE.1 * 0.5, 0.0, 120.0);
+            frames.push(timed(&mut rt, FRAME));
+        }
+        report(&format!("phone_scroll_{what}"), frames);
+        rt.wheel_xy(PHONE.0 * 0.5, PHONE.1 * 0.5, 0.0, -1_000_000.0);
+        rt.frame(FRAME);
+        typing(&format!("phone_type_{what}"), &mut rt)?;
+        stream_into(&format!("phone_stream_{what}"), &mut rt, seq, message);
+    }
+    Ok(())
+}
+
+/// Incident: a provider's burst was drawn whole in one frame, twenty words and two lines at a
+/// time. Holds the most words one frame adds and the most points it moves what is being read.
+#[test]
+fn a_burst_of_words_is_paced_out_and_moves_the_page_smoothly() -> Check {
+    let (lines, mut seq, message) = answers(3, 2);
+    let mut rt = window(&lines)?;
+    let message = message.saturating_add(1);
+    let mut send = |rt: &mut Runtime<Win>, at: usize, words: &str| {
+        seq = seq.saturating_add(1);
+        let line = line(at, message, seq, words);
+        rt.update(move |win: &mut Win, _| {
+            let _ = feed(win, &line);
+        });
+    };
+    send(&mut rt, 17, "");
+    send(&mut rt, 18, "");
+    let reply = ANSWER.repeat(2);
+    let letters: Vec<char> = reply.chars().collect();
+    let mut bursts = letters.chunks(120);
+    let shown = |rt: &Runtime<Win>| {
+        let all = rt.elements();
+        let answers = |e: &&rune::ElementInfo| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.ends_with(".answer") && !e.exiting
+        };
+        let of = |e: &rune::ElementInfo| (e.label.clone().unwrap_or_default().len(), e.rect[1]);
+        all.iter().rfind(answers).map(of).unwrap_or_default()
+    };
+    let (mut words, mut moves, mut still) = (0, 0.0_f32, 0);
+    let mut was = shown(&rt);
+    for frame in 0..960 {
+        if frame % 48 == 0
+            && let Some(burst) = bursts.next()
+        {
+            send(&mut rt, 19, &burst.iter().collect::<String>());
+        }
+        rt.frame(FRAME);
+        let now = shown(&rt);
+        if frame > 96 {
+            words = words.max(now.0.saturating_sub(was.0));
+            moves = moves.max((now.1 - was.1).abs());
+            still += usize::from(now == was);
+        }
+        was = now;
+    }
+    println!("\nfeel burst most_bytes={words} most_points={moves:.1} still={still}/863");
+    assert!(
+        words <= 40,
+        "one frame drew {words} bytes of a burst at once"
+    );
+    assert!(moves <= 6.0, "one frame moved the page {moves} points");
     Ok(())
 }
 

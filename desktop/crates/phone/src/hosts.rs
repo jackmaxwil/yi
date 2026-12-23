@@ -638,36 +638,38 @@ pub fn bar(win: &Win, hub: &Hub) -> El {
         .on_press(|win: &mut Win| show(win, Screen::List))
 }
 
-/// The joined host, or Hosts before one is, as a top row's trailing item: a screen, the name,
-/// and a dot while the link is up. It opens Hosts.
+/// Whether the chip is drawn away from the session list: the link dropped, or no host is joined.
+pub(crate) fn wanted(win: &Win, hub: &Hub) -> bool {
+    match hub.model.wire.link {
+        state::Link::Up { .. } => false,
+        state::Link::Down { .. } => true,
+        state::Link::Starting => joined(win).is_none(),
+    }
+}
+
+/// The joined host as a computer and its link's dot, which opens Hosts; its name is spoken.
 pub fn chip(win: &Win, hub: &Hub) -> El {
     let tokens = &hub.model.tokens;
     let joined = held(win).and_then(|state| state.joined.as_deref());
-    let up = matches!(hub.model.wire.link, state::Link::Up { .. });
     let said = joined.unwrap_or("Hosts");
-    let label = match up {
-        true => format!("{said}, connected: open Hosts"),
-        false => format!("{said}: open Hosts"),
+    let (label, ink) = match hub.model.wire.link {
+        state::Link::Up { .. } => (format!("{said}, connected: open Hosts"), tokens.ok),
+        state::Link::Starting => (format!("{said}: open Hosts"), tokens.faint),
+        state::Link::Down { .. } => (format!("{said}, not connected: open Hosts"), tokens.bad),
     };
-    let dot = el().size(6.0, 6.0).radius(3.0).fill(colour(tokens.ok));
+    let dot = el().size(6.0, 6.0).radius(3.0).fill(colour(ink));
+    let side = yd_ui::theme::scale::HIT.of(tokens);
     row()
         .key("phone.hosts.open")
         .role("button")
         .label(label)
-        .h(yd_ui::theme::scale::HIT.of(tokens))
-        .px(8.0)
-        .gap(5.0)
-        .center_y()
+        .size(side, side)
+        .center()
         .cursor(Cursor::Pointer)
-        .child(glyph(&MONITOR, 13.0, tokens.dim))
         .child(
-            text(said.to_owned())
-                .font(META)
-                .color(colour(tokens.dim))
-                .truncate()
-                .max_w(120.0),
+            el().child(glyph(&MONITOR, 17.0, tokens.dim))
+                .child(dot.absolute(14.0, -1.0)),
         )
-        .children(up.then_some(dot))
         .on_press(|win: &mut Win| show(win, Screen::List))
 }
 

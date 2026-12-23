@@ -202,6 +202,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let shown = yd_ui::shown::sync(win);
     let rested = yd_panes::has::tell(win, tx);
     let orbed = yd_panes::chat::orb::tick(win, tx);
+    let written = yd_panes::chat::pace::tick(win, tx);
     let told = notify::poll(win);
     let hover = yd_ui::code::state::tick(win, tx);
     let followed = yd_panes::lsp::marks::follow(win, tx);
@@ -228,7 +229,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         start::share(win, tx);
     }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
-    let heard = heard || pointed || edited || orbed;
+    let heard = heard || pointed || edited || orbed || written;
     heard || themed || scripted || bound || asked || watched
 }
 

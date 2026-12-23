@@ -13,8 +13,8 @@ use crate::model::Model;
 use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
-    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, OPEN, PAIR_SQUARE, PIN, PROMPT, REWIND,
-    SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
+    CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, NEW_IMPROVED, OPEN, PAIR_SQUARE, PIN,
+    PROMPT, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -272,6 +272,35 @@ fn answer(name: &str, row: usize, id: &Value) -> Result<WireEvent, Box<dyn std::
     let (_, mut frame) = rows(name)?.into_iter().nth(row).ok_or("no row")?;
     frame["id"] = id.clone();
     Ok(WireEvent::Line(frame.to_string()))
+}
+
+/// Dies with New chat's words sent as typed though Improve is on: the box they were written in
+/// has no thread to rewrite for, so the chat they make must hold them and ask.
+#[test]
+fn a_new_chats_words_wait_in_its_box_to_be_improved_when_it_has_a_rewriter() -> Check {
+    for (rewriter, off, prompts, held) in [
+        ("medium", false, 0, Some("hello")),
+        ("medium", true, 1, None),
+        ("none", false, 1, None),
+    ] {
+        let mut model = Model::default();
+        model.wire.improve = off.then_some(None);
+        let place = address(Kind::Place, "$OTHER")?;
+        let asked = sent(&run(&mut model, NEW_IMPROVED, place, Some("hello")))?;
+        let id = asked.first().map(|frame| frame["id"].clone());
+        let (_, mut made) = rows("turn.jsonl")?.into_iter().nth(3).ok_or("no row")?;
+        made["id"] = id.ok_or("nothing sent")?;
+        // What a server with a rewriter model says of the thread it makes.
+        made["result"]["_meta"]["yi"]["rewriter"] = Value::from(rewriter);
+        let effects = step(&mut model, Msg::Wire(WireEvent::Line(made.to_string())));
+        let said = sent(&effects)?;
+        let said = said.iter().filter(|f| f["method"] == "session/prompt");
+        assert_eq!(said.count(), prompts, "{rewriter}");
+        let thread = model.wire.threads.values().next().ok_or("no thread")?;
+        assert_eq!(thread.prefill.as_deref(), held, "{rewriter}");
+        assert_eq!(thread.improve, held.is_some(), "{rewriter}");
+    }
+    Ok(())
 }
 
 #[test]

@@ -24,7 +24,9 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
-use crate::chat::messages::{Block as Part, clean, clock, line, model_name, thought, unlisted};
+use crate::chat::messages::{
+    Block as Part, clean, clock, line, model_name, thinking, thought, unlisted,
+};
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
@@ -467,13 +469,17 @@ impl Page<'_> {
             if let Part::Thinking(words) = block {
                 let id = CallId::new(format!("thought.{at}.{n}"));
                 let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
+                if message.thinks(n, said.blocks.len()) {
+                    out.extend(thinking(self.tokens(), &key, words, message.thought(n)));
+                    continue;
+                }
                 let open = opened.contains(&id);
                 let rows = thought(
                     self.tokens(),
                     self.hover.pane,
                     (&key, id),
                     words,
-                    open,
+                    (open, message.thought(n)),
                     READ_SMALL,
                 );
                 out.extend(rows);
@@ -685,6 +691,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         hint: "Reply, or ask for a change to any section",
         stopping: crate::chat::composer::stopping(pane, thread),
         rewrite: pane.state(),
+        improve: crate::chat::composer::rewrite::position(&model.wire, Some(thread), false),
         search: crate::chat::composer::history::line(pane),
         unattached: None,
         form: Form::Reading { gap: 10.0 },

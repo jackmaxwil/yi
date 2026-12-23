@@ -27,6 +27,7 @@ use super::*;
 mod all;
 mod far;
 mod folders;
+mod list;
 mod saved;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -388,7 +389,7 @@ fn stop_cancels_the_turn_and_answers_its_ask_cancelled() -> Check {
 }
 
 /// Dies with the app opening on the list, as it did: New chat shows first, the list is one press
-/// or one swipe from the left edge away, and the list's New row comes back to New chat.
+/// or one swipe from the left edge away, and All's New chat comes back to it.
 #[test]
 fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check {
     let mut phone = Phone::bare()?;
@@ -400,12 +401,10 @@ fn the_phone_opens_on_new_chat_with_the_list_a_press_or_a_swipe_away() -> Check 
     );
     phone.press("phone.back")?;
     phone.rect("narrow.threads")?;
-    assert!(
-        phone.rect("new-chat.composer.input").is_err(),
-        "back is the list"
-    );
-    phone.press("shell.new")?;
-    phone.rect("new-chat.composer.input")?;
+    assert!(phone.rect("phone.back").is_err(), "back is the list");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.new")?;
+    phone.rect("phone.back")?;
 
     // One finger in from the left edge, as the narrow view's own swipe tests draw it.
     use rune::TouchPhase::{Ended, Moved, Started};
@@ -567,19 +566,18 @@ fn the_bar_under_new_chat_opens_what_it_names() -> Check {
     Ok(())
 }
 
-/// Dies with no way back to New chat once a conversation is open: the list's New row sat past
-/// its last session, and the bar's Chat went back to the conversation.
+/// Dies with no way back to New chat once a conversation is open: the list has the box a new
+/// chat is typed in, and All has the page.
 #[test]
-fn new_chat_is_one_press_from_the_lists_header_and_from_all() -> Check {
+fn a_new_chat_is_one_press_from_the_list_and_from_all() -> Check {
     let mut phone = opened(ALLOWED, THREAD)?;
     phone.press("narrow.back")?;
-    phone.press("narrow.threads.new")?;
+    phone.rect("narrow.threads")?;
     phone.rect("new-chat.composer.input")?;
-    phone.press("phone.back")?;
     phone.press(&format!("shell.thread.{THREAD}.sidebar-row"))?;
     phone.press("narrow.bar.all")?;
     phone.press("narrow.all.new")?;
-    phone.rect("new-chat.composer.input")?;
+    phone.rect("phone.back")?;
     Ok(())
 }
 

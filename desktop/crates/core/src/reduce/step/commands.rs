@@ -18,6 +18,9 @@ use crate::wire::request::{self, Request, RequestId};
 
 /// A new thread in the folder a `place` address names; the text, if any, is its first prompt.
 pub const NEW: CommandId = CommandId("thread.new");
+/// [`NEW`] whose words the thread's composer holds and has rewritten before they are sent; a
+/// server with no rewriter model is sent them at once.
+pub const NEW_IMPROVED: CommandId = CommandId("thread.new-improved");
 /// Aimed at a project's `place`: the next new thread there works in the checkout the text
 /// names, on its branch and with no checkout of its own; no text drops the pick.
 pub const CHECKOUT: CommandId = CommandId("thread.checkout");
@@ -175,7 +178,7 @@ impl Wire {
     ) {
         let text = run.text.as_deref();
         match run.command {
-            NEW => {
+            NEW | NEW_IMPROVED => {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
                     let picked = self.checkout.take().filter(|(project, _)| project == cwd);
                     let params = match picked {
@@ -185,7 +188,7 @@ impl Wire {
                     let id = self.call(request::NEW, params, at, out);
                     let first = text.map(|text| blocks(text, attached)).unwrap_or_default();
                     let set = std::mem::take(&mut self.starting);
-                    self.first_prompt(&id, first, set);
+                    self.first_prompt(&id, (first, run.command == NEW_IMPROVED), set);
                 }
             }
             CHECKOUT => {
@@ -431,14 +434,20 @@ impl Wire {
     }
 
     /// Remembers the options and prompt a new thread is given as soon as the server made it.
-    fn first_prompt(&mut self, id: &RequestId, first: Vec<Value>, set: Vec<(String, String)>) {
+    fn first_prompt(
+        &mut self,
+        id: &RequestId,
+        first: (Vec<Value>, bool),
+        set: Vec<(String, String)>,
+    ) {
         if let Some(Asked::New {
             first: slot,
+            improve,
             set: options,
             ..
         }) = self.pending.get_mut(id).map(|pending| &mut pending.asked)
         {
-            (*slot, *options) = (first, set);
+            ((*slot, *improve), *options) = (first, set);
         }
     }
 }

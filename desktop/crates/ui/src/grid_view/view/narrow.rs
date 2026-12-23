@@ -29,6 +29,8 @@ pub struct One {
     pub screen: Screen,
     /// The recent sessions are listed under the top row, to switch to one in place.
     pub switching: bool,
+    /// The thread list's search field is open.
+    pub finding: bool,
     /// The safe area and keyboard a scene poses for a picture: top, right, bottom, left, then
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,

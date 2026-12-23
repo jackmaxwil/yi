@@ -109,6 +109,24 @@ fn the_tree_moves_filters_and_searches_as_the_terminal_does() -> Result<(), Box<
     Ok(())
 }
 
+/// Dies with the prompt a rewind left out lost: the box it is to be written again in stayed empty.
+#[test]
+fn the_prompt_a_rewind_left_out_is_put_back_in_the_box() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(tree::rewound, (336.0, 750.0))?;
+    rt.update(|win: &mut Win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            for thread in hub.model.wire.threads.values_mut() {
+                thread.prefill = Some("second question".to_owned());
+            }
+        }
+    });
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+    assert_eq!(words(&rt, "chat-0.composer.input")?, "second question");
+    Ok(())
+}
+
 #[test]
 fn a_typed_tree_command_opens_the_tree_and_hands_it_the_keys() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(tree::rewound, (336.0, 750.0))?;

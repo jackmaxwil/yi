@@ -81,6 +81,8 @@ pub struct Message {
     /// When it was whole; none while it streams.
     pub done: Option<Millis>,
     pub body: Body,
+    /// When each of its blocks of reasoning seen live began and last grew, by its place.
+    pub thoughts: BTreeMap<usize, (Millis, Millis)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +132,17 @@ impl CallId {
 }
 
 impl Message {
+    /// How long its block `at` reasoned; none for one no stream of this app's brought.
+    pub fn thought(&self, at: usize) -> Option<Millis> {
+        let (from, to) = self.thoughts.get(&at)?;
+        Some(Millis(to.0.saturating_sub(from.0)))
+    }
+
+    /// Whether its block `at` of `blocks` is still being reasoned: the newest of an open message.
+    pub fn thinks(&self, at: usize, blocks: usize) -> bool {
+        self.done.is_none() && at.saturating_add(1) == blocks
+    }
+
     /// The bytes of the words it draws, which a pane's byte budget counts: read without building
     /// what would be drawn, so a cap costs no more than what it keeps.
     pub fn bytes(&self) -> usize {
@@ -507,7 +520,7 @@ impl Transcript {
             AgentEvent::MessageStart { message } => self.start(message, at),
             AgentEvent::MessageUpdate {
                 assistant_message_event,
-            } => self.grow(&assistant_message_event),
+            } => self.grow(&assistant_message_event, at),
             AgentEvent::MessageEnd { message } => self.end(message, at),
             AgentEvent::ToolExecutionStart {
                 tool_call_id,
@@ -630,19 +643,26 @@ impl Transcript {
             at,
             done: None,
             body: Body::Message(Box::new(message)),
+            thoughts: BTreeMap::new(),
         });
         self.trim();
     }
 
-    fn grow(&mut self, event: &AssistantMessageEvent) {
+    fn grow(&mut self, event: &AssistantMessageEvent, at: Millis) {
         let Some(Message {
             done: None,
             body: Body::Message(message),
+            thoughts,
             ..
         }) = self.messages.last_mut()
         else {
             return;
         };
+        if let AssistantMessageEvent::ThinkingStart { content_index, .. }
+        | AssistantMessageEvent::ThinkingDelta { content_index, .. } = event
+        {
+            thoughts.entry(*content_index).or_insert((at, at)).1 = at;
+        }
         // The final reply is written in this call: its words are read as they come.
         if let AssistantMessageEvent::ToolCallDelta {
             content_index,
@@ -913,6 +933,7 @@ impl Transcript {
                     at,
                     done: Some(at),
                     body,
+                    thoughts: BTreeMap::new(),
                 };
                 self.messages.insert(unstored, stored);
                 self.trim();
@@ -934,15 +955,16 @@ impl Transcript {
             .into_iter()
             .filter_map(|entry| self.absorb(entry, false))
             .collect();
-        let seen: BTreeMap<&EntryId, (Millis, Option<Millis>)> = old
+        let seen: BTreeMap<&EntryId, &Message> = old
             .messages
             .iter()
-            .filter_map(|message| Some((message.entry.as_ref()?, (message.at, message.done))))
+            .filter_map(|message| Some((message.entry.as_ref()?, message)))
             .collect();
         for message in &mut self.messages {
             let stamps = message.entry.as_ref().and_then(|entry| seen.get(entry));
-            if let Some((at, done)) = stamps {
-                (message.at, message.done) = (*at, *done);
+            if let Some(was) = stamps {
+                (message.at, message.done) = (was.at, was.done);
+                message.thoughts.clone_from(&was.thoughts);
             }
         }
         self.ends = old.ends;
@@ -1021,6 +1043,7 @@ mod tests {
             at: Millis(0),
             done: None,
             body: super::Body::Message(Box::new(message)),
+            thoughts: super::BTreeMap::new(),
         };
         let spent = of(serde_json::from_str(ANSWER)?).spent();
         let spent = spent.ok_or("an answer has usage")?;

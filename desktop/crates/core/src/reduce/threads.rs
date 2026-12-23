@@ -112,6 +112,8 @@ pub struct Thread {
     /// Words to put back in the composer: a prompt a rewind or a fork left out, or one the
     /// server never took.
     pub prefill: Option<String>,
+    /// `prefill` is New chat's draft, to be rewritten as soon as the composer holds it.
+    pub improve: bool,
     pub workdir: Option<Workdir>,
     /// The model, effort and mode options, each with its choices and its value.
     pub options: Vec<AcpConfigOption>,
@@ -196,6 +198,7 @@ impl Thread {
             born: None,
             forked_from: None,
             prefill: None,
+            improve: false,
             workdir: None,
             options: Vec::new(),
             usage: Usage::default(),

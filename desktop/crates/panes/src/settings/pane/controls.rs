@@ -55,10 +55,10 @@ pub(super) fn model_name(setting: &Setting, models: &[(String, String)]) -> Opti
     Some(crate::chat::messages::short(name).to_owned())
 }
 
-/// The value as a person reads it: a model by its name, folders by their last part, panels by
-/// their titles, a count by what it counts. Ids, paths and raw lists are a file's words.
+/// The value as a person reads it: a model by its name, folders by their last part, a
+/// count by what it counts. Ids, paths and raw lists are a file's words.
 fn said(setting: &Setting, models: &[(String, String)]) -> String {
-    use yd_core::settings::store::{FOLDED, PROJECTS, bar::BAR};
+    use yd_core::settings::store::{FOLDED, PROJECTS};
     let last = |path: &str| crate::thread_list::project(path).to_owned();
     if let Some(name) = model_name(setting, models) {
         return name;
@@ -66,13 +66,6 @@ fn said(setting: &Setting, models: &[(String, String)]) -> String {
     let names = || listed(setting).unwrap_or_default().into_iter();
     match (setting.key.as_str(), setting.effective()) {
         (_, Some(SettingValue::Text(id))) if setting.control == Control::Model => last(id),
-        (BAR, Some(SettingValue::Json(_))) => {
-            let title = |slug: String| match PaneKind::from_slug(&slug) {
-                Some(kind) => kind.title().to_owned(),
-                None => slug,
-            };
-            few(names().map(title).collect())
-        }
         (PROJECTS | FOLDED, Some(SettingValue::Json(_))) => {
             // A Yi checkout's folder is a number under its lanes, which names nothing.
             let read = |name: String| match name.chars().all(|c| c.is_ascii_digit()) {
@@ -299,7 +292,7 @@ mod tests {
     use std::borrow::Cow;
 
     use yd_core::settings::schema::{Control, Setting, SettingValue};
-    use yd_core::settings::store::{FOLDED_ROW, PROJECTS_ROW, bar::BAR_ROW};
+    use yd_core::settings::store::{FOLDED_ROW, PROJECTS_ROW};
 
     use super::said;
 
@@ -314,7 +307,7 @@ mod tests {
         SettingValue::Json(Cow::Borrowed(raw))
     }
 
-    /// Dies with `[["settings",42]]`, a whole path, a lane's "30", a model's raw id or "5 set" on
+    /// Dies with a whole path, a lane's "30", a model's raw id or "5 set" on
     /// a row: the phone's changed settings showed each, and a row says what a person reads.
     #[test]
     fn a_rows_value_reads_as_words() {
@@ -322,8 +315,6 @@ mod tests {
             "openrouter/deepseek/deepseek-v4.1-flash-1017".to_owned(),
             "DeepSeek V4.1 Flash 1017".to_owned(),
         )];
-        let bar = set(BAR_ROW, json(r#"[["settings",42],null]"#));
-        assert_eq!(said(&bar, &models), "Settings");
         let recent = r#"["/Users/ana/Development/yi","/Users/ana/legios","/w/a","/w/b","/w/c"]"#;
         let projects = set(PROJECTS_ROW, json(recent));
         assert_eq!(said(&projects, &models), "yi, legios, +3");
@@ -332,7 +323,7 @@ mod tests {
         let model = Setting {
             control: Control::Model,
             ..set(
-                BAR_ROW,
+                FOLDED_ROW,
                 SettingValue::Text(Cow::Borrowed(
                     "openrouter/deepseek/deepseek-v4.1-flash-1017",
                 )),
@@ -343,7 +334,7 @@ mod tests {
         let recent_models = Setting {
             key: yd_core::ids::SettingKey::fixed("models.recent"),
             control: Control::Other(Cow::Borrowed("list")),
-            ..set(BAR_ROW, SettingValue::Number(5.0))
+            ..set(FOLDED_ROW, SettingValue::Number(5.0))
         };
         assert_eq!(said(&recent_models, &models), "5 models");
     }

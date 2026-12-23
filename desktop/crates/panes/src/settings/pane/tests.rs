@@ -549,9 +549,9 @@ fn a_plugin_row_installs_in_one_press_and_a_removal_asks_before_it_sends() -> Ch
 }
 
 /// Dies with a group's line reading "openrouter/deepseek/deepseek-v4.1-flash" and "on · on": a
-/// model is named as the server names it, short, and switches are counted.
+/// model is named as the server names it, short, and any other value is left to its own row.
 #[test]
-fn a_groups_line_names_its_model_and_counts_its_switches() {
+fn a_groups_line_names_its_model_and_no_unclear_value() {
     use std::borrow::Cow;
     use yd_core::ids::SettingKey;
     use yd_core::settings::schema::{Control, Setting, Store};
@@ -574,21 +574,10 @@ fn a_groups_line_names_its_model_and_counts_its_switches() {
     )];
     let said = super::groups::says(&picked, "Models", &models);
     assert_eq!(said, "DeepSeek V4.1 Flash");
-    let switches = [
-        row("a", Control::Toggle, SettingValue::Flag(true)),
-        row("b", Control::Toggle, SettingValue::Flag(false)),
-        row("c", Control::Toggle, SettingValue::Flag(true)),
-    ];
-    assert_eq!(super::groups::says(&switches, "Models", &[]), "2 of 3 on");
     let choices = || Control::Select(Cow::Borrowed(&[]));
-    let twice = [
-        row("x", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
-        row("y", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
-        Setting {
-            value: None,
-            ..row("z", choices(), SettingValue::Flag(true))
-        },
+    let unclear = [
+        row("a", Control::Toggle, SettingValue::Flag(true)),
+        row("b", choices(), SettingValue::Text(Cow::Borrowed("moli"))),
     ];
-    let said = super::groups::says(&twice, "Models", &[]);
-    assert_eq!(said, "moli", "said once, an unset choice left out");
+    assert_eq!(super::groups::says(&unclear, "Models", &[]), "");
 }

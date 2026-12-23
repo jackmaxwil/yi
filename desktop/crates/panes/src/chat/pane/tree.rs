@@ -450,6 +450,10 @@ const PLANNED: &str = include_str!("../../../../../fixtures/wire/plan-tree.jsonl
 
 pub(crate) fn rewound(hub: &mut Hub) {
     let _ = yd_core::wire::replay::play(&mut hub.model, REWOUND);
+    // The reader cleared the prompt the rewind put back in the box.
+    for thread in hub.model.wire.threads.values_mut() {
+        thread.prefill = None;
+    }
 }
 
 fn opened(hub: &mut Hub, what: What) {

@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rune::{
     Cursor, El, FileDialogOptions, Icon, KeyEvent, PhotoPickerError, PhotoPickerOptions, PopupItem,
-    PopupMenu, TextEdit, TextStyle, Tx, auto_grow, col, el, row, spacer, text, text_input,
+    PopupMenu, TextEdit, TextStyle, Tx, col, el, row, spacer, text, text_input,
 };
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
@@ -16,7 +16,9 @@ use yd_core::feed::{FILES, Table};
 use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::{CANCEL, CHILD_ANSWER, NEW, PROMPT, SEND_QUEUED, SET_OPTION};
+use yd_core::reduce::step::commands::{
+    CANCEL, CHILD_ANSWER, NEW, NEW_IMPROVED, PROMPT, SEND_QUEUED, SET_OPTION,
+};
 use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
@@ -28,15 +30,14 @@ use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, LABEL, META, READ_PROSE, colour};
-use yd_ui::theme::scale::{
-    COMPOSER, COMPOSER_PANE, HIT, LINE_MENU, PRESS, RADIUS_BUTTON, RADIUS_COMPOSER, line_hit,
-};
+use yd_ui::theme::scale::{HIT, PRESS, RADIUS_BUTTON, line_hit};
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
 use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, chat_mut, shown};
 
+mod boxed;
 pub mod editor;
 pub(crate) mod history;
 mod image;
@@ -44,7 +45,7 @@ mod list;
 mod lists;
 mod options;
 mod paste;
-mod rewrite;
+pub(crate) mod rewrite;
 mod slash;
 mod suggest;
 
@@ -237,6 +238,13 @@ fn clear(win: &mut Win, pane: PaneId) {
     sync(win, pane);
 }
 
+/// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
+fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
+    if *to != Send::Prompt || !rewrite::submitted(win, pane) {
+        send(win, tx, pane, key, to);
+    }
+}
+
 /// Sends the draft: a prompt, which the server queues while a turn runs, or a new thread.
 /// With nothing written it sends the prompts a Stop held; a slash line is a command.
 fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
@@ -257,8 +265,11 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         (Send::Prompt, slash::Typed::Words(said)) => said.to_owned(),
         (Send::New(_) | Send::Answer(_), _) => words,
     };
+    let attached = win.hub.try_borrow().ok();
+    let attached = attached.is_some_and(|hub| !hub.model.attached.things.is_empty());
     let command = match to {
         Send::Prompt => PROMPT,
+        Send::New(_) if rewrite::eligible(&words, attached) => NEW_IMPROVED,
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
@@ -273,6 +284,8 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
     if let Send::New(folder) = to {
         crate::new_chat::view::record(win, folder);
         yd_ui::shown::sent(win, pane, run.text.clone().unwrap_or_default());
+        // Sent from a phone's session list, the chat it makes is what shows next.
+        yd_ui::grid_view::view::narrow::opened(win);
     }
     dispatch(win, Msg::Command(Route::Wire, run));
     // What was attached went with these words; it does not go with the next ones too.
@@ -709,7 +722,9 @@ fn choices(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool, which: &str) 
                 .map(|(id, name, on)| PopupItem::new(id, name).checked(on))
                 .collect()
         }
-        "improve" if HIT.of(&hub.model.tokens) > 0.0 => rewrite::items(thread),
+        "improve" if HIT.of(&hub.model.tokens) > 0.0 => {
+            rewrite::items(rewrite::position(&hub.model.wire, thread, fresh))
+        }
         "view" => match (fresh, hub.panes.get::<crate::chat::pane::Chat>(Some(pane))) {
             (false, Some(chat)) => View::ALL
                 .iter()
@@ -816,7 +831,7 @@ fn setting(win: &mut Win, tx: &mut Tx, pane: PaneId, anchor: &str, fresh: bool, 
 
 /// Carries out the plus menu's pick `picked`: an attachment, a view, a rewrite or an option.
 fn apply(win: &mut Win, tx: &mut Tx, pane: PaneId, fresh: bool, picked: Option<&str>) {
-    if picked.is_some_and(|id| rewrite::picked(win, pane, id)) {
+    if picked.is_some_and(|id| rewrite::picked(win, pane, fresh, id)) {
         return;
     }
     let view = picked
@@ -864,6 +879,8 @@ pub struct Composer<'a> {
     pub stopping: bool,
     /// The pane's rewrite control, where its box rewrites.
     pub rewrite: Option<&'a rewrite::Control>,
+    /// What its improve control stands at: [`rewrite::position`]; none draws no control.
+    pub improve: Option<Option<yd_core::reduce::threads::RewriteLength>>,
     /// The reverse-i-search line while one is open: [`history::line`].
     pub search: Option<String>,
     /// What became of the last image picked: [`Unattached`].
@@ -915,7 +932,7 @@ impl Composer<'_> {
             .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
                 image::take(win, pasted.image()) || paste::take(win, pane, pasted)
             })
-            .on_submit(move |win: &mut Win, tx: &mut Tx| send(win, tx, pane, &sent, &to))
+            .on_submit(move |win: &mut Win, tx: &mut Tx| submit(win, tx, pane, &sent, &to))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
                 yd_core::spans::key();
                 keys(win, tx, pane, &key, event, &keyed)
@@ -943,41 +960,7 @@ impl Composer<'_> {
             let said = said.key(format!("{}.composer.unattached", self.key));
             said.color(colour(tokens.faint)).wrap()
         });
-        let frame = col().key(format!("{}.composer", self.key)).w_full();
-        let frame = match self.form {
-            Form::Pane => frame
-                .pl(6.0)
-                .pr(5.0)
-                .py(4.0)
-                .radius(9.0)
-                .fill(colour(COMPOSER_PANE.of(tokens))),
-            Form::Reading { gap } => frame
-                .pt(11.0)
-                .px(12.0)
-                .pb(10.0)
-                .gap(gap)
-                .radius(RADIUS_COMPOSER.of(tokens))
-                .fill(colour(COMPOSER.of(tokens)))
-                .border(1.0, colour(LINE_MENU.of(tokens))),
-        };
-        let chips = match self.form {
-            Form::Pane => self.chips(),
-            Form::Reading { .. } => self.reading_chips(),
-        };
-        let boxed = match HIT.of(tokens) > 0.0 {
-            // A phone's row: the plus, the box and Send, on the box's last line as it grows.
-            true => frame.child(
-                row()
-                    .w_full()
-                    .items_end()
-                    .gap(4.0)
-                    .children(draft.focused.then(|| self.hide()))
-                    .child(self.plus())
-                    .child(auto_grow(field, 1, lines).grow(1.0).min_w(0.0))
-                    .child(self.button(22.0, HIT.of(tokens) / 2.0)),
-            ),
-            false => frame.child(auto_grow(field, 1, lines)).child(chips),
-        };
+        let boxed = self.boxed(field, lines, draft.focused);
         col()
             .w_full()
             .gap(4.0)
@@ -990,6 +973,7 @@ impl Composer<'_> {
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))
             .children(suggest::held(self.key, self.thread, &draft.text))
+            .children(self.handed(&draft.text))
             .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
             .child(boxed)
             .children(self.list_marker(draft))
@@ -1053,11 +1037,15 @@ impl Composer<'_> {
         suggest::line(self.thread, &self.send, draft).unwrap_or(self.hint)
     }
 
-    fn rewrite_marker(&self, draft: &str) -> Option<El> {
+    fn handed(&self, draft: &str) -> Option<El> {
         let ours = self.send == Send::Prompt;
-        let (key, kept) = (self.key, self.rewrite);
-        ours.then(|| rewrite::marker(self.tokens, key, self.pane, kept, self.thread, draft))
-            .flatten()
+        ours.then(|| rewrite::handed(self.key, self.pane, self.thread, draft))?
+    }
+
+    fn rewrite_marker(&self, draft: &str) -> Option<El> {
+        let place = (self.tokens, self.key, self.pane);
+        let fresh = matches!(self.send, Send::New(_));
+        rewrite::marker(place, self.rewrite, self.improve?, draft, fresh)
     }
 
     /// What a Stop left queued: it says so, and Send sends it.
@@ -1166,7 +1154,12 @@ impl Composer<'_> {
     fn button(&self, side: f32, radius: f32) -> El {
         let tokens = self.tokens;
         let pane = self.pane;
-        let running = self.running();
+        // A phone has no Return that sends: words written while a turn runs are sent by its one
+        // button, which stops the turn again once the box is empty.
+        let drafted = self
+            .draft
+            .is_some_and(|draft| !draft.text.trim().is_empty());
+        let running = self.running() && !(drafted && HIT.of(tokens) > 0.0);
         let face = if running {
             el().size(8.0, 8.0).radius(1.5).fill(colour(tokens.fg))
         } else {
@@ -1188,7 +1181,7 @@ impl Composer<'_> {
                 if running {
                     stop(win, pane)
                 } else {
-                    send(win, tx, pane, &key, &to)
+                    submit(win, tx, pane, &key, &to)
                 }
             })
     }

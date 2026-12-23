@@ -19,13 +19,15 @@ use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
 use yd_ui::grid_view::view::{grid, narrow};
 use yd_ui::kit::icons::{DOWN, glyph};
-use yd_ui::kit::status::dot_colour;
+use yd_ui::kit::status::{dot_colour, thread_dot};
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::menu::context::PIN_ICON;
 use yd_ui::shown::{chosen, fresh, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
-use yd_ui::theme::scale::{DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP};
+use yd_ui::theme::scale::{
+    DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP, soft_edges,
+};
 use yd_ui::win::{Hub, Win};
 
 pub static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
@@ -46,6 +48,13 @@ static LAST: Icon = Icon {
     view: 34.0,
     body: r#"<path d="M10 0V7q0 4 4 4h7" fill="none" stroke="currentColor" stroke-width="1.2"/>"#,
 };
+
+/// A fork's mark on a phone, whose rows have no gutter.
+static ELBOW: Icon = line_icon!("tree-elbow", r#"<path d="M8 4v7q0 4 4 4h7"/>"#);
+/// The words a phone's list is searched by, by the name Rune keeps the field's edit under.
+pub const FIND: &str = "narrow.find.input";
+/// The most characters of a thread's last words its row draws.
+const SAID: usize = 80;
 
 /// Where a row sits in the tree, which picks its gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +109,8 @@ struct Item {
     dot: Dot,
     picked: bool,
     age: Option<String>,
+    /// A phone's second line: [`under`].
+    under: Option<String>,
     pinned: bool,
     hovered: bool,
     /// The list the row is in, `thread` or a group's slug, which keys its pin button.
@@ -111,18 +122,45 @@ impl Item {
         let (thread, place) = at;
         let then = thread.last_activity;
         let hovered = hub.panes.get::<Hovered>(None).and_then(|on| on.0.as_ref());
+        let touch = HIT.of(&hub.model.tokens) > 0.0;
+        let dot = match dot(&hub.model.wire, thread) {
+            // A failure that was read asks nothing more of a phone's list.
+            Dot::Fail if touch && thread.unseen() == 0 => Dot::Idle,
+            dot => dot,
+        };
         Self {
             id: thread.id.as_str().to_owned(),
             title: hub.model.wire.name(thread),
             place,
-            dot: dot(&hub.model.wire, thread),
+            dot,
             picked,
             age: (then != Millis(0)).then(|| hub.model.now.age(then)),
+            under: touch.then(|| under(&hub.model.wire, thread, dot)).flatten(),
             pinned: thread.pinned.is_some(),
             hovered: hovered == Some(&thread.id),
             form,
         }
     }
+}
+
+/// What a phone's row says under the title of a thread that is not idle: how it stands, then what
+/// it asks or its last words.
+fn under(wire: &Wire, thread: &Thread, dot: Dot) -> Option<String> {
+    let stands = match dot {
+        Dot::Need | Dot::Ask => "Waiting for you",
+        Dot::Work | Dot::Run => "Working",
+        Dot::Fail => "Failed",
+        Dot::Done => "Finished",
+        Dot::Pause | Dot::Stop | Dot::Idle => return None,
+    };
+    let ask = wire.asks.iter().find(|ask| ask.thread == thread.id);
+    let asked = ask.map(|ask| crate::chat::approval::about(thread, ask));
+    let words = asked.or_else(|| thread.transcript.last_words());
+    let words = words.map(|words| crate::chat::messages::line(&words, SAID));
+    Some(match words.filter(|words| !words.is_empty()) {
+        Some(words) => format!("{stands} · {words}"),
+        None => stands.to_owned(),
+    })
 }
 
 /// The thread the pointer rests on, whose row shows its pin button; a finger never sets it.
@@ -177,10 +215,11 @@ fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
 }
 
 impl Entry {
-    fn ident(&self) -> (bool, &str) {
+    /// What a row is and whether it is two lines tall, which is all its height depends on.
+    fn ident(&self) -> (bool, &str, bool) {
         match self {
-            Entry::Label { name, .. } => (false, name),
-            Entry::Thread(item) => (true, &item.id),
+            Entry::Label { name, .. } => (false, name, false),
+            Entry::Thread(item) => (true, &item.id, item.under.is_some()),
         }
     }
 
@@ -286,7 +325,53 @@ fn gutter(tokens: &Tokens, place: Place, state: Dot) -> El {
         .child(mark)
 }
 
+/// A finger's row: the title over how the thread stands, its age, then a dot while it wants
+/// something or has news. An idle thread's title says all there is; a fork sits in, under an elbow.
+fn touch_row(tokens: &Tokens, item: &Item) -> El {
+    let fork = matches!(item.place, Place::Mid | Place::Last);
+    let waits = item.dot.needs_you();
+    let (tall, ink) = match (item.under.is_some(), waits) {
+        (true, true) => (tokens.row * 1.3, tokens.need),
+        (true, false) => (tokens.row * 1.3, tokens.dim),
+        (false, _) => (tokens.row, tokens.dim),
+    };
+    let title = text(item.title.as_str()).font(BODY).truncate();
+    let under = item.under.as_deref().map(|said| {
+        let said = text(said).font(META).color(colour(ink)).truncate();
+        said.key(["shell.under.", item.form, ".", &item.id].concat())
+    });
+    let words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(title.color(colour(tokens.fg)))
+        .children(under);
+    let news = item.dot != Dot::Idle;
+    let mark = || {
+        let key = ["shell.dot.", item.form, ".", &item.id].concat();
+        thread_dot(tokens, item.dot, 7.0, false).key(key)
+    };
+    line(tokens, item.picked, &item.id)
+        .h(tall)
+        .pl(touch_lead(tokens))
+        .pr(touch_lead(tokens))
+        .gap(6.0)
+        .children(fork.then(|| glyph(&ELBOW, 14.0, LINE_BRANCH.of(tokens))))
+        .child(words)
+        .children(pin_button(tokens, item))
+        .children(item.age.as_deref().map(|age| age_text(tokens, age)))
+        .children(news.then(mark))
+}
+
+/// Where a touch row's words start in the list, under the heading's.
+fn touch_lead(tokens: &Tokens) -> f32 {
+    tokens.gutter - 2.0
+}
+
 fn tree_row(tokens: &Tokens, item: &Item) -> El {
+    if HIT.of(tokens) > 0.0 {
+        return touch_row(tokens, item);
+    }
     let ink = if item.picked { tokens.fg } else { tokens.dim };
     line(tokens, item.picked, &item.id)
         .pr(5.0)
@@ -315,7 +400,10 @@ fn label(tokens: &Tokens, name: &str, count: usize, base: Option<&str>) -> El {
         .h(tokens.row)
         .w_full()
         .pt(4.0)
-        .px(5.0)
+        .px(match HIT.of(tokens) > 0.0 {
+            true => touch_lead(tokens),
+            false => 5.0,
+        })
         .pb(1.0)
         .center_y()
         .child(
@@ -489,6 +577,33 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
     out
 }
 
+/// The words the list is searched by, lower case, while a phone's search field holds any.
+fn sought(win: &Win, hub: &Hub) -> Option<String> {
+    narrow::of(hub, win.window).filter(|one| one.finding)?;
+    let words = win.edits.get(&(None, FIND))?.text.trim().to_lowercase();
+    (!words.is_empty()).then_some(words)
+}
+
+/// Every thread whose title or project holds each of `words`, the newest first, folds ignored.
+/// One that is idle says its project under its title, which no heading does here.
+fn found(win: &Win, hub: &Hub, words: &str) -> Vec<Entry> {
+    let picked = current(hub, win.window).map(|thread| &thread.id);
+    let mut threads: Vec<&Thread> = hub.model.wire.threads.values().collect();
+    threads.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
+    let items = threads.into_iter().filter_map(|thread| {
+        let project = project(&thread.cwd);
+        let said = format!("{} {project}", hub.model.wire.name(thread)).to_lowercase();
+        if !words.split_whitespace().all(|word| said.contains(word)) {
+            return None;
+        }
+        let chosen = picked == Some(&thread.id);
+        let mut item = Item::of(hub, chosen, (thread, Place::Root), "thread");
+        item.under = item.under.or_else(|| Some(project.to_owned()));
+        Some(Entry::Thread(item))
+    });
+    items.collect()
+}
+
 /// The list: Pinned over the projects, then New, each row `row` tall, in a scroll area. `base`
 /// names the branch a project's repository is based on; with no git feed, pass `|_| None`.
 pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String>) -> El {
@@ -497,9 +612,14 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         ..hub.model.tokens.clone()
     });
     let place = current(hub, win.window).map(|thread| thread.cwd.clone());
+    let phone = narrow::of(hub, win.window).is_some();
     // Incident: 306 threads were built, laid out and drawn every view run, past half a frame.
-    let entries = Rc::new(tree(win, hub, base));
-    let order: Vec<(bool, &str)> = entries.iter().map(Entry::ident).collect();
+    let sought = sought(win, hub);
+    let entries = Rc::new(match &sought {
+        Some(words) => found(win, hub, words),
+        None => tree(win, hub, base),
+    });
+    let order: Vec<(bool, &str, bool)> = entries.iter().map(Entry::ident).collect();
     let (keyed, built, look) = (Rc::clone(&entries), Rc::clone(&entries), stamp(tokens));
     let drawn = Rc::clone(tokens);
     let rows = col()
@@ -521,14 +641,24 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         // Incident: a list drawn from one thread, then the host's, kept that thread at its top
         // and hid every newer thread and the project's heading above it, at launch on a phone.
         .no_scroll_anchor();
-    let list = a11y::list(col(), "Threads")
-        .w_full()
-        .px(2.0)
-        .py(1.0)
-        .children(waiting(win, hub, tokens))
-        .children(pinned(win, hub, tokens))
-        .child(rows)
-        .child(new_row(tokens, place));
+    let list = a11y::list(col(), "Threads").w_full().px(2.0).py(1.0);
+    let list = match &sought {
+        Some(_) if entries.is_empty() => list.child(
+            text("No sessions match")
+                .key("shell.none")
+                .font(BODY)
+                .color(colour(tokens.dim))
+                .px(touch_lead(tokens))
+                .py(8.0),
+        ),
+        Some(_) => list.child(rows),
+        // A phone's message box, under the list, starts the next thread.
+        None => list
+            .children(waiting(win, hub, tokens))
+            .children(pinned(win, hub, tokens))
+            .child(rows)
+            .children((!phone).then(|| new_row(tokens, place))),
+    };
     let scroll = col()
         .key("shell.sidebar.scroll")
         .w_full()
@@ -538,6 +668,7 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
             stick_bottom: false,
         })
         .child(list);
+    let scroll = soft_edges(tokens, scroll);
     // A narrow window draws the list again from nothing each time it comes back to it: the
     // list is put back where the reader left it, not at its top.
     let Some((at, back)) = narrow::of(hub, win.window).map(|one| one.list_at.clone()) else {
