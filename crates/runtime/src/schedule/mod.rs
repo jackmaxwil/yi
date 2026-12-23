@@ -14,8 +14,7 @@ pub use clock::Firing;
 pub use cron::{next_run_at_for_schedule, parse_local_ms, parse_schedule, parse_schedule_in};
 pub use kernel::STANDING_PER_SESSION;
 pub use lanes::Scheduler;
-pub(crate) use shared::jobs_path;
-pub use shared::{release_unloaded, schedules_root};
+pub use shared::{jobs_path, release_unloaded, schedules_root};
 pub use zone::Zone;
 
 use cron::{

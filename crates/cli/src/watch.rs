@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use yi_runtime::schedule::watcher;
-use yi_runtime::schedule::{JobStore, schedules_root};
+use yi_runtime::schedule::{JobStore, jobs_path, schedules_root};
 use yi_types::schedule::{Job, JobStatus};
 
 const USAGE: &str =
@@ -10,7 +10,7 @@ const USAGE: &str =
 fn ledger_paths(session_dir: &Path, session_filter: Option<&str>) -> Vec<PathBuf> {
     let root = schedules_root(session_dir);
     if let Some(session_id) = session_filter {
-        let path = root.join(session_id).join("scheduled-jobs.json");
+        let path = jobs_path(&root, session_id);
         return path.is_file().then_some(path).into_iter().collect();
     }
     let Ok(entries) = std::fs::read_dir(&root) else {

@@ -13,6 +13,7 @@ use yi_types::mail::Envelope;
 use crate::method::params_of;
 use yi_types::acp_method::AcpPinParams;
 
+mod blank;
 mod client;
 pub(crate) use client::{error_frame, result_frame};
 mod feed;
@@ -288,6 +289,7 @@ pub(crate) struct Supervisor {
     shared: feed::Shared,
     pushes: push::Pushes,
     terminals: pty::Terminals,
+    blank: blank::Seen,
 }
 
 impl Supervisor {
@@ -429,6 +431,7 @@ impl Supervisor {
             }
             return;
         }
+        self.keep_worked(&method, &frame);
         match method.as_str() {
             "initialize" => {
                 let Some(id) = id else { return };
@@ -505,11 +508,7 @@ impl Supervisor {
                     self.forward_to_worker(&root, client, id, frame).await;
                     return;
                 }
-                let Some(id) = id else { return };
-                let list = crate::method::daemon_session_list(crate::method::daemon_listed(
-                    &self.sessions,
-                ));
-                self.send_client(client, result_frame(id, list));
+                self.send_list(client, id);
             }
             "_yi/shutdown" | "_yi/ps" => self.control(client, id, &frame),
             "_yi/pending" => self.pending(client, id, &frame),
@@ -934,6 +933,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            blank: blank::Seen::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1075,6 +1075,7 @@ mod tests {
             shared: feed::Shared::default(),
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
+            blank: blank::Seen::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {

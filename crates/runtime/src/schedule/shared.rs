@@ -278,7 +278,7 @@ pub fn schedules_root(session_dir: &std::path::Path) -> PathBuf {
 }
 
 /// A session's durable job file under [`schedules_root`].
-pub(crate) fn jobs_path(root: &std::path::Path, session_id: &str) -> PathBuf {
+pub fn jobs_path(root: &std::path::Path, session_id: &str) -> PathBuf {
     root.join(session_id).join("scheduled-jobs.json")
 }
 

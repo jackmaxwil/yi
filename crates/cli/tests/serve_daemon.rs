@@ -1431,6 +1431,44 @@ fn replacing_a_worker_keeps_the_session_and_the_daemon_serving_it() -> TestResul
     })()
 }
 
+/// Dies with the sidebar listing a window nobody typed into, or dropping one holding a heartbeat.
+#[test]
+fn a_window_left_blank_is_not_listed_and_one_with_a_heartbeat_is() -> TestResult {
+    let dir = Scratch::new("yi-serve-blank")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut first = DaemonClient::connect(&socket)?;
+    first.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let blank = new_session(&mut first, "2", &dir)?;
+    let kept = new_session(&mut first, "3", &dir)?;
+    let beat = json!({"sessionId": kept, "line": "heartbeat 1h check ci"});
+    first.request("4", "_yi/slash", beat)?;
+    drop(first);
+
+    let mut next = DaemonClient::connect(&socket)?;
+    next.request("5", "initialize", json!({"protocolVersion": 2}))?;
+    for attempt in 0..100 {
+        let listed = next.request(&format!("l{attempt}"), "session/list", json!({}))?;
+        let rows = listed["result"]["sessions"].as_array().ok_or("no list")?;
+        let ids: Vec<&str> = rows
+            .iter()
+            .filter_map(|row| row["sessionId"].as_str())
+            .collect();
+        assert!(ids.contains(&kept.as_str()), "{listed}");
+        if !ids.contains(&blank.as_str()) {
+            let resumed = json!({"sessionId": blank, "cwd": dir.display().to_string()});
+            let opened = next.request("o", "session/resume", resumed)?;
+            assert!(
+                opened.get("error").is_none(),
+                "it still opens by id: {opened}"
+            );
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("the blank window stayed listed".into())
+}
+
 /// Killing the daemon mid-session and starting a new one (or killing its worker) leaves the
 /// session on disk without a loaded worker handle; a prompt on that sessionId must still
 /// spawn the worker, open the session from disk, and answer instead of refusing with
