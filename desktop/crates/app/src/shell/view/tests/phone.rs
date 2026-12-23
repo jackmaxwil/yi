@@ -1252,6 +1252,32 @@ fn a_row_says_why_it_is_not_idle_and_opening_it_clears_its_dot() -> Check {
     Ok(())
 }
 
+/// Dies with a session that waits or runs saying nothing of it under its title.
+#[test]
+fn a_waiting_row_says_what_it_asks_and_a_running_one_that_it_works() -> Check {
+    let mut runtime = unframed_at("shell/narrow", SIZE)?;
+    rest(&mut runtime);
+    tap(&mut runtime, "narrow.back")?;
+    let shown = runtime.elements();
+    let under = |id: &str| {
+        let key = format!("shell.under.thread.{id}");
+        by_key(&shown, &key).and_then(|e| e.text.clone())
+    };
+    // Incident: it gave the ask's terms, "sandbox on · no network", and not what was asked.
+    let waits = "Waiting for you · cargo test -p api upload::";
+    assert_eq!(under("rate-limit-uploads").as_deref(), Some(waits));
+    assert_eq!(
+        under("migrate-sessions-to-uuids").as_deref(),
+        Some("Working")
+    );
+    assert_eq!(
+        under("tidy-ci-cache-keys"),
+        None,
+        "an idle row has one line"
+    );
+    Ok(())
+}
+
 /// Dies with a search that misses a session its fold hides, matches on no project, or leaves the
 /// message box under the keyboard's results; closing it gives the whole list back.
 #[test]

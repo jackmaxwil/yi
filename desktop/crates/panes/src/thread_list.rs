@@ -154,7 +154,7 @@ fn under(wire: &Wire, thread: &Thread, dot: Dot) -> Option<String> {
         Dot::Pause | Dot::Stop | Dot::Idle => return None,
     };
     let ask = wire.asks.iter().find(|ask| ask.thread == thread.id);
-    let asked = ask.map(|ask| ask.description.as_ref().unwrap_or(&ask.title).clone());
+    let asked = ask.map(|ask| crate::chat::approval::about(thread, ask));
     let words = asked.or_else(|| thread.transcript.last_words());
     let words = words.map(|words| crate::chat::messages::line(&words, SAID));
     Some(match words.filter(|words| !words.is_empty()) {

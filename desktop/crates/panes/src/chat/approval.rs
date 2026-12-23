@@ -94,6 +94,15 @@ fn gated<'a>(thread: &'a Thread, ask: &Ask) -> Option<&'a ToolCall> {
     all.find_map(|transcript| transcript.tools.get(id.as_str()))
 }
 
+/// What an ask is about, for a row that names it: the call it gates as its card says it, else the
+/// server's own title.
+pub(crate) fn about(thread: &Thread, ask: &Ask) -> String {
+    let folder = thread.workdir.as_ref().map(|w| w.cwd.as_str());
+    let folder = folder.unwrap_or(thread.cwd.as_str());
+    let call = gated(thread, ask).and_then(|call| whole(call, folder));
+    call.map_or_else(|| ask.title.clone(), |(said, ..)| said)
+}
+
 /// The card's label for an ask: what kind of thing it wants.
 fn kind(call: Option<&ToolCall>, ask: &Ask) -> String {
     match call.map(|call| call.name.as_str()) {
