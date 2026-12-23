@@ -1,5 +1,6 @@
 //! The editor pane's own model: the rows key it draws under, and the parse state it seeks.
 
+use crate::draft::Draft;
 use crate::model::Drawn;
 use crate::primes::Primes;
 
@@ -12,14 +13,16 @@ pub struct RowsKey {
     pub width: u16,
     pub height: u16,
     pub selection: Option<((usize, usize), (usize, usize))>,
-    pub stale: bool,
+    pub turn: u64,
 }
 pub struct Editor {
     pub path: String,
     pub text: Box<tui_textarea::TextArea<'static>>,
-    pub dirty: bool,
-    pub mtime: Option<std::time::SystemTime>,
-    pub stale: bool,
+    pub draft: Draft,
+    /// The last find and which match it is on.
+    pub found: Option<(String, String)>,
+    /// Where the last draw put the text, under the tabs and any bar.
+    pub room: ratatui::layout::Rect,
     pub scroll_top: usize,
     /// Drawn columns scrolled off the left edge; a long line is reached by sliding, not wrapping.
     pub scroll_left: usize,
@@ -31,12 +34,34 @@ pub struct Editor {
     /// 20,000 rows; checkpoints make a seek replay at most one stride.
     pub primes: Primes,
     pub last_cursor: (usize, usize),
-    pub crlf: bool,
-    pub final_newline: bool,
     pub workdir: String,
 }
 
 impl Editor {
+    /// `source` with `\n` line ends, a final one being a last empty row.
+    pub fn new(path: &str, source: &str, workdir: String) -> Self {
+        let mut text = tui_textarea::TextArea::from(source.split('\n'));
+        text.set_cursor_line_style(ratatui::style::Style::default());
+        Self {
+            path: path.to_owned(),
+            text: Box::new(text),
+            draft: Draft::new(),
+            found: None,
+            room: ratatui::layout::Rect::default(),
+            scroll_top: 0,
+            scroll_left: 0,
+            widest: None,
+            lang: std::path::Path::new(path)
+                .extension()
+                .map(|ext| ext.to_string_lossy().into_owned()),
+            rev: 0,
+            drawn: None,
+            primes: Primes::default(),
+            last_cursor: (0, 0),
+            workdir,
+        }
+    }
+
     pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {
         let Editor {
             primes,

@@ -30,7 +30,7 @@ const REFERENCES: FeedId = OPEN_FILES.instance(1);
 /// Values a paused debugger shows after a line's end, by line.
 const VALUES: FeedId = OPEN_FILES.instance(2);
 /// The mockup's file, as its tab names it.
-const FILE: &str = "src/middleware/rate_limit.rs";
+pub(in crate::code_view) const FILE: &str = "src/middleware/rate_limit.rs";
 
 const BOLD: TextStyle = TextStyle {
     weight: SEMIBOLD,
@@ -66,6 +66,11 @@ pub(super) const SCENES: &[Scene] = &[
         setup: slot_open,
     },
     super::super::refs::SCENES[0],
+    super::super::edit::scenes::SCENES[0],
+    super::super::edit::scenes::SCENES[1],
+    super::super::edit::scenes::SCENES[2],
+    super::super::edit::scenes::SCENES[3],
+    super::super::edit::scenes::SCENES[4],
 ];
 
 /// Folds a sample's rows into `feed` as its source would.
@@ -76,7 +81,7 @@ fn feed(hub: &mut Hub, feed: FeedId, rows: &str) {
 
 /// Two files open, the first read by the files source and new in this thread (record 4.3).
 /// Each of the sample's tabs is opened with `code.open`, the one it shows last.
-fn file(hub: &mut Hub) {
+pub(in crate::code_view) fn file(hub: &mut Hub) {
     // The files source puts a read file's row beside the tree's rows: so does the sample.
     for read in rows_from_json(include_str!("../sample/fs.rows.json")).unwrap_or_default() {
         step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(read)));

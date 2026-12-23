@@ -202,9 +202,23 @@ fn differs(server: &str) -> Option<String> {
     (server != own).then(|| format!("yi {server} ≠ Desktop {own}"))
 }
 
+/// The file whose words held back a quit; asked again, the app goes without them.
+#[derive(Default)]
+pub struct Unkept(pub Option<(String, u64)>);
+
+/// What held back a quit, until the words are kept.
+fn held(hub: &Hub) -> Option<String> {
+    let (path, _) = hub.panes.get::<Unkept>(None)?.0.as_ref()?;
+    let mut owed = hub.model.wire.drafts.owed();
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let said = || format!("What you typed in {file} is not kept yet. Quit again to lose it.");
+    owed.any(|(id, _)| id.path == *path).then(said)
+}
+
 fn right(hub: &Hub, thread: Option<&Thread>, tokens: &Tokens) -> Vec<El> {
     let wire = &hub.model.wire;
     let mut out = Vec::new();
+    out.extend(held(hub).map(|said| item("unkept").child(words(said, tokens.warn))));
     let need = needs_you(wire);
     if need > 0 {
         out.push(

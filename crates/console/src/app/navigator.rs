@@ -132,12 +132,14 @@ impl App {
         if query.trim() == "nb" {
             if let Some(pane) = self.state.focused_pane_mut() {
                 let session = pane.session().cloned();
-                pane.content = PaneContent::Notebook {
+                let notebook = PaneContent::Notebook {
                     session,
                     full: false,
                     drawn: None,
                 };
                 pane.scroll_from_bottom = 0;
+                let left = std::mem::replace(&mut pane.content, notebook);
+                self.set_aside(left);
             }
             return true;
         }
@@ -207,8 +209,9 @@ impl App {
             }
         };
         if let Some(pane) = target.and_then(|id| self.state.panes.get_mut(&id)) {
-            pane.content = content;
             pane.scroll_from_bottom = crate::panes::TOP;
+            let left = std::mem::replace(&mut pane.content, content);
+            self.set_aside(left);
         }
         self.dirty = true;
     }

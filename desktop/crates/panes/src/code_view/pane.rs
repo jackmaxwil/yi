@@ -15,6 +15,7 @@ use yd_core::ids::{PaneId, RowId, TabId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::Draft;
 use yd_core::row::{Row, Rows, Value};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
@@ -27,15 +28,16 @@ use yd_ui::code::view::{CodeView, Gutter};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
 use yd_ui::theme::look::{CODE_LINE, META, colour, white};
+use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::refs;
+use super::{bars, edit, refs};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
 
 use super::states::WORDS;
 
-mod scenes;
+pub(super) mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +47,8 @@ pub const DEF: PaneDef = PaneDef {
     scenes: scenes::SCENES,
     commands: &[
         crate::starts::PICK_FILE_COMMAND,
+        edit::SAVE_COMMAND,
+        edit::FIND_COMMAND,
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",
@@ -129,6 +133,7 @@ fn file_tabs(pane: &PaneCx<'_>) -> Tabs {
     if let Some(shown) = shown.as_ref().filter(|shown| shown.about) {
         let tab = Tab {
             title: name(shown.path).to_owned(),
+            dot: edit::unsaved(pane.hub, pane.pane, shown.path),
             meta: shown.meta(pane.hub),
             ..Tab::of(PaneKind::Code)
         };
@@ -148,6 +153,7 @@ fn file_tabs(pane: &PaneCx<'_>) -> Tabs {
             title: name.to_owned(),
             meta: meta.map(|shown| shown.meta(pane.hub)).unwrap_or_default(),
             preview: previewed(file),
+            dot: edit::unsaved(pane.hub, pane.pane, path(file)),
             ..Tab::of(PaneKind::Code)
         })
     });
@@ -321,33 +327,42 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
     }
 }
 
-/// The path of the open file (record 4.3): its folders in faint, its name in bright; at the
-/// right the server that reads it, by its dot and name (record 6.4.2).
-fn breadcrumb(tokens: &Tokens, key: &str, path: &str, server: Vec<El>) -> El {
+/// The path of the open file (record 4.3), its name in bright; at the right how safe its unsaved
+/// words are, and the server that reads it (record 6.4.2).
+fn breadcrumb(
+    tokens: &Tokens,
+    key: &str,
+    path: &str,
+    right: Vec<El>,
+    (editable, typed): (bool, bool),
+) -> El {
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
     let folders: String = folders
         .split('/')
         .filter(|folder| !folder.is_empty())
         .flat_map(|folder| [folder, " / "])
         .collect();
+    // A phone has no room for them beside how safe the words are.
+    let folders = || text(folders).font(CODE_LINE).color(colour(tokens.faint));
     row()
         .key(format!("{key}.breadcrumb"))
         .w_full()
-        .h(20.0)
+        // Room for Save before a word is typed, so the text never moves under the finger.
+        .min_h(HIT.of(tokens).max(20.0) + if editable { 6.0 } else { 0.0 })
         .mb(2.0)
         .px(tokens.gutter)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
         .clip_rounded(0.0)
-        .child(text(folders).font(CODE_LINE).color(colour(tokens.faint)))
+        .children((!typed || !touch(tokens)).then(folders))
         .child(text(name).font(CODE_LINE).color(colour(tokens.fg)))
-        .child(server_part(server))
+        .child(right_part(right))
 }
 
-/// The server's dot and name at the right; a reason it gives fills the room before them.
-fn server_part(server: Vec<El>) -> El {
+/// The right of the path's row; words in it fill the room before the rest.
+fn right_part(right: Vec<El>) -> El {
     let part = row().grow(1.0).min_w(0.0).pl(12.0).gap(6.0).center_y();
-    part.justify_end().children(server)
+    part.justify_end().children(right)
 }
 
 /// Tells the language server of the open file: asked when the file first shows and when its
@@ -384,6 +399,7 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
     .marks(shown.marks(pane.hub, viewer))
     .gutter(viewer.map(|viewer| viewer.gutter).unwrap_or_default())
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
+    .on_place(move |win, line, col, tx| edit::place(win, id, line, col, tx))
     .on_visible(move |win, lines| {
         if let Ok(mut hub) = win.hub.try_borrow_mut()
             && let Some(seen) = hub.panes.get_mut::<InView>(Some(id))
@@ -434,9 +450,16 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Code);
     let shown = Shown::of(pane.hub, pane.pane);
     let file = shown.as_ref().map(|shown| shown.path);
-    let crumb =
-        file.map(|file| breadcrumb(tokens, &key, file, marks::server(pane.hub, &key, file)));
+    let crumb = file.map(|file| {
+        let mut right = bars::standing_part(pane, &key);
+        let typed = !right.is_empty();
+        right.extend(marks::server(pane.hub, &key, file));
+        let draft = edit::draft_of(pane.hub, pane.pane);
+        let editable = draft.is_some_and(Draft::writable);
+        breadcrumb(tokens, &key, file, right, (editable, typed))
+    });
     let wide = cx.layout_size(&format!("{key}.code")).map(|[wide, _]| wide);
+    let whole = cx.layout_size(&key).map(|[wide, _]| wide);
     let files = pane.model().tables.get(FILES);
     let read = shown.as_ref().and_then(|shown| files?.find(&shown.id));
     // Invariant: a file's text is asked for when its tab opens. A file a pane is about and
@@ -454,9 +477,13 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let cut = read
         .filter(|row| row.get("truncated") == Some(&Value::Flag(true)))
         .map(|row| cut_row(tokens, &key, row));
-    let body = shown
-        .as_ref()
-        .and_then(|shown| surface(pane, &key, shown, wide))
+    let typed = || {
+        let loaded = shown.as_ref()?.loaded.as_ref();
+        edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc))
+    };
+    let body = bars::compare(pane, &key, whole)
+        .or_else(typed)
+        .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
             // No file open is empty; an open file whose text has not come is the files source's.
             let failed = read.and_then(|row| row.words("error"));
@@ -470,14 +497,20 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             };
             yd_ui::states::status::view(pane, &key, &status, &WORDS)
         });
+    // After the body: it is what looks the matches up.
+    let found = bars::find_bar(pane, &key);
     let pane_col = col()
         .key(key.clone())
         .w_full()
         .h_full()
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
+        .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
+        .children(found)
         .children(cut)
         .child(body)
+        .children(bars::keys(pane, &key))
+        .children(edit::opened(pane.hub, pane.pane, &key))
         .children(shown.as_ref().and_then(|shown| {
             let rev = shown.loaded.as_ref()?.doc.rev();
             Some(told(&key, shown.path, rev))

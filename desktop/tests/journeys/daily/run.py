@@ -7,7 +7,7 @@ faux/faux-1 model. A journey is `seed` (threads made over the wire before the ap
 `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
 run a command), and `runs`: one app launch each, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
-final tree must hold, and `files` the project must hold. Every prompt after the seed is typed
+final tree must hold, `files` the project must hold, and `holds`, a file's whole text. Every prompt after the seed is typed
 into the app's own composer. Exit 0 when every journey passed.
 """
 
@@ -158,6 +158,10 @@ def check(expect, tree, folder):
                  if not any(c in t for t in texts)]
     problems += [f"the project has no {f}" for f in expect.get("files", [])
                  if not (folder / f).exists()]
+    # A thread with a checkout of its own keeps its files there.
+    own = next((folder.parent / "home/.yi/lanes").glob("*/[0-9]/"), folder)
+    problems += [f"{f} holds {(own / f).read_text()!r}" for f, held in expect.get("holds", {}).items()
+                 if (own / f).read_text() != held]
     problems += [f"the project has {f}" for f in expect.get("absent", []) if (folder / f).exists()]
     return problems
 
@@ -221,7 +225,7 @@ def run(name):
 
 def main():
     names = sys.argv[1:] or sorted(p.stem for p in (HERE / "fixtures").glob("*.json"))
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"daily: build failed: {built.stderr.strip().splitlines()[-5:]}")

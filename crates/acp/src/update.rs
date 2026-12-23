@@ -171,6 +171,10 @@ pub fn plan_progress_update(plan: Option<AcpPlanProgress>) -> acp::SessionUpdate
     }))
 }
 
+pub fn draft_changed(notice: yi_types::draft::AcpDraftChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::DraftChanged(notice))
+}
+
 pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
         cwd,

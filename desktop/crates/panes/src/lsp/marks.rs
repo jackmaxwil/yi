@@ -177,6 +177,31 @@ fn squiggle(text: &str, problem: &Problem<'_>) -> Option<Cols> {
     ))
 }
 
+/// The colour of a problem's wavy line.
+fn wavy(problem: &Problem<'_>) -> Tone {
+    match problem.tone() {
+        Tone::Bad => Tone::Bad,
+        Tone::Warn => Tone::Need,
+        _ => Tone::Dim,
+    }
+}
+
+/// The problems of `path` as bytes of the whole text of `doc`, for an editor to draw.
+pub fn waves(model: &Model, path: &str, doc: &Doc) -> Vec<(std::ops::Range<usize>, Tone)> {
+    let Some(table) = model.tables.get(LSP) else {
+        return Vec::new();
+    };
+    let start = doc.text().as_ptr().addr();
+    let found = problems(table, path).filter_map(|problem| {
+        let line = doc.line(LineNo::from_index(problem.line.saturating_sub(1)))?;
+        let at = line.as_ptr().addr().checked_sub(start)?;
+        let bytes = squiggle(line, &problem)?.within(line)?;
+        let bytes = at.saturating_add(bytes.start)..at.saturating_add(bytes.end);
+        Some((bytes, wavy(&problem)))
+    });
+    found.collect()
+}
+
 /// What the `lsp` feed puts on the file at `path`: a wavy line under each problem by its
 /// severity, a fix glyph on lines with a fix, and the server's inline hints.
 pub fn of(model: &Model, path: &str, doc: &Doc) -> Marks {
@@ -190,17 +215,12 @@ pub fn onto(mut marks: Marks, model: &Model, path: &str, doc: &Doc) -> Marks {
         return marks;
     };
     let fixes = fixed(table, path);
-    let tone = |problem: &Problem<'_>| match problem.tone() {
-        Tone::Bad => Tone::Bad,
-        Tone::Warn => Tone::Need,
-        _ => Tone::Dim,
-    };
     for problem in problems(table, path) {
         let line = LineNo::from_index(problem.line.saturating_sub(1));
         let Some(cols) = doc.line(line).and_then(|text| squiggle(text, &problem)) else {
             continue;
         };
-        marks = marks.squiggle(line, cols, tone(&problem));
+        marks = marks.squiggle(line, cols, wavy(&problem));
         if fixes.contains(&problem.line) {
             marks = marks.glyph(line, Glyph::Fix);
         }

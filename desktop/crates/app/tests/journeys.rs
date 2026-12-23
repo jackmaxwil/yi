@@ -11,11 +11,12 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rune::{ElementInfo, Env, Runtime};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::FINDING;
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::SourceCmd;
+use yd_core::grid::layout::Edge;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::ThemeId;
 use yd_core::ids::WindowId;
@@ -28,6 +29,7 @@ use yd_sources::docker::{self, Ran};
 use yd_sources::launchd::{self, Scope};
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::menu::command_box;
+use yd_ui::pane::Stage;
 use yd_ui::theme::files::{self, Library};
 use yd_ui::win::{Win, dispatch, drain};
 use yi_desktop::{root, start};
@@ -356,5 +358,47 @@ fn theme_and_triage_made_in_the_window_are_as_left_after_a_restart() -> Check {
         1,
         "the finding made is still there"
     );
+    Ok(())
+}
+
+/// Dies with a file open in two panes whose words typed in one are missing from the other, where
+/// the next key would throw them away.
+#[test]
+fn words_typed_in_one_pane_reach_the_same_file_in_another() -> Check {
+    let mut rt = support::scene::runtime("code/unsaved", support::scene::WINDOW)?;
+    rt.poll = Some(root::poll);
+    rt.on_key = Some(root::on_key);
+    rt.state.hub.try_borrow_mut()?.stage = Stage::App;
+    rt.update(|win, tx| {
+        if let Some(pane) = show_pane(win, tx, PaneKind::Code) {
+            let edge = Edge::Bottom;
+            dispatch(win, Msg::Grid(GridMsg::SplitAt { pane, edge }));
+        }
+    });
+    settle(&mut rt);
+    for (nth, word) in ["日", "本"].into_iter().enumerate() {
+        let all = rt.elements();
+        let editors = all.iter().filter(|e| !e.exiting).filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("code-") && key.ends_with(".edit")
+        });
+        let editors: Vec<_> = editors.map(|e| e.rect).collect();
+        assert_eq!(editors.len(), 2, "the file is open in two panes");
+        let [x, y, ..] = editors.get(nth).copied().ok_or("no editor")?;
+        rt.pointer_move(x + 200.0, y + 30.0);
+        rt.pointer_down(x + 200.0, y + 30.0);
+        rt.pointer_up(x + 200.0, y + 30.0);
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent {
+            key: Key::Text(word.into()),
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        let edits = rt.state.edits.values();
+        let held: Vec<_> = edits.filter(|e| e.text.contains("LIMIT")).collect();
+        assert_eq!(held.len(), 2);
+        let has = |word| held.iter().all(|edit| edit.text.contains(word));
+        assert!(has("日") && has(word), "typed in pane {nth}");
+    }
     Ok(())
 }

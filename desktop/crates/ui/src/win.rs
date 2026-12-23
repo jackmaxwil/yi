@@ -5,6 +5,7 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use rune::{AppHandle, El, TextEdit, Tx, el};
 use yd_core::ids::{PaneId, WindowId};
@@ -12,6 +13,8 @@ use yd_core::inbox::Inbox;
 use yd_core::model::Model;
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::DraftMsg;
+use yd_core::reduce::state::Link;
 
 use crate::pane::{PaneDef, Scene, Stage};
 
@@ -175,6 +178,33 @@ pub fn drain(win: &mut Win) -> bool {
         wake_others(&win.hub, win.window);
     }
     changed
+}
+
+/// Sends the words typed last and waits up to `grace` for the server's answer. A file it lacks
+/// words of is returned with their stamp: a yes to losing them is none to losing later ones.
+pub fn hand_over(win: &mut Win, grace: Duration) -> Option<(String, u64)> {
+    let began = Instant::now();
+    loop {
+        drain(win);
+        let (owed, waits) = {
+            let hub = win.hub.try_borrow().ok()?;
+            let wire = &hub.model.wire;
+            let mut owed = wire.drafts.owed();
+            let up = matches!(wire.link, Link::Up { .. });
+            // A refusal is not waited on: the same ask would be refused again.
+            let waits = up && wire.drafts.owed().any(|(_, draft)| draft.refused.is_none());
+            let first = owed.next();
+            (
+                first.map(|(id, draft)| (id.path.clone(), draft.stamp)),
+                waits,
+            )
+        };
+        if owed.is_none() || !waits || began.elapsed() >= grace {
+            return owed;
+        }
+        dispatch(win, Msg::Draft(DraftMsg::Leave));
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn deliver(shared: &Shared, effects: Vec<Effect>) {

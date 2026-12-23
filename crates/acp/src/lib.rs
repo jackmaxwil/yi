@@ -7,6 +7,7 @@ pub mod cells;
 mod check;
 pub mod client_tools;
 pub mod daemon;
+mod draft;
 mod fork;
 mod forward;
 pub mod host;
@@ -439,6 +440,13 @@ impl AcpState {
                     };
                     let total = self.emit_replay_from(&id, &store, from, window, None)?;
                     meta.yi.replayed_to = Some(replayed.unwrap_or(total));
+                }
+                // Incident: only the client attached as the session was built heard where it works,
+                // so a second app opened the project's copy of a file typed into in the lane.
+                if let Some(handle) = self.sessions.get(&id) {
+                    let (cwd, lane) = forward::works_in(&handle.session, &self.cwd);
+                    let update = crate::update::workdir_update(cwd, lane);
+                    (self.sink)(&crate::update::update_notification(&id, update));
                 }
                 Ok(json!(
                     acp::ResumeSessionResponse::new()
@@ -916,6 +924,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
+                        yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),

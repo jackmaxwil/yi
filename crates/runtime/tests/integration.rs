@@ -29,6 +29,7 @@ mod classifier_e2e;
 mod client_read;
 mod compaction_faux;
 mod documents;
+mod draft;
 mod effort_session;
 mod egress;
 mod environment;

@@ -1,0 +1,109 @@
+{
+ "about": "Words typed into a file and not saved are there when the app starts again, and ⌘S puts them in the file.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "tap",
+     "key": "code-7.L1"
+    },
+    {
+     "t": 9,
+     "type": "type",
+     "text": " 日本 mine"
+    },
+    {
+     "t": 10.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Unsaved · kept safe"
+    ],
+    "holds": {
+     "README": "seed\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Unsaved · kept safe",
+     "mine"
+    ],
+    "holds": {
+     "README": "seed\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "tap",
+     "key": "code-7.save"
+    },
+    {
+     "t": 10.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "holds": {
+     "README": "seed 日本 mine\n"
+    }
+   }
+  }
+ ]
+}

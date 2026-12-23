@@ -78,6 +78,13 @@
    "basis": "docs/rune-notes.md: a frame is 8.3 ms",
    "what": "p95 of 20 view reruns of scene ipython/long-cell, every cell's code 2,000 lines of Python"
   },
+  "code_typing_10k_lines_ms": {
+   "unit": "ms",
+   "budget": 8.3,
+   "measured": 1.859,
+   "basis": "docs/rune-notes.md: a frame is 8.3 ms",
+   "what": "p95 of 40 keys typed in a 10,000-line file and the frame that shows each, its changed lines marked and a second pane on the file following, scene code/unsaved-long"
+  },
   "code_long_lines_open_ms": {
    "unit": "ms",
    "budget": 16.6,

@@ -173,6 +173,8 @@ pub enum Update {
     Claims(Vec<Claim>),
     Child(Box<ChildUpdate>),
     Notice(String),
+    /// A file being edited, or its unsaved text, moved on the server.
+    Drafted(Box<yi_types::draft::AcpDraftChanged>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -363,6 +365,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         }),
         "_yi/claims" => Update::Claims(read(fields.get("claims"))?),
         "_yi/subagent_update" => Update::Child(Box::new(ChildUpdate::deserialize(&*fields).ok()?)),
+        yi_types::draft::DRAFT_CHANGED => {
+            Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"
         | "agent_thought_chunk"

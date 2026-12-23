@@ -68,5 +68,6 @@ impl App {
         for (pane_id, session) in visible {
             self.resume_into(outbound, pane_id, &session);
         }
+        self.look_drafts();
     }
 }

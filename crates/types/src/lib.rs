@@ -96,6 +96,7 @@ pub mod compress;
 pub mod config;
 pub mod desktop;
 pub mod diff;
+pub mod draft;
 pub mod egress;
 pub mod encoding;
 pub mod entry;

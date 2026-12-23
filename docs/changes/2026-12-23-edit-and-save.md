@@ -1,0 +1,39 @@
+---
+issue: Closes #3194
+growth: +2129 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change
+raise: crate acp +178
+raise: crate console +942
+raise: crate runtime +394
+raise: crate tools +24
+raise: crate types +591
+raise: comments +89
+raise: tests +1848
+cut: crates/console/src/app/editor.rs |     fn save(&mut self) -> Result<String, String> { | the host writes the file, and only while it is still the one the words began from; the console's own write could overwrite a changed one
+cut: crates/console/src/app/editor.rs |     fn check_disk(&mut self) -> Result<bool, String> { | the host watches the file and tells every app, where the console asked the disk itself
+cut: crates/console/src/editor_view.rs |             "file changed on disk · r reload · k keep", | the bar now offers Compare, Keep mine and the file's own text
+cut: crates/console/tests/drive.rs | fn dirty_editor_shows_reload_bar_and_r_reloads() -> TestResult { | the reload bar is gone; `console_editor` runs the bar that took its place through the binary
+cut: crates/console/tests/drive.rs | fn agent_edit_reloads_clean_editor_silently() -> TestResult { | the host's notice reloads it now, tested in `console_editor`
+cut: crates/console/tests/editor_save.rs | fn a_save_after_a_reload_keeps_the_endings_the_agent_wrote() -> TestResult { | the console no longer writes files; the host's write is tested in `crates/runtime/tests/draft.rs`
+cut: none crates/console/src/app.rs
+cut: none crates/console/src/app/mouse.rs
+cut: none crates/console/src/lib.rs
+cut: none crates/console/tests/editor_view.rs
+cut: none desktop/crates/panes/src/code_view/pane.rs
+shares: #3141 its draft of 2026-12-21 also edits the lists of modules, tools, fields and tests both add to, and the file pane; each change here is a few lines in them, and the languages stage stacks on this one
+shares: #2823 both add one module line to the list of cli tests
+decision: a person's unsaved text of a file is held by the host, one draft a file in `~/.yi/drafts`, and every app shows and edits that one draft; a save writes only over the file the words began from, and never over one that changed since | the owner, 2026-12-23, of the approved screens: "Approve, start building", and "yi tui desktop and ios mobile must have parity"; words kept in one app die with it and cannot be carried to the next | delete `_yi/draft`, `runtime/src/draft.rs` and `~/.yi/drafts`, and give the console its own write back from this change's parent
+ledger+: console editor and viewers | what is typed is kept by the host as it is typed and opens again after a crash or in another app, a file that changed meanwhile is never overwritten but offers Compare, Keep mine or its own text, and a paste goes into the file (`console_editor::a_file_changed_while_typing_is_compared_kept_and_saved_through_the_binary`, `console_editor::a_paste_goes_into_the_file`, `console_editor::words_typed_in_a_deleted_file_open_again`, T2)
+ledger~: console editor and viewers | a reload takes the fresh file's endings, and a typed empty file ends on a newline | a reload takes the fresh file's endings, and a typed empty file is written as it was typed
+ledger+: desktop app | a file is typed into where it is shown, on the Mac, iPhone and iPad, with find, undo and Save, and its unsaved words are the host's one draft (`_yi/draft`), so another app carries on from them (`code_view::edit::tests::a_press_begins_typing_there_and_save_writes_the_file`, `code_view::edit::tests::words_kept_from_another_app_show_at_once`, `code_view::edit::tests::a_comparison_shows_the_file_as_it_is_now`, T0)
+---
+Files can be edited and saved in all three apps. On the Mac a press in the open file begins
+typing there; on iPhone and iPad the Edit button does, with a row of code keys over the
+keyboard. What is typed reaches the host within half a second and is kept there, so a crash,
+a quit or a dead battery costs at most that much, and the next app to open the file carries on
+from the same words. Save writes the file only while it is still the one the words were typed
+on. If Yi or anything else changed it meanwhile, nothing is overwritten: a bar says so and
+offers Compare, Keep mine, or the file's own text. An agent that edits a file with unsaved
+words in it is told they are there. A draft nobody touched for 30 days is removed. A save
+writes exactly the text on screen, with no final newline added. A chat in its own checkout
+saves into that checkout. With no connection the words are on that screen alone, and it says so:
+quitting, picking another host or unpairing then asks once and goes on the second press.

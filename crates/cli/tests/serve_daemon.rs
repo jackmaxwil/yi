@@ -1316,6 +1316,27 @@ fn the_daemon_delivers_the_workdir_the_worker_named_at_attach() -> TestResult {
             .is_some_and(|cwd| cwd.contains(".yi/lanes/")),
         "the client is told the lane, not the launch root: {workdir}"
     );
+    let named = |frames: &[Value]| {
+        let told = frames.iter().map(|frame| &frame["params"]["update"]);
+        let mut told = told.filter(|update| update["sessionUpdate"] == "_yi/workdir");
+        told.next().map(|update| update["cwd"].clone())
+    };
+    let session = frames
+        .iter()
+        .find_map(|frame| frame["params"]["sessionId"].as_str())
+        .ok_or("no session")?;
+    let mut phone = DaemonClient::connect(&socket)?;
+    phone.request("1", "initialize", json!({"protocolVersion": 2}))?;
+    let frames = phone.request_with_notifications(
+        "2",
+        "session/resume",
+        json!({"sessionId": session, "cwd": root.display().to_string(), "replayFrom": {"type": "start"}}),
+    )?;
+    assert_eq!(
+        named(&frames),
+        Some(workdir["cwd"].clone()),
+        "a second app is told the same"
+    );
     let _ = daemon.kill();
     Ok(())
 }

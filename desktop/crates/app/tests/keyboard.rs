@@ -635,6 +635,8 @@ fn the_keyboard_help_says_which_always_cmd_return_picks() -> Check {
         ..Mods::default()
     };
     key(&mut runtime, Key::Text("/".into()), cmd);
+    // Its row is under the fold of the sheet's list.
+    key(&mut runtime, Key::Text("Always".into()), Mods::default());
     let tree = runtime.elements();
     let said = tree.iter().filter_map(|e| e.text.as_deref());
     let rule = said.into_iter().find(|t| t.starts_with("Always Allow"));

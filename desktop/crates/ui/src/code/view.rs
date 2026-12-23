@@ -125,7 +125,7 @@ impl Look {
         }
     }
 
-    fn tone(&self, tone: Tone) -> Color {
+    pub(super) fn tone(&self, tone: Tone) -> Color {
         match tone {
             Tone::Fg => self.fg,
             Tone::Dim => self.dim,
@@ -196,6 +196,9 @@ impl Geometry {
 /// Who hears which lines the viewport holds.
 type Seen = Rc<dyn Fn(&mut Win, Lines)>;
 
+/// Who hears a press on the code that follows no name: the line, and the byte of it nearest.
+type Place = Rc<dyn Fn(&mut Win, LineNo, usize, &mut Tx)>;
+
 struct Slot {
     name: String,
     build: Rc<dyn Fn(&Hub) -> El>,
@@ -212,6 +215,7 @@ pub struct CodeView {
     after: Vec<usize>,
     hear: Hear,
     seen: Seen,
+    place: Option<Place>,
     look: Look,
     gutter: Gutter,
     geo: Geometry,
@@ -233,6 +237,7 @@ impl CodeView {
             after: Vec::new(),
             hear: Rc::new(|_, _, _| {}),
             seen: Rc::new(|_, _| {}),
+            place: None,
             look: Look::of(tokens),
             gutter,
             stamp: 0,
@@ -254,6 +259,12 @@ impl CodeView {
     /// Hears the surface: hovers, presses and the selection.
     pub fn on_event(mut self, f: impl Fn(&mut Win, CodeEvent, &mut Tx) + 'static) -> CodeView {
         self.hear = Rc::new(f);
+        self
+    }
+
+    /// Hears a plain press on the code, on a word or past a line's end: where typing would begin.
+    pub fn on_place(mut self, f: impl Fn(&mut Win, LineNo, usize, &mut Tx) + 'static) -> CodeView {
+        self.place = Some(Rc::new(f));
         self
     }
 
@@ -591,8 +602,16 @@ impl CodeView {
     /// Where the pointer is, `x` points along the row of `line`.
     fn pointer(&self, line: LineNo, x: f32) -> Pointer {
         let gutter = x < self.geo.code_x;
+        let source = self.doc.line(line).unwrap_or("");
+        let shown = self.shown(line);
+        let on = shown.at_x(x - self.geo.code_x, self.geo.adv, |at| {
+            measured(&shown, at, self.geo.face)
+        });
         Pointer {
             line,
+            col: on
+                .and_then(|at| shown.to_source(at))
+                .unwrap_or(source.len()),
             token: (!gutter)
                 .then(|| self.token_at(line, x - self.geo.code_x))
                 .flatten(),
@@ -616,6 +635,12 @@ impl CodeView {
         };
         if let Some(event) = event {
             (self.hear)(win, event, tx);
+        }
+        let plain = |at: &Pointer| !at.gutter && !at.token.is_some_and(|token| token.follows);
+        if let (Some(at), Some(place)) = (seen.filter(plain), &self.place)
+            && !tx.mods().cmd
+        {
+            place(win, line, at.col, tx);
         }
     }
 

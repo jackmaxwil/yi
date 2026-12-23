@@ -67,7 +67,7 @@ pub struct App {
     pub autostart: bool,
     pub(crate) version: String,
     pub(crate) update_daemon: String,
-    next_disk_check: Instant,
+    drafts: draft::Drafts,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -137,7 +137,7 @@ impl App {
             autostart: false,
             version: String::new(),
             update_daemon: "yi update".to_owned(),
-            next_disk_check: Instant::now(),
+            drafts: draft::Drafts::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -261,7 +261,7 @@ impl App {
         }
         self.close_idle_notebooks(now);
         self.tick_notes(now);
-        self.check_editors(now);
+        self.pump_drafts(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -482,7 +482,8 @@ impl App {
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
-            | RequestKind::Handoff => {}
+            | RequestKind::Handoff
+            | RequestKind::Draft(_) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -738,8 +739,7 @@ impl App {
             Action::PageUp => self.scroll_focused(20),
             Action::PageDown => self.scroll_focused(-20),
             Action::SelectSlot(n) => self.select_slot(outbound, n),
-            Action::Quit => self.state.quit = true,
-            Action::StopDaemon => self.stop_daemon_and_quit(outbound),
+            Action::Quit | Action::StopDaemon => self.leave(outbound, action),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
             Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
@@ -850,7 +850,7 @@ impl App {
                     self.dirty = true;
                 }
                 Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) {
+                    if self.settings_paste(&text) || self.editor_paste(&text) {
                         return;
                     }
                     self.chat_event(CtEvent::Paste(text));
@@ -910,8 +910,7 @@ impl App {
                 .quit_at
                 .is_some_and(|at| now.saturating_duration_since(at) < QUIT_WINDOW)
             {
-                self.state.quit = true;
-                return;
+                return self.leave(outbound, Action::Quit);
             }
             self.quit_at = Some(now);
             self.note("ctrl+c again quits and leaves the daemon running");
@@ -972,6 +971,7 @@ pub(crate) mod browser;
 mod chat;
 mod child_pane;
 mod diffs;
+mod draft;
 mod editor;
 mod files;
 mod handoff;

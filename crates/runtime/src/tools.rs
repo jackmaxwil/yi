@@ -773,6 +773,7 @@ impl ToolAdapter {
                 return result;
             }
             let cwd = context.cwd.clone();
+            let targets = crate::permission::extract_targets(&name, &args, &cwd);
             let mutating = !matches!(kind, yi_tools::ToolKind::Read | yi_tools::ToolKind::Ledger);
             let output = tokio::task::spawn_blocking(move || {
                 let _span = yi_types::trace::span("tool.execute").arg("tool", tool.name());
@@ -871,6 +872,14 @@ impl ToolAdapter {
                     }
                     if mutating && let Some(row) = crate::checkpoint::take_snapshots_off_row(&cwd) {
                         crate::affordance::append(&mut output.result, &row);
+                    }
+                    if kind == yi_tools::ToolKind::Write && !output.is_error {
+                        for row in targets
+                            .iter()
+                            .filter_map(|file| crate::draft::unsaved_row(file))
+                        {
+                            crate::affordance::append(&mut output.result, &row);
+                        }
                     }
                     if name == "bash"
                         && let Ok(mut seen) = self.notices.lock()

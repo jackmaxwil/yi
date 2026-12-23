@@ -64,8 +64,8 @@ pub const SPILLS: &str = "spills";
 pub const FLAT_SPILLS: &str = "tool-output";
 pub use tool::{
     CancelFlag, DETAIL_CAP, FileChange, Fuse, READ_FILE_CAP, Tool, ToolContext, ToolKind,
-    ToolOutput, cut_row, error_output, error_output_kind, glob_head, require_str, shape_only,
-    text_output,
+    ToolOutput, cut_row, error_output, error_output_kind, glob_head, overwrite, require_str,
+    shape_only, text_output,
 };
 
 pub fn builtin_tools() -> Vec<Arc<dyn Tool>> {

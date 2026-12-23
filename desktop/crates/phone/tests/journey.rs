@@ -16,11 +16,14 @@ use yd_core::command::table::{Route, Run as Ran};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
+use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
 use yd_panes::thread_list;
+use yd_ui::grid_view::view::open_file;
 use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
 use yi_phone::root::{init, poll, view};
@@ -154,7 +157,7 @@ impl Host {
 
     /// A fresh code, as the host shows it. A code works once, so each pairing asks again.
     fn code(&self) -> Result<String, Box<dyn Error>> {
-        let shown = self.daemon(&["pair"])?;
+        let shown = self.daemon(&["pair", "code"])?;
         let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
         Ok(code.to_owned())
     }
@@ -270,6 +273,17 @@ impl Hop {
     }
 }
 
+/// The file of the project a journey types into.
+const FILE: &str = "limit.rs";
+
+fn draft(model: &Model) -> Option<&Draft> {
+    let thread = model.wire.threads.values().next()?;
+    model.wire.drafts.get(&DraftId {
+        thread: thread.id.clone(),
+        path: format!("{}/{FILE}", thread.cwd),
+    })
+}
+
 struct Phone {
     runtime: Runtime<Win>,
 }
@@ -289,6 +303,15 @@ impl Phone {
                 Credentials::memory(),
                 Arc::new(|| {}),
             );
+        });
+        // No face can answer here, so the lock is off, as a person may set it.
+        runtime.update(|win, _| {
+            if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                let mut rows = hub.model.settings.rows.iter_mut();
+                if let Some(lock) = rows.find(|row| row.key.as_str() == "phone.lock") {
+                    lock.value = Some(SettingValue::Flag(false));
+                }
+            }
         });
         let mut phone = Self { runtime };
         phone.frame();
@@ -393,9 +416,39 @@ impl Phone {
         self.until("the session is listed", |_, model| {
             !model.wire.threads.is_empty()
         })?;
-        self.press(".sidebar-row")?;
+        self.listed()?;
         self.sent()?;
         self.ended()
+    }
+
+    /// Opens [`FILE`] of the shown session, as a tap on its name does.
+    fn opened(&mut self) -> Check {
+        let file = format!("yi://file/{FILE}").parse()?;
+        self.runtime.update(move |win, tx| open_file(win, tx, file));
+        self.until("the file may be typed into", |_, model| {
+            draft(model).is_some_and(Draft::writable)
+        })
+    }
+
+    /// Goes back, from a session or New chat, until the thread list's `end` is shown.
+    fn back_to(&mut self, end: &str) -> Check {
+        for _ in 0..240 {
+            if self.rect(end).is_ok() {
+                return Ok(());
+            }
+            for back in ["narrow.back", "phone.back"] {
+                if self.rect(back).is_ok() {
+                    self.press(back)?;
+                }
+            }
+            self.frame();
+        }
+        Err(format!("no way back to …{end}").into())
+    }
+
+    fn listed(&mut self) -> Check {
+        self.back_to(".sidebar-row")?;
+        self.press(".sidebar-row")
     }
 
     fn sent(&mut self) -> Check {
@@ -506,7 +559,7 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
     let me = clients.keys().next().ok_or("nothing is paired")?;
     assert!(me.starts_with("phone-"), "the phone paired as {me}");
     host.daemon(&["unpair", me])?;
-    phone.press("phone.back")?;
+    phone.back_to("phone.hosts.open")?;
     phone.press("phone.hosts.open")?;
     phone.press(&format!("phone.hosts.row.{name}"))?;
     let refused = format!(
@@ -516,7 +569,7 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
         matches!(&model.wire.link, Link::Down { why: Down::Closed(said), .. } if *said == refused)
     })?;
     // The host's words name a laptop's command; under them the phone says what it can do.
-    phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.back")?;
     phone.rect(&format!("phone.hosts.again.{name}"))?;
     Ok(())
 }
@@ -550,5 +603,66 @@ fn a_cut_while_a_turn_waits_brings_its_ask_back_and_allow_still_ends_it_twenty_t
         phone.allowed()?;
         assert_eq!(host.user_messages()?, round + 1, "after cut {round}");
     }
+    Ok(())
+}
+
+/// Dies with words typed on one phone lost with it, hidden from the next one, or saved over a file
+/// that changed under them.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    std::fs::write(&file, "// 日本\nlet limit = 20;\n")?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let typed = draft(&phone.runtime.state.hub.try_borrow()?.model)
+        .map(|draft| draft.text.clone())
+        .ok_or("no draft")?;
+    assert!(typed.contains("mine "));
+    drop(phone);
+
+    let mut next = Phone::first_run(&host.home.with_file_name("next"));
+    next.pair(&host.relay, &host.code()?)?;
+    next.joined()?;
+    next.until("the session is listed", |_, model| {
+        !model.wire.threads.is_empty()
+    })?;
+    next.listed()?;
+    next.opened()?;
+    next.until("the words are there", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.text == typed)
+    })?;
+    let theirs = "let limit = 25;\n";
+    std::fs::write(&file, theirs)?;
+    next.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    next.press(".save")?;
+    for _ in 0..60 {
+        next.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read_to_string(&file)?, theirs, "never overwritten");
+    next.press(".keep")?;
+    next.until("the clash is settled", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_none())
+    })?;
+    next.press(".save")?;
+    next.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
 }
