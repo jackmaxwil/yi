@@ -99,7 +99,11 @@ fn a_child_the_reader_stopped_says_stopped_and_what_it_last_said() -> Check {
 /// child's: the link belongs to its own row, above the children.
 #[test]
 fn the_ipython_link_sits_under_its_step_above_the_child_it_started() -> Check {
-    let rt = draw(stopped, READING)?;
+    let mut rt = draw(stopped, READING)?;
+    let tree = rt.elements().into_iter();
+    let mut cells = tree.filter(|e| e.label.as_deref() == Some("Open ipython"));
+    let step = cells.find_map(|e| e.key).ok_or("no ipython step")?;
+    press(&mut rt, &step)?;
     let tree = rt.elements();
     let top = |part: &str| {
         let found = tree

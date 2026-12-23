@@ -108,7 +108,7 @@ ids! {
     VARIABLE_SET "variable.where-set", ELEMENT_DESIGN "element.design",
     ELEMENT_SOURCE "element.source", SCREEN_SHOT "screen.screenshot", SCREEN_MARK "screen.mark-up",
     SETTING_COPY "setting.copy-key", SETTING_RESET "setting.reset",
-    PANE_ALWAYS "pane.always-here", PANE_NEVER "pane.never-alone",
+    PANE_ALWAYS "pane.always-here",
     TAB_KEEP "tab.keep", TAB_KEEP_ACROSS "tab.keep-across", TAB_CLOSE_OTHERS "tab.close-others",
     PANE_TO_WORK "pane.to-work", PANE_TO_SIDE "pane.to-side", PANE_TO_SHELF "pane.to-shelf",
 }
@@ -125,7 +125,7 @@ pub fn moves(command: CommandId) -> Option<Place> {
 
 /// What a right-click on a pane's bar offers, the same on the pane and on its tab: where it
 /// goes, how long it stays, and the person's word on its kind opening by itself.
-const BAR_ITEMS: [Item; 11] = [
+const BAR_ITEMS: [Item; 10] = [
     plain(PANE_TO_WORK, "Move to work", Icon::Panel),
     plain(PANE_TO_SIDE, "Move to side", Icon::Panel),
     plain(PANE_TO_SHELF, "Move to shelf", Icon::Panel),
@@ -141,7 +141,6 @@ const BAR_ITEMS: [Item; 11] = [
     ),
     plain(TAB_CLOSE_OTHERS, "Close others", Icon::X),
     item(PANE_ALWAYS, "Always open here", Icon::Target, Hint::Chosen),
-    item(PANE_NEVER, "Never open by itself", Icon::Stop, Hint::Chosen),
 ];
 
 /// The pane `address` names, a pane's or its tab's (`<pane>/<tab>`).
@@ -172,7 +171,6 @@ pub fn word(
     let pane = pane_named(address)?;
     let kind = grid.ruled(pane)?;
     let word = match command {
-        PANE_NEVER => Opens::Never,
         PANE_ALWAYS => Opens::Always(grid.slot_place(pane)?),
         _ => return None,
     };
@@ -598,11 +596,6 @@ pub const COMMANDS: &[Command] = &[
     aimed(
         PANE_ALWAYS,
         "Always Open Pane Here",
-        &[Kind::Pane, Kind::Tab],
-    ),
-    aimed(
-        PANE_NEVER,
-        "Never Open Pane by Itself",
         &[Kind::Pane, Kind::Tab],
     ),
     aimed(FRAME_OPEN, "Open This Line", &[Kind::StackFrame]),

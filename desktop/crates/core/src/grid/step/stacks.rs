@@ -25,7 +25,7 @@ pub(super) fn show(model: &mut Model, thread: &str) {
     let thread = (!thread.is_empty()).then(|| ThreadId::new(thread));
     // Every kind but those a rule opens by itself: these tests open their own panes.
     let kinds = PaneKind::ALL.iter().copied();
-    let (window, kinds) = (MAIN, kinds.filter(|kind| !kind.arrives()).collect());
+    let (window, kinds) = (MAIN, kinds.filter(|kind| !kind.news()).collect());
     let told = GridMsg::Have {
         window,
         kinds,
@@ -177,6 +177,27 @@ fn a_front_tab_that_does_not_show_here_gives_the_slot_to_one_that_does() -> Chec
     assert_eq!(kinds(&model)?, [Chat, Changes], "b has Changes, not Code");
     assert_eq!(find(&drawn(&model)?, pane(&model, Changes)?)?, slot);
     assert_eq!(tabs(&model, Changes)?, [Changes]);
+    Ok(())
+}
+
+/// Dies with another tab in front than the one left there: the file kept what each session has
+/// open and not which of it was in front.
+#[test]
+fn each_sessions_front_tab_is_in_front_after_a_restart() -> Check {
+    let mut model = window("a");
+    open(&mut model, Changes);
+    open(&mut model, Code);
+    show(&mut model, "b");
+    open(&mut model, Code);
+    open(&mut model, Changes);
+    let text = serde_json::to_string(&model.grid)?;
+    model.grid = serde_json::from_str(&text)?;
+    show(&mut model, "b");
+    assert_eq!(kinds(&model)?, [Chat, Changes], "b, shown as it closed");
+    show(&mut model, "a");
+    assert_eq!(kinds(&model)?, [Chat, Code]);
+    show(&mut model, "b");
+    assert_eq!(kinds(&model)?, [Chat, Changes]);
     Ok(())
 }
 

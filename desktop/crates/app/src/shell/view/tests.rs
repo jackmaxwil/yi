@@ -54,6 +54,7 @@ mod replay;
 mod rewrite;
 mod sidebar;
 mod slash;
+mod stays;
 mod steps;
 mod stop;
 mod suggest;

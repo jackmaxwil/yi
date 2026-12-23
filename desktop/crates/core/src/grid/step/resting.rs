@@ -1,5 +1,5 @@
-//! A layout is places, not panes: a pane it seated is out of the grid while its kind has
-//! nothing to show, and takes its own slot once it has.
+//! A layout is places, not panes: a pane it seated is out of the grid until it is opened, but
+//! for the kinds with something to show as it is picked, and takes its own slot once it is.
 
 use crate::grid::place::probe::{Check, FRAME_1, find};
 use crate::grid::saved::SAVED;
@@ -64,12 +64,11 @@ fn a_layout_seats_only_the_kinds_with_something_to_show() -> Check {
     Ok(())
 }
 
-/// Review with nothing but chat, then changes: Changes comes back where Review draws it
-/// with Files and Terminal closed, and with every kind the grid is the record's Review.
+/// Review picked with changes to show, and picked with nothing: the first draws Changes where
+/// Review does with Files and Terminal closed, the second the chat alone whatever comes later.
 #[test]
-fn a_resting_pane_takes_its_own_slot_when_its_kind_has_something() -> Check {
-    let mut model = told(&[Chat], "review");
-    have(&mut model, &[Chat, Changes], None);
+fn a_layout_picked_draws_the_panes_with_something_and_no_more_come() -> Check {
+    let model = told(&[Chat, Changes], "review");
     assert_eq!(kinds_drawn(&model)?, [Chat, Changes]);
     let mut closed = record();
     let (window, saved) = (MAIN, "review");
@@ -83,13 +82,16 @@ fn a_resting_pane_takes_its_own_slot_when_its_kind_has_something() -> Check {
         let (ours, theirs) = (pane(&model, kind)?, pane(&closed, kind)?);
         assert_eq!(find(&resting, ours)?, find(&without, theirs)?, "{kind:?}");
     }
+    expect(
+        &told(&[Chat, Changes, Files, Terminal], "review"),
+        &REVIEW_PLACED,
+    )?;
+    let mut model = told(&[Chat], "review");
     have(&mut model, &[Chat, Changes, Files, Terminal], None);
-    expect(&model, &REVIEW_PLACED)?;
-    have(&mut model, &[Chat], None);
     assert_eq!(
         kinds_drawn(&model)?,
         [Chat],
-        "a kind that runs dry rests again"
+        "what comes later is not opened"
     );
     Ok(())
 }
@@ -164,7 +166,8 @@ fn a_pane_closes_while_others_rest() -> Check {
     let files = pane(&model, Files)?;
     change(&mut model, GridMsg::Close(files));
     assert_eq!(kinds_drawn(&model)?, [Chat]);
-    have(&mut model, &[Chat, Changes], None);
+    let (window, kind) = (MAIN, Changes);
+    change(&mut model, GridMsg::Open { window, kind });
     assert_eq!(kinds_drawn(&model)?, [Chat, Changes]);
     Ok(())
 }

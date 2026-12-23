@@ -57,7 +57,7 @@ impl Transcript {
         found.filter(|call| call.name == TOOL)
     }
 
-    /// Whether a kernel cell has shown a picture: what brings the IPython pane by itself.
+    /// Whether a kernel cell has shown a picture: what the IPython pane has to show.
     pub fn pictured(&self) -> bool {
         let picture = |block: &Content| matches!(block, Content::Image { .. });
         self.cells().any(|cell| cell.output.iter().any(picture))

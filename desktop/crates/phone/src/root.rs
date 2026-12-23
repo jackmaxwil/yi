@@ -15,6 +15,7 @@ use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::reduce::step::commands::NEW;
 use yd_core::tokens::Tokens;
+use yd_panes::chat::pane::View;
 use yd_panes::compact::{EDGE, SWIPE};
 use yd_panes::{compact, new_chat, thread_list};
 use yd_ui::grid_view::view::narrow::{self, Screen};
@@ -43,6 +44,8 @@ pub fn init() -> Win {
         hub.model.local_time = true;
         let declared = yd_panes::registry::settings().cloned();
         hub.model.settings.rows.extend(declared);
+        // A run of twelve steps, the median turn's, fills a phone's screen a row a step.
+        View::Collapsed.first(&mut hub);
         // Incident: undeclared, the saved projects were never kept, so a phone that had started
         // sessions still listed no folder to start the next in.
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);

@@ -103,7 +103,8 @@ fn a_file_with_no_tabs_of_its_own_still_joins_the_pane_it_is_dropped_on() -> Che
 /// On the tabs of its own place it joins them in front; on their edge it takes that half.
 #[test]
 fn a_file_dropped_on_the_work_tabs_joins_them_or_takes_their_edge() -> Check {
-    let mut model = four();
+    let mut model = window("a");
+    open(&mut model, Changes);
     let changes = pane(&model, Changes)?;
     let slot = rect(&model, changes)?;
     let made = put(&mut model, "src/a.rs", Spot::Onto(changes))?;

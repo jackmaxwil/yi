@@ -317,6 +317,17 @@ fn asked(recording: &str, thread: &'static str) -> Result<Phone, Box<dyn Error>>
     Ok(phone)
 }
 
+/// Dies with a phone starting on a Mac's row a step, or with the view a person chose lost to it.
+#[test]
+fn a_phone_starts_with_work_on_one_line_until_another_view_is_chosen() -> Check {
+    use yd_panes::chat::pane::View;
+    let mut win = init();
+    assert_eq!(View::of(&*win.hub.try_borrow()?), View::Collapsed);
+    View::Compact.choose(&mut win);
+    assert_eq!(View::of(&*win.hub.try_borrow()?), View::Compact);
+    Ok(())
+}
+
 #[test]
 fn an_approval_goes_round_at_phone_size_from_the_list_to_the_answer() -> Check {
     let mut phone = asked(ALLOWED, THREAD)?;
@@ -898,7 +909,7 @@ fn long() -> Result<Runtime<Win>, Box<dyn Error>> {
     long_with(&[])
 }
 
-/// [`long`] with the steps `opened` opened in place.
+/// [`long`] with a row a step, the steps `opened` opened in place.
 fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let mut win = init();
     yd_core::wire::replay::play(&mut win.hub.try_borrow_mut()?.model, LONG)?;
@@ -906,6 +917,7 @@ fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     let id = LONG.get(at..at + 36).ok_or("short id")?;
     shown::show(&mut win, ThreadId::new(id));
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        yd_panes::chat::pane::View::Compact.first(&mut hub);
         let chats: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
         for pane in chats {
             if let Some(chat) = hub.panes.get_mut::<yd_panes::chat::pane::Chat>(Some(pane)) {

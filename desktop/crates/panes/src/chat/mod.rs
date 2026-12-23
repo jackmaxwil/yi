@@ -14,5 +14,6 @@ pub mod states;
 pub mod tools;
 pub mod tray;
 pub(crate) mod waits;
+pub mod work;
 
 pub use pane::DEF;

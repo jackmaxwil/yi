@@ -101,7 +101,7 @@ fn any_change(dice: &mut Dice, grid: &Windows, size: Size) -> Option<Change> {
     let all: Vec<PaneId> = grid.panes.iter().map(|pane| pane.id).collect();
     let holes = grid.windows.iter().flat_map(|window| &window.layout.away);
     let out: Vec<PaneId> = holes.map(|hole| hole.pane).collect();
-    let change = match dice.below(38) {
+    let change = match dice.below(39) {
         0 | 1 => {
             let saved = dice.pick(&SAVED)?.slug;
             let window = if dice.below(4) > 0 { MAIN } else { window };
@@ -245,6 +245,10 @@ fn any_change(dice: &mut Dice, grid: &Windows, size: Size) -> Option<Change> {
                 thing,
                 front,
             }
+        }
+        37 => {
+            let thread = ThreadId::new(dice.pick(&["a", "b", "c"])?);
+            GridMsg::Born { window, thread }
         }
         _ => GridMsg::Leave(dice.pick(&all)?),
     };
@@ -401,6 +405,7 @@ fn took(before: &Windows, change: &Change, after: &Windows) -> Result<(), String
         | GridMsg::Put { .. }
         | GridMsg::Point { .. }
         | GridMsg::Have { .. }
+        | GridMsg::Born { .. }
         | GridMsg::SplitAt { .. }
         | GridMsg::Place { .. }
         | GridMsg::Across { .. }
@@ -514,9 +519,17 @@ fn a_pane_that_leaves_and_comes_straight_back_changes_nothing() -> Check {
             super::step(&mut trial, GridMsg::Rejoin(pane));
             // A tab drawn while the pane was out has been seen: its dot does not come back.
             let mut grid = grid.clone();
+            // One drawn for want of any other, open in another session, is open here once docked.
+            let docked = trial.panes.iter().find(|other| other.id == pane);
+            let scope = docked.map(|docked| docked.scope.clone());
+            let own = grid.panes.iter_mut().find(|other| other.id == pane);
+            if let (Some(own), Some(scope)) = (own, scope) {
+                own.scope = scope;
+            }
             for pane in trial.panes.iter_mut().chain(grid.panes.iter_mut()) {
                 pane.unseen = false;
             }
+            (trial.news, grid.news) = Default::default();
             // A neighbour a pane out remembers is a slot: any tab of it names the same one.
             for window in trial.windows.iter_mut().chain(grid.windows.iter_mut()) {
                 let layout = window.layout.clone();

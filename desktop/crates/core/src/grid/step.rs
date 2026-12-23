@@ -8,7 +8,7 @@ use crate::grid::leave::{close, close_tab, front, leave, next_tab, rejoin, rest,
 use crate::grid::resize::{even, position, resize};
 use crate::grid::saved::{FIRST_OWN, MAX_OWN, Own, OwnId, Shape, Slug, find as find_saved, named};
 use crate::grid::swap::{Spot, land, own, swap};
-use crate::grid::windows::{Frame, Pane, Scope, Window, WindowOp, Windows};
+use crate::grid::windows::{Frame, Pane, Scope, Window, WindowOp, Windows, session};
 use crate::ids::{PaneId, ThreadId, WindowId};
 use crate::msg::Effect;
 use crate::pane::{PaneKind, Place};
@@ -105,12 +105,17 @@ pub enum GridMsg {
         thing: Address,
         front: bool,
     },
-    /// The session a window shows and the kinds with something to show in it. A pane a
-    /// layout seated follows its kind; one the person has follows the sessions it is open in.
+    /// The session a window shows and the kinds with something in it. Its own panes show and no
+    /// other: something new opens none, but of a kind the person always opens.
     Have {
         window: WindowId,
         kinds: Vec<PaneKind>,
         thread: Option<ThreadId>,
+    },
+    /// New chat in a window became session `thread`: what is open in it is that session's.
+    Born {
+        window: WindowId,
+        thread: ThreadId,
     },
     /// Bring a pane that waits behind another as a tab in front of its stack.
     Front(PaneId),
@@ -172,27 +177,55 @@ pub fn step(grid: &mut Windows, change: GridMsg) -> Vec<Effect> {
     if !quiet && told.is_none_or(|window| changed(grid, &next, window)) {
         next.filled.clear();
     }
-    // A pane that is drawn has been seen: its tab carries no dot once it is behind again.
-    // Invariant: a filled window draws its fill alone, so a pane docked behind it is not seen.
-    if next.panes.iter().any(|pane| pane.unseen) {
-        let alone = |id: WindowId| {
-            let was = filling.filter(|(window, _)| *window == id);
-            next.fills(id).or(was.map(|(_, pane)| pane))
-        };
-        let drawn = next
-            .windows
-            .iter()
-            .flat_map(|window| match alone(window.id) {
-                Some(pane) => vec![pane],
-                None => window.layout.docked().map(|(pane, _)| pane).collect(),
-            });
-        let drawn: BTreeSet<PaneId> = drawn.collect();
-        for pane in next.panes.iter_mut() {
-            pane.unseen = pane.unseen && !drawn.contains(&pane.id);
-        }
-    }
+    seen(&mut next, filling);
+    forget_gone(&mut next);
     *grid = next;
     ops.into_iter().map(Effect::Window).collect()
+}
+
+/// Forgets what was told of windows that are gone: a window made later takes a number anew.
+fn forget_gone(grid: &mut Windows) {
+    let open: BTreeSet<WindowId> = grid.windows.iter().map(|window| window.id).collect();
+    grid.shows.retain(|window, _| open.contains(window));
+    grid.have.retain(|(window, _), _| open.contains(window));
+    grid.fronts.retain(|(window, _), _| open.contains(window));
+    grid.news.retain(|(window, _), _| open.contains(window));
+}
+
+/// Takes the dots off what is drawn: a pane drawn, or one of its kind, has been seen.
+/// Invariant: a filled window draws its fill alone, so a pane docked behind it is not seen.
+fn seen(grid: &mut Windows, filling: Option<(WindowId, PaneId)>) {
+    if !grid.panes.iter().any(|pane| pane.unseen) && grid.news.is_empty() {
+        return;
+    }
+    let alone = |id: WindowId| {
+        let was = filling.filter(|(window, _)| *window == id);
+        grid.fills(id).or(was.map(|(_, pane)| pane))
+    };
+    let drawn = |window: &Window| match alone(window.id) {
+        Some(pane) => vec![pane],
+        None => window.layout.docked().map(|(pane, _)| pane).collect(),
+    };
+    let drawn = grid
+        .windows
+        .iter()
+        .map(|window| (window.id, drawn(window)))
+        .collect::<Vec<(WindowId, Vec<PaneId>)>>();
+    for (window, panes) in drawn {
+        let kinds: Vec<PaneKind> = panes.iter().filter_map(|pane| grid.kind(*pane)).collect();
+        let shown = grid.shows.get(&window).cloned();
+        if let Some(news) = grid.news.get_mut(&(window, shown)) {
+            news.retain(|kind| !kinds.contains(kind));
+        }
+        for pane in grid
+            .panes
+            .iter_mut()
+            .filter(|pane| panes.contains(&pane.id))
+        {
+            pane.unseen = false;
+        }
+    }
+    grid.news.retain(|_, kinds| !kinds.is_empty());
 }
 
 /// Whether the grid would take `change` and be different for it, found on a copy: what a
@@ -203,7 +236,25 @@ pub fn takes(grid: &Windows, change: GridMsg) -> bool {
     apply(&mut next, change).is_ok() && next != *grid
 }
 
+/// [`make`], and a pane it opened beside the chat leaves the chat half its window.
 fn apply(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError> {
+    let opens = match &change {
+        GridMsg::Open { window, .. }
+        | GridMsg::About { window, .. }
+        | GridMsg::Beside { window, .. }
+        | GridMsg::Point { window, .. } => Some(*window),
+        GridMsg::Front(pane) | GridMsg::Place { pane, .. } => grid.home_of(*pane),
+        _ => None,
+    };
+    let before = opens.and_then(|window| Some((window, room::chat(grid, window)?)));
+    let ops = make(grid, change)?;
+    if let Some((window, (chat, was))) = before {
+        room::keep(grid, window, chat, was)?;
+    }
+    Ok(ops)
+}
+
+fn make(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError> {
     let side = grid.side;
     match change {
         GridMsg::Show { window, saved } => return show(grid, window, saved),
@@ -241,6 +292,7 @@ fn apply(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError
             if turned {
                 grid.fronts.insert((window, was), fronts);
             }
+            let untold = !grid.have.keys().any(|(told, _)| *told == window);
             let now: BTreeSet<PaneKind> = kinds.into_iter().collect();
             let before = grid.have.insert((window, thread.clone()), now.clone());
             let first = |kind: &PaneKind| before.as_ref().is_none_or(|had| !had.contains(kind));
@@ -249,7 +301,17 @@ fn apply(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError
                 Some(thread) => grid.shows.insert(window, thread),
                 None => grid.shows.remove(&window),
             };
+            let new = arrived.iter().copied().filter(|kind| kind.news());
+            let news = grid.news.entry((window, thread.clone())).or_default();
+            news.extend(new);
             arrivals(grid, window, arrived);
+            // What opened before its window was told of any session is this one's.
+            if untold {
+                if let Some(thread) = &thread {
+                    inherit(grid, window, thread)?;
+                }
+                adopt(grid, window);
+            }
             let back = grid.fronts.get(&(window, thread)).cloned();
             for pane in back.unwrap_or_default().into_iter().filter(|_| turned) {
                 let here = grid.home_of(pane) == Some(window) && grid.showing(window, pane);
@@ -258,6 +320,17 @@ fn apply(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError
                 }
             }
             settle(grid, window)?;
+            opening::never_bare(grid, window)?;
+        }
+        GridMsg::Born { window, thread } => {
+            inherit(grid, window, &thread)?;
+            // Told of as New chat, it is told of as the session: nothing in it is new.
+            let told = grid.have.get(&(window, None)).cloned();
+            if let Some(told) = told.filter(|_| !grid.shows.contains_key(&window)) {
+                let born = (window, Some(thread.clone()));
+                grid.have.entry(born).or_insert(told);
+                grid.shows.insert(window, thread);
+            }
         }
         GridMsg::Front(pane) => {
             let window = grid.home_of(pane).ok_or(GridError::NoSuchPane(pane))?;
@@ -270,11 +343,10 @@ fn apply(grid: &mut Windows, change: GridMsg) -> Result<Vec<WindowOp>, GridError
             let found = grid.panes.iter_mut().find(|other| other.id == pane);
             let found = found.ok_or(GridError::NoSuchPane(pane))?;
             found.seated = false;
-            match (on, shown) {
-                (true, _) => found.scope = Scope::Window,
-                (false, Some(thread)) => found.scope = Scope::Sessions(vec![thread]),
-                (false, None) => {}
-            }
+            found.scope = match on {
+                true => Scope::Window,
+                false => Scope::new(shown.as_ref()),
+            };
         }
         GridMsg::Leave(pane) => return pull(grid, pane),
         GridMsg::Rejoin(pane) => return dock(grid, pane),
@@ -452,12 +524,12 @@ fn handled(grid: &mut Windows, window: WindowId, pane: PaneId) {
     let Some(pane) = grid.panes.iter_mut().find(|other| other.id == pane) else {
         return;
     };
-    match (pane.seated, thread) {
+    match pane.seated {
         // The chat a layout seated is the window's own: it shows whatever session is shown.
-        (true, _) if pane.kind == PaneKind::Chat => pane.scope = Scope::Window,
-        (true, thread) => pane.scope = Scope::new(pane.kind, thread),
-        (false, Some(thread)) => pane.scope.open(thread),
-        (false, None) => pane.scope = Scope::Window,
+        true if pane.kind == PaneKind::Chat => pane.scope = Scope::Window,
+        _ if pane.kind.app() => pane.scope = Scope::Window,
+        true => pane.scope = Scope::new(thread.as_ref()),
+        false => pane.scope.open(thread.as_ref()),
     }
     pane.seated = false;
 }
@@ -466,7 +538,43 @@ fn handled(grid: &mut Windows, window: WindowId, pane: PaneId) {
 fn fresh(grid: &mut Windows, window: WindowId, pane: PaneId) {
     let thread = grid.shows.get(&window).cloned();
     if let Some(pane) = grid.panes.iter_mut().find(|other| other.id == pane) {
-        (pane.seated, pane.scope) = (false, Scope::new(pane.kind, thread));
+        pane.seated = false;
+        pane.scope = match pane.kind.app() {
+            true => Scope::Window,
+            false => Scope::new(thread.as_ref()),
+        };
+    }
+}
+
+/// What is open in New chat in `window` is open in session `thread` instead.
+fn inherit(grid: &mut Windows, window: WindowId, thread: &ThreadId) -> Result<(), GridError> {
+    let layout = find(grid, window)?.layout.clone();
+    let new_chat = session(None);
+    for pane in grid.panes.iter_mut().filter(|pane| layout.holds(pane.id)) {
+        if let Scope::Sessions(list) = &mut pane.scope {
+            for held in list.iter_mut().filter(|held| **held == new_chat) {
+                *held = thread.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The seats of the layout in `window` whose kinds have something to show are the person's,
+/// open in the session it shows. The others are places, taken once their kind is opened.
+fn adopt(grid: &mut Windows, window: WindowId) {
+    let shown = grid.shows.get(&window).cloned();
+    let Some(have) = grid.have.get(&(window, shown)) else {
+        return;
+    };
+    let Some(layout) = grid.window(window).map(|found| &found.layout) else {
+        return;
+    };
+    let seat = |pane: &&Pane| pane.kind != PaneKind::Chat && have.contains(&pane.kind);
+    let slot = |pane: &&Pane| pane.thing.is_none() && layout.slot(pane.id).is_some();
+    let seats = grid.panes.iter().filter(seat).filter(slot);
+    for pane in seats.map(|pane| pane.id).collect::<Vec<_>>() {
+        handled(grid, window, pane);
     }
 }
 
@@ -498,10 +606,10 @@ fn settle_in(grid: &mut Windows, id: WindowId, only: Option<PaneId>) -> Result<(
     };
     let slots: Vec<(PaneId, Option<PaneId>)> = slots.map(next).collect();
     let layout = &mut find(grid, id)?.layout;
+    let mut bare = Vec::new();
     for (held, next) in slots {
         match next {
-            // A pane the grid cannot close up round stays in.
-            None if !layout.is_away(held) => drop(rest(layout, held).ok()),
+            None if !layout.is_away(held) => bare.push(held),
             None => {}
             Some(next) => {
                 front(layout, next)?;
@@ -509,6 +617,15 @@ fn settle_in(grid: &mut Windows, id: WindowId, only: Option<PaneId>) -> Result<(
                     rejoin(layout, next)?;
                 }
             }
+        }
+    }
+    // The grid may close up round a pane only once another is out, so those left are tried again
+    // while any goes. One it never can stays in.
+    loop {
+        let left = bare.len();
+        bare.retain(|held| rest(layout, *held).is_err());
+        if bare.is_empty() || bare.len() == left {
+            break;
         }
     }
     Ok(())
@@ -626,6 +743,8 @@ fn wear(
         return Err(GridError::Stranded(pane));
     }
     let mut ops = Vec::new();
+    let others: Vec<PaneId> = grid.panes.iter().map(|pane| pane.id).collect();
+    let others: Vec<PaneId> = others.into_iter().filter(|pane| old.holds(*pane)).collect();
     for hole in old.away {
         // A layout that cannot close up round a pane that is out takes it back in.
         if hole.resting {
@@ -656,8 +775,10 @@ fn wear(
             ops.push(WindowOp::Open(id));
         }
     }
+    adopt(grid, id);
     settle(grid, id)?;
-    // A layout sets places only: what the session has that opens by itself comes again.
+    opening::return_others(grid, id, &others)?;
+    // A layout sets places only: what the person always opens comes again.
     let shown = grid.shows.get(&id).cloned();
     let has = grid.have.get(&(id, shown)).cloned().unwrap_or_default();
     arrivals(grid, id, has.into_iter().collect());
@@ -715,6 +836,12 @@ fn dock(grid: &mut Windows, pane: PaneId) -> Result<Vec<WindowOp>, GridError> {
     let home = grid.origin_of(pane).ok_or(GridError::NoSuchPane(pane))?;
     let ops = lift(grid, pane)?;
     edit(grid, home, |layout| rejoin(layout, pane))?;
+    // It is docked into the session shown now, which may not be the one it left.
+    let shown = grid.shows.get(&home).cloned();
+    let docked = grid.panes.iter_mut().find(|other| other.id == pane);
+    if let Some(docked) = docked.filter(|docked| !docked.seated) {
+        docked.scope.open(shown.as_ref());
+    }
     Ok(ops)
 }
 
@@ -727,9 +854,11 @@ fn shut_here(grid: &mut Windows, pane: PaneId) -> Result<bool, GridError> {
     else {
         return Ok(false);
     };
-    let Some(thread) = grid.shows.get(&window).cloned() else {
+    let shown = grid.shows.get(&window).cloned();
+    if !grid.have.contains_key(&(window, shown.clone())) {
         return Ok(false);
-    };
+    }
+    let thread = session(shown.as_ref());
     let found = grid.panes.iter_mut().find(|other| other.id == pane);
     let Some(Scope::Sessions(list)) = found.filter(|pane| !pane.seated).map(|p| &mut p.scope)
     else {
@@ -771,6 +900,7 @@ fn shut(grid: &mut Windows, pane: PaneId) -> Result<Vec<WindowOp>, GridError> {
 }
 
 mod opening;
+mod room;
 use opening::{arrivals, open, point, put, seat};
 
 #[cfg(test)]
@@ -785,6 +915,8 @@ mod carry;
 mod dropped;
 #[cfg(test)]
 mod fill;
+#[cfg(test)]
+mod halves;
 #[cfg(test)]
 mod moved;
 #[cfg(test)]

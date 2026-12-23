@@ -34,6 +34,7 @@ static EYE: Icon = line_icon!(
 );
 static EDIT: Icon = line_icon!("edit", r#"<path d="M4 20h4L19 9l-4-4L4 16v4z"/>"#);
 static SHELL: Icon = line_icon!("shell", r#"<path d="M5 7l5 5-5 5M12 17h7"/>"#);
+static CELL: Icon = line_icon!("cell", r#"<path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/>"#);
 static TOOL: Icon = line_icon!("tool", r#"<circle cx="12" cy="12" r="3"/>"#);
 
 /// Mono inside sans text is drawn at 0.92 of its size (record 3.0).
@@ -54,6 +55,7 @@ fn verb(name: &str) -> (&'static Icon, String) {
         "grep" | "find" | "glob" | "search" => (&SEARCH, "Searched".to_owned()),
         "edit" | "write" => (&EDIT, "Edited".to_owned()),
         "bash" => (&SHELL, "Ran".to_owned()),
+        "ipython" => (&CELL, "ipython".to_owned()),
         "wait" => (&waits::CLOCK, "Waited".to_owned()),
         other => (&TOOL, line(other, 40)),
     }
@@ -135,9 +137,19 @@ fn shown_output(call: &ToolCall) -> (String, Read) {
     }
 }
 
-/// What a call was aimed at, as its one line says it.
+/// What a call was aimed at, as its one line says it. Incident: two cells in five open with an
+/// import, so a phone's rows read `import json,re` one under the next; code says its first act.
 pub fn target(call: &ToolCall) -> Option<String> {
-    aim(call).map(|found| line(&found, MAX_LINE))
+    let found = aim(call)?;
+    let idle = |l: &&str| {
+        let l = l.trim();
+        let imports =
+            call.name == "ipython" && (l.starts_with("import ") || l.starts_with("from "));
+        l.is_empty() || l.starts_with('#') || l.starts_with('%') || imports
+    };
+    let code = matches!(call.name.as_str(), "ipython" | "bash");
+    let told = found.lines().find(|l| code && !idle(l));
+    Some(line(told.map_or(found.as_str(), str::trim), MAX_LINE))
 }
 
 /// The lines of an aim past its first, which a closed row counts instead of drawing.
@@ -173,6 +185,17 @@ pub(crate) fn open(win: &mut Win, tx: &mut Tx, path: &str) {
 fn pointed(call: &ToolCall) -> Option<(String, Option<u32>)> {
     let address = call.args.get("address").and_then(|v| v.as_str())?;
     (call.name == "show").then(|| pointed::target(address.trim(), ""))?
+}
+
+/// Whether a call is drawn as [`step`] draws one: a plan call and a watch have rows of their own.
+pub(crate) fn plain(call: &ToolCall) -> bool {
+    let watch = yd_core::reduce::jobs::Watched::read(&call.details);
+    call.name != "plan" && call.name != yd_core::reduce::said::ANSWER_TOOL && watch.is_none()
+}
+
+/// Whether a call shows the person a file, whose row is the way to it.
+pub(crate) fn shows(call: &ToolCall) -> bool {
+    call.state == ToolState::Done && pointed(call).is_some()
 }
 
 /// Brings the pane about the file the model pointed at in front, at its line, with the keys:
@@ -388,9 +411,22 @@ pub(crate) fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
         .child(body)
 }
 
+/// The thought that led to a call, which a phone's row says in place of the command.
+#[derive(Debug, Clone, Copy, Hash)]
+pub struct Why<'a> {
+    pub words: &'a str,
+}
+
+impl Why<'_> {
+    /// The thought's first line, with no Markdown marks: some models head theirs in bold.
+    pub fn line(&self) -> String {
+        line(&self.words.replace("**", "").replace('`', ""), MAX_LINE)
+    }
+}
+
 /// One step: icon, verb, target and result, opened in place by a press or Return; an answered
 /// ask leaves its receipt under it, and a lost one says so.
-pub fn step(frame: &Frame, call: &ToolCall) -> El {
+pub fn step(frame: &Frame, call: &ToolCall, why: Option<Why>) -> El {
     let key = format!("{}.step.{}", frame.key, call.id.as_str());
     let job = frame.transcript.job_call(call);
     let settled = matches!(
@@ -398,7 +434,7 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         ToolState::Done | ToolState::Failed | ToolState::Lost
     );
     if job.is_some() || !settled {
-        return frame.mark(built(frame, call, key.clone(), job), Some(key));
+        return frame.mark(built(frame, (call, why), key.clone(), job), Some(key));
     }
     // Incident: every tool row of the open turn was built again on each keystroke. Kept under
     // a key outside `.step.`, which pick mode reads as a step's own row.
@@ -408,11 +444,12 @@ pub fn step(frame: &Frame, call: &ToolCall) -> El {
         frame.folder,
         frame.pane,
         frame.stamp,
+        frame.lean(),
     );
-    let version = (call.version(), reader);
+    let version = (call.version(), why, reader);
     let at = key.clone();
     memo(kept, version, || {
-        frame.mark(built(frame, call, key, None), Some(at))
+        frame.mark(built(frame, (call, why), key, None), Some(at))
     })
 }
 
@@ -422,7 +459,12 @@ thread_local! {
     pub(crate) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> El {
+fn built(
+    frame: &Frame,
+    (call, why): (&ToolCall, Option<Why>),
+    key: String,
+    job: Option<JobCall>,
+) -> El {
     #[cfg(test)]
     BUILT.with_borrow_mut(|built| built.push(call.id.as_str().to_owned()));
     let tokens = frame.tokens;
@@ -441,15 +483,40 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     let shown = frame.open(&call.id, false);
     let (pane, id, held) = (frame.pane, call.id.clone(), key.clone());
     let said = format!("{} {verb}", if shown { "Close" } else { "Open" });
-    let (outcome, grows) = match &job {
-        Some(job) => (waits::result(tokens, job, ran), false),
-        None => result(tokens, call),
+    // A phone's folded row is what the step was for: what a call printed is read by opening it.
+    let lean = frame.lean() && job.is_none();
+    let ink = match call.state {
+        ToolState::Running if lean => Some(tokens.accent),
+        _ => ink,
     };
+    let (outcome, grows) = match (&job, call.state) {
+        (Some(job), _) => (Some(waits::result(tokens, job, ran)), false),
+        (None, ToolState::Running) if lean => (None, false),
+        (None, ToolState::Done) if lean && call.details.get("added").is_none() => (None, false),
+        (None, ToolState::Failed) if lean => {
+            let failed = text("failed").font(LABEL).color(colour(tokens.bad));
+            (Some(failed.key(format!("{key}.failed"))), false)
+        }
+        (None, _) => {
+            let (words, grows) = result(tokens, call);
+            (Some(words), grows)
+        }
+    };
+    // The whole thought while the step is open, so nothing under it says it twice.
+    let reason = why.map(|why| {
+        let words = match shown {
+            true => text(why.words.trim()).wrap().py(6.0),
+            false => text(why.line()).truncate(),
+        };
+        let words = words.key(format!("{key}.why")).font(BODY);
+        words.color(colour(tokens.dim)).grow(1.0).min_w(0.0)
+    });
+    let named = named.or_else(|| target(call)).filter(|_| why.is_none());
     let mut step = row()
         .key(key.clone())
         .label(said)
         .w_full()
-        .h(line_hit(tokens).max(20.0))
+        .min_h(line_hit(tokens).max(20.0))
         .gap(6.0)
         .center_y()
         .cursor(Cursor::Pointer)
@@ -460,14 +527,15 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
             toggle(win, pane, &id);
         })
         .child(glyph(icon, 13.0, ink.unwrap_or(tokens.dim)))
-        .children(worded.then(|| {
+        .children((worded && why.is_none()).then(|| {
             text(verb)
                 .key(format!("{key}.verb"))
                 .font(BODY)
                 .color(colour(tokens.fg))
                 .min_w(50.0)
         }))
-        .children(named.or_else(|| target(call)).into_iter().flat_map(|t| {
+        .children(reason)
+        .children(named.into_iter().flat_map(|t| {
             let words = paint(&t, aim_read(call))
                 .draw(tokens, &format!("{key}.target"), TARGET, colour(tokens.dim))
                 .truncate()
@@ -485,7 +553,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                     .on_press(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at)),
                 (None, None) => words,
             };
-            let more = more(call).map(|n| {
+            let more = more(call).filter(|_| !lean).map(|n| {
                 let said = format!("+{n} {}", if n == 1 { "line" } else { "lines" });
                 let more = text(said).key(format!("{key}.more")).font(META);
                 more.color(colour(tokens.faint))
@@ -508,7 +576,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                         .on_press(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at))
                 }),
         )
-        .child(outcome);
+        .children(outcome);
     let measure = job.and_then(|job| waits::measure(tokens, &key, &job, ran));
     // A job's measure already says how long; a second time beside its standing reads as noise.
     let timed = call.duration().filter(|_| measure.is_none());
@@ -516,6 +584,9 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         let words = crate::chat::messages::span(ms);
         step = step.child(text(words).font(META).color(colour(tokens.faint)));
     }
+    // A wait that is over is read in its step; one still going keeps its bar.
+    let over = matches!(call.state, ToolState::Done | ToolState::Failed);
+    let measure = measure.filter(|_| shown || !over || !frame.lean());
     let receipt = call.gate.and_then(|gate| {
         let (allowed, answered) = (gate.allowed?, gate.answered?);
         // Incident: five `Allowed · waited 0:00` lines filled a phone's screen. An allow that
@@ -538,6 +609,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
     });
     let lost = (call.state == ToolState::Lost).then(|| lost(&key, tokens));
     let opened = shown.then(|| opened(frame, &key, call));
+    let link = || crate::ipython::pane::link(frame.key, tokens, frame.thread, call.id.as_str());
     let pictures = crate::chat::pictures::returned(&key, call);
     col()
         .w_full()
@@ -547,6 +619,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .children(receipt)
         .children(lost)
         .children(opened)
+        .children(shown.then(link).flatten())
 }
 
 #[cfg(test)]

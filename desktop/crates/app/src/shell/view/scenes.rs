@@ -101,6 +101,11 @@ pub const SCENES: &[Scene] = &[
         setup: child_chat,
     },
     Scene {
+        name: "shell/made",
+        stage: Stage::App,
+        setup: made,
+    },
+    Scene {
         name: "shell/reading",
         stage: Stage::App,
         setup: reading,
@@ -159,6 +164,26 @@ pub const SCENES: &[Scene] = &[
         name: "shell/narrow-tools",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_tools,
+    },
+    Scene {
+        name: "shell/narrow-work-going",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-going"),
+    },
+    Scene {
+        name: "shell/narrow-work-done",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-done"),
+    },
+    Scene {
+        name: "shell/narrow-work-open",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-open"),
+    },
+    Scene {
+        name: "shell/narrow-work-rows",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-rows"),
     },
     Scene {
         name: "shell/narrow-told",
@@ -251,6 +276,26 @@ pub(crate) const KEYBOARD: f32 = 336.0;
 fn on_phone(hub: &mut Hub, chat: &'static str) {
     crate::root::blank(hub, MAIN);
     let thread = built(hub, &[(PaneKind::Chat, chat)]);
+    narrowed(hub, thread);
+}
+
+/// A phone's window on the chat scene `chat` alone, none of the mockup's agents beside it.
+fn worked(hub: &mut Hub, chat: &'static str) {
+    crate::root::blank(hub, MAIN);
+    let mut scenes = yd_panes::registry::scenes();
+    if let Some(scene) = scenes.find(|scene| scene.name == chat) {
+        (scene.setup)(hub);
+    }
+    if let Some(pane) = hub
+        .model
+        .grid
+        .panes
+        .iter()
+        .find(|p| p.kind == PaneKind::Chat)
+    {
+        hub.panes.adopt(SCENE_PANE, pane.id);
+    }
+    let thread = hub.model.wire.threads.keys().next().cloned();
     narrowed(hub, thread);
 }
 
@@ -589,6 +634,12 @@ fn child_chat(hub: &mut Hub) {
         step(&mut hub.model, Msg::Grid(about));
     }
     yd_ui::shown::pick(hub, MAIN, thread);
+}
+
+/// A chat that changed a file with no panel open: "Changes 1" over the message box.
+fn made(hub: &mut Hub) {
+    played(hub, TOOLS);
+    crate::root::blank(hub, MAIN);
 }
 
 /// A first window's chat alone, wider than its column, with the command it ran opened.

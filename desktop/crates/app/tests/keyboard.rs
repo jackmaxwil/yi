@@ -10,11 +10,11 @@ use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use support::scene;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
-use yd_core::feed::{FILES, OPEN_FILES, SourceCmd};
+use yd_core::feed::{FILES, FeedEvent, OPEN_FILES, SourceCmd};
 use yd_core::ids::{CommandId, SettingKey, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Effect, Msg, step};
-use yd_core::row::Rows;
+use yd_core::row::{Row, Rows};
 use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::SettingsMsg;
 use yd_core::wire::event::WireEvent;
@@ -240,6 +240,13 @@ fn with_only_the_keyboard_a_chat_is_started_sent_and_a_file_opened() -> Check {
         words.filter(|line| line.contains("fix the flake")).count()
     };
     assert!(said(&log) >= 1, "the first prompt carried the words");
+    // The new thread's folder is read, which no disk does here.
+    runtime.update(|win, _| {
+        let file = Row::new("Cargo.toml")
+            .text("kind", "file")
+            .text("name", "Cargo.toml");
+        dispatch(win, Msg::Feed(FILES, FeedEvent::Reset(vec![file])));
+    });
     // A new thread opens blank: Everything comes back by its key.
     let layout = Mods {
         cmd: cfg!(target_os = "macos"),
@@ -563,7 +570,18 @@ fn another_thread_has_its_own_file_tabs_and_shells() -> Check {
         hung_up, 0,
         "a shell was hung up by looking at another thread"
     );
-    assert_eq!(shell_tabs(&runtime), 1, "the new thread has one shell");
+    assert_eq!(
+        shell_tabs(&runtime),
+        0,
+        "the first thread's Terminal stayed"
+    );
+    runtime.update(|win, tx| {
+        yd_ui::grid_view::view::show_pane(win, tx, yd_core::pane::PaneKind::Terminal);
+    });
+    for _ in 0..5 {
+        runtime.frame(1.0 / 60.0);
+    }
+    assert_eq!(shell_tabs(&runtime), 1, "opened there, it has one shell");
     Ok(())
 }
 

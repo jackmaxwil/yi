@@ -44,7 +44,7 @@ The owner's standing words that bind this design:
 - The session is the one ledger; every other store is a view. Triggers and routing read data. Caps are fuses, and a cap is named where it cuts.
 - From the plan, kept: "No hole, ever". Minimum pane 160 by 120.
 
-And from the two question rounds (section 11): layouts set places only; the app adds quiet tabs; the model says what, not where; sizes stay with the window.
+And from the two question rounds (section 11): layouts set places only; the model says what, not where; sizes stay with the window.
 
 ## 4. The pieces
 
@@ -69,7 +69,7 @@ A pane with no thing cannot be made. Chat is the one kind whose thing always exi
 
 A window keeps the split lines (its tracks). Each session keeps which slots are filled and what is stacked in them. Switching sessions swaps the panes and leaves the lines where they are.
 
-A pane with `Scope::Window` stays put across sessions. Containers, Daemons, VMs, Plugins and Language servers start that way, since they are about this Mac. Any pane can be moved to that scope by "Keep across sessions". One field covers both cases.
+A pane with `Scope::Window` stays put across sessions. Any pane can be moved to that scope by "Keep across sessions". Only Settings and Themes, which are about the app, start that way (section 12); Containers, Daemons, VMs, Plugins and Language servers did until 2026-12-22.
 
 ### 4.3 Stack ✚
 
@@ -100,30 +100,23 @@ One arbiter decides what a `Show` does:
 
 1. A thing already shown is not shown twice. The existing tab is used. (✓ `Open` already "changes nothing" when asked again.)
 2. **User**: does what was asked and takes focus.
-3. **Rule**: adds a tab with a dot. It never changes the front tab and never moves focus.
-4. **Model**: `Tab` and `Peek` behave as a rule's. `Front` brings the tab forward only if the user has not clicked or typed in that place for a short while (proposed: 10 seconds, to be tuned in use). Otherwise it becomes a dot, and chat shows a "Show me" button. Focus never moves.
+3. **Rule**: only a kind the person always opens. It adds a tab with a dot, never changes the front tab and never moves focus.
+4. **Model**: `Tab` and `Peek` add a tab with a dot. `Front` brings the tab forward only if the user has not clicked or typed in that place for a short while (proposed: 10 seconds, to be tuned in use). Otherwise it becomes a dot, and chat shows a "Show me" button. Focus never moves.
 5. Only the user splits, resizes, moves or closes. The one automatic tile is the first thing for a place that does not exist yet: the place opens at its layout size and chat keeps focus.
 6. `Preview` is the single-click strength: one preview tab per stack, replaced by the next preview, kept by a double-click or an edit.
 7. Tabs that do not fit collapse into a "+N" menu at the end of the bar. Nothing is dropped.
 
-### 4.5 Rule ✚
+### 4.5 Nothing opens by itself ✓
 
-A table the app reads. Each row: when, what to show, where, and when it ends.
+Until 2026-12-22 a table of rules opened Changes, Agents, Browser and IPython as quiet tabs the first time a session had something of theirs. In use it read as panels opening at random: a folder with uncommitted work opened Changes in every session of that folder, over most of the window, and a closed one came back with the next change. The owner took the rules out (section 12).
 
-| When (a fact in the session) | Show | Place | Ends when |
-|---|---|---|---|
-| The agent's first file edit | Changes, the session's diff | Work | The diff is empty |
-| A child agent starts | Agents | Side | Every child has finished and been seen (as built: while the session has a child at all) |
-| A command prints a local web address | Browser, that address | Work | The page is closed or the server is gone |
-| A kernel cell returns a display | IPython, that kernel | Work | The kernel is gone (as built: a cell shows a picture, and the tab stays for the session) |
+- A session opens as it was left. One never opened in is the chat alone.
+- A pane opens when the person opens it, or when the model points at a thing.
+- New work is a button in the chat, "Changes 3", over the message box. One press opens the pane.
+- A pane closed in a session stays closed there until it is opened again.
+- The chat keeps at least half the window when a pane opens beside it, unless the person drags it smaller.
 
-Four rows to start, and this change builds three: the IPython row waits until its kind has a test for something to show (row 118). An untouched tab a rule opened closes when its thing ends. A tab the user clicked or kept stays. Everything that was ever shown stays listed in the Environment column (✓ DF16), one click to bring back.
-
-The rules are checked against recorded sessions, not against what the app drew: `a_recorded_session_ends_with_the_panes_the_rules_say` replays six recordings through the reducer and reads the tabs the rules give.
-
-A right-click on any pane bar offers "Always open here" and "Never open by itself". Each writes a row to the settings file (✓ settings store). That is the whole of the user's control over the automatic part.
-
-As built: both write one settings row, `panes.opens`, a line a kind. "Always open here" names the place of the slot the pane is in, opens the kind there in every session whether or not it has something to show, and covers kinds no rule names. Picking the ticked row takes the word back. The chat is offered neither.
+A right-click on any pane bar offers "Always open here", which writes a row to the settings file (`panes.opens`, a line a kind): the kind opens there in every session, whether or not it has something to show. Picking the ticked row takes the word back. The chat is not offered it.
 
 ## 5. The composition table
 
@@ -165,7 +158,7 @@ Every row is a `Show` or an existing grid message. Nothing here needs a new idea
 | Double-click a pane bar | Toggles fill | ✓ the bare part of the bar; a tab is pressed twice to keep a preview |
 | Two-finger swipe sideways on a tab bar | Next or previous tab, one for each 48 points; coasting turns none | ✓ `grid_view::view::swipe` on `on_wheel` |
 | Middle-click a tab | Closes it, when it has a cross | ✓ `on_middle_press` |
-| Right-click a pane bar or a tab | Move to work, side or shelf, Split right, Split down, Pull out as a window, Keep, Keep across sessions, Close others, Always open here, Never open by itself, each on the pane under the pointer | ✓ `grid_view::aimed::carry`, `GridMsg::Place` |
+| Right-click a pane bar or a tab | Move to work, side or shelf, Split right, Split down, Pull out as a window, Keep, Keep across sessions, Close others, Always open here, each on the pane under the pointer | ✓ `grid_view::aimed::carry`, `GridMsg::Place` |
 | ⌥⌘0 | The Panes panel, now a list of the session's things by place, with the layouts. As built: a press on a row goes to its pane, a cross closes it, and the kinds with something to show and no pane are offered under "Not open" | ✓ `picker::places`, `Windows::listed` |
 | ⌥⌘1 to ⌥⌘9 | Layouts, as places | ✓ |
 | ⌘⇧↩ | Toggles fill for the focused pane | ✓ `pane.fill` |
@@ -183,7 +176,7 @@ The owner chose "Says what, not where".
 - **It reaches the app as a request the app answers** ✚, the way the protocol already lets an agent ask its client for a file or a terminal. The answer says what happened: brought to front, added as a tab because the user was busy there, or no display attached.
 - **Offered only when a client says it can show things**, so the command line and the terminal app pay no prompt text for it.
 - **It is an ordinary tool call in the session file.** A session opened on another machine can rebuild its quiet tabs from the record. The layout stays a view; the session stays the ledger.
-- **The app works without it.** Stages 1 to 5 need no server change. The rules give the automatic half; the tool adds pointing.
+- **The app works without it.** Stages 1 to 5 need no server change.
 
 As built (#2309): the app says it can show things when it opens or resumes a session (`_meta.yi.shows`), and answers the server's `_yi/show` in `reduce::pointed`. It shows files: a path, a path and a line, or a `yi://file` or `yi://lines` address; anything else is refused in words. The file's code pane joins the tabs of its place. `peek` and `tab` leave whatever is in front in front and put a dot on the new tab. `front` comes forward only when the person has done nothing in the app for ten seconds (`pointed::IDLE`): a command, a pane moved, keys in a shell or in the composer all count, anywhere in the app, not only in that place. The answer says what happened: `front` when the pane is drawn, `tab` when it waits, with a note when a `front` had to wait. Focus never moves. The step in chat reads "Showed", and its "Show me" brings the pane in front with the keys, at the line. The console answers the same request its own way (a file beside the chat), so a session behaves alike in both.
 
@@ -246,6 +239,10 @@ Round 2:
 | "When should a tab the app opened by itself go away?" | "When its thing ends, if untouched (Recommended)" |
 | "What may the model's 'front' do?" | "Front only if you are idle there (Recommended)" |
 | "Where should those [Mac-wide panes] live?" | "Stay with the window (Recommended)" |
+
+## 12. Decisions of 2026-12-22, over those above
+
+The owner: "Yi Desktop has bizarre behavior when opening different chats, which panels opening behavior feels very inconsistent ... why does it feel like random panels are opening all the time?". Asked "Build it so no panel opens unless you open it?": "Build it". It replaces "Add a quiet tab" and "When its thing ends, if untouched" (a panel the app never opens needs neither), and "Stay with the window": a panel belongs to the session it was opened in, whatever its kind.
 
 ## 14. Records owed
 
