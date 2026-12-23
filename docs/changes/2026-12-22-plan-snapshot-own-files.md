@@ -3,6 +3,7 @@ issue: Closes #3179
 raise: crate cli +1, crate runtime +10, crate tools +16, tests +78, comments +4
 cut: none crates/runtime/src/plan/done.rs
 cut: none crates/runtime/src/plan/snapshot.rs
+shares: #3141 this branch edits the snapshot lines of wiring.rs, two plan tests and one sentence of the plan section, none of which that branch touches
 ---
 A plan step's finish is no longer thrown away because Yi wrote its own files while the step's check ran.
 
