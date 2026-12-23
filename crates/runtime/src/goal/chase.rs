@@ -346,7 +346,7 @@ pub(super) fn run_check_typed_under(
 fn reserved_end(session: &crate::AgentSession) -> Option<Instant> {
     let deadline = session.deadline()?;
     let reserve = crate::lease::SHUTDOWN_GRACE.min(deadline.total / 16);
-    let ends = deadline.started.checked_add(deadline.total)?;
+    let ends = deadline.ends()?;
     ends.checked_sub(reserve)
 }
 

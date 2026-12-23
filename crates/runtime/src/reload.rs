@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+pub const QUEUED: &str = "Reload queued. Current activity:";
 
 #[derive(Debug, Clone)]
 pub struct ReloadTool {
@@ -91,7 +92,7 @@ impl ReloadTool {
     }
 
     fn reload(&self, _cwd: &Path) -> Result<String, String> {
-        self.request(json!({"acceptKernelLoss": true}))
+        self.request(json!({"acceptKernelLoss": false}))
     }
 }
 
@@ -102,13 +103,13 @@ fn waiting_text(held: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let mut text =
-        "Reload queued: the server moves onto the installed build by itself once these finish:"
-            .to_owned();
+    let mut text = QUEUED.to_owned();
     for why in waiting {
         text.push_str(&format!("\n  - {why}"));
     }
-    text.push_str("\nThis session resumes on the new build; no /reload is needed.");
+    if text.contains("snapshot cannot hold") {
+        text.push_str("\nSave the values or have the user authorize losing unsaved kernel state with /reload --accept-kernel-loss.");
+    }
     text
 }
 
@@ -245,9 +246,9 @@ mod tests {
             return Ok(());
         };
         const RESPONSE: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"busy","data":{"waiting":["session 1 is running a turn"]}}}"#;
-        let _handle = std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else {
-                return;
+                return String::new();
             };
             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
             let mut line = String::new();
@@ -256,6 +257,7 @@ mod tests {
                 let _ = reader.read_line(&mut line);
             }
             let _ = writeln!(stream, "{RESPONSE}");
+            line
         });
         let tool = ReloadTool { socket };
         let output = <ReloadTool as yi_tools::Tool>::execute(
@@ -265,6 +267,9 @@ mod tests {
         );
         assert!(!output.is_error, "{}", super::load_messages(&output));
         assert!(super::load_messages(&output).contains("Reload queued"));
+        assert!(super::load_messages(&output).contains("session 1 is running a turn"));
+        let request = handle.join().unwrap_or_default();
+        assert!(request.contains(r#""acceptKernelLoss":false"#), "{request}");
         let _ = std::fs::remove_dir_all(dir);
         Ok(())
     }

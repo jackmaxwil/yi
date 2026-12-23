@@ -32,6 +32,7 @@ pub enum RequestKind {
     Rewrite(SessionId, u64),
     SetRewriteLength(SessionId),
     Suggest(SessionId, u64),
+    Recap(SessionId),
     Watch(PaneId),
     Handoff,
 }

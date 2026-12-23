@@ -90,7 +90,7 @@ pub fn version(path: &Path) -> Result<String, String> {
 }
 
 /// What `/update` and `/reload` take, said wherever a line asks for something else.
-pub const USAGE: &str = "usage: /update [status], /reload [project|all] [--accept-kernel-loss]";
+pub const USAGE: &str = "usage: /update [status], /reload [project] [--accept-kernel-loss]";
 /// Each relayed line in characters, and the lines one run relays; past either a `[…]` row.
 pub const UPDATE_LINE_MAX: usize = 400;
 pub const UPDATE_LINES_MAX: usize = 200;

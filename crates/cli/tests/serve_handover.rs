@@ -45,13 +45,16 @@ fn put(bin: &Path, from: &Path) -> Result<PathBuf, Box<dyn Error>> {
 }
 
 /// A new install that runs the shipped binary for the commands `serves` matches and exits 3 for
-/// the rest, `--version` always passing: a release the probe cannot tell from a good one.
+/// the rest, `--version` always passing: a release the probe cannot tell from a good one. A refused
+/// `serve` first adds the record it was handed to `handed`.
 fn install_script(home: &Path, dir: &Path, serves: &str) -> Result<(), Box<dyn Error>> {
     let script = dir.join("new-yi");
     let bin = shipped(home);
     let bin = bin.display();
     let body = format!(
-        "#!/bin/sh\ncase \"$1\" in --version|{serves}) exec '{bin}' \"$@\";; esac\nexit 3\n"
+        "#!/bin/sh\ncase \"$1\" in --version|{serves}) exec '{bin}' \"$@\";; esac\n\
+         {{ cat \"${{3%.sock}}.handover.json\"; echo; }} >> '{}'\nexit 3\n",
+        dir.join("handed").display()
     );
     std::fs::write(&script, body)?;
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -267,7 +270,14 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
     let session = new_session(&mut client, "n", &root)?;
+    // Halted, a session leaves the follow-up its goal queues when a turn ends unread.
+    let goal = json!({"sessionId": session, "action": "create", "objective": "unread goal"});
+    client.request("g", "_yi/goal", goal)?;
+    let halt = json!({"sessionId": session, "line": "heartbeat halt"});
+    client.request("h", "_yi/slash", halt)?;
     prompt(&mut client, "p", &session, "before the failed handover")?;
+    let steer = json!({"sessionId": session, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
 
     install_script(&home, &dir, "--never")?;
 
@@ -309,6 +319,25 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
             .any(|frame| frame.to_string().contains("before the failed handover")),
         "the session did not load again on the old server: {resumed:?}"
     );
+    // The next attempt hands on whatever the rollback put back.
+    next.request("w2", "_yi/worker_replace", json!({}))?;
+    let handed = std::fs::read_to_string(dir.join("handed"))?;
+    let queues = (handed.lines())
+        .map(serde_json::from_str::<Value>)
+        .map(|record| Ok(record?["roots"][0]["input"][&session].clone()))
+        .collect::<Result<Vec<Value>, serde_json::Error>>()?;
+    let [first, second] = queues.as_slice() else {
+        return Err(format!("not two handovers: {handed}").into());
+    };
+    assert_eq!(first, second, "the rollback changed the unread input");
+    for (queue, text) in [(&second[0], "unread steer"), (&second[1], "unread goal")] {
+        assert_eq!(queue.as_array().map(Vec::len), Some(1), "{second}");
+        assert!(queue.to_string().contains(text), "{second}");
+    }
+    let kept = next.request("u", "_yi/unsteer", steer.clone())?;
+    assert!(kept.get("result").is_some(), "{kept}");
+    let again = next.request("u2", "_yi/unsteer", steer)?;
+    assert!(again.get("error").is_some(), "{again}");
     prompt(&mut next, "q", &session, "still served")?;
     assert!(old.0.try_wait()?.is_none(), "the old server exited");
     next.request(
@@ -323,10 +352,102 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     Ok(())
 }
 
+/// Reloads a session with an unread steer onto a release whose `serve` first runs the shell line
+/// `boot`: the refusal says `why` and the steer comes back once. A reload without it says `then`.
+fn hands_unread_input_back(name: &str, boot: &str, why: &str, then: &str) -> TestResult {
+    let dir = Scratch::new(name)?;
+    let home = dir.home()?;
+    install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let (daemon, socket) = spawn_daemon_from(
+        yi_command_at(&home.join(".local/bin/yi"), &home),
+        &dir,
+        &home,
+        &["--model", "faux/faux-1"],
+    )?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    prompt(&mut client, "p", &session, "before the reload")?;
+    let steer = json!({"sessionId": session, "text": "unread steer"});
+    client.request("s", "_yi/steer", steer.clone())?;
+
+    let script = dir.join("next-yi");
+    let bin = shipped(&home);
+    let body = format!(
+        "#!/bin/sh\nrecord=\"${{3%.sock}}.handover.json\"\n\
+         if [ \"$1\" = serve ]; then {boot}\nfi\nexec '{}' \"$@\"\n",
+        bin.display()
+    );
+    std::fs::write(&script, body)?;
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    install(&home, &script)?;
+
+    let reload = json!({"sessionId": session, "line": "reload"});
+    let said = client.request("r", "_yi/slash", reload)?;
+    let text = said["result"]["text"].as_str().unwrap_or_default();
+    assert!(
+        text.contains(why) && text.ends_with("; this server keeps serving"),
+        "the refusal does not say {why:?}: {said}"
+    );
+    assert!(old.0.try_wait()?.is_none(), "the old server exited");
+    let mut next = DaemonClient::connect(&socket)?;
+    next.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resume = json!({"sessionId": session, "cwd": root});
+    next.request("resume", "session/resume", resume)?;
+    let kept = next.request("u", "_yi/unsteer", steer.clone())?;
+    assert!(kept.get("result").is_some(), "the message is lost: {kept}");
+    let again = next.request("u2", "_yi/unsteer", steer)?;
+    assert!(again.get("error").is_some(), "{again}");
+    let reload = json!({"sessionId": session, "line": "reload"});
+    let said = next.request("r2", "_yi/slash", reload)?;
+    assert!(said.to_string().contains(then), "not {then:?}: {said}");
+    Ok(())
+}
+
+/// Dies with a successor that reports ready although a session with unread input did not load on
+/// it: the old server then exited, and the message was nowhere.
+#[test]
+fn a_successor_that_loses_unread_input_hands_the_session_back() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-lost",
+        "set -- \"$@\" --session-dir \"$record.none\"",
+        "unread input not restored: session ",
+        "; not loaded: session ",
+    )
+}
+
+/// Dies with a reload onto a build from before input was carried: it ignored the record's input
+/// and served. Such a build refuses a flag it does not know, and still takes a move without input.
+#[test]
+fn a_build_that_cannot_carry_unread_input_refuses_it() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-older",
+        "for flag; do [ \"$flag\" = --carry ] && exit 2; done; \
+         sed 's/\"input\"/\"unknown\"/' \"$record\" > \"$record.old\"; mv \"$record.old\" \"$record\"",
+        "did not take over (exit status: 2)",
+        "; 1 session(s) loaded again",
+    )
+}
+
+/// Dies with a successor that cannot read its record reporting ready with no sessions.
+#[test]
+fn a_successor_that_cannot_read_its_record_hands_every_session_back() -> TestResult {
+    hands_unread_input_back(
+        "yi-handover-unread",
+        "echo '{' > \"$record\"",
+        "the handover record could not be read",
+        "the handover record could not be read",
+    )
+}
+
 /// A turn in flight in one root holds the upgrade, named, before the idle root's kernel is
 /// flushed; new sessions are still served, and the server moves the moment the turn ends.
 #[test]
-fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
+fn queued_reload_carries_idle_input_when_a_running_turn_finishes() -> TestResult {
     let dir = Scratch::new("yi-handover-busy")?;
     let home = dir.home()?;
     let installed = install(&home, &shipped(&home))?;
@@ -355,7 +476,10 @@ fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    new_session(&mut client, "m", &idle_root)?;
+    let idle = new_session(&mut client, "m", &idle_root)?;
+    let unread = json!({"sessionId":idle, "text":"pending in other root"});
+    let queued = client.request("s1", "_yi/steer", unread.clone())?;
+    assert!(queued.get("result").is_some(), "{queued}");
     let untouched = worker_pids(&idle_root)?;
     let session = new_session(&mut client, "n", &root)?;
     let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": "wait"}]});
@@ -364,6 +488,13 @@ fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
 
     install_script(&home, &dir, "*")?;
     let held = client.request("w", "_yi/worker_replace", json!({}))?;
+    let slash = client.request(
+        "join",
+        "_yi/slash",
+        json!({"sessionId":session,"line":"reload"}),
+    )?;
+    assert!(slash.to_string().contains("Reload queued"), "{slash}");
+    assert!(!held.to_string().contains("unread follow-up"), "{held}");
     let running = format!("session {session} is running a turn");
     assert!(
         held["error"]["data"]["waiting"]
@@ -409,6 +540,14 @@ fn a_running_turn_holds_the_upgrade_until_it_ends() -> TestResult {
         Ok(old.0.try_wait()?.is_some())
     })?;
     let mut fresh = reconnect(&socket)?;
+    let resumed = fresh.request(
+        "resume",
+        "session/resume",
+        json!({"sessionId":idle,"cwd":idle_root}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    let kept = fresh.request("recover", "_yi/unsteer", unread)?;
+    assert!(kept.get("result").is_some(), "{kept}");
     for root in [&root, &idle_root] {
         let restored = worker_pids(root)?;
         assert_eq!(
@@ -491,8 +630,7 @@ fn written(dir: &Path, prefix: &str, suffix: &str) -> bool {
 /// as it lives; `--accept-kernel-loss` lifts that one blocker and the server moves.
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
-fn a_kernel_variable_that_cannot_be_saved_holds_the_upgrade_until_its_loss_is_accepted()
--> TestResult {
+fn unread_and_lossy_input_survives_until_explicit_consent() -> TestResult {
     let dir = Scratch::new("yi-handover-lossy")?;
     let home = dir.home()?;
     let installed = install(&home, &shipped(&home))?;
@@ -521,9 +659,18 @@ fn a_kernel_variable_that_cannot_be_saved_holds_the_upgrade_until_its_loss_is_ac
         Ok(written(&dir, &session, ".dill"))
     })?;
 
+    use std::os::unix::fs::MetadataExt;
+    let old_inode = std::fs::metadata(&installed)?.ino();
     let release = dir.join("release-yi");
     std::fs::copy(shipped(&home), &release)?;
     install(&home, &release)?;
+    let new_inode = std::fs::metadata(&installed)?.ino();
+    assert_ne!(
+        old_inode, new_inode,
+        "the installed file's inode did not change"
+    );
+    let old_pid = old.0.id();
+    let old_start = ps_start(old_pid)?;
     let socket_arg = socket.display().to_string();
     let replace = |extra: &[&str]| {
         let mut command = crate::yi_bin::yi_command(&home);
@@ -532,6 +679,9 @@ fn a_kernel_variable_that_cannot_be_saved_holds_the_upgrade_until_its_loss_is_ac
             .args(extra);
         command.output()
     };
+    let steer = json!({"sessionId":session,"text":"keep my unread follow-up"});
+    let queued = client.request("steer", "_yi/steer", steer.clone())?;
+    assert!(queued.get("result").is_some(), "{queued}");
     let held = replace(&[])?;
     let said = String::from_utf8_lossy(&held.stdout);
     let lost = format!("session {session} has a kernel variable its snapshot cannot hold");
@@ -543,16 +693,75 @@ fn a_kernel_variable_that_cannot_be_saved_holds_the_upgrade_until_its_loss_is_ac
         old.0.try_wait()?.is_none(),
         "the server moved and lost the generator"
     );
-    let moved = replace(&["--accept-kernel-loss"])?;
-    let said = String::from_utf8_lossy(&moved.stdout);
+    assert!(!said.contains("unread follow-up"), "{said}");
+    assert!(
+        !said.contains("held until") && !said.contains("it then runs by itself"),
+        "{said}"
+    );
+    let moved = client.request(
+        "accept",
+        "_yi/slash",
+        json!({"sessionId":session,"line":"reload --accept-kernel-loss"}),
+    )?;
+    let said = moved["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?
+        .to_owned();
     assert!(
         said.contains("now serves yi"),
         "accepting the loss did not move the server: {said}"
     );
+    let new_pid: u32 = said
+        .strip_prefix("server pid ")
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|pid| pid.parse().ok())
+        .ok_or("the move names no server pid")?;
+    assert_ne!(new_pid, old_pid, "the old server served after the reload");
     wait_until(Instant::now() + Duration::from_secs(30), || {
         Ok(old.0.try_wait()?.is_some())
     })?;
+    let new_start = ps_start(new_pid)?;
+    assert_ne!(new_start, old_start, "the daemon did not start anew");
+    let mut fresh = reconnect(&socket)?;
+    let resumed = fresh.request(
+        "resume",
+        "session/resume",
+        json!({"sessionId":session,"cwd":root}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    let status = fresh.request(
+        "status",
+        "_yi/slash",
+        json!({"sessionId":session,"line":"update status"}),
+    )?;
+    let status = status["result"]["text"].as_str().unwrap_or_default();
+    assert!(
+        status.contains(&format!("server pid {new_pid}")),
+        "resumed session is not on the new server: {status}"
+    );
+    let kept = fresh.request("recover", "_yi/unsteer", steer.clone())?;
+    assert!(kept.get("result").is_some(), "{kept}");
+    println!(
+        "old_pid={old_pid} new_pid={new_pid} old_start={old_start} new_start={new_start} old_inode={old_inode} new_inode={new_inode} resumed=true"
+    );
+    let once = fresh.request("again", "_yi/unsteer", steer)?;
+    assert!(once.get("error").is_some(), "{once}");
     Ok(())
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ps reads the daemon's start time"
+)]
+fn ps_start(pid: u32) -> Result<String, Box<dyn Error>> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if text.is_empty() {
+        return Err("ps named no start time".into());
+    }
+    Ok(text)
 }
 
 /// The console the owner keeps open: after the handover `yi update` asks for, it reconnects on
@@ -753,7 +962,7 @@ fn slash_update_in_the_console_shows_the_update_and_moves_the_server() -> TestRe
     Ok(())
 }
 
-/// While `/update`'s child runs a second `/update` is refused by name and `/reload all` is held,
+/// While `/update`'s child runs a second `/update` is refused by name and `/reload` is held,
 /// since a handover then would wait on the child; once it is done the move it asks for runs.
 #[test]
 fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestResult {
@@ -797,12 +1006,12 @@ fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestRes
         second.as_deref(),
         Some("an /update is already running; its lines go to the session that asked")
     );
-    let all = answer(client.request("a", "_yi/slash", line("reload all"))?);
-    assert_eq!(
-        all.as_deref(),
-        Some(
-            "server upgrade held until these finish: an /update is running; it then runs by itself"
-        )
+    let reload = answer(client.request("a", "_yi/slash", line("reload"))?);
+    assert!(
+        reload
+            .as_deref()
+            .is_some_and(|text| text.contains("Reload queued")),
+        "{reload:?}"
     );
     assert!(
         old.0.try_wait()?.is_none(),
@@ -827,10 +1036,101 @@ fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestRes
     Ok(())
 }
 
-/// Every `/reload` on a server whose file was never replaced: a mistyped one gets the usage, the
-/// session loads again from disk in the same worker and says so after the pane's replay, the
-/// project's worker restarts on the server's own build, a failed `/update` says how it failed
-/// and leaves the server serving, and `/reload all` hands the socket over anyway.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn reload_before_snapshot_settles_waits_for_snapshot() -> TestResult {
+    let dir = Scratch::new("yi-handover-snapshot")?;
+    let home = dir.home()?;
+    let installed = install(&home, &shipped(&home))?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let mut command = yi_command_at(&installed, &home);
+    command.env(
+        "YI_KERNEL_VENV",
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("drive-kernel-venv"),
+    );
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
+    let mut old = Reaped(daemon);
+    let _stopped = Stopped(socket.clone());
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let session = new_session(&mut client, "n", &root)?;
+    let cell = json!({"sessionId": session, "code": "g = (i for i in range(3))", "token": "t"});
+    let call = client.request("k", "_yi/kernel_execute", cell)?["result"]["callId"]
+        .as_str()
+        .ok_or("no callId")?
+        .to_owned();
+    client.read_until(|frame| {
+        let update = &frame["params"]["update"];
+        update["toolCallId"] == call.as_str() && update["status"] == "completed"
+    })?;
+    let queued = client.request(
+        "r",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?;
+    let text = queued["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?;
+    assert!(text.contains("Reload queued"), "{text}");
+    assert!(text.contains("snapshot"), "{text}");
+    assert!(
+        !text.contains("held until") && !text.contains("it then runs by itself"),
+        "{text}"
+    );
+    assert!(
+        old.0.try_wait()?.is_none(),
+        "reload moved before the snapshot settled"
+    );
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(written(&dir, &session, ".dill"))
+    })?;
+    let first = client.request(
+        "a1",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?
+        .to_owned();
+    let second = client.request(
+        "a2",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload"}),
+    )?["result"]["text"]
+        .as_str()
+        .ok_or("no reload answer")?
+        .to_owned();
+    assert_eq!(
+        first, second,
+        "the same settled state produced different blocker lists"
+    );
+    let accepted = client.request(
+        "accept",
+        "_yi/slash",
+        json!({"sessionId": session, "line": "reload --accept-kernel-loss"}),
+    )?;
+    let accepted = accepted["result"]["text"]
+        .as_str()
+        .ok_or("no accepted answer")?;
+    assert!(
+        accepted.contains("now serves yi") || accepted.contains("Reload queued"),
+        "{accepted}"
+    );
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(old.0.try_wait()?.is_some())
+    })?;
+    let mut fresh = reconnect(&socket)?;
+    fresh.request("i2", "initialize", json!({"protocolVersion": 2}))?;
+    let resumed = fresh.request(
+        "resume",
+        "session/resume",
+        json!({"sessionId": session, "cwd": root}),
+    )?;
+    assert!(resumed.get("result").is_some(), "{resumed}");
+    Ok(())
+}
+
 #[test]
 fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestResult {
     let dir = Scratch::new("yi-slash-reload")?;
@@ -865,29 +1165,13 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
     let worker = worker_pids(&root)?;
     let mistyped = ask("m", "_yi/slash", line("reload everything"))?;
     let usage = json!(yi_runtime::image::USAGE).to_string();
-    assert_eq!(text(&mistyped), Some(usage), "{mistyped:?}");
-    let reloaded = ask("s", "_yi/slash", line("reload"))?;
+    assert_eq!(text(&mistyped), Some(usage.clone()), "{mistyped:?}");
     let replaced =
         |frame: &Value| frame["params"]["update"]["sessionUpdate"] == "_yi/worker_replaced";
-    assert!(
-        reloaded.iter().any(replaced),
-        "the pane is not told to resume: {reloaded:?}"
-    );
     assert_eq!(
-        worker_pids(&root)?,
-        worker,
-        "a session reload restarted the worker"
+        text(&ask("s", "_yi/slash", line("reload all"))?),
+        Some(usage)
     );
-    // What the pane does on `_yi/worker_replaced`; the sentence lands after its replay.
-    let resumed = ask("rs", "session/resume", resume.clone())?;
-    let loaded = format!("session {session} loaded again from disk");
-    assert!(
-        said_after_replay(&resumed, |said| said == loaded),
-        "the reload is not said after the replay: {resumed:?}"
-    );
-
-    // The reopened session builds on a thread, and the worker's `building` blocker refuses a
-    // swap as still starting until it is built.
     let mut moved = Vec::new();
     wait_until(Instant::now() + Duration::from_secs(30), || {
         moved = ask("r", "_yi/slash", line("reload project"))?;
@@ -895,6 +1179,7 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
             .unwrap_or_default()
             .contains("is still starting"))
     })?;
+    assert!(moved.iter().any(replaced));
     let project = text(&moved).unwrap_or_default();
     let opening = format!("\"project {cwd} restarted on ");
     assert!(
@@ -939,12 +1224,12 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
     // wait; the resume answers from disk, and a reload onto an unchanged file is not held.
     let mut all = Vec::new();
     wait_until(Instant::now() + Duration::from_secs(30), || {
-        all = ask("a", "_yi/slash", line("reload all"))?;
+        all = ask("a", "_yi/slash", line("reload"))?;
         Ok(!text(&all).unwrap_or_default().contains("is still starting"))
     })?;
     assert!(
         text(&all).is_some_and(|said| said.contains(" now serves yi ")),
-        "/reload all did not hand over: {all:?}"
+        "/reload did not hand over: {all:?}"
     );
     wait_until(Instant::now() + Duration::from_secs(60), || {
         Ok(old.0.try_wait()?.is_some())
@@ -956,7 +1241,7 @@ fn each_reload_form_loads_again_on_a_server_whose_file_is_unchanged() -> TestRes
         resumed
             .iter()
             .any(|frame| frame.to_string().contains("said before the reloads")),
-        "the session did not come back after /reload all: {resumed:?}"
+        "the session did not come back after /reload: {resumed:?}"
     );
     let old_pid = format!("server pid {} ", old.0.id());
     let moved = |said: &str| {
@@ -1062,7 +1347,7 @@ fn an_installed_console_restarts_on_its_replaced_file_with_the_terminal_given_ba
     install(&home, &probe)?;
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
-    let reload = json!({"sessionId": "none", "line": "reload all"});
+    let reload = json!({"sessionId": "none", "line": "reload"});
     // The console's own new session refuses the move until it has started.
     wait_until(Instant::now() + Duration::from_secs(30), || {
         let moved = client.request("a", "_yi/slash", reload.clone())?;

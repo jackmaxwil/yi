@@ -54,7 +54,8 @@ jobs:
       - uses: https://git.example.invalid/the image registry/swatinem-rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           shared-key: test
-          cache-on-failure: true
+          # Incident: a round that ended mid-build saved half a build, and every later round on that runner died on it (2026-12-22).
+          cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # No build step: scripts/pr_review.py builds yi at its first model call, so a job that finds
       # nothing to read (91 of 217 on 2026-10-12) spends no build on it.

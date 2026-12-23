@@ -1,4 +1,5 @@
 ---
+version: 0.1566.0
 issue: #3045
 shares: #3141 a permission word and a console setting there, whether the server waits at the relay here; the lines merge cleanly
 shares: #3137 a console setting there, whether the server waits at the relay here; the lines merge cleanly

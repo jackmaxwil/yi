@@ -227,11 +227,26 @@ impl KernelService {
         }
     }
 
-    /// A kernel whose namespace its snapshot cannot hold whole; a replacement would lose it.
-    pub fn lossy(&self) -> bool {
-        self.manager.try_lock().map_or(true, |slot| {
-            slot.as_ref().is_some_and(|kernel| kernel.lossy())
-        })
+    /// The reasons this kernel blocks a worker replacement, read as one coherent snapshot.
+    pub fn reload_blockers(&self, accept_kernel_loss: bool) -> Vec<&'static str> {
+        if self.user_cell_running() {
+            return vec!["is running a kernel cell"];
+        }
+        let Ok(slot) = self.manager.try_lock() else {
+            return vec!["has a kernel snapshot in progress"];
+        };
+        let Some(kernel) = slot.as_ref() else {
+            return Vec::new();
+        };
+        match kernel.checkpoint_state() {
+            yi_kernel::snapshot::SnapshotState::Pending => {
+                vec!["has a kernel snapshot in progress"]
+            }
+            yi_kernel::snapshot::SnapshotState::Lossy if !accept_kernel_loss => {
+                vec!["has a kernel variable its snapshot cannot hold"]
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub fn awake(&self) -> bool {
