@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1588.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1590.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -384,6 +384,8 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D927 | when a panel opens beside it the chat keeps at least half the window, or what it had if that was less | the owner, 2026-12-22, "Build it" to "Chat always keeps at least half the window when a panel opens, unless you drag it smaller"; before, a kept layout's tracks could leave the chat a quarter | delete `grid/step/room.rs` and its one call in `step::apply` |
+| D926 | Yi Desktop opens no panel by itself: a session opens as it was left, a new one is the chat alone, a panel belongs to the session it was opened in whatever its kind, and new work is a button in the chat ("Changes 3") | the owner, 2026-12-22: "why does it feel like random panels are opening all the time?", then "Build it" to "Build it so no panel opens unless you open it?"; replayed on a real saved layout, a folder with uncommitted work gave Changes 1,349 of 1,786 points in every session. It replaces "Add a quiet tab" and "Stay with the window" of 2026-11-21 (desktop/docs/layout.md, section 12) | give `PaneKind` back its table of kinds that arrive and `Windows::opens_alone` its fallback to it; the panes a session keeps are unchanged by either |
 | D925 | the desktop and phone apps pace a reply's words as the terminal does, whole words at what waits over the gap between bursts, and show reasoning while it is written, folded to its line once the answer starts | the owner, 2026-12-22: "Why is text streaming markdown, tool calls, the chat scroll back on desktop and IOS not buttery smooth like in TUI", and of reasoning, "i want that same behavior on ios and desktop"; a burst was drawn whole in one frame, 120 bytes measured | delete `chat/pace.rs` and its two poll calls, and `messages::thinking`; nothing stored depends on either |
 | D924 | a phone's bar is five tabs that never move, Chat, Changes, Terminal, Browser and All, and keeps no record of the panels used | the owner, 2026-12-22, choosing over the bar that followed use (D890): "Keep all five tabs fixed"; a tab that moves has to be looked for each time | restore `settings/store/bar.rs` and the slots it kept from this change's parent; the `phone.bar` key it wrote is ignored, not migrated |
 | D923 | A server given `relay.listen` keeps `yi relay` at that address as a child process started from the installed file, and starts it again when that file is replaced; it also waits at `relay.url` without `--relay` | a relay started by hand stayed on a replaced file, whose connections the macOS firewall accepts and whose bytes it drops; one inside the server would do the same for as long as a session holds the server on the old build | delete `relay/keep.rs` and the setting; `yi relay` run by hand is unchanged |

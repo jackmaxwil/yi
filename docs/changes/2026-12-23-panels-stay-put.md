@@ -1,4 +1,6 @@
 ---
+version: 0.1590.0
+decisions: D926, D927
 issue: Closes #3188
 decision: Yi Desktop opens no panel by itself: a session opens as it was left, a new one is the chat alone, a panel belongs to the session it was opened in whatever its kind, and new work is a button in the chat ("Changes 3") | the owner, 2026-12-22: "why does it feel like random panels are opening all the time?", then "Build it" to "Build it so no panel opens unless you open it?"; replayed on a real saved layout, a folder with uncommitted work gave Changes 1,349 of 1,786 points in every session. It replaces "Add a quiet tab" and "Stay with the window" of 2026-11-21 (desktop/docs/layout.md, section 12) | give `PaneKind` back its table of kinds that arrive and `Windows::opens_alone` its fallback to it; the panes a session keeps are unchanged by either
 decision: when a panel opens beside it the chat keeps at least half the window, or what it had if that was less | the owner, 2026-12-22, "Build it" to "Chat always keeps at least half the window when a panel opens, unless you drag it smaller"; before, a kept layout's tracks could leave the chat a quarter | delete `grid/step/room.rs` and its one call in `step::apply`
