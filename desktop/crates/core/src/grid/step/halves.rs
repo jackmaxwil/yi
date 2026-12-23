@@ -63,7 +63,7 @@ fn blank(side: ChatSide) -> Model {
 }
 
 /// Dies with a chat a third of its window: each place that opens cut the largest pane, or an
-/// edge of the grid, and the chat paid.
+/// edge of the grid, and the chat paid. Dies with it pushed to the other side too.
 #[test]
 fn the_chat_keeps_half_the_window_whatever_opens_beside_it() -> Check {
     for side in [ChatSide::Left, ChatSide::Right] {
@@ -78,6 +78,15 @@ fn the_chat_keeps_half_the_window_whatever_opens_beside_it() -> Check {
                 let (across, down) = share(&model)?;
                 let roomy = across >= 0.499 && down >= 0.499;
                 assert!(roomy, "{kind:?} of {kinds:?}: {across} by {down}");
+                let at = find(&model.grid.place(MAIN, WIDE), pane(&model, Chat)?)?;
+                let edge = match side {
+                    ChatSide::Left => at.x,
+                    ChatSide::Right => WIDE.w - at.x - at.w,
+                };
+                assert!(
+                    edge.abs() < 0.5,
+                    "{kind:?} moved the chat {edge} off its side"
+                );
             }
         }
     }
