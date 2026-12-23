@@ -1,11 +1,12 @@
 //! Button: plain, primary, ghost; presses in and springs back (record 1.6.1, 1.8).
 
-use rune::{Cursor, El, Shadow, TextStyle, row, text};
+use rune::{Cursor, El, Shadow, TextStyle, Tx, row, text};
 use yd_core::tokens::Tokens;
 
 use crate::kit::key_hint::key_hint_in;
 use crate::theme::look::{LABEL, NONE, colour};
 use crate::theme::scale::{HIT, MEDIUM, ON_PRIMARY, PRESS, RADIUS_BUTTON, SHADOW_BUTTON};
+use crate::win::Win;
 
 /// 10.5 at weight 500.
 pub const WORDS: TextStyle = TextStyle {
@@ -32,6 +33,12 @@ pub fn button(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) ->
 /// [`button`] whose words wrap when its row is narrower than they are, so none is cut.
 pub fn wrapping(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) -> El {
     shaped(tokens, kind, label, hint, true)
+}
+
+/// `el` as the button that puts a touch screen's keyboard away.
+pub fn hides_keyboard(el: El) -> El {
+    el.label("Hide the keyboard")
+        .on_press(|_: &mut Win, tx: &mut Tx| tx.blur())
 }
 
 /// `el` no smaller either way than a finger needs. A Mac's theme asks nothing, and `el` is
