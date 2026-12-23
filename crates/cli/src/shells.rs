@@ -661,7 +661,7 @@ fn native_assist(args: &Args) -> Option<(yi_tui::assist::AssistSettings, std::pa
 /// `yi console` — the workspace shell, an ACP client over the serve daemon.
 #[cfg(feature = "tui")]
 pub fn run_console_command(args: &Args) -> i32 {
-    let console = config().console.clone().unwrap_or_default();
+    let console = crate::config().console.clone().unwrap_or_default();
     // A headless drive keeps the title off unless the config asks, so its frames hold still.
     let title = if console.title_intro.unwrap_or(!args.headless) {
         let seed = yi_console::model::now_ms();
