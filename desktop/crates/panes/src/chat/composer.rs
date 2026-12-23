@@ -35,7 +35,7 @@ use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
 use crate::chat::messages::{line, short};
-use crate::chat::pane::{View, chat_mut, shown};
+use crate::chat::pane::{View, shown};
 
 mod boxed;
 pub mod editor;
@@ -725,16 +725,16 @@ fn choices(hub: &Hub, window: WindowId, pane: PaneId, fresh: bool, which: &str) 
         "improve" if HIT.of(&hub.model.tokens) > 0.0 => {
             rewrite::items(rewrite::position(&hub.model.wire, thread, fresh))
         }
-        "view" => match (fresh, hub.panes.get::<crate::chat::pane::Chat>(Some(pane))) {
-            (false, Some(chat)) => View::ALL
-                .iter()
+        "view" if !fresh => {
+            let now = View::of(hub);
+            let choices = View::ALL.iter();
+            choices
                 .map(|view| {
                     let id = format!("view={}", view.slug());
-                    PopupItem::new(id, view.name()).checked(*view == chat.view)
+                    PopupItem::new(id, view.name()).checked(*view == now)
                 })
-                .collect(),
-            _ => Vec::new(),
-        },
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -838,7 +838,7 @@ fn apply(win: &mut Win, tx: &mut Tx, pane: PaneId, fresh: bool, picked: Option<&
         .and_then(|picked| picked.strip_prefix("view="))
         .and_then(View::from_slug);
     match (picked, view) {
-        (_, Some(view)) => chat_mut(win, pane, |chat| chat.view = view),
+        (_, Some(view)) => view.choose(win),
         (Some(ATTACH_IMAGE), None) => attach_image(tx, pane),
         (Some(ATTACH_FILE), None) => attach(win, tx),
         (Some(picked), None) => set_option(win, pane, fresh, picked),

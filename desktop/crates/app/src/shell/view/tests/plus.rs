@@ -2,7 +2,7 @@
 //! picks the permission mode, the model, the improve length and the view, beside the box.
 
 use rune::FileHandle;
-use yd_panes::chat::pane::{Chat, View};
+use yd_panes::chat::pane::View;
 use yd_panes::settings::pane::file::Disk;
 
 use super::phone::phone_in;
@@ -279,11 +279,8 @@ fn opened(runtime: &Runtime<Win>) -> Result<(String, Vec<String>), Box<dyn Error
     Ok((pane.to_owned(), open.map(str::to_owned).collect()))
 }
 
-fn view(runtime: &Runtime<Win>, pane: &str) -> Result<View, Box<dyn Error>> {
-    let id = pane.strip_prefix("chat-").ok_or("a chat pane")?.parse()?;
-    let hub = runtime.state.hub.try_borrow()?;
-    let chat = hub.panes.get::<Chat>(Some(yd_core::ids::PaneId(id)));
-    Ok(chat.ok_or("no chat state")?.view)
+fn view(runtime: &Runtime<Win>) -> Result<View, Box<dyn Error>> {
+    Ok(View::of(&*runtime.state.hub.try_borrow()?))
 }
 
 #[test]
@@ -292,7 +289,7 @@ fn reasoning_opens_the_thoughts_and_compact_folds_them_again() -> Check {
     let (pane, open) = opened(&runtime)?;
     assert_eq!(open, Vec::<String>::new(), "compact opens nothing");
     pick(&mut runtime, &pane, "view=reasoning")?;
-    assert_eq!(view(&runtime, &pane)?, View::Reasoning);
+    assert_eq!(view(&runtime)?, View::Reasoning);
     let (_, open) = opened(&runtime)?;
     assert!(!open.is_empty(), "the turn's thoughts are drawn whole");
     assert!(
@@ -301,6 +298,27 @@ fn reasoning_opens_the_thoughts_and_compact_folds_them_again() -> Check {
     );
     pick(&mut runtime, &pane, "view=compact")?;
     assert_eq!(opened(&runtime)?.1, Vec::<String>::new());
+    pick(&mut runtime, &pane, "view=collapsed")?;
+    assert_eq!(view(&runtime)?, View::Collapsed);
+    let shown = runtime.elements();
+    let steps = keys(&shown);
+    assert!(
+        !steps.iter().any(|k| k.contains(".step.")),
+        "a run of steps is its one line: {steps:?}"
+    );
+    let line = |k: &&str| k.contains(".work.") && !k.ends_with(".rows");
+    let line = steps.iter().find(|k| line(k)).ok_or("no line")?.to_string();
+    tap(&mut runtime, &line)?;
+    let open = |runtime: &Runtime<Win>| {
+        keys(&runtime.elements())
+            .iter()
+            .any(|k| k.contains(".step."))
+    };
+    assert!(open(&runtime), "a press opens it");
+    // Left open, the run would hold the next view off its tail.
+    pick(&mut runtime, &pane, "view=compact")?;
+    pick(&mut runtime, &pane, "view=collapsed")?;
+    assert!(!open(&runtime), "another view and back finds it folded");
     Ok(())
 }
 

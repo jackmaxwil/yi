@@ -394,9 +394,9 @@ fn ending<'a>(shown: &'a [ElementInfo], ends: &str) -> Option<&'a ElementInfo> {
 }
 
 /// Dies with the real `git … && printf …` command drawn 97 points wide beside a 95-point
-/// result, the verb and the result columns sized for a Mac: the command takes the row first.
+/// result, the verb and the result columns sized for a Mac: the command has the row to itself.
 #[test]
-fn a_phones_tool_row_gives_the_command_its_room_before_the_result() -> Check {
+fn a_phones_tool_row_is_the_command_and_not_what_it_printed() -> Check {
     let runtime = phone_in(recording("tools-turn")?, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let row = ending(&shown, ".step.t1").ok_or("no row for the git command")?;
@@ -407,14 +407,8 @@ fn a_phones_tool_row_gives_the_command_its_room_before_the_result() -> Check {
         "the command has {:?} of the {room} after the icon",
         command.rect
     );
-    // The short command fits, so its result keeps its room beside it.
-    let short = ending(&shown, ".step.t8.target").ok_or("no git diff row")?;
-    let result = row_text(&shown, &row_key(&shown, ".step.t8")?)?;
-    assert_eq!(short.text.as_deref(), Some("git diff"));
-    assert!(
-        result.contains("git diff") && result.len() > "git diff".len(),
-        "{result:?}"
-    );
+    let short = row_text(&shown, &row_key(&shown, ".step.t8")?)?;
+    assert_eq!(short.trim(), "git diff", "what it printed is in the step");
     Ok(())
 }
 
@@ -432,6 +426,7 @@ fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() ->
     for (step, said) in [
         ("t1", "Open Ran"),
         ("t2", "Open Read"),
+        ("t4", "Open ipython"),
         ("t7", "Open Edited"),
     ] {
         let row = ending(&shown, &format!(".step.{step}")).ok_or("no row")?;
@@ -439,8 +434,13 @@ fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() ->
         let verb = ending(&shown, &format!(".step.{step}.verb"));
         assert!(verb.is_none(), "{step} draws {:?}", verb.map(|v| &v.text));
     }
-    let named = ending(&shown, ".step.t4.verb").ok_or("ipython lost its name")?;
-    assert_eq!(named.text.as_deref(), Some("ipython"));
+    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
+    let shown = runtime.elements();
+    let mut verbs = shown.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        key.contains(".step.") && key.ends_with(".verb")
+    });
+    assert!(verbs.any(|e| e.text.as_deref() == Some("todo")));
     Ok(())
 }
 

@@ -166,6 +166,26 @@ pub const SCENES: &[Scene] = &[
         setup: phone_tools,
     },
     Scene {
+        name: "shell/narrow-work-going",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-going"),
+    },
+    Scene {
+        name: "shell/narrow-work-done",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-done"),
+    },
+    Scene {
+        name: "shell/narrow-work-open",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-open"),
+    },
+    Scene {
+        name: "shell/narrow-work-rows",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-rows"),
+    },
+    Scene {
         name: "shell/narrow-told",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_told,
@@ -256,6 +276,26 @@ pub(crate) const KEYBOARD: f32 = 336.0;
 fn on_phone(hub: &mut Hub, chat: &'static str) {
     crate::root::blank(hub, MAIN);
     let thread = built(hub, &[(PaneKind::Chat, chat)]);
+    narrowed(hub, thread);
+}
+
+/// A phone's window on the chat scene `chat` alone, none of the mockup's agents beside it.
+fn worked(hub: &mut Hub, chat: &'static str) {
+    crate::root::blank(hub, MAIN);
+    let mut scenes = yd_panes::registry::scenes();
+    if let Some(scene) = scenes.find(|scene| scene.name == chat) {
+        (scene.setup)(hub);
+    }
+    if let Some(pane) = hub
+        .model
+        .grid
+        .panes
+        .iter()
+        .find(|p| p.kind == PaneKind::Chat)
+    {
+        hub.panes.adopt(SCENE_PANE, pane.id);
+    }
+    let thread = hub.model.wire.threads.keys().next().cloned();
     narrowed(hub, thread);
 }
 
