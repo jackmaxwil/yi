@@ -653,7 +653,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
-    let orb = crate::chat::orb::pinned(pane.hub, &key, pane.pane, thread, cx);
+    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), None, cx);
     let since = current.map_or(Millis(0), |turn| turn.started);
     let notes = thread.notes.iter().enumerate();
     let answers = notes.filter(|(_, note)| note.asked && note.at >= since);

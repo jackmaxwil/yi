@@ -210,13 +210,19 @@ fn a_running_cell_says_so_until_its_outputs_arrive() -> Check {
 #[test]
 fn open_in_ipython_under_a_step_shows_that_cell() -> Check {
     let mut runtime = window(TURN, usize::MAX)?;
+    let step = runtime.elements().into_iter().filter(|e| !e.exiting);
+    let mut step = step
+        .filter_map(|e| e.key)
+        .filter(|k| k.ends_with(".step.k1"));
+    let step = step.next().ok_or("no first step")?;
+    tap(&mut runtime, &step)?;
     let link = runtime.elements().into_iter().filter(|e| !e.exiting);
     let mut link = link
         .filter_map(|e| e.key)
         .filter(|key| key.ends_with(".ipython.k1"));
     let link = link
         .next()
-        .ok_or("no Open in IPython under the first cell's step")?;
+        .ok_or("no Open in IPython in the first cell's opened step")?;
     assert_eq!(words(&runtime, &link)?, "Open in IPython");
     tap(&mut runtime, &link)?;
     let key = pane(&runtime)?;

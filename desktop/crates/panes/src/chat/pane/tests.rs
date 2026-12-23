@@ -15,6 +15,7 @@ mod ask;
 mod composer;
 mod plan;
 mod tree;
+mod work;
 mod written;
 
 pub(crate) fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
@@ -1608,7 +1609,7 @@ fn a_thread_past_the_panes_byte_budget_draws_its_tail_and_offers_the_rest()
 
 /// [`scenes::thought`] in a finger's theme.
 fn phone_thought(hub: &mut Hub) {
-    scenes::thought(hub);
+    scenes::thought_earlier(hub);
     hub.model.tokens = yd_ui::theme::scale::phone(hub.model.tokens.clone(), 1.0);
 }
 
@@ -1639,7 +1640,7 @@ fn tap_at(rt: &mut Runtime<Win>, key: &str, at: f64) -> Result<(), Box<dyn Error
 #[test]
 fn a_phones_open_thought_closes_on_a_tap_on_it_or_its_header() -> Result<(), Box<dyn Error>> {
     let mut rt = draw(phone_thought, (390.0, 320.0))?;
-    let face = "chat-0.message.0.thought.0";
+    let face = "chat-0.message.1.thought.0";
     let whole = format!("{face}.whole");
     tap_at(&mut rt, face, 0.0)?;
     let tall = rt

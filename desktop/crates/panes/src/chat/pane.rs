@@ -12,14 +12,18 @@ pub(crate) mod scenes;
 pub(crate) mod tests;
 pub(crate) mod tree;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
-use yd_core::ids::{PaneId, ThreadId};
+use yd_core::ids::{PaneId, SettingKey, ThreadId};
+use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::reduce::turns::CallId;
+use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::store::SettingsMsg;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::view::alone;
@@ -32,6 +36,7 @@ use yd_ui::win::{Hub, Win};
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Budget, Frame, count};
+use crate::chat::work::Now;
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
 
@@ -78,18 +83,21 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
-    /// How much of a turn is drawn open, which the composer's plus menu picks.
-    pub view: View,
+    /// What the last run of work still going is, as last drawn, for the orb's line.
+    pub going: Rc<RefCell<Option<Now>>>,
+    /// The run opened from the orb, which the pane follows as it grows and once it is answered.
+    pub followed: Option<CallId>,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
     pub every: bool,
 }
 
-/// How much of a turn the pane draws open, as the terminal's transcript modes: compact folds
-/// thoughts and steps to their line, reasoning opens the thoughts, verbose every step too.
+/// How much of a turn is drawn, as the terminal's transcript modes: collapsed is a line a run of
+/// work, compact a line a thought and a step, reasoning opens the thoughts, verbose all.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum View {
+    Collapsed,
     #[default]
     Compact,
     Reasoning,
@@ -97,10 +105,59 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 3] = [View::Compact, View::Reasoning, View::Verbose];
+    pub const ALL: [View; 4] = [
+        View::Collapsed,
+        View::Compact,
+        View::Reasoning,
+        View::Verbose,
+    ];
+
+    /// The view in force: the setting, in every chat of the app.
+    pub fn of(hub: &Hub) -> View {
+        match hub.model.settings.value(VIEW) {
+            Some(SettingValue::Text(slug)) => View::from_slug(slug).unwrap_or_default(),
+            _ => View::default(),
+        }
+    }
+
+    /// Makes it the view until one is chosen: a phone's is not a Mac's.
+    pub fn first(self, hub: &mut Hub) {
+        let rows = &mut hub.model.settings.rows;
+        if !rows.iter().any(|row| row.key == VIEW_ROW.key) {
+            rows.push(VIEW_ROW);
+        }
+        for row in rows.iter_mut().filter(|row| row.key == VIEW_ROW.key) {
+            row.default = Some(self.value());
+        }
+    }
+
+    /// Puts the view in force in every chat, and keeps it in the settings file.
+    pub fn choose(self, win: &mut Win) {
+        let Ok(mut hub) = win.hub.try_borrow_mut() else {
+            return;
+        };
+        let key = SettingKey::fixed(VIEW);
+        let set = SettingsMsg::Set(key.clone(), Some(self.value()));
+        step(&mut hub.model, Msg::Settings(set));
+        // A failed write keeps the choice for this run; Settings says why the file failed.
+        let _ = crate::settings::pane::file::keep(&mut hub, &key);
+        // A run left open is no row of another view, and would keep its tail from being followed.
+        let panes: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
+        for pane in panes {
+            if let Some(chat) = hub.panes.get_mut::<Chat>(Some(pane)) {
+                chat.steps.retain(|id| !id.as_str().starts_with("work."));
+            }
+        }
+    }
+
+    /// The view as its setting holds it.
+    pub fn value(self) -> SettingValue {
+        SettingValue::Text(Cow::Borrowed(self.slug()))
+    }
 
     pub fn name(self) -> &'static str {
         match self {
+            View::Collapsed => "Collapsed",
             View::Compact => "Compact",
             View::Reasoning => "Reasoning",
             View::Verbose => "Verbose",
@@ -109,6 +166,7 @@ impl View {
 
     pub fn slug(self) -> &'static str {
         match self {
+            View::Collapsed => "collapsed",
             View::Compact => "compact",
             View::Reasoning => "reasoning",
             View::Verbose => "verbose",
@@ -122,12 +180,46 @@ impl View {
     /// Whether a thought, or else a step, is drawn open before the reader presses it.
     pub fn opens(self, thought: bool) -> bool {
         match self {
-            View::Compact => false,
+            View::Collapsed | View::Compact => false,
             View::Reasoning => thought,
             View::Verbose => true,
         }
     }
 }
+
+/// Which [`View`] is in force: compact on a Mac, collapsed on a phone, whose app says so.
+pub const VIEW: &str = "chat.view";
+const VIEWS: [Choice; 4] = [
+    Choice {
+        label: Cow::Borrowed("Collapsed"),
+        value: Cow::Borrowed("collapsed"),
+    },
+    Choice {
+        label: Cow::Borrowed("Compact"),
+        value: Cow::Borrowed("compact"),
+    },
+    Choice {
+        label: Cow::Borrowed("Reasoning"),
+        value: Cow::Borrowed("reasoning"),
+    },
+    Choice {
+        label: Cow::Borrowed("Verbose"),
+        value: Cow::Borrowed("verbose"),
+    },
+];
+pub const VIEW_ROW: Setting = Setting {
+    key: SettingKey::fixed(VIEW),
+    group: Cow::Borrowed("Chat"),
+    name: Cow::Borrowed("Steps"),
+    description: Cow::Borrowed(
+        "Collapsed shows a run of work as one line, Compact a line a step, Reasoning opens the \
+         thoughts, Verbose opens everything.",
+    ),
+    control: Control::Select(Cow::Borrowed(&VIEWS)),
+    store: Store::App,
+    default: Some(SettingValue::Text(Cow::Borrowed("compact"))),
+    value: None,
+};
 
 /// Points a turn not yet laid out is taken to be, until it scrolls near and is measured.
 const TURN_HEIGHT: f32 = 240.0;
@@ -155,6 +247,26 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/approval-allowed",
             stage: Stage::View(framed),
             setup: scenes::allowed,
+        },
+        Scene {
+            name: "chat/work-going",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::going,
+        },
+        Scene {
+            name: "chat/work-done",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::done,
+        },
+        Scene {
+            name: "chat/work-open",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::open,
+        },
+        Scene {
+            name: "chat/work-rows",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::rows,
         },
         Scene {
             name: "chat/tools-open",
@@ -348,7 +460,7 @@ pub const DEF: PaneDef = PaneDef {
         moves::COMMANDS[2],
         moves::COMMANDS[3],
     ],
-    settings: &[environment::ROW],
+    settings: &[environment::ROW, VIEW_ROW],
     tabs: Some(tab),
     on_tab: None,
     finder: Some(Finder::Keyed(finder::thing_at)),
@@ -503,6 +615,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         &kept.unwrap_or(&fallback).screen
     });
     let live = transcript.and_then(crate::live_page::newest_fence);
+    let orb = running && bound.is_none() && crate::chat::orb::up(pane.hub, id, cx);
+    let going = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.going));
     let items = match (thread, transcript) {
         (Some(thread), Some(transcript)) => Frame {
             key: &key,
@@ -510,7 +624,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             folded,
             folder: yd_ui::shown::works_in(pane.hub, thread),
             steps,
-            view: chat.map(|chat| chat.view).unwrap_or_default(),
+            view: View::of(pane.hub),
             plans,
             sending: &sending,
             tokens,
@@ -519,6 +633,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             now: model.now,
             held: !waiting.is_empty(),
             moving: running && !cx.is_reduced_motion(),
+            running,
+            orb,
+            going: &going,
             every: chat.is_some_and(|chat| chat.every),
             budget: chat.map(|chat| chat.budget).unwrap_or_default(),
             local: model.local_time,
@@ -559,9 +676,13 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        // Invariant: while a step is open the pane does not follow its tail, so it opens down.
+        // Invariant: while a step is open the pane does not follow its tail, so it opens down;
+        // a run opened from the orb is opened to be followed.
         .scroll(ScrollSpec {
-            stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
+            stick_bottom: chat.is_none_or(|chat| {
+                let followed = chat.followed.as_ref();
+                chat.steps.iter().all(|id| Some(id) == followed) && chat.plans.is_empty()
+            }),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
         .on_layout_tx(move |_: &mut Win, [_, y, _, _], tx: &mut Tx| {
@@ -642,7 +763,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (None, false) => Some(composer(pane, &key, thread)),
     };
     let own = thread.filter(|_| bound.is_none());
-    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, id, thread, cx));
+    let doing = going.borrow().clone().filter(|_| orb);
+    let opened = |now: &Now| chat.is_some_and(|chat| chat.steps.contains(&now.id));
+    let doing = doing.as_ref().map(|now| (now, opened(now)));
+    let orb =
+        own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, (id, thread), doing, cx));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
