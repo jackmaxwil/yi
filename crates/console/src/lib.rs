@@ -30,6 +30,7 @@ pub mod render;
 pub mod select;
 pub mod settings;
 pub mod sidebar;
+pub mod sound;
 mod start;
 mod title;
 
@@ -68,6 +69,7 @@ pub struct ConsoleOptions {
     pub autostart: bool,
     pub auto_side: bool,
     pub auto_watch: bool,
+    pub sound: bool,
     pub title: Option<TitleOptions>,
     pub open_apps: Vec<String>,
     pub sidebar: crate::model::SidebarMode,
@@ -442,7 +444,8 @@ fn run_interactive(
         }
         let mut out = std::io::stdout();
         app.flush_osc(&mut out);
-        if step_frame(app, terminal, &mut scheduler, &mut orb_owners, &mut out).is_err() {
+        let owners = &mut orb_owners;
+        if step_frame(app, terminal, &mut scheduler, owners, &mut out, sound::ping).is_err() {
             return 1;
         }
     }
@@ -457,7 +460,11 @@ fn step_frame<B: Backend>(
     scheduler: &mut yi_tui::frame::FrameScheduler,
     orb_owners: &mut crate::app::ids::Owners,
     out: &mut impl std::io::Write,
+    chime: impl FnOnce(),
 ) -> std::io::Result<()> {
+    if std::mem::take(&mut app.chime.due) {
+        chime();
+    }
     if scheduler.should_draw(Instant::now()) {
         let start = Instant::now();
         let theme = app.theme;
@@ -873,6 +880,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.update_daemon.clone_from(&options.update_daemon);
     app.state.auto_side = options.auto_side;
     app.state.auto_watch = options.auto_watch;
+    app.state.sound = options.sound;
     app.state.title_start = app.clock.now();
     app.state.title = options
         .title
@@ -955,6 +963,29 @@ mod tests {
                 ..crate::model::NbCell::default()
             }],
         );
+    }
+
+    /// Dies with a chime asked for and never played, or played again on the next frame.
+    #[test]
+    fn a_due_chime_plays_once_with_the_frame() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _theme, mut terminal) = notebook_app("iVBORw0KGgo=")?;
+        let mut scheduler = yi_tui::frame::FrameScheduler::default();
+        let mut owners = crate::app::ids::Owners::default();
+        let mut played = 0;
+        for due in [false, true, false] {
+            app.chime.due |= due;
+            let out = &mut Vec::new();
+            step_frame(
+                &mut app,
+                &mut terminal,
+                &mut scheduler,
+                &mut owners,
+                out,
+                || played += 1,
+            )?;
+        }
+        assert_eq!(played, 1);
+        Ok(())
     }
 
     /// Incident: a same-size resize now draws a clear, which takes the kitty image with it,
