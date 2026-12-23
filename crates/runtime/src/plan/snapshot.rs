@@ -41,12 +41,15 @@ struct ShadowTree {
 
 /// `dir` relative to `cwd`; `None` when it lies outside, or is the project itself.
 fn inside(cwd: &Path, dir: &Path) -> Option<PathBuf> {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let relative = (real(&cwd.join(dir)).strip_prefix(real(cwd)).ok()?).to_path_buf();
     let mut parts = relative.components().peekable();
     let named =
         parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)));
     named.then_some(relative)
+}
+
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Snapshotter for ShadowTree {
@@ -81,9 +84,7 @@ impl TreeHash {
     /// A walk that skips the plan store wherever the workspace holds it.
     pub fn excluding(plans_dir: &Path) -> Self {
         Self {
-            exclude: Some(
-                std::fs::canonicalize(plans_dir).unwrap_or_else(|_| plans_dir.to_path_buf()),
-            ),
+            exclude: Some(real(plans_dir)),
         }
     }
 }
