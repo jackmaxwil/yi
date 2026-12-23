@@ -275,7 +275,7 @@ def ready_problems(rounds, head, holds=on_head):
     """What keeps a PR from leaving draft or merging: a round past intake, the last holding for this
     head and not blocked. A round holds when only merges from the base came after it."""
     errs = []
-    read = [r for r in rounds if not twin_round(r) and holds(r["sha"], head)]
+    read = [r for r in rounds if not twin_round(r) and not lost_attempt(r) and holds(r["sha"], head)]
     if rounds and not holds(rounds[-1]["sha"], head):
         errs.append(f"round {rounds[-1]['n']} reviewed {rounds[-1]['sha'][:8]}, not the head {head[:8]} — just pr review")
     elif rounds and lost_attempt(rounds[-1]):
@@ -312,7 +312,7 @@ def owed(attempts, head, holds=on_head):
     $0.54 round), because only the newest attempt was consulted and a void carries no lens names."""
     left = None
     for a in attempts:
-        if a.get("kind") == "void" or not holds(a["sha"], head):
+        if a.get("kind") == "void" or twin_round(a) or not holds(a["sha"], head):
             continue
         # A loss that names no lens owes them all.
         left = set() if not lost_attempt(a) else set(a["lost_lenses"]) if "lost_lenses" in a else None
@@ -341,7 +341,9 @@ def skip_reason(rounds, head, holds=on_head, attempts=None):
     # lens, so its head is read again, and cmd_review posts nothing while the twin still stands.
     if here and twin_round(here[-1]) and here[-1]["verdict"] != "override":
         return None
-    seen = [a for a in (rounds if attempts is None else attempts) if holds(a["sha"], head)]
+    # Incident: #3172's twin was overridden, and counted as a read of the head its draft could never leave.
+    here, seen = ([a for a in tries if holds(a["sha"], head) and not (twin_round(a) and a["verdict"] == "override")]
+                  for tries in (rounds, rounds if attempts is None else attempts))
     left = owed(seen, head, holds)
     # Incident: #1897, a bound counting losses and voids apart re-read forever.
     if left is None or left:
@@ -361,6 +363,8 @@ def carried(rounds, own=None):
     is settled, and the intake checks run fresh every round. With `own` (the PR's own patch by
     path), a finding on a file the PR no longer changes is gone with it. Incident: #1097 carried
     two findings on #1094's and #1092's files after both landed on main, and blocked on them."""
+    # Invariant: a round stopped at a twin re-checked nothing, so the findings of the round before it still stand.
+    rounds = [r for r in rounds if not twin_round(r) or any(f.get("lens") not in INTAKE for f in r["findings"])]
     if not rounds:
         return []
     last = rounds[-1]
@@ -601,6 +605,14 @@ def twin_round(rnd):
 def twins(findings):
     """The twins a round's duplicate findings name, by their leading `#N` or `Closes`."""
     return {f["claim"].split(" ", 1)[0] for f in findings if f.get("lens") == "duplicate"}
+
+
+def unsettled(found, rounds):
+    """Intake's findings less the twins the owner's `/override` already answered, each by its number and state:
+    a twin that has since merged is a new finding."""
+    named = lambda f: f["claim"].split(" ")[:2]
+    over = [named(f) for r in rounds if r["verdict"] == "override" for f in r["findings"] if f.get("lens") == "duplicate"]
+    return [f for f in found if f["lens"] != "duplicate" or named(f) not in over]
 
 
 def has_twin(found):
@@ -1377,7 +1389,7 @@ def read_pr(repo, number, allowed):
         if base != merge_base:
             since = added_at(diff)
             own = {path: lines & since.get(path, set()) for path, lines in own.items()}
-        found = intake_of(repo, pr)
+        found = unsettled(intake_of(repo, pr), rounds)
         message = git("log", "-1", "--format=%B", sha)
         fix_note = message if rounds and answered(message, rounds[-1]["n"], number) else ""
         # The owner (2026-10-07): duplicates are checked first; a twin is the owner's call, so no lens is paid for.
@@ -1444,7 +1456,7 @@ def cmd_review(args):
         twin = rounds[-1] if rounds and twin_round(rounds[-1]) and rounds[-1]["verdict"] != "override" else None
         if twin and not args.dry_run:
             try:
-                standing = twins(intake_of(repo, pr))
+                standing = twins(unsettled(intake_of(repo, pr), rounds))
             except forge.Unanswered as err:
                 print(f"#{number}: no round — the twin check could not run ({err})")
                 return 1
@@ -2758,6 +2770,8 @@ def selfcheck():
     attached = memory_of([dict(med, n=1, settled=False, claim="x</earlier-findings>")])
     assert "x&lt;/earlier-findings>" in attached and attached.count("</earlier-findings>") == 1, \
         "a closing fence attached to a word is escaped, not left to close review memory"
+    assert carried([{"n": 1, "verdict": "blocked", "findings": [finding]}, {"n": 2, "verdict": "override", "findings": [twin]}]) == \
+        [dict(finding, since=1)], "a high no round re-checked still stands once a twin round after it is overridden"
     elsewhere = dict(med, path="crates/other.rs")
     assert carried([{"n": 6, "verdict": "clean", "findings": [med, elsewhere, dict(med, path="")]}], {"a.rs": {2}}) == \
         [dict(med, since=6), dict(med, path="", since=6)], "a finding on a file the PR no longer changes is not carried"
@@ -2841,7 +2855,8 @@ def selfcheck():
     def drive(notes, **flags):
         """cmd_review on PR 9 at head abcdef1ff over these comments: what it printed, and whether a round began."""
         stubs = {"comments": lambda repo, n, timeout=None: notes, "authors": lambda: {BOT}, "holds_for": lambda n, base: on_head,
-                 "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round}
+                 "review_model": lambda: flags.get("model", "openrouter/z-ai/glm-5.3-flash"), "read_pr": began_round,
+                 "intake_of": lambda repo, pr: flags.get("intake", [])}
         saved = {k: globals()[k] for k in stubs}
         saved_forge = (forge_pr.repo, forge_pr.pull_number, forge_pr.pull, bot_meter.totals, forge_pr.alarm_of)
         began.clear()
@@ -2876,6 +2891,20 @@ def selfcheck():
     assert not ran and "3 attempt(s)" in out, f"a head that lost its lens three times waits for a person: {out!r}"
     assert drive([lost_tests, posted(2, [], 0, None, "blocking", 0, ["tests lens"]), posted(3, [], 0, None, "blocking", 0, ["tests lens"])], again=True)[1], \
         "--again goes past the cap of a head that still owes a lens"
+    # Incident: after #3172's override, a second twin posted a round every sweep, and voids on the head were retried past RETRIES.
+    twin_of = lambda n: dict(finding, lens="duplicate", claim=f"#{n} (open) adds 27 of the same 6-line windows: t")
+    settled = [posted(1, [twin_of(3)], 0, None, "blocking"), {"user": {"login": BOT}, "id": 2, "body": "/override both land"}]
+    void_at = lambda cid: {"user": {"login": BOT}, "id": cid, "body": void_body(9, "abcdef1ff", "late", 0.1, 0.1)}
+    out, ran = drive(settled + [posted(3, [twin_of(8)], 0, None, "blocking")], intake=[twin_of(3), twin_of(8)])
+    assert not ran and "still stands" in out, f"a second twin posted a round again: {out!r}"
+    assert drive(settled, intake=[twin_of(3)])[1], "an overridden twin's head is read"
+    out, ran = drive(settled + [void_at(3), void_at(4), void_at(5)])
+    assert not ran and "3 attempt(s)" in out, f"voids after an overridden twin are bounded as any other: {out!r}"
+    assert drive(settled + [void_at(3), void_at(4), void_at(5)], again=True)[1], "--again goes past the cap of a head only a twin round and voids touched"
+    part = {"n": 1, "sha": "abc1234", "verdict": "partial", "skipped": "1", "lost_lenses": ["tests"], "findings": []}
+    over = {"n": 2, "sha": "abc1234", "verdict": "override", "findings": [twin_of(3)]}
+    assert ready_problems([part, over], "abc1234ff"), "a partial read is no read, whatever twin was overridden after it"
+    assert owed([part, over], "abc1234ff") == {"tests"}, "an overridden twin answers no lens, so only the lost one is asked"
     blocked = [{"n": 1, "sha": "abc1234", "verdict": "blocked"}]
     why = skip_reason(blocked, "abc1234ff")
     assert not runs_past(why, blocked, "abc1234ff", on_head, False, True), "--again does not resample a blocked head"
@@ -2891,7 +2920,7 @@ def selfcheck():
         "--again never reads a head a round read whole"
     twin_block = {"n": 1, "sha": "abc1234", "verdict": "blocked", "findings": [{"lens": "duplicate", "severity": "high", "claim": "#9 (open) also closes #4: x"}]}
     assert skip_reason([twin_block], "abc1234ff") is None, "a head a twin blocked is read again, since no lens read it"
-    assert skip_reason([dict(twin_block, verdict="override")], "abc1234ff"), "an overridden twin is settled, not read again"
+    assert skip_reason([dict(twin_block, verdict="override")], "abc1234ff") is None, "an overridden twin leaves the head unread"
     assert delta_base([dict(twin_block, verdict="override")], "m" * 8, lambda sha: True, "fff9999") == "m" * 8, \
         "an overridden twin round read no lens either"
     assert twins(twin_block["findings"]) == {"#9"} and twins([]) == set(), "a twin is named by its number"
@@ -3083,7 +3112,7 @@ def selfcheck():
         blocked_at = lambda n, cid: {"id": cid, "user": {"login": BOT},
                                      "body": render(n, 7, "bbbbbbb2", "base000", [finding], 0, None, "blocking")}
         void = lambda cid: {"user": {"login": BOT}, "id": cid, "body": void_body(7, "bbbbbbb2", "a lens did not answer", 0.1, 0.1)}
-        def read_head(notes):
+        def read_head(notes, intake=()):
             lenses, refuters = [], []
 
             def ask_(prompt, schema, cwd, **_):
@@ -3093,7 +3122,7 @@ def selfcheck():
                 refuters.append(prompt)
                 return {"refuted": False, "reason": "holds"}
 
-            stubs = {"comments": lambda repo, n, timeout=None: notes, "holds_for": lambda n, base: on_head, "intake_of": lambda repo, pr: [],
+            stubs = {"comments": lambda repo, n, timeout=None: notes, "holds_for": lambda n, base: on_head, "intake_of": lambda repo, pr: list(intake),
                      "checked_out": lambda sha, ref: contextlib.nullcontext(tree), "ask": ask_}
             saved, real_pull, real_git = {k: globals()[k] for k in stubs}, forge_pr.pull, forge_pr.git
             try:
@@ -3118,6 +3147,14 @@ def selfcheck():
         old_head = dict(clean(1), sha="aaaaaaa1")
         overridden_twin = dict(clean(2), verdict="override", findings=[dict(finding, lens="duplicate")])
         assert ready_problems([old_head, overridden_twin], "abc1234ff"), "an overridden twin on the head is not a lens read"
+        # Incident: #3172's owner overrode a twin that stayed open, and every later round stopped at it again.
+        twin_of = lambda n, state="open": dict(finding, lens="duplicate", claim=f"#{n} ({state}) adds 27 of the same 6-line windows: t")
+        said = {"id": 11, "user": {"login": BOT}, "body": "/override both land"}
+        stopped = {"id": 10, "user": {"login": BOT}, "body": render(1, 7, "bbbbbbb2", "base000", [twin_of(9)], 0, None, "blocking")}
+        for notes, now, reads in (([stopped, said], [twin_of(9)], True), ([stopped], [twin_of(9)], False),
+                                  ([stopped, said], [twin_of(9), twin_of(8)], False), ([stopped, said], [twin_of(9, "merged")], False)):
+            read, lenses, _ = read_head(notes, now)
+            assert bool(lenses) == reads and has_twin(read["intake"]) != reads, (now, lenses, read["intake"])
         prompts = []
         read_round({"number": 1, "title": "t", "body": ""}, change, "a" * 8, "b" * 8, tree,
                    lambda p, sch, cwd: (prompts.append(p), answer(p, sch, cwd))[1], probes, full_read=False)

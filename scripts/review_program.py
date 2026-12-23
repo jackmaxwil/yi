@@ -71,7 +71,7 @@ def review_acts(snap, number, swept=None):
     twin = rounds[-1] if rounds and r.twin_round(rounds[-1]) and rounds[-1]["verdict"] != "override" else None
     if twin:
         try:
-            standing = r.twins(snap.get("intake", number, also=(pr,)))
+            standing = r.twins(r.unsettled(snap.get("intake", number, also=(pr,)), rounds))
         except forge.Unanswered as err:
             return [Act("unread", pr, f"the twin check could not run ({err})")]
         if standing and standing == r.twins(twin["findings"]):
@@ -85,7 +85,7 @@ def review_acts(snap, number, swept=None):
     retry = r.unfinished(rounds, attempts, head, holds)
     edit = retry if retry and not r.acted_on(listed, snap.who, retry, snap.get("message", head), number) else None
     plan = {"edit": edit and edit["id"], "was": edit and edit["findings"], "lenses": []}
-    if r.has_twin(snap.get("intake", number, also=(pr,))):
+    if r.has_twin(r.unsettled(snap.get("intake", number, also=(pr,)), rounds)):
         return [Act("round", pr, plan)]
     merge_base, base, diff = snap.get("range", number, head, also=(pr, rounds))
     chosen = r.chosen_lenses(r.load_probes(), diff, base == merge_base, lambda fit: r.lost_only(fit, attempts, head, holds))
@@ -318,6 +318,7 @@ def bench(specs, stub=True):
             body = "".join(f"## {title}\n\nNone: a selfcheck's bench.\n\n" for title in REQUIRED)
             # Incident: this quoted line in a body, once taped, broke the listing's JSON and left every round unread.
             body += 'and then gave the keys: "Tab, enter, and right arrow are accepted"\n'
+            body = spec.get("body", "") + body
             pulls[n] = {"number": n, "title": f"{r.DRAFT if spec.get('draft') else ''}PR {n}", "body": body, "state": "open", "base": {"ref": "main"},
                         "head": {"sha": heads[n], "ref": f"t{n}", "repo": {"full_name": repo}}}
             notes[n] = spec.get("notes", lambda sha: [])(heads[n])
@@ -344,6 +345,8 @@ def bench(specs, stub=True):
                 return next((c for every in notes.values() for c in every if c["id"] == int(hit.group(1))), None)
             if hit := re.match(r"issues/(\d+)/comments", rest):
                 return first(notes[int(hit.group(1))])
+            if rest == "issues/4":
+                return {"number": 4, "state": "open"}
             if rest.startswith("commits/"):
                 got = [dict(row, status="failure") if "review" in row["context"] and rest.split("/")[1] in failed else row for row in green]
                 return {"statuses": got} if rest.endswith("/status") else got
@@ -380,6 +383,13 @@ def round_note(n, number, lost=()):
                          "body": r.render(n, number, sha, sha, [], 0, None, r.MODE, 0, [f"{lens} lens" for lens in lost])}]
 
 
+def overridden_twin(number, claim):
+    """Round 1 on PR `number` stopped at the twin `claim` names, and the owner's `/override` after it."""
+    twin = {"lens": "duplicate", "severity": "high", "claim": claim, "path": "", "line": 0, "quote": "", "fix": ""}
+    said = lambda n, login, body: {"id": 100 * number + n, "user": {"login": login}, "created_at": f"2026-12-01T00:00:0{n}Z", "body": body}
+    return lambda sha: [said(1, r.BOT, r.render(1, number, sha, sha, [twin], 0, None, r.MODE)), said(2, "jack", "/override both land")]
+
+
 def bench_cases():
     """Each live decision on a real checkout and a stand-in forge, taped, and the program over that tape: they match.
     A lens launch or a round dropped from the tape is a difference named by its row."""
@@ -387,9 +397,10 @@ def bench_cases():
     spend = json.loads((r.RECORDED / "spend_1694.json").read_text())["1694"]
     specs = {1: {}, 2: {"notes": round_note(1, 2)}, 3: {"notes": round_note(1, 3, lost=("correctness",))},
              4: {"notes": lambda sha: [dict(c, body=c["body"].replace("pr=1694 ", "pr=4 ")) for c in spend]},
-             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}, 7: {"review": "failure"}}
+             5: {"draft": True, "notes": round_note(1, 5)}, 6: {"draft": True}, 7: {"review": "failure"},
+             8: {"body": "Closes #4\n", "notes": overridden_twin(8, "#9 (open) also closes #4: PR 9")}, 9: {"body": "Closes #4\n"}}
     with bench(specs) as (answer, heads, tmp):
-        tapes = {call: live_call(call, tmp, f"{'-'.join(map(str, call))}.jsonl") for call in (("review", 1), ("review", 2), ("review", 3), ("review", 4))}
+        tapes = {call: live_call(call, tmp, f"{'-'.join(map(str, call))}.jsonl") for call in (("review", 1), ("review", 2), ("review", 3), ("review", 4), ("review", 8))}
         tapes["sweep",] = live_call(("sweep",), tmp, "sweep.jsonl")
         bad += bench_compared(tapes)
     return bad
@@ -417,6 +428,8 @@ def bench_compared(tapes):
     retry = [row for row in live_writes(tape.Replay(tapes["review", 3])) if row[0] == "launch"]
     if [row[1] for row in retry] != ["#3 correctness lens"]:
         bad.append(f"the live retry of a lost lens launched {retry}, not the one lens")
+    if not any(row[0] == "launch" for row in live_writes(tape.Replay(tapes["review", 8]))):
+        bad.append("the live round on #8, whose twin was overridden, launched no lens, so the override case proves nothing")
     if (tapes["review", 1].parent / "saw-the-tape").exists():
         bad.append("a model's environment held the tape's path, so its own commands could write rows onto it")
     if not any(row[0] == "POST" and r.CAPPED in row[2] for row in live_writes(tape.Replay(tapes["review", 4]))):
