@@ -87,11 +87,11 @@ fn a_split_said_of_a_tab_behind_cuts_the_slot_it_waits_in() -> Check {
     Ok(())
 }
 
-/// A pane a layout seated is not kept; brought in front by the person it is kept in the
+/// A pane a layout seated is not kept before any session is shown; brought in front by the person it is kept in the
 /// session shown, and kept across sessions it is the window's. Each row ticks for its own.
 #[test]
 fn a_pane_is_kept_here_or_across_sessions_and_a_seated_one_is_neither() -> Check {
-    let mut model = everything();
+    let mut model = super::tests::showing("everything");
     let changes = pane(&model, Changes)?;
     let ticks = |model: &Model| {
         let grid = &model.grid;

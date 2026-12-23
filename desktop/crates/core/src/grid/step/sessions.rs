@@ -1,5 +1,5 @@
-//! Panes belong to a session: one the person opens shows in the sessions they opened it in,
-//! the window keeps its lines, and a kind about this Mac shows in every session.
+//! Panes belong to a session, New chat among them: one the person opens shows in the sessions
+//! they opened it in, and the window keeps its lines.
 
 use crate::grid::layout::{Edge, Track};
 use crate::grid::place::probe::{Check, find};
@@ -26,7 +26,7 @@ fn show(model: &mut Model, thread: &str) {
     let thread = (!thread.is_empty()).then(|| ThreadId::new(thread));
     // Every kind but those a rule opens by itself: these tests open their own panes.
     let kinds = PaneKind::ALL.iter().copied();
-    let (window, kinds) = (MAIN, kinds.filter(|kind| !kind.arrives()).collect());
+    let (window, kinds) = (MAIN, kinds.filter(|kind| !kind.news()).collect());
     let told = GridMsg::Have {
         window,
         kinds,
@@ -111,21 +111,21 @@ fn closing_a_pane_closes_it_in_this_session_only_while_another_has_it() -> Check
     Ok(())
 }
 
-/// A kind about this Mac shows in every session, and any pane can be told to: kept across
-/// sessions it stays through a switch, and told back it is this session's alone.
+/// A kind about this Mac is its session's as any other is, and any pane can be told to stay:
+/// kept across sessions it does through a switch, and told back it is this session's alone.
 #[test]
-fn a_mac_wide_kind_and_a_pane_kept_across_sessions_stay_through_a_switch() -> Check {
+fn only_a_pane_kept_across_sessions_stays_through_a_switch() -> Check {
     let mut model = window("a");
     open(&mut model, Containers);
     open(&mut model, Trace);
     show(&mut model, "b");
-    assert_eq!(kinds_drawn(&model)?, [Chat, Containers]);
+    assert_eq!(kinds_drawn(&model)?, [Chat]);
     show(&mut model, "a");
     let trace = pane(&model, Trace)?;
     let (pane, on) = (trace, true);
     change(&mut model, GridMsg::Across { pane, on });
     show(&mut model, "b");
-    assert_eq!(kinds_drawn(&model)?, [Chat, Trace, Containers]);
+    assert_eq!(kinds_drawn(&model)?, [Chat, Trace]);
     let on = false;
     change(&mut model, GridMsg::Across { pane, on });
     show(&mut model, "a");
@@ -191,21 +191,39 @@ fn the_windows_chat_stays_and_a_split_chat_is_its_sessions() -> Check {
     Ok(())
 }
 
-/// A pane opened while New chat is shown is the window's: it shows in every session after.
+/// Dies with a pane opened in New chat that is in every session after: it goes with the session
+/// New chat's words make, and the next New chat is only the chat.
 #[test]
-fn a_pane_opened_in_new_chat_is_the_windows() -> Check {
+fn a_pane_opened_in_new_chat_is_the_session_it_becomes() -> Check {
     let mut model = window("a");
-    open(&mut model, Trace);
-    show(&mut model, "b");
-    assert_eq!(kinds_drawn(&model)?, [Chat]);
     show(&mut model, "");
     open(&mut model, Trace);
-    assert_eq!(kinds_drawn(&model)?, [Chat, Trace], "opened in New chat");
+    assert_eq!(kinds_drawn(&model)?, [Chat, Trace]);
+    show(&mut model, "a");
+    assert_eq!(kinds_drawn(&model)?, [Chat], "New chat's, not a's");
+    show(&mut model, "");
+    let was = drawn(&model)?;
+    assert_eq!(was.len(), 2, "still open in New chat");
+    let (window, thread) = (MAIN, ThreadId::new("b"));
+    change(&mut model, GridMsg::Born { window, thread });
     show(&mut model, "b");
-    assert_eq!(
-        kinds_drawn(&model)?,
-        [Chat, Trace],
-        "the window's, so b has it too"
-    );
+    assert_eq!(drawn(&model)?, was, "the words sent, nothing moved");
+    show(&mut model, "");
+    assert_eq!(kinds_drawn(&model)?, [Chat], "a new New chat");
+    Ok(())
+}
+
+/// A pane closed in New chat goes there and stays in the session that has it open too.
+#[test]
+fn closing_a_pane_in_new_chat_closes_it_in_no_session() -> Check {
+    let mut model = window("a");
+    open(&mut model, Trace);
+    show(&mut model, "");
+    open(&mut model, Trace);
+    let trace = pane(&model, Trace)?;
+    change(&mut model, GridMsg::Close(trace));
+    assert_eq!(kinds_drawn(&model)?, [Chat]);
+    show(&mut model, "a");
+    assert_eq!(kinds_drawn(&model)?, [Chat, Trace]);
     Ok(())
 }

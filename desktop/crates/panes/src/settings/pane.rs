@@ -18,7 +18,7 @@ use std::io::Write as _;
 use rune::{Cx, El, Icon, Tx, col, el, row};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{self, PANE_ALWAYS, PANE_NEVER, SETTING_COPY, SETTING_RESET};
+use yd_core::command::by_kind::{self, PANE_ALWAYS, SETTING_COPY, SETTING_RESET};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, PaneId, SettingKey, WindowId};
@@ -85,10 +85,10 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
-/// "Always open here" and "Never open by itself" on a pane or its tab: the word is written to
-/// the settings file, or taken back when it was the one in force. True for either command.
+/// "Always open here" on a pane or its tab: the word is written to the settings file, or taken
+/// back when it was the one in force. True for that command.
 pub fn pane_word(win: &mut Win, _: &mut Tx, command: CommandId, target: &Target) -> bool {
-    if ![PANE_ALWAYS, PANE_NEVER].contains(&command) {
+    if command != PANE_ALWAYS {
         return false;
     }
     let (Target::Thing(address), Ok(mut hub)) = (target, win.hub.try_borrow_mut()) else {

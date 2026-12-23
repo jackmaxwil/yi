@@ -5,6 +5,7 @@ mod anchor;
 pub mod child;
 pub mod environment;
 mod finder;
+mod made;
 pub mod moves;
 pub(crate) mod scenes;
 #[cfg(test)]
@@ -676,6 +677,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(goal)
                 .children(pinned)
                 .children(tree)
+                .children(own.and_then(|thread| made::view(pane, &key, thread)))
                 .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));

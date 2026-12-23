@@ -1,5 +1,5 @@
-//! Which kinds of pane have something to show in a window now. The grid rests a pane a
-//! layout seated while its kind is not among them, and gives it its slot back once it is.
+//! Which kinds of pane have something to show in a window now: what the Panes panel lists as
+//! live, a phone marks as news, and a layout just picked opens in the session shown.
 
 use rune::Tx;
 use yd_core::feed::{FeedStatus, OPEN_FILES, Table};
@@ -91,7 +91,7 @@ pub fn lacks(hub: &Hub, kind: PaneKind) -> Option<&'static str> {
 /// and a kind a far client [`lacks`] has rows of its own, not only a pane to open.
 pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
     let tables = &hub.model.tables;
-    // A cell with no picture seats no pane by itself, but it is something the list can open.
+    // A cell with no picture is not [`kinds`]' word for it, but it is something to open.
     let thread = yd_ui::shown::thread(hub, window);
     if kind == PaneKind::IPython && thread.is_some_and(|t| t.transcript.cells().next().is_some()) {
         return true;
@@ -139,11 +139,11 @@ pub fn tell(win: &mut Win, tx: &mut Tx) -> bool {
     yd_ui::grid_view::view::narrow::keep(win) || told
 }
 
-/// Tells the grid the session this window shows and its kinds when either changed, so its
-/// panes rest and come back; true when it was told. The window's poll calls it.
+/// Tells the grid the session this window shows and its kinds when either changed, so that
+/// session's panes are the ones shown; true when it was told. The window's poll calls it.
 fn told(win: &mut Win, tx: &mut Tx) -> bool {
     let window = win.window;
-    let (kinds, thread) = {
+    let (kinds, thread, turned, narrow) = {
         let Ok(hub) = win.hub.try_borrow() else {
             return false;
         };
@@ -159,9 +159,17 @@ fn told(win: &mut Win, tx: &mut Tx) -> bool {
         if same || grid.window(window).is_none() {
             return false;
         }
-        (now, thread)
+        let turned = grid.shows.get(&window) != thread.as_ref();
+        let narrow = yd_ui::grid_view::view::narrow::of(&hub, window).is_some();
+        (now, thread, turned, narrow)
     };
-    tx.motion_curve(GLIDE);
+    // A session turned to is there at once: panes sliding in after it read as panes opening.
+    // A phone draws one pane, and its screens move as a phone's do.
+    if narrow {
+        tx.motion_curve(GLIDE);
+    } else if turned {
+        tx.instant();
+    }
     let told = GridMsg::Have {
         window,
         kinds,

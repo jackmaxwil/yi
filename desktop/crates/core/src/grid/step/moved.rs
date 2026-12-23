@@ -32,7 +32,6 @@ fn a_pane_moved_to_a_place_is_a_tab_in_front_of_that_places_stack() -> Check {
     let files = pane(&model, Files)?;
     let slots = drawn(&model)?.len();
     assert_eq!(model.grid.slot_place(files), Some(Place::Side));
-    assert_eq!(model.grid.kept(files), None, "seated by the layout");
     to(&mut model, files, Place::Work);
     let tabs = model.grid.tabs(MAIN, files);
     let [host, last] = tabs[..] else {
@@ -132,6 +131,7 @@ fn the_slot_a_moved_tab_left_shows_a_tab_of_the_session_shown() -> Check {
     let open = |model: &mut Model, kind| change(model, GridMsg::Open { window, kind });
     open(&mut model, Debugger);
     have(&mut model, &HAVE_KINDS, Some("b"));
+    open(&mut model, Changes);
     open(&mut model, IPython);
     let (changes, debugger) = (pane(&model, Changes)?, pane(&model, Debugger)?);
     let ipython = pane(&model, IPython)?;
