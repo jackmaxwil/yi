@@ -209,6 +209,8 @@ impl Write for SharedParser {
 }
 
 pub struct VT100Backend {
+    /// Every cell drawn with a link escape, as it was handed over.
+    pub linked: Vec<String>,
     parser: SharedParser,
     crossterm_backend: CrosstermBackend<SharedParser>,
 }
@@ -232,6 +234,7 @@ impl VT100Backend {
         );
         Self {
             parser: parser.clone(),
+            linked: Vec::new(),
             crossterm_backend: CrosstermBackend::new(parser),
         }
     }
@@ -373,7 +376,13 @@ impl Backend for VT100Backend {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.crossterm_backend.draw(content)
+        let linked = &mut self.linked;
+        self.crossterm_backend.draw(content.inspect(|(_, _, cell)| {
+            if cell.symbol().starts_with("\x1b]8;;") {
+                linked.push(cell.symbol().to_owned());
+            }
+            linked.extend(yi_tui::links::target_of(cell));
+        }))
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {

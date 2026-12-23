@@ -681,6 +681,11 @@ impl App {
                     ..
                 } => {
                     let args = calls.get(tool_call_id.as_str()).unwrap_or(&Value::Null);
+                    let mut called = crate::waitcard::called(&self.history, tool_name, args);
+                    // A worker's folder, and a console chat's checkout, are not known at replay.
+                    if self.focused.is_none() && !self.pane {
+                        crate::links::name_targets(&mut called, tool_name, args, self.cwd());
+                    }
                     let cell = ToolCell {
                         name: tool_name.clone(),
                         call_id: tool_call_id.clone(),
@@ -690,7 +695,7 @@ impl App {
                         preview: Vec::new(),
                         elapsed_ms: 0,
                         calls: 1,
-                        details: crate::waitcard::called(&self.history, tool_name, args),
+                        details: called,
                         pictures: Vec::new(),
                     };
                     let details = details.clone().unwrap_or(Value::Null);

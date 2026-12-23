@@ -376,7 +376,25 @@ impl ToolCell {
         let budget = crate::budget::card_rows(theme.rows, failed);
         let room = inner.saturating_mul(budget).saturating_sub(1);
         let head = clipped(&self.summary, if expanded { usize::MAX } else { room });
-        spans.extend(self.summary_spans(&head, theme, style, cache));
+        let name = label(&self.name);
+        let opening = format!("{} {name} ", glyph(&self.name));
+        let used = spans.iter().map(Span::width).sum::<usize>() + opening.width();
+        let measure = inner.saturating_sub(crate::card::chips_width(&chips, theme));
+        // A head of two rows or more may give the file name its own, indented two columns.
+        let spare = measure.saturating_sub(if budget > 1 { 2 } else { measure });
+        // An expanded card wraps the path; only a folded one cuts it.
+        let room = match expanded {
+            true => (usize::MAX, 0),
+            false => (measure.saturating_sub(used), spare),
+        };
+        match crate::links::subject(self, None, room, theme, style) {
+            Some(path) => {
+                spans.extend(self.summary_spans(opening.trim_end(), theme, style, cache));
+                spans.push(Span::raw(" "));
+                spans.extend(path);
+            }
+            None => spans.extend(self.summary_spans(&head, theme, style, cache)),
+        }
         let revealed = if expanded || failed {
             REVEAL_ROWS
         } else {

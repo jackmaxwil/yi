@@ -43,12 +43,12 @@ pub(crate) fn lines(
             format!("{verb:<VERB_WIDTH$} "),
             Style::default().fg(theme.accent),
         )];
-        spans.extend(subject_spans(
-            &row.name,
-            subject_of(&row.name, &row.summary),
-            theme,
-            Style::default().fg(theme.text),
-        ));
+        let short = subject_of(&row.name, &row.summary);
+        let style = Style::default().fg(theme.text);
+        match crate::links::subject(row, None, (usize::MAX, 0), theme, style) {
+            Some(path) => spans.extend(path),
+            None => spans.extend(subject_spans(&row.name, short, theme, style)),
+        }
         if let Some(digest) = &row.digest {
             spans.push(Span::styled(format!("  {digest}"), theme.dim_style()));
         }
@@ -64,36 +64,54 @@ pub(crate) fn lines(
 }
 
 fn citation_row(rows: &[ToolCell], width: usize, theme: &Theme) -> Line<'static> {
-    let mut text = String::new();
-    let mut shown = 0_usize;
+    let dim = theme.dim_style();
+    let lead = |index: usize, row: &ToolCell| {
+        let gap = if index == 0 { "" } else { "  " };
+        format!("{gap}{} ", glyph(&row.name))
+    };
+    // The row holds what the names as called hold; a whole path takes only what they leave.
+    let (mut used, mut shown) = (0_usize, 0_usize);
     for (index, row) in rows.iter().enumerate() {
-        let piece = format!(
-            "{}{} {}",
-            if index == 0 { "" } else { "  " },
-            glyph(&row.name),
-            subject_of(&row.name, &row.summary)
-        );
+        let piece = lead(index, row).width() + subject_of(&row.name, &row.summary).width();
         let hidden = rows.len().saturating_sub(index).saturating_sub(1);
-        let tail = tail_of(hidden);
-        let fits = width
-            >= [text.as_str(), piece.as_str(), tail.as_str()]
-                .into_iter()
-                .map(UnicodeWidthStr::width)
-                .fold(0, usize::saturating_add);
-        if fits {
-            text.push_str(&piece);
-        } else if index == 0 {
-            let room = width.saturating_sub(UnicodeWidthStr::width(tail.as_str()));
-            for span in crate::wrap::fit(Line::from(piece), room).spans {
-                text.push_str(&span.content);
-            }
-        } else {
+        if index > 0 && used + piece + tail_of(hidden).width() > width {
             break;
         }
+        used += piece;
         shown = index.saturating_add(1);
     }
-    text.push_str(&tail_of(rows.len().saturating_sub(shown)));
-    Line::from(Span::styled(text, theme.dim_style()))
+    let tail = tail_of(rows.len().saturating_sub(shown));
+    let mut spare = width.saturating_sub(used + tail.width());
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (index, row) in rows.iter().take(shown).enumerate() {
+        let lead = lead(index, row);
+        let short = subject_of(&row.name, &row.summary);
+        let called = short
+            .width()
+            .min(width.saturating_sub(lead.width() + tail.width()));
+        let subject = match crate::links::subject(row, Some(short), (called + spare, 0), theme, dim)
+        {
+            // The dim row keeps one tone: the link is the only thing a path span adds.
+            Some(mut path) => {
+                for span in &mut path {
+                    span.style = Style {
+                        underline_color: span.style.underline_color,
+                        ..dim
+                    };
+                }
+                path
+            }
+            None => vec![Span::styled(short.to_owned(), dim)],
+        };
+        let drawn: usize = subject.iter().map(Span::width).sum();
+        spare = spare.saturating_sub(drawn.saturating_sub(called));
+        spans.push(Span::styled(lead, dim));
+        spans.extend(subject);
+    }
+    let room = width.saturating_sub(tail.width());
+    spans = crate::wrap::fit(Line::from(spans), room).spans;
+    spans.push(Span::styled(tail, dim));
+    Line::from(spans)
 }
 
 /// A cut names what it hid, at the cut: `+N` is the calls the row could not carry.

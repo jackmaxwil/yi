@@ -117,11 +117,22 @@ impl<B: ratatui::backend::Backend> ratatui::backend::Backend for ControlPictures
         let cells: Vec<(u16, u16, Cow<'a, Cell>)> = content
             .map(|(x, y, cell)| {
                 // One glyph for the cell: ratatui gives the CRLF grapheme one cell, not two.
-                let Some(control) = cell.symbol().chars().find(|c| c.is_control()) else {
+                let control = cell.symbol().chars().find(|c| c.is_control());
+                let link = crate::links::target_of(cell);
+                if control.is_none() && link.is_none() {
                     return (x, y, Cow::Borrowed(cell));
-                };
+                }
                 let mut shown = cell.clone();
-                shown.set_symbol(control_picture(control).encode_utf8(&mut [0; 4]));
+                if let Some(control) = control {
+                    shown.set_symbol(control_picture(control).encode_utf8(&mut [0; 4]));
+                }
+                // Invariant: the escape is written after the glyph is pictured, so no cell
+                // text reaches the terminal as a control character.
+                if let Some(uri) = link {
+                    let linked = format!("\x1b]8;;{uri}\x07{}\x1b]8;;\x07", shown.symbol());
+                    shown.set_symbol(&linked);
+                    shown.underline_color = ratatui::style::Color::Reset;
+                }
                 (x, y, Cow::Owned(shown))
             })
             .collect();
@@ -195,10 +206,14 @@ pub fn build_terminal(
     height: u16,
     tier: crate::colors::ColorTier,
 ) -> std::io::Result<Terminal<Backend>> {
-    Terminal::new(
-        ControlPictures(CrosstermBackend::new(Squiggle::new(writer, tier))),
-        height,
-    )
+    Terminal::new(backend(writer, tier), height)
+}
+
+/// The writer as the screen draws to it, links on; apart from [`build_terminal`] because that
+/// one asks a real terminal for its size.
+pub fn backend(writer: Box<dyn Write + Send>, tier: crate::colors::ColorTier) -> Backend {
+    crate::links::enable();
+    ControlPictures(CrosstermBackend::new(Squiggle::new(writer, tier)))
 }
 
 /// The synchronized bracket lives on the whole frame ([`sync_frame`]), not here: bracketing

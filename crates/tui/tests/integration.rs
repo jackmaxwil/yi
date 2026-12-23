@@ -24,6 +24,7 @@ mod diffview;
 mod highlight;
 mod hud_todos;
 mod input;
+mod linked_paths;
 mod logos;
 mod markdown_render;
 mod mcp;

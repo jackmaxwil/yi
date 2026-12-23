@@ -683,6 +683,8 @@ impl App {
                 }
                 self.tool_started
                     .insert(tool_call_id.clone(), self.clock.now());
+                let mut details = crate::waitcard::called(&self.history, &tool_name, &args);
+                crate::links::name_targets(&mut details, &tool_name, &args, self.cwd());
                 self.live_tools.push(ToolCell {
                     name: tool_name.clone(),
                     call_id: tool_call_id.clone(),
@@ -694,7 +696,7 @@ impl App {
                     calls: 1,
                     // The result carries the source too, but a running cell has
                     // no result yet and its head is built from the same record.
-                    details: crate::waitcard::called(&self.history, &tool_name, &args),
+                    details,
                     pictures: Vec::new(),
                 });
                 self.scheduler.request();

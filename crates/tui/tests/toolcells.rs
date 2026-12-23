@@ -107,7 +107,7 @@ fn a_run_of_read_only_calls_commits_as_one_row() -> TestResult {
     let committed = flat(&app.take_commits());
     assert_eq!(
         committed.first().map(String::as_str),
-        Some("→ src/lib.rs  ✱ ToolCell")
+        Some("→ /tmp/src/lib.rs  ✱ ToolCell")
     );
     assert!(
         !committed.iter().any(|row| row.contains("Explored")),
@@ -131,7 +131,11 @@ fn a_lone_read_shows_live_as_the_cell_it_commits() -> TestResult {
     });
     let landed = flat(&app.take_commits());
     let card = landed.get(..2).ok_or(format!("no card: {landed:#?}"))?;
-    assert!(card[0].starts_with("→ Read src/lib.rs"), "{landed:#?}");
+    assert_eq!(
+        card[0].split_whitespace().collect::<Vec<_>>(),
+        ["→", "Read", "/tmp/src/lib.rs", "1", "line"],
+        "{landed:#?}"
+    );
     assert!(
         card[1].starts_with("│ "),
         "the result sits beside the rail: {landed:#?}"
@@ -253,9 +257,16 @@ fn a_lone_read_still_renders_as_itself() -> TestResult {
         messages: Vec::new(),
         reason: None,
     });
-    let joined = flat(&app.take_commits()).join("\n");
-    assert!(!joined.contains("Explored"), "{joined}");
-    assert!(joined.contains("→ Read src/lib.rs"), "{joined}");
+    let rows = flat(&app.take_commits());
+    assert!(!rows.join("").contains("Explored"), "{rows:?}");
+    let head = rows
+        .first()
+        .map(|row| row.split_whitespace().collect::<Vec<_>>());
+    assert_eq!(
+        head,
+        Some(vec!["→", "Read", "/tmp/src/lib.rs", "1", "line"]),
+        "{rows:?}"
+    );
     Ok(())
 }
 
@@ -272,7 +283,9 @@ fn a_writing_call_closes_the_run_in_order() -> TestResult {
     started(&mut app, "w", "bash", "cargo test");
     ended(&mut app, "w", "bash", "ok");
     let committed = flat(&app.take_commits());
-    let explored = committed.iter().position(|row| row.contains("→ a.rs"));
+    let explored = committed
+        .iter()
+        .position(|row| row == "→ /tmp/a.rs  → /tmp/a.rs");
     let bash = committed
         .iter()
         .position(|row| row.contains("$ cargo test"));
