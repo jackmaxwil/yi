@@ -765,6 +765,7 @@ impl Frame<'_> {
                     .color(colour(self.tokens.faint)),
             );
         }
+        let mut led = None;
         for (n, block) in said.blocks.iter().enumerate() {
             let at = (place.at, n);
             match block {
@@ -808,6 +809,7 @@ impl Frame<'_> {
                     let leads = self.lean()
                         && matches!(next, Some(Block::Call(id)) if self.transcript.tools.get(id.as_str()).is_some_and(tools::plain));
                     if leads {
+                        led = Some(Why { words });
                         continue;
                     }
                     let id = CallId::new(format!("thought.{}.{n}", place.at));
@@ -821,6 +823,7 @@ impl Frame<'_> {
                     }
                 }
                 Block::Call(id) => {
+                    let led = led.take();
                     let call = self.transcript.tools.get(id.as_str());
                     let answer = said.answer.as_ref().filter(|answer| answer.call == *id);
                     if let Some(answer) = answer.filter(|_| place.writes) {
@@ -832,10 +835,6 @@ impl Frame<'_> {
                         continue;
                     }
                     let children = spawned(self, Some(id.as_str()));
-                    let led = n.checked_sub(1).and_then(|p| match said.blocks.get(p) {
-                        Some(Block::Thinking(words)) if self.lean() && !message.thinks(p, said.blocks.len()) && call.is_some_and(tools::plain) => Some(Why { words }),
-                        _ => None,
-                    });
                     // Named by its thought, which the run began with while it was still read.
                     let at = (at.0, at.1.saturating_sub(usize::from(led.is_some())));
                     if let (Some(work), Some(call)) = (work.as_deref_mut(), call) {
