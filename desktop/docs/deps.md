@@ -42,7 +42,7 @@ Rune comes from `https://github.com/jackmaxwil/rune` at one full revision, never
 
 | Source | Revision | What it is |
 |---|---|---|
-| the Rune fork | `59f4cf674357fc4e302646dad6bb63eb2ff68288` | branch `yi-desktop-2026-12-22`: upstream `dev@080b6271e` (2026-12-22) plus the eight commits `docs/rune-patches.md` names. The old pin `b79130b1` stays reachable on branch `yi-desktop`, and `1fab9bb1` on `yi-desktop-smooth`. |
+| the Rune fork | `44f6a831f69f455935b6c4fb2f0fb6e9d00af17d` | branch `yi-desktop-2026-12-22`: upstream `dev@080b6271e` (2026-12-22) plus the nine commits `docs/rune-patches.md` names. The old pin `b79130b1` stays reachable on branch `yi-desktop`, and `1fab9bb1` on `yi-desktop-smooth`. |
 
 Rune's behaviours are cargo features, and with `default-features = false` a missing one is a silent stub, never an error: without `spellcheck` no word is marked, without `text-selection` nothing selects. Three are left out on purpose. `tooling` (the headless flags) and `metal-wgsl-compiler` (shaders compiled at run time, which a drawn desktop's backdrop needs) are on for tests and under `yi-desktop`'s own `tooling` feature, so the shipped app has neither; `hunspell` checks spelling on Linux and the web alone.
 
