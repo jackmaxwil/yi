@@ -415,7 +415,7 @@ pub fn run_serve_command(args: &Args) -> i32 {
     };
     let socket = daemon_socket(args);
     let worker_args = serve_flags(args);
-    let listen = crate::shells::hosts::relay_listen();
+    let listen = crate::shells::hosts::relay_config().listen;
     yi_acp::daemon::run_daemon(
         yi_acp::daemon::DaemonOptions {
             socket,

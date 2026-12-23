@@ -91,6 +91,24 @@ fn a_host_with_a_paired_device_waits_at_the_relay_without_the_flag() -> Result<(
     Ok(())
 }
 
+/// Dies when status is silent about a kept relay whose connections open and then answer nothing.
+#[test]
+fn status_names_a_kept_relay_that_answers_no_other_device() -> Result<(), Box<dyn Error>> {
+    let flags = ["--model", "faux/faux-1"];
+    let (_scratch, home, _daemon, socket) = unreachable("yh-n", None, &flags)?;
+    let mute = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let at = mute.local_addr()?;
+    let config = format!(r#"{{"relay": {{"url": "127.0.0.1:9", "listen": "{at}"}}}}"#);
+    std::fs::write(home.join(".yi/config.json"), config)?;
+    std::thread::spawn(move || mute.incoming().for_each(drop));
+    let said = run(&home, &["daemon", "status", "--socket", &socket])?;
+    assert!(
+        said.contains(&format!("\nrelay: no answer at {at}")),
+        "{said}"
+    );
+    Ok(())
+}
+
 /// Joins the relay at `at` as a host nobody will meet, once it answers; `None` while it does not.
 fn waiting_host(at: &str) -> Option<std::net::TcpStream> {
     use std::io::{Read, Write};

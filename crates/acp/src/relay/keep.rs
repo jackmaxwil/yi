@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 use yi_runtime::image::{boot, stamp};
 use yi_types::pairing_wire::{JOIN_PURPOSE_CONNECT, JOIN_ROLE_PEER, join_line};
 
 use super::{connect, read_line};
 
 const LOOK: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(10);
 /// Under the relay's own ten seconds for a join line, so a held line is never read as an answer.
 const ANSWER: Duration = Duration::from_secs(9);
 
@@ -22,9 +22,8 @@ const ANSWER: Duration = Duration::from_secs(9);
 pub(crate) fn keep(listen: String) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let path = &boot().path;
-        let mut retry = LOOK;
         loop {
-            let (file, since) = (stamp(path), Instant::now());
+            let file = stamp(path);
             let child = Command::new(path)
                 .args(["relay", &listen])
                 .env(yi_types::SERVED_WORKER_VAR, std::process::id().to_string())
@@ -33,23 +32,16 @@ pub(crate) fn keep(listen: String) -> tokio::task::JoinHandle<()> {
                 .kill_on_drop(true)
                 .spawn();
             match child {
-                Ok(mut child) => loop {
-                    if timeout(LOOK, child.wait()).await.is_ok() {
-                        break;
+                Ok(mut child) => {
+                    while timeout(LOOK, child.wait()).await.is_err() {
+                        if stamp(path).is_some_and(|now| Some(now) != file) {
+                            let _killed = child.kill().await;
+                        }
                     }
-                    let now = stamp(path);
-                    if now.is_some() && now != file {
-                        let _killed = child.kill().await;
-                        break;
-                    }
-                },
+                }
                 Err(error) => eprintln!("relay: {}: {error}", path.display()),
             }
-            if since.elapsed() > RETRY_MAX || stamp(path) != file {
-                retry = LOOK;
-            }
-            sleep(retry).await;
-            retry = retry.saturating_mul(2).min(RETRY_MAX);
+            sleep(if stamp(path) == file { RETRY } else { LOOK }).await;
         }
     })
 }
@@ -70,10 +62,10 @@ pub async fn answers(listen: &str) -> Result<(), String> {
     let mut at: SocketAddr = (listen.parse())
         .map_err(|error| format!("`relay.listen` is no address:port: {listen}: {error}"))?;
     if at.ip().is_unspecified() {
-        let Some(own) = own_address() else {
-            return Ok(());
-        };
-        at.set_ip(own);
+        at.set_ip(
+            own_address()
+                .ok_or("it answers no other device: this machine has no network address")?,
+        );
     }
     let url = at.to_string();
     let mut stream = connect(&url).await?;
