@@ -414,7 +414,7 @@ impl Field<'_, '_> {
         shown
             .key(format!("{}.value.{}.set", self.key, slug(name)))
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 win.edits.insert(
                     yd_ui::win::field(pane, VALUE_FIELD),
                     TextEdit::new(now.clone()),
@@ -477,11 +477,12 @@ fn value_row(
         Set::Flag(name) => {
             let on = matches!(written(theme, name), Some(ThemeValue::Flag(true)));
             let key = format!("{}.value.{}.set", field.key, slug(name));
-            let flip = toggle(tokens, &key, on).label(name).on_press_tx(
-                move |win: &mut Win, tx: &mut Tx| {
-                    change(win, Some(tx), pane, name, ThemeValue::Flag(!on));
-                },
-            );
+            let flip =
+                toggle(tokens, &key, on)
+                    .label(name)
+                    .on_press(move |win: &mut Win, tx: &mut Tx| {
+                        change(win, Some(tx), pane, name, ThemeValue::Flag(!on));
+                    });
             (name, flip)
         }
         Set::Numbers(parts) => {

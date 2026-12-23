@@ -150,10 +150,10 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: 
     let forward = button(tokens, key, "Forward", (&FORWARD, 11.0), ahead);
     let reload = button(tokens, key, "Reload", (&RELOAD, 10.0), true);
     let (back, forward) = (
-        back.on_press_tx(go(web::BACK)),
-        forward.on_press_tx(go(web::FORWARD)),
+        back.on_press(go(web::BACK)),
+        forward.on_press(go(web::FORWARD)),
     );
-    let reload = reload.on_press_tx(go(web::RELOAD));
+    let reload = reload.on_press(go(web::RELOAD));
     let seeded = url.clone();
     let input = text_input(&drawn(pane, &url), CODE_LINE)
         .key(format!("{key}.address.input"))
@@ -190,7 +190,7 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, page: Option<&Row>, wide: bool, small: 
     };
     let pick = chip(tokens, Chip::Pill, word, Some(&TARGET), false)
         .key(format!("{key}.pick"))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             command_box::run(win, tx, Run::new(asked).on(Target::Pane(id)));
         });
     row()

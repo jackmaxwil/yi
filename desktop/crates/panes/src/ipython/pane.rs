@@ -83,7 +83,7 @@ pub fn link(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<E
         .color(colour(tokens.accent))
         .cursor(Cursor::Pointer)
         .label(words)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &id));
+        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &id));
     Some(row().h(16.0).pl(19.0).center_y().child(link))
 }
 

@@ -115,7 +115,7 @@ fn unbuilt(pane: &PaneCx<'_>, key: &str, name: &str, words: &str, what: &'static
     let id = pane.pane;
     chip(pane.tokens(), Chip::Plain, words, None, name == "host")
         .key(format!("{key}.{name}"))
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             if let Ok(mut hub) = win.hub.try_borrow_mut()
                 && let Some(said) = hub.panes.get_mut::<Said>(Some(id))
             {

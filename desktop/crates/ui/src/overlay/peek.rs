@@ -263,7 +263,7 @@ fn card(tokens: &Tokens, open: &Open, said: &Said<'_>, at: [f32; 2]) -> El {
             .paint_order(OVER_ALL),
         tokens,
     )
-    .on_background_press_tx(|_: &mut Win, _: &mut Tx| {})
+    .on_background_press(|_: &mut Win, _: &mut Tx| {})
     .child(head)
     .child(col().w_full().py(4.0).px(2.0).children(rows))
     .child(foot)

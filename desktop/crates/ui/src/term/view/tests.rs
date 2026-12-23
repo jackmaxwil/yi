@@ -393,7 +393,7 @@ fn a_tapped_shell_on_a_phone_takes_typed_keys_and_its_key_bar() -> Result<(), Bo
     rt.key(KeyEvent::from(Key::Enter));
     let press = |rt: &mut Runtime<Win>, which: &str| -> Result<(), Box<dyn Error>> {
         // A key past the row's end is scrolled to, clear of the button that hides the keyboard.
-        let reveal = rune::accesskit::Action::ScrollIntoView;
+        let reveal = rune::rune_a11y::Action::ScrollIntoView;
         rt.accessibility_action(&format!("{key}.keys.{which}"), reveal, None);
         rt.frame(1.0 / 60.0);
         let bar = rt

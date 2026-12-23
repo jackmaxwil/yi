@@ -406,7 +406,7 @@ fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx, pane: PaneId) -> bool {
 }
 
 fn pressable(el: El, press: impl Fn(&mut Win, &mut Tx) + 'static) -> El {
-    el.cursor(Cursor::Pointer).on_press_tx(press)
+    el.cursor(Cursor::Pointer).on_press(press)
 }
 
 fn line_row(tokens: &Tokens, pane: PaneId, found: &Reference, on: bool) -> El {

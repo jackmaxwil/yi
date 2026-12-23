@@ -800,7 +800,7 @@ fn pane(frame: &Frame<'_>, cx: &mut Cx<Win>, id: PaneId, kind: PaneKind, rect: R
     .absolute(rect.x, rect.y)
     .size(rect.w, rect.h)
     .opacity_motion(FADE)
-    .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Focus(id)))
+    .on_background_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Focus(id)))
     .on_magnify(move |win: &mut Win, event: MagnifyEvent, tx: &mut Tx| pinch(win, tx, id, event))
     .on_smart_magnify(move |win: &mut Win, _, _, tx: &mut Tx| {
         act(win, tx, Act::Fill(id));

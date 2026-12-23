@@ -93,7 +93,7 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, shown: &Shown, filters: &Filters) -> El
     let label = filters.source.as_deref().unwrap_or("All sources");
     let source = chip(tokens, Chip::Plain, label, None, true)
         .key(anchor.clone())
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             pick_source(win, tx, id, anchor.clone(), &names);
         });
     let level = |level: Level| {

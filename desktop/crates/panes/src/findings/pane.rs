@@ -362,7 +362,7 @@ fn compact(pane: &PaneCx<'_>, key: &str, items: &[&Item]) -> El {
     let hub = chip(tokens, Chip::Plain, "Hub", None, false)
         .key(format!("{key}.hub"))
         .help("Open the findings hub")
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             command_box::run(win, tx, open.clone());
         });
     col()

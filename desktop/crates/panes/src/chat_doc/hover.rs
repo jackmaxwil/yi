@@ -163,7 +163,7 @@ impl Hover<'_> {
             })
             .child(
                 segment("Copy", "copy")
-                    .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
+                    .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
             )
             .child(segment("Attach", "attach").on_press(move |win: &mut Win| {
                 if let Some(thing) = thing.clone() {

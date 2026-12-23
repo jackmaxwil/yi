@@ -331,7 +331,7 @@ impl Draw {
                     .font(CODE_LINE)
                     .color(colour(tokens.fg))
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                    .on_press(move |win: &mut Win, tx: &mut Tx| {
                         if let Ok(file) = Address::new(Kind::File, path.as_str()) {
                             open_file(win, tx, file);
                         }
@@ -453,7 +453,7 @@ impl Draw {
                 false => format!("L{first}-L{last}"),
             };
             let (path, hunk) = (path.clone(), Some((part, shown)));
-            control("Comment", tokens.faint).on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            control("Comment", tokens.faint).on_press(move |win: &mut Win, tx: &mut Tx| {
                 let draft_of = Draft {
                     path: path.clone(),
                     line: first,

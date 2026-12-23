@@ -38,7 +38,7 @@ pub fn wrapping(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>) 
 /// `el` as the button that puts a touch screen's keyboard away.
 pub fn hides_keyboard(el: El) -> El {
     el.label("Hide the keyboard")
-        .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.blur())
+        .on_press(|_: &mut Win, tx: &mut Tx| tx.blur())
 }
 
 /// `el` no smaller either way than a finger needs. A Mac's theme asks nothing, and `el` is

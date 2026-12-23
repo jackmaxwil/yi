@@ -9,7 +9,8 @@ use serde_json::Value;
 use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
 use yi_types::json_salvage::parse_streaming_json;
-use yi_types::message::{AgentMessage, Content, UserContent, join_text};
+pub use yi_types::message::Content;
+use yi_types::message::{AgentMessage, UserContent, join_text};
 use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};

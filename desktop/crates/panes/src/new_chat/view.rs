@@ -757,7 +757,7 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
                 .key(PROJECT)
                 .label(format!("Project: {project}"))
                 .help(folder.clone())
-                .on_press_tx(projects);
+                .on_press(projects);
             el().key(format!("{FOLDERS}-trigger")).child(chip)
         }))
         .children(
@@ -768,7 +768,7 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
             chip(tokens, &format!("Browse {host}"), false)
                 .key(super::browse::OPEN)
                 .cursor(Cursor::Pointer)
-                .on_press_tx(typing)
+                .on_press(typing)
         }))
         .children(branch(model).map(|base| {
             let on = picked(model, &folder).map_or(base, |(branch, _)| line(&branch, 60));
@@ -778,11 +778,7 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
                 on => format!("on branch {on}"),
             };
             let chip = chip(tokens, &label, menu).key(BRANCH);
-            if menu {
-                chip.on_press_tx(branches)
-            } else {
-                chip
-            }
+            if menu { chip.on_press(branches) } else { chip }
         }))
         .children((findings > 0).then(|| {
             let noun = if findings == 1 { "finding" } else { "findings" };

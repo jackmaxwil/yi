@@ -239,7 +239,7 @@ fn search_button(tokens: &Tokens, key: &str, pane: PaneId, open: bool) -> El {
         .label("Search")
         .press_scale(0.95)
         .child(glyph(&SEARCH, 12.0, ink))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             tx.motion_curve(OPENING);
             let mut opened = false;
             change(win, pane, |s| {
@@ -498,10 +498,10 @@ impl Rows {
                     .truncate()
                     .min_w(0.0),
             )
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 pressed(win, tx, pane, &id, &path, dir);
             })
-            .on_double_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_double_press(move |win: &mut Win, tx: &mut Tx| {
                 if let (false, Ok(file)) = (dir, Address::new(Kind::File, kept.as_str())) {
                     open_file(win, tx, file);
                 }

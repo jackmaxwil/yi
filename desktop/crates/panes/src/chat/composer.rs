@@ -1110,7 +1110,7 @@ impl Composer<'_> {
         yd_ui::kit::button::finger(face, self.tokens)
             .key(anchor)
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 picker(win, tx, pane, ids, open.clone(), fresh)
             })
     }
@@ -1131,7 +1131,7 @@ impl Composer<'_> {
             .press(colour(PRESS.of(tokens)))
             .label("Attach, permission mode and view")
             .child(glyph(&PLUS, 14.0, tokens.dim))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, pane, &open, fresh))
+            .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, pane, &open, fresh))
     }
 
     /// Puts the keyboard away: shown on a touch screen while the box has it. At the far end from
@@ -1184,7 +1184,7 @@ impl Composer<'_> {
             .cursor(Cursor::Pointer)
             .label(if running { "Stop" } else { "Send" })
             .child(face)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 if running {
                     stop(win, pane)
                 } else {

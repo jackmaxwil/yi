@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{Color, El, Span, TextHighlight, TextStyle, rich};
-use rune_kit::syntax::{Paint, Syntax, builtin};
+use rune_kit::syntax::{Highlighter, Paint, Syntax};
 use yd_core::address::uri::hidden;
 use yd_core::settings::store::value::Json;
 use yd_core::tokens::Tokens;
@@ -142,8 +142,11 @@ impl Painted {
             source.push('\n');
         }
         let mut first = 0usize;
-        for (range, paint) in builtin(lang.name(), &source) {
-            let Paint::Kind(kind) = paint else { continue };
+        for (range, paint) in Highlighter::builtin()
+            .highlight(lang.name(), &source)
+            .iter()
+        {
+            let &Paint::Kind(kind) = paint else { continue };
             while at
                 .get(first)
                 .is_some_and(|&(f, _, len)| f.saturating_add(len) < range.start)

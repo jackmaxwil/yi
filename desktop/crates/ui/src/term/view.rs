@@ -155,7 +155,7 @@ fn bar(pane: &PaneCx<'_>, id: PaneId, feed: FeedId, ctrl: bool) -> El {
     let keys = KEYS.iter().map(move |(name, shown)| {
         let pressed = KeyEvent::from(named(name, shown));
         chip(name, shown, false)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
+            .on_press(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
     });
     // Outside the row that scrolls, so it is always in reach.
     let hide = crate::kit::button::hides_keyboard(chip("hide", "⌄", false));

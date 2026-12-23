@@ -104,7 +104,7 @@ fn control(pane: &PaneCx<'_>, key: &str, session: Option<&Session>, at: usize) -
     Some(
         face.cursor(Cursor::Pointer)
             .press(colour(PRESS.of(tokens)))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 command_box::run(win, tx, Run::new(command).on(Target::Pane(id)));
             }),
     )

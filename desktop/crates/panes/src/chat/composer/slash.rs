@@ -156,7 +156,7 @@ pub(super) fn menu(tokens: &Tokens, key: &str, pane: PaneId, draft: &str) -> Opt
             .label(format!("Run /{name}"))
             .child(name_cell.w(84.0))
             .child(what_cell.min_w(0.0).grow(1.0))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 super::clear(win, pane);
                 run(win, tx, pane, &composer, name);
             })

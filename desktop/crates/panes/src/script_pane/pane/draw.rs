@@ -122,7 +122,7 @@ fn one(tokens: &Tokens, key: &str, plugin: &str, piece: &Piece) -> El {
             row().px(8.0).py(4.0).child(
                 button(tokens, Button::Plain, title, None)
                     .key(format!("{key}.button.{}", part(title)))
-                    .on_press_tx(press),
+                    .on_press(press),
             )
         }
         Piece::Code(words) => block(tokens, words.lines(), tokens.fg),

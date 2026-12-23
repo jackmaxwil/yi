@@ -71,7 +71,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Plugins);
     let add = chip(tokens, Chip::Plain, "Add", None, false)
         .key(format!("{key}.add"))
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+        .on_press(|win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::PluginKit);
         });
     col()

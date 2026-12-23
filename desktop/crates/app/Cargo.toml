@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# Rune's headless flags in release builds; debug builds always take them.
-tooling = ["rune/tooling"]
+# Rune's headless flags, with the shader compiler a drawn desktop's backdrop needs.
+tooling = ["rune/tooling", "rune/metal-wgsl-compiler"]
 
 [dependencies]
 rune = { workspace = true }
@@ -25,4 +25,5 @@ yi-browser = { workspace = true }
 yd-ui = { workspace = true }
 
 [dev-dependencies]
+rune = { workspace = true, features = ["tooling", "metal-wgsl-compiler"] }
 yd-sources = { workspace = true, features = ["test-support"] }

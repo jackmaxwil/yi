@@ -229,14 +229,12 @@ impl Registry {
             .on_visibility(visible);
         let handle = app.handle();
         let placed = frame.map(|frame| places::pixels(frame, &self.screens));
-        let options = WindowOptions {
-            transparent: true,
-            visible: state == State::Up,
-            position: placed.map(|(at, _)| at),
-            physical_size: placed.map(|(_, size)| size),
-            min_size: (id != MAIN).then_some(least),
-            ..WindowOptions::default()
-        };
+        let mut options = WindowOptions::default();
+        options.transparent = true;
+        options.visible = state == State::Up;
+        options.position = placed.map(|(at, _)| at);
+        options.physical_size = placed.map(|(_, size)| size);
+        options.min_size = (id != MAIN).then_some(least);
         let key = match (id == MAIN, self.serial) {
             (true, _) => "main".to_owned(),
             (false, 0) => format!("window-{}", id.0),

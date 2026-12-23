@@ -112,11 +112,9 @@ fn drive(app: &AppHandle<Win>, seq: usize, marks: &mut Vec<(String, f64)>) {
 fn main() {
     let (lines, seq) = long::tool_lines(20);
     // On top and not keyed: a covered window draws no frame, and the run must not take the keys.
-    let options = rune::WindowOptions {
-        transparent: true,
-        always_on_top: true,
-        ..rune::WindowOptions::default()
-    };
+    let mut options = rune::WindowOptions::default();
+    options.transparent = true;
+    options.always_on_top = true;
     let app = yi_desktop::root::app()
         .window_options(options)
         .init(move || {

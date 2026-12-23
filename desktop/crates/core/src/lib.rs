@@ -10,6 +10,7 @@ pub mod findings;
 pub mod grid;
 pub mod ids;
 pub mod inbox;
+pub mod json;
 pub mod kind;
 pub mod list;
 pub mod model;

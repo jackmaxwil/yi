@@ -81,7 +81,7 @@ pub fn map(key: &str, tokens: &Tokens, entries: &[Entry]) -> El {
             .gap(7.0)
             .center_y()
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| press(win, tx, &entry, &root))
+            .on_press(move |win: &mut Win, tx: &mut Tx| press(win, tx, &entry, &root))
             .child(text(words).font(LABEL).color(colour(ink)))
             .child(
                 el().size(if long { 22.0 } else { 14.0 }, 2.0)

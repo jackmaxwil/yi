@@ -70,7 +70,7 @@ fn button(key: &str, drawing: &'static Icon, ink: Rgba, command: CommandId, said
         .label(said)
         .center()
         .cursor(Cursor::Pointer)
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| view::run(win, tx, command, Target::App))
+        .on_press(move |win: &mut Win, tx: &mut Tx| view::run(win, tx, command, Target::App))
         .child(glyph(drawing, 13.0, ink))
 }
 
@@ -91,7 +91,7 @@ fn panes(tokens: &Tokens, hub: &Hub, open: bool) -> El {
         .fill(colour(fill))
         .hover(colour(HOVER.of(tokens)))
         .cursor(Cursor::Pointer)
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| view::run(win, tx, PICK_LAYOUT, Target::App))
+        .on_press(|win: &mut Win, tx: &mut Tx| view::run(win, tx, PICK_LAYOUT, Target::App))
         .child(glyph(&PANEL, 12.0, tokens.dim))
         .child(text("Panes").font(LABEL).color(colour(tokens.dim)))
 }
@@ -126,7 +126,7 @@ fn search_box(tokens: &Tokens, hub: &Hub) -> El {
         .radius(RADIUS_BUTTON.of(tokens))
         .fill(colour(tokens.raised))
         .cursor(Cursor::Pointer)
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| view::run(win, tx, OPEN_COMMANDS, Target::App))
+        .on_press(|win: &mut Win, tx: &mut Tx| view::run(win, tx, OPEN_COMMANDS, Target::App))
         .child(glyph(&SEARCH, 11.0, tokens.faint))
         .child(
             text("Search or run a command")

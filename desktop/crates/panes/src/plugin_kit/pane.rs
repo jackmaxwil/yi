@@ -186,7 +186,7 @@ fn may(pane: &PaneCx<'_>, key: &str) -> El {
                     &label,
                     on,
                 )
-                .on_press_tx(flip),
+                .on_press(flip),
             );
         }
     }
@@ -206,7 +206,7 @@ fn may(pane: &PaneCx<'_>, key: &str) -> El {
                 label,
                 false,
             )
-            .on_press_tx(later),
+            .on_press(later),
         );
     }
     col()
@@ -267,7 +267,7 @@ fn ask(pane: &PaneCx<'_>, key: &str) -> El {
         .on_submit(move |win: &mut Win, _: &mut Tx| submit(win, id));
     let copy = button(tokens, Button::Ghost, "Copy for Yi", None)
         .key(format!("{key}.copy"))
-        .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.copy(KIT.to_owned()));
+        .on_press(|_: &mut Win, tx: &mut Tx| tx.copy(KIT.to_owned()));
     row()
         .w_full()
         .px(tokens.gutter)

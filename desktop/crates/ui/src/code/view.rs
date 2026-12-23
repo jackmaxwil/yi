@@ -497,7 +497,7 @@ impl CodeView {
                 state::leave(win, &left.key, no, &left.hear, tx);
             }
         })
-        .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| pressed.press(win, no, tx))
+        .on_background_press(move |win: &mut Win, tx: &mut Tx| pressed.press(win, no, tx))
         .on_secondary_press_local(move |win: &mut Win, p: PointerEvent, tx: &mut Tx| {
             let event = CodeEvent::SecondaryPress {
                 line: no,

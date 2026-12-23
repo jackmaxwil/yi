@@ -288,7 +288,7 @@ fn head(tokens: &Tokens, key: &str, pane: PaneId, part: Section, open: bool) -> 
         .cursor(Cursor::Pointer)
         .child(glyph(icon, 9.0, tokens.faint))
         .child(section(tokens, part.title(), None, None).px(4.0))
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             column_mut(win, pane, |column| {
                 match column.folded.iter().position(|each| *each == part) {
                     Some(at) => drop(column.folded.remove(at)),
@@ -322,7 +322,7 @@ fn fact(tokens: &Tokens, key: &str, name: &str, value: &str) -> El {
         .label(format!("Copy {name}"))
         .cursor(Cursor::Pointer)
         .child(glyph(&COPY, 10.0, tokens.faint))
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
+        .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
     row()
         .key(key.to_owned())
         .w_full()
@@ -385,7 +385,7 @@ fn environment(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
         let opens = |win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::Files);
         };
-        Some(drawn.cursor(Cursor::Pointer).on_background_press_tx(opens))
+        Some(drawn.cursor(Cursor::Pointer).on_background_press(opens))
     });
     drawn.collect()
 }
@@ -419,7 +419,7 @@ fn context(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
     let (target, pane) = (thread.address().ok().map(Target::Thing), pane.pane);
     let compact = button(tokens, Button::Plain, "Compact", None)
         .key(format!("{key}.environment.context.compact"))
-        .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+        .on_press(move |win: &mut Win, _: &mut Tx| {
             let Some(target) = target.clone() else { return };
             let run = Run {
                 text: Some("compact".to_owned()),
@@ -533,7 +533,7 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
                         .truncate()
                         .min_w(0.0),
                 )
-                .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path))
+                .on_background_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path))
         })
         .collect();
     if total > MAX_OUTPUTS {
@@ -544,7 +544,7 @@ fn outputs(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
             muted(tokens, &said)
                 .key(format!("{key}.environment.outputs.more"))
                 .cursor(Cursor::Pointer)
-                .on_background_press_tx(|win: &mut Win, tx: &mut Tx| {
+                .on_background_press(|win: &mut Win, tx: &mut Tx| {
                     show_pane(win, tx, PaneKind::Changes);
                 }),
         );
@@ -602,7 +602,7 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
             .center_y()
             .cursor(Cursor::Pointer)
             .child(text(said).font(font).color(colour(ink)))
-            .on_background_press_tx(|win: &mut Win, tx: &mut Tx| {
+            .on_background_press(|win: &mut Win, tx: &mut Tx| {
                 show_pane(win, tx, PaneKind::Agents);
             })
     }));

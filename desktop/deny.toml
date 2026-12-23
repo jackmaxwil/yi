@@ -13,13 +13,14 @@ ignore = [
 [licenses]
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
 private = { ignore = true }
-# A build dependency of psm, which rune-taffy's stacker pulls in; LLVM's exception only widens Apache-2.0.
-exceptions = [{ crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] }]
+# The fonts Rune carries inside itself; their licence asks only that they are not sold alone.
+exceptions = [{ crate = "rune-text-fonts", allow = ["OFL-1.1"] }]
 
 [bans]
 multiple-versions = "deny"
-# Rune pins two generations of the objc2 family and several small crates; this app cannot change that.
+# Rune pins two generations of several small crates; this app cannot change that.
 skip-tree = [
+    { crate = "png", reason = "0.18 decodes with miniz_oxide 0.8 and compresses with flate2, on 0.9" },
     { crate = "rune", reason = "duplicates inside the Rune framework's own tree; see docs/deps.md" },
     { crate = "rune-kit", reason = "same" },
     { crate = "rune-psychoscript", reason = "same" },

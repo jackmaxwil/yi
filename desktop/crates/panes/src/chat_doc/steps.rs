@@ -219,7 +219,7 @@ pub fn card(key: &str, tokens: &Tokens, call: &ToolCall) -> Option<El> {
     let file = path.clone();
     let open = chip(tokens, Chip::Plain, "Open", None, false)
         .key(format!("{key}.open"))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             if let Ok(address) = Address::new(Kind::File, file.as_str()) {
                 open_file(win, tx, address);
             }

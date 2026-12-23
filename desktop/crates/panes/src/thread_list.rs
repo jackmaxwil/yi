@@ -168,7 +168,7 @@ fn pin_button(tokens: &Tokens, item: &Item) -> Option<El> {
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             let on = target.clone().unwrap_or_default();
             command_box::run(win, tx, Run::new(PIN).on(on));
         })
@@ -374,7 +374,7 @@ fn new_row(tokens: &Tokens, place: Option<String>) -> El {
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             let target = place.as_deref().and_then(|cwd| thing(Kind::Place, cwd));
             command_box::run(win, tx, Run::new(NEW).on(target.unwrap_or_default()));
         })

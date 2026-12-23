@@ -95,7 +95,7 @@ fn head(hub: &Hub, part: &str, icon: &'static Icon, said: &str, command: Command
         .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER_QUIET.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             let place = win.hub.try_borrow().ok().and_then(|hub| {
                 let cwd = current(&hub, win.window)?.cwd.clone();
                 view::thing(Kind::Place, &cwd)

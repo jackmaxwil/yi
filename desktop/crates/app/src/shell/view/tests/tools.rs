@@ -72,7 +72,10 @@ fn painted(runtime: &Runtime<Win>, kind: f32, row: &str) -> Result<Vec<[f32; 4]>
     let shown = runtime.elements();
     let [_, y, _, h] = by_key(&shown, row).ok_or_else(|| format!("no {row}"))?.rect;
     let inside = |r: &[f32; 4]| r[1] + r[3] / 2.0 >= y && r[1] + r[3] / 2.0 <= y + h;
-    let kinds = runtime.instances.iter().filter(|i| i.params[1] == kind);
+    let kinds = runtime
+        .instances
+        .iter()
+        .filter(|i| i.kind().map(rune::render::Kind::as_f32) == Some(kind));
     let mut found: Vec<[f32; 4]> = kinds.map(|i| i.rect).filter(inside).collect();
     found.sort_by(|a, b| a[0].total_cmp(&b[0]));
     Ok(found)
@@ -82,7 +85,7 @@ fn painted(runtime: &Runtime<Win>, kind: f32, row: &str) -> Result<Vec<[f32; 4]>
 fn code(runtime: &Runtime<Win>) -> String {
     let shown = runtime.elements();
     let lines = shown.iter().filter_map(|e| e.key.as_deref());
-    let mut line = lines.filter_map(|key| key.strip_suffix(".row.L1"));
+    let mut line = lines.filter_map(|key| Some(key.split_once(".row.L")?.0));
     let pane = line.find(|key| key.starts_with("code-"));
     pane.unwrap_or("code-0").to_owned()
 }

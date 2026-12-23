@@ -138,7 +138,7 @@ fn evidence(pane: &PaneCx<'_>, key: &str, item: &Item, n: usize, label: &str) ->
         return chip;
     }
     chip.cursor(Cursor::Pointer)
-        .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
+        .on_press(move |win: &mut Win, tx: &mut rune::Tx| {
             yd_ui::grid_view::view::open_file(win, tx, address.clone());
         })
 }
@@ -198,7 +198,7 @@ fn actions(pane: &PaneCx<'_>, key: &str, item: &Item, said: Option<&str>) -> El 
         let run = Run::new(command).on(aim.clone());
         let face = button(tokens, kind, &words, hint)
             .key(format!("{key}.{}", command.0))
-            .on_press_tx(press(pane.pane, run, words.clone()));
+            .on_press(press(pane.pane, run, words.clone()));
         if command == SEND_TO_TRACKER {
             right.push(face);
         } else {

@@ -117,7 +117,7 @@ fn menu(d: &Drawn<'_>, setting: &Setting, choices: &[Choice]) -> El {
     let (items, now) = (pick(choices), text_of(setting));
     select(d.tokens, &shown(setting))
         .key(anchor.clone())
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| {
+        .on_press(move |_: &mut Win, tx: &mut Tx| {
             let menu = PopupMenu::new().items(
                 items
                     .iter()
@@ -282,7 +282,7 @@ fn unnamed(d: &Drawn<'_>, setting: &Setting) -> El {
             .child(
                 chip(d.tokens, Chip::Plain, "Edit", None, false)
                     .key(format!("{}.edit", d.key))
-                    .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+                    .on_press(|win: &mut Win, tx: &mut Tx| {
                         if let Some(show) = picker::show(PaneKind::Themes) {
                             command_box::run(win, tx, Run::new(show));
                         }

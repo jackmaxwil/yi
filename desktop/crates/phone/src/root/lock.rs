@@ -210,7 +210,7 @@ pub fn view(win: &Win, hub: &Hub) -> El {
         .center()
         .radius(22.0)
         .fill(colour(tokens.accent))
-        .on_press_tx(ask)
+        .on_press(ask)
         .child(text("Unlock").font(BODY).color(colour(tokens.window)));
     let words = col()
         .items_center()

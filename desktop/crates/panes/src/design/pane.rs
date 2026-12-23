@@ -312,7 +312,7 @@ impl Drawn<'_, '_> {
         let field_key = format!("{}.field", self.key);
         boxed
             .cursor(Cursor::Pointer)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 win.edits
                     .insert(field(pane, VALUE), TextEdit::new(now.clone()));
                 set(win, |mode| {
@@ -415,7 +415,7 @@ fn header(pane: &PaneCx<'_>, key: &str, element: &Row) -> El {
     let word = |cell: &str| element.words(cell).unwrap_or_default();
     let another = chip(tokens, Chip::Plain, "Pick another", Some(&TARGET), false)
         .key(format!("{key}.pick-another"))
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+        .on_press(|win: &mut Win, tx: &mut Tx| {
             command_box::run(win, tx, Run::new(PICK));
         });
     let source = text(word("source"))
@@ -503,11 +503,11 @@ fn actions(tokens: &Tokens, key: &str, any: bool) -> El {
     let hand = button(tokens, Button::Primary, "Hand to agent", None)
         .key(format!("{key}.hand"))
         .opacity(strength)
-        .on_press_tx(run(HAND));
+        .on_press(run(HAND));
     let reset = button(tokens, Button::Plain, "Reset", None)
         .key(format!("{key}.reset"))
         .opacity(strength)
-        .on_press_tx(run(RESET));
+        .on_press(run(RESET));
     let who = text("The agent writes them into the code.")
         .font(LABEL)
         .color(colour(tokens.faint))

@@ -23,17 +23,17 @@ yd-ui = { path = "crates/ui" }
 yd-panes = { path = "crates/panes" }
 yd-mac = { path = "crates/mac" }
 # Rune's default features minus ogg-audio (MPL-2.0 codecs this app never plays) and dbus (Linux only).
-rune = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1", default-features = false, features = ["accessibility", "embedded-fonts", "metal-backend", "svg", "native-file-dialog"] }
-rune-kit = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1", features = ["markdown"] }
-rune-psychoscript = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
-rune-notify = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
+rune = { git = "https://github.com/jackmaxwil/rune", rev = "44f6a831f69f455935b6c4fb2f0fb6e9d00af17d", default-features = false, features = ["aat", "accessibility", "animated", "animated-icons", "app-drag", "autohint", "bmp", "cpu-boot", "css-grid", "desktop-shell", "embedded-fonts", "gif", "headless", "icc", "ico", "jpeg", "json", "layer-effects", "macos-standard-menus", "metal-backend", "native-file-dialog", "partial-damage", "png", "retained-paint", "spellcheck", "svg", "svg-raster", "terminal-grid", "text-edit", "text-selection", "tt-hinting", "virtual-list", "webp"] }
+rune-kit = { git = "https://github.com/jackmaxwil/rune", rev = "44f6a831f69f455935b6c4fb2f0fb6e9d00af17d", features = ["markdown"] }
+rune-psychoscript = { git = "https://github.com/jackmaxwil/rune", rev = "44f6a831f69f455935b6c4fb2f0fb6e9d00af17d" }
+rune-notify = { git = "https://github.com/jackmaxwil/rune", rev = "44f6a831f69f455935b6c4fb2f0fb6e9d00af17d" }
 yi-types = { path = "../crates/types" }
 # Yi's client-local browser crate: Chrome frames for the web pane.
 yi-browser = { path = "../crates/browser" }
 # Yi's thought-orb engine: the agent's states as loops and the morphs between them.
 yi-orb = { path = "../crates/orb" }
-serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 # The pairing channel's Noise exchanges and key derivation: the crates and features Yi's own
 # side of the channel uses (the root Cargo.toml), so both ends run one implementation.
@@ -104,9 +104,3 @@ overflow-checks = true
 
 # Rune's five patched crates: a dependency's `[patch]` does not reach the workspace that
 # depends on it, so an app that builds Rune repeats them.
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
-winit = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
-parley_engine = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
-accesskit_windows = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
-accesskit_macos = { git = "https://github.com/jackmaxwil/rune", rev = "b79130b1378e7d4598e98adf673c8d5c250a26f1" }
