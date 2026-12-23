@@ -1,4 +1,6 @@
 ---
+version: 0.1584.0
+decisions: D922
 issue: Refs #1719
 raise: crate acp +5, crate cli +2, crate permission +247, crate runtime +81, tests +810, comments +27
 growth: +335 the fourth mode, the limits it keeps, and the home check that stands in for the sandbox it drops; weighed reusing the `rm` denylist alone (it misses `find ~ -delete`, `"$HOME"/*` and a bare `cd`), a check for commands that walk above a key store (cut: it refused ordinary work in home and still missed a piped `find`) and adding the mode to the config file and setup menu (cut, since an agent can write that file)
