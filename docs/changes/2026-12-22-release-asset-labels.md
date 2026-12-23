@@ -1,4 +1,5 @@
 ---
+version: 0.1589.0
 issue: 3181
 shares: #2823 both edit the asset upload loop in scripts/mirror/publish.sh; this one changes only the upload URL and adds a comment
 ---
