@@ -2892,7 +2892,7 @@ def selfcheck():
     assert drive([lost_tests, posted(2, [], 0, None, "blocking", 0, ["tests lens"]), posted(3, [], 0, None, "blocking", 0, ["tests lens"])], again=True)[1], \
         "--again goes past the cap of a head that still owes a lens"
     # Incident: after #3172's override, a second twin posted a round every sweep, and voids on the head were retried past RETRIES.
-    twin_of = lambda n: dict(finding, lens="duplicate", claim=f"#{n} (open) adds 27 of the same 6-line windows: t")
+    twin_of = lambda n, state="open": dict(finding, lens="duplicate", claim=f"#{n} ({state}) adds 27 of the same 6-line windows: t")
     settled = [posted(1, [twin_of(3)], 0, None, "blocking"), {"user": {"login": BOT}, "id": 2, "body": "/override both land"}]
     void_at = lambda cid: {"user": {"login": BOT}, "id": cid, "body": void_body(9, "abcdef1ff", "late", 0.1, 0.1)}
     out, ran = drive(settled + [posted(3, [twin_of(8)], 0, None, "blocking")], intake=[twin_of(3), twin_of(8)])
@@ -3148,7 +3148,6 @@ def selfcheck():
         overridden_twin = dict(clean(2), verdict="override", findings=[dict(finding, lens="duplicate")])
         assert ready_problems([old_head, overridden_twin], "abc1234ff"), "an overridden twin on the head is not a lens read"
         # Incident: #3172's owner overrode a twin that stayed open, and every later round stopped at it again.
-        twin_of = lambda n, state="open": dict(finding, lens="duplicate", claim=f"#{n} ({state}) adds 27 of the same 6-line windows: t")
         said = {"id": 11, "user": {"login": BOT}, "body": "/override both land"}
         stopped = {"id": 10, "user": {"login": BOT}, "body": render(1, 7, "bbbbbbb2", "base000", [twin_of(9)], 0, None, "blocking")}
         for notes, now, reads in (([stopped, said], [twin_of(9)], True), ([stopped], [twin_of(9)], False),

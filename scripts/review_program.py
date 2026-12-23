@@ -377,17 +377,19 @@ def shadow_of(path, call):
         return compare(path, call)
 
 
+def comment(number, n, body, login=r.BOT):
+    return {"id": 100 * number + n, "user": {"login": login}, "created_at": f"2026-12-01T00:00:0{n}Z", "body": body}
+
+
 def round_note(n, number, lost=()):
     """Round `n` on PR `number`, read clean by the bot at the head the bench passes in, `lost` its unanswered lenses."""
-    return lambda sha: [{"id": 100 * number + n, "user": {"login": r.BOT}, "created_at": "2026-12-01T00:00:00Z",
-                         "body": r.render(n, number, sha, sha, [], 0, None, r.MODE, 0, [f"{lens} lens" for lens in lost])}]
+    return lambda sha: [comment(number, n, r.render(n, number, sha, sha, [], 0, None, r.MODE, 0, [f"{lens} lens" for lens in lost]))]
 
 
 def overridden_twin(number, claim):
     """Round 1 on PR `number` stopped at the twin `claim` names, and the owner's `/override` after it."""
     twin = {"lens": "duplicate", "severity": "high", "claim": claim, "path": "", "line": 0, "quote": "", "fix": ""}
-    said = lambda n, login, body: {"id": 100 * number + n, "user": {"login": login}, "created_at": f"2026-12-01T00:00:0{n}Z", "body": body}
-    return lambda sha: [said(1, r.BOT, r.render(1, number, sha, sha, [twin], 0, None, r.MODE)), said(2, "jack", "/override both land")]
+    return lambda sha: [comment(number, 1, r.render(1, number, sha, sha, [twin], 0, None, r.MODE)), comment(number, 2, "/override both land", "jack")]
 
 
 def bench_cases():
