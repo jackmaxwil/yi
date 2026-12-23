@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use yi_types::canonical_or_original;
 use yi_types::plan::canonical::Digest;
 
 /// Files the default snapshotter hashes before it gives up on a workspace.
@@ -41,15 +42,14 @@ struct ShadowTree {
 
 /// `dir` relative to `cwd`; `None` when it lies outside, or is the project itself.
 fn inside(cwd: &Path, dir: &Path) -> Option<PathBuf> {
-    let relative = (real(&cwd.join(dir)).strip_prefix(real(cwd)).ok()?).to_path_buf();
+    let relative = (canonical_or_original(&cwd.join(dir), Path::canonicalize)
+        .strip_prefix(canonical_or_original(cwd, Path::canonicalize))
+        .ok()?)
+    .to_path_buf();
     let mut parts = relative.components().peekable();
     let named =
         parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)));
     named.then_some(relative)
-}
-
-fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 impl Snapshotter for ShadowTree {
@@ -84,7 +84,7 @@ impl TreeHash {
     /// A walk that skips the plan store wherever the workspace holds it.
     pub fn excluding(plans_dir: &Path) -> Self {
         Self {
-            exclude: Some(real(plans_dir)),
+            exclude: Some(canonical_or_original(plans_dir, Path::canonicalize)),
         }
     }
 }

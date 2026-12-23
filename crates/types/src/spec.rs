@@ -175,19 +175,12 @@ impl Artifact {
 /// Invariant: true when the link chain leaves `cwd`; an absent leaf cannot canonicalize, so
 /// the deepest existing ancestor is resolved, and a dangling link counts as outside.
 fn resolves_outside(path: &Path, cwd: &Path) -> bool {
-    let mut base = path;
-    let mut rest = Vec::new();
+    let (mut base, mut rest) = (path, Vec::new());
     let real = loop {
         if let Ok(real) = std::fs::canonicalize(base) {
-            break rest
-                .iter()
-                .rev()
-                .fold(real, |acc: PathBuf, part| acc.join(part));
+            break rest.iter().rev().fold(real, |acc, part| acc.join(part));
         }
-        if base
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.file_type().is_symlink())
-        {
+        if base.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
             return true;
         }
         let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
@@ -196,8 +189,7 @@ fn resolves_outside(path: &Path, cwd: &Path) -> bool {
         rest.push(name);
         base = parent;
     };
-    let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    !real.starts_with(&root)
+    !real.starts_with(crate::canonical_or_original(cwd, Path::canonicalize))
 }
 
 /// Lexical `.` and `..` removal: the path may not exist yet, so `canonicalize` cannot.

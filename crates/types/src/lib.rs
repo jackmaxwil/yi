@@ -63,6 +63,13 @@ pub fn expand_tilde(path: &str, home: Option<&str>) -> String {
     }
 }
 
+pub fn canonical_or_original<'a>(
+    path: &'a std::path::Path,
+    resolve: impl FnOnce(&'a std::path::Path) -> std::io::Result<std::path::PathBuf>,
+) -> std::path::PathBuf {
+    resolve(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// A key written as `null` is present: `Some(null)`, never folded into an absent key.
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,

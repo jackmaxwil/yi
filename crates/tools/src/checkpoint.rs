@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::canonicalize as canon;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use yi_types::canonical_or_original as real;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeId(String);
@@ -76,24 +79,21 @@ fn not_project_content(checkpoint_root: &Path, project: &Path) -> Vec<PathBuf> {
         .filter(|dir| dir.file_name().is_some_and(|name| name == ".yi"))
         .and_then(Path::parent);
     match subtree {
-        Some(home) if real(home) == real(project) => [".yi", ".cache", ".local", ".cargo"]
-            .into_iter()
-            .map(|spared| home.join(spared))
-            .collect(),
+        Some(home) if real(home, canon) == real(project, canon) => {
+            [".yi", ".cache", ".local", ".cargo"]
+                .map(|spared| home.join(spared))
+                .into()
+        }
         Some(home) => vec![home.to_path_buf()],
         None => vec![checkpoint_root.to_path_buf()],
     }
-}
-
-fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn staged_for(checkpoint_root: &Path, project: &Path) -> Vec<String> {
     let mut staged = ["add", "--all", "--", "."].map(str::to_owned).to_vec();
     // Incident: `yi` started in `~` staged the shadow into itself, each capture slower.
     for root in not_project_content(checkpoint_root, project) {
-        if let Ok(inside) = real(&root).strip_prefix(real(project)) {
+        if let Ok(inside) = real(&root, canon).strip_prefix(real(project, canon)) {
             staged.push(format!(":(exclude,literal){}", inside.to_string_lossy()));
         }
     }
