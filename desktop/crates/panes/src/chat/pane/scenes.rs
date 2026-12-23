@@ -926,6 +926,55 @@ pub(crate) fn thought(hub: &mut Hub) {
         .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
 }
 
+/// That session's long thought while it is still reasoned: started, its words streamed over
+/// twelve seconds, and nothing after it yet.
+pub(crate) fn thinking(hub: &mut Hub) {
+    reasoned(hub, false);
+}
+
+/// [`thinking`] once the first words of the answer follow the thought.
+#[cfg(test)]
+pub(crate) fn thinking_over(hub: &mut Hub) {
+    reasoned(hub, true);
+}
+
+fn reasoned(hub: &mut Hub, answered: bool) {
+    let entry = THOUGHT
+        .lines()
+        .find(|line| line.contains("The unwraps: 53 in runtime/src"))
+        .and_then(|line| line.split_once(r#""thinking":""#))
+        .and_then(|(_, rest)| rest.split_once(r#"","thinkingSignature""#));
+    let words = format!(r#""{}""#, entry.map_or("", |(words, _)| words));
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    let part =
+        |event: &str| format!(r#"{{"type":"message_update","assistantMessageEvent":{event}}}"#);
+    let empty = assistant("", 1, "0");
+    s.at(ASKED)
+        .line(&recv(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":2,"info":{"name":"yi","version":"0.1041.0"}}}"#,
+        ))
+        .line(r#"{"dir":"send","frame":{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"~/atlas-api","mcpServers":[]}}}"#)
+        .line(&recv(&format!(
+            r#"{{"jsonrpc":"2.0","id":2,"result":{{"sessionId":"{THREAD}","configOptions":[]}}}}"#
+        )))
+        .event(r#"{"type":"agent_start"}"#)
+        .event(&format!(r#"{{"type":"message_start","message":{empty}}}"#))
+        .event(&part(r#"{"type":"thinking_start","contentIndex":0}"#))
+        .at(ASKED.saturating_add(12_000))
+        .event(&part(&format!(
+            r#"{{"type":"thinking_delta","contentIndex":0,"delta":{words}}}"#
+        )));
+    if answered {
+        s.event(&part(r#"{"type":"text_start","contentIndex":1}"#))
+            .event(&part(
+                r#"{"type":"text_delta","contentIndex":1,"delta":"There are 53."}"#,
+            ));
+    }
+}
+
 /// [`thought`] with its turn ended and a second turn after it, so the thought is in a kept turn.
 #[cfg(test)]
 pub(crate) fn thought_earlier(hub: &mut Hub) {

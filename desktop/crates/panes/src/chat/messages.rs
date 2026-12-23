@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::chat::pane::child::spawned;
 use crate::chat::pane::{chat_mut, toggle};
-use crate::chat::{notices, plan, tools, waits};
+use crate::chat::{notices, pace, plan, tools, waits};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::address::uri::{Address, hidden};
@@ -328,6 +328,7 @@ impl Frame<'_> {
         (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
+        pace::hash(&mut hasher);
         let live = self
             .live
             .as_ref()
@@ -602,9 +603,9 @@ impl Frame<'_> {
             .wrap()
     }
 
-    fn thought(&self, key: &str, id: CallId, words: &str) -> Vec<El> {
+    fn thought(&self, key: &str, id: CallId, words: &str, took: Option<Millis>) -> Vec<El> {
         let open = self.open(&id, true);
-        thought(self.tokens, self.pane, (key, id), words, open, BODY)
+        thought(self.tokens, self.pane, (key, id), words, (open, took), BODY)
     }
 
     /// The line over a turn before the open one: what was asked, its steps and its time. A
@@ -734,8 +735,14 @@ impl Frame<'_> {
                 }
                 Block::Thinking(words) => {
                     flush(steps, out);
-                    let id = CallId::new(format!("thought.{}.{n}", place.at));
-                    out.extend(self.thought(&format!("{key}.thought.{n}"), id, words));
+                    let key = format!("{key}.thought.{n}");
+                    let took = message.thought(n);
+                    if message.thinks(n, said.blocks.len()) {
+                        out.extend(thinking(self.tokens, &key, words, took));
+                    } else {
+                        let id = CallId::new(format!("thought.{}.{n}", place.at));
+                        out.extend(self.thought(&key, id, words, took));
+                    }
                 }
                 Block::Call(id) => {
                     let call = self.transcript.tools.get(id.as_str());
@@ -882,16 +889,20 @@ impl Frame<'_> {
     /// Incident: finished answers were parsed again every frame, 9 ms a keystroke for sixty.
     /// A whole answer is kept until its words or the theme change.
     fn answer(&self, key: &str, words: &str, streaming: bool) -> El {
-        if streaming {
-            return self.written(key, words, true);
+        let (part, waits) = pace::shown(words);
+        if streaming || waits {
+            // Words fade in as they arrive; under reduced motion they are simply there.
+            let fades = self.moving || waits;
+            return self.written(key, part, Some(if fades { WORD_FADE } else { 0.0 }));
         }
         let kept = (words, self.stamp);
         memo(format!("{key}.answer"), kept, || {
-            self.written(key, words, false)
+            self.written(key, words, None)
         })
     }
 
-    fn written(&self, key: &str, words: &str, streaming: bool) -> El {
+    fn written(&self, key: &str, words: &str, fade: Option<f32>) -> El {
+        let streaming = fade.is_some();
         let (shown, total) = clean(words, MAX_CHARS);
         let fences = match streaming {
             true => Vec::new(),
@@ -901,16 +912,10 @@ impl Frame<'_> {
         let style = fenced(style, self.tokens);
         // Markdown sets inline code between direction isolates; the label is the plain words.
         let words = shown.replace('`', "");
-        // Words fade in as they arrive; under reduced motion they are simply there.
-        let fade = if streaming && self.moving {
-            WORD_FADE
-        } else {
-            0.0
-        };
         let folder = self.folder.to_owned();
         let body = Markdown::new(unlisted(&shown))
             .streaming(streaming)
-            .reveal(fade)
+            .reveal(fade.unwrap_or(0.0))
             .selectable(true)
             .wrap_anywhere(true)
             .images(move |src| crate::chat::pictures::picture(&folder, src))
@@ -1136,6 +1141,65 @@ struct Place {
     from: Option<usize>,
 }
 
+/// Lines of a thought drawn while it is reasoned, its newest: the terminal's window of one.
+const THINKING: f32 = 8.0;
+/// Bytes of it laid out for them: more than fill the window at a document's width.
+const THINKING_BYTES: usize = 2_400;
+
+/// The tail of `words` that a live thought's window draws. Its start moves a line, or half the
+/// window, at a time: one that moved a word at a time would wrap every line anew each frame.
+fn newest(words: &str) -> &str {
+    let over = words.len().saturating_sub(THINKING_BYTES);
+    if over == 0 {
+        return words;
+    }
+    let step = THINKING_BYTES / 2;
+    let mut from = over.div_ceil(step).saturating_mul(step).min(words.len());
+    from = from.saturating_sub(step / 2);
+    while !words.is_char_boundary(from) {
+        from = from.saturating_add(1);
+    }
+    let tail = words.get(from..).unwrap_or_default();
+    let line = tail.split_once('\n').map(|(_, rest)| rest);
+    line.filter(|rest| rest.len() > step / 2).unwrap_or(tail)
+}
+
+/// `Thinking · 12 s · 3.1K chars`, or `Thought` once it is over: counted, never summarised.
+fn measured(word: &str, words: &str, took: Option<Millis>) -> String {
+    let chars = u64::try_from(words.chars().count()).unwrap_or(u64::MAX);
+    let took = took.filter(|took| took.0 >= 1_000);
+    let took = took.map(|took| match took.0 {
+        ms @ 0..60_000 => format!(" · {} s", ms / 1_000),
+        ms => format!(" · {}", span(ms)),
+    });
+    format!(
+        "{word}{} · {} chars",
+        took.unwrap_or_default(),
+        count(chars)
+    )
+}
+
+/// A thought while it is reasoned: its measure over its newest lines, which grow to a window.
+pub(crate) fn thinking(tokens: &Tokens, key: &str, words: &str, took: Option<Millis>) -> Vec<El> {
+    let faint = colour(tokens.faint);
+    let head = text(measured("Thinking", words, took))
+        .font(META)
+        .color(faint);
+    let head = head.key(key).truncate();
+    let lines = text(newest(pace::shown(words).0))
+        .key(format!("{key}.live"))
+        .font(BODY);
+    let lines = lines.w_full().color(faint).wrap();
+    let window = col()
+        .key(format!("{key}.window"))
+        .w_full()
+        .max_h(THINKING * BODY.line_height)
+        .clip_rounded(0.0)
+        .justify_end()
+        .child(lines);
+    vec![head, window]
+}
+
 /// A thought as one line, which a press opens to the whole thought in place and folds again;
 /// the chat pane and the document both draw it, each in its own `font`.
 pub(crate) fn thought(
@@ -1143,11 +1207,11 @@ pub(crate) fn thought(
     pane: PaneId,
     (key, id): (&str, CallId),
     words: &str,
-    open: bool,
+    (open, took): (bool, Option<Millis>),
     font: rune::TextStyle,
 ) -> Vec<El> {
     let (faint, held, shut) = (colour(tokens.faint), key.to_owned(), id.clone());
-    let said = (!open).then(|| text(line(words, 160)).font(font).color(faint).truncate());
+    let said = text(measured("Thought", words, took)).font(META);
     let face = row()
         .key(key)
         .w_full()
@@ -1165,7 +1229,7 @@ pub(crate) fn thought(
             toggle(win, pane, &id);
         })
         .child(text(if open { "▾" } else { "▸" }).font(META).color(faint))
-        .children(said.map(|said| said.grow(1.0).min_w(0.0)));
+        .child(said.color(faint).truncate().grow(1.0).min_w(0.0));
     // A finger closes an open thought anywhere on it: on a phone its header is far above.
     let whole = open.then(|| {
         let whole = text(words).key(format!("{key}.whole")).font(font);

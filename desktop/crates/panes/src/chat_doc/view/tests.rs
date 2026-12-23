@@ -278,11 +278,9 @@ fn a_thought_reads_as_one_line_that_a_press_opens_in_place() -> Check {
     });
     let face = face.ok_or("no thought in the document")?;
     let key = face.key.clone().ok_or("no key")?;
-    assert!(has(
-        &tree,
-        "The user kept the cache, so I bound its staleness instead."
-    ));
-    assert!(!has(&tree, "Thought"), "the row carries no label word");
+    let words = "The user kept the cache, so I bound its staleness instead.";
+    assert!(!has(&tree, words), "folded, its words are out of sight");
+    assert!(has(&tree, "Thought · 58 chars"), "{:?}", face.text);
     let [x, y, w, h] = face.rect;
     rt.pointer_down(x + w / 2.0, y + h / 2.0);
     rt.pointer_up(x + w / 2.0, y + h / 2.0);
@@ -290,10 +288,6 @@ fn a_thought_reads_as_one_line_that_a_press_opens_in_place() -> Check {
         rt.frame(0.016);
     }
     let tree = rt.elements();
-    assert!(
-        !has(&tree, "Thought"),
-        "an open thought carries none either"
-    );
     let whole = tree
         .iter()
         .find(|e| e.key.as_deref() == Some(&format!("{key}.whole")));

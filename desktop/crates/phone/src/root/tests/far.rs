@@ -36,7 +36,8 @@ fn a_fresh_phone_types_a_folder_on_the_host_and_starts_a_session_there() -> Chec
         matches!(model.wire.link, yd_core::reduce::state::Link::Up { .. })
     })?;
     assert!(has(&phone, HOST_FOLDER), "a field for a folder on the host");
-    assert!(!has(&phone, PROJECT), "no folder is known, so no chip");
+    let none = named(&phone, PROJECT);
+    assert_eq!(none.as_deref(), Some("Project: none"), "no folder is known");
 
     type_in(&mut phone, ".composer.input", "run the command")?;
     phone.press(".composer.send")?;
@@ -122,8 +123,9 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
     phone.rect("narrow.back")?;
     phone.press("narrow.back")?;
     assert!(has(&phone, "narrow.threads"), "back is the list");
-    phone.press("shell.new")?;
-    assert!(has(&phone, "new-chat.composer.input"), "New opens it again");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.new")?;
+    assert!(has(&phone, "phone.back"), "New chat opens again");
     Ok(())
 }
 
@@ -133,7 +135,6 @@ fn esc_in_new_chat_leaves_it_and_back_shows_the_list() -> Check {
 fn a_phone_on_its_own_mac_offers_the_macs_folders_not_its_own() -> Check {
     let mut phone = opened(ALLOWED, THREAD)?;
     phone.press("narrow.back")?;
-    phone.press("shell.new")?;
     phone.press(PROJECT)?;
     assert!(
         has(&phone, &format!("{MENU}.$PROJECT")),

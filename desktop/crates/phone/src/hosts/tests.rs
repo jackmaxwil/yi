@@ -254,7 +254,8 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
         assert_eq!(hub.model.wire.threads.len(), 1);
         assert_eq!(hub.model.wire.far.as_deref(), Some("forge"));
     }
-    phone.frame();
+    // The list always has the computer; New chat has it only once the relay's refusal is in.
+    phone.press("phone.back")?;
     phone.press("phone.hosts.open")?;
     phone.press("phone.hosts.row.studio")?;
     let state = state(&phone.runtime)?;
@@ -589,6 +590,7 @@ fn hosts_lists_the_joined_host_first_with_its_yi_and_its_work() -> Check {
     phone.until("the host answers", |model| {
         matches!(model.wire.link, state::Link::Up { .. })
     })?;
+    phone.press("phone.back")?;
     phone.press("phone.hosts.open")?;
     let [_, mac, _, tall] = phone.rect("phone.hosts.row.This Mac")?;
     let [_, other, _, _] = phone.rect("phone.hosts.row.forge")?;
@@ -650,6 +652,7 @@ fn a_hosts_details_rename_it_on_disk_and_unpair_it() -> Check {
             Arc::new(|| {}),
         );
     });
+    phone.press("phone.back")?;
     phone.press("phone.hosts.open")?;
     phone.press("phone.hosts.info.forge")?;
     let shown: Vec<String> = phone

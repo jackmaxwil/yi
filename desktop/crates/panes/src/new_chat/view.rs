@@ -180,24 +180,33 @@ fn chip(tokens: &Tokens, words: &str, menu: bool) -> El {
     }
 }
 
-/// A phone's project chip: a capsule with a folder, the name and a chevron.
-fn capsule(tokens: &Tokens, words: &str) -> El {
-    row()
-        .h(HIT.of(tokens).min(32.0))
-        .px(12.0)
-        .gap(6.0)
+/// The folder a phone's new chat starts in, among its box's buttons: a press lists the others.
+pub(crate) fn capsule(tokens: &Tokens, folder: &str) -> El {
+    let (words, label) = match name(folder) {
+        "" => ("Choose a folder", "Project: none".to_owned()),
+        project => (project, format!("Project: {project}")),
+    };
+    let chip = row()
+        .key(PROJECT)
+        .label(label)
+        .h(HIT.of(tokens))
+        .px(6.0)
+        .gap(5.0)
         .center_y()
-        .radius(16.0)
-        .fill(colour(tokens.raised))
         .cursor(Cursor::Pointer)
+        .on_press(projects)
         .child(glyph(&FOLDER, 13.0, tokens.dim))
         .child(
             text(words.to_owned())
                 .font(CHIP)
                 .color(colour(tokens.fg))
-                .truncate(),
+                .truncate()
+                .shrink()
+                .min_w(0.0),
         )
-        .child(glyph(&DOWN, 10.0, tokens.dim))
+        .child(glyph(&DOWN, 10.0, tokens.dim));
+    let trigger = el().key(format!("{FOLDERS}-trigger"));
+    trigger.shrink().min_w(0.0).child(chip)
 }
 
 fn section(tokens: &Tokens, words: &str) -> El {
@@ -463,6 +472,9 @@ fn set_folders(win: &Win, on: bool) {
 fn other(win: &mut Win, tx: &mut Tx) {
     set_folders(win, false);
     if far_host(win) {
+        // The host's folders are New chat's to list, wherever the menu was opened.
+        yd_ui::shown::start(win);
+        yd_ui::grid_view::view::narrow::opened(win);
         typing(win, tx);
     } else {
         choose_folder(win, tx);
@@ -686,6 +698,73 @@ pub fn page(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .child(body(win, hub, cx))
 }
 
+/// New chat's box: what is typed in it starts a thread in `folder`. A phone's is the pane's,
+/// which fits its width, and blank as an iOS message field is.
+fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
+    let tokens = &hub.model.tokens;
+    let pane = PaneCx {
+        hub,
+        pane: SCENE_PANE,
+        focused: true,
+        edits: Some(&win.edits),
+    };
+    let kept = yd_ui::grid_view::view::narrow::of(hub, win.window);
+    // A scene poses its own insets, as the narrow view reads them.
+    let posed = kept.and_then(|one| one.insets);
+    let ([over, _, under, _], keyboard) =
+        posed.unwrap_or_else(|| (cx.safe_area(), cx.keyboard_inset()));
+    // Invariant: the window's size is in the view's zoomed points, its insets in the window's.
+    let left = cx.window_size().1 - (over + under.max(keyboard)) / zoom(tokens);
+    let (form, hint, room) = match kept.is_some() {
+        true => (Form::Pane, "", left),
+        false => (Form::Reading { gap: 22.0 }, HINT, 0.0),
+    };
+    let fresh = hub.model.wire.fresh();
+    let composer = Composer {
+        key: KEY,
+        pane: SCENE_PANE,
+        tokens,
+        thread: yd_ui::shown::thread(hub, win.window),
+        starting: &fresh,
+        draft: drawn(&pane),
+        refused: refused(&pane),
+        queued: Vec::new(),
+        held: false,
+        files: None,
+        hint,
+        stopping: false,
+        rewrite: None,
+        improve: hub.model.wire.improving(),
+        search: None,
+        unattached: None,
+        form,
+        room,
+        send: Send::New(folder.to_owned()),
+    };
+    composer.view()
+}
+
+/// Why the last send started nothing, in the bad colour.
+fn refusal(hub: &Hub, window: WindowId) -> Option<El> {
+    let said = yd_ui::shown::refusal(hub, window)?;
+    let said = text(said.to_owned()).key(format!("{KEY}.refusal"));
+    let ink = colour(hub.model.tokens.bad);
+    Some(said.font(CHIP).color(ink).wrap())
+}
+
+/// New chat's box alone, under a phone's session list: the same draft and folder as the page's.
+pub fn dock(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    let folder = folder(hub, win.window).unwrap_or_default();
+    col()
+        .key(format!("{KEY}.dock"))
+        .w_full()
+        .px(8.0)
+        .pb(6.0)
+        .gap(4.0)
+        .children(refusal(hub, win.window))
+        .child(composer(win, hub, cx, &folder))
+}
+
 /// The page below the window's top bar: the greeting, the box, the project and the cards.
 pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let tokens = &hub.model.tokens;
@@ -698,42 +777,10 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     };
     let folder = folder(hub, win.window).unwrap_or_default();
     let project = name(&folder).to_owned();
-    let shown = yd_ui::shown::thread(hub, win.window);
-    let fresh = model.wire.fresh();
-    // A phone's window: the pane's box, which fits its width, blank as an iOS message field is,
-    // and a greeting a title's size.
-    let kept = yd_ui::grid_view::view::narrow::of(hub, win.window);
-    let narrow = kept.is_some();
-    // A scene poses its own insets, as the narrow view reads them.
-    let posed = kept.and_then(|one| one.insets);
-    let ([over, _, under, _], keyboard) =
-        posed.unwrap_or_else(|| (cx.safe_area(), cx.keyboard_inset()));
-    // Invariant: the window's size is in the view's zoomed points, its insets in the window's.
-    let left = cx.window_size().1 - (over + under.max(keyboard)) / zoom(tokens);
-    let room = if narrow { left } else { 0.0 };
-    let (form, hint, greeting) = match narrow {
-        true => (Form::Pane, "", PHONE_GREETING),
-        false => (Form::Reading { gap: 22.0 }, HINT, READ_GREETING),
-    };
-    let composer = Composer {
-        key: KEY,
-        pane: SCENE_PANE,
-        tokens,
-        thread: shown,
-        starting: &fresh,
-        draft: drawn(&pane),
-        refused: refused(&pane),
-        queued: Vec::new(),
-        held: false,
-        files: None,
-        hint,
-        stopping: false,
-        rewrite: None,
-        search: None,
-        unattached: None,
-        form,
-        room,
-        send: Send::New(folder.clone()),
+    let narrow = yd_ui::grid_view::view::narrow::of(hub, win.window).is_some();
+    let greeting = match narrow {
+        true => PHONE_GREETING,
+        false => READ_GREETING,
     };
     // A phone's draft takes the greeting's room, so a long one grows clear of the keyboard.
     let typed = narrow && drawn(&pane).is_some_and(|draft| !draft.text.is_empty());
@@ -748,17 +795,13 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .flex_wrap()
         .justify_center()
         .gap(6.0)
-        .children((!project.is_empty()).then(|| {
-            let chip = match narrow {
-                true => capsule(tokens, &project),
-                false => chip(tokens, &project, true),
-            };
-            let chip = chip
+        // A phone's folder is among its box's buttons.
+        .children((!project.is_empty() && !narrow).then(|| {
+            chip(tokens, &project, true)
                 .key(PROJECT)
                 .label(format!("Project: {project}"))
                 .help(folder.clone())
-                .on_press(projects);
-            el().key(format!("{FOLDERS}-trigger")).child(chip)
+                .on_press(projects)
         }))
         .children(
             far.filter(|_| ask)
@@ -807,14 +850,8 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
                 .mb(4.0)
         }))
         .children(crate::chat::tray::view(&pane))
-        .child(composer.view())
-        .children(yd_ui::shown::refusal(hub, win.window).map(|said| {
-            text(said.to_owned())
-                .key(format!("{KEY}.refusal"))
-                .font(CHIP)
-                .color(colour(tokens.bad))
-                .wrap()
-        }))
+        .child(composer(win, hub, cx, &folder))
+        .children(refusal(hub, win.window))
         .child(context)
         .children(
             far.filter(|_| asked)

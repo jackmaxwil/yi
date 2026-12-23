@@ -271,6 +271,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::thought,
         },
         Scene {
+            name: "chat/thinking",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::thinking,
+        },
+        Scene {
             name: "chat/thought-open",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::thought_open,
@@ -452,6 +457,7 @@ pub(crate) fn jump(
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Chat);
+    crate::chat::pace::still(cx.is_reduced_motion());
     let tokens = pane.tokens();
     let model = pane.model();
     let id = pane.pane;
@@ -584,6 +590,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .virtualize(TURN_HEIGHT)
                 .children(items),
         );
+    conversation = yd_ui::theme::scale::soft_edges(tokens, conversation);
     // A tap off the message whose line is shown hides the line, as one on the message does.
     if revealed {
         conversation = conversation
@@ -698,6 +705,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         },
         stopping: thread.is_some_and(|t| crate::chat::composer::stopping(pane, t)),
         rewrite: pane.state(),
+        improve: crate::chat::composer::rewrite::position(&model.wire, thread, false),
         search: crate::chat::composer::history::line(pane),
         unattached: pane
             .state::<crate::chat::composer::Unattached>()

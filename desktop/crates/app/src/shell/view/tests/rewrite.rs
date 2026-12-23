@@ -130,3 +130,72 @@ fn return_rewrites_the_draft_return_again_sends_it_and_esc_puts_the_words_back()
     );
     Ok(())
 }
+
+/// Dies with a phone that cannot say a word while a turn runs: its one button was Stop.
+#[test]
+fn a_phones_button_sends_what_is_written_while_a_turn_runs() -> Check {
+    let mut runtime = runtime("shell/narrow")?;
+    rest(&mut runtime);
+    let send = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        let mut live = shown.iter().filter(|e| !e.exiting);
+        let send = live.find(|e| {
+            let key = e.key.as_deref();
+            key.is_some_and(|key| key.ends_with(".composer.send"))
+        })?;
+        Some((send.key.clone()?, send.label.clone()))
+    };
+    let (key, label) = send(&runtime).ok_or("no button")?;
+    assert_eq!(label.as_deref(), Some("Stop"), "nothing is written");
+    tap(&mut runtime, &key.replace(".send", ".input"))?;
+    strike(
+        &mut runtime,
+        Key::Text("and the tests".into()),
+        Mods::default(),
+    );
+    rest(&mut runtime);
+    let (_, label) = send(&runtime).ok_or("no button")?;
+    assert_eq!(label.as_deref(), Some("Send"), "words wait to be sent");
+    Ok(())
+}
+
+/// Dies with the draft sent as typed: the Send button, a phone's one way to send, skipped the
+/// rewrite that Return asked for. The way back is a press, since a phone has no Esc.
+#[test]
+fn the_send_button_rewrites_the_draft_too_and_a_press_puts_the_words_back() -> Check {
+    let mut runtime = runtime("shell/everything")?;
+    rest(&mut runtime);
+    runtime.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            for thread in hub.model.wire.threads.values_mut() {
+                thread.rewriter = Some(RewriteLength::Medium);
+                // The scene's turn runs, and a running turn's button is Stop.
+                thread.state = yd_core::reduce::threads::Run::Idle { stop: None };
+            }
+        }
+    });
+    rest(&mut runtime);
+    let lines = sent(&runtime)?;
+    tap(&mut runtime, "chat-8.composer.input")?;
+    strike(&mut runtime, Key::Text("fix it".into()), Mods::default());
+    tap(&mut runtime, "chat-8.composer.send")?;
+    let said = |method: &str| {
+        let needle = format!(r#""method":"{method}""#);
+        lines
+            .borrow()
+            .iter()
+            .filter(|l| l.contains(&needle))
+            .count()
+    };
+    assert_eq!((said("_yi/rewrite"), said("session/prompt")), (1, 0));
+    assert_eq!(
+        field(&runtime).as_deref(),
+        Some("fix it"),
+        "still in the box"
+    );
+    tap(&mut runtime, "chat-8.composer.rewrite.back")?;
+    assert!(marker(&runtime)?.contains("as typed"));
+    tap(&mut runtime, "chat-8.composer.send")?;
+    assert_eq!((said("_yi/rewrite"), said("session/prompt")), (1, 1));
+    Ok(())
+}

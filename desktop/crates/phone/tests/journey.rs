@@ -491,8 +491,6 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
         saved.first().map(|host| host.name.clone()),
         Some(name.clone())
     );
-    phone.rect("phone.hosts.open")?;
-
     phone.prompted_once(&host.project())?;
     assert_eq!(host.user_messages()?, 1, "the prompt reached the host once");
 

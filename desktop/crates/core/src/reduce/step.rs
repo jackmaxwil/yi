@@ -353,7 +353,12 @@ impl Wire {
                     self.manage = rows.iter().cloned().map(Kept::read).collect();
                 }
             }
-            Asked::New { cwd, first, set } => {
+            Asked::New {
+                cwd,
+                first,
+                improve,
+                set,
+            } => {
                 let Some(made) = text(&result, "/sessionId").map(ThreadId::new) else {
                     return;
                 };
@@ -376,7 +381,22 @@ impl Wire {
                     let params = request::set_option(&made, &option, &value);
                     self.call(request::SET_OPTION, params, at, out);
                 }
-                if !first.is_empty() {
+                let picked = self.improve;
+                let thread = self.thread(&made);
+                if thread.rewriter.is_some() {
+                    match picked {
+                        Some(Some(length)) => thread.rewriter = Some(length),
+                        Some(None) => thread.rewrite_off = true,
+                        None => {}
+                    }
+                }
+                let words = first.first().and_then(|block| text(block, "/text"));
+                if let (true, Some(Some(_)), Some(words)) =
+                    (improve, thread.rewrite_position(), words)
+                {
+                    thread.prefill = Some(words);
+                    thread.improve = true;
+                } else if !first.is_empty() {
                     self.call(request::PROMPT, request::prompt(&made, &first), at, out);
                 }
             }
