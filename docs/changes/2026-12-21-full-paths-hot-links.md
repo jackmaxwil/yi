@@ -1,7 +1,7 @@
 ---
 issue: Refs #3155
-raise: crate tui +297, tests +521, comments +23
-growth: +297 one module for the path text and its link; dropped the screen scanner, the alias table, the copied diff, the stored location and every Desktop and console change
+raise: crate tui +300, tests +552, comments +24
+growth: +300 one module for the path text and its link; dropped the screen scanner, the alias table, the copied diff, the stored location and every Desktop and console change
 ---
 A read, edit or write tool card shows the whole path of the file it names, and
 in the terminal that path opens that file.

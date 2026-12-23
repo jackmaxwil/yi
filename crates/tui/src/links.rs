@@ -9,7 +9,7 @@ use ratatui::text::Span;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use crate::cell::ToolCell;
+use crate::cell::{ToolCell, ToolStatus};
 use crate::colors::Theme;
 
 /// The card detail holding the whole paths a call named.
@@ -42,11 +42,7 @@ pub(crate) fn name_targets(details: &mut Value, tool: &str, args: &Value, cwd: &
         .get("patch")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut raws: Vec<&str> = patch
-        .lines()
-        .filter_map(|line| Some(line.strip_prefix('[')?.split_once('#')?.0))
-        .collect();
-    raws.dedup();
+    let mut raws = crate::transcript::patch_paths(patch);
     if raws.is_empty() {
         raws.extend(args.get("path").and_then(Value::as_str));
     }
@@ -115,7 +111,11 @@ pub(crate) fn subject(
         Some(short) if path.width() > room && short.width() <= room => short.to_owned(),
         _ => front_cut(path, room),
     };
-    let linked = link_style(path);
+    // A running card is redrawn every frame, and its file may not be there yet; a settled one is cached.
+    let linked = match row.status {
+        ToolStatus::Running => Style::default(),
+        _ => link_style(path),
+    };
     let mut spans = crate::cell::subject_spans(&row.name, &shown, theme, style);
     for span in &mut spans {
         span.style = span.style.patch(linked);

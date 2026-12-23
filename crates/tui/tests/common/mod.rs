@@ -381,6 +381,7 @@ impl Backend for VT100Backend {
             if cell.symbol().starts_with("\x1b]8;;") {
                 linked.push(cell.symbol().to_owned());
             }
+            linked.extend(yi_tui::links::target_of(cell));
         }))
     }
 

@@ -45,9 +45,7 @@ pub(crate) fn lines(
         )];
         let short = subject_of(&row.name, &row.summary);
         let style = Style::default().fg(theme.text);
-        let digest = row.digest.as_ref().map_or(0, |digest| digest.width() + 2);
-        let room = inner.saturating_sub(VERB_WIDTH + 1 + digest);
-        match crate::links::subject(row, Some(short), (room, 0), theme, style) {
+        match crate::links::subject(row, None, (usize::MAX, 0), theme, style) {
             Some(path) => spans.extend(path),
             None => spans.extend(subject_spans(&row.name, short, theme, style)),
         }

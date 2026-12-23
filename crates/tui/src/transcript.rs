@@ -163,13 +163,18 @@ pub(crate) fn user_text(content: &UserContent) -> String {
 
 /// The edit tool takes only a `patch`; its target lives in the patch's own `[path#TAG]`
 /// headers. Without this the cell renders a bare `edit` naming nothing it touched.
-fn patch_targets(patch: &str) -> String {
+pub(crate) fn patch_paths(patch: &str) -> Vec<&str> {
     let mut paths: Vec<&str> = patch
         .lines()
         .filter_map(|line| line.strip_prefix('[')?.split_once('#'))
         .map(|(path, _)| path)
         .collect();
     paths.dedup();
+    paths
+}
+
+fn patch_targets(patch: &str) -> String {
+    let paths = patch_paths(patch);
     match paths.split_first() {
         None => String::new(),
         Some((first, [])) => (*first).to_owned(),

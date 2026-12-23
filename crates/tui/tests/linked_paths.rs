@@ -476,6 +476,33 @@ fn the_first_read_stays_as_called_where_its_whole_path_would_push_one_out() -> T
     Ok(())
 }
 
+/// Dies if a card asks the disk about its file on every frame it runs: only a settled row is cached.
+#[test]
+fn a_running_card_is_not_linked_until_it_settles() -> TestResult {
+    let root = Scratch::new("yi-link-running")?;
+    let path = file(&root, "src/a.rs")?;
+    let mut app = app(&root.to_string_lossy(), 200);
+    app.reduce_agent(AgentEvent::ToolExecutionStart {
+        tool_call_id: "w1".to_owned(),
+        tool_name: "write".to_owned(),
+        args: json!({ "path": "src/a.rs" }),
+    });
+    let mut screen = VT100Backend::with_scrollback(200, 24, 50);
+    std::io::Write::write_all(&mut screen, b"\n\n\n\n")?;
+    let mut live = yi_tui::terminal::Terminal::new(screen, 3)?;
+    yi_tui::render::draw(&mut app, &mut live, None);
+    let screen = live.backend();
+    let row = (0..24)
+        .map(|row| screen.row_text(row))
+        .find(|row| row.contains(&path));
+    assert!(row.is_some(), "the running card shows its whole path");
+    assert_eq!(screen.linked, Vec::<String>::new());
+    common::tool_ended(&mut app, ("w1", "write"), "ok", false, Value::Null);
+    let (rows, links) = drawn(&mut app, 200);
+    assert_eq!(links.len(), 1, "{rows:#?}");
+    Ok(())
+}
+
 /// Dies if verbose mode cuts a path too: then no view of a narrow terminal shows it whole.
 #[test]
 fn an_expanded_card_shows_the_whole_path_on_a_narrow_row() -> TestResult {
@@ -491,9 +518,12 @@ fn an_expanded_card_shows_the_whole_path_on_a_narrow_row() -> TestResult {
         let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
         yi_tui::input::handle_terminal_event(&mut app, &tx, Event::Key(key));
     }
+    // One card, then a group of two reads: they are drawn by different code.
     call(&mut app, "w1", "write", json!({ "path": name }));
+    call(&mut app, "r1", "read", json!({ "path": name }));
+    call(&mut app, "r2", "read", json!({ "path": name }));
     let (rows, links) = drawn(&mut app, 40);
     let shown: String = links.iter().map(|(_, shown)| shown.as_str()).collect();
-    assert_eq!(shown.replace(' ', ""), path, "{rows:#?}");
+    assert_eq!(shown.replace(' ', ""), path.repeat(3), "{rows:#?}");
     Ok(())
 }
