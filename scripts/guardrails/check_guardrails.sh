@@ -102,6 +102,7 @@ run "$PY" scripts/guardrails/check_glob_reexport.py
 run "$PY" scripts/guardrails/check_orphans.py
 run "$PY" scripts/guardrails/check_panic.py
 run "$PY" scripts/guardrails/check_host_git.py
+run bash scripts/mirror/publish_test.sh
 run "$PY" scripts/guardrails/check_changes.py
 run "$PY" scripts/guardrails/check_intent.py
 run "$PY" scripts/guardrails/check_docs_reference.py
