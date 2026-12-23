@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::fs::canonicalize as canon;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use yi_types::canonical_or_original as real;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeId(String);
@@ -76,24 +79,21 @@ fn not_project_content(checkpoint_root: &Path, project: &Path) -> Vec<PathBuf> {
         .filter(|dir| dir.file_name().is_some_and(|name| name == ".yi"))
         .and_then(Path::parent);
     match subtree {
-        Some(home) if real(home) == real(project) => [".yi", ".cache", ".local", ".cargo"]
-            .into_iter()
-            .map(|spared| home.join(spared))
-            .collect(),
+        Some(home) if real(home, canon) == real(project, canon) => {
+            [".yi", ".cache", ".local", ".cargo"]
+                .map(|spared| home.join(spared))
+                .into()
+        }
         Some(home) => vec![home.to_path_buf()],
         None => vec![checkpoint_root.to_path_buf()],
     }
-}
-
-fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn staged_for(checkpoint_root: &Path, project: &Path) -> Vec<String> {
     let mut staged = ["add", "--all", "--", "."].map(str::to_owned).to_vec();
     // Incident: `yi` started in `~` staged the shadow into itself, each capture slower.
     for root in not_project_content(checkpoint_root, project) {
-        if let Ok(inside) = real(&root).strip_prefix(real(project)) {
+        if let Ok(inside) = real(&root, canon).strip_prefix(real(project, canon)) {
             staged.push(format!(":(exclude,literal){}", inside.to_string_lossy()));
         }
     }
@@ -238,23 +238,39 @@ impl Checkpoints {
         }
     }
 
-    /// A capture with `excluded` (paths relative to the project) left out of the tree; the
-    /// next `add --all` puts them back in the shadow index.
+    /// A capture with `excluded` (paths relative to the project) left out. Invariant: the drop and
+    /// the tree use a copy of the index, so a turn's capture between them puts nothing back.
     pub fn capture_excluding(&self, excluded: &[&Path]) -> Result<TreeId, CheckpointError> {
-        self.stage()?;
-        for path in excluded {
-            let path = path.to_string_lossy();
-            self.git(&[
-                "rm",
-                "-r",
-                "-q",
-                "--cached",
-                "--ignore-unmatch",
-                "--",
-                &path,
-            ])?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if excluded.is_empty() {
+            return self.capture();
         }
-        self.write_tree()
+        self.stage()?;
+        let shared = (self.index.clone()).unwrap_or_else(|| self.git_dir.join("index"));
+        let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let copy = shared.with_extension(format!("{}-{nth}", std::process::id()));
+        std::fs::copy(&shared, &copy).map_err(|error| CheckpointError::Git {
+            command: "add".to_owned(),
+            message: format!("{}: {error}", shared.display()),
+        })?;
+        let own = Self {
+            index: Some(copy.clone()),
+            serial: Arc::default(),
+            ..self.own_index()
+        };
+        let tree = own.drop_staged(excluded).and_then(|()| own.write_tree());
+        let _index_is_scratch = std::fs::remove_file(&copy);
+        tree
+    }
+
+    // `-f`: git refuses to drop a journal that grew since it was staged.
+    fn drop_staged(&self, paths: &[&Path]) -> Result<(), CheckpointError> {
+        let paths: Vec<String> = (paths.iter())
+            .map(|path| format!(":(literal){}", path.to_string_lossy()))
+            .collect();
+        let mut args = vec!["rm", "-rfq", "--cached", "--ignore-unmatch", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        self.git(&args).map(drop)
     }
 
     pub fn changed(&self, tree: &TreeId) -> Result<Vec<Change>, CheckpointError> {

@@ -1128,7 +1128,7 @@ mod caps {
         std::fs::write(repo.join("README.md"), "hi\n")?;
         let plans_dir = repo.join(".yi/plans");
         let store = PlanStore::open(plans_dir.clone())?;
-        let snapshotter = yi_runtime::plan::snapshot::shadow_tree(&home, &repo, &plans_dir)
+        let snapshotter = yi_runtime::plan::snapshot::shadow_tree(&home, &repo, vec![plans_dir])
             .ok_or("shadow_tree unavailable")?;
         let engine = Arc::new(
             PlanEngine::new(store, Arc::new(yi_runtime::plan::authority::Unhosted))

@@ -1083,7 +1083,8 @@ field still decodes so an old contract keeps its frozen digest.
 - `start` freezes the contract by digest with the attempt. `done` commits
   `verification_requested`, releases the lease, runs the verifier (own deadline, emptied env, a
   copy of the tree), re-acquires, compares the whole token, and commits the verdict with
-  `Done{VerifiedDone}`, `done_refused`, or `verification_stale` for a moved token.
+  `Done{VerifiedDone}`, `done_refused`, or `verification_stale` for a moved token. The tree leaves
+  out what Yi writes as it runs, the plan store and the session dir, wherever the project holds them.
 - `Outcome { Pass, Fail, Abstain, Escalate }`. Staleness and abstention charge nothing. The
   refused verdicts on the attempt pick a rung of the red ladder (`plan/ladder.rs::LADDER`) under
   `plan.done_refusal_cap` (default 3): below cap − 1 a `done` runs its check; at cap − 1 it is

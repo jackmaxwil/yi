@@ -4237,6 +4237,10 @@ mod contracts {
         start(&rig.engine, &plan, "hold still")?;
         let stale = done(&rig.engine, &plan, "hold still", None);
         assert!(matches!(stale, Err(PlanOpError::Stale { .. })), "{stale:?}");
+        assert_eq!(
+            stale.err().map(|error| error.to_string()).as_deref(),
+            Some("done for \"hold still\" is stale: the workspace changed")
+        );
         assert!(rig.ws.join("edited.txt").is_file());
         let todo = todo_of(&rig.store, &plan, "hold still")?;
         assert!(matches!(todo.state, TodoState::Running { .. }));

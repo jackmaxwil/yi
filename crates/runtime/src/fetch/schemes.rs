@@ -158,7 +158,7 @@ impl Resolver {
         let Ok(real) = std::fs::canonicalize(&path) else {
             return Ok(path);
         };
-        let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let real_root = yi_types::canonical_or_original(root, Path::canonicalize);
         if !real.starts_with(&real_root) {
             return Err(FetchError::OutsideWorkspace {
                 url: url.to_string(),

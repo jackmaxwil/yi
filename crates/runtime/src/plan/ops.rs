@@ -184,13 +184,11 @@ pub enum PlanOpError {
         label: TodoLabel,
         verdict: Box<Verdict>,
     },
-    #[error(
-        "done for {label:?} is stale: the token names attempt {}; the todo moved on",
-        token.attempt
-    )]
+    #[error("done for {label:?} is stale: {moved}")]
     Stale {
         label: TodoLabel,
         token: Box<VerificationToken>,
+        moved: String,
     },
     #[error(
         "done for {label:?} refused: the contract or its criteria changed since start; retry or supersede"

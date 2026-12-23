@@ -402,7 +402,9 @@ fn wire_plan_request(
         .with_capacity(host.capacity());
     // The verification snapshot is the shadow gitdir tree the turn checkpoints capture (plan
     // section 6.3); without git the engine hashes the workspace itself.
-    if let Some(snapshotter) = crate::plan::snapshot::shadow_tree(&wiring.home, &cwd, plans_dir) {
+    let mut ours = vec![plans_dir.to_path_buf(), wiring.rlm_dir.clone()];
+    ours.extend(wiring.sessions_dir.clone());
+    if let Some(snapshotter) = crate::plan::snapshot::shadow_tree(&wiring.home, &cwd, ours) {
         engine = engine.with_snapshotter(snapshotter);
     }
     let engine = Arc::new(engine);

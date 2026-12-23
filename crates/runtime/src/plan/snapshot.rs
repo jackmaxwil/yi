@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use yi_types::canonical_or_original;
 use yi_types::plan::canonical::Digest;
 
 /// Files the default snapshotter hashes before it gives up on a workspace.
@@ -21,29 +22,44 @@ pub trait Snapshotter: Send + Sync {
     fn materialize(&self, workspace: &Path, id: &str, into: &Path) -> Result<(), String>;
 }
 
-/// The shadow gitdir tree the turn checkpoints capture (plan section 6.3), `None` without git;
-/// a plan store under the workspace is left out, since its checkpoint moves with every op.
-pub fn shadow_tree(home: &Path, cwd: &Path, plans_dir: &Path) -> Option<Arc<dyn Snapshotter>> {
+/// The shadow gitdir tree the turn checkpoints capture (plan section 6.3), `None` without git.
+/// `ours` are dirs Yi writes as it runs, the plan store and the sessions: no work product.
+pub fn shadow_tree(home: &Path, cwd: &Path, ours: Vec<PathBuf>) -> Option<Arc<dyn Snapshotter>> {
     let checkpoints =
         yi_tools::Checkpoints::open(&crate::checkpoint::checkpoint_root(home), cwd).ok()?;
-    let exclude = match plans_dir.strip_prefix(cwd) {
-        Ok(relative) => Some(relative.to_path_buf()),
-        Err(_) => plans_dir.is_relative().then(|| plans_dir.to_path_buf()),
-    };
     Some(Arc::new(ShadowTree {
         checkpoints,
-        exclude,
+        cwd: cwd.to_path_buf(),
+        ours,
     }))
 }
 
 struct ShadowTree {
     checkpoints: yi_tools::Checkpoints,
-    exclude: Option<PathBuf>,
+    cwd: PathBuf,
+    ours: Vec<PathBuf>,
+}
+
+/// `dir` relative to `cwd`; `None` when it lies outside, or is the project itself.
+fn inside(cwd: &Path, dir: &Path) -> Option<PathBuf> {
+    let relative = (canonical_or_original(&cwd.join(dir), Path::canonicalize)
+        .strip_prefix(canonical_or_original(cwd, Path::canonicalize))
+        .ok()?)
+    .to_path_buf();
+    let mut parts = relative.components().peekable();
+    let named =
+        parts.peek().is_some() && parts.all(|part| matches!(part, std::path::Component::Normal(_)));
+    named.then_some(relative)
 }
 
 impl Snapshotter for ShadowTree {
     fn capture(&self, _workspace: &Path) -> Result<String, String> {
-        let excluded: Vec<&Path> = self.exclude.iter().map(PathBuf::as_path).collect();
+        // Incident: a child's turn-end line landed in a session file under the project while its
+        // check ran, so the tree moved and the verdict was thrown away as stale.
+        let ours: Vec<PathBuf> = (self.ours.iter())
+            .filter_map(|dir| inside(&self.cwd, dir))
+            .collect();
+        let excluded: Vec<&Path> = ours.iter().map(PathBuf::as_path).collect();
         self.checkpoints
             .capture_excluding(&excluded)
             .map(|tree| tree.as_str().to_owned())
@@ -68,9 +84,7 @@ impl TreeHash {
     /// A walk that skips the plan store wherever the workspace holds it.
     pub fn excluding(plans_dir: &Path) -> Self {
         Self {
-            exclude: Some(
-                std::fs::canonicalize(plans_dir).unwrap_or_else(|_| plans_dir.to_path_buf()),
-            ),
+            exclude: Some(canonical_or_original(plans_dir, Path::canonicalize)),
         }
     }
 }
