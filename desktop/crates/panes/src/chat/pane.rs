@@ -51,6 +51,8 @@ pub struct Chat {
     /// Where the reader last scrolled to, in points, set by their own input: what a pane that was
     /// drawn again from nothing (a window crossing the grid's floor) is scrolled back to.
     pub read: Rc<Cell<f32>>,
+    /// A finger moved the conversation since [`put_away`] last looked.
+    pub dragged: Rc<Cell<bool>>,
     /// The conversation is about to be drawn again from nothing: its first layout scrolls it back
     /// to `read` instead of opening on its newest line.
     pub rewind: Rc<Cell<bool>>,
@@ -64,6 +66,8 @@ pub struct Chat {
     pub steps: Vec<CallId>,
     /// Finished plan steps opened in place to show the rows under them, by their row's key.
     pub plans: Vec<String>,
+    /// A phone's plan over the composer is opened from its one line.
+    pub plan_open: bool,
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
@@ -412,6 +416,20 @@ pub(crate) fn toggle(win: &mut Win, pane: PaneId, id: &CallId) {
     });
 }
 
+/// Puts a phone's keyboard away once a finger drags the conversation, as every iOS chat does. The
+/// scroll's own handler hears no [`Tx`], so the phone's poll asks.
+pub fn put_away(win: &Win, tx: &mut Tx) {
+    let typing = win.edits.values().any(|edit| edit.focused);
+    let moved = win.hub.try_borrow().is_ok_and(|hub| {
+        let pane = hub.model.grid.fills(win.window);
+        let chat = pane.and_then(|pane| hub.panes.get::<Chat>(Some(pane)));
+        chat.is_some_and(|chat| chat.dragged.replace(false))
+    });
+    if typing && moved {
+        tx.blur();
+    }
+}
+
 /// The way back to the newest line once the reader scrolled away from it: a chip that
 /// scrolls `place` to its end and follows it again.
 pub(crate) fn jump(
@@ -522,6 +540,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let place = format!("{key}.conversation");
     let follow = place.clone();
     let read = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.read));
+    let dragged = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.dragged));
     let rewind = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.rewind));
     let back = (place.clone(), Rc::clone(&read));
     let anchor = chat.map(|chat| chat.anchor.clone()).unwrap_or_default();
@@ -549,6 +568,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             if matches!(at.source, ScrollSource::Direct | ScrollSource::Momentum) {
                 read.set(at.offset[1]);
                 reader.read();
+            }
+            if at.source == ScrollSource::Direct {
+                dragged.set(true);
             }
         })
         // The framework's timeline: a row that grows glides, and the pinned tail follows it.
@@ -597,7 +619,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let asked = crate::chat::question::waiting(thread);
         crate::chat::question::card(tokens, &key, id, asked, answered)
     });
-    let pinned = pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id));
+    let unfolded = chat.is_some_and(|chat| chat.plan_open);
+    let pinned =
+        pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id, unfolded));
     let opened = chat
         .and_then(|chat| chat.tree.as_ref())
         .filter(|_| bound.is_none());

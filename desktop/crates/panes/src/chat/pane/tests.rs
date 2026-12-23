@@ -1610,7 +1610,7 @@ fn a_phones_open_thought_closes_on_a_tap_on_it_or_its_header() -> Result<(), Box
         .into_iter()
         .find(|e| e.key.as_deref() == Some(face));
     let tall = tall.map_or(0.0, |e| e.rect[3]);
-    let finger = yd_ui::theme::scale::HIT.of(&rt.state.hub.try_borrow()?.model.tokens);
+    let finger = yd_ui::theme::scale::line_hit(&rt.state.hub.try_borrow()?.model.tokens);
     assert!(
         tall + 0.5 >= finger,
         "the header is a finger's height: {tall} of {finger}"
@@ -1626,5 +1626,101 @@ fn a_phones_open_thought_closes_on_a_tap_on_it_or_its_header() -> Result<(), Box
         !has(&rt.elements(), "Write the answer now, mark todos done."),
         "the header closes it too"
     );
+    Ok(())
+}
+
+/// `yi serve` 0.1556.0 on faux/faux-1 whose turn is one `answer` call: `tools/fixtures/chat_edits.py
+/// WORK answer` recorded it.
+const ANSWER: &str = include_str!("../../../../../fixtures/wire/answer-call.jsonl");
+/// The recording's row with the first words of the reply, written in the call.
+const WRITTEN: usize = 21;
+
+/// The labels of the replies drawn.
+fn replies(rt: &Runtime<Win>) -> Vec<String> {
+    let drawn = rt.elements().into_iter().filter(|e| !e.exiting);
+    let answers = drawn.filter(|e| e.key.as_deref().is_some_and(|key| key.ends_with(".answer")));
+    answers.filter_map(|e| e.label).collect()
+}
+
+/// Dies with a reply that appears whole, once its call has ended: its words are drawn as the call
+/// is written, one copy of them from the first to the stored reply, never fewer than before.
+#[test]
+fn the_final_reply_is_drawn_as_its_call_is_written() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::empty, (390.0, 700.0))?;
+    let mut last = String::new();
+    for (at, line) in ANSWER.lines().enumerate() {
+        {
+            let mut hub = rt.state.hub.try_borrow_mut()?;
+            yd_core::wire::replay::play_line(&mut hub.model, line)?;
+            let made = hub.model.wire.threads.keys().next().cloned();
+            if let Some(id) = made {
+                yd_ui::shown::pick(&mut hub, WindowId(0), id);
+            }
+        }
+        rt.update(|_, _| {});
+        rt.frame(0.016);
+        let shown = replies(&rt);
+        if at < WRITTEN {
+            assert!(shown.is_empty(), "row {at}: {shown:?}");
+            continue;
+        }
+        let [now] = shown.as_slice() else {
+            return Err(format!("row {at} draws {} replies: {shown:?}", shown.len()).into());
+        };
+        assert!(now.starts_with(&last), "row {at}: {last:?} became {now:?}");
+        last.clone_from(now);
+        if at == WRITTEN {
+            assert_eq!(last, "Done: the retry gate is in.\n\nThe retry gat");
+        }
+    }
+    let stored = "Done: the retry gate is in.\n\nThe retry gate waits **two** seconds, then asks again.\n\n- It gives up after five tries.\n- Café ☕ is kept whole.";
+    assert_eq!(last, stored);
+    Ok(())
+}
+
+/// Dies with a reply the host refused left standing: the call's result says it is held.
+#[test]
+fn a_refused_reply_is_taken_back() -> Result<(), Box<dyn Error>> {
+    let held = ANSWER.replace(r#""outcome": "accepted""#, r#""outcome": "held""#);
+    assert_ne!(held, ANSWER);
+    let mut rt = draw(scenes::empty, (390.0, 700.0))?;
+    let mut drawn = Vec::new();
+    for line in held.lines().take(39) {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        yd_core::wire::replay::play_line(&mut hub.model, line)?;
+        let made = hub.model.wire.threads.keys().next().cloned();
+        if let Some(id) = made {
+            yd_ui::shown::pick(&mut hub, WindowId(0), id);
+        }
+        drop(hub);
+        rt.update(|_, _| {});
+        rt.frame(0.016);
+        drawn.push(replies(&rt).len());
+    }
+    assert!(drawn.contains(&1), "it was drawn as it came: {drawn:?}");
+    assert_eq!(drawn.last(), Some(&0), "{drawn:?}");
+    Ok(())
+}
+
+/// Dies with "Your IPython kernel state was revived …" and its names over half a phone's screen:
+/// a long note is one line, which a press opens and closes again.
+#[test]
+fn a_long_note_is_one_line_until_it_is_pressed() -> Result<(), Box<dyn Error>> {
+    let mut rt = draw(scenes::revived, (390.0, 700.0))?;
+    let fold = |rt: &Runtime<Win>| {
+        let tree = rt.elements();
+        let named = |e: &&ElementInfo| e.key.as_deref().is_some_and(|k| k.ends_with(".folds"));
+        tree.iter().find(named).map(|e| e.rect).ok_or("no note")
+    };
+    let [x, y, _, shut] = fold(&rt)?;
+    assert!(shut <= 28.0, "folded it is {shut} tall");
+    rt.pointer_down(x + 40.0, y + 8.0);
+    rt.pointer_up(x + 40.0, y + 8.0);
+    for _ in 0..60 {
+        rt.frame(0.016);
+    }
+    let [_, _, _, open] = fold(&rt)?;
+    assert!(open > 60.0, "opened it is {open} tall");
+    assert!(has(&rt.elements(), "These names are available again"));
     Ok(())
 }

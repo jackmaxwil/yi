@@ -926,6 +926,9 @@ fn long_with(opened: &[&str]) -> Result<Runtime<Win>, Box<dyn Error>> {
     Ok(runtime)
 }
 
+/// A phone's screen with its keyboard up, which [`long`]'s conversation is taller than.
+const LOW: (f32, f32) = (SIZE.0, 500.0);
+
 /// Past the face check the app asks first, as one the system passed.
 fn pass(runtime: &mut Runtime<Win>) -> Check {
     runtime.frame(1.0 / 60.0);
@@ -961,6 +964,9 @@ fn offset(runtime: &Runtime<Win>) -> Result<f32, Box<dyn Error>> {
 #[test]
 fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Check {
     let mut runtime = long()?;
+    for _ in 0..10 {
+        frames(&mut runtime, LOW);
+    }
     let [x, y, w, h] = place(&runtime, ".conversation")?;
     let bottom = |runtime: &Runtime<Win>| runtime.scroll_at_bottom("chat-1.conversation");
     assert_eq!(
@@ -970,7 +976,7 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
     );
     let end = offset(&runtime)?;
     runtime.wheel(x + w / 2.0, y + h / 2.0, end / 2.0);
-    frames(&mut runtime, SIZE);
+    frames(&mut runtime, LOW);
     let read = offset(&runtime)?;
     assert!(
         read > 20.0 && read < end - 20.0,
@@ -984,7 +990,7 @@ fn a_resize_across_the_floor_keeps_a_long_conversation_where_it_was_read() -> Ch
     runtime.frame(1.0 / 60.0);
     place(&runtime, ".conversation")?;
     frames(&mut runtime, WIDE);
-    runtime.set_viewport(SIZE, 3.0);
+    runtime.set_viewport(LOW, 3.0);
     for frame in 0..6 {
         runtime.update(|_, _| {});
         runtime.frame(1.0 / 60.0);
@@ -1678,5 +1684,72 @@ fn a_failed_check_is_asked_again_once_on_coming_back() -> Check {
         "asked again a second time"
     );
     assert!(shows(&runtime, "phone.unlock"), "no Unlock");
+    Ok(())
+}
+
+/// Whether a text field has the keyboard.
+fn typing(runtime: &Runtime<Win>) -> bool {
+    let edits = runtime.state.edits.values();
+    edits.into_iter().any(|edit| edit.focused)
+}
+
+/// One finger's tap at a point of the glass, as UIKit hands it over.
+fn finger(phone: &mut Phone, x: f32, y: f32, at: f64) {
+    use rune::TouchPhase::{Ended, Started};
+    phone.runtime.touch(1, Started, x, y, at);
+    phone.frame();
+    phone.runtime.touch(1, Ended, x, y, at + 0.05);
+    phone.frame();
+    phone.frame();
+}
+
+/// Dies with a keyboard that stays over the conversation: a tap on a message or beside one and
+/// the box's own button each put it away.
+#[test]
+fn the_keyboard_goes_away_on_a_tap_or_its_button() -> Check {
+    let mut phone = asked(ALLOWED, THREAD)?;
+    phone.press(&format!(".{}", ALLOW.0))?;
+    phone.until("the turn ends", |model| ended(model, THREAD))?;
+    assert!(!shows(&phone.runtime, ".composer.hide"), "nothing to hide");
+    phone.press(".composer.input")?;
+    phone.runtime.set_keyboard_inset(336.0);
+    phone.settle()?;
+    let [x, y, w, h] = phone.rect(".conversation")?;
+    let x = x + w / 2.0;
+    for tenth in [0.05, 0.4, 0.6, 0.95] {
+        phone.press(".composer.input")?;
+        assert!(typing(&phone.runtime), "a press on the box brings it back");
+        finger(&mut phone, x, y + h * tenth, f64::from(tenth) * 100.0);
+        assert!(!typing(&phone.runtime), "a tap {tenth} down left it up");
+    }
+    phone.press(".composer.input")?;
+    phone.frame();
+    phone.press(".composer.hide")?;
+    phone.frame();
+    assert!(!typing(&phone.runtime), "its button left it up");
+    assert!(!shows(&phone.runtime, ".composer.hide"));
+    Ok(())
+}
+
+/// Dies with a keyboard that stays up over a conversation a finger drags: half of it is hidden from
+/// the reader who went looking for a line.
+#[test]
+fn a_drag_of_the_conversation_puts_the_keyboard_away() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let mut runtime = long()?;
+    press(&mut runtime, ".composer.input")?;
+    frames(&mut runtime, LOW);
+    assert!(typing(&runtime), "a press on the box brings it");
+    let [x, y, w, h] = place(&runtime, ".conversation")?;
+    let (x, from) = (x + w / 2.0, y + h * 0.3);
+    runtime.touch(1, Started, x, from, 10.0);
+    for step in 1..10_u8 {
+        let time = 10.0 + 0.016 * f64::from(step);
+        runtime.touch(1, Moved, x, from + 10.0 * f32::from(step), time);
+        runtime.frame(1.0 / 60.0);
+    }
+    runtime.touch(1, Ended, x, from + 90.0, 10.2);
+    runtime.frame(1.0 / 60.0);
+    assert!(!typing(&runtime), "the drag left it up");
     Ok(())
 }

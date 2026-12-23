@@ -1,10 +1,12 @@
 //! The scale beyond the token table: weights, radii and a few part colours (record
 //! 1.3, 1.4, 1.5), and Yi Dark's file read into tokens, falling back by name.
 
+use rune::TextStyle;
+use rune_kit::MarkdownStyle;
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
 
-use crate::theme::look::{BODY, black, white};
+use crate::theme::look::{BODY, CODE_LINE, black, white};
 
 /// Weights in use (record 1.3.2).
 pub const REGULAR: f32 = 400.0;
@@ -36,6 +38,13 @@ impl Ink {
 /// The least a thing a finger presses measures, in the view's points. A Mac's theme has none.
 pub const HIT: Num = Num("space.hit", 0.0);
 
+/// The least a pressable line of a conversation is tall: 32 points of a phone's glass, where a run
+/// of 44-point ones left room for few steps; a wide touch window keeps [`HIT`], a Mac has none.
+pub fn line_hit(tokens: &Tokens) -> f32 {
+    let phone = zoom(tokens) > 1.0;
+    HIT.of(tokens) * if phone { 32.0 / 44.0 } else { 1.0 }
+}
+
 /// Whether `tokens` are a finger's theme: one with a hit size, which has no keys and no drag.
 pub fn touch(tokens: &Tokens) -> bool {
     HIT.of(tokens) > 0.0
@@ -45,6 +54,28 @@ pub fn touch(tokens: &Tokens) -> bool {
 pub fn zoom(tokens: &Tokens) -> f32 {
     let k = tokens.size_body / BODY.size;
     if k.is_finite() { k.max(1.0) } else { 1.0 }
+}
+
+/// The face a file or a diff is read in, on its line: a phone's is 11 points on a 16 line on the
+/// glass, so a line holds some fifty characters, where a window's is [`CODE_LINE`].
+pub fn code_line(tokens: &Tokens) -> TextStyle {
+    match touch(tokens) && zoom(tokens) > 1.0 {
+        true => TextStyle {
+            size: 9.0,
+            ..CODE_LINE
+        }
+        .lh(13.0),
+        false => CODE_LINE.lh(tokens.line),
+    }
+}
+
+/// `style` with a phone's code blocks in [`code_line`]: the kit's are 13 on 20 whatever the prose
+/// is, sixteen points of glass beside a fourteen-point reply.
+pub fn fenced(style: MarkdownStyle, tokens: &Tokens) -> MarkdownStyle {
+    match touch(tokens) && zoom(tokens) > 1.0 {
+        true => style.code_block_font(code_line(tokens)),
+        false => style,
+    }
 }
 
 /// `theme` for a phone: [`Tokens::touch`], its spaces in the points of a view zoomed by

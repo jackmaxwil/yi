@@ -251,6 +251,7 @@ impl Drawn<'_> {
             Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
                 let style = MarkdownStyle::neutral(true).body_font(BODY);
+                let style = yd_ui::theme::scale::fenced(style, self.tokens);
                 let body = Markdown::new(*said)
                     .selectable(true)
                     .wrap_anywhere(true)
