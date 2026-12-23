@@ -1,4 +1,6 @@
 ---
+version: 0.1588.0
+decisions: D924, D925
 issue: Closes #3184, Closes #3185
 decision: a phone's bar is five tabs that never move, Chat, Changes, Terminal, Browser and All, and keeps no record of the panels used | the owner, 2026-12-22, choosing over the bar that followed use (D890): "Keep all five tabs fixed"; a tab that moves has to be looked for each time | restore `settings/store/bar.rs` and the slots it kept from this change's parent; the `phone.bar` key it wrote is ignored, not migrated
 decision: the desktop and phone apps pace a reply's words as the terminal does, whole words at what waits over the gap between bursts, and show reasoning while it is written, folded to its line once the answer starts | the owner, 2026-12-22: "Why is text streaming markdown, tool calls, the chat scroll back on desktop and IOS not buttery smooth like in TUI", and of reasoning, "i want that same behavior on ios and desktop"; a burst was drawn whole in one frame, 120 bytes measured | delete `chat/pace.rs` and its two poll calls, and `messages::thinking`; nothing stored depends on either
