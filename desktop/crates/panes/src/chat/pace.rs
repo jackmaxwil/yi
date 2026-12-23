@@ -278,6 +278,9 @@ mod tests {
             })
             .max()
             .unwrap_or_default();
-        assert!(most <= 16, "a finished reply drains word by word: {most} bytes");
+        assert!(
+            most <= 16,
+            "a finished reply drains word by word: {most} bytes"
+        );
     }
 }
