@@ -1,4 +1,6 @@
 ---
+version: 0.1569.0
+decisions: D915
 issue: Refs #2354
 growth: +465 Yi Desktop's step in yi update: find the installed app, read its bundle version, verify the release archive through the binary's own digest and signature path, unpack it beside the app, check the staged version, swap it in, and name the old app when an earlier swap was cut short, about 160 lines, plus five tests in the same file; weighed folding it into publish(), which installs one file and merges skills, and dropped that because the app swaps whole and independent of yi's version; the shared download-and-verify half moved into fetched() rather than being copied
 raise: crate cli +465, tests +279, comments +9

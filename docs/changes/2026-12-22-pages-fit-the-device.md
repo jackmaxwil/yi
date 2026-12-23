@@ -1,4 +1,6 @@
 ---
+version: 0.1570.0
+decisions: D916
 issue: Closes #2930
 shares: #3158 signing's design paragraph there, the host page's here; the lines merge cleanly
 shares: #3141 the desktop's language crate rows there, the phone's rustix feature and the host page's paragraph here; the lines merge cleanly

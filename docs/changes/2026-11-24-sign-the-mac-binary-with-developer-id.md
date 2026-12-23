@@ -1,4 +1,6 @@
 ---
+version: 0.1568.0
+decisions: D914
 issue: Refs #2353
 decision: The nightly release signs the Mac `yi` with the owner's Developer ID and has Apple notarise it, on the forge's Linux runner through a pinned `rcodesign` | the release is cross-built on Linux and no forge runner is a Mac, a downloaded `yi` carried only the linker's ad hoc signature, and rcodesign signs and notarises from Linux with a certificate and notary key the job reads from secrets as files | unset all five `APPLE_*` secrets and the release ships as before (a partial set stops it), or drop the `apple_sign.sh` line from `scripts/package.sh`
 cut: scripts/package.sh | ( cd target/package && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256" ) | the checksum and ssh signature moved into scripts/seal_archive.sh so the binary and app archives share one seal
