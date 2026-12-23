@@ -103,11 +103,11 @@ impl Pace {
             return false;
         };
         let waits = rest.chars().count() as f64;
-        let (over, floor) = match self.ends {
-            true => (GAP.0, DRAIN_FLOOR),
-            false => (self.gap.unwrap_or(FIRST_GAP), FLOOR),
+        let rate = match self.ends {
+            true => DRAIN_FLOOR,
+            false => (waits / self.gap.unwrap_or(FIRST_GAP)).max(FLOOR),
         };
-        self.earned += since.clamp(0.0, STEP) * (waits / over).max(floor);
+        self.earned += since.clamp(0.0, STEP) * rate;
         let was = self.shown;
         while let Some((bytes, chars)) = self.word() {
             if self.earned < chars {
@@ -261,5 +261,23 @@ mod tests {
             pace.step(1.2 + f64::from(n) / 60.0);
         }
         assert_eq!(pace.shown, pace.text.len(), "each stands alone");
+    }
+
+    #[test]
+    fn a_finished_reply_drains_at_the_short_horizon_not_in_bursts() {
+        let words = "Rust keeps a value and its owner together. ".repeat(20);
+        let mut pace = Pace::default();
+        pace.hear(Some(("Rust ".to_owned(), false)), 0.0);
+        pace.hear(Some((words, false)), 0.1);
+        pace.hear(None, 0.2);
+        let most = (1..=600)
+            .map(|n| {
+                let was = pace.shown;
+                pace.step(0.2 + f64::from(n) / 60.0);
+                pace.shown - was
+            })
+            .max()
+            .unwrap_or_default();
+        assert!(most <= 16, "a finished reply drains word by word: {most} bytes");
     }
 }
