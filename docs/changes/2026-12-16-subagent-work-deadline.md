@@ -1,4 +1,6 @@
 ---
+version: 0.1574.0
+decisions: D917
 issue: Closes #3113
 growth: +400 reuse the lease deadline, cleanup reserve and stop grace; no parallel deadline path added, and the new hard stop and extension paths were kept to one verb and one record
 raise: crate acp +6, crate runtime +353, crate types +41, tests +460

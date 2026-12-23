@@ -1,4 +1,5 @@
 ---
+version: 0.1572.0
 issue: Refs #1719
 raise: crate acp +373, tests +249, comments +12
 growth: +372 the hidden-row rule and its in-file tests; weighed hiding in the console (other clients would still show the rows) and the delayed write, which lost conversations
