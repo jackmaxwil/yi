@@ -153,7 +153,7 @@ fn buttons(frame: &Rc<Frame>, hub: &Hub, item: &Row, key: &str, detail: &Detail)
         let aim = detail.aims.iter().find(|(command, _)| command == id);
         let target = aim.map_or_else(|| own.clone(), |(_, thing)| Target::Thing(thing.clone()));
         let (frame, run) = (frame.clone(), Run::new(*id).on(target));
-        face.on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        face.on_press(move |win: &mut Win, tx: &mut Tx| {
             press(&frame, win, tx, run.clone(), &title);
         })
     });

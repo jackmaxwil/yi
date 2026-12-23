@@ -111,7 +111,7 @@ def main():
     names = [name for name in asked if name in here] if asked else here
     wider = [name for name in asked if (ALL.parent / "fixtures" / f"{name}.json").exists()]
     daily = [name for name in asked if name not in here and name not in wider]
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"journey: build failed: {built.stderr.strip().splitlines()[-5:]}")

@@ -362,7 +362,7 @@ pub(crate) fn opened(frame: &Frame, key: &str, call: &ToolCall) -> El {
         .child(col().w_full().gap(4.0).children(aimed).child(well));
     let copy = button(tokens, Button::Ghost, "Copy", None)
         .key(format!("{key}.copy"))
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(printed.clone()));
+        .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(printed.clone()));
     col()
         .key(format!("{key}.detail"))
         .w_full()
@@ -454,7 +454,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
         .center_y()
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER.of(tokens)))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             // Invariant: what is above an opened step stays where it was drawn.
             tx.keep_on_screen(held.clone());
             toggle(win, pane, &id);
@@ -478,11 +478,11 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                 (Some(path), _) => words
                     .key(format!("{key}.path"))
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
+                    .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &path)),
                 (None, Some((path, at))) => words
                     .key(format!("{key}.path"))
                     .cursor(Cursor::Pointer)
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at)),
+                    .on_press(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at)),
                 (None, None) => words,
             };
             let more = more(call).map(|n| {
@@ -505,7 +505,7 @@ fn built(frame: &Frame, call: &ToolCall, key: String, job: Option<JobCall>) -> E
                         .font(LABEL)
                         .color(colour(tokens.accent))
                         .cursor(Cursor::Pointer)
-                        .on_press_tx(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at))
+                        .on_press(move |win: &mut Win, tx: &mut Tx| show_me(win, tx, &path, at))
                 }),
         )
         .child(outcome);

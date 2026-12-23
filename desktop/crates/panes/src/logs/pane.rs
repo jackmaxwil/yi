@@ -185,7 +185,7 @@ fn latest(key: &str, pane: PaneId, tokens: &Tokens) -> El {
                 .font(META)
                 .color(colour(tokens.window)),
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             if let Ok(mut hub) = win.hub.try_borrow_mut()
                 && let Some(lists) = hub.panes.get_mut::<Lists>(Some(pane))
             {

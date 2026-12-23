@@ -454,12 +454,10 @@ fn the_pane_asks_its_source_for_lines_once_when_it_is_first_laid_out() -> Check 
 /// Past its caps the model's lines say so where they cut: older calls, and a call's output.
 #[test]
 fn the_models_caps_name_what_they_left_out() -> Check {
-    use std::collections::BTreeMap;
-
     use yd_core::ids::{Millis, ThreadId};
     use yd_core::model::Model;
     use yd_core::reduce::threads::Thread;
-    use yd_core::reduce::turns::{CallId, ToolCall};
+    use yd_core::reduce::turns::{CallId, Content, ToolCall};
 
     use super::wire::{CALLS, PRINTED, lines};
 
@@ -473,11 +471,10 @@ fn the_models_caps_name_what_they_left_out() -> Check {
         };
         if n == CALLS as u64 + 4 {
             let said: Vec<String> = (0..PRINTED + 6).map(|k| format!("out {k}")).collect();
-            let block = BTreeMap::from([("type", "text".to_owned()), ("text", said.join("\n"))]);
-            let mut store = rune::prefs::Prefs::memory();
-            if store.set("v", &vec![block]).is_ok() {
-                call.output = store.get("v").unwrap_or_default();
-            }
+            call.output = vec![Content::Text {
+                text: said.join("\n"),
+                text_signature: None,
+            }];
         }
         thread.transcript.tools.insert(call.id.clone(), call);
     }

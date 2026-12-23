@@ -85,7 +85,7 @@ fn answers(pane: &PaneCx<'_>, key: &str, item: &Item) -> Vec<El> {
         let run = Run::new(command).on(target(item));
         button(tokens, kind, words, None)
             .key(format!("{key}.triage.{id}.{}", command.0))
-            .on_press_tx(press(pane.pane, run, words.to_owned()))
+            .on_press(press(pane.pane, run, words.to_owned()))
     };
     vec![
         made(ACCEPT, "Accept", Button::Primary),
@@ -212,7 +212,7 @@ fn triage(pane: &PaneCx<'_>, key: &str, new: &[&Item], opened: Option<&RowId>) -
                 .color(ink)
                 .key(format!("{key}.accept-all"))
                 .cursor(Cursor::Pointer)
-                .on_press_tx(press(pane.pane, all, "Accept all".to_owned())),
+                .on_press(press(pane.pane, all, "Accept all".to_owned())),
         );
     col()
         .key(format!("{key}.triage"))

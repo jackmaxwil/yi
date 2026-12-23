@@ -1,8 +1,21 @@
 # Rune patches
 
-What the app needs from the fork (`https://github.com/jackmaxwil/rune`, branch `yi-desktop`, pinned in `docs/deps.md`) that Rune does not do yet. One row a patch: the bug a person sees, the smallest change, and what the app does until the patch lands. A patch made in the fork is one commit and this row names it.
+What the app needs from the fork (`https://github.com/jackmaxwil/rune`, branch `yi-desktop-2026-12-22`, pinned in `docs/deps.md`) that Rune does not do yet. One row a patch: the bug a person sees, the smallest change, and what the app does until the patch lands. A patch made in the fork is one commit and this row names it.
 
 On 2026-12-08 the fork was rebased onto upstream `dev@f879114b5`: `yi-desktop` is upstream plus the commits named below, and the old branch head `1fab9bb1` stays on `yi-desktop-smooth`. A row whose patch upstream made redundant says so and names the upstream change.
+
+On 2026-12-22 the patches were carried onto upstream `dev@080b6271e` as new commits on a new branch, `yi-desktop-2026-12-22`; `yi-desktop` stays as it was. Upstream now takes an iOS touch through the page zoom, so that patch was dropped. The commit each row has on the new branch:
+
+| Commit | Patch |
+|---|---|
+| `388d043f5` | A second stroke on the title bar zooms the window |
+| `486eb8323` | Fair thermal pressure halves streaming and animation |
+| `f5f656371` | A frame ending within 2 ms of the next tick loses it |
+| `9f1e3915d` | Face ID is never asked on iOS |
+| `736da0f02` | UIKit undoes a select-all made in Rune |
+| `b4b506f64` | A text shadow is set one text at a time |
+| `3deaa2ca9` | A list mounted above an older one is painted as a plain row |
+| `59f4cf674` | Undoing a layout forgets a kept subtree |
 
 | Patch | What a person sees | Where | The change | Until then, in the app |
 |---|---|---|---|---|
@@ -19,3 +32,5 @@ On 2026-12-08 the fork was rebased onto upstream `dev@f879114b5`: `yi-desktop` i
 | An iOS touch ignores the page zoom (fork `f574cf0f`, pinned 2026-12-13) | Under `Cx::zoom(1.5)`, the narrow view's zoom on an iPhone, every tap landed at 1.5 times its point: row 2 opened row 4, and the back arrow and the All tab did nothing. | `crates/rune/src/platform/ios/driver.rs`, `crates/rune/src/platform/ios/touch.rs` | The driver handed UIKit's window points to `Runtime::touch`, which takes view points; it now hands them to `Runtime::window_touch`, which maps them through the zoom as the Mac's host does. Test: `platform::ios::touch_tests::a_tap_under_zoom_lands_on_the_row_under_the_finger`. | Nothing: the phone's narrow view zooms, so it needs the pin. Text-selection touches on iOS and every touch on Android still skip the zoom. |
 | UIKit undoes a select-all made in Rune (fork `dc2d14f9`, pinned 2026-12-13) | A hardware ⌘A in the phone's composer selected the draft and UIKit put its caret straight back: Rune copied the change into the session's shadow document before UIKit heard `selectionWillChange`, so UIKit read the new selection both before and after and restored its own. | `crates/rune/src/platform/ios/text/session.rs`, `crates/rune/src/platform/ios/text/input.rs`, `crates/rune/src/platform/ios/view.rs` | The session holds an app-side change until the effect runs and lands it between the delegate's will-change and did-change calls. Test: `platform::ios::text::tests::an_app_side_change_is_shown_to_uikit_only_between_its_will_and_did_calls`. | Nothing: the phone's composer needs ⌘A and the edit menu's actions to keep their selection. |
 | A text shadow is set one text at a time (fork `b79130b1`, pinned 2026-12-22) | Words over a bright sky theme were unreadable unless the sky was dimmed: a backdrop could give no shadow to the words above it, and Ember sun's star was barely visible. | `crates/rune/src/el/text.rs` (`El::inherit_text_shadows`) | A subtree's text takes the shadows its parent names, as CSS `text-shadow` inherits, unless it has its own or stands under 3:1 from the shadow's colour, so dark words on a light button are not smudged. Test: `text_effects::an_inherited_text_shadow_reaches_every_text_without_one_of_its_own`. | The skies' highlights roll off below what text can sit on. |
+| A list mounted above an older one is painted as a plain row (fork `3deaa2ca9`, pinned 2026-12-22) | A debug build stops with "clean span own mismatch" when a pane with a list opens before one already open, as the app's own tests did. | `crates/rune-runtime-paint/src/runtime/paint/keep_scan.rs` (`fill_fits`) | The window's virtual lists are gathered in tree order and walked in slot order: they are sorted first. Test: `a_virtual_list_mounted_above_an_older_one_keeps_its_own_paint_key`. | Nothing in the app can lift it. |
+| Undoing a layout forgets a kept subtree (fork `59f4cf674`, pinned 2026-12-22) | A debug build stops with "dead slot has non-empty topo" on the way back from a phone's screen, or when New chat turns into its thread. | `crates/rune-runtime/src/runtime/types/tree_state/undo.rs` (`rollback_undo`) | The undo clears the padding of the tree's last bitmap word in the parked bitmap only when that bitmap is as long. Test: `rollback_undo_keeps_parked_slots_in_a_word_before_the_trees_last`. | Nothing in the app can lift it. |

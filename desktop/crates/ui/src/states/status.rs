@@ -203,7 +203,7 @@ fn press(pane: &PaneCx<'_>, key: &str, id: CommandId) -> Option<El> {
     let run = Run::new(id).on(Target::Pane(pane.pane));
     let face = button(pane.tokens(), Button::Plain, command.title, None);
     let face = face.key(format!("{key}.state.{}", id.0));
-    Some(face.on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+    Some(face.on_press(move |win: &mut Win, tx: &mut Tx| {
         command_box::run(win, tx, run.clone());
     }))
 }

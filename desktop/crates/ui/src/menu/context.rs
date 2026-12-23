@@ -387,7 +387,7 @@ impl Drawn<'_> {
             )
             .child(spacer())
             .children(hint)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| pick(win, tx, item.command, None))
+            .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, item.command, None))
     }
 
     fn rule(&self) -> El {
@@ -426,7 +426,7 @@ impl Drawn<'_> {
             let words: &'static str = words;
             chip(tokens, Chip::Pill, words, None, false)
                 .key(format!("{KEY}.ask.{words}"))
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                .on_press(move |win: &mut Win, tx: &mut Tx| {
                     pick(win, tx, ASK, Some(words));
                 })
         };
@@ -458,7 +458,7 @@ impl Drawn<'_> {
                 .paint_order(OVER_ALL),
             tokens,
         )
-        .on_background_press_tx(|_: &mut Win, _: &mut Tx| {})
+        .on_background_press(|_: &mut Win, _: &mut Tx| {})
         .child(self.head())
         .child(self.asks());
         let edits = edits(self.hub, self.open);
@@ -528,7 +528,7 @@ pub fn full_scrim(key: &'static str, shut: impl Fn(&mut Win, &mut Tx) + Copy + '
         .w_full()
         .h_full()
         .paint_order(OVER_ALL)
-        .on_background_press_tx(shut)
+        .on_background_press(shut)
         .on_secondary_press_local(move |win: &mut Win, _: PointerEvent, tx: &mut Tx| shut(win, tx))
 }
 

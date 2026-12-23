@@ -2,7 +2,7 @@
 //! a recorded turn of bash, read, grep, ipython and edit calls on Yi's own tools.
 
 use rune::Color;
-use rune::render::{KIND_GLYPH, KIND_RECT};
+use rune::render::{KIND_GLYPH, KIND_RECT, Kind};
 use yd_core::tokens::Tokens;
 use yd_ui::theme::look::colour;
 
@@ -57,7 +57,10 @@ fn painted(runtime: &Runtime<Win>, kind: f32, key: &str) -> Result<Vec<[f32; 4]>
         let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
         cx >= x && cx <= x + w && cy >= y && cy <= y + h
     };
-    let of = runtime.instances.iter().filter(|i| i.params[1] == kind);
+    let of = runtime
+        .instances
+        .iter()
+        .filter(|i| i.kind().map(Kind::as_f32) == Some(kind));
     Ok(of.filter(|i| inside(&i.rect)).map(|i| i.fill).collect())
 }
 

@@ -424,7 +424,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         .child(text(name).font(CODE_LINE).color(colour(ink)))
         .children(count("+", &file.added, tokens.ok))
         .children(count("−", &file.removed, tokens.bad))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             change(win, pane, |s| s.file = Some(path.clone()));
             tx.scroll_key_to(header.clone(), 0.0);
         })

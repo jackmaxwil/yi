@@ -186,7 +186,7 @@ impl Drawn<'_> {
         let copy = button(tokens, Button::Ghost, "Copy", None)
             .key(format!("{key}.copy"))
             .label("Copy the cell's code")
-            .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
+            .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone()));
         let side = row()
             .self_start()
             .gap(4.0)
@@ -349,7 +349,7 @@ impl Drawn<'_> {
             .pixels_fit(image.pixels(), SurfaceFit::Fit)
             .cursor(Cursor::Pointer)
             .label(label)
-            .on_press_tx(move |win: &mut Win, _: &mut Tx| flip(win, pane, &toggled));
+            .on_press(move |win: &mut Win, _: &mut Tx| flip(win, pane, &toggled));
         if full {
             row().w_full().scroll_x().child(face)
         } else {
@@ -446,5 +446,5 @@ fn cut_notice(key: String, words: String, whole: &str, tokens: &Tokens) -> El {
         .cursor(Cursor::Pointer)
         .hover(colour(HOVER.of(tokens)))
         .label(words)
-        .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
+        .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(whole.clone()))
 }

@@ -442,7 +442,7 @@ pub(crate) fn jump(
     away.then(|| {
         let chip = chip(tokens, Chip::Plain, labels::JUMP_TO_LATEST, None, false)
             .key(format!("{key}.jump"))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 tx.scroll_to_bottom(place.clone());
                 chat_mut(win, id, |chat| chat.away = false);
             });

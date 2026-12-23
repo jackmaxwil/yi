@@ -260,7 +260,7 @@ impl Table<'_> {
             boxed(text(hint).font(BODY).color(colour(tokens.faint)))
                 .key(place.clone())
                 .cursor(Cursor::Text)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+                .on_press(move |win: &mut Win, tx: &mut Tx| {
                     pick(win, pane, &id);
                     tx.focus_when_shown(focus.clone(), false);
                 })
@@ -376,7 +376,7 @@ impl Table<'_> {
             .cursor(Cursor::Pointer)
             .hover(colour(HOVER_QUIET.of(tokens)))
             .hover_group()
-            .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_background_press(move |win: &mut Win, tx: &mut Tx| {
                 open_spawned(win, tx, &thread, &id)
             })
             .child(self.cell(framed, 0, lead))
@@ -449,9 +449,7 @@ impl Table<'_> {
                     .center()
                     .cursor(Cursor::Pointer)
                     .child(mark(tokens, *standing))
-                    .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                        open_spawned(win, tx, &thread, &id)
-                    })
+                    .on_press(move |win: &mut Win, tx: &mut Tx| open_spawned(win, tx, &thread, &id))
             }))
         });
         let strip = row().w_full().min_w(0.0).flex_wrap().gap(8.0);

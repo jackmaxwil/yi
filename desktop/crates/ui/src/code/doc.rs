@@ -108,8 +108,9 @@ impl Lang {
             // Incident: Rune names a `.sh` file `zsh`, not `bash`.
             Some("bash" | "zsh" | "sh") => "Shell",
             Some("json") => "JSON",
+            // The highlighter guesses the language of a file whose ending it does not know.
+            Some("auto") | None => "Text",
             Some(other) => other,
-            None => "Text",
         }
     }
 }

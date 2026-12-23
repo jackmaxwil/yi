@@ -256,7 +256,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
     let id = pane.pane;
     let new = chip(tokens, Chip::Plain, "New", Some(&PLUS), false)
         .key(format!("{key}.new"))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
+        .on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
     let count = format!("{} themes", library.themes.len());
     let head = header(
         tokens,
@@ -282,7 +282,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
     .map(|(n, words)| {
         let chip = chip(tokens, Chip::Plain, words, None, false).key(format!("{key}.share.{n}"));
         match n {
-            0 => chip.on_press_tx(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id)),
+            0 => chip.on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id)),
             _ => chip.help("not built yet"),
         }
     });
@@ -370,7 +370,7 @@ fn theme_row(tokens: &Tokens, key: &str, pane: PaneId, theme: &Theme, active: bo
         None => {
             let id = theme.id().clone();
             line.cursor(Cursor::Pointer)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| pick(win, tx, pane, &id))
+                .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, pane, &id))
         }
     }
 }

@@ -186,7 +186,7 @@ pub fn tray(hub: &Hub, key: &str) -> Option<El> {
         .child(spacer())
         .child(
             word(tokens, format!("{key}.copy-links"), "Copy links", false)
-                .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(links.join("\n"))),
+                .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(links.join("\n"))),
         )
         .child(
             word(tokens, format!("{key}.clear"), "Clear", false)
@@ -227,7 +227,7 @@ pub fn tray(hub: &Hub, key: &str) -> Option<El> {
         )
         .child(
             word(tokens, format!("{key}.address.copy"), "copy", true)
-                .on_press_tx(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
+                .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
         );
     // The mockup's 4 by 6 padding and its 1 px border, which here draws inside the box.
     let tray = col()

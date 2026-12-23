@@ -233,7 +233,7 @@ fn a_prompt_with_a_word_longer_than_the_pane_wraps_inside_its_bubble() -> Result
     let glyphs = rt
         .instances
         .iter()
-        .filter(|i| i.params[1] == rune::render::KIND_GLYPH);
+        .filter(|i| i.kind().map(rune::render::Kind::as_f32) == Some(rune::render::KIND_GLYPH));
     let inside = glyphs.filter(|i| i.rect[1] >= y && i.rect[1] < y + h);
     let right = inside.fold(0.0_f32, |r, i| r.max(i.rect[0] + i.rect[2]));
     assert!(right <= 336.0, "the words run past the pane to {right}");

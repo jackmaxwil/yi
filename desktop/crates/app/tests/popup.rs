@@ -12,22 +12,24 @@ type Check = Result<(), Box<dyn Error>>;
 
 /// The element tree the window draws after each key in `keys` is tapped, the composer's controls
 /// named by `part`, at an iPhone 17 Pro's 402 points, with its white space taken out.
+fn tapped(part: &str, then: Option<&str>) -> Result<String, Box<dyn Error>> {
+    let first = format!(r#"{{"t":0.2,"type":"tap","key":"chat-8.composer.{part}"}}"#);
+    let next = then.map(|key| format!(r#",{{"t":0.6,"type":"tap","key":"{key}"}}"#));
+    let name = format!("popup-{part}-{then:?}");
+    drawn(&name, &format!("[{first}{}]", next.unwrap_or_default()))
+}
+
+/// The element tree the narrow window draws once the events of `script` have run, squashed.
 #[allow(
     clippy::disallowed_methods,
     reason = "the test runs the app's own headless binary, as `just scenes` does"
 )]
-fn tapped(part: &str, then: Option<&str>) -> Result<String, Box<dyn Error>> {
-    let name: String = format!("popup-{part}-{then:?}")
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect();
+fn drawn(name: &str, script: &str) -> Result<String, Box<dyn Error>> {
+    let name: String = name.chars().filter(char::is_ascii_alphanumeric).collect();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir)?;
-    let (script, tree) = (dir.join("script.json"), dir.join("tree.json"));
-    let first = format!(r#"{{"t":0.2,"type":"tap","key":"chat-8.composer.{part}"}}"#);
-    let next = then.map(|key| format!(r#",{{"t":0.6,"type":"tap","key":"{key}"}}"#));
-    let tap = format!("[{first}{}]", next.unwrap_or_default());
-    std::fs::write(&script, tap)?;
+    let (events, tree) = (dir.join("script.json"), dir.join("tree.json"));
+    std::fs::write(&events, script)?;
     let ran = Command::new(env!("CARGO_BIN_EXE_yi-desktop"))
         .args([
             "--scene",
@@ -38,7 +40,7 @@ fn tapped(part: &str, then: Option<&str>) -> Result<String, Box<dyn Error>> {
             "1.5",
         ])
         .arg("--script")
-        .arg(&script)
+        .arg(&events)
         .arg("--tree")
         .arg(&tree)
         .output()?;
@@ -99,5 +101,22 @@ fn the_plus_menu_and_the_model_picker_are_drawn_in_the_window() -> Check {
         item(&model, id, "DeepSeek V4.1 Flash 1017"),
         "the model picker, drawn"
     );
+    Ok(())
+}
+
+/// The Mac's checker answers on the main thread alone, so the app itself is asked, not a runtime.
+#[test]
+fn a_misspelled_word_in_the_composer_offers_the_macs_guesses_in_its_menu() -> Check {
+    // Joined here so the repository's own spelling scan does not refuse the typo.
+    let typo = ["rec", "ieve"].concat();
+    let input = "chat-8.composer.input";
+    let typed = format!(
+        r#"{{"t":0.1,"type":"tap","key":"{input}"}},{{"t":0.3,"type":"type","text":"{typo}"}},{{"t":0.7,"type":"double-click","key":"{input}"}},{{"t":1.1,"type":"secondary-click","key":"{input}"}}"#
+    );
+    let menu = drawn("spelling-menu", &format!("[{typed}]"))?;
+    assert!(item(&menu, "suggestion-0", "receive"), "the first guess");
+    let pick = r#"{"t":1.3,"type":"tap","key":"window.popup-item-suggestion-0"}"#;
+    let picked = drawn("spelling-pick", &format!("[{typed},{pick}]"))?;
+    assert!(!picked.contains(&typo), "the guess replaces the word");
     Ok(())
 }

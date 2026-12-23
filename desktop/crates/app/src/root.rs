@@ -288,12 +288,11 @@ pub fn app() -> App<Win> {
         on_key: Some(on_key),
         ..AppSpec::new("Yi Desktop", (1200.0, 750.0), init, view)
     };
+    let mut options = WindowOptions::default();
+    options.transparent = true;
     crate::frames::watch(App::new(spec))
         .titlebar(Titlebar::new(TITLEBAR))
-        .window_options(WindowOptions {
-            transparent: true,
-            ..WindowOptions::default()
-        })
+        .window_options(options)
 }
 
 /// The main window's app: the Mac's menus and notices on it before it runs, and the one

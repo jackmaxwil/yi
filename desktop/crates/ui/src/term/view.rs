@@ -155,12 +155,12 @@ fn bar(pane: &PaneCx<'_>, id: PaneId, feed: FeedId, ctrl: bool) -> El {
     let keys = KEYS.iter().map(move |(name, shown)| {
         let pressed = KeyEvent::from(named(name, shown));
         chip(name, shown, false)
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
+            .on_press(move |win: &mut Win, tx: &mut Tx| _ = key(win, id, feed, &pressed, tx))
     });
     // Outside the row that scrolls, so it is always in reach.
     let hide = chip("hide", "⌄", false)
         .label("Hide the keyboard")
-        .on_press_tx(|_: &mut Win, tx: &mut Tx| tx.blur());
+        .on_press(|_: &mut Win, tx: &mut Tx| tx.blur());
     let keys = rune::row()
         .key(format!("{at}.keys"))
         .grow(1.0)

@@ -1,6 +1,7 @@
 //! The command box, the run path and the shortcut map as a person meets them.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::rc::Rc;
 
@@ -260,6 +261,13 @@ fn cmd_slash_lists_the_whole_map_with_each_key_as_the_map_has_it() -> Check {
     press(&mut window, Key::Text("/".into()), cmd());
     let sheet = boxed(&window)?.ok_or("the sheet did not open")?;
     assert!(sheet.keys, "it lists shortcuts, not a search");
+    // Rows out of the sheet's view are not mounted: its words are read as it is scrolled.
+    let mut texts: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..40 {
+        texts.extend(window.elements().into_iter().filter_map(|e| e.text));
+        window.wheel(600.0, 375.0, -120.0);
+        rest(&mut window);
+    }
     let hub = window.state.hub.try_borrow()?;
     let map = keymap(&hub);
     let listed = super::sheet(&hub, "");
@@ -276,11 +284,6 @@ fn cmd_slash_lists_the_whole_map_with_each_key_as_the_map_has_it() -> Check {
         keyed.count(),
         "every command with a key, once"
     );
-    let texts: Vec<String> = window
-        .elements()
-        .into_iter()
-        .filter_map(|e| e.text)
-        .collect();
     for (found, group) in &listed {
         let Found::Command(id, title, _) = found else {
             return Err("the sheet lists only commands".into());

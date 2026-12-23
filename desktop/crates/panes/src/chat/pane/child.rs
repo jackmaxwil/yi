@@ -228,7 +228,7 @@ pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agen
         .cursor(Cursor::Pointer)
         .label(format!("Back to the parent thread, {}", line(&parent, 60)))
         .truncate()
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+        .on_press(|win: &mut Win, tx: &mut Tx| {
             show_pane(win, tx, PaneKind::Chat);
         });
     let named = agent.map(|agent| {

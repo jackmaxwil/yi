@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
-use rune_kit::syntax::{Paint, Syntax, builtin};
+use rune_kit::syntax::{Highlighter, Paint, Syntax};
 
 use super::doc::{Cols, Doc, Lang, LineNo};
 
@@ -14,9 +14,9 @@ use super::doc::{Cols, Doc, Lang, LineNo};
 /// `MAX_SOURCE`), cut at a line end; a longer source is lexed here in pieces of this size.
 const RUNE_CAP: usize = 128 * 1024;
 
-/// Lines lexed again ahead of a piece's first new line, shortest first, so the lexer has left
-/// any comment or string the cut fell in before its output is used.
-const OVERLAPS: [usize; 3] = [48, 192, 768];
+/// Lines lexed again ahead of a piece's first new line, shortest first, to leave any comment or
+/// string the cut fell in. Two short ones: a cut on a string's last line opens one to the end.
+const OVERLAPS: [usize; 4] = [40, 48, 192, 768];
 
 /// Incident: 512 KiB took 18.6 ms to colour in a release build, two frames. Bytes coloured on
 /// the UI thread; a longer text draws plain until a worker has coloured it.
@@ -130,7 +130,7 @@ impl Colours {
             ..Colours::default()
         };
         let base = doc.span(from, to).start;
-        let found = builtin(doc.lang().name(), doc.slice(from, to));
+        let found = Highlighter::builtin().highlight(doc.lang().name(), doc.slice(from, to));
         let mut found = found.iter().peekable();
         for i in from..to {
             out.first.push(out.toks.len());

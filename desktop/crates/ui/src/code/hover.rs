@@ -90,7 +90,7 @@ fn link(tokens: &Tokens, key: &str, link: &Link) -> El {
         Some(press) => {
             let press = press.clone();
             word.cursor(Cursor::Pointer)
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| press(win, tx))
+                .on_press(move |win: &mut Win, tx: &mut Tx| press(win, tx))
         }
         None => word,
     }

@@ -194,7 +194,7 @@ fn bar(pane: &PaneCx<'_>, key: &str, written: &Written, scale: f32) -> El {
         .key(format!("{key}.reload"))
         .label("Reload")
         .child(glyph(&RELOAD, 10.0, tokens.faint))
-        .on_press_tx(|win: &mut Win, _: &mut Tx| {
+        .on_press(|win: &mut Win, _: &mut Tx| {
             dispatch(win, Msg::Source(FEED, SourceCmd::Refresh));
         });
     row()

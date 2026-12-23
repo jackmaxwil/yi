@@ -384,7 +384,7 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
         .focusable(true)
         .focus_selected(active)
         // A pointer's press is the drag's first phase, below: only the keyboard presses here.
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             if tx.focus_visible() {
                 act(win, tx, Act::Tab(pane, id));
             }
@@ -421,9 +421,7 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
                 .cursor(Cursor::Pointer)
                 .press_scale(PRESS_SCALE)
                 .child(glyph(&X, 8.0, tokens.faint))
-                .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
-                    act(win, tx, Act::CloseOne(pane, id))
-                });
+                .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::CloseOne(pane, id)));
             reach(cross, HIT.of(tokens))
         }))
         .on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
@@ -479,7 +477,7 @@ fn pane_icon(
         .cursor(Cursor::Pointer)
         .press_scale(PRESS_SCALE)
         .child(glyph(drawing, ICON, ink))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, act_on));
+        .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, act_on));
     reach(icon, HIT.of(tokens))
 }
 
@@ -504,7 +502,7 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
             .child(glyph(&PLUS, ICON, tokens.faint))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::NewTab(pane)));
+            .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::NewTab(pane)));
         reach(new, HIT.of(tokens))
     });
     let bar_h = height(tokens);
@@ -523,7 +521,7 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
                     .font(LABEL)
                     .color(colour(tokens.faint)),
             )
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Pick));
+            .on_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Pick));
         reach(more, HIT.of(tokens))
     });
     let tool = bar.tabs.tool.map(|tool| {
@@ -535,7 +533,7 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
             .child(glyph(tool.icon, ICON, ink))
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 let run = Run::new(command).on(Target::Pane(pane));
                 command_box::run(win, tx, run);
             });
@@ -622,7 +620,7 @@ pub fn bar(tokens: &Tokens, bar: &Bar<'_>) -> El {
     }
     // A pane alone in its window has nothing to fill, and its bar is the window's title bar.
     strip
-        .on_double_press_tx(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Fill(pane)))
+        .on_double_press(move |win: &mut Win, tx: &mut Tx| act(win, tx, Act::Fill(pane)))
         .on_drag(move |win: &mut Win, drag: &mut Drag, tx: &mut Tx| {
             hand(win, Grab::Bar(pane), at, drag, tx);
         })

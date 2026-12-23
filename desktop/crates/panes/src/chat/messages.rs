@@ -957,9 +957,7 @@ impl Frame<'_> {
             .color(colour(self.tokens.accent))
             .cursor(Cursor::Pointer)
             .label(words)
-            .on_press_tx(move |win: &mut Win, tx: &mut rune::Tx| {
-                Self::open_page(win, tx, mime, &body)
-            })
+            .on_press(move |win: &mut Win, tx: &mut rune::Tx| Self::open_page(win, tx, mime, &body))
     }
 
     /// Writes an html or svg fence as a page file and shows it in the window's web pane, which runs
@@ -1075,7 +1073,7 @@ impl Frame<'_> {
             .center_y()
             .cursor(Cursor::Pointer)
             .child(line.min_w(0.0))
-            .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+            .on_press(|win: &mut Win, tx: &mut Tx| {
                 show_pane(win, tx, PaneKind::Changes);
             })
     }
@@ -1162,7 +1160,7 @@ pub(crate) fn thought(
         } else {
             "Open the thought"
         })
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             tx.keep_on_screen(held.clone());
             toggle(win, pane, &id);
         })

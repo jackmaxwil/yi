@@ -126,7 +126,7 @@ pub fn view(model: &Model, tokens: &Tokens, host: &str, pick: fn(&mut Win, &mut 
         button(tokens, Button::Primary, "Use this folder", None).key(format!("{KEY}.use"));
     let failed = matches!(status, Some(Status::Error(_)));
     let use_it = chosen.filter(|_| !failed).map(|path| {
-        pressed.on_press_tx(move |win: &mut Win, tx: &mut Tx| pick(win, tx, path.clone()))
+        pressed.on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, path.clone()))
     });
     col()
         .key(KEY)

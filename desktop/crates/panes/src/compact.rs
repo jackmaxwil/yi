@@ -317,7 +317,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
         lit == Some(PaneKind::Chat),
         waits.then_some(tokens.need),
     )
-    .on_press_tx(|win: &mut Win, tx: &mut Tx| tab(win, tx, PaneKind::Chat));
+    .on_press(|win: &mut Win, tx: &mut Tx| tab(win, tx, PaneKind::Chat));
     let slots = look.slots();
     let middle = slots.iter().map(|kind| {
         let kind = *kind;
@@ -329,7 +329,7 @@ fn bar(look: &Look<'_>, under: f32) -> El {
             lit == Some(kind),
             dot,
         )
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| tab(win, tx, kind))
+        .on_press(move |win: &mut Win, tx: &mut Tx| tab(win, tx, kind))
     });
     // All carries a dot for news the bar has no button for.
     let outside = |kind: &&PaneKind| !slots.contains(*kind) && **kind != PaneKind::Chat;
@@ -427,7 +427,7 @@ fn top(look: &Look<'_>) -> El {
             .cursor(Cursor::Pointer)
             .press(colour(PRESS.of(tokens)))
             .child(glyph(&BACK, 14.0, tokens.dim))
-            .on_press_tx(self::back)
+            .on_press(self::back)
     });
     let dot = look.dot();
     let said = state(dot);
@@ -525,7 +525,7 @@ fn switcher(look: &Look<'_>) -> Option<El> {
                     .color(colour(ink))
                     .truncate(),
             )
-            .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
                 shown::show(win, id.clone());
                 // The grid hears of the session now, not at the next poll, so the panel
                 // opened next is the new session's and not the old one's, still docked.
@@ -617,7 +617,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
+        .on_press(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.
@@ -703,7 +703,7 @@ fn new_chat(tokens: &Tokens, key: String, words: Option<&str>) -> El {
         .press(colour(PRESS.of(tokens)))
         .child(glyph(&thread_list::PLUS, 14.0, ink))
         .children(words.map(|words| text(words).font(BODY).color(colour(ink))))
-        .on_press_tx(compose)
+        .on_press(compose)
 }
 
 /// The thread list, the narrow window's home: a heading with New chat, then every session.

@@ -4,7 +4,7 @@ Read this instead of exploring Rune. Rune is the owner's fork, `https://github.c
 
 ## Build and pin
 
-- Toolchain 1.99.1. Rune's five `[patch.crates-io]` entries (`wgpu-hal`, `winit`, `parley_engine`, `accesskit_windows`, `accesskit_macos`) are copied in the root manifest: a dependency's patches do not reach the workspace that uses it.
+- Toolchain 1.99.1. Rune vendors nothing and names no `[patch.crates-io]`: its Apple bindings are `rune_objc`, its JSON `rune_json` (`yd_ui::disk::get` and `set` carry this app's serde shapes across it). `WindowOptions` is non-exhaustive: take `default()` and set fields. `Instance::kind()` reads what an instance is; `params[1]` packs more than the kind.
 - Features: `rune` without `ogg-audio` and `dbus`; `rune-kit` with `markdown`. Release builds need `--features tooling` on `yi-desktop` for the headless flags; debug builds always take them.
 - Use `cargo fmt`, never `cargo fmt --all` (it formats Rune's vendored crates). Building prints Rune's own warnings; `clippy -D warnings` does not reach path dependencies. There is no `rustfmt.toml`: lines wrap at 100.
 - `/usr/bin/python3` has no `tomllib`; the gate needs the python3 that bash finds.

@@ -1593,7 +1593,10 @@ fn tap_at(rt: &mut Runtime<Win>, key: &str, at: f64) -> Result<(), Box<dyn Error
         y + h / 2.0,
         at + 0.05,
     );
-    rt.frame(0.016);
+    // The page glides to what a tap opened, and a finger on a gliding page only stops it.
+    for _ in 0..40 {
+        rt.frame(0.016);
+    }
     Ok(())
 }
 

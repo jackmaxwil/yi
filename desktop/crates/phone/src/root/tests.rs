@@ -242,7 +242,7 @@ pub(crate) fn press(runtime: &mut Runtime<Win>, end: &str) -> Check {
     let mut found = shown.iter().filter(|e| !e.exiting);
     let key = found.find_map(|e| e.key.clone().filter(|key| key.ends_with(end)));
     if let Some(key) = key {
-        let reveal = rune::accesskit::Action::ScrollIntoView;
+        let reveal = rune::rune_a11y::Action::ScrollIntoView;
         runtime.accessibility_action(&key, reveal, None);
         runtime.update(|_, _| {});
         runtime.frame(1.0 / 60.0);

@@ -11,7 +11,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::settings::schema::{Setting, Store};
 use yd_core::settings::store::SettingsMsg;
 use yd_core::settings::store::value::{Json, Refused, read, to_json};
-use yd_ui::disk::Disk as Worker;
+use yd_ui::disk::{Disk as Worker, get, set};
 use yd_ui::win::Hub;
 
 const APP: &str = "yi-desktop-settings";
@@ -79,7 +79,7 @@ pub fn restore(hub: &mut Hub, mut disk: Disk) {
     let found: Vec<(Setting, Json)> = {
         let prefs = disk.prefs.lock().unwrap_or_else(PoisonError::into_inner);
         let app = rows.into_iter().filter(|row| row.store == Store::App);
-        let held = |row: Setting| Some((prefs.get::<Json>(row.key.as_str())?, row));
+        let held = |row: Setting| Some((get::<Json>(&prefs, row.key.as_str())?, row));
         app.filter_map(held)
             .map(|(json, row)| (row, json))
             .collect()
@@ -109,7 +109,7 @@ fn flush(prefs: &Mutex<Prefs>, pending: &Mutex<Pending>) {
     let mut failed = None;
     for (key, value) in values {
         let wrote = match value {
-            Some(json) => prefs.set(&key, &json),
+            Some(json) => set(&mut prefs, &key, &json),
             None => prefs.remove(&key),
         };
         failed = wrote.err().or(failed);

@@ -100,7 +100,7 @@ pub(super) fn servers_head(tokens: &Tokens, key: &str, servers: &Table) -> El {
     let off = (off > 0).then(|| dim(format!("{off} off · started by plugins")));
     let all = chip(tokens, Chip::Plain, "Restart all", Some(&RELOAD), false)
         .key(format!("{key}.restart-all"))
-        .on_press_tx(|win: &mut Win, tx: &mut Tx| {
+        .on_press(|win: &mut Win, tx: &mut Tx| {
             command_box::run(win, tx, Run::new(RESTART));
         });
     header(

@@ -55,7 +55,7 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, mode: Mode, head: Option<&Row>) -> El {
         .center_y()
         .cursor(Cursor::Pointer)
         .child(glyph(&CAMERA, 11.0, tokens.faint))
-        .on_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_press(move |win: &mut Win, tx: &mut Tx| {
             let ask = Run::new(remote::SCREENSHOT).on(Target::Pane(id));
             command_box::run(win, tx, ask);
         });

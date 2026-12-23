@@ -74,7 +74,7 @@ def main():
     parser.add_argument("--only", default="", help="render only scenes whose name starts with this")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     args = parser.parse_args()
-    code, tail = run(["cargo", "build", "-q", "-p", "yi-desktop"])
+    code, tail = run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"])
     if code != 0:
         print(f"scenes: build failed: {tail}")
         return 1

@@ -42,7 +42,7 @@ fn the_folder_chip_opens_an_ios_menu_of_six_folders() -> Check {
     let ticked = ticked.and_then(|(_, n)| n.toggled());
     assert_eq!(
         ticked,
-        Some(rune::accesskit::Toggled::True),
+        Some(rune::rune_a11y::Toggled::True),
         "the newest folder is not checked"
     );
     assert!(

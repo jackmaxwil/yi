@@ -369,7 +369,7 @@ pub(super) fn options(
         wrapping(tokens, Button::Plain, option.as_str(), None)
             .key(format!("{key}.option.{n}"))
             .label(format!("Reply {option}"))
-            .on_press_tx(move |win: &mut Win, _: &mut Tx| {
+            .on_press(move |win: &mut Win, _: &mut Tx| {
                 crate::chat::composer::reply(win, pane, &said);
             })
     });
@@ -591,7 +591,7 @@ fn block(frame: &Frame, call: &ToolCall, record: &PlanCall, said: &Said) -> El {
         .gap(2.0)
         .py(2.0)
         .cursor(rune::Cursor::Pointer)
-        .on_background_press_tx(move |win: &mut Win, tx: &mut Tx| {
+        .on_background_press(move |win: &mut Win, tx: &mut Tx| {
             tx.keep_on_screen(held.clone());
             chat_mut(win, pane, |chat| {
                 match chat.steps.iter().position(|step| *step == id) {
