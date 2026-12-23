@@ -1,4 +1,5 @@
 ---
+version: 0.1587.0
 issue: Closes #3179
 raise: crate cli +1, crate runtime +11, crate tools +16, tests +78, comments +4
 cut: none crates/runtime/src/plan/done.rs
