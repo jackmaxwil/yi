@@ -12,9 +12,7 @@ cut: none desktop/crates/app/tests/popup.rs
 cut: none desktop/crates/app/src/windows/places.rs
 cut: none desktop/crates/app/src/windows/hub.rs
 cut: none desktop/Cargo.lock
-shares: #3165 it renames the press handlers in the files that pull request changes; this branch holds that one
 shares: #3167 it moves the Rune pin past the one that pull request sets; this branch holds that one
-shares: #3169 this branch holds that one
 shares: #3173 it renames the press handlers in the files that pull request changes; this branch holds that one
 cut: none desktop/crates/app/src/shell/view/tests/spelling.rs
 ---
