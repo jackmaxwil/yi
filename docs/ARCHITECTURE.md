@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1580.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1583.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -384,6 +384,7 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D921 | A `_yi/settings` read answers from the bundled catalog and the discovery cache, never from provider discovery | opening Settings on a fresh daemon drew `request timed out: Settings(PaneId(2), Read)` after the settings handler called `usable_routes()`, which probed every custom provider serially and exceeded the console's 10 s deadline; the same reply answered in about a second warm, carrying 440 routes and 47 KB | send settings back through `available_models()` |
 | D920 | the desktop and phone apps draw a turn's final reply while its `answer` call is being written, before the host has judged it, and take it back when the call's result says it is held or failed | the owner, 2026-12-22, on the phone app: "chat text is not streaming. should be live streaming"; most turns end in that call, so without its words a reply appeared whole, tens of seconds after its first word; the terminal goes on waiting for the stored reply | delete `Said::answer` and the `answer` arm of `Transcript::grow` in `desktop/crates/core/src/reduce/`; no stored shape depends on it |
 | D919 | The working tab mark is `○ ◎ ◉ ◎`, one step per 250 ms, in place of the four circles `◌ ◍ ◉ ◍` | at tab size the mark is a few pixels of one grey, where a hollow ring reads as dust and a disc that fills and opens still carries weight, and the fill is the language the orb's own depth shading uses | the revert is one table in `crates/tui/src/motion.rs`, four characters either way |
 | D918 | The console plays one short embedded chime when a turn it prompted ends, on by default, watched or not, and `console.sound: false` silences it; it plays on the root session's `AgentEnd` whose messages carry a prompt or steer typed in this console, never on a run that ended aborted, and the OSC 9 and OSC 99 notifications stay on their one-second away path | a turn that ends while you are elsewhere is the one moment a terminal cannot show you, an embedded WAV handed to the platform's own player costs one small module where a terminal bell costs the choice of voice, and `AgentEnd` is the event the transcript and the title mark already run on while the note queue and the session-status pair stayed silent for the watched pane | set `console.sound` to false |

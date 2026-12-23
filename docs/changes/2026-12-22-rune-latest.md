@@ -1,4 +1,5 @@
 ---
+version: 0.1583.0
 issue: Closes #3176
 cut: none desktop/docs/deps.md
 cut: none desktop/crates/ui/src/grid_view/picker/panel.rs

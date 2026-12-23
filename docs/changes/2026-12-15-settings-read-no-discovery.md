@@ -1,4 +1,6 @@
 ---
+version: 0.1581.0
+decisions: D921
 issue: Refs #1719
 raise: crate acp +20, crate console +106, crate runtime +51, comments +10, tests +104
 growth: +177 the cache-only read, the slow-provider names in the reply and pane, and their in-file tests; weighed for deletion: a second copy of the discovery cache read, now one helper the picker and settings share
