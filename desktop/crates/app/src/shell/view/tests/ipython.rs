@@ -244,15 +244,26 @@ fn a_thread_with_no_cells_offers_to_start_its_python_session() -> Check {
     Ok(())
 }
 
-/// The pane opens by itself for a picture and for nothing less: three cells of text leave the
-/// chat alone, and the fourth cell's chart brings the pane beside it.
+/// A picture opens no pane: the chat says it has one, and a press on that opens the pane and
+/// takes the button away.
 #[test]
-fn the_pane_opens_by_itself_when_a_cell_draws_a_picture() -> Check {
+fn a_cell_that_draws_a_picture_puts_a_button_in_the_chat_and_opens_nothing() -> Check {
+    let button = |runtime: &Runtime<Win>| {
+        let shown = runtime.elements();
+        let live = shown.into_iter().filter(|e| !e.exiting);
+        let mut keys = live.filter_map(|e| e.key);
+        keys.find(|key| key.ends_with(".made.ipython"))
+    };
     let mut runtime = window(TURN, THIRD_ENDED)?;
-    assert!(pane(&runtime).is_err(), "text alone opens no pane");
+    assert_eq!(button(&runtime), None, "text alone is in the chat");
     feed(&mut runtime, TURN, THIRD_ENDED, CHART);
+    assert!(pane(&runtime).is_err(), "nothing opens by itself");
+    let made = button(&runtime).ok_or("no button")?;
+    assert_eq!(words(&runtime, &made)?, "IPython 1");
+    tap(&mut runtime, &made)?;
     let key = pane(&runtime)?;
     let head = words(&runtime, &format!("{key}.pane-header"))?;
     assert!(head.ends_with("cells"), "the thread's notebook: {head:?}");
+    assert_eq!(button(&runtime), None, "its pane is open");
     Ok(())
 }

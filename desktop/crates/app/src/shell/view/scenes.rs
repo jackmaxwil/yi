@@ -101,6 +101,11 @@ pub const SCENES: &[Scene] = &[
         setup: child_chat,
     },
     Scene {
+        name: "shell/made",
+        stage: Stage::App,
+        setup: made,
+    },
+    Scene {
         name: "shell/reading",
         stage: Stage::App,
         setup: reading,
@@ -589,6 +594,12 @@ fn child_chat(hub: &mut Hub) {
         step(&mut hub.model, Msg::Grid(about));
     }
     yd_ui::shown::pick(hub, MAIN, thread);
+}
+
+/// A chat that changed a file with no panel open: "Changes 1" over the message box.
+fn made(hub: &mut Hub) {
+    played(hub, TOOLS);
+    crate::root::blank(hub, MAIN);
 }
 
 /// A first window's chat alone, wider than its column, with the command it ran opened.

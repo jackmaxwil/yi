@@ -475,27 +475,38 @@ pub fn scene(hub: &mut Hub) {
     step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Reset(rows)));
 }
 
-/// The files the thread's own calls wrote or edited, newest first, each once.
+/// The files the thread's own calls wrote or edited, newest first, each once and named by its
+/// place in the thread's folder. A patch names one or more, `[path#tag]` or `[path]` a line.
 pub fn written(thread: &Thread) -> Vec<String> {
-    let mut calls: Vec<_> = thread
-        .transcript
-        .tools
-        .values()
-        .filter(|call| {
-            call.state == ToolState::Done && matches!(call.name.as_str(), "edit" | "write")
-        })
-        .filter_map(|call| {
-            let arg = |name: &str| call.args.get(name).and_then(|v| v.as_str());
-            let patched = arg("patch").and_then(|p| Some(p.strip_prefix('[')?.split_once('#')?.0));
-            let path = arg("path").or_else(|| arg("file_path")).or(patched)?;
-            Some((call.ended.or(call.started), path.to_owned()))
-        })
-        .collect();
-    calls.sort_by_key(|call| std::cmp::Reverse(call.0));
+    let done = thread.transcript.tools.values().filter(|call| {
+        call.state == ToolState::Done && matches!(call.name.as_str(), "edit" | "write")
+    });
+    let mut calls: Vec<_> = done.collect();
+    calls.sort_by_key(|call| std::cmp::Reverse(call.ended.or(call.started)));
+    let folders = thread.workdir.iter().map(|dir| dir.cwd.as_str());
+    let folders: Vec<&str> = folders.chain([thread.cwd.as_str()]).collect();
     let mut out: Vec<String> = Vec::new();
-    for (_, path) in calls {
-        if !out.contains(&path) {
-            out.push(path);
+    for call in calls {
+        let arg = |name: &str| call.args.get(name).and_then(|v| v.as_str());
+        let header = |line: &str| {
+            let named = line.trim_end().strip_prefix('[')?.strip_suffix(']')?;
+            Some(
+                named
+                    .split_once('#')
+                    .map_or(named, |(path, _)| path)
+                    .to_owned(),
+            )
+        };
+        let paths: Vec<String> = match arg("path").or_else(|| arg("file_path")) {
+            Some(path) => vec![path.to_owned()],
+            None => arg("patch").map_or_else(Vec::new, |p| p.lines().filter_map(header).collect()),
+        };
+        for path in paths {
+            let here = |folder: &&str| path.strip_prefix(*folder)?.strip_prefix('/');
+            let path = folders.iter().find_map(here).unwrap_or(&path).to_owned();
+            if !out.contains(&path) {
+                out.push(path);
+            }
         }
     }
     out

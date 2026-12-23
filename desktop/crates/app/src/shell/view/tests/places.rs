@@ -78,6 +78,18 @@ fn under(list: &[(String, Vec<String>)], place: &str) -> Vec<String> {
     found.map(|(_, rows)| rows.clone()).unwrap_or_default()
 }
 
+/// The mockup's window with Agents opened too: a tab beside Files, `front` of the two in front.
+fn with_agents(front: PaneKind) -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut runtime = settled("shell/mockup")?;
+    for kind in [PaneKind::Agents, front] {
+        runtime.update(move |win, tx| {
+            yd_ui::grid_view::view::show_pane(win, tx, kind);
+        });
+        rest(&mut runtime);
+    }
+    Ok(runtime)
+}
+
 /// The pane with the keys in the main window.
 fn focus(runtime: &Runtime<Win>) -> Result<Option<PaneId>, Box<dyn Error>> {
     let hub = runtime.state.hub.try_borrow()?;
@@ -89,7 +101,7 @@ fn focus(runtime: &Runtime<Win>) -> Result<Option<PaneId>, Box<dyn Error>> {
 /// the side column, the shelf. A kind with nothing to show is nowhere in it.
 #[test]
 fn the_panel_lists_the_sessions_panes_under_the_place_each_is_in() -> Check {
-    let mut runtime = settled("shell/mockup")?;
+    let mut runtime = with_agents(PaneKind::Files)?;
     open(&mut runtime);
     let list = by_place(&runtime);
     let places: Vec<&str> = list.iter().map(|(place, _)| place.as_str()).collect();
@@ -107,10 +119,9 @@ fn the_panel_lists_the_sessions_panes_under_the_place_each_is_in() -> Check {
             "Report, in front",
         ]
     );
-    // The session has child agents: Agents came by itself as a tab behind Files, not seen.
     assert_eq!(
         under(&list, "side"),
-        ["Files, in front", "Agents, a tab behind, not seen yet"]
+        ["Files, in front", "Agents, a tab behind"]
     );
     assert_eq!(under(&list, "shelf"), ["Terminal, in front"]);
     let closed = under(&list, "closed");
@@ -130,7 +141,7 @@ fn the_panel_lists_the_sessions_panes_under_the_place_each_is_in() -> Check {
 /// the panel gets out of the way. The row of a pane already drawn only moves the keys.
 #[test]
 fn a_press_on_a_row_goes_to_its_pane_and_closes_the_panel() -> Check {
-    let mut runtime = settled("shell/mockup")?;
+    let mut runtime = with_agents(PaneKind::Files)?;
     open(&mut runtime);
     let agents = row_of(&runtime, "Agents")?;
     tap(&mut runtime, &agents)?;
@@ -143,7 +154,7 @@ fn a_press_on_a_row_goes_to_its_pane_and_closes_the_panel() -> Check {
     assert_eq!(
         under(&by_place(&runtime), "side"),
         ["Files, a tab behind", "Agents, in front"],
-        "in tab order, and seen now"
+        "in tab order"
     );
     let terminal = row_of(&runtime, "Terminal")?;
     tap(&mut runtime, &terminal)?;
@@ -161,8 +172,8 @@ fn a_press_on_a_row_goes_to_its_pane_and_closes_the_panel() -> Check {
 /// the bar's does, with no hole, and leaves the panel open; the chat has no cross.
 #[test]
 fn a_kind_not_open_opens_as_show_does_and_a_cross_closes_with_no_hole() -> Check {
-    let mut panel = settled("shell/mockup")?;
-    let mut shown = settled("shell/mockup")?;
+    let mut panel = with_agents(PaneKind::Files)?;
+    let mut shown = with_agents(PaneKind::Files)?;
     shown.update(|win, tx| view::run(win, tx, CommandId("pane.show-trace"), Target::App));
     rest(&mut shown);
     open(&mut panel);

@@ -108,14 +108,17 @@ impl Look<'_> {
         !self.page && self.drawn().is_some_and(|kind| !soft(kind))
     }
 
-    /// Whether a pane of `kind` in this window has not been drawn since it arrived or was
-    /// pointed at: the grid's own word, which a filled window keeps for all but its fill.
+    /// Whether `kind` has something new in this session that has not been drawn since, or the
+    /// model pointed at a pane of it: the grid's own word, for all but what fills the window.
     fn news(&self, kind: PaneKind) -> bool {
         let grid = &self.hub.model.grid;
         let here = |pane: PaneId| grid.home_of(pane) == Some(self.window);
         let unseen =
             |pane: &yd_core::grid::windows::Pane| pane.kind == kind && pane.unseen && here(pane.id);
-        grid.panes.iter().any(unseen) && has::filled(self.hub, self.window, kind)
+        let shown = grid.shows.get(&self.window).cloned();
+        let news = grid.news.get(&(self.window, shown));
+        let new = news.is_some_and(|kinds| kinds.contains(&kind)) || grid.panes.iter().any(unseen);
+        new && has::filled(self.hub, self.window, kind)
     }
 
     fn dot(&self) -> Dot {
