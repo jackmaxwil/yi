@@ -1,12 +1,12 @@
 //! What the agent did between two things it said, as one line a press opens to its steps; while
 //! it is still going the line is beside the orb instead.
 
-use rune::{Cursor, El, TextStyle, Tx, col, row, text};
+use rune::{Cursor, El, Icon, TextStyle, Tx, col, row, text};
 use yd_core::ids::Millis;
 use yd_core::reduce::turns::{CallId, Message, ToolCall, ToolState};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::icons::{DOWN, glyph};
-use yd_ui::theme::look::{BODY, META, colour, white};
+use yd_ui::theme::look::{BODY, colour, white};
 use yd_ui::theme::scale::line_hit;
 use yd_ui::win::Win;
 
@@ -191,7 +191,7 @@ impl Run {
             out.push(head(frame, id.clone(), (said, run.failed), run.open));
             if run.open {
                 let key = format!("{}.{}.rows", frame.key, id.as_str());
-                out.push(under(frame.tokens, run.rows).key(key));
+                out.push(under(frame, run.rows).key(key));
             }
         }
         out.extend(run.kept);
@@ -233,21 +233,27 @@ fn head(frame: &Frame, id: CallId, (said, bad): (String, usize), open: bool) -> 
 }
 
 pub(super) fn chevron(tokens: &Tokens, open: bool) -> El {
-    glyph(if open { &DOWN } else { &CHEVRON }, 11.0, tokens.faint)
+    glyph(chevron_icon(open), 11.0, tokens.faint)
+}
+
+pub(super) fn chevron_icon(open: bool) -> &'static Icon {
+    if open { &DOWN } else { &CHEVRON }
 }
 
 /// The open run's rows, the newest [`MAX_SHOWN`], beside a rule.
-fn under(tokens: &Tokens, mut rows: Vec<El>) -> El {
+fn under(frame: &Frame, mut rows: Vec<El>) -> El {
     let cut = rows.len().saturating_sub(MAX_SHOWN);
     let notice = (cut > 0).then(|| {
-        let words = format!("[…] {MAX_SHOWN} of {} rows shown (newest)", rows.len());
-        text(words).font(META).color(colour(tokens.faint)).wrap()
+        frame.notice(&format!(
+            "[…] {MAX_SHOWN} of {} rows shown (newest)",
+            rows.len()
+        ))
     });
     rows.drain(..cut);
     col()
         .w_full()
         .pl(8.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], colour(white(tokens.lines)))
+        .border_sides([0.0, 0.0, 0.0, 1.0], colour(white(frame.tokens.lines)))
         .children(notice)
         .children(rows)
 }

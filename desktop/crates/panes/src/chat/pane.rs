@@ -24,7 +24,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::reduce::turns::CallId;
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store, choice};
 use yd_core::settings::store::SettingsMsg;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
@@ -193,22 +193,10 @@ impl View {
 /// Which [`View`] is in force: compact on a Mac, collapsed on a phone, whose app says so.
 pub const VIEW: &str = "chat.view";
 const VIEWS: [Choice; 4] = [
-    Choice {
-        label: Cow::Borrowed("Collapsed"),
-        value: Cow::Borrowed("collapsed"),
-    },
-    Choice {
-        label: Cow::Borrowed("Compact"),
-        value: Cow::Borrowed("compact"),
-    },
-    Choice {
-        label: Cow::Borrowed("Reasoning"),
-        value: Cow::Borrowed("reasoning"),
-    },
-    Choice {
-        label: Cow::Borrowed("Verbose"),
-        value: Cow::Borrowed("verbose"),
-    },
+    choice("Collapsed", "collapsed"),
+    choice("Compact", "compact"),
+    choice("Reasoning", "reasoning"),
+    choice("Verbose", "verbose"),
 ];
 pub const VIEW_ROW: Setting = Setting {
     key: SettingKey::fixed(VIEW),
