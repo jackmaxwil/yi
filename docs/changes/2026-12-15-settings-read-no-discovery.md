@@ -1,5 +1,7 @@
 ---
-raise: crate acp +20, crate console +79, crate runtime +51, comments +10, tests +77
+issue: Refs #1719
+raise: crate acp +20, crate console +106, crate runtime +51, comments +10, tests +104
+growth: +177 the cache-only read, the slow-provider names in the reply and pane, and their in-file tests; weighed for deletion: a second copy of the discovery cache read, now one helper the picker and settings share
 decision: A `_yi/settings` read answers from the bundled catalog and the discovery cache, never from provider discovery | opening Settings on a fresh daemon drew `request timed out: Settings(PaneId(2), Read)` after the settings handler called `usable_routes()`, which probed every custom provider serially and exceeded the console's 10 s deadline; the same reply answered in about a second warm, carrying 440 routes and 47 KB | send settings back through `available_models()`
 ---
 
