@@ -1,4 +1,6 @@
 ---
+version: 0.1577.0
+decisions: D919
 issue: Refs #1719
 decision: The working tab mark is `○ ◎ ◉ ◎`, one step per 250 ms, in place of the four circles `◌ ◍ ◉ ◍` | at tab size the mark is a few pixels of one grey, where a hollow ring reads as dust and a disc that fills and opens still carries weight, and the fill is the language the orb's own depth shading uses | the revert is one table in `crates/tui/src/motion.rs`, four characters either way
 ledger~: terminal tab title | ◌ ◍ ◉ ◍ | ○ ◎ ◉ ◎

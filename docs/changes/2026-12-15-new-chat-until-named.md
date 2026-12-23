@@ -1,4 +1,5 @@
 ---
+version: 0.1578.0
 issue: Refs #1719
 raise: crate console +160, tests +127, comments +12
 growth: +160 the label and the one-time print-in of a new name; weighed dropping the print-in, which is most of the size, and naming with a model call at submit

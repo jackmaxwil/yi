@@ -1,4 +1,5 @@
 ---
+version: 0.1579.0
 issue: Refs #3155
 raise: crate tui +300, tests +552, comments +24
 growth: +300 one module for the path text and its link; dropped the screen scanner, the alias table, the copied diff, the stored location and every Desktop and console change

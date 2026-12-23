@@ -1,4 +1,6 @@
 ---
+version: 0.1580.0
+decisions: D920
 issue: Closes #3171
 decision: the desktop and phone apps draw a turn's final reply while its `answer` call is being written, before the host has judged it, and take it back when the call's result says it is held or failed | the owner, 2026-12-22, on the phone app: "chat text is not streaming. should be live streaming"; most turns end in that call, so without its words a reply appeared whole, tens of seconds after its first word; the terminal goes on waiting for the stored reply | delete `Said::answer` and the `answer` arm of `Transcript::grow` in `desktop/crates/core/src/reduce/`; no stored shape depends on it
 shares: #3167 both add one call to the phone's poll in root.rs and a sentence to architecture.md, in different places; the two merge unaided in the dogfood build
