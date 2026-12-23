@@ -2,7 +2,7 @@
 # The review pane's empty state: scope chips with each scope's file count, and the way out named.
 wait-frame 15000 command palette
 key alt-n
-wait-frame 10000 untitled
+wait-frame 10000 ask below, or start with
 key alt-g
 wait-frame 5000 Review
 snap review

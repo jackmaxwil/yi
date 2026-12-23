@@ -91,9 +91,9 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    /// A session is named by its first prompt; until then it is what it is.
+    /// A session is named by its first prompt; until then it is a new chat, not a name.
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| "untitled".to_owned())
+        self.name.clone().unwrap_or_else(|| "New chat".to_owned())
     }
 
     pub fn seed(&self) -> &str {
@@ -465,6 +465,10 @@ pub struct ConsoleState {
     pub route: Option<String>,
     pub sessions: BTreeMap<SessionId, SessionRow>,
     pub order: Vec<SessionId>,
+    /// Invariant: a row the console first saw unnamed prints its name once when it arrives; a row
+    /// restored with its name already stored never does, so a resumed session does not reprint it.
+    pub named_at: BTreeMap<SessionId, std::time::Instant>,
+    pub unnamed: std::collections::BTreeSet<SessionId>,
     pub selected: usize,
     /// Invariant: the cursor rests on a header or a session, never both, so landing on a
     /// folded group's header leaves the session it came from in `selected`.
@@ -537,6 +541,8 @@ impl ConsoleState {
             link: Link::Connecting,
             sessions: BTreeMap::new(),
             order: Vec::new(),
+            named_at: BTreeMap::new(),
+            unnamed: std::collections::BTreeSet::new(),
             selected: 0,
             header: None,
             tabs: vec![Tab {

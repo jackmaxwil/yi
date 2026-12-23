@@ -19,6 +19,7 @@ pub mod kitty;
 pub mod layout;
 pub mod menu;
 pub mod model;
+mod names;
 pub mod notify;
 pub mod palette;
 pub mod panes;
@@ -411,6 +412,7 @@ fn run_interactive(
             .min(chat_wake(app))
             .min(app.avatars.wake().unwrap_or(IDLE_POLL))
             .min(title_wake(app).unwrap_or(IDLE_POLL))
+            .min(app.state.name_wake(app.clock.now()).unwrap_or(IDLE_POLL))
             .min(
                 control
                     .as_ref()
