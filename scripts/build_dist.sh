@@ -15,14 +15,10 @@ set -euo pipefail
 # Incident: a forge run that restored no cache had no registry sources to remap yet, and the same
 # tree measured 24,576 bytes more; fetching first unpacks every source the lockfile names.
 cargo fetch -q
-remap_text=$(python3 scripts/guardrails/_common.py)
-remap=()
-while IFS= read -r flag; do
-  [ -n "$flag" ] && remap+=("$flag")
-done <<< "$remap_text"
+remap=$(python3 scripts/guardrails/_common.py)
 
 # Off a Mac, the Mac target links through cargo-zigbuild against the SDK that SDKROOT names.
 # Incident 2026-11-05: a musl-gcc link of yi crashed on start (exit 139); a zig link runs.
 verb=build
 case " $* " in *apple-darwin*|*linux-musl*) [ "$(uname -s)" = Darwin ] || verb=zigbuild ;; esac
-exec env RUSTFLAGS="${RUSTFLAGS:-} ${remap[*]}" cargo "$verb" --profile dist -p yi-cli "$@"
+exec env RUSTFLAGS="${RUSTFLAGS:-} $remap" cargo "$verb" --profile dist -p yi-cli "$@"

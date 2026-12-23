@@ -19,6 +19,8 @@ rm -rf "$stage"
 mkdir -p "$stage/bin"
 
 cp "$binary" "$stage/bin/yi"
+# Invariant: the copy is signed, never the build output, whose bytes the size and startup budgets measure.
+case "$target" in *-apple-darwin) scripts/apple_sign.sh "$stage/bin/yi" ;; esac
 # `python/` must keep its layout: python_root() locates the tree by finding
 # `python/yi_runtime` while walking up from the binary.
 cp -R python "$stage/python"
@@ -32,11 +34,5 @@ chmod +x "$stage/install.sh"
 
 mkdir -p target/package
 tar -C target/package -czf "target/package/${name}.tar.gz" "$name"
-( cd target/package && shasum -a 256 "${name}.tar.gz" > "${name}.tar.gz.sha256" )
-# Invariant: an archive leaves here signed; a signature that fails takes the archive with it, so
-# no unsigned one is left for `just publish` to find.
-if ! scripts/sign.sh "target/package/${name}.tar.gz"; then
-  rm -f "target/package/${name}.tar.gz" "target/package/${name}.tar.gz.sha256"
-  exit 1
-fi
+scripts/seal_archive.sh "target/package/${name}.tar.gz"
 echo "target/package/${name}.tar.gz"
