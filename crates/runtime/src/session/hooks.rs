@@ -963,6 +963,51 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a clock copied at build: an extended worker's plan checks abstained at the old
+    /// end, and a copy stamped through the borrowed host moved the parent's clock instead.
+    #[test]
+    fn an_extension_reaches_the_plan_check_and_the_host_of_that_session_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _reactor = runtime.enter();
+        let dir = std::env::temp_dir().join(format!("yi-run-ends-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cwd"))?;
+        std::fs::create_dir_all(dir.join("home"))?;
+        let stream = Arc::new(crate::provider::ProviderStream::new(None));
+        let mut root = super::AgentSession::new(settle_test_config(), Arc::clone(&stream));
+        root.attach_store(store("root"))?;
+        let mut wired = wiring(&stream, &dir, None);
+        wired.deadline = Some(std::time::Duration::from_secs(1_000));
+        let host = crate::attach_runtime(&mut root, wired);
+        let spawn = |name: &str| -> Result<Arc<super::AgentSession>, Box<dyn std::error::Error>> {
+            let kwargs = serde_json::json!({"name": name, "role": "root", "deadline_s": 60});
+            let kwargs = kwargs.as_object().cloned().ok_or("kwargs")?;
+            let reply = host.spawn("hold".to_owned(), kwargs)?;
+            let id = reply["rlm_child_id"].as_str().ok_or("no child id")?;
+            let children = host.children.lock().map_err(|_| "poisoned")?;
+            Ok(Arc::clone(&children.get(id).ok_or("no child")?.session))
+        };
+        let (extended, sibling) = (spawn("extended")?, spawn("sibling")?);
+        let checks = |session: &super::AgentSession| {
+            let (engine, _) = session.plan_service()?.engine()?;
+            engine.verifier.deadline()
+        };
+        let before = (checks(&extended), checks(&sibling), host.deadline());
+        let by = std::time::Duration::from_secs(600);
+        host.extend("extended", 600_000)?;
+        let after = (checks(&extended), checks(&sibling), host.deadline());
+        let end = before.0.ok_or("the worker's plan check has no clock")?;
+        assert_eq!(after, (end.checked_add(by), before.1, before.2));
+        assert!(before.1.is_some() && before.2.is_some());
+        root.extend_deadline(by)?;
+        let moved = before.2.and_then(|end| end.checked_add(by));
+        assert_eq!((host.deadline(), checks(&root)), (moved, moved));
+        let _cleanup = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     /// Dies with the hook overwritten: a side session built on the root's stream took
     /// the slot, and with no store of its own it dropped the root's settled cost.
     #[test]

@@ -132,6 +132,7 @@ fn the_backstop_starts_only_the_roots_this_session_owns() -> TestResult {
                         budget: None,
                         wall: None,
                         parent_close: None,
+                        deadline_s: None,
                         extra: serde_json::Map::new(),
                     },
                     accept,

@@ -17,7 +17,7 @@ type TestResult = Result<(), Box<dyn Error>>;
 
 /// v10 with three worktree children each handed back: a red check, a merge and a discard, and
 /// each malformed or unmatched request refused.
-const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v11.jsonl";
+const FIXTURE: &str = "../types/tests/fixtures/acp/host/host-v12.jsonl";
 
 /// A scratch git repository under target/ holding the run's HOME and sessions, ignored by it.
 fn scratch_repo(tag: &str) -> Result<Scratch, Box<dyn Error>> {

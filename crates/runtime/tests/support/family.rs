@@ -78,6 +78,7 @@ pub struct Family {
     pub unplugged: Arc<std::sync::atomic::AtomicBool>,
     pub events: tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
     pub scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>>,
+    pub hold: Arc<yi_runtime::provider::FauxHold>,
 }
 
 /// How many usage rows the store booked under a cause `wanted` accepts.
@@ -192,6 +193,8 @@ fn family_build(
     let built: Arc<Mutex<Vec<Built>>> = Arc::default();
     let scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>> = Arc::default();
     let queued = Arc::clone(&scripts);
+    let hold_stream = Arc::new(yi_runtime::provider::FauxHold::default());
+    let hold_child = Arc::clone(&hold_stream);
     let notices: Arc<Mutex<Vec<String>>> = Arc::default();
     let (seen, told, journal) = (Arc::clone(&built), Arc::clone(&notices), store.clone());
     let unplugged = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -219,7 +222,9 @@ fn family_build(
                     read_timeout_secs: build.model.read_timeout_secs,
                 });
             }
-            let provider = Arc::new(ProviderStream::new(None));
+            let mut provider = ProviderStream::new(None);
+            provider.faux_hold = Arc::clone(&hold_child);
+            let provider = Arc::new(provider);
             let scripted = queued.lock().ok().and_then(|mut queue| queue.pop_front());
             let tools = hold.is_some() || scripted.is_some();
             let script = match scripted {
@@ -262,6 +267,7 @@ fn family_build(
     }));
     Family {
         scripts,
+        hold: hold_stream,
         host,
         built,
         notices,
@@ -287,6 +293,23 @@ impl Family {
         };
         let entries = yi_session::lock_session(&self.store).find_entries(&query);
         entries
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                yi_types::entry::Entry::Custom { data, .. } => serde_json::from_value(data?).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn extensions(&self) -> Vec<yi_types::lease::LeaseExtension> {
+        let query = yi_session::EntryQuery {
+            custom_type: Some("lease_extended".to_owned()),
+            order: yi_session::EntryOrder::OldestFirst,
+            ..yi_session::EntryQuery::default()
+        };
+        yi_session::lock_session(&self.store)
+            .find_entries(&query)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| match entry {

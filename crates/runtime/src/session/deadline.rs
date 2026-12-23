@@ -5,14 +5,19 @@ use std::time::{Duration, Instant};
 
 /// The longest request measured ran about 170 s; one started inside the margin must finish.
 const STOP_MARGIN: Duration = Duration::from_secs(240);
+const RESERVE_FLOOR: Duration = Duration::from_secs(20);
+const RESERVE_CAP: Duration = Duration::from_secs(90);
 const LAST_WORD_CAP: Duration = Duration::from_secs(90);
 const LAST_WORD_FLOOR: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(10);
+
+pub(crate) type RunEnds = std::sync::Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadline {
     pub(crate) started: Instant,
     pub(crate) total: Duration,
+    pub(crate) child: bool,
 }
 
 impl Deadline {
@@ -20,6 +25,14 @@ impl Deadline {
         Self {
             started: Instant::now(),
             total,
+            child: false,
+        }
+    }
+
+    pub(super) fn new_child(total: Duration) -> Self {
+        Self {
+            child: true,
+            ..Self::new(total)
         }
     }
 
@@ -36,20 +49,35 @@ impl Deadline {
         self.passed(STOP_MARGIN.min(self.total / 4))
     }
 
+    pub(super) fn child_reserve(total: Duration) -> Duration {
+        let cap = (total / 8).max(RESERVE_FLOOR).min(RESERVE_CAP);
+        cap.saturating_add(SHUTDOWN.min(total / 16)).min(total / 2)
+    }
+
     /// Incident: a grace sized off quick tool-call turns cut the last word 5 s into its answer.
     pub(super) fn last_word_due(self, longest_answer: Option<Duration>) -> bool {
+        if self.child {
+            return self.passed(Self::child_reserve(self.total));
+        }
         let cap = LAST_WORD_CAP.min(self.total / 8);
         let answer = longest_answer.map_or(cap, |turn| turn.max(LAST_WORD_FLOOR.min(cap)).min(cap));
         self.passed(answer.saturating_add(SHUTDOWN.min(self.total / 16)))
+    }
+
+    pub(super) fn extend(&mut self, by: Duration) {
+        self.total = self.total.saturating_add(by);
     }
 }
 
 impl super::Shared {
     pub(super) fn last_word_due(&self) -> bool {
         let longest = self.turn_time.lock().ok().and_then(|clock| clock.1);
-        self.deadline
-            .get()
-            .is_some_and(|clock| clock.last_word_due(longest))
+        let clock = self.deadline.lock().ok().and_then(|slot| *slot);
+        clock.is_some_and(|clock| clock.last_word_due(longest))
+    }
+
+    pub(super) fn past_last_word(&self) -> bool {
+        self.winding_down() || self.last_word_due()
     }
 
     pub(super) fn time_turn(&self, event: &yi_types::event::AgentEvent) {
@@ -78,7 +106,9 @@ impl super::Shared {
         self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
             || self
                 .deadline
-                .get()
+                .lock()
+                .ok()
+                .and_then(|slot| *slot)
                 .is_some_and(|clock| clock.winding_down())
     }
 }
@@ -136,7 +166,34 @@ impl super::Shared {
 
 impl super::AgentSession {
     pub(crate) fn set_deadline(&self, total: Duration) {
-        self.shared.deadline.get_or_init(|| Deadline::new(total));
+        if let Ok(mut slot) = self.shared.deadline.lock() {
+            slot.get_or_insert_with(|| Deadline::new(total));
+        }
+    }
+
+    pub(crate) fn set_child_deadline(&self, total: Duration) {
+        if let Ok(mut slot) = self.shared.deadline.lock() {
+            let clock = slot.get_or_insert_with(|| Deadline::new_child(total));
+            clock.child = true;
+            clock.total = total;
+        }
+    }
+
+    pub(crate) fn extend_deadline(&self, by: Duration) -> Result<(), String> {
+        let mut slot = self
+            .shared
+            .deadline
+            .lock()
+            .map_err(|_| "deadline state poisoned".to_owned())?;
+        let Some(clock) = slot.as_mut() else {
+            return Err("the child has no deadline to extend".to_owned());
+        };
+        clock.extend(by);
+        Ok(())
+    }
+
+    pub(crate) fn past_last_word(&self) -> bool {
+        self.shared.past_last_word()
     }
 
     pub fn set_turn_cap(&self, turns: u32) {
@@ -206,6 +263,14 @@ mod tests {
                 .checked_sub(Duration::from_secs(ago))
                 .unwrap(),
             total: Duration::from_secs(total),
+            child: false,
+        }
+    }
+
+    fn begun_child(ago: u64, total: u64) -> Deadline {
+        Deadline {
+            child: true,
+            ..begun(ago, total)
         }
     }
 
@@ -222,25 +287,48 @@ mod tests {
     /// Dies with the last word started at the deadline itself: `yi ask`'s caller killed the
     /// run as the tool-free turn began, so the answer and the lane release were lost.
     #[test]
-    fn the_last_word_reserves_the_longest_turn_and_the_shutdown_capped() {
+    fn the_last_word_reserves_the_scaled_floor_and_cap() {
         let quick = Some(Duration::from_secs(2));
+        assert!(!begun_child(357, 420).last_word_due(quick));
+        assert!(begun_child(358, 420).last_word_due(quick));
+        let long = Some(Duration::from_secs(45));
         assert!(
-            !begun(379, 420).last_word_due(quick),
-            "a 30 s floor and 10 s on top"
+            !begun_child(899, 1000).last_word_due(long)
+                && begun_child(901, 1000).last_word_due(long)
         );
+        assert!(
+            begun_child(901, 1000).last_word_due(None),
+            "unmeasured reserves the 100 s cap and shutdown"
+        );
+        assert!(!begun_child(899, 1000).last_word_due(None));
+        assert!(
+            begun_child(93, 120).last_word_due(quick),
+            "a short budget floors the reserve at 20 s plus its shutdown"
+        );
+        assert!(!begun_child(92, 120).last_word_due(quick));
+        assert!(
+            !begun_child(14, 30).last_word_due(quick) && begun_child(15, 30).last_word_due(quick)
+        );
+        assert!(
+            !begun_child(36, 60).last_word_due(quick) && begun_child(37, 60).last_word_due(quick)
+        );
+        assert!(
+            !begun_child(799, 900).last_word_due(quick)
+                && begun_child(801, 900).last_word_due(quick)
+        );
+    }
+
+    #[test]
+    fn the_root_deadline_keeps_the_measured_last_word_reserve() {
+        let quick = Some(Duration::from_secs(2));
+        assert!(!begun(379, 420).last_word_due(quick));
         assert!(begun(381, 420).last_word_due(quick));
         let long = Some(Duration::from_secs(45));
         assert!(!begun(944, 1000).last_word_due(long) && begun(946, 1000).last_word_due(long));
-        assert!(
-            begun(901, 1000).last_word_due(None),
-            "unmeasured reserves the 90 s cap"
-        );
         assert!(!begun(899, 1000).last_word_due(None));
-        assert!(
-            begun(98, 120).last_word_due(quick),
-            "a short budget caps it at an eighth"
-        );
+        assert!(begun(901, 1000).last_word_due(None));
         assert!(!begun(97, 120).last_word_due(quick));
+        assert!(begun(98, 120).last_word_due(quick));
     }
 
     /// A faux session whose clock began `ago` of `total` seconds back, its model paced.
@@ -258,7 +346,9 @@ mod tests {
         };
         let mut session = super::super::AgentSession::new(config, provider);
         session.use_tools(yi_tools::builtin_tools(), std::env::temp_dir(), None);
-        let _first = session.shared.deadline.set(begun(ago, total));
+        if let Ok(mut slot) = session.shared.deadline.lock() {
+            *slot = Some(begun(ago, total));
+        }
         session
     }
 

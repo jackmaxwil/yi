@@ -935,9 +935,13 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   before permission, `deny_read` implies write-deny, and bash naming a denied path is refused.
   A walled session also walls the old spill root and every session store and spares its
   family's spill dir and its own transcript, at the read gate and in its contained profile.
-- A lease is drawn under the roster lock; an ask past the parent's deadline less 30 s or its
-  unreserved tokens is refused with both numbers. `rlm.revoke` journals `custom{lease}` and
-  sends `cancel`; at grace expiry the child is `Repossessed` with its lane `Retained`.
+- A lease is drawn under the roster lock; an ask past the parent's deadline less the 30 s
+  cleanup reserve or its unreserved tokens is refused with both numbers, and an inherited
+  window under 60 s is refused rather than given a zero lease. The child deadline is absolute
+  from the grant, a short child budget keeps a protected final-answer reserve, expiry hard-stops
+  a live child as `Failed { Deadline }`, and `rlm.extend` moves a live local child's deadline
+  within the parent's remaining clock. `rlm.revoke` journals `custom{lease}` and sends `cancel`;
+  at stop-grace expiry the child is `Repossessed` with its lane `Retained`.
 - `ChildRecord::step` is the one writer of a record; `family::read_exit` the one reader of an
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and

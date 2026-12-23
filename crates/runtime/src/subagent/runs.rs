@@ -275,6 +275,7 @@ impl SubagentHost {
     ) {
         let messages = session.messages();
         let (exit, error) = self.lease_ending(child_id, &messages, exit, error);
+        let (exit, error) = self.deadline_ending(child_id, exit, error);
         let Some((exit, error)) = self.respawn(child_id, exit, error) else {
             return;
         };
@@ -459,6 +460,28 @@ impl SubagentHost {
         );
         let class = FailClass::LeaseSpent;
         (ChildExit::Failed { class }, Some(why))
+    }
+
+    fn deadline_ending(
+        &self,
+        child_id: &str,
+        exit: ChildExit,
+        error: Option<String>,
+    ) -> (ChildExit, Option<String>) {
+        let hit = self.children.lock().ok().is_some_and(|children| {
+            children
+                .get(child_id)
+                .is_some_and(|record| record.deadline_hit)
+        });
+        if hit && matches!(exit, ChildExit::Interrupted) {
+            return (
+                ChildExit::Failed {
+                    class: FailClass::Deadline,
+                },
+                Some("the deadline ended the run before its task did".to_owned()),
+            );
+        }
+        (exit, error)
     }
 
     /// Another run on a concluded record reads running again, and one reader concludes it.

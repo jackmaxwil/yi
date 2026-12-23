@@ -254,6 +254,7 @@ impl SubagentHost {
         let context = crate::mailbox::context_block(&kwargs).ok().flatten();
         self.watch(key.to_owned(), &session);
         self.publish(key);
+        self.schedule_deadline(lease.deadline_ms);
         let (host, key) = (Arc::clone(self), key.to_owned());
         tokio::spawn(async move {
             host.run_child(key, name, brief, context, session, (requested, None))

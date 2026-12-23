@@ -358,7 +358,7 @@ pub struct PlanEngine {
     pub(super) op_sink: Option<Arc<dyn OpSink>>,
     pub(super) liveness: Arc<dyn Liveness>,
     pub(super) cwd: PathBuf,
-    pub(super) verifier: Verifier,
+    pub(crate) verifier: Verifier,
     pub(super) snapshotter: Arc<dyn Snapshotter>,
     pub(super) verify_hook: Option<VerifyHook>,
     pub(super) in_flight: Mutex<super::done::InFlight>,

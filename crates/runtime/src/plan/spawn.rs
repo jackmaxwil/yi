@@ -174,6 +174,9 @@ pub(super) fn kwargs_of(
     if let Some(policy) = &delegation.spec.parent_close {
         kwargs.insert("parent_close".to_owned(), serde_json::json!(policy));
     }
+    if let Some(deadline) = delegation.spec.deadline_s {
+        kwargs.insert("deadline_s".to_owned(), Value::from(deadline));
+    }
     // Plan section 7.4: a lease is drawn at every spawn road, so the spec's budget is the
     // engine's ask against the parent's own, refused with both numbers rather than clamped.
     if let Some(budget) = &delegation.spec.budget {
@@ -286,7 +289,14 @@ mod tests {
             "the host reads the key it is handed"
         );
         delegation.spec.budget = None;
-        assert!(!kwargs_of(&AgentId::new("reader-2")?, &delegation, false)?.contains_key("tokens"));
+        delegation.spec.deadline_s = Some(90);
+        let timed = kwargs_of(&AgentId::new("reader-2")?, &delegation, false)?;
+        assert_eq!(timed["deadline_s"], serde_json::json!(90));
+        delegation.spec.deadline_s = None;
+        assert!(!kwargs_of(&AgentId::new("reader-3")?, &delegation, false)?.contains_key("tokens"));
+        assert!(
+            !kwargs_of(&AgentId::new("reader-3")?, &delegation, false)?.contains_key("deadline_s")
+        );
         Ok(())
     }
 

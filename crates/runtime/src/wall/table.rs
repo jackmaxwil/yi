@@ -389,6 +389,7 @@ pub static ROWS: &[Row] = &[
     all("rlm.discard_worktree", FAMILY),
     all("rlm.interrupt", FAMILY),
     all("rlm.revoke", FAMILY),
+    all("rlm.extend", FAMILY),
     all("rlm.receive", FAMILY),
     all("rlm.recall", FAMILY),
     all("rlm.remember", FAMILY),

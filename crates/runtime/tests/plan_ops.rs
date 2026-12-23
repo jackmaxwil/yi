@@ -150,6 +150,7 @@ fn delegation() -> Delegation {
             budget: None,
             wall: None,
             parent_close: None,
+            deadline_s: None,
             extra: Map::new(),
         },
         accept: Check::Command("true".to_owned()),

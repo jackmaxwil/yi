@@ -25,7 +25,7 @@ pub(super) fn wire_last_word(
         let refused = refused
             .as_ref()
             .is_some_and(|broker| broker.refusal_limit_reached());
-        stop.winding_down() || stop.last_word_due() || at_cap || refused
+        stop.past_last_word() || at_cap || refused
     }));
     // Incident: the wind-down ended three confirmation runs on a tool call, with no answer.
     let clock = Arc::clone(shared);
@@ -33,7 +33,12 @@ pub(super) fn wire_last_word(
     let word_flag = Arc::clone(&capped_word);
     config.last_word = Some(Box::new(move |_| {
         let cancelled = clock.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        let out_of_time = clock.deadline.get().is_some_and(|at| at.winding_down());
+        let out_of_time = clock
+            .deadline
+            .lock()
+            .ok()
+            .and_then(|slot| *slot)
+            .is_some_and(|at| at.winding_down());
         let out_of_time = out_of_time || clock.last_word_due();
         let refused = refused_word
             .as_ref()

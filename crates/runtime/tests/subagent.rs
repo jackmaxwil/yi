@@ -5,9 +5,10 @@ use crate::support;
 
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use yi_runtime::family::{MemberState, read_exit};
-use yi_types::subagent::{ChildExit, ChildStatus, ChildUpdate, FailClass};
+use yi_types::subagent::{ChildActivity, ChildExit, ChildStatus, ChildUpdate, FailClass};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -167,6 +168,74 @@ async fn a_deadline_past_the_parents_bound_is_refused_with_both_numbers() -> Tes
         .err()
         .ok_or("an expired parent leased time")?;
     assert!(expired.contains("has passed"), "{expired}");
+    Ok(())
+}
+
+/// Dies with a silent zero or tiny lease near the parent's clock: admission must refuse and
+/// tell the parent both numbers, while an explicit shorter ask stays the caller's choice.
+#[tokio::test]
+async fn an_inherited_window_under_the_minimum_is_refused_but_an_explicit_short_deadline_is_kept()
+-> TestResult {
+    let (_root, family) = family("yi-lease-min-deadline")?;
+    family
+        .host
+        .set_deadline(Instant::now().checked_add(Duration::from_secs(80)));
+    let refused = family
+        .host
+        .spawn("work".to_owned(), kwargs(&[("name", json!("short"))]))
+        .err()
+        .ok_or("an under-minimum inherited deadline was admitted")?;
+    assert!(
+        refused.contains("60000 ms") && refused.contains("cleanup"),
+        "the minimum and cleanup reserve are named: {refused}"
+    );
+    assert!(
+        family.built.lock().map_err(|_| "poisoned")?.is_empty(),
+        "nothing was built"
+    );
+
+    family.host.spawn(
+        "work".to_owned(),
+        kwargs(&[("name", json!("explicit")), ("deadline_s", json!(30))]),
+    )?;
+    assert_eq!(
+        family.built.lock().map_err(|_| "poisoned")?[0].deadline,
+        Some(Duration::from_secs(30))
+    );
+
+    family.host.set_deadline(None);
+    family
+        .host
+        .spawn("work".to_owned(), kwargs(&[("name", json!("free"))]))?;
+    assert_eq!(
+        family.built.lock().map_err(|_| "poisoned")?[1].deadline,
+        None,
+        "no parent clock and no ask means no work deadline"
+    );
+    Ok(())
+}
+
+/// Dies with the old grant-span arithmetic: a slow admission would start the child's clock at
+/// build time and hand it the whole lease again instead of what remained from the grant.
+#[tokio::test]
+async fn a_child_deadline_counts_from_the_grant_clock_not_build_completion() -> TestResult {
+    let (_root, family) = family("yi-lease-grant-clock")?;
+    let ticks = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&ticks);
+    family.host.set_lease_clock(
+        Some(Arc::new(move || clock.fetch_add(1_000, Ordering::SeqCst))),
+        None,
+    );
+    family.host.spawn(
+        "work".to_owned(),
+        kwargs(&[("name", json!("from-grant")), ("deadline_s", json!(60))]),
+    )?;
+    let built = family.built.lock().map_err(|_| "poisoned")?;
+    let deadline = built[0].deadline.ok_or("the explicit deadline was lost")?;
+    assert!(
+        deadline < Duration::from_secs(60) && deadline >= Duration::from_secs(55),
+        "the build clock was read after the grant: {deadline:?}"
+    );
     Ok(())
 }
 
@@ -593,6 +662,274 @@ async fn an_unknown_child_is_refused_naming_the_children_there_are() -> TestResu
     assert_eq!(
         refusal,
         "No RLM child matches \"no-such\"; the children are: a, b"
+    );
+    Ok(())
+}
+
+/// Dies with no hard stop: a child held in a tool ran past its work deadline while the host
+/// recorded it `Interrupted` and kept the slot live.
+#[tokio::test]
+async fn a_child_still_running_at_its_deadline_fails_with_deadline_class() -> TestResult {
+    let root = scratch::Scratch::new("yi-deadline-stop")?;
+    let store = support::memory_store("deadline-stop");
+    let family = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let timers = Arc::new(AtomicU64::new(0));
+    let timer_count = Arc::clone(&timers);
+    family.host.set_lease_clock(
+        Some(Arc::new(move || clock.load(Ordering::SeqCst))),
+        Some(Arc::new(move |_| {
+            timer_count.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    family.host.spawn(
+        "hold".to_owned(),
+        kwargs(&[("name", json!("stalled")), ("deadline_s", json!(5))]),
+    )?;
+    let mut executing = false;
+    for _ in 0..400 {
+        if family
+            .host
+            .children_view()
+            .iter()
+            .any(|view| view.update.activity == ChildActivity::Executing)
+        {
+            executing = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(executing, "the child never reached its held tool");
+    assert_eq!(timers.load(Ordering::SeqCst), 1, "the deadline was armed");
+    now.fetch_add(6_000, Ordering::SeqCst);
+    assert!(
+        family.host.expire().await.is_empty(),
+        "a deadline stop is not a repossession"
+    );
+    assert!(
+        family.reaches("stalled", "failed").await,
+        "the child never failed: {:?}",
+        family.state_of("stalled")
+    );
+    let views = family.host.children_view();
+    let view = views.first().ok_or("the record was reaped")?;
+    assert_eq!(
+        view.update.exit,
+        Some(ChildExit::Failed {
+            class: FailClass::Deadline
+        })
+    );
+    assert!(
+        view.update
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("deadline ended the run")),
+        "{:?}",
+        view.update.error
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_child_that_answers_before_its_deadline_still_completes() -> TestResult {
+    let (_root, family) = family("yi-deadline-complete")?;
+    family.host.spawn(
+        "work".to_owned(),
+        kwargs(&[("name", json!("quick")), ("deadline_s", json!(30))]),
+    )?;
+    assert!(family.reaches("quick", "finished").await);
+    let views = family.host.children_view();
+    assert_eq!(views[0].update.exit, Some(ChildExit::Completed));
+    Ok(())
+}
+
+/// Dies with an extension that arms no timer: the old deadline would hard-stop a child the
+/// parent has already extended.
+#[tokio::test]
+async fn a_parent_extension_moves_a_live_childs_deadline_and_journals_it() -> TestResult {
+    let root = scratch::Scratch::new("yi-extend-deadline")?;
+    let store = support::memory_store("extend-deadline");
+    let family = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    let now = Arc::new(AtomicU64::new(2_000_000));
+    let clock = Arc::clone(&now);
+    let timers = Arc::new(AtomicU64::new(0));
+    let timer_count = Arc::clone(&timers);
+    family.host.set_lease_clock(
+        Some(Arc::new(move || clock.load(Ordering::SeqCst))),
+        Some(Arc::new(move |_| {
+            timer_count.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    family.host.spawn(
+        "hold".to_owned(),
+        kwargs(&[("name", json!("extendible")), ("deadline_s", json!(5))]),
+    )?;
+    let mut reached = false;
+    for _ in 0..400 {
+        if family
+            .host
+            .children_view()
+            .iter()
+            .any(|view| view.update.activity == ChildActivity::Executing)
+        {
+            reached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(reached, "the child never reached its held tool");
+    let reply = family.host.extend("extendible", 10_000)?;
+    assert!(
+        reply["extended"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("sub-"))
+    );
+    assert_eq!(reply["previous_deadline_ms"], json!(2_005_000));
+    assert_eq!(reply["deadline_ms"], json!(2_015_000));
+    assert_eq!(timers.load(Ordering::SeqCst), 2);
+    assert_eq!(family.extensions().len(), 1);
+    now.fetch_add(6_000, Ordering::SeqCst);
+    assert!(family.host.expire().await.is_empty());
+    assert_eq!(
+        family.state_of("extendible").as_deref(),
+        Some("running"),
+        "the old deadline must not stop an extended child"
+    );
+    now.fetch_add(10_000, Ordering::SeqCst);
+    assert!(family.host.expire().await.is_empty());
+    assert!(family.reaches("extendible", "failed").await);
+    let views = family.host.children_view();
+    assert_eq!(
+        views[0].update.exit,
+        Some(ChildExit::Failed {
+            class: FailClass::Deadline
+        })
+    );
+    let ended = family.host.extend("extendible", 1_000).err();
+    assert!(
+        ended
+            .as_ref()
+            .is_some_and(|error| error.contains("already ended")),
+        "{ended:?}"
+    );
+    Ok(())
+}
+
+fn frozen_lease_clock(family: &support::Family) -> Arc<AtomicU64> {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    family
+        .host
+        .set_lease_clock(Some(Arc::new(move || clock.load(Ordering::SeqCst))), None);
+    now
+}
+
+#[tokio::test]
+async fn a_parent_cannot_extend_a_child_writing_its_last_word() -> TestResult {
+    let root = scratch::Scratch::new("yi-extend-last-word")?;
+    let store = support::memory_store("extend-last-word");
+    let family = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    let now = frozen_lease_clock(&family);
+    family.hold.arm("text_delta", 1);
+    family.host.spawn(
+        "hold".to_owned(),
+        kwargs(&[("name", json!("finishing")), ("deadline_s", json!(5))]),
+    )?;
+    assert!(
+        support::wait_until(4_500, || family.hold.reached()).await,
+        "the final answer never started"
+    );
+    let views = family.host.children_view();
+    let child = views.first().ok_or("the child disappeared")?;
+    let store = child.session.store().ok_or("the child has no transcript")?;
+    let entries =
+        yi_session::lock_session(&store).find_entries(&yi_session::EntryQuery::default())?;
+    assert!(entries.iter().any(|entry| matches!(entry, yi_types::entry::Entry::Message { message, .. } if message.plain_text().contains("[deadline] Time is up"))), "the held stream is not the forced final answer");
+    let refusal = family.host.extend("finishing", 10_000);
+    assert_eq!(
+        refusal,
+        Err("child \"finishing\" is writing its final answer and cannot be extended".to_owned())
+    );
+    assert!(
+        family.extensions().is_empty(),
+        "a refused extension was journaled"
+    );
+    now.store(1_005_000, Ordering::SeqCst);
+    assert!(family.host.expire().await.is_empty());
+    assert!(
+        family.reaches("finishing", "failed").await,
+        "the original deadline did not stop the child"
+    );
+    let views = family.host.children_view();
+    assert_eq!(
+        views.first().ok_or("the child disappeared")?.update.exit,
+        Some(ChildExit::Failed {
+            class: FailClass::Deadline
+        })
+    );
+    assert!(family.hold.release());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_extension_without_a_deadline_or_past_the_parent_bound_is_refused() -> TestResult {
+    let root = scratch::Scratch::new("yi-extend-refused")?;
+    let store = support::memory_store("extend-refused");
+    let family = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    family
+        .host
+        .spawn("hold".to_owned(), kwargs(&[("name", json!("undeadlined"))]))?;
+    let refused = family.host.extend("undeadlined", 5_000).err();
+    assert!(
+        refused
+            .as_ref()
+            .is_some_and(|error| error.contains("no deadline")),
+        "{refused:?}"
+    );
+    let root = scratch::Scratch::new("yi-extend-bound")?;
+    let store = support::memory_store("extend-bound");
+    let held = support::family(
+        root.to_path_buf(),
+        std::env::temp_dir(),
+        store,
+        Some("sleep 1000"),
+    );
+    frozen_lease_clock(&held);
+    held.host.spawn(
+        "hold".to_owned(),
+        kwargs(&[("name", json!("bounded")), ("deadline_s", json!(5))]),
+    )?;
+    held.host
+        .set_deadline(Instant::now().checked_add(Duration::from_secs(40)));
+    let error = held
+        .host
+        .extend("bounded", 10_000)
+        .err()
+        .ok_or("over-bound extension")?;
+    assert!(
+        error.contains("1015000") && error.contains("parent's bound is 1009"),
+        "both the asked and bound deadlines are named: {error}"
     );
     Ok(())
 }

@@ -286,7 +286,7 @@ impl SubagentHost {
         let family = std::sync::OnceLock::new();
         let clock = lease
             .deadline_ms
-            .map(|ends| std::time::Duration::from_millis(ends.saturating_sub(lease.granted_at)));
+            .map(|ends| std::time::Duration::from_millis(ends.saturating_sub(self.lease_now())));
         let child = (self.options.factory)(ChildBuild {
             model,
             thinking: Some(thinking),
@@ -307,7 +307,7 @@ impl SubagentHost {
         let bill = Some(std::sync::Arc::clone(&self.options.attribute));
         child.provider().settle_into(child.settle_hook(bill));
         if let Some(clock) = clock {
-            child.set_deadline(clock);
+            child.set_child_deadline(clock);
         }
         let root = cwd.unwrap_or(self.options.cwd.as_path());
         let store = match kept {

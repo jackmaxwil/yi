@@ -953,6 +953,10 @@ class Core:
         payload = {"target": _selector(target, "rlm_child_id"), "grace_ms": int(grace_s * 1000), "reason": reason}
         return (yield from self.host("rlm.revoke", payload, "HostRevokeReply"))
 
+    def extend(self, target, by_s):
+        payload = {"target": _selector(target, "rlm_child_id"), "by_ms": int(by_s * 1000)}
+        return (yield from self.host("rlm.extend", payload, "HostExtendReply"))
+
     def find_models(self, query, limit):
         """The kernel's `find_models`: the host's cut row, when it held matches back, is printed."""
         for name, value, kind in (("query", query, str), ("limit", limit, int)):

@@ -105,7 +105,7 @@ pub(super) fn place(
         flag("tokens", tokens.to_string());
     }
     if let Some(ends) = lease.deadline_ms {
-        let ms = ends.saturating_sub(lease.granted_at);
+        let ms = ends.saturating_sub(host.lease_now());
         flag("deadline", ms.div_ceil(1_000).max(1).to_string());
     }
     for glob in host.checker().scope_globs() {

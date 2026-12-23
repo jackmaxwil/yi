@@ -1,5 +1,7 @@
+pub use super::canonical::terminal_durability;
+use crate::lease::ParentClose;
 use crate::plan::PlanVersion;
-use crate::url::{Durability, Scheme, Url, UrlError};
+use crate::url::{Url, UrlError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -168,25 +170,6 @@ impl TodoState {
     }
 }
 
-/// Invariant: a terminal record may not name a referent that dies before it — never a live
-/// agent, and a kernel variable only in the plan owner's own namespace.
-pub fn terminal_durability(url: &Url, owner: &AgentId) -> Durability {
-    match url.scheme() {
-        Scheme::Agent => Durability::Ephemeral,
-        Scheme::Kernel => match url.path().split_once('/') {
-            Some((agent, _)) if agent != owner.as_str() => Durability::Ephemeral,
-            Some(_) | None => Durability::Durable,
-        },
-        Scheme::Local
-        | Scheme::Plan
-        | Scheme::History
-        | Scheme::Checkpoint
-        | Scheme::Mcp
-        | Scheme::User
-        | Scheme::External(_) => Durability::Durable,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Isolation {
@@ -244,10 +227,12 @@ pub struct SpawnSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<TokenBudget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall: Option<WallSpec>,
     /// Absent is the default, a terminate with the default grace (plan section 7.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_close: Option<crate::lease::ParentClose>,
+    pub parent_close: Option<ParentClose>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
