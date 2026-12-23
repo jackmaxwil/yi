@@ -12,7 +12,8 @@ ASSISTANTS = ("claude", "anthropic", "copilot", "cursor", "codex", "gemini", "de
 NAMED = re.compile(r"\b(" + "|".join(ASSISTANTS) + r")\b", re.I)
 # git's own trailer parser, not a regex over the body: the gate's first commit
 # named the trailer in its prose, which any line-matching pattern would flag.
-FORMAT = "%H%x00%s%x00%(trailers:only,unfold,separator=%x0b)%x1e"
+TRAILERS = "%(trailers:only,unfold,separator=%x0b)"
+FORMAT = f"%H%x00%s%x00{TRAILERS}%x1e"
 # The optimizer's run record is landed law (prompt-flywheel plan §8) and git
 # appends the sign-off itself; every other key is the drift this gate stops.
 TRAILER_OK = re.compile(r"^(Opt-(Run|Delta|Lever|Cases)|Signed-off-by)$", re.I)
