@@ -1,4 +1,6 @@
 ---
+version: 0.1585.0
+decisions: D923
 issue: Closes #3170
 cut: none crates/cli/src/shells/hosts.rs
 shares: #3135 its own lines there, one option and the line that starts the kept relay here; they merge cleanly
