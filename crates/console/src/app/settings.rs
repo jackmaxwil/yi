@@ -360,6 +360,11 @@ impl App {
             .cloned()
             .and_then(|models| serde_json::from_value(models).ok())
             .unwrap_or_default();
+        let asking: Vec<String> = reply
+            .pointer("/result/asking")
+            .cloned()
+            .and_then(|asking| serde_json::from_value(asking).ok())
+            .unwrap_or_default();
         if let Some(rows) = &rows {
             let side = rows.iter().find(|row| row.id == "console.autoSide");
             self.state.auto_side = side.and_then(|row| row.value.as_bool()).unwrap_or(true);
@@ -389,6 +394,9 @@ impl App {
                 settings.rows = Some(rows);
                 if !models.is_empty() {
                     settings.models = models;
+                }
+                if !saved {
+                    settings.asking = asking;
                 }
             }
             (None, None) => settings.status = Some("the daemon sent no settings".to_owned()),
@@ -571,6 +579,33 @@ mod tests {
         let row = crate::settings::Target::Row(cursor.ok_or("no theme.dark row")?);
         app.settings_press(&outbound, pane, row);
         Ok((app, chat, pane, outbound))
+    }
+
+    /// Dies with the daemon's list of slow providers dropped on arrival: the model search then
+    /// says nothing, and a full id typed for one saves as the fuzzy match instead.
+    #[test]
+    fn a_settings_reply_names_the_providers_still_asked() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut app, _chat, pane, outbound) = listing()?;
+        let rows = yi_types::settings::rows();
+        let read = json!({"result": {"rows": rows, "asking": ["slow", "slower"]}});
+        app.absorb_settings(pane, false, &read);
+        let asking = |app: &mut App| {
+            app.settings_pane(pane)
+                .map(|settings| settings.asking.clone())
+        };
+        let named = Some(vec!["slow".to_owned(), "slower".to_owned()]);
+        assert_eq!(asking(&mut app), named);
+        app.absorb_settings(pane, true, &json!({"result": {"rows": rows}}));
+        assert_eq!(
+            asking(&mut app),
+            named,
+            "a save's reply names none and clears none"
+        );
+        app.absorb_settings(pane, false, &json!({"result": {"rows": rows}}));
+        assert_eq!(asking(&mut app), Some(Vec::new()));
+        outbound.shutdown();
+        Ok(())
     }
 
     #[test]

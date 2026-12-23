@@ -524,17 +524,37 @@ fn picker(
         format!("  {}", "─".repeat(width.saturating_sub(4))),
         theme.dim_style(),
     ));
+    if !settings.asking.is_empty() {
+        let asking = settings.asking.join(", ");
+        let said = format!("  still asking {asking} · a full provider/id saves as typed");
+        out.push(Line::styled(clip(&said, width), theme.dim_style()));
+    }
+    let typed = search::typed(settings, query);
+    let above = usize::from(typed.is_some());
+    if let Some(id) = typed {
+        let (bar, base, fg) = if cursor == 0 {
+            let lit = Style::default().bg(theme.selection_bg());
+            (" ▌ ", lit, theme.accent)
+        } else {
+            ("   ", Style::default(), theme.text)
+        };
+        let spans = vec![
+            Span::styled(bar, base.fg(theme.accent)),
+            Span::styled(format!("{id} · as typed"), base.fg(fg)),
+        ];
+        out.push(full(spans, width, base));
+    }
     let found = search::hits(&settings.models, query);
     let (_, most) = yi_tui::popup::window(0, found.len());
     let room = most.min(visible.saturating_sub(out.len().saturating_add(5)).max(1));
-    let start = crate::panes::first_row(cursor, room);
+    let start = crate::panes::first_row(cursor.saturating_sub(above), room);
     let shown_rows = found.len().saturating_sub(start).min(room);
     let mark = Style::default()
         .fg(theme.warning)
         .add_modifier(Modifier::BOLD);
     for (at, route) in found.iter().enumerate().skip(start).take(shown_rows) {
         let hits = yi_tui::fuzzy::match_query(query, route).map_or_else(Vec::new, |m| m.indices);
-        let chosen = at == cursor;
+        let chosen = at.saturating_add(above) == cursor;
         let base = if chosen {
             Style::default().bg(theme.selection_bg())
         } else {

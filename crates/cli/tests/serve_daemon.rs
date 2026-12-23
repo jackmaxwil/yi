@@ -744,6 +744,29 @@ fn a_saved_default_reaches_the_next_session_and_a_refused_one_writes_nothing() -
     outcome
 }
 
+/// Dies with `request timed out: Settings(..)`: a settings read that asks a provider which
+/// accepts and never answers holds its reply past the console's 10 s deadline.
+#[test]
+fn a_settings_read_never_waits_on_a_provider() -> TestResult {
+    let dir = Scratch::new("yi-settings-silent")?;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}/v1", silent.local_addr()?);
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".yi"))?;
+    let config = json!({"providers": {"slowpoke": {"baseUrl": base, "apiKey": "test"}}});
+    std::fs::write(home.join(".yi/config.json"), config.to_string())?;
+    let (daemon, socket) = spawn_daemon_with(&dir, &home, &[])?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut client = DaemonClient::connect(&socket)?;
+    client.request("i1", "initialize", json!({"protocolVersion": 2}))?;
+    let asked = std::time::Instant::now();
+    let read = client.request("s1", "_yi/settings", json!({}))?;
+    let took = asked.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "took {took:?}");
+    assert_eq!(read["result"]["asking"], json!(["slowpoke"]), "{read}");
+    Ok(())
+}
+
 /// Saves sent in a burst land in the order they were sent, so the file holds the newest press.
 #[test]
 fn saved_defaults_land_in_the_order_they_were_sent() -> TestResult {

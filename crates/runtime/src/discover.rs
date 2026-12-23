@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -139,10 +140,36 @@ pub fn listed_models() -> Vec<Model> {
     available_models()
 }
 
-/// Every `provider/id` a model search may offer: the catalog's models whose provider has a key.
+static WARMING: AtomicBool = AtomicBool::new(false);
+
+/// Warm the discovery cache without blocking a caller that has a deadline; one at a time.
+pub fn warm_routes() {
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            WARMING.store(false, Ordering::Release);
+        }
+    }
+    if WARMING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _done = Done;
+    let _ = available_models();
+}
+
+/// The providers with a key whose model list is not cached, so a search cannot offer them.
+pub fn unlisted_providers() -> Vec<String> {
+    dynamic_provider_ids()
+        .filter(|id| !matches!(cached(id), Some(Ok(_))) && yi_ai::auth::has_credential(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every `provider/id` a settings read may offer: the catalog's models whose provider has a key,
+/// plus whatever discovery already cached. It never sends HTTP: the settings pane has a deadline.
 pub fn usable_routes() -> Vec<String> {
     let usable = crate::subagent::models::usable_models(
-        available_models(),
+        cached_models(&Catalog::shared()),
         None,
         yi_ai::auth::has_credential,
     );
@@ -157,16 +184,25 @@ pub fn pickable_models(current: &Model) -> Vec<Model> {
     )
 }
 
-/// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
-pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
-    let mut models = Catalog::shared_cached().models();
+/// `catalog` plus whatever discovery already cached; no provider is contacted.
+fn cached_models(catalog: &Catalog) -> Vec<Model> {
+    let mut models = catalog.models();
     for id in dynamic_provider_ids() {
         if let Some(Ok(discovered)) = cached(id) {
             models.extend(discovered.iter().cloned());
         }
     }
     models.retain(Model::show_in_picker);
-    crate::subagent::models::usable_models(models, Some(current), yi_ai::auth::has_credential)
+    models
+}
+
+/// Incident: the picker runs on the input thread; a cache miss must not send HTTP from it.
+pub fn pickable_models_cached(current: &Model) -> Vec<Model> {
+    crate::subagent::models::usable_models(
+        cached_models(&Catalog::shared_cached()),
+        Some(current),
+        yi_ai::auth::has_credential,
+    )
 }
 
 pub fn dynamic_model_count(id: &str) -> Result<usize, String> {
@@ -321,6 +357,21 @@ fn cached(id: &str) -> Option<Result<Arc<Vec<Model>>, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_model_stays_out_of_the_cached_list() -> Result<(), Box<dyn std::error::Error>> {
+        let bundled = Catalog::bundled().models().into_iter().next();
+        let mut hidden = bundled.ok_or("an empty catalog")?;
+        hidden.id = "kept-out".to_owned();
+        hidden.compat = serde_json::from_str(r#"{"codex": {"visibility": "hide"}}"#)?;
+        let catalog = Catalog::bundled().with_custom(&[hidden]);
+        assert!(
+            cached_models(&catalog)
+                .iter()
+                .all(|model| model.id != "kept-out")
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_failed_discovery_is_replayed_until_it_ages_out() {
