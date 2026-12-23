@@ -115,7 +115,11 @@ fn pressing_a_theme_puts_it_in_use_and_marks_its_row() -> Result<(), Box<dyn Err
 fn a_light_theme_cannot_be_put_in_use() -> Result<(), Box<dyn Error>> {
     let mut rt = window(yi)?;
     press(&mut rt, "themes-0.row.paper")?;
-    assert_eq!(tokens(&rt)?, Tokens::default());
+    let yi = Library::default()
+        .theme(&ThemeId::new("yi"))
+        .ok_or("no Yi Dark")?
+        .tokens();
+    assert_eq!(tokens(&rt)?, yi);
     Ok(())
 }
 

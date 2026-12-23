@@ -21,6 +21,7 @@ LITERAL = re.compile(
 ALLOWED = {
     "crates/ui/src/theme/scale.rs": "the theme defaults: every named value's Yi Dark colour",
     "crates/ui/src/theme/look.rs": "defines white and black, the constructors the defaults use",
+    "crates/ui/src/theme/wash/scenes.rs": "the sky themes' own colours: theme data, like the defaults",
     "crates/panes/src/web/pane/sample.rs": "a sample web page drawn in scenes, not the app's look",
     "crates/panes/src/report/pane/sample.rs": "a sample report page drawn in scenes, not the app's look",
     "crates/panes/src/remote/pane/sample.rs": "the remote desktop's own windows and words, not the app's look",
