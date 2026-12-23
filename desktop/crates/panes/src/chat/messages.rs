@@ -658,7 +658,7 @@ impl Frame<'_> {
         }
     }
 
-    fn notice(&self, words: &str) -> El {
+    pub(super) fn notice(&self, words: &str) -> El {
         text(words)
             .font(META)
             .color(colour(self.tokens.faint))
@@ -765,7 +765,6 @@ impl Frame<'_> {
                     .color(colour(self.tokens.faint)),
             );
         }
-        let mut why: Option<Why> = None;
         for (n, block) in said.blocks.iter().enumerate() {
             let at = (place.at, n);
             match block {
@@ -805,8 +804,10 @@ impl Frame<'_> {
                         out.extend(thinking(self.tokens, &key, words, took));
                         continue;
                     }
-                    if self.leads(said.blocks.get(n.saturating_add(1))) {
-                        why = Some(Why { words });
+                    let next = said.blocks.get(n.saturating_add(1));
+                    let leads = self.lean()
+                        && matches!(next, Some(Block::Call(id)) if self.transcript.tools.get(id.as_str()).is_some_and(tools::plain));
+                    if leads {
                         continue;
                     }
                     let id = CallId::new(format!("thought.{}.{n}", place.at));
@@ -831,15 +832,18 @@ impl Frame<'_> {
                         continue;
                     }
                     let children = spawned(self, Some(id.as_str()));
-                    let why = why.take();
+                    let led = n.checked_sub(1).and_then(|p| match said.blocks.get(p) {
+                        Some(Block::Thinking(words)) if self.lean() && !message.thinks(p, said.blocks.len()) && call.is_some_and(tools::plain) => Some(Why { words }),
+                        _ => None,
+                    });
                     // Named by its thought, which the run began with while it was still read.
-                    let at = (at.0, at.1.saturating_sub(usize::from(why.is_some())));
+                    let at = (at.0, at.1.saturating_sub(usize::from(led.is_some())));
                     if let (Some(work), Some(call)) = (work.as_deref_mut(), call) {
-                        work.call(self, message, at, (call, why), children);
+                        work.call(self, message, at, (call, led), children);
                         continue;
                     }
                     if let Some(call) = call {
-                        plan.call(self, (call, why), steps, out);
+                        plan.call(self, (call, led), steps, out);
                     }
                     if children.is_some() {
                         plan.hold();
@@ -861,15 +865,6 @@ impl Frame<'_> {
         if let Some(work) = work {
             work.land(self, live, out);
         }
-    }
-
-    /// Whether the thought before `next` is drawn on its row: a step with a row of its own kind.
-    fn leads(&self, next: Option<&Block>) -> bool {
-        let Some(Block::Call(id)) = next.filter(|_| self.lean()) else {
-            return false;
-        };
-        let call = self.transcript.tools.get(id.as_str());
-        call.is_some_and(tools::plain)
     }
 
     /// The keys of the reply the `answer` call of message `at` carries, and of its tap.

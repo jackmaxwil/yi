@@ -189,23 +189,17 @@ impl View {
 
 /// Which [`View`] is in force: compact on a Mac, collapsed on a phone, whose app says so.
 pub const VIEW: &str = "chat.view";
+const fn choice(label: &'static str, value: &'static str) -> Choice {
+    Choice {
+        label: Cow::Borrowed(label),
+        value: Cow::Borrowed(value),
+    }
+}
 const VIEWS: [Choice; 4] = [
-    Choice {
-        label: Cow::Borrowed("Collapsed"),
-        value: Cow::Borrowed("collapsed"),
-    },
-    Choice {
-        label: Cow::Borrowed("Compact"),
-        value: Cow::Borrowed("compact"),
-    },
-    Choice {
-        label: Cow::Borrowed("Reasoning"),
-        value: Cow::Borrowed("reasoning"),
-    },
-    Choice {
-        label: Cow::Borrowed("Verbose"),
-        value: Cow::Borrowed("verbose"),
-    },
+    choice("Collapsed", "collapsed"),
+    choice("Compact", "compact"),
+    choice("Reasoning", "reasoning"),
+    choice("Verbose", "verbose"),
 ];
 pub const VIEW_ROW: Setting = Setting {
     key: SettingKey::fixed(VIEW),
