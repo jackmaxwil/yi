@@ -704,32 +704,30 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         pane.state::<Chat>().is_some_and(|chat| chat.away),
     );
     let column = |child: El| row().w_full().justify_center().child(child);
+    let doc = col()
+        .key(format!("{key}.doc"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .on_at_bottom(move |win: &mut Win, at_tail| {
+            chat_mut(win, id, |chat| chat.away = !at_tail);
+        })
+        .child(column(
+            col()
+                .key(format!("{key}.chat-column"))
+                .w(WIDTH)
+                .px(SIDE)
+                .pt(16.0)
+                .pb(10.0)
+                .gap(10.0)
+                .children(blocks),
+        ));
     col()
         .key(key.clone())
         .w_full()
         .h_full()
-        .child(
-            col()
-                .key(format!("{key}.doc"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom(move |win: &mut Win, at_tail| {
-                    chat_mut(win, id, |chat| chat.away = !at_tail);
-                })
-                .child(column(
-                    col()
-                        .key(format!("{key}.chat-column"))
-                        .w(WIDTH)
-                        .px(SIDE)
-                        .pt(16.0)
-                        .pb(10.0)
-                        .gap(10.0)
-                        .children(blocks),
-                )),
-        )
-        .children(jump(tokens, &key, id, format!("{key}.doc"), away))
+        .child(jump(tokens, &key, id, format!("{key}.doc"), away, doc))
         .child(column(
             col()
                 .w(WIDTH)

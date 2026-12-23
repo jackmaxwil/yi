@@ -16,7 +16,9 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{
+    Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Shadow, Tx, col, el, row, spacer,
+};
 use yd_core::ids::{PaneId, SettingKey, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -31,6 +33,7 @@ use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::theme::look::{colour, stamp};
+use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
@@ -548,24 +551,42 @@ pub fn put_away(win: &Win, tx: &mut Tx) {
     }
 }
 
-/// The way back to the newest line once the reader scrolled away from it: a chip that
-/// scrolls `place` to its end and follows it again.
+/// `conversation`, scrolled as `place`, with the way back to its newest line floating on its foot
+/// once the reader scrolled `away`: a row of its own moved the text and the box as it came and went.
 pub(crate) fn jump(
     tokens: &Tokens,
     key: &str,
     id: PaneId,
     place: String,
     away: bool,
-) -> Option<El> {
-    away.then(|| {
+    conversation: El,
+) -> El {
+    let back = away.then(|| {
         let chip = chip(tokens, Chip::Plain, labels::JUMP_TO_LATEST, None, false)
             .key(format!("{key}.jump"))
+            .fill(colour(POPOVER.of(tokens)))
+            .box_shadow(Shadow {
+                spread: 1.0,
+                color: colour(RING_MENU.of(tokens)),
+                ..Shadow::default()
+            })
             .on_press(move |win: &mut Win, tx: &mut Tx| {
                 tx.scroll_to_bottom(place.clone());
                 chat_mut(win, id, |chat| chat.away = false);
             });
-        row().w_full().justify_center().child(chip)
-    })
+        row()
+            .key(format!("{key}.back"))
+            .pin(Some(0.0), None, Some(0.0), Some(6.0))
+            .justify_center()
+            .child(chip)
+    });
+    col()
+        .key(format!("{key}.read"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(conversation)
+        .children(back)
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
@@ -718,7 +739,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         conversation = conversation
             .on_press(move |win: &mut Win| chat_mut(win, id, |chat| chat.revealed = None));
     }
-    let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
+    let away = chat.is_some_and(|chat| chat.away);
+    let conversation = jump(tokens, &key, id, follow, away, conversation);
     // A far host that has not answered is shown read only: nothing typed or chosen here
     // could be sent, and none is kept to send later.
     let offline = model.wire.offline();
@@ -780,7 +802,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(thread.map(|thread| hold(&key, id, thread)))
         .children(head)
         .child(conversation)
-        .children(jump)
         .child(
             reading(col())
                 .pb(6.0)
