@@ -49,9 +49,7 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
-    pub relay: Option<String>,
-    /// Where this server keeps a `yi relay` of its own, when it keeps one.
-    pub relay_listen: Option<String>,
+    pub relay: Option<crate::relay::Waits>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a
@@ -943,7 +941,6 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             .image
             .pin(&supervisor.options.socket, !adopt);
         let mut served = handover::Served::new(listener, ledger_writer);
-        let _relay = (supervisor.options.relay_listen.clone()).map(crate::relay::keep);
         supervisor.peers = peer::Peers::start(&supervisor.options, &served.next_client, &input_tx);
         if !handover::adopt(&mut supervisor, &mut input_rx, adopt).await {
             return 1;
@@ -1059,7 +1056,6 @@ mod tests {
                 adopt: false,
                 upgrade_when_stale: false,
                 relay: None,
-                relay_listen: None,
             },
             ledger,
             workers: HashMap::new(),

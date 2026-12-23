@@ -415,7 +415,7 @@ pub fn run_serve_command(args: &Args) -> i32 {
     };
     let socket = daemon_socket(args);
     let worker_args = serve_flags(args);
-    let relay_listen = crate::shells::hosts::relay_listen();
+    let listen = crate::shells::hosts::relay_listen();
     yi_acp::daemon::run_daemon(
         yi_acp::daemon::DaemonOptions {
             socket,
@@ -426,10 +426,12 @@ pub fn run_serve_command(args: &Args) -> i32 {
             adopt: args.adopt,
             upgrade_when_stale: crate::update::runs_installed(),
             relay: (args.flags.iter().any(|flag| flag == "relay")
-                || relay_listen.is_some()
+                || listen.is_some()
                 || has_paired())
-            .then(crate::shells::hosts::relay_url),
-            relay_listen,
+            .then(|| yi_acp::relay::Waits {
+                url: crate::shells::hosts::relay_url(),
+                listen,
+            }),
         },
         runtime,
     )
