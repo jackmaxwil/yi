@@ -437,7 +437,7 @@ impl PlanEngine {
         was: &VerificationToken,
         detail: String,
         effect: Option<&EffectId>,
-    ) -> Result<(), PlanOpError> {
+    ) -> Result<PlanOpError, PlanOpError> {
         let mut args = json!({"label": was.todo, "token": was});
         if let Some(effect) = effect {
             args["effect_id"] = json!(effect);
@@ -456,12 +456,16 @@ impl PlanEngine {
         record.record.todo = Some(was.todo.clone());
         record.record.extra.insert(
             "refusal".to_owned(),
-            json!({"code": "stale", "detail": detail}),
+            json!({"code": "stale", "detail": &detail}),
         );
         let committed = self.commit(txn, record)?;
         self.store.checkpoint_family(&txn.state)?;
         self.emit(&committed);
-        Ok(())
+        Ok(PlanOpError::Stale {
+            label: was.todo.clone(),
+            token: Box::new(was.clone()),
+            moved: detail,
+        })
     }
 
     /// Two `done` calls may overlap by design (step 3 releases the lease), so the done path
@@ -550,6 +554,7 @@ impl PlanEngine {
                 None => Err(PlanOpError::Stale {
                     label: label.clone(),
                     token: Box::new(prepared.token.clone()),
+                    moved: "another call already settled this verification as stale".to_owned(),
                 }),
             };
         }
@@ -572,11 +577,7 @@ impl PlanEngine {
                 Err(error) => error.to_string(),
             };
             let (id, was) = (&prepared.id, &prepared.token);
-            self.record_stale(&mut txn, id, was, detail, Some(&prepared.effect))?;
-            return Err(PlanOpError::Stale {
-                label: label.clone(),
-                token: Box::new(prepared.token.clone()),
-            });
+            return Err(self.record_stale(&mut txn, id, was, detail, Some(&prepared.effect))?);
         }
         if verdict.outcome == ContractOutcome::Pass {
             txn.resolution = Some(Resolution::VerifiedDone);

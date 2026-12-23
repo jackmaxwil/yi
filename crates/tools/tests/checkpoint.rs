@@ -335,15 +335,25 @@ mod deadline {
     /// A git ahead of the real one on PATH, slow only for `add`. nextest gives each test its own
     /// process, so it reaches no other test.
     fn slow_add(dir: &Scratch) -> Result<(), Box<dyn Error>> {
+        let marker = dir.join("slow");
+        shimmed(
+            dir,
+            &format!(
+                "if [ -e '{}' ]; then case \"$*\" in *' add '*) touch \"$GIT_INDEX_FILE.lock\"; sleep 30;; esac; fi",
+                marker.display()
+            ),
+        )
+    }
+
+    /// `before` runs ahead of every git, with the real one in `$real` and git's own arguments.
+    fn shimmed(dir: &Scratch, before: &str) -> Result<(), Box<dyn Error>> {
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::var_os("PATH").ok_or("no PATH")?;
         let real = (std::env::split_paths(&path).map(|dir| dir.join("git")))
             .find(|candidate| candidate.is_file())
             .ok_or("no git on PATH")?;
-        let marker = dir.join("slow");
         let body = format!(
-            "#!/bin/sh\nif [ -e '{}' ]; then case \"$*\" in *' add '*) touch \"$GIT_INDEX_FILE.lock\"; sleep 30;; esac; fi\nexec '{}' \"$@\"\n",
-            marker.display(),
+            "#!/bin/sh\nreal='{}'\n{before}\nexec \"$real\" \"$@\"\n",
             real.display()
         );
         let shim = dir.join("git");
@@ -485,6 +495,45 @@ mod deadline {
         let checkpoints = Checkpoints::open(&root.join("store"), &project)?;
         let bound = checkpoints.capture_within(Duration::from_secs(30))?;
         assert_eq!(bound, checkpoints.capture()?);
+        Ok(())
+    }
+
+    /// Dies with the drop refused once a journal grew past what was staged, and with the tree
+    /// read from the index a turn's own capture stages into, which puts the plan store back.
+    #[test]
+    fn a_turn_capture_between_the_drop_and_the_tree_puts_nothing_back() -> Result<(), Box<dyn Error>>
+    {
+        let (root, shim) = (
+            Scratch::new("yi-capture-excluding")?,
+            Scratch::new("yi-capture-shim4")?,
+        );
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".yi/plans"))?;
+        std::fs::write(project.join("a.txt"), "a\n")?;
+        let bare = Checkpoints::open(&root.join("bare"), &project)?.capture()?;
+        let ops = project.join(".yi/plans/ops.jsonl");
+        std::fs::write(&ops, "init\n")?;
+        let store = root.join("store");
+        let checkpoints = Checkpoints::open(&store, &project)?;
+        assert_ne!(checkpoints.capture()?, bare, "a turn's tree has the plans");
+        let repo = store_dir(&store)?;
+        let shared = repo.join(index_name(&repo)?);
+        shimmed(
+            &shim,
+            &format!(
+                "case \"$*\" in *' rm '*) echo grew >> '{}'; \"$real\" \"$@\" || exit; \
+                 GIT_INDEX_FILE='{}' exec \"$real\" --git-dir '{}' --work-tree . add --all -- . ;; esac",
+                ops.display(),
+                shared.display(),
+                repo.display()
+            ),
+        )?;
+        let tree = checkpoints.capture_excluding(&[std::path::Path::new(".yi/plans")])?;
+        assert_eq!(tree, bare, "the plan store came back into the tree");
+        assert!(std::fs::read_to_string(&ops)?.contains("grew"));
+        let indexes = (std::fs::read_dir(&repo)?.flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("index-"));
+        assert_eq!(indexes.count(), 1, "the capture's own index is gone");
         Ok(())
     }
 }
