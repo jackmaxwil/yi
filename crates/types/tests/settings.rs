@@ -219,7 +219,7 @@ fn leaves() -> Vec<String> {
             }),
         ),
         ("mail", fields!(MailConfig { hop_limit })),
-        ("relay", fields!(RelayConfig { url })),
+        ("relay", fields!(RelayConfig { url, listen })),
         ("memory", fields!(MemoryConfig { import_claude })),
         (
             "rewrite",

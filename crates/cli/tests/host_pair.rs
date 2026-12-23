@@ -91,6 +91,98 @@ fn a_host_with_a_paired_device_waits_at_the_relay_without_the_flag() -> Result<(
     Ok(())
 }
 
+/// Dies when status is silent about a kept relay whose connections open and then answer nothing.
+#[test]
+fn status_names_a_kept_relay_that_answers_no_other_device() -> Result<(), Box<dyn Error>> {
+    let flags = ["--model", "faux/faux-1"];
+    let (_scratch, home, _daemon, socket) = unreachable("yh-n", None, &flags)?;
+    let mute = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let at = mute.local_addr()?;
+    let config = format!(r#"{{"relay": {{"url": "127.0.0.1:9", "listen": "{at}"}}}}"#);
+    std::fs::write(home.join(".yi/config.json"), config)?;
+    std::thread::spawn(move || mute.incoming().for_each(drop));
+    let said = run(&home, &["daemon", "status", "--socket", &socket])?;
+    assert!(
+        said.contains(&format!("\nrelay: no answer at {at}")),
+        "{said}"
+    );
+    Ok(())
+}
+
+/// Joins the relay at `at` as a host nobody will meet, once it answers; `None` while it does not.
+fn waiting_host(at: &str) -> Option<std::net::TcpStream> {
+    use std::io::{Read, Write};
+    let mut peer = std::net::TcpStream::connect(at).ok()?;
+    let within = Some(std::time::Duration::from_secs(5));
+    peer.set_read_timeout(within).ok()?;
+    peer.write_all(b"YI-RELAY 1 peer connect ab\n").ok()?;
+    let mut said = String::new();
+    peer.read_to_string(&mut said).ok()?;
+    said.starts_with("refused no host is waiting")
+        .then_some(())?;
+    let mut host = std::net::TcpStream::connect(at).ok()?;
+    host.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .ok()?;
+    host.write_all(b"YI-RELAY 1 host connect ab\n").ok()?;
+    Some(host)
+}
+
+/// Incident: a relay started before an update kept the replaced file, and the macOS firewall took
+/// a phone's connections to it and dropped their bytes. The server that kept it was busy and old.
+#[test]
+fn a_server_keeps_its_relay_on_the_installed_file_and_takes_it_down_with_itself()
+-> Result<(), Box<dyn Error>> {
+    use std::io::Read;
+    let short = Scratch::new("yh-k")?;
+    let home = short.join("home");
+    std::fs::create_dir_all(home.join(".yi"))?;
+    let at = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .to_string();
+    let config = format!(r#"{{"relay": {{"url": "{at}", "listen": "{at}"}}}}"#);
+    std::fs::write(home.join(".yi/config.json"), config)?;
+    let (installed, update) = (short.join("yi"), short.join("yi.new"));
+    for copy in [&installed, &update] {
+        std::fs::copy(yi_command(&home).get_program(), copy)?;
+    }
+    let command = crate::yi_bin::yi_command_at(&installed, &home);
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_from(command, &short, &home, &flags)?;
+    let mut daemon = crate::reaped::Reaped(daemon);
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut held = None;
+    let answers = |held: &mut Option<std::net::TcpStream>| {
+        crate::serve_daemon::wait_until(soon(), || {
+            *held = waiting_host(&at);
+            Ok(held.is_some())
+        })
+    };
+    answers(&mut held).map_err(|_| "no relay without a hand-run one")?;
+    let status = [
+        "daemon",
+        "status",
+        "--socket",
+        &socket.display().to_string(),
+    ]
+    .map(str::to_owned);
+    let waits = || {
+        let said = yi_command(&home).args(&status).output()?;
+        Ok(text(&said).contains("relay: waiting at"))
+    };
+    crate::serve_daemon::wait_until(soon(), waits).map_err(|_| "it never dialed its own relay")?;
+    std::fs::rename(&update, &installed)?;
+    let mut before = held.take().ok_or("no connection to the first relay")?;
+    let cut = || Ok(matches!(before.read(&mut [0u8; 64]), Ok(0)));
+    crate::serve_daemon::wait_until(soon(), cut)
+        .map_err(|_| "the relay kept running the replaced file")?;
+    answers(&mut held).map_err(|_| "no relay came back on the new file")?;
+    assert!(daemon.0.try_wait()?.is_none(), "the server went with it");
+    daemon.0.kill()?;
+    let gone = || Ok(std::net::TcpStream::connect(&at).is_err());
+    crate::serve_daemon::wait_until(soon(), gone).map_err(|_| "a killed server left its relay")?;
+    Ok(())
+}
+
 /// `yi host pair` with `link` pasted at its prompt, as a person copies it from the host.
 fn pasted(home: &std::path::Path, link: &str) -> Result<String, Box<dyn Error>> {
     use std::io::Write;

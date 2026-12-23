@@ -19,7 +19,8 @@ argv), `yi host forget <name>`, `yi host connect <name>` (stdin and stdout to th
 daemon, as `ssh <host> yi attach`).
 The relay: `yi relay [address:port]` (default `0.0.0.0:7421`) joins a host and a laptop that
 name the same rendezvous id, holds no keys and stores nothing; ops runs it, not the model.
-Config: `relay.url` (`host:port`, both sides), `hosts.<name>.noiseKey` (written by `yi host pair`).
+Config: `relay.url` (`host:port`, both sides), `relay.listen` (`address:port`, unset by default:
+the server on this machine keeps its own relay there and waits at `relay.url`, no `--relay` needed), `hosts.<name>.noiseKey` (written by `yi host pair`).
 Keys: `~/.yi/keys/daemon.json` and `~/.yi/keys/client.json`, mode 0600; the host's list of
 paired laptops is `~/.yi/paired.json`.
 
@@ -50,6 +51,11 @@ paired laptops is `~/.yi/paired.json`.
   never paired it. Pair again with a fresh code.
 - "cannot reach the relay at <address>": the built-in relay, `relay.example.invalid:7421`, resolves
   only on the home network until the public name is deployed. Set `relay.url` on both sides.
+- "no answer at <address>, where a phone or laptop asks": `yi daemon status` asked the relay this
+  machine keeps the way another device does, and the line was held. The connection opens, so a
+  port check passes; a firewall is dropping the bytes. The user lets the named `yi` file through
+  it. A relay started by hand before an update does this on macOS: the firewall cannot match a
+  replaced file. Stop it and set `relay.listen`, which moves to the new file within seconds.
 - "refused N connections from <address> are open (limit per_address N)", "no bytes either way for
   900 s (limit idle 900 s)", "pairing passed 16384 bytes (limit pairing_bytes 16384)": a relay limit
   tripped and is named; the relay's own log says the same. Close stray connections, or reconnect.

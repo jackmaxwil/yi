@@ -55,7 +55,8 @@ impl Peers {
         next: &Arc<AtomicU64>,
         input: &mpsc::UnboundedSender<Input>,
     ) -> Option<Self> {
-        let url = options.relay.clone()?;
+        let relay::Waits { url, listen } = options.relay.clone()?;
+        let _kept = listen.map(relay::keep);
         let peers = Self {
             row: Arc::new(Mutex::new(format!("connecting to {url}"))),
             url,

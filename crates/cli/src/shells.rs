@@ -417,6 +417,7 @@ pub fn run_serve_command(args: &Args) -> i32 {
     };
     let socket = daemon_socket(args);
     let worker_args = serve_flags(args);
+    let listen = crate::shells::hosts::relay_config().listen;
     yi_acp::daemon::run_daemon(
         yi_acp::daemon::DaemonOptions {
             socket,
@@ -426,8 +427,13 @@ pub fn run_serve_command(args: &Args) -> i32 {
             session_dir: crate::default_session_dir(args),
             adopt: args.adopt,
             upgrade_when_stale: crate::update::runs_installed(),
-            relay: (args.flags.iter().any(|flag| flag == "relay") || has_paired())
-                .then(crate::shells::hosts::relay_url),
+            relay: (args.flags.iter().any(|flag| flag == "relay")
+                || listen.is_some()
+                || has_paired())
+            .then(|| yi_acp::relay::Waits {
+                url: crate::shells::hosts::relay_url(),
+                listen,
+            }),
         },
         runtime,
     )
@@ -657,7 +663,7 @@ fn native_assist(args: &Args) -> Option<(yi_tui::assist::AssistSettings, std::pa
 /// `yi console` — the workspace shell, an ACP client over the serve daemon.
 #[cfg(feature = "tui")]
 pub fn run_console_command(args: &Args) -> i32 {
-    let console = config().console.clone().unwrap_or_default();
+    let console = crate::config().console.clone().unwrap_or_default();
     // A headless drive keeps the title off unless the config asks, so its frames hold still.
     let title = if console.title_intro.unwrap_or(!args.headless) {
         let seed = yi_console::model::now_ms();

@@ -50,7 +50,7 @@ pub struct DaemonOptions {
     /// The server runs the installed binary, so a client connecting after that file was replaced
     /// starts a handover onto it; a development build upgrades only when asked.
     pub upgrade_when_stale: bool,
-    pub relay: Option<String>,
+    pub relay: Option<crate::relay::Waits>,
 }
 
 /// Invariant: a worker is served only when the daemon named in the variable is its parent; a

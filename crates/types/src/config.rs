@@ -663,10 +663,12 @@ pub struct HostConfig {
 }
 
 /// `relay.url`: the `host:port` of the `yi relay` both a paired host and its laptop dial.
+/// `relay.listen`: the `address:port` this machine's own server keeps a `yi relay` at.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelayConfig {
     pub url: Option<String>,
+    pub listen: Option<String>,
 }
 
 /// `spend.alertTokens`, `spend.alertUsd` (a session and its children) and `spend.dayAlertUsd`

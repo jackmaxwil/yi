@@ -15,10 +15,25 @@ use crate::Args;
 /// How long `yi host pair` waits for the relay to join it to a host that has not yet dialed.
 const FIND: Duration = Duration::from_secs(30);
 
+pub(crate) fn relay_config() -> yi_types::config::RelayConfig {
+    crate::config().relay.clone().unwrap_or_default()
+}
+
 pub(crate) fn relay_url() -> String {
-    let config = crate::config();
-    let url = config.relay.as_ref().and_then(|relay| relay.url.clone());
+    let url = relay_config().url;
     url.unwrap_or_else(|| relay::DEFAULT.to_owned())
+}
+
+/// The server's own row, then why the relay this machine keeps answers no other device.
+fn status(row: &serde_json::Value) -> String {
+    let row = format!("relay: {}", row.as_str().unwrap_or_default());
+    match relay_config()
+        .listen
+        .map(|listen| block_on(async { relay::answers(&listen).await }))
+    {
+        Some(Err(why)) => format!("{row}\nrelay: {why}"),
+        _ => row,
+    }
 }
 
 fn words(args: &Args) -> Vec<&str> {
@@ -73,7 +88,7 @@ pub fn run_daemon(args: &Args) -> i32 {
         ["pair", "code"] => report(show_code(args)),
         ["status"] => report(
             crate::worker::ask(&super::daemon_socket(args), STATUS, Duration::from_secs(5))
-                .map(|row| format!("relay: {}", row.as_str().unwrap_or_default())),
+                .map(|row| status(&row)),
         ),
         ["unpair", name] => report(match pair::unpair(crate::home(), name) {
             Ok(true) => Ok(format!(
@@ -134,10 +149,13 @@ pub fn run_relay(args: &Args) -> i32 {
             limits.idle.as_secs(),
             limits.pairing_bytes
         );
-        relay::serve(listener, limits)
-            .await
-            .map(|()| String::new())
-            .map_err(|error| format!("the relay stopped: {error}"))
+        tokio::select! {
+            ended = relay::serve(listener, limits) => {
+                ended.map_err(|error| format!("the relay stopped: {error}"))?;
+            }
+            () = relay::orphaned() => {}
+        }
+        Ok(String::new())
     }))
 }
 
