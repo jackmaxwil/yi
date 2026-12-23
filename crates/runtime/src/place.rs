@@ -476,7 +476,7 @@ impl Place {
         if self
             .broker
             .as_ref()
-            .is_some_and(|broker| broker.mode() == yi_permission::PermissionMode::Yolo)
+            .is_some_and(|broker| broker.mode().runs_open())
         {
             return Ok(());
         }

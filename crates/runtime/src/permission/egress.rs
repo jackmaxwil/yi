@@ -115,12 +115,12 @@ impl PermissionBroker {
             .lock_rules()
             .decision_for(RuleKind::Command, &canonical)
             == Some(RuleDecision::Allow);
-        let yolo = self.mode() == PermissionMode::Yolo;
+        let open = self.mode().runs_open();
         let auto_public = self.mode() == PermissionMode::Auto && public_domain(domain);
-        let by = match (seeded, named || kept, yolo, auto_public) {
+        let by = match (seeded, named || kept, open, auto_public) {
             (true, _, _, _) => "seed",
             (_, true, _, _) => "rule",
-            (_, _, true, _) => "yolo",
+            (_, _, true, _) => crate::gate::mode_label(self.mode()),
             (_, _, _, true) => "auto",
             _ => return false,
         };

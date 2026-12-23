@@ -93,6 +93,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "no-deltas", value: None, summary: "with ask --json: drop the per-token message_update lines" },
     Flag { name: "no-tools", value: None, summary: "with ask: offer the model no tools" },
     Flag { name: "yolo", value: None, summary: "run without permission prompts" },
+    Flag { name: "noclip", value: None, summary: "no prompts, no sandbox; stops mistakes like deleting home, not a security boundary" },
     Flag { name: "auto", value: None, summary: "let the policy judge each call (the default)" },
     Flag { name: "confirm", value: None, summary: "ask before every write or command" },
     Flag { name: "allow-write", value: Some("dir"), summary: "let the sandbox write dir too; repeatable" },

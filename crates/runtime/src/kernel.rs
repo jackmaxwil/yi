@@ -203,14 +203,14 @@ impl KernelService {
         let Some(mut profile) = self.options.sandbox.clone() else {
             return Ok(None);
         };
-        if let Some((broker, _)) = &self.holder {
-            profile.network = yi_permission::network_policy(broker.mode());
+        if let Some((broker, wall)) = &self.holder {
+            profile.network = broker.held_network(wall);
         }
-        let ask = self
+        let fenced = self
             .holder
             .as_ref()
-            .is_none_or(|(broker, _)| broker.mode() == yi_permission::PermissionMode::Ask);
-        if ask && let Some(fence) = &self.fence {
+            .is_none_or(|(broker, _)| broker.mode() != yi_permission::PermissionMode::Auto);
+        if fenced && let Some(fence) = &self.fence {
             fence(&mut profile)?;
         }
         Ok(Some(profile))

@@ -214,16 +214,14 @@ pub fn serve_flags(args: &Args) -> Vec<String> {
         flags.push("--session-dir".to_owned());
         flags.push(dir.clone());
     }
-    if args.mode_pinned {
-        flags.push(
-            match args.mode {
-                yi_runtime::PermissionMode::Yolo => "--yolo",
-                yi_runtime::PermissionMode::Auto => "--auto",
-                yi_runtime::PermissionMode::Ask => "--confirm",
-            }
-            .to_owned(),
-        );
-    }
+    let mode = match args.mode {
+        yi_runtime::PermissionMode::Yolo => Some("--yolo"),
+        yi_runtime::PermissionMode::Auto => Some("--auto"),
+        yi_runtime::PermissionMode::Ask => Some("--confirm"),
+        // The console sets it on each session it opens; as a daemon flag it would reach every later one.
+        yi_runtime::PermissionMode::NoClip => None,
+    };
+    flags.extend(mode.filter(|_| args.mode_pinned).map(str::to_owned));
     flags
 }
 
@@ -409,6 +407,10 @@ fn has_paired() -> bool {
 }
 
 pub fn run_serve_command(args: &Args) -> i32 {
+    if args.mode_pinned && args.mode == yi_runtime::PermissionMode::NoClip {
+        eprintln!("error: --noclip is for one session; start it there with /permissions noclip");
+        return 2;
+    }
     let runtime = match crate::current_thread() {
         Ok(runtime) => runtime,
         Err(code) => return code,

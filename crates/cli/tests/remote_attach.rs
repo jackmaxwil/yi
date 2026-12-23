@@ -27,9 +27,14 @@ struct Attached {
 
 impl Attached {
     fn spawn(home: &Path, socket: &Path) -> Result<Self, Box<dyn Error>> {
+        Self::spawn_with(home, socket, &[])
+    }
+
+    fn spawn_with(home: &Path, socket: &Path, flags: &[&str]) -> Result<Self, Box<dyn Error>> {
         let stderr = socket.with_extension(format!("attach-{}.err", std::process::id()));
         let mut child = yi_command(home)
             .args(["attach", "--socket", &socket.display().to_string()])
+            .args(flags)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(
@@ -129,6 +134,39 @@ impl Drop for Attached {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Dies with `--noclip` outliving its run: the daemon it starts gave the mode to every later
+/// session on the machine, and wrote it down for the next daemon to take up.
+#[test]
+fn a_daemon_a_noclip_run_starts_never_starts_in_noclip() -> TestResult {
+    let dir = Scratch::new("yi-attach-noclip")?;
+    let home = dir.home()?;
+    let socket = dir.join("d.sock");
+    let flags = ["--noclip", "--model", "faux/faux-1"];
+    let mut client = Attached::spawn_with(&home, &socket, &flags)?;
+    let new = client.request(
+        "new",
+        "session/new",
+        json!({"cwd": dir.display().to_string()}),
+    );
+    let recorded = std::fs::read_to_string(socket.with_extension("invocation"));
+    client.request("s", "_yi/shutdown", json!({}))?;
+    let (new, recorded) = (new?, recorded?);
+    assert!(recorded.contains("faux/faux-1"), "{recorded:?}");
+    assert!(!recorded.contains("noclip"), "{recorded:?}");
+    let mut options = new["result"]["configOptions"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let mode = options.find(|option| option["configId"] == "mode");
+    assert_eq!(mode.ok_or("no mode")?["currentValue"], "auto", "{new}");
+    let serve = (yi_command(&home).args(["serve", "--noclip", "--socket"]))
+        .arg(&socket)
+        .output()?;
+    let said = String::from_utf8_lossy(&serve.stderr);
+    assert_eq!(serve.status.code(), Some(2), "{said}");
+    Ok(())
 }
 
 fn new_session(client: &mut Attached, root: &Path) -> Result<String, Box<dyn Error>> {

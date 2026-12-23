@@ -1133,7 +1133,7 @@ fn one_client_lends_a_session_and_no_other_takes_or_strips_its_tools() -> TestRe
 }
 
 /// Dies with a session that lends nothing answered off the bytes recorded before lending
-/// existed (crates/types/tests/fixtures/acp/methods at e90d332b6), the session id aside.
+/// existed (crates/types/tests/fixtures/acp/methods at e90d332b6), but for its id and noclip.
 #[test]
 fn a_session_that_lends_nothing_is_answered_as_recorded_before() -> TestResult {
     let dir = scratch("plain")?;
@@ -1151,7 +1151,13 @@ fn a_session_that_lends_nothing_is_answered_as_recorded_before() -> TestResult {
     let frames = worker.until(|frame| frame["id"] == "r2" && frame.get("method").is_none())?;
     let answer = frames.last().ok_or("no reply")?;
     let id = session_id(answer)?;
-    let recorded = recorded.replace("01a22be3-5766-78a5-8871-d142132c58d9", &id);
+    let yolo = r#"{"value":"yolo","name":"yolo"}"#;
+    let recorded = recorded
+        .replace("01a22be3-5766-78a5-8871-d142132c58d9", &id)
+        .replace(
+            yolo,
+            &format!(r#"{yolo},{{"value":"noclip","name":"noclip"}}"#),
+        );
     assert_eq!(answer.to_string(), recorded);
     Ok(())
 }

@@ -341,7 +341,7 @@ impl AcpState {
                 let mode = yi_runtime::slash::parse_mode(value).map_err(|_| {
                     (
                         INVALID_PARAMS,
-                        format!("unknown mode {value}; use ask|auto|yolo"),
+                        format!("unknown mode {value}; use ask|auto|yolo|noclip"),
                     )
                 })?;
                 handle

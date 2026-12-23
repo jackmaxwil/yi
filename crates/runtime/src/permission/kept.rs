@@ -33,6 +33,7 @@ impl PermissionBroker {
                 self.prompts_close_on_settle.load(Ordering::Relaxed),
             ),
             walled: self.walled || !wall.is_empty(),
+            folder: Some(cwd.to_path_buf()),
             ..Self::new(
                 self.mode(),
                 self.cwd.clone(),
@@ -133,14 +134,25 @@ impl PermissionBroker {
         self.mode() != crate::PermissionMode::Yolo && self.walled && self.sandbox.is_some()
     }
 
+    /// Noclip drops the sandbox only from a holder nothing narrows.
     pub(crate) fn contains(&self) -> bool {
-        self.sandbox.is_some() && self.mode() != crate::PermissionMode::Yolo
+        self.sandbox.is_some() && (!self.mode().runs_open() || self.is_noclip() && self.held())
+    }
+
+    fn held(&self) -> bool {
+        self.walled || self.launched || self.holds_scope()
+    }
+
+    /// The mode's network, but in noclip a `deny_url` leaves only the proxy, which reads it.
+    pub(crate) fn held_network(&self, wall: &crate::wall::Wall) -> yi_permission::NetworkPolicy {
+        match self.is_noclip() && wall.walls_network() {
+            true => yi_permission::NetworkPolicy::Off,
+            false => yi_permission::network_policy(self.mode()),
+        }
     }
 
     pub(super) fn kept_inside(&self) -> bool {
-        self.mode() != crate::PermissionMode::Yolo
-            && (self.walled || self.launched || self.holds_scope())
-            && self.contains()
+        self.mode() != crate::PermissionMode::Yolo && self.held() && self.contains()
     }
 
     pub(crate) fn holds_scope(&self) -> bool {

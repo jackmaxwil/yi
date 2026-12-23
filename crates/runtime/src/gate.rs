@@ -44,7 +44,7 @@ impl Report {
                     Decision::Allow { .. } | Decision::Contain { .. }
                 )
             }
-            PermissionMode::Ask | PermissionMode::Yolo => matches!(
+            PermissionMode::Ask | PermissionMode::Yolo | PermissionMode::NoClip => matches!(
                 self.decision,
                 Decision::Allow { .. } | Decision::Contain { .. }
             ),
@@ -91,6 +91,9 @@ pub fn policy_label(mode: PermissionMode) -> &'static str {
         }
         PermissionMode::Yolo => {
             "approval=never filesystem=unconfined network=open deny=configuration"
+        }
+        PermissionMode::NoClip => {
+            "approval=never filesystem=unconfined network=open deny=home,credentials,protected,walls,configuration"
         }
     }
 }
@@ -234,6 +237,7 @@ pub fn mode_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Ask => "ask",
         PermissionMode::Auto => "auto",
         PermissionMode::Yolo => "yolo",
+        PermissionMode::NoClip => "noclip",
     }
 }
 
@@ -292,7 +296,7 @@ pub fn explain(command: &str, mode: PermissionMode, cwd: &Path) -> Report {
         Decision::Contain { .. } => yi_tools::Sandbox::available(),
         Decision::Allow { .. } => {
             yi_tools::Sandbox::available()
-                && mode != PermissionMode::Yolo
+                && !mode.runs_open()
                 && crate::permission::leaves_sandbox(command, &context).is_none()
         }
         Decision::Ask { .. } | Decision::Deny { .. } => false,

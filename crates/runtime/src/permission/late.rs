@@ -157,8 +157,9 @@ impl PermissionBroker {
             agent: self.agent.get().map(String::as_str),
             ..*ask
         };
-        if by_policy && self.mode() == PermissionMode::Yolo {
-            self.journal_decision(&tool_call_id, ask, true, Answerer::Other("yolo".to_owned()));
+        if by_policy && self.mode().runs_open() {
+            let mode = crate::gate::mode_label(self.mode()).to_owned();
+            self.journal_decision(&tool_call_id, ask, true, Answerer::Other(mode));
             return (AskOutcome::AllowOnce, false);
         }
         if by_policy && self.mode() == PermissionMode::Auto {

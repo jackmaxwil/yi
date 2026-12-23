@@ -505,7 +505,7 @@ fn run_plan(args: &Args) -> i32 {
 fn run_gate(args: &Args) -> i32 {
     let command = args.prompt.trim();
     if command.is_empty() {
-        eprintln!("usage: yi gate [--auto|--confirm|--yolo] [--json] <command>");
+        eprintln!("usage: yi gate [--auto|--confirm|--yolo|--noclip] [--json] <command>");
         return 2;
     }
     let report = yi_runtime::gate::explain(command, args.mode, &effective_cwd(args));
