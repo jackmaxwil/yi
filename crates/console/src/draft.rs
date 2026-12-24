@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tui_textarea::{CursorMove, TextArea};
-use yi_types::draft::{Buffer, Clash, DraftAsk, DraftResult, Splice, changed_lines};
+use yi_types::draft::{
+    Buffer, Clash, DraftAsk, DraftResult, Splice, changed_lines, changed_text_lines,
+};
 
 use crate::model::{Drawn, Editor, SessionId};
 
@@ -48,6 +50,10 @@ pub struct Draft {
     pub(crate) compare: Option<Compare>,
     now: String,
     seen: Option<u64>,
+    view_seen: Option<u64>,
+    marks: Vec<Range<usize>>,
+    base_lines: Vec<String>,
+    window: Option<Range<usize>>,
     pub dirty: bool,
     kept: bool,
     kept_at: Option<Instant>,
@@ -74,6 +80,10 @@ impl Draft {
             compare: None,
             now: String::new(),
             seen: None,
+            view_seen: None,
+            marks: Vec::new(),
+            base_lines: vec![String::new()],
+            window: None,
             dirty: false,
             kept: false,
             kept_at: None,
@@ -94,11 +104,8 @@ impl Draft {
         self.why_not().is_none() && self.buffer.ready()
     }
 
-    pub(crate) fn marks(&self) -> Vec<Range<usize>> {
-        match self.dirty {
-            true => changed_lines(self.buffer.was(), &self.now),
-            false => Vec::new(),
-        }
+    pub(crate) fn marks(&self) -> &[Range<usize>] {
+        &self.marks
     }
 
     /// The clash whose bar is up.
@@ -152,6 +159,55 @@ impl Draft {
 }
 
 impl Editor {
+    pub(crate) fn sync_view(&mut self) {
+        let draft = &mut self.draft;
+        if draft.view_seen == Some(self.rev) {
+            return;
+        }
+        let lines = self.text.lines();
+        let whole = 0..draft.base_lines.len();
+        let window = draft
+            .window
+            .as_ref()
+            .filter(|_| draft.base_lines.len() == lines.len());
+        let old = window
+            .and_then(|range| draft.base_lines.get(range.clone()))
+            .unwrap_or(&draft.base_lines);
+        let new = window
+            .and_then(|range| lines.get(range.clone()))
+            .unwrap_or(lines);
+        let start = window.map_or(0, |range| range.start);
+        let (different, mut marks) = changed_text_lines(old, new);
+        for run in &mut marks {
+            run.start = run.start.saturating_add(start);
+            run.end = run.end.saturating_add(start);
+        }
+        if window.is_none() && draft.base_lines.len() == lines.len() {
+            let head = draft
+                .base_lines
+                .iter()
+                .zip(lines)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let tail = draft
+                .base_lines
+                .iter()
+                .rev()
+                .zip(lines.iter().rev())
+                .take(whole.end.saturating_sub(head))
+                .take_while(|(a, b)| a == b)
+                .count();
+            draft.window = Some(head..whole.end.saturating_sub(tail));
+        }
+        draft.dirty = draft.buffer.ready() && draft.buffer.read_only().is_none() && different;
+        draft.marks = if draft.dirty { marks } else { Vec::new() };
+        if draft.seen != Some(self.rev) {
+            draft.kept = false;
+        }
+        draft.view_seen = Some(self.rev);
+        draft.turn = draft.turn.wrapping_add(1);
+    }
+
     /// Reads the typed text once per change, as nothing else here may join it.
     pub(crate) fn sync(&mut self) {
         let draft = &mut self.draft;
@@ -170,9 +226,22 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
+        self.draft.window = None;
         self.found = None;
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
+    }
+
+    pub(crate) fn touched_line(&mut self, row: usize, at: Instant) {
+        let window = self.draft.window.take();
+        self.touched(row, at);
+        self.draft.window = window.map(|range| {
+            if range.is_empty() {
+                row..row.saturating_add(1)
+            } else {
+                range.start.min(row)..range.end.max(row.saturating_add(1))
+            }
+        });
     }
 
     pub(crate) fn next_ask(&mut self, at: Instant) -> Option<DraftAsk> {
@@ -200,6 +269,9 @@ impl Editor {
         let bar = disk(draft);
         let answered = draft.buffer.answered(result, &draft.now);
         draft.seen = None;
+        draft.view_seen = None;
+        draft.base_lines = draft.buffer.was().split('\n').map(str::to_owned).collect();
+        draft.window = None;
         draft.saving &= !answered.saved && answered.refused.is_none();
         draft.saving &= draft.buffer.clash().is_none();
         if let Some(why) = answered.refused {
@@ -288,7 +360,7 @@ impl Editor {
             (KeyCode::Char(answer @ ('k' | 'r')), _) if key.modifiers.is_empty() => {
                 match answer {
                     'k' => draft.buffer.keep_mine(),
-                    _ => draft.buffer.take_theirs(&draft.now),
+                    _ => draft.buffer.take_theirs(&self.text.lines().join("\n")),
                 }
                 draft.compare = None;
                 draft.hurry(at);
@@ -309,7 +381,7 @@ impl Editor {
             (None, None) => "",
             (None, Some(_)) => return None,
         };
-        Some(patch(&self.path, theirs, &self.draft.now))
+        Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
     }
 
     /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
@@ -429,4 +501,59 @@ fn patch(path: &str, old: &str, new: &str) -> String {
         after = after.saturating_add(news);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_view::Tabs;
+    use ratatui::layout::Rect;
+    use yi_tui::colors::{ColorTier, Theme};
+
+    fn opened() -> Tabs {
+        let now = Instant::now();
+        let mut editor = Editor::new("a.txt", "before\nline", "/repo".to_owned());
+        editor.hurry(now);
+        editor.next_ask(now);
+        editor.answered(
+            Ok(DraftResult {
+                text: Some("before\nline".to_owned()),
+                ..DraftResult::default()
+            }),
+            now,
+        );
+        Tabs::new(editor)
+    }
+
+    #[test]
+    fn review_marks_are_reused_until_text_changes() {
+        let mut tabs = opened();
+        tabs.text.insert_str("x");
+        tabs.touched(0, Instant::now());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        crate::editor_view::view(&mut tabs, Rect::new(0, 0, 80, 20), &theme, false);
+        let first = tabs.draft.marks();
+        let second = tabs.draft.marks();
+        assert_eq!(first, std::slice::from_ref(&(0..1)));
+        assert_eq!(
+            first.as_ptr(),
+            second.as_ptr(),
+            "redraw rebuilt unchanged marks"
+        );
+    }
+
+    #[test]
+    fn review_typing_does_not_rebuild_the_host_snapshot() {
+        let mut tabs = opened();
+        tabs.text.insert_str("x");
+        tabs.touched(0, Instant::now());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let (_, rows, _) =
+            crate::editor_view::view(&mut tabs, Rect::new(0, 0, 80, 20), &theme, false);
+        assert!(rows.iter().any(|row| row.to_string().contains("1▎xbefore")));
+        assert_eq!(
+            tabs.draft.now, "before\nline",
+            "drawing copied the whole edited file"
+        );
+    }
 }

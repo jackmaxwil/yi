@@ -353,7 +353,7 @@ pub(crate) fn view(
     theme: &Theme,
     cmd: bool,
 ) -> (String, Vec<Line<'static>>, Option<(usize, usize)>) {
-    tabs.shown.sync();
+    tabs.shown.sync_view();
     let mut out = vec![strip(tabs, area, theme)];
     let editor = &mut tabs.shown;
     editor.draft.said = editor.draft.aside(std::time::Instant::now());

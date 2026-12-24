@@ -204,10 +204,23 @@ pub fn rebase(last: &str, theirs: &str, mine: &str) -> String {
 /// Lines found once in both texts pin them together, and equal neighbours join their pin.
 #[must_use]
 pub fn changed_lines(was: &str, now: &str) -> Vec<std::ops::Range<usize>> {
+    let old: Vec<&str> = was.split('\n').collect();
+    let new: Vec<&str> = now.split('\n').collect();
+    line_changes(&old, &new).1
+}
+
+/// Whether the text changed and its changed-line runs, with the current text held as lines.
+#[must_use]
+pub fn changed_text_lines(was: &[String], now: &[String]) -> (bool, Vec<std::ops::Range<usize>>) {
+    let old: Vec<&str> = was.iter().map(String::as_str).collect();
+    let new: Vec<&str> = now.iter().map(String::as_str).collect();
+    line_changes(&old, &new)
+}
+
+fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>>) {
     use std::collections::HashMap;
-    let (old, new): (Vec<&str>, Vec<&str>) = (was.split('\n').collect(), now.split('\n').collect());
     let same = |a: usize, b: usize| old.get(a).is_some_and(|line| new.get(b) == Some(line));
-    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let room = old.len().min(new.len()).saturating_sub(head);
     let ends = old.iter().rev().zip(new.iter().rev()).take(room);
     let tail = ends.take_while(|(a, b)| a == b).count();
@@ -217,7 +230,7 @@ pub fn changed_lines(was: &str, now: &str) -> Vec<std::ops::Range<usize>> {
     );
     // Each line's place in either text; `None` once it is seen there twice.
     let mut places: HashMap<&str, [Option<Option<usize>>; 2]> = HashMap::new();
-    for (side, lines, end) in [(0, &old, old_end), (1, &new, new_end)] {
+    for (side, lines, end) in [(0, old, old_end), (1, new, new_end)] {
         for (at, line) in lines.iter().enumerate().take(end).skip(head) {
             if let Some(place) = places.entry(line).or_default().get_mut(side) {
                 *place = Some(place.is_none().then_some(at));
@@ -270,7 +283,7 @@ pub fn changed_lines(was: &str, now: &str) -> Vec<std::ops::Range<usize>> {
             _ => runs.push(line..line.saturating_add(1)),
         }
     }
-    runs
+    (head != old.len() || old.len() != new.len(), runs)
 }
 
 /// The file as it stands beside a draft it changed under; `text` is none when it is gone.
