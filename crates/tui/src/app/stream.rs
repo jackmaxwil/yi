@@ -213,7 +213,9 @@ fn breaks(source: &str) -> Vec<Cut> {
         source,
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
     );
+    let mut under = crate::markdown::Under::default();
     for (event, range) in parser.into_offset_iter() {
+        under.see(source, &event, &range);
         match event {
             Event::Start(tag) => {
                 match tag {
@@ -292,7 +294,6 @@ fn breaks(source: &str) -> Vec<Cut> {
     }
     // A row still arriving (`| ` alone) parses outside the table; its lines decide where it ends.
     let table = table_span(source);
-    let under = crate::markdown::headed(source);
     cuts.retain(|cut| {
         cut.at > 0
             && !under.contains(&cut.at)

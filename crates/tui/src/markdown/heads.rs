@@ -1,11 +1,11 @@
 use std::ops::Range;
 
-use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+use pulldown_cmark::{Event, HeadingLevel, Tag};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::{Builder, OPTIONS, line_start};
+use super::{Builder, line_start};
 use crate::colors::{ColorTier, Over, Theme};
 
 /// The first line of a paragraph when it is only bold: a model writes a small heading that way.
@@ -42,7 +42,7 @@ impl Heads {
             Event::Start(Tag::Heading { .. }) => true,
             Event::Start(Tag::Paragraph) => source
                 .get(range.clone())
-                .is_some_and(|body| bold_line(body) == Some(body.trim_end())),
+                .is_some_and(|body| bold_line(body).is_some()),
             _ => false,
         };
         self.0 = heads.then_some(from);
@@ -50,22 +50,42 @@ impl Heads {
     }
 }
 
-/// The lines where a top-level block opens under a heading.
-pub(crate) fn headed(source: &str) -> Vec<usize> {
-    let (mut heads, mut depth) = (Heads::default(), 0usize);
-    let mut under = Vec::new();
-    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+/// The block starts under a heading, fed the top-level events of a reply in order.
+#[derive(Default)]
+pub(crate) struct Under {
+    heads: Heads,
+    depth: usize,
+    lines: Vec<usize>,
+}
+
+impl Under {
+    pub(crate) fn see(&mut self, source: &str, event: &Event, range: &Range<usize>) {
         if let Event::End(_) = event {
-            depth = depth.saturating_sub(1);
-            continue;
+            self.depth = self.depth.saturating_sub(1);
+            return;
         }
-        let start = line_start(source, range.start);
-        if depth == 0 && heads.over(source, &event, &range, start) != start {
-            under.push(start);
+        if self.depth == 0 {
+            let start = line_start(source, range.start);
+            if self.heads.over(source, event, range, start) != start {
+                self.lines.push(start);
+            }
+            let body = source.get(range.clone()).unwrap_or_default();
+            let rest = body
+                .split_once('\n')
+                .map(|(_, rest)| rest)
+                .filter(|rest| !rest.is_empty());
+            if let (Event::Start(Tag::Paragraph), Some(rest), Some(_)) =
+                (event, rest, bold_line(body))
+            {
+                self.lines.push(range.end.saturating_sub(rest.len()));
+            }
         }
-        depth += usize::from(matches!(event, Event::Start(_)));
+        self.depth += usize::from(matches!(event, Event::Start(_)));
     }
-    under
+
+    pub(crate) fn contains(&self, line: &usize) -> bool {
+        self.lines.contains(line)
+    }
 }
 
 impl Builder<'_> {

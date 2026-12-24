@@ -11,7 +11,7 @@ mod heads;
 mod run;
 mod settled;
 pub(crate) mod words;
-pub(crate) use heads::headed;
+pub(crate) use heads::Under;
 pub use run::{
     Block, VISUAL_ROWS, chip_blocks, is_page_extension, picture_rows, render_answer, run_chip,
 };
