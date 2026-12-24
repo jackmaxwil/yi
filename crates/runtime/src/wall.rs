@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yi_tools::ToolKind;
-use yi_types::url::{Scheme, Url};
+use yi_types::url::{GIT, Scheme, Url};
 
 mod copies;
 mod store;
@@ -324,9 +324,8 @@ impl Wall {
         }
         let raw = match url.scheme() {
             Scheme::Local => Path::new(url.path()),
-            Scheme::Checkpoint => {
-                Path::new(url.path().split_once('/').map_or("", |(_, path)| path))
-            }
+            Scheme::Checkpoint => version_path(url),
+            Scheme::External(scheme) if scheme == GIT => version_path(url),
             Scheme::Mcp => {
                 let (effect, lift) = (table::Effect::McpServer, table::LAUNCHED);
                 return self.table.effect(effect, &rendered, self, lift).err();
@@ -341,7 +340,11 @@ impl Wall {
         let target = if raw.is_absolute() {
             raw.to_path_buf()
         } else {
-            workspace.join(raw)
+            // A commit's paths are the repository's, whichever folder of it the session is in.
+            let top = matches!(url.scheme(), Scheme::External(_))
+                .then(|| yi_tools::git_root(workspace))
+                .flatten();
+            top.as_deref().unwrap_or(workspace).join(raw)
         };
         self.check_read_path(&target)
     }
@@ -733,6 +736,11 @@ impl Wall {
             None => Ok(()),
         }
     }
+}
+
+/// The file a `checkpoint://` or `git://` address names, past the version it names it in.
+fn version_path(url: &Url) -> &Path {
+    Path::new(url.path().split_once('/').map_or("", |(_, path)| path))
 }
 
 /// The host an entry reaches on the network, its userinfo, port and trailing dot dropped; `None`

@@ -363,10 +363,49 @@ impl Checkpoints {
         Ok(crate::diff::GitPatch::from_text(text))
     }
 
-    /// Invariant: `<tree>:<path>` is one revision argument, and it opens with
-    /// the tree's hex, so no path can present itself to git as an option.
+    /// The file at `path` in `tree`, or the content [`Self::keep`] named. Invariant: the argument
+    /// opens with the id's hex, so no path can present itself to git as an option.
     pub fn show(&self, tree: &TreeId, path: &str) -> Result<String, CheckpointError> {
         self.git(&["show", &format!("{}:{path}", tree.as_str())])
+            .or_else(|error| {
+                self.git(&["cat-file", "blob", tree.as_str()])
+                    .map_err(|_no_blob_either| error)
+            })
+    }
+
+    /// Stores one file's bytes as a capture stores them, under the project's own attributes, and
+    /// names them. Named by no tree, they are pruned at the age a capture is.
+    pub fn keep(&self, path: &str, bytes: &[u8]) -> Result<TreeId, CheckpointError> {
+        let args = ["hash-object", "-w", "--stdin", "--path", path];
+        let id = self.git_fed(&args, Some(bytes))?;
+        Ok(TreeId::new(id.trim()))
+    }
+
+    /// The `names` (each an id or `<tree>:<path>`) this store still holds, by name.
+    pub fn objects(
+        &self,
+        names: &[String],
+        whole: bool,
+    ) -> Result<HashMap<String, crate::Object>, CheckpointError> {
+        let mut git = host_git(&self.work_tree)?;
+        git.arg("--git-dir").arg(&self.git_dir);
+        crate::objects::objects(git, names, whole)
+    }
+
+    /// The name `path` of `to` had in `from`, where the change between them renamed it.
+    pub fn renamed_from(&self, from: &TreeId, to: &TreeId, path: &str) -> Option<String> {
+        let renames = ["diff-tree", "-r", "-M", "--diff-filter=R", "--name-status"];
+        let args = [&renames[..], &["-z", from.as_str(), to.as_str()]].concat();
+        let listed = self.git(&args).ok()?;
+        let mut fields = listed.split('\0');
+        while let (Some(_status), Some(old), Some(new)) =
+            (fields.next(), fields.next(), fields.next())
+        {
+            if new == path {
+                return Some(old.to_owned());
+            }
+        }
+        None
     }
 
     /// Writes the tree into `into` as a work tree of its own, through a private index, so the

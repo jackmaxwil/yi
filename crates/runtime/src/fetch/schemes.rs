@@ -573,6 +573,33 @@ impl Resolver {
         Ok((contents, format!("mcp-server {server}")))
     }
 
+    /// `git://<commit>/<path in the repository>`: a file as one commit holds it.
+    pub(super) fn resolve_git(&self, url: &Url) -> Result<Served, FetchError> {
+        let named = url.path().split_once('/');
+        let Some((commit, path)) = named.filter(|(commit, _)| is_git_object_id(commit)) else {
+            return Err(FetchError::External {
+                url: url.to_string(),
+                scheme: url.scheme().to_string(),
+            });
+        };
+        let name = [format!("{commit}:{path}")];
+        let found = yi_tools::repo_objects(&self.workspace, &name, true);
+        let mut found = found.map_err(|error| FetchError::Backend {
+            url: url.to_string(),
+            message: error.to_string(),
+        })?;
+        let [name] = &name;
+        let Some(object) = found.remove(name).filter(|object| !object.folder) else {
+            return Err(FetchError::NotFound {
+                url: url.to_string(),
+                what: format!("{path} in commit {commit}"),
+            });
+        };
+        let raw = String::from_utf8_lossy(&object.bytes);
+        let text = normalize_to_lf(strip_bom(&raw).text);
+        Ok((text, format!("git-commit {commit}")))
+    }
+
     pub(super) fn resolve_checkpoint(&self, url: &Url) -> Result<Served, FetchError> {
         let Some((tree, path)) = url.path().split_once('/') else {
             return Err(FetchError::BadAddress {

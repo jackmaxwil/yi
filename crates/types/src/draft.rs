@@ -286,6 +286,9 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
     (head != old.len() || old.len() != new.len(), runs)
 }
 
+/// Why a file that is not there is only shown.
+pub const GONE: &str = "this file is gone";
+
 /// The file as it stands beside a draft it changed under; `text` is none when it is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
@@ -403,6 +406,18 @@ impl Buffer {
 
     pub fn save(&mut self) {
         self.wishes.save = true;
+    }
+
+    /// Lets a file that is gone be typed into, so an older text of it goes back as a draft over
+    /// nothing; true when it did. Any other reason a file is only shown stands.
+    pub fn bring_back(&mut self) -> bool {
+        let gone = self.ready && self.read_only.as_deref() == Some(GONE);
+        if gone {
+            (self.read_only, self.behind, self.opened) = (None, true, true);
+            // The host holds nothing for it, whatever this side last showed.
+            (self.synced, self.was, self.base) = Default::default();
+        }
+        gone
     }
 
     /// The person's answer to a clash: their text stays, over the file as they were shown it.

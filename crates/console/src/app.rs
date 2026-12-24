@@ -38,6 +38,7 @@ struct Anim {
 }
 
 mod kind;
+pub(crate) use editor::MAX_EDITOR_LINES;
 pub use kind::RequestKind;
 
 pub(crate) struct Pending {
@@ -483,7 +484,9 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
-            | RequestKind::Draft(_) => {}
+            | RequestKind::Draft(_)
+            | RequestKind::History(_)
+            | RequestKind::WhoWrote(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -626,14 +629,6 @@ impl App {
         }
     }
 
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
-    }
-
     fn on_notebook(&self) -> bool {
         self.state
             .focused_pane_id()
@@ -755,6 +750,8 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
+            Action::Timeline => self.toggle_timeline(),
+            Action::WhoWrote => self.ask_who_wrote(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -981,6 +978,7 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod past;
 pub mod port;
 mod recap;
 mod remote;

@@ -10,6 +10,7 @@ pub mod hashline;
 pub mod ignore;
 mod ipython;
 pub mod jobs;
+mod objects;
 mod orient;
 pub mod plugin;
 #[cfg(test)]
@@ -36,13 +37,14 @@ use std::sync::Arc;
 
 pub use builtins::{BashTool, WriteTool, command_segments, list_files, wall_refusal, walled};
 pub use checkpoint::{Change, ChangeKind, CheckpointError, Checkpoints, TreeId};
-pub use diff::{GitPatch, patch};
+pub use diff::{GitPatch, line_map, patch};
 pub use document::{Converter, DEFAULT_TIMEOUT, Documents, INPUT_CEILING};
 pub use exec::{SkippedExecTool, discover_exec_tools};
 pub use grep::{GrepTool, line_matcher};
 pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOutcome};
 pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
+pub use objects::{Object, repo_objects};
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, host_command,

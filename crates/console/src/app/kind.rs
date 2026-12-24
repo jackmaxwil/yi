@@ -37,4 +37,8 @@ pub enum RequestKind {
     Handoff,
     /// The editor, by its draft's id: its tab may have moved since the ask.
     Draft(u64),
+    /// The editor whose timeline it is, by its draft's id.
+    History(u64),
+    /// The editor, and the line on its screen.
+    WhoWrote(u64, usize),
 }

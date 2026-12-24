@@ -19,6 +19,12 @@ pub struct Editor {
     pub path: String,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
+    /// Its timeline, shown in place of the text while it is open.
+    pub past: Option<Box<crate::past_view::PastPane>>,
+    /// A line, from 1, and who wrote it, until the text or the cursor moves.
+    pub wrote: Option<(usize, String)>,
+    /// The timeline row that wrote it.
+    pub(crate) wrote_row: Option<String>,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
     /// Where the last draw put the text, under the tabs and any bar.
@@ -46,6 +52,9 @@ impl Editor {
             path: path.to_owned(),
             text: Box::new(text),
             draft: Draft::new(),
+            past: None,
+            wrote: None,
+            wrote_row: None,
             found: None,
             room: ratatui::layout::Rect::default(),
             scroll_top: 0,

@@ -336,6 +336,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     });
     crate::editor_view::offer_tabs(app);
     crate::panes::offer_review(app);
+    crate::past_view::offer(app);
 
     ViewState {
         sidebar,

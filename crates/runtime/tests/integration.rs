@@ -139,6 +139,7 @@ mod task_board;
 mod task_register;
 mod task_store;
 mod telemetry;
+mod timeline;
 mod title;
 mod todo_check;
 mod todo_coupling;

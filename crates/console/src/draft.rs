@@ -1,6 +1,7 @@
 //! One open file's side of its draft on the host: when an ask is due, what is said of the typed
 //! text, and the clash the person has yet to settle.
 
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,8 @@ pub struct Draft {
     /// The path as the host spells it, which its notices carry.
     pub(crate) place: Option<String>,
     buffer: Buffer,
+    /// The texts half way through a replacement, which the text area keeps as two edits.
+    halves: Vec<u64>,
     /// Why nothing is asked of a host for this file.
     pub(crate) stopped: Option<String>,
     refusal: Option<String>,
@@ -69,6 +72,7 @@ impl Draft {
             tried: Vec::new(),
             place: None,
             buffer: Buffer::new(),
+            halves: Vec::new(),
             stopped: None,
             refusal: None,
             due: None,
@@ -102,6 +106,10 @@ impl Draft {
 
     pub(crate) fn typable(&self) -> bool {
         self.why_not().is_none() && self.buffer.ready()
+    }
+
+    pub(crate) fn was(&self) -> &str {
+        self.buffer.was()
     }
 
     pub(crate) fn marks(&self) -> &[Range<usize>] {
@@ -227,7 +235,7 @@ impl Editor {
         self.widest = None;
         self.primes.edited(row);
         self.draft.window = None;
-        self.found = None;
+        (self.found, self.wrote, self.wrote_row) = (None, None, None);
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
     }
@@ -384,6 +392,38 @@ impl Editor {
         Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
     }
 
+    /// An older text of the file goes into the editor as one more edit, saved by nobody yet; says
+    /// what came of it.
+    pub(crate) fn put_back(&mut self, text: &str, at: Instant) -> String {
+        let (lines, cap) = (text.split('\n').count(), crate::app::MAX_EDITOR_LINES);
+        if lines > cap {
+            return format!(
+                "that version is {lines} lines; one past {cap} lines is not edited here"
+            );
+        }
+        let back = self.draft.buffer.bring_back();
+        if !self.draft.typable() {
+            return self.draft.aside(at);
+        }
+        self.past = None;
+        if !back && self.text.lines().join("\n") == text {
+            return "the editor already holds that version".to_owned();
+        }
+        self.show(text);
+        self.touched(0, at);
+        "that version is in the editor, not saved yet · undo takes it back out".to_owned()
+    }
+
+    /// One undo or redo, a replacement's two edits taken as the one it was.
+    pub(crate) fn step_history(&mut self, undo: bool) -> bool {
+        let step = |text: &mut TextArea<'static>| if undo { text.undo() } else { text.redo() };
+        let moved = step(&mut self.text);
+        if moved && self.draft.halves.contains(&hashed(self.text.lines())) {
+            step(&mut self.text);
+        }
+        moved
+    }
+
     /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
     fn show(&mut self, text: &str) {
         let now = self.text.lines().join("\n");
@@ -418,6 +458,10 @@ impl Editor {
                 if cut > 0 {
                     self.text.start_selection();
                     self.text.move_cursor(to);
+                    self.text.insert_str("");
+                    if !put.is_empty() {
+                        self.draft.halves.push(hashed(self.text.lines()));
+                    }
                 }
                 self.text.insert_str(&put);
                 self.text.cancel_selection();
@@ -438,6 +482,11 @@ impl Editor {
         self.widest = None;
         self.primes.edited(from.0);
     }
+}
+
+fn hashed(lines: &[String]) -> u64 {
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    hasher.hash_one(lines)
 }
 
 /// The row and column, in characters, of byte `at` of `text`.

@@ -255,6 +255,9 @@ pub enum AcpWhyAnswer {
     Uncommitted {
         line: u32,
         uncommitted: bool,
+        /// The turn or save that wrote the line, where Yi recorded it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Box<crate::history::HistoryRow>>,
     },
     Failed {
         line: u32,

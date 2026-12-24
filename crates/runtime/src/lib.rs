@@ -92,6 +92,7 @@ pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
+pub mod timeline;
 pub mod title;
 pub mod todo;
 pub mod tools;
