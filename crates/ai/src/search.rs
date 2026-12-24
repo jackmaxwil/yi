@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 use yi_types::message::Usage;
 use yi_types::model::Model;
 
+pub use crate::exa::ExaSearch;
+
 use crate::auth::Secret;
 use crate::request::{PostJsonError, ProxyConfig};
 
@@ -106,6 +108,7 @@ impl Default for SearchEngine {
 pub enum SearchMode {
     Instant,
     Fast,
+    Lite,
     #[default]
     Auto,
     DeepLite,
@@ -114,9 +117,10 @@ pub enum SearchMode {
 }
 
 impl SearchMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Instant,
         Self::Fast,
+        Self::Lite,
         Self::Auto,
         Self::DeepLite,
         Self::Deep,
@@ -127,10 +131,20 @@ impl SearchMode {
         match self {
             Self::Instant => "instant",
             Self::Fast => "fast",
+            Self::Lite => "lite",
             Self::Auto => "auto",
             Self::DeepLite => "deep-lite",
             Self::Deep => "deep",
             Self::DeepReasoning => "deep-reasoning",
+        }
+    }
+
+    pub fn exa_type(self) -> &'static str {
+        match self {
+            Self::Instant | Self::Fast | Self::Lite => "lite",
+            Self::Auto => "auto",
+            Self::DeepLite => "deep-lite",
+            Self::Deep | Self::DeepReasoning => "deep",
         }
     }
 }
@@ -144,7 +158,7 @@ impl std::str::FromStr for SearchMode {
             .find(|mode| mode.as_str() == value)
             .ok_or_else(|| {
                 SearchError::InvalidInput(format!(
-                    "mode must be instant, fast, auto, deep-lite, deep or deep-reasoning; got {value}"
+                    "mode must be lite, auto, deep-lite, deep, or a legacy instant, fast or deep-reasoning; got {value}"
                 ))
             })
     }
@@ -193,6 +207,12 @@ pub struct SearchRequest {
     pub count: ResultCount,
     pub domains: Vec<SearchDomain>,
     pub mode: SearchMode,
+    pub exclude_domains: Vec<SearchDomain>,
+    pub published_after: Option<String>,
+    pub published_before: Option<String>,
+    pub objective: Option<String>,
+    pub max_age_hours: Option<i32>,
+    pub user_identifier: Option<String>,
 }
 
 impl SearchRequest {
@@ -207,6 +227,12 @@ impl SearchRequest {
             count,
             domains,
             mode,
+            exclude_domains: Vec::new(),
+            published_after: None,
+            published_before: None,
+            objective: None,
+            max_age_hours: None,
+            user_identifier: None,
         }
     }
 }
@@ -216,6 +242,7 @@ pub struct SearchCitation {
     pub title: String,
     pub url: SearchUrl,
     pub excerpt: String,
+    pub published: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +291,8 @@ pub struct SearchResponse {
     pub searches: SearchCount,
     pub upstream: Option<String>,
     pub usage: Usage,
+    pub notices: Vec<String>,
+    pub request_id: Option<String>,
 }
 
 fn http_advice(status: u16) -> String {
@@ -394,6 +423,8 @@ impl SideSearch {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             usage: parsed_usage,
+            notices: Vec::new(),
+            request_id: None,
         })
     }
 
@@ -695,6 +726,7 @@ fn cite(title: Option<&str>, url: &str, excerpt: Option<&str>) -> SearchCitation
         title: title.unwrap_or(url).to_owned(),
         url: SearchUrl::new(url),
         excerpt: excerpt.unwrap_or_default().to_owned(),
+        published: None,
     }
 }
 

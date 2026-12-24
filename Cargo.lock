@@ -1964,9 +1964,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "saa"
-version = "5.6.0"
+version = "5.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68f5acb362a0e75c2a963532fa7fabf13dff81626dc494df16488d30befcbea0"
+checksum = "be523773472ef1cc4a10345071a6ea2f9ca31d3711cce0be4ae99b0ac5b5d2d1"
 
 [[package]]
 name = "same-file"
