@@ -399,12 +399,16 @@ fn a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one() -> TestResu
             .and_then(|line| line.spans.first())
             .map(|s| s.style)
     };
-    let small = theme.dim_style().add_modifier(Modifier::BOLD);
+    let small = theme.quiet_style().add_modifier(Modifier::BOLD);
     assert_eq!([style(6), style(9), style(12)], [Some(small); 3]);
     assert_ne!(
         style(15),
         Some(small),
         "bold words in a line stay as they are"
     );
+    let faint = render(source, 60, &Theme::new(ColorTier::Ansi16, true));
+    let spans = faint.iter().flat_map(|line| &line.spans);
+    let dim = |s: &ratatui::text::Span| s.style.add_modifier.contains(Modifier::DIM);
+    assert!(!spans.into_iter().any(dim), "a faint heading is not bold");
     Ok(())
 }

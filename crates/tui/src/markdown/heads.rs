@@ -6,13 +6,21 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
 use super::{Builder, OPTIONS, line_start};
-use crate::colors::Over;
+use crate::colors::{ColorTier, Over, Theme};
 
 /// The first line of a paragraph when it is only bold: a model writes a small heading that way.
 fn bold_line(paragraph: &str) -> Option<&str> {
     let line = paragraph.lines().next()?.trim_end();
     let words = line.strip_prefix("**")?.strip_suffix("**")?;
     (!words.trim().is_empty() && !words.contains("**")).then_some(line)
+}
+
+/// The smallest heading's tone. A 16-colour terminal has only faint for grey, which drops the bold.
+fn small(theme: &Theme) -> Style {
+    match theme.tier {
+        ColorTier::Ansi16 => Style::default(),
+        _ => theme.quiet_style(),
+    }
 }
 
 /// Where the headings over the next top-level block begin. A block is drawn against its heading,
@@ -65,7 +73,7 @@ impl Builder<'_> {
         self.blank();
         let heading = self.theme.pick(Over::MdHeading, self.theme.accent);
         let second = self.theme.pick(Over::MdHeading, self.theme.cyan);
-        let small = self.theme.dim_style();
+        let small = small(self.theme);
         // The level has to be legible without the literal `#` marks
         // Yi drops.
         self.push_style(move |s| {
@@ -101,7 +109,7 @@ impl Builder<'_> {
         let top = self.list_stack.is_empty() && self.rails.is_empty();
         self.bold_line = top && bold_line(body).is_some();
         if self.bold_line {
-            let small = self.theme.dim_style();
+            let small = small(self.theme);
             self.push_style(move |s| s.patch(small));
         }
     }
