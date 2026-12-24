@@ -7,5 +7,7 @@ ledger~: web_search (OpenRouter server search) | the search model's provider's o
 cut: none crates/runtime/src/web_search.rs
 cut: none crates/tools/tests/tools.rs
 cut: none docs/YI_DESIGN.md
+shares: #3199 that draft adds `pub mod draft`, ACP draft rows, and editor cases in the console drive test; this branch adds `pub mod exa`, `EXA_API_KEY`, §7.9, and one short-socket line in that drive test
+shares: #3141 that draft adds language-server modules and console drive cases; this branch adds `pub mod exa` and one short-socket line in the console drive test
 ---
 `web_search` now calls Exa directly when `yi login exa` or `EXA_API_KEY` supplies a key. The tool name stays `web_search`. With no key, search follows today's path. A refused Exa key fails and does not fall back. The key stays in the credential store, never in `config.json`.
