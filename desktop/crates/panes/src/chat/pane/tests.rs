@@ -57,6 +57,12 @@ fn has(tree: &[ElementInfo], needle: &str) -> bool {
         .any(|e| shows(e.text.as_deref()) || shows(e.label.as_deref()))
 }
 
+fn settle(rt: &mut Runtime<Win>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
 /// Clicks the first ask's card, so the keys go to it.
 fn focus_card(rt: &mut Runtime<Win>, ask: &str) -> Result<(), Box<dyn Error>> {
     let key = format!("chat-0.asks.row.{ask}");

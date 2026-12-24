@@ -11,7 +11,7 @@ use yd_ui::theme::scale::{HIT, phone};
 use yd_ui::win::{Hub, Win};
 
 use super::super::scenes;
-use super::{draw, press};
+use super::{draw, press, settle};
 use crate::chat::composer::Unattached;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -39,12 +39,6 @@ fn still(rt: &mut Runtime<Win>, what: &str) -> Check {
         );
     }
     Ok(())
-}
-
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
 }
 
 /// Dies with the way back to the newest line a row over the box, or the box with no key: the
