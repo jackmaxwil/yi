@@ -1,8 +1,7 @@
 //! What a batch of tool calls did, said in a line: `Read a.rs, b.rs`, `Ran cargo test`; and what
 //! a whole run of them came to: `read 4 files, changed 1, ran 2 commands`.
 
-use std::path::Path;
-
+use yd_core::path::base_name;
 use yd_core::reduce::turns::{ToolCall, ToolState};
 
 use crate::chat::messages::line;
@@ -280,8 +279,7 @@ fn first_of(pattern: &str) -> &str {
 }
 
 fn short(path: &str) -> String {
-    let name = Path::new(path).file_name().and_then(|name| name.to_str());
-    line(name.unwrap_or(path), NAME)
+    line(base_name(path), NAME)
 }
 
 /// The command a script comes to, past the folder it changes to and up to its plumbing. Incident:
