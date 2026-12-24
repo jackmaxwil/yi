@@ -11,6 +11,7 @@ use crate::grid::windows::WindowOp;
 use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
+use crate::reduce::commits::CommitAct;
 use crate::reduce::drafts::DraftMsg;
 use crate::settings::store::{self, SettingsMsg};
 use crate::tokens::Tokens;
@@ -33,6 +34,8 @@ pub enum Msg {
     Triage(TriageMsg),
     /// A file typed into, saved, or settled with a change on disk.
     Draft(DraftMsg),
+    /// A thread's uncommitted work looked at, ticked, committed or put back.
+    Commit(ThreadId, CommitAct),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -93,6 +96,12 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= matches!(change, DraftMsg::Act(..));
             model.wire.draft(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Commit(thread, act) => {
+            let mut out = Vec::new();
+            model.acted |= !matches!(act, CommitAct::Look(_));
+            model.wire.commit(&thread, act, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

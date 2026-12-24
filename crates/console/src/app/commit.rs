@@ -338,7 +338,7 @@ impl Uncommitted {
         });
     }
 
-    /// The main branch is asked for twice, by its name; with nothing to commit the branch goes as
+    /// The main branch is asked for twice, by its name; with nothing ticked the branch goes as
     /// it stands.
     fn commit_and_push(&mut self, armed: Option<Armed>) {
         let Some(push) = self.push() else {
@@ -348,10 +348,13 @@ impl Uncommitted {
         };
         let (main, ahead) = (push.main, push.ahead);
         let to = format!("{}/{}", push.remote, push.branch);
-        let confirm = main.then(|| push.branch.clone());
-        if main && armed != Some(Armed::Push(to.clone())) {
+        let owed = armed == Some(Armed::Owed(to.clone()));
+        let confirm = (main || owed).then(|| push.branch.clone());
+        // What was left out of the last commit does not hold that commit back.
+        let made = owed || (ahead > 0 && self.picks.tally(self.files()).picked == 0);
+        if main && !owed && armed != Some(Armed::Push(to.clone())) {
             self.armed = Some(Armed::Push(to));
-        } else if self.files().is_empty() && ahead > 0 {
+        } else if made {
             self.confirm = confirm;
             self.began(Doing::Push);
             self.ask(Ask::Push);
@@ -425,7 +428,7 @@ impl Uncommitted {
         }
         // The branch became the project's main one since the last look: it is asked for by name.
         if let (Some(_), Some(push)) = (&answer.confirm, self.push()) {
-            self.armed = Some(Armed::Push(format!("{}/{}", push.remote, push.branch)));
+            self.armed = Some(Armed::Owed(format!("{}/{}", push.remote, push.branch)));
         }
     }
 }

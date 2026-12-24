@@ -7,7 +7,7 @@ faux/faux-1 model. A journey is `seed` (threads made over the wire before the ap
 `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
 run a command), and `runs`: one app launch each, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
-final tree must hold, `files` the project must hold, and `holds`, a file's whole text. Every prompt after the seed is typed
+final tree must hold, `files` the project must hold, `holds`, a file's whole text, and `subject`, the last commit's first line. Every prompt after the seed is typed
 into the app's own composer. Exit 0 when every journey passed.
 """
 
@@ -113,9 +113,11 @@ def project(work):
     git = ["git", "-C", str(folder)]
     subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
     (folder / "README").write_text("seed\n")
+    # In the repository: a commit made in the app finds no other name under this HOME.
+    subprocess.run(git + ["config", "user.name", "journey"], check=True)
+    subprocess.run(git + ["config", "user.email", "journey@example.invalid"], check=True)
     subprocess.run(git + ["add", "README"], check=True)
-    subprocess.run(git + ["-c", "user.name=journey", "-c", "user.email=journey@example.invalid",
-                          "commit", "-qm", "Seed"], check=True)
+    subprocess.run(git + ["commit", "-qm", "Seed"], check=True)
     return folder
 
 
@@ -162,6 +164,10 @@ def check(expect, tree, folder):
     own = next((folder.parent / "home/.yi/lanes").glob("*/[0-9]/"), folder)
     problems += [f"{f} holds {(own / f).read_text()!r}" for f, held in expect.get("holds", {}).items()
                  if (own / f).read_text() != held]
+    if "subject" in expect:
+        log = ["git", "-C", str(own), "log", "-1", "--format=%s"]
+        subject = subprocess.run(log, capture_output=True, text=True, check=True).stdout.strip()
+        problems += [f"the last commit is {subject!r}"] if subject != expect["subject"] else []
     problems += [f"the project has {f}" for f in expect.get("absent", []) if (folder / f).exists()]
     return problems
 

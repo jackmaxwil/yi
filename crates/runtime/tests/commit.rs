@@ -327,7 +327,7 @@ fn a_part_of_a_file_leaves_its_mode_out() -> TestResult {
 }
 
 /// Dies when a hook is skipped, or sees more than was ticked; its own words must reach the person
-/// when it refuses, and the repository must be as it was.
+/// when it refuses, a cut in them said, and the repository must be as it was.
 #[test]
 fn hooks_see_only_the_ticked_files_and_may_refuse() -> TestResult {
     let repo = Repo::with("yi-commit-hooks", &[("a.txt", "a\n"), ("b.txt", "b\n")])?;
@@ -348,6 +348,16 @@ fn hooks_see_only_the_ticked_files_and_may_refuse() -> TestResult {
     assert_eq!(std::fs::read_to_string(repo.root.join("seen"))?, "a.txt\n");
     assert_eq!((repo.head()?, repo.unlocked()), (head, true));
     assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "b.txt\n");
+    let cap = yi_tools::OUTPUT_CAP;
+    for size in [cap, cap + 1] {
+        repo.hook("pre-commit", &format!("printf '%{size}s' .; exit 1"))?;
+        let output = repo.commit(vec![whole(&repo.file("a.txt")?)])?.output;
+        let row = format!(
+            "[… the first 1 of {size} bytes are not kept: OUTPUT_CAP is {cap}; run the command in a terminal for the rest]\n"
+        );
+        assert_eq!(output.starts_with(&row), size > cap, "{size}");
+        assert!(output.ends_with(" ."), "{size}");
+    }
     Ok(())
 }
 

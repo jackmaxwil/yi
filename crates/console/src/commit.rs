@@ -39,6 +39,8 @@ pub type Push = Option<String>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Armed {
     Push(String),
+    /// The commit is made, and only its push waits.
+    Owed(String),
     PutBack(String),
 }
 
@@ -352,7 +354,9 @@ pub(crate) fn foot(
     }
     if let Some(armed) = &commit.armed {
         let said = match armed {
-            Armed::Push(to) => format!("p again to push to {to}, the main branch"),
+            Armed::Push(to) | Armed::Owed(to) => {
+                format!("p again to push to {to}, the main branch")
+            }
             Armed::PutBack(_) => "u again puts it back as the last commit has it".to_owned(),
         };
         let said = format!("{said} · any other key cancels");

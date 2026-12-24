@@ -9,6 +9,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::drafts::{DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
@@ -78,6 +79,8 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Each thread's uncommitted work, what of it is ticked and how its last commit went.
+    pub commits: Commits,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -186,6 +189,8 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// A thread's uncommitted work: what changed, or something done to it.
+    Commit(ThreadId, CommitAsk),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -229,10 +234,23 @@ pub struct Failure {
 }
 
 impl Asked {
+    /// An ask with no deadline: a prompt is answered when its turn ends, and a commit's hook, a
+    /// push or a draft takes as long as the host lets it, with a Stop in the person's hands.
+    pub(crate) fn unhurried(&self) -> bool {
+        match self {
+            Self::Prompt { .. } => true,
+            Self::Commit(_, ask) => *ask != CommitAsk::Changes,
+            _ => false,
+        }
+    }
+
     /// What a call of `method` with `params` asks for.
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        if let (Some(ask), Some(thread)) = (CommitAsk::of(method, params), &thread) {
+            return Self::Commit(thread.clone(), ask);
+        }
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
@@ -334,6 +352,7 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Commit(..)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

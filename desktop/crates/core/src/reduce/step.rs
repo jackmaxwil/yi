@@ -190,6 +190,7 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Commit(run) => self.commit_told(&id, *run),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.look_drafts(Some(&id), at, out);
@@ -268,6 +269,7 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.commits.again();
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -293,9 +295,10 @@ impl Wire {
 
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
-        let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
-        });
+        let silent = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| late(pending.at) && !pending.asked.unhurried());
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
             self.settle(&id, Err(Refusal::TimedOut), at, out);
@@ -479,6 +482,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Commit(thread, ask) => self.commit_answered(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +507,9 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Commit(thread, ask), _) => {
+                return self.commit_answered(thread, *ask, Err(&why), at, out);
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -628,6 +635,7 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Commit(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

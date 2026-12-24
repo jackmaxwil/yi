@@ -222,7 +222,8 @@ fn a_running_hook_is_shown_with_its_stop_and_a_refusal_keeps_the_message()
     Ok(())
 }
 
-/// Dies when one press sends the main branch away, or puts back a piece the cursor has left.
+/// Dies when one press sends the main branch away, or puts back a piece the cursor has left or that
+/// changed under it.
 #[test]
 fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::told()?;
@@ -253,6 +254,40 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     let hunk = &recorded("changes")?["result"]["files"][0]["hunks"][1];
     let back = json!({"path": "src/limit 日本.rs", "id": hunk});
     assert_eq!(desk.sent(), [(yi_types::lane::REVERT_HUNK_METHOD, back)]);
+    desk.press("u");
+    let mut answer = recorded("changes")?;
+    answer["result"]["id"] = json!("moved");
+    answer["result"]["files"][0]["hunks"][1] = json!("another piece");
+    desk.answer(Ask::Changes, &answer);
+    desk.press("u");
+    assert_eq!(desk.sent(), [], "the piece moved between the two presses");
+    Ok(())
+}
+
+/// Dies when work left out of a commit keeps that commit from being pushed, or a yes to the main
+/// branch commits what is left in place of pushing what was made.
+#[test]
+fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    let mut answer = recorded("changes")?;
+    answer["result"]["id"] = json!("ahead");
+    answer["result"]["push"] = json!({"remote": "origin", "branch": "work", "ahead": 1});
+    desk.answer(Ask::Changes, &answer);
+    desk.press("p");
+    assert_eq!(desk.sent(), [], "a ticked piece was left behind");
+    desk.answer(
+        Ask::Push,
+        &json!({"result": {"confirm": "work", "output": ""}}),
+    );
+    assert!(desk.has("p again to push to origin/work, the main branch · any other key cancels"));
+    desk.press("p");
+    assert_eq!(desk.sent(), [(PUSH_METHOD, json!({"confirm": "work"}))]);
+    desk.answer(
+        Ask::Push,
+        &json!({"result": {"pushed": "origin/work", "output": ""}}),
+    );
+    desk.press(" p");
+    assert_eq!(desk.sent(), [(PUSH_METHOD, json!({ "confirm": null }))]);
     Ok(())
 }
 

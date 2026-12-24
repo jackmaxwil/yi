@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod approvals;
 pub mod cells;
+pub mod commits;
 pub mod drafts;
 pub mod jobs;
 pub mod orb;

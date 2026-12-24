@@ -312,7 +312,9 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    let typed = yd_panes::code_view::edit::follow(win, tx, yd_sources::server::clock()());
+    let now = yd_sources::server::clock()();
+    let typed = yd_panes::code_view::edit::follow(win, tx, now);
+    let typed = yd_panes::changes::pane::foot::follow(win, tx, now) || typed;
     let pushed = push::poll(win, tx);
     let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
     let heard = asked || paired || settled || drained || shown || rested || orbed || bound;

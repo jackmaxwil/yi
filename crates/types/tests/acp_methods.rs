@@ -133,6 +133,26 @@ fn a_recorded_commit_exchange_is_what_its_types_write() -> Result<(), Box<dyn Er
             newer(&answer["result"]),
             "{method}"
         );
+        // A key its type no longer names still comes back, through the extra map: none may be there.
+        let (params, body) = (request["params"].clone(), answer["result"].clone());
+        let strays: Vec<String> = match method {
+            CHANGES_METHOD => {
+                let body: ChangesResult = serde_json::from_value(body)?;
+                let files = body.files.into_iter().map(|file| file.extra);
+                let run = body.running.map(|run| run.extra);
+                let push = body.push.map(|push| push.extra);
+                let own = serde_json::from_value::<ChangesParams>(params)?.extra;
+                let all = files.chain(run).chain(push).chain([body.extra, own]);
+                all.flatten().map(|(key, _)| key).collect()
+            }
+            COMMIT_METHOD | PUSH_METHOD => {
+                let body = serde_json::from_value::<CommitResult>(body)?.extra;
+                let own = serde_json::from_value::<CommitParams>(params)?.extra;
+                body.into_iter().chain(own).map(|(key, _)| key).collect()
+            }
+            _ => Vec::new(),
+        };
+        assert!(strays.iter().all(|key| key == "sessionId"), "{strays:?}");
         *asked.entry(method.to_owned()).or_default() += 1;
     }
     let asked: Vec<(&str, usize)> = asked.iter().map(|(at, n)| (at.as_str(), *n)).collect();
