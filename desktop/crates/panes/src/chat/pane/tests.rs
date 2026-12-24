@@ -9,10 +9,12 @@ use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
+use crate::test_support::settle;
 
 mod agents;
 mod ask;
 mod composer;
+mod page;
 mod plan;
 mod still;
 mod tree;

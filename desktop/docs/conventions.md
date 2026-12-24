@@ -111,7 +111,7 @@ Every colour a view draws is a theme value; `just colours` fails on a colour lit
 | Group | Names |
 |---|---|
 | Colour roles | `pill.fixing` |
-| Text | `text.on_primary`, `text.on_accent`, `text.on_ok`, `text.on_model`, `context.on`, `context.tag`, `context.preview`, `text.on_note` |
+| Text | `text.on_primary`, `text.on_accent`, `text.on_ok`, `text.on_model`, `context.on`, `context.tag`, `context.preview`, `text.on_note`, `text.strong` |
 | Surfaces | `fill.card`, `fill.menu`, `fill.popover`, `fill.tip`, `fill.pane_held`, `fill.paper`, `fill.hover`, `fill.hover_quiet`, `fill.press`, `fill.soft`, `fill.composer`, `fill.composer_pane`, `fill.chip_quiet`, `fill.stat`, `fill.detail`, `fill.file_head`, `fill.well`, `fill.fix`, `fill.step`, `fill.note`, `fill.console`, `dot.hollow`, `dot.uncovered`, `fill.handle` |
 | Lines | `line.bar`, `line.divider`, `line.card`, `line.soft`, `line.menu`, `line.swatch`, `line.quiet`, `line.branch`, `line.tree`, `line.picked`, `line.drop_target`, `line.guide` |
 | Shadows | `ring.menu`, `ring.card`, `ring.swatch`, `shadow.menu`, `shadow.held`, `shadow.near`, `shadow.tip`, `shadow.button` |

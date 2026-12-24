@@ -166,6 +166,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone_tools,
     },
     Scene {
+        name: "shell/narrow-page",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/page"),
+    },
+    Scene {
         name: "shell/narrow-work-going",
         stage: Stage::View(yd_panes::compact::view),
         setup: |hub| worked(hub, "chat/work-going"),

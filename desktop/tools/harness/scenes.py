@@ -23,7 +23,7 @@ WHOLE = {"shell/everything": "1"}
 PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-all", "narrow-all-fed"]
 # The iPhone 17 Pro the owner read real sessions on.
 PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
-PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows"]
+PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # An iPad's window a point under the grid's floor, and at its full width.
