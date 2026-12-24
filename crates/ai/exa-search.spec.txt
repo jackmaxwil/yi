@@ -1,5 +1,0 @@
-Exa Search API
-source: https://exa.ai/docs/reference/search
-read: 2026-12-23
-endpoint: POST https://api.exa.ai/search
-auth: x-api-key

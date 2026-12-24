@@ -337,6 +337,10 @@ pub trait SearchProvider: Send + Sync {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError>;
 }
 
+pub(crate) fn redact(credential: &Secret, text: String) -> String {
+    text.replace(credential.expose(), "***")
+}
+
 pub struct SideSearch {
     model: Model,
     credential: Secret,
@@ -365,10 +369,6 @@ impl SideSearch {
             routing,
             dialect,
         })
-    }
-
-    fn redact(&self, text: String) -> String {
-        text.replace(self.credential.expose(), "***")
     }
 
     fn route(&self) -> SearchRoute {
@@ -802,10 +802,12 @@ impl SearchProvider for SideSearch {
             READ_TIMEOUT,
         )
         .map_err(|error| match error {
-            PostJsonError::Transport(message) => SearchError::Transport(self.redact(message)),
+            PostJsonError::Transport(message) => {
+                SearchError::Transport(redact(&self.credential, message))
+            }
             PostJsonError::Http { status } => SearchError::Http { status },
             PostJsonError::Protocol(message) => self.billed(
-                SearchError::Protocol(self.redact(message)),
+                SearchError::Protocol(redact(&self.credential, message)),
                 Usage::unknown(),
             ),
         })?;

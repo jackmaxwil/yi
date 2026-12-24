@@ -5,7 +5,7 @@ use crate::auth::Secret;
 use crate::request::{PostJsonError, ProxyConfig};
 use crate::search::{
     SearchCitation, SearchCount, SearchEngine, SearchError, SearchProvider, SearchRequest,
-    SearchResponse, SearchRoute, SearchUrl,
+    SearchResponse, SearchRoute, SearchUrl, redact,
 };
 
 const RESPONSE_CAP: usize = 8 * 1024 * 1024;
@@ -30,10 +30,6 @@ impl ExaSearch {
     pub fn with_base(mut self, base: impl Into<String>) -> Self {
         self.base = base.into();
         self
-    }
-
-    fn redact(&self, text: String) -> String {
-        text.replace(self.credential.expose(), "***")
     }
 }
 
@@ -203,12 +199,19 @@ impl SearchProvider for ExaSearch {
             READ_TIMEOUT,
         )
         .map_err(|error| match error {
-            PostJsonError::Transport(message) => SearchError::Transport(self.redact(message)),
+            PostJsonError::Transport(message) => {
+                SearchError::Transport(redact(&self.credential, message))
+            }
             PostJsonError::Http { status } => http_error(status),
-            PostJsonError::Protocol(message) => SearchError::Protocol(self.redact(message)),
+            PostJsonError::Protocol(message) => {
+                SearchError::Protocol(redact(&self.credential, message))
+            }
         })?;
         let parsed: ExaSearchResponse = serde_json::from_value(response).map_err(|error| {
-            SearchError::Protocol(self.redact(format!("malformed web search response: {error}")))
+            SearchError::Protocol(redact(
+                &self.credential,
+                format!("malformed web search response: {error}"),
+            ))
         })?;
         map_response(parsed, request)
     }

@@ -521,7 +521,6 @@ fn the_spelling_mark_reaches_the_terminal_as_a_curl() -> TestResult {
     use ratatui::backend::{Backend, CrosstermBackend};
     // Incident: NO_COLOR made crossterm skip underline color, so Squiggle never saw SGR 58
     // and the curl never appeared.
-    ratatui::crossterm::style::force_color_output(true);
     let draw_on = |style: Style, tier: ColorTier| -> Result<Vec<u8>, Box<dyn Error>> {
         let mut out = Vec::new();
         {

@@ -56,14 +56,6 @@ impl WebSearchTool {
             "objective",
             "maxAgeHours",
         ];
-        if let Some(key) = input.keys().find(|key| {
-            matches!(
-                key.as_str(),
-                "livecrawl" | "useAutoprompt" | "category" | "includeText" | "excludeText"
-            )
-        }) {
-            return Err(format!("deprecated web_search argument: {key}"));
-        }
         if let Some(key) = input.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
             return Err(format!("unknown web_search argument: {key}"));
         }
