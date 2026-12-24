@@ -1,4 +1,5 @@
 ---
+version: 0.1592.0
 issue: Closes #3192
 shares: #3141 its draft of 2026-12-21 also edits the chat's pane, composer and view files; each change here is a few lines in them
 shares: #3191 this branch is stacked on it
