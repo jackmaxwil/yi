@@ -69,15 +69,15 @@ impl Under {
             if self.heads.over(source, event, range, start) != start {
                 self.lines.push(start);
             }
-            let body = source.get(range.clone()).unwrap_or_default();
-            let rest = body
-                .split_once('\n')
-                .map(|(_, rest)| rest)
-                .filter(|rest| !rest.is_empty());
-            if let (Event::Start(Tag::Paragraph), Some(rest), Some(_)) =
-                (event, rest, bold_line(body))
-            {
-                self.lines.push(range.end.saturating_sub(rest.len()));
+            if let Event::Start(Tag::Paragraph) = event {
+                let body = source.get(range.clone()).unwrap_or_default();
+                let mut at = range.start;
+                for (i, line) in body.split_inclusive('\n').enumerate() {
+                    if i > 0 && (line.starts_with("**") || i == 1 && bold_line(body).is_some()) {
+                        self.lines.push(at);
+                    }
+                    at = at.saturating_add(line.len());
+                }
             }
         }
         self.depth += usize::from(matches!(event, Event::Start(_)));
