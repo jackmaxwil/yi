@@ -14,6 +14,7 @@ mod agents;
 mod ask;
 mod composer;
 mod plan;
+mod still;
 mod tree;
 mod work;
 mod written;
