@@ -1,4 +1,6 @@
 ---
+version: 0.1593.0
+decisions: D929
 issue: Closes #3195
 decision: a reply's Markdown is set by one style in the chat, the full-screen chat and the notebook: headings step down 19, 15.5, 13 and 11.5 points on an 11.5-point body in white, the first with a line under it, lists start 15 points in, and a line that is only bold is the smallest heading; colour stays for links | the owner, 2026-12-23: "Can we work on improving markdown: better differentiating Markdown headings h1, h2, h3, h4", then "Build B" to three looks drawn on one page; the third put blue on headings and inline code, which half of 956 recent replies use, so a link no longer stood out | give `theme/prose.rs` another set of sizes; every view follows it
 shares: #3141 its draft of 2026-12-21 also edits the chat's message and view files; each change here is a few lines in them
