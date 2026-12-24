@@ -1,4 +1,6 @@
 ---
+version: 0.1595.0
+decisions: D931
 issue: Closes #3200
 decision: in the Collapsed view a run still going leaves a line for each of its three newest batches of tool calls in the chat, the older ones counted, and its finished line says what was done, "Worked 31 s · read 4 files, changed 1", where the orb alone said the step in hand and the line said "6 steps" | the owner, 2026-12-23: "its kind of jarring that it collapses to nothing and there are no lines for tools calls or batches of tool calls. I think we need to show something", then "Build B" to four looks replayed side by side; it amends D928. A line is worded from the calls, not the thought: in 366 recent chats a thought's first line is a median 214 characters long | have `Run::land` draw no line while the run is live, and give the orb the call's words back
 shares: #3141 its draft of 2026-12-21 also edits the chat's pane and message files; each change here is a few lines in them
