@@ -19,6 +19,7 @@ cut: none crates/console/src/app/mouse.rs
 cut: none crates/console/src/lib.rs
 cut: none crates/console/tests/editor_view.rs
 cut: none desktop/crates/panes/src/code_view/pane.rs
+shares: #3197 each adds one scene to the list of window sizes, on different lines
 shares: #3141 its draft of 2026-12-21 also edits the lists of modules, tools, fields and tests both add to, and the file pane; each change here is a few lines in them, and the languages stage stacks on this one
 shares: #2823 both add one module line to the list of cli tests
 decision: a person's unsaved text of a file is held by the host, one draft a file in `~/.yi/drafts`, and every app shows and edits that one draft; a save writes only over the file the words began from, and never over one that changed since | the owner, 2026-12-23, of the approved screens: "Approve, start building", and "yi tui desktop and ios mobile must have parity"; words kept in one app die with it and cannot be carried to the next | delete `_yi/draft`, `runtime/src/draft.rs` and `~/.yi/drafts`, and give the console its own write back from this change's parent
