@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 use yi_tui::cell::{Cell, TranscriptMode};
@@ -358,4 +358,53 @@ fn a_named_file_takes_a_hue_whatever_its_extension_is() {
             .any(|span| span.content.as_ref() == name && span.style.fg == Some(theme().cyan));
         assert!(hued, "{name}: {rendered:?}");
     }
+}
+
+/// Dies with a blank row under a heading, with the smallest one drawn as italic words, or with a
+/// line that is only bold run into the text it heads.
+#[test]
+fn a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one() -> TestResult {
+    let source = "Lead.\n\n## Fix\n\n- one\n- two\n\n#### Note\n\nText.\n\n**Next**\n\nSay so.\n\n\
+                  **Why:**\nIt broke.\n\n**Bold** in a line.\n\n- **Item**\n\n  under it";
+    assert_eq!(
+        rows(source, 60),
+        [
+            "Lead.",
+            "",
+            "Fix",
+            "‣ one",
+            "‣ two",
+            "",
+            "Note",
+            "Text.",
+            "",
+            "Next",
+            "Say so.",
+            "",
+            "Why:",
+            "It broke.",
+            "",
+            "Bold in a line.",
+            "",
+            "‣ Item",
+            "",
+            "  under it",
+        ]
+    );
+    let theme = Theme::new(ColorTier::TrueColor, true);
+    let drawn = render(source, 60, &theme);
+    let style = |row: usize| {
+        drawn
+            .get(row)
+            .and_then(|line| line.spans.first())
+            .map(|s| s.style)
+    };
+    let small = theme.dim_style().add_modifier(Modifier::BOLD);
+    assert_eq!([style(6), style(9), style(12)], [Some(small); 3]);
+    assert_ne!(
+        style(15),
+        Some(small),
+        "bold words in a line stay as they are"
+    );
+    Ok(())
 }

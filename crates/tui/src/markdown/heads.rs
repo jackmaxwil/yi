@@ -1,0 +1,125 @@
+use std::ops::Range;
+
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
+
+use super::{Builder, OPTIONS, line_start};
+use crate::colors::Over;
+
+/// The first line of a paragraph when it is only bold: a model writes a small heading that way.
+fn bold_line(paragraph: &str) -> Option<&str> {
+    let line = paragraph.lines().next()?.trim_end();
+    let words = line.strip_prefix("**")?.strip_suffix("**")?;
+    (!words.trim().is_empty() && !words.contains("**")).then_some(line)
+}
+
+/// Where the headings over the next top-level block begin. A block is drawn against its heading,
+/// so the two settle, scroll away and are cut as one.
+#[derive(Default)]
+pub(super) struct Heads(Option<usize>);
+
+impl Heads {
+    /// Where the block at `start`, which `event` opens, begins with the headings over it.
+    pub(super) fn over(
+        &mut self,
+        source: &str,
+        event: &Event,
+        range: &Range<usize>,
+        start: usize,
+    ) -> usize {
+        let from = self.0.unwrap_or(start);
+        let heads = match event {
+            Event::Start(Tag::Heading { .. }) => true,
+            Event::Start(Tag::Paragraph) => source
+                .get(range.clone())
+                .is_some_and(|body| bold_line(body) == Some(body.trim_end())),
+            _ => false,
+        };
+        self.0 = heads.then_some(from);
+        from
+    }
+}
+
+/// The lines where a top-level block opens under a heading.
+pub(crate) fn headed(source: &str) -> Vec<usize> {
+    let (mut heads, mut depth) = (Heads::default(), 0usize);
+    let mut under = Vec::new();
+    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+        if let Event::End(_) = event {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        let start = line_start(source, range.start);
+        if depth == 0 && heads.over(source, &event, &range, start) != start {
+            under.push(start);
+        }
+        depth += usize::from(matches!(event, Event::Start(_)));
+    }
+    under
+}
+
+impl Builder<'_> {
+    pub(super) fn open_heading(&mut self, level: HeadingLevel) {
+        self.blank();
+        let heading = self.theme.pick(Over::MdHeading, self.theme.accent);
+        let second = self.theme.pick(Over::MdHeading, self.theme.cyan);
+        let small = self.theme.dim_style();
+        // The level has to be legible without the literal `#` marks
+        // Yi drops.
+        self.push_style(move |s| {
+            let s = match level {
+                HeadingLevel::H1 => s.fg(heading),
+                HeadingLevel::H2 => s.fg(second),
+                HeadingLevel::H3 => s,
+                _ => s.patch(small),
+            };
+            s.add_modifier(Modifier::BOLD)
+        });
+    }
+
+    pub(super) fn close_heading(&mut self, level: HeadingLevel) {
+        self.pop_style();
+        self.flush_line();
+        // A cell cannot grow, so the top level earns a rule beneath it instead.
+        if level == HeadingLevel::H1 {
+            // Incident: at the full width, `> # Title` drew a rule two columns past it.
+            let prefix = self.prefix();
+            let length = self.width.saturating_sub(prefix.width()).min(40);
+            let rule: String = std::iter::repeat_n('━', length).collect();
+            self.out.push(Line::from(Span::styled(
+                format!("{prefix}{rule}"),
+                Style::default().fg(self.theme.pick(Over::MdHeading, self.theme.accent)),
+            )));
+        }
+        self.headed = Some(self.out.len());
+    }
+
+    pub(super) fn open_paragraph(&mut self, body: &str) {
+        self.blank();
+        let top = self.list_stack.is_empty() && self.rails.is_empty();
+        self.bold_line = top && bold_line(body).is_some();
+        if self.bold_line {
+            let small = self.theme.dim_style();
+            self.push_style(move |s| s.patch(small));
+        }
+    }
+
+    pub(super) fn close_strong(&mut self) {
+        self.pop_style();
+        if std::mem::take(&mut self.bold_line) {
+            self.pop_style();
+            self.flush_line();
+            self.headed = Some(self.out.len());
+        }
+    }
+
+    pub(super) fn close_paragraph(&mut self) {
+        // An escaped mark (`**a\**`) looks like a bold line and is not one.
+        if std::mem::take(&mut self.bold_line) {
+            self.pop_style();
+        }
+        self.flush_line();
+    }
+}

@@ -292,8 +292,10 @@ fn breaks(source: &str) -> Vec<Cut> {
     }
     // A row still arriving (`| ` alone) parses outside the table; its lines decide where it ends.
     let table = table_span(source);
+    let under = crate::markdown::headed(source);
     cuts.retain(|cut| {
         cut.at > 0
+            && !under.contains(&cut.at)
             && !table.as_ref().is_some_and(|table| inside(cut.at, table))
             && !crate::markdown::undecided(source, cut.at)
     });
