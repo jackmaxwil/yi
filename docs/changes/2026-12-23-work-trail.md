@@ -4,6 +4,7 @@ decision: in the Collapsed view a run still going leaves a line for each of its 
 shares: #3141 its draft of 2026-12-21 also edits the chat's pane and message files; each change here is a few lines in them
 shares: #3193 this branch is stacked on it
 shares: #3197 this branch is stacked on it
+shares: #3199 it also adds its own lines to the desktop architecture page and the scene list; no line is shared
 ledger+: desktop app | in the Collapsed view a run still going is a line a batch of tool calls, the newest three, with the thought gliding shut into the line of what it led to, and a finished run says what it did (`chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`, T0)
 cut: none desktop/crates/panes/src/chat/orb.rs
 cut: none desktop/crates/panes/src/chat/pane.rs
