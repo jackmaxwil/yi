@@ -1,4 +1,6 @@
 ---
+version: 0.1596.0
+decisions: D932
 issue: Closes #3202
 decision: Exa is Yi's first-party SearchProvider behind web_search when an Exa key resolves; with no key, today's search path stays | first-party search needs the user's own Exa key, stored by yi login, and a missing key must not change today's tool | remove ExaSearch and the key check in web_search_provider
 growth: +448 weighed deleting ExaErrorBody, skipping webSearch.provider, and leaving userIdentifier unset
