@@ -7,7 +7,7 @@ raise: crate runtime +1331
 raise: crate tools +144
 raise: crate types +573
 raise: comments +132
-raise: tests +1506
+raise: tests +1508
 cut: none crates/runtime/src/fetch/mod.rs
 cut: none crates/acp/src/daemon/blank.rs
 decision: a file's timeline is read from what Yi already records (step and turn snapshots, commits) and one new record, a person's save, whose content goes into the checkpoint store and leaves with its 30-day sweep; an older version only ever goes back through the file's unsaved draft | the owner, 2026-12-23, of the approved plan: a file's history is one list of what Yi, the person and git did to it, with no second store and no second way to write a file; a store of its own would need its own sweep and could disagree with the snapshots undo uses | delete `_yi/history`, `runtime/src/timeline.rs` and the `file_saved` record; the records already written are read by nothing else

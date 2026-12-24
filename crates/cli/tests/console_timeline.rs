@@ -136,6 +136,7 @@ fn a_deleted_file_comes_back_from_its_timeline() -> TestResult {
     desk.rest()?;
     desk.play("key enter")?;
     desk.rest()?;
+    assert!(desk.says().starts_with("that version is in the editor"));
     desk.play("key ctrl-s")?;
     desk.rest()?;
     assert_eq!(desk.file()?, ONE);
