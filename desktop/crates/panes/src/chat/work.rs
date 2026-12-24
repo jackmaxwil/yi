@@ -5,7 +5,6 @@ use rune::{Cursor, El, TextStyle, Tx, col, row, text};
 use yd_core::ids::Millis;
 use yd_core::reduce::turns::{CallId, Message, ToolCall, ToolState};
 use yd_core::tokens::Tokens;
-use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::theme::look::{BODY, META, colour, white};
 use yd_ui::theme::scale::line_hit;
 use yd_ui::win::Win;
@@ -14,7 +13,7 @@ use crate::chat::messages::{Frame, MAX_SHOWN, took};
 use crate::chat::pane::{chat_mut, toggle};
 use crate::chat::plan::Rows;
 use crate::chat::tools::{self, Why};
-use crate::chat_doc::view::CHEVRON;
+use crate::chat_doc::view::chevron;
 
 /// The work still going, which the orb's line says.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,11 +228,7 @@ fn head(frame: &Frame, id: CallId, (said, bad): (String, usize), open: bool) -> 
                 .min_w(0.0),
         )
         .children(failed(tokens, bad, BODY))
-        .child(chevron(tokens, open))
-}
-
-pub(super) fn chevron(tokens: &Tokens, open: bool) -> El {
-    glyph(if open { &DOWN } else { &CHEVRON }, 11.0, tokens.faint)
+        .child(chevron(tokens, open, 11.0))
 }
 
 /// The open run's rows, the newest [`MAX_SHOWN`], beside a rule.

@@ -21,7 +21,7 @@ use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::Tool;
 use yd_ui::grid_view::view::{focused, show_pane};
 use yd_ui::kit::button::{Button, button};
-use yd_ui::kit::icons::{DOWN, glyph};
+use yd_ui::kit::icons::glyph;
 use yd_ui::kit::label::section;
 use yd_ui::kit::meter::meter_colour;
 use yd_ui::kit::status::dot;
@@ -35,7 +35,7 @@ use super::agents::{Tally, slug, tone};
 use crate::chat::composer::current;
 use crate::chat::messages::{count, line};
 use crate::chat::tools::open;
-use crate::chat_doc::view::{CHEVRON, WIDTH as READING};
+use crate::chat_doc::view::{WIDTH as READING, chevron};
 use crate::settings::pane::file;
 
 /// Wide enough for a 56 point label and a branch or a model name, the record's dense rows.
@@ -279,14 +279,13 @@ fn empty(part: Section) -> &'static str {
 }
 
 fn head(tokens: &Tokens, key: &str, pane: PaneId, part: Section, open: bool) -> El {
-    let icon = if open { &DOWN } else { &CHEVRON };
     row()
         .key(format!("{key}.environment.{}.head", part.slug()))
         .label(format!("Fold {}", part.title()))
         .pl(tokens.gutter)
         .center_y()
         .cursor(Cursor::Pointer)
-        .child(glyph(icon, 9.0, tokens.faint))
+        .child(chevron(tokens, open, 9.0))
         .child(section(tokens, part.title(), None, None).px(4.0))
         .on_press(move |win: &mut Win, _: &mut Tx| {
             column_mut(win, pane, |column| {

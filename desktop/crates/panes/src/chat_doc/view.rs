@@ -14,7 +14,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{CallId, Message, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::line_icon;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::colour;
@@ -36,6 +36,10 @@ use yd_ui::states::status::{Status, bar, body};
 use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 
 pub static CHEVRON: Icon = line_icon!("chevron", r#"<path d="M9 6l6 6-6 6"/>"#);
+
+pub(crate) fn chevron(tokens: &Tokens, open: bool, size: f32) -> El {
+    glyph(if open { &DOWN } else { &CHEVRON }, size, tokens.faint)
+}
 
 /// The reading column, in both forms: record 9.1 found the mockup using two widths.
 pub const WIDTH: f32 = 770.0;
@@ -343,7 +347,7 @@ impl Page<'_> {
             .h(22.0)
             .gap(8.0)
             .center_y()
-            .child(glyph(&CHEVRON, 11.0, tokens.faint))
+            .child(chevron(tokens, false, 11.0))
             .child(
                 text(format!("Turn {}", turn.number))
                     .font(TextStyle::new(12.0, SEMIBOLD))
