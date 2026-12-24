@@ -15,59 +15,59 @@
      "alt": true
     },
     {
-     "t": 6.5,
+     "t": 12.5,
      "type": "tap",
      "key": "files-1.row.README"
     },
     {
-     "t": 8.5,
+     "t": 14.5,
      "type": "tap",
      "key": "code-7.L1"
     },
     {
-     "t": 9,
+     "t": 15,
      "type": "type",
      "text": " 日本 mine"
     },
     {
-     "t": 10.5,
+     "t": 16.5,
      "type": "tap",
      "key": "code-7.save"
     },
     {
-     "t": 12,
+     "t": 18,
      "type": "key",
      "name": "k",
      "cmd": true
     },
     {
-     "t": 12.8,
+     "t": 18.8,
      "type": "type",
      "text": "show changes"
     },
     {
-     "t": 13.6,
+     "t": 19.6,
      "type": "key",
      "name": "Enter"
     },
     {
-     "t": 18,
+     "t": 30,
      "type": "tap",
      "key": "changes-2.foot.message"
     },
     {
-     "t": 18.5,
+     "t": 30.5,
      "type": "type",
      "text": "Keep 日本 in the readme"
     },
     {
-     "t": 19.5,
+     "t": 31.5,
      "type": "key",
      "name": "Enter",
      "cmd": true
     },
     {
-     "t": 45,
+     "t": 57,
      "type": "mark",
      "name": "end"
     }
