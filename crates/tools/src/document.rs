@@ -78,7 +78,7 @@ pub(crate) fn describe(base: &str, formats: &[String]) -> String {
     )
 }
 
-pub(crate) fn has_nul(bytes: &[u8]) -> bool {
+pub fn has_nul(bytes: &[u8]) -> bool {
     bytes.get(..HEAD).unwrap_or(bytes).contains(&0)
 }
 

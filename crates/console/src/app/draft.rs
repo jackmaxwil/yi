@@ -52,7 +52,7 @@ impl App {
     }
 
     /// The folder the host reads a session's files under: its lane where one is known.
-    fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
+    pub(super) fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
         let lane = self.state.chat(id).map(|chat| chat.app.cwd().to_owned());
         let root = || self.state.sessions.get(id).map(|row| row.root.clone());
         let folder = lane.filter(|cwd| !cwd.is_empty()).or_else(root)?;
@@ -61,7 +61,7 @@ impl App {
 
     /// The session a file's asks go to: the pane's own, else one on screen, else any whose folder
     /// holds the file.
-    fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
+    pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
@@ -140,6 +140,7 @@ impl App {
     }
 
     pub(super) fn lose_drafts(&mut self) {
+        self.searches().for_each(|pane| pane.finder.lost());
         let now = Instant::now();
         self.editors().for_each(|editor| editor.draft.lost(now));
     }

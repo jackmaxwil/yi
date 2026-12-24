@@ -262,6 +262,7 @@ impl App {
         self.close_idle_notebooks(now);
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
+        self.pump_searches(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -483,7 +484,10 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
-            | RequestKind::Draft(_) => {}
+            | RequestKind::Draft(_)
+            | RequestKind::Search(..)
+            | RequestKind::Edits(_)
+            | RequestKind::SearchFile(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -754,6 +758,7 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Search => self.open_search(),
             Action::Find => self.open_navigator("/"),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
@@ -843,20 +848,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) || self.editor_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
             _ => {}
         }
     }
@@ -898,6 +890,9 @@ impl App {
             }
             if self.on_editor() {
                 return self.editor_key(key);
+            }
+            if self.on_search() {
+                return self.found_key(outbound, key);
             }
             return self.chat_event(CtEvent::Key(key));
         }
@@ -946,6 +941,7 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_search() => self.found_key(outbound, key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -987,6 +983,7 @@ mod remote;
 mod review;
 mod rewrite;
 mod rows;
+mod search;
 mod session_open;
 mod settings;
 mod show;

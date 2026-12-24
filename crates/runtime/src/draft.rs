@@ -1,6 +1,9 @@
 //! A person's unsaved edits, kept under `~/.yi/drafts` from the first key until a save or
 //! a drop, so a dead app, worker or machine loses at most what no client had sent yet.
 
+pub mod edits;
+
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -76,16 +79,32 @@ fn disk(bytes: Vec<u8>) -> Result<Disk, String> {
     let hash = hash(&bytes);
     let text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0'));
     let text = text.ok_or("this file is not UTF-8 text, so it is shown and not edited")?;
-    let ends = text.matches('\n').count();
-    // Invariant: only a file whose every line ends `\r\n` is read without its `\r`s; a mixed one
-    // keeps them in its text, so a save never touches a line the person did not.
-    let crlf = ends > 0 && text.matches("\r\n").count() == ends;
-    let text = if crlf {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    };
+    let (text, crlf) = reads_as(text);
     Ok(Disk { hash, text, crlf })
+}
+
+/// A file's words as an editor holds them, and whether its every line ends `\r\n`: only then are
+/// the `\r`s left out, so a save never touches a line of a mixed file the person did not.
+pub(crate) fn reads_as(text: String) -> (String, bool) {
+    let ends = text.matches('\n').count();
+    match ends > 0 && text.matches("\r\n").count() == ends {
+        true => (text.replace("\r\n", "\n"), true),
+        false => (text, false),
+    }
+}
+
+/// Every draft kept of a file under `root`, by the file's real path. One that does not parse is
+/// passed over: its file is searched as it is on disk.
+pub(crate) fn drafts(home: &Path, root: &Path) -> HashMap<PathBuf, StoredDraft> {
+    let kept = std::fs::read_dir(drafts_dir(home)).into_iter().flatten();
+    kept.flatten()
+        .filter_map(|entry| {
+            let bytes = std::fs::read(entry.path().join("draft.json")).ok()?;
+            let draft: StoredDraft = serde_json::from_slice(&bytes).ok()?;
+            let file = PathBuf::from(&draft.file);
+            file.starts_with(root).then_some((file, draft))
+        })
+        .collect()
 }
 
 fn read(mut file: &File) -> std::io::Result<Found> {

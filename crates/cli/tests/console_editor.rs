@@ -130,6 +130,11 @@ impl Desk {
                 break;
             }
             let result = match frame["method"].as_str().unwrap_or_default() {
+                "_yi/search" => {
+                    let error = json!({"code": -32601, "message": "unknown method _yi/search"});
+                    self.reply(&frame, json!({"error": error}));
+                    continue;
+                }
                 "_yi/draft" => {
                     self.asks.push_back(frame);
                     continue;
@@ -245,24 +250,15 @@ impl Desk {
         Ok(self.editor()?.text.lines().join("\n"))
     }
 
-    /// The focused pane as drawn: its title with what is said after it, then its rows.
     fn rows(&mut self) -> Result<Vec<String>, Box<dyn Error>> {
         let mut area = self.editor()?.room;
         (area.width, area.height) = (180, 30);
         let theme = self.app.theme;
-        let view = yi_console::render::compute_view(&mut self.app, area, &theme);
-        let pane = view.panes.into_iter().find(|pane| pane.focused);
-        let pane = pane.ok_or("no focused pane")?;
-        let mut rows = vec![format!("{} {}", pane.title, pane.aside).trim().to_owned()];
-        rows.extend(pane.lines.iter().map(|line| {
-            let row: String = line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect();
-            row.trim_end().to_owned()
-        }));
-        Ok(rows)
+        focused_rows(yi_console::render::compute_view(
+            &mut self.app,
+            area,
+            &theme,
+        ))
     }
 
     /// The bar's first row: under the title, the tabs and a blank row.
@@ -273,6 +269,22 @@ impl Desk {
     fn says(&self) -> String {
         self.app.state.banner.clone().unwrap_or_default()
     }
+}
+
+/// The focused pane as drawn: its title with what is said after it, then its rows.
+fn focused_rows(view: yi_console::render::ViewState) -> Result<Vec<String>, Box<dyn Error>> {
+    let pane = view.panes.into_iter().find(|pane| pane.focused);
+    let pane = pane.ok_or("no focused pane")?;
+    let mut rows = vec![format!("{} {}", pane.title, pane.aside).trim().to_owned()];
+    rows.extend(pane.lines.iter().map(|line| {
+        let row: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        row.trim_end().to_owned()
+    }));
+    Ok(rows)
 }
 
 impl Drop for Desk {
@@ -619,6 +631,34 @@ fn a_file_that_cannot_be_edited_stays_on_screen_and_says_why() -> TestResult {
         "{said}"
     );
     std::fs::remove_dir_all(folder)?;
+    Ok(())
+}
+
+/// Dies with a Search pane that waits for ever on an older server, or that loses a field or its
+/// words in a small terminal.
+#[test]
+fn an_older_server_is_named_in_a_narrow_search_pane() -> TestResult {
+    let mut desk = Desk::open(TEXT)?;
+    let mut area = desk.editor()?.room;
+    (area.width, area.height) = (80, 24);
+    desk.play("key alt-f\ntype 日本")?;
+    desk.rest()?;
+    let theme = desk.app.theme;
+    let rows = focused_rows(yi_console::render::compute_view(
+        &mut desk.app,
+        area,
+        &theme,
+    ))?;
+    let all: Vec<&str> = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+    let all = all.join(" ");
+    for said in [
+        "find 日本",
+        "replace",
+        "This Yi is too old to search files.",
+    ] {
+        assert!(all.contains(said), "{said:?} in\n{all}");
+    }
+    assert!(rows.iter().all(|row| row.chars().count() <= 80), "{all}");
     Ok(())
 }
 

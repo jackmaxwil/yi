@@ -305,6 +305,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.send_drafts(at, out);
+        self.send_searches(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -479,6 +480,8 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
+            Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +506,10 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Search { thread, ask }, _) => {
+                return self.searched(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

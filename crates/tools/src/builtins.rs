@@ -186,15 +186,17 @@ pub fn walled(deny: &[PathBuf], path: &Path) -> bool {
 
 /// What a walk left out: entries a wall covers, and whether it stopped at [`WALK_CAP`].
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Walked {
+pub struct Walked {
     pub(crate) walled: usize,
-    pub(crate) stopped: bool,
+    pub stopped: bool,
     /// The root is guarded, so nothing under it was walked.
-    pub(crate) refused: bool,
+    pub refused: bool,
 }
 
 impl Walked {
-    pub(crate) fn notices(self) -> Vec<String> {
+    /// A `[…]` row for each reason something was left out.
+    #[must_use]
+    pub fn notices(self) -> Vec<String> {
         let walled = format!(
             "[{} paths left out: the reviewer wall's deny_read covers them, and no call reaches them this run]",
             self.walled

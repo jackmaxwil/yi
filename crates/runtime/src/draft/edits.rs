@@ -1,0 +1,298 @@
+//! `_yi/edits`: a proposed change to several files, made only once every one of them is known to
+//! hold the text it was proposed on, in the person's draft of a file where one is kept.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use yi_permission::{CatastrophicContext, ReadGate};
+use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
+use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
+
+use super::{Found, Slot, Written, drafts_dir, look, placed};
+
+/// Bytes of diffs one preview carries over all its files.
+pub const PREVIEW_BYTES: usize = 512 * 1024;
+
+/// One file of the proposal, checked and worked out before anything is written.
+struct Planned {
+    slot: Slot,
+    path: String,
+    before: String,
+    draft: StoredDraft,
+    /// The person's unsaved text is what changes.
+    unsaved: bool,
+    edits: usize,
+    undo: Vec<Edit>,
+}
+
+enum Plan {
+    Ready(Box<Planned>),
+    /// The state, the hash of the text there, and why.
+    Stopped(EditState, String, Option<String>),
+}
+
+/// The text with `edits` made and the edits that put it back, or why they do not fit it.
+/// `crlf`: the file's every line ends `\r\n`, which its text holds as `\n`.
+fn edited(text: &str, edits: &[&Edit], crlf: bool) -> Result<(String, Vec<Edit>), String> {
+    let mut edits = edits.to_vec();
+    edits.sort_by_key(|edit| (edit.at, edit.cut));
+    let mut out = String::with_capacity(text.len());
+    let mut undo = Vec::with_capacity(edits.len());
+    let mut from = 0_usize;
+    for edit in edits {
+        let end = edit
+            .at
+            .checked_add(edit.cut)
+            .ok_or("an edit is out of the text")?;
+        let (Some(kept), Some(cut)) = (text.get(from..edit.at), text.get(edit.at..end)) else {
+            let (at, cut) = (edit.at, edit.cut);
+            return Err(format!(
+                "the edit of {cut} bytes at {at} overlaps another, ends past the text or splits a character"
+            ));
+        };
+        out.push_str(kept);
+        // The file's own line ends are put back when it is written; an undo carries them, for a
+        // file left with no line to tell them by.
+        let put = match crlf {
+            true => edit.put.replace("\r\n", "\n"),
+            false => edit.put.clone(),
+        };
+        undo.push(Edit {
+            id: edit.id.clone(),
+            at: out.len(),
+            cut: put.len(),
+            put: match crlf {
+                true => cut.replace('\n', "\r\n"),
+                false => cut.to_owned(),
+            },
+        });
+        out.push_str(&put);
+        from = end;
+    }
+    out.push_str(text.get(from..).unwrap_or_default());
+    if out.len() > MAX_DRAFT {
+        let kept = out.len();
+        return Err(format!(
+            "the text would be {kept} bytes; one past {MAX_DRAFT} bytes (MAX_DRAFT) is not edited"
+        ));
+    }
+    Ok((out, undo))
+}
+
+fn plan(
+    home: &Path,
+    root: &Path,
+    gate: &ReadGate,
+    asked: &FileEdits,
+    keep: Option<&BTreeSet<&str>>,
+) -> Plan {
+    let refused = |why: String| Plan::Stopped(EditState::Refused, String::new(), Some(why));
+    let (file, path) = match placed(root, &asked.path) {
+        Ok(placed) => placed,
+        Err(why) => return refused(why),
+    };
+    let slot = Slot {
+        at: draft_file(home, &file),
+        file,
+    };
+    let (kept, found) = match slot
+        .load()
+        .and_then(|kept| Ok((kept, look(gate, &slot.file)?)))
+    {
+        Ok(read) => read,
+        Err(why) => return refused(why),
+    };
+    let unsaved = kept.is_some();
+    let mut draft = match (kept, found) {
+        (Some(draft), _) => draft,
+        (None, Found::Text(disk)) => StoredDraft {
+            file: slot.file.to_string_lossy().into_owned(),
+            base: Some(disk.hash),
+            was: disk.text.clone(),
+            text: disk.text,
+            crlf: disk.crlf,
+            ..StoredDraft::default()
+        },
+        (None, Found::ReadOnly(why)) => return refused(why),
+        (None, Found::Gone) => {
+            let why = "this file is gone".to_owned();
+            return Plan::Stopped(EditState::Moved, String::new(), Some(why));
+        }
+    };
+    let now = hash(draft.text.as_bytes());
+    if asked.hash.as_ref().is_some_and(|hash| *hash != now) {
+        return Plan::Stopped(EditState::Moved, now, None);
+    }
+    // Judged as the write will be, so a file no write reaches stops the whole before any is made.
+    if !unsaved && let Err(error) = gate.open_write(&slot.file, &[]) {
+        return refused(error.to_string());
+    }
+    let kept = |edit: &&Edit| keep.is_none_or(|keep| keep.contains(edit.id.as_str()));
+    let edits: Vec<&Edit> = asked.edits.iter().filter(kept).collect();
+    let (text, undo) = match edited(&draft.text, &edits, draft.crlf) {
+        Ok(edited) => edited,
+        Err(why) => return refused(why),
+    };
+    Plan::Ready(Box::new(Planned {
+        slot,
+        path,
+        before: std::mem::replace(&mut draft.text, text),
+        draft,
+        unsaved,
+        edits: edits.len(),
+        undo,
+    }))
+}
+
+impl Planned {
+    fn row(&self, state: EditState, text: &str) -> EditedFile {
+        EditedFile {
+            path: self.path.clone(),
+            state,
+            hash: hash(text.as_bytes()),
+            edits: self.edits,
+            unsaved: self.unsaved,
+            ..EditedFile::default()
+        }
+    }
+
+    /// Writes the draft where one is kept, else the file. An app with the file open hears of it
+    /// as of any change, from the watch on the files it has open.
+    fn make(&self, gate: &ReadGate) -> Result<(), (EditState, String)> {
+        let failed = |why: String| (EditState::Failed, why);
+        if self.unsaved {
+            return self.slot.keep(&self.draft).map_err(failed);
+        }
+        match self.slot.write(gate, &self.draft).map_err(failed)? {
+            Written::Saved(_) => Ok(()),
+            Written::Moved => {
+                let why = "it was written by something else at the same moment".to_owned();
+                Err((EditState::Moved, why))
+            }
+        }
+    }
+}
+
+/// The whole lines of `diff` that fit in `room` bytes, how many bytes they are, and what was cut.
+fn within(diff: &str, room: usize) -> (String, usize) {
+    if diff.len() <= room {
+        return (diff.to_owned(), diff.len());
+    }
+    let mut used = 0_usize;
+    let mut kept = String::new();
+    for line in diff.split_inclusive('\n') {
+        if used.saturating_add(line.len()) > room {
+            break;
+        }
+        used = used.saturating_add(line.len());
+        kept.push_str(line);
+    }
+    let all = diff.len();
+    kept.push_str(&format!(
+        "[… {used} of {all} bytes of this diff shown (PREVIEW_BYTES {PREVIEW_BYTES} over all files); preview fewer files or edits at once]\n"
+    ));
+    (kept, used)
+}
+
+/// Answers one `_yi/edits` ask about files under `root`.
+pub fn answer(
+    home: &Path,
+    root: &Path,
+    files: &[FileEdits],
+    ask: &EditsAsk,
+) -> Result<EditsResult, String> {
+    answer_after(home, root, files, ask, &mut |_| ())
+}
+
+/// A test seam: [`answer`] with `held` run on each file once all are checked and before it is
+/// written, the window another program has. Production calls [`answer`].
+pub fn answer_after(
+    home: &Path,
+    root: &Path,
+    files: &[FileEdits],
+    ask: &EditsAsk,
+    held: &mut dyn FnMut(&Path),
+) -> Result<EditsResult, String> {
+    let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
+        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    let gate = ReadGate::new(&CatastrophicContext::detect(root));
+    let keep: Option<BTreeSet<&str>> = match ask {
+        EditsAsk::Apply { keep } => {
+            if let Some(unnamed) = files.iter().find(|file| file.hash.is_none()) {
+                return Err(format!(
+                    "{}: an apply names the text its edits were made on (hash)",
+                    unnamed.path
+                ));
+            }
+            (keep.as_ref()).map(|keep| keep.iter().map(String::as_str).collect())
+        }
+        EditsAsk::Preview => None,
+    };
+    let mut plans: Vec<Plan> = Vec::new();
+    let mut named = BTreeSet::new();
+    for asked in files {
+        let plan = plan(home, root, &gate, asked, keep.as_ref());
+        // Two lists of edits for one file would each be made on text the other had not changed.
+        let twice = matches!(&plan, Plan::Ready(plan) if !named.insert(plan.slot.file.clone()));
+        plans.push(match twice {
+            true => Plan::Stopped(
+                EditState::Refused,
+                String::new(),
+                Some("this file is named twice".to_owned()),
+            ),
+            false => plan,
+        });
+    }
+    let sound = plans.iter().all(|plan| matches!(plan, Plan::Ready(_)));
+    let preview = *ask == EditsAsk::Preview;
+    let mut result = EditsResult::default();
+    let (mut going, mut room) = (sound, PREVIEW_BYTES);
+    for (asked, plan) in files.iter().zip(plans) {
+        let plan = match plan {
+            Plan::Ready(plan) => plan,
+            Plan::Stopped(state, hash, why) => {
+                result.files.push(EditedFile {
+                    path: asked.path.clone(),
+                    state,
+                    hash,
+                    why,
+                    ..EditedFile::default()
+                });
+                continue;
+            }
+        };
+        if preview {
+            let mut row = plan.row(EditState::Ready, &plan.before);
+            let diff = yi_tools::patch(&plan.before, &plan.draft.text, Path::new(&plan.path));
+            let (diff, used) = within(diff.as_str(), room);
+            (row.diff, room) = (Some(diff), room.saturating_sub(used));
+            result.files.push(row);
+            continue;
+        }
+        if !going || plan.edits == 0 {
+            let row = plan.row(EditState::Untouched, &plan.before);
+            result.files.push(row);
+            continue;
+        }
+        held(&plan.slot.file);
+        match plan.make(&gate) {
+            Ok(()) => {
+                let row = plan.row(EditState::Made, &plan.draft.text);
+                result.undo.push(FileEdits {
+                    path: row.path.clone(),
+                    hash: Some(row.hash.clone()),
+                    edits: plan.undo,
+                });
+                result.files.push(row);
+            }
+            // The rest are left as they were: what stops one write mostly stops the next.
+            Err((state, why)) => {
+                going = false;
+                let mut row = plan.row(state, &plan.before);
+                row.why = Some(why);
+                result.files.push(row);
+            }
+        }
+    }
+    Ok(result)
+}

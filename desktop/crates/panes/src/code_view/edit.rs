@@ -26,7 +26,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 use super::bars::key_of;
 use super::find::{self, Find, Found};
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 

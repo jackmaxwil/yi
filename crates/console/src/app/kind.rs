@@ -37,4 +37,9 @@ pub enum RequestKind {
     Handoff,
     /// The editor, by its draft's id: its tab may have moved since the ask.
     Draft(u64),
+    /// A search pane by its id, and the number its answer is read by.
+    Search(u64, u64),
+    Edits(u64),
+    /// The file of a search pane's picked line.
+    SearchFile(u64, String),
 }
