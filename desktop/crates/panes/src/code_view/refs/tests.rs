@@ -7,6 +7,7 @@ use yd_core::{command::table::OPEN_FILE, feed::SourceCmd, ids::WindowId, msg::Ef
 use yd_ui::{code::pointer::Token, pane::PaneDef};
 
 use super::*;
+use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
 type Window = Runtime<Win>;
@@ -32,14 +33,8 @@ fn window(prep: impl FnOnce(&mut Hub)) -> Result<(Window, Sent), Box<dyn Error>>
     }
     let size = (600.0, 420.0);
     let mut rt = Runtime::new(Win::new(hub, WindowId(0)), root, size, Env::new(true, 1.0));
-    settle(&mut rt);
+    settle(&mut rt, 20, 1.0 / 60.0);
     Ok((rt, sent))
-}
-
-fn settle(rt: &mut Window) {
-    (0..20).for_each(|_| {
-        rt.frame(1.0 / 60.0);
-    });
 }
 
 fn rect(rt: &Window, key: &str) -> Result<[f32; 4], String> {
@@ -68,7 +63,7 @@ fn pressed(rt: &mut Window, key: &str) -> Result<(), String> {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(rt);
+    settle(rt, 20, 1.0 / 60.0);
     Ok(())
 }
 
@@ -77,7 +72,7 @@ fn typed(rt: &mut Window, key: Key) {
         key,
         mods: Mods::default(),
     });
-    settle(rt);
+    settle(rt, 20, 1.0 / 60.0);
 }
 
 fn click(rt: &mut Window, line: u32, from: u32, to: u32) {
@@ -90,13 +85,13 @@ fn click(rt: &mut Window, line: u32, from: u32, to: u32) {
     rt.update(move |win, tx| {
         heard(win, tx, SCENE_PANE, CodeEvent::CommandPress(token));
     });
-    settle(rt);
+    settle(rt, 20, 1.0 / 60.0);
 }
 
 fn answer_with(rt: &mut Window, rows: Vec<Row>) {
     let reset = Msg::Feed(LSP, FeedEvent::Reset(rows));
     rt.update(move |win, _| drop(with(win, |hub| Some(step(&mut hub.model, reset)))));
-    settle(rt);
+    settle(rt, 20, 1.0 / 60.0);
 }
 
 fn read(path: &str) -> Effect {
@@ -197,7 +192,7 @@ fn references_run_by_file_then_line_with_the_definition_first() -> Check {
 fn told(rt: &mut Window, event: FeedEvent) {
     let msg = Msg::Feed(LSP, event);
     rt.update(move |win, _| drop(with(win, |hub| Some(step(&mut hub.model, msg)))));
-    settle(rt);
+    settle(rt, 20, 1.0 / 60.0);
 }
 
 fn server(status: &str) -> FeedEvent {

@@ -9,6 +9,7 @@ use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
+use crate::test_support::settle;
 
 mod agents;
 mod ask;
@@ -55,12 +56,6 @@ fn has(tree: &[ElementInfo], needle: &str) -> bool {
     let live = tree.iter().filter(|e| !e.exiting);
     live.into_iter()
         .any(|e| shows(e.text.as_deref()) || shows(e.label.as_deref()))
-}
-
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
 }
 
 /// Clicks the first ask's card, so the keys go to it.

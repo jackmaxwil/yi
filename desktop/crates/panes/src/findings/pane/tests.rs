@@ -17,6 +17,7 @@ use super::{DEF, Form, View, carry};
 use crate::findings::desc::{
     ACCEPT, ACCEPT_ALL, ALLOW_TEST, ASK_PROOF, FIX_NOW, MERGE, NOT_A_PROBLEM,
 };
+use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -67,14 +68,8 @@ fn draw(setup: impl FnOnce(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
         (1100.0, 760.0),
         Env::new(true, 1.0),
     );
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     Ok(rt)
-}
-
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..4 {
-        rt.frame(0.016);
-    }
 }
 
 fn live(tree: &[ElementInfo]) -> impl Iterator<Item = &ElementInfo> {
@@ -93,7 +88,7 @@ fn press(rt: &mut Runtime<Win>, key: &str) -> Check {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(rt);
+    settle(rt, 4, 0.016);
     Ok(())
 }
 
@@ -260,7 +255,7 @@ fn the_gate_blocks_while_a_high_finding_lacks_a_passed_check() -> Check {
             line(&mut hub, &todo("green"));
         }
     });
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     assert!(
         words_in(&rt, &gate)?.starts_with("Ready"),
         "its check passed"
@@ -285,7 +280,7 @@ fn the_compact_list_counts_new_findings_as_open() -> Check {
 fn a_narrow_findings_pane_drops_the_last_columns_and_keeps_each_title_readable() -> Check {
     let mut rt = draw(scene("findings-table/mockup")?)?;
     rt.set_viewport((300.0, 500.0), 1.0);
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     let heads = words_in(&rt, &format!("{KEY}.table-header"))?;
     let heads = heads.trim();
     assert_eq!(

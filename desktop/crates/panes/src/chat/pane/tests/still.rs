@@ -58,14 +58,14 @@ fn the_box_stays_put_as_the_reader_leaves_the_newest_line_and_comes_back() -> Ch
         (finger, (390.0, 700.0)),
     ] {
         let mut rt = draw(setup, size)?;
-        settle(&mut rt);
+        settle(&mut rt, 60, 1.0 / 60.0);
         rt.wheel_xy(200.0, 200.0, 0.0, 900.0);
         still(&mut rt, "scrolled up")?;
-        settle(&mut rt);
+        settle(&mut rt, 60, 1.0 / 60.0);
         rt.wheel_xy(200.0, 200.0, 0.0, -3_000.0);
         still(&mut rt, "scrolled down")?;
         rt.wheel_xy(200.0, 200.0, 0.0, 900.0);
-        settle(&mut rt);
+        settle(&mut rt, 60, 1.0 / 60.0);
         press(&mut rt, "chat-0.jump")?;
         still(&mut rt, "pressed the way back")?;
     }
@@ -77,7 +77,7 @@ fn the_box_stays_put_as_the_reader_leaves_the_newest_line_and_comes_back() -> Ch
 #[test]
 fn the_box_stays_put_as_lines_come_and_go_over_it() -> Check {
     let mut rt = draw(|hub| scenes::long(hub, 6), (900.0, 800.0))?;
-    settle(&mut rt);
+    settle(&mut rt, 60, 1.0 / 60.0);
     type Change = fn(&mut Hub, bool);
     let note: Change = |hub, on| {
         if let Some(kept) = hub.panes.get_mut::<Unattached>(Some(SCENE_PANE)) {
