@@ -9,7 +9,7 @@ use crate::chat::pane::{View, chat_mut, toggle};
 use crate::chat::tools::Why;
 use crate::chat::{notices, pace, plan, tools, waits, work};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::address::uri::{Address, hidden};
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
@@ -21,7 +21,8 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{RADIUS_CARET, fenced, line_hit};
+use yd_ui::theme::prose::prose as prose_style;
+use yd_ui::theme::scale::{RADIUS_CARET, line_hit};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -77,20 +78,45 @@ pub fn clean(text: &str, cap: usize) -> (String, usize) {
     (out, total)
 }
 
-/// `text` with each lone number and full stop (or bracket) made words: CommonMark reads "6."
-/// as an empty list item, which a model means only inside a list it is writing.
-pub fn unlisted(text: &str) -> String {
+/// `text` for CommonMark: a lone "6." is words, not an empty item, and an only-bold line is a small
+/// heading, which the last line of a `live` answer becomes once it is over.
+pub fn marked(text: &str, live: bool) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let blank = |at: Option<&&str>| at.is_none_or(|line| line.trim().is_empty());
     let mut out = Vec::with_capacity(lines.len());
+    let mut fence: Option<&str> = None;
     for (at, line) in lines.iter().enumerate() {
         let word = line.trim();
+        let ticks = ["```", "~~~"].into_iter().find(|f| word.starts_with(f));
+        if fence.is_some() || ticks.is_some() {
+            fence = match fence {
+                Some(open) if ticks == Some(open) => None,
+                open => open.or(ticks),
+            };
+            out.push((*line).to_owned());
+            continue;
+        }
         let number = word
             .strip_suffix(['.', ')'])
             .filter(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
-        let alone = blank(at.checked_sub(1).and_then(|i| lines.get(i))) && blank(lines.get(at + 1));
-        match (number, word.chars().last()) {
-            (Some(number), Some(stop)) if alone => out.push(format!("{number}\\{stop}")),
+        let opens = blank(at.checked_sub(1).and_then(|i| lines.get(i)));
+        let next = lines.get(at + 1);
+        // A row of dashes or equals signs makes the line over it a heading of its own.
+        let ruled = next.is_some_and(|n| {
+            let n = n.trim();
+            !n.is_empty() && (n.bytes().all(|b| b == b'-') || n.bytes().all(|b| b == b'='))
+        });
+        let title = line
+            .trim_end()
+            .strip_prefix("**")
+            .and_then(|t| t.strip_suffix("**"))
+            .filter(|t| !t.trim().is_empty() && !t.contains("**"))
+            .filter(|_| opens && !ruled && (next.is_some() || !live));
+        match (number, word.chars().last(), title) {
+            (Some(number), Some(stop), _) if opens && blank(next) => {
+                out.push(format!("{number}\\{stop}"));
+            }
+            (_, _, Some(title)) => out.push(format!("#### {title}")),
             _ => out.push((*line).to_owned()),
         }
     }
@@ -993,12 +1019,11 @@ impl Frame<'_> {
             true => Vec::new(),
             false => yi_browser::visual_fences(&shown),
         };
-        let style = MarkdownStyle::neutral(true).body_font(BODY.lh(17.25));
-        let style = fenced(style, self.tokens);
+        let style = prose_style(self.tokens, BODY.lh(17.25));
         // Markdown sets inline code between direction isolates; the label is the plain words.
         let words = shown.replace('`', "");
         let folder = self.folder.to_owned();
-        let body = Markdown::new(unlisted(&shown))
+        let body = Markdown::new(marked(&shown, streaming))
             .streaming(streaming)
             .reveal(fade.unwrap_or(0.0))
             .selectable(true)
@@ -1346,7 +1371,7 @@ pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
 mod tests {
     use std::error::Error;
 
-    use super::{clean, count, span, typed};
+    use super::{clean, count, marked, span, typed};
 
     /// Dies with "Only for this sessionReply with one word": a stored message's text parts are
     /// the person's lines, and its attached addresses are not words they typed.
@@ -1359,6 +1384,40 @@ mod tests {
         );
         assert_eq!(typed("fix it\nyi://file/src/a.rs"), "fix it");
         assert_eq!(typed("fix it yi://file/src/a.rs"), "fix it");
+    }
+
+    /// Dies with a reply's bold line drawn as body text over its section, or with one in a code
+    /// block, a list or a running sentence raised, or raised before its line is over.
+    #[test]
+    fn a_line_that_is_only_bold_is_a_small_heading() {
+        let whole = |text: &str| marked(text, false);
+        assert_eq!(
+            whole("**Next step**\n\nSay the word."),
+            "#### Next step\n\nSay the word."
+        );
+        assert_eq!(whole("a\n\n**Why:**\nit"), "a\n\n#### Why:\nit");
+        for same in [
+            "```md\n**Next step**\n```",
+            "- **Next step**",
+            "  **Next step**",
+            "**One** and **two**",
+            "a line\n**runs on**\nto here",
+            "**Title**\n---",
+            "****",
+        ] {
+            assert_eq!(whole(same), same);
+        }
+        assert_eq!(marked("**Next step**", true), "**Next step**");
+        assert_eq!(marked("**Next step**\n", true), "#### Next step\n");
+        assert_eq!(whole("**Next step**"), "#### Next step");
+    }
+
+    /// Dies with "6." a bullet with nothing after it, or with a backslash put into code.
+    #[test]
+    fn a_lone_number_is_words_and_code_is_left_alone() {
+        assert_eq!(marked("6.", false), "6\\.");
+        assert_eq!(marked("5. five\n6.", false), "5. five\n6.");
+        assert_eq!(marked("```\n\n6.\n\n```", false), "```\n\n6.\n\n```");
     }
 
     #[test]

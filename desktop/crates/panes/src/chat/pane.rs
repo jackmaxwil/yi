@@ -240,6 +240,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::allowed,
         },
         Scene {
+            name: "chat/page",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::page,
+        },
+        Scene {
             name: "chat/work-going",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::work::going,

@@ -6,7 +6,7 @@ pub(crate) mod scene;
 mod tests;
 
 use rune::{Cx, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
@@ -25,7 +25,7 @@ use yd_ui::win::{Hub, Win};
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{
-    Block as Part, clean, clock, line, model_name, thinking, thought, unlisted,
+    Block as Part, clean, clock, line, marked, model_name, thinking, thought,
 };
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
@@ -230,18 +230,12 @@ pub fn page_of(win: &Win, hub: &Hub, cx: &mut Cx<Win>, pane: PaneId) -> El {
         )
 }
 
-/// Markdown at the reading size: 13.5 on 21.6, inline code 12 mono on the raised fill.
+/// Markdown at the reading size: 13.5 on 21.6.
 fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
     let (shown, _) = clean(words, MAX_TEXT);
-    let style = MarkdownStyle::neutral(true)
-        .body_font(READ_PROSE)
-        .text(colour(tokens.fg))
-        .inline_code_bg(colour(tokens.raised))
-        .inline_code_font(12.0 / 13.5, 400.0)
-        .list(18.0, 2.0);
-    let style = yd_ui::theme::scale::fenced(style, tokens);
+    let style = yd_ui::theme::prose::prose(tokens, READ_PROSE);
     let plain = shown.replace('`', "");
-    let body = Markdown::new(unlisted(&shown))
+    let body = Markdown::new(marked(&shown, streaming))
         .streaming(streaming)
         .selectable(true)
         .wrap_anywhere(true)

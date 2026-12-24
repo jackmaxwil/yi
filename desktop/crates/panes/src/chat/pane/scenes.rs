@@ -423,7 +423,6 @@ pub(crate) fn plan_groups(hub: &mut Hub) {
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.
-#[cfg(test)]
 pub(crate) fn long(hub: &mut Hub, turns: u64) {
     let mut s = Script {
         model: &mut hub.model,
@@ -1074,5 +1073,29 @@ pub(crate) fn esc_once(hub: &mut Hub) {
         .get_mut::<crate::chat::composer::Stopping>(Some(SCENE_PANE))
     {
         kept.0 = turn;
+    }
+}
+
+/// A reply with every Markdown mark a model writes: four heading levels, a bold line over its
+/// section, nested lists, a quote, a table and code.
+pub(crate) fn page(hub: &mut Hub) {
+    long(hub, 0);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("What changed?"));
+    let words = quote(include_str!("page.md"));
+    let said = assistant(
+        &format!(r#"{{"type":"text","text":{words}}}"#),
+        4,
+        "0.00001",
+    );
+    s.at(TURN_ONE);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
 }

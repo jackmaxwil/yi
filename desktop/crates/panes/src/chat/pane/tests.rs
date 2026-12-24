@@ -13,6 +13,7 @@ use super::{DEF, scenes};
 mod agents;
 mod ask;
 mod composer;
+mod page;
 mod plan;
 mod still;
 mod tree;
