@@ -274,7 +274,6 @@ fn head(
 ) -> El {
     let (tokens, pane, held) = (frame.tokens, frame.pane, key.to_owned());
     let verb = if open { "Close" } else { "Open" };
-    let tall = line_hit(tokens) * if trail.is_some() { 0.75 } else { 1.0 };
     let ink = match trail {
         Some(true) => tokens.fg,
         _ => tokens.dim,
@@ -283,7 +282,7 @@ fn head(
     row()
         .key(key)
         .w_full()
-        .h(tall.max(20.0))
+        .h(line_hit(tokens).max(20.0))
         .gap(4.0)
         .center_y()
         .cursor(Cursor::Pointer)
