@@ -89,6 +89,63 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
     Ok(())
 }
 
+/// Dies with a commit verb's key renamed on either side: an app of one version ticks, commits and
+/// pushes through a host of another by these names.
+#[test]
+fn a_recorded_commit_exchange_is_what_its_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::commit::{
+        CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesParams,
+        ChangesResult, CommitParams, CommitResult, PUSH_METHOD, PushParams,
+    };
+    use yi_types::lane::{REVERT_HUNK_METHOD, RevertHunkParams};
+    let path = "crates/types/tests/fixtures/acp/methods/commit-v1.jsonl";
+    let text = std::fs::read_to_string(crate::workspace_root()?.join(path))?;
+    let mut lines = text.lines();
+    let mut asked = std::collections::BTreeMap::<String, usize>::new();
+    while let (Some(request), Some(answer)) = (lines.next(), lines.next()) {
+        let request: Value = serde_json::from_str(request)?;
+        let answer: Value = serde_json::from_str(answer)?;
+        assert_eq!(request["id"], answer["id"]);
+        let method = request["method"].as_str().ok_or("no method")?;
+        let (params, result): (Through, Through) = match method {
+            CHANGES_METHOD => (through::<ChangesParams>, through::<ChangesResult>),
+            COMMIT_METHOD => (through::<CommitParams>, through::<CommitResult>),
+            PUSH_METHOD => (through::<PushParams>, through::<CommitResult>),
+            COMMIT_STOP_METHOD => (through::<PushParams>, through::<AcpEmptyResult>),
+            COMMIT_MESSAGE_METHOD => {
+                assert!(answer["result"]["text"].is_string(), "{answer}");
+                continue;
+            }
+            REVERT_HUNK_METHOD => {
+                let typed: RevertHunkParams = serde_json::from_value(request["params"].clone())?;
+                assert!(typed.id.is_some() && typed.hunk.is_empty());
+                continue;
+            }
+            other => return Err(format!("{other} is not a commit verb").into()),
+        };
+        assert_eq!(
+            params(&request["params"])?,
+            newer(&request["params"]),
+            "{method}"
+        );
+        assert_eq!(
+            result(&answer["result"])?,
+            newer(&answer["result"]),
+            "{method}"
+        );
+        *asked.entry(method.to_owned()).or_default() += 1;
+    }
+    let asked: Vec<(&str, usize)> = asked.iter().map(|(at, n)| (at.as_str(), *n)).collect();
+    let want = [
+        (CHANGES_METHOD, 4),
+        (COMMIT_METHOD, 3),
+        (COMMIT_STOP_METHOD, 1),
+        (PUSH_METHOD, 1),
+    ];
+    assert_eq!(asked, want);
+    Ok(())
+}
+
 /// Dies the same way on a daemon result, `yi serve`'s fixtures/acp/daemon.
 #[test]
 fn every_recorded_daemon_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
@@ -122,11 +179,7 @@ fn checked(
             if result.get("plan").is_some_and(Value::is_string) {
                 continue;
             }
-            let mut expected = result.clone();
-            if let Some(object) = expected.as_object_mut() {
-                object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
-            }
-            assert_eq!(through(result)?, expected, "{name}");
+            assert_eq!(through(result)?, newer(result), "{name}");
             checked = checked.saturating_add(1);
         }
     }

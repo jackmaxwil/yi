@@ -4,7 +4,7 @@ use serde_json::Value;
 use yi_tui::port::SessionPort;
 
 use crate::layout::PaneId;
-use crate::model::{PaneContent, SessionId};
+use crate::model::{PaneContent, ReviewScope, SessionId};
 use crate::panes::ReviewPick;
 
 use super::App;
@@ -14,6 +14,15 @@ impl App {
         match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } => Some(session.clone()),
             _ => None,
+        }
+    }
+
+    /// The chips in their order; uncommitted work is one once the host has told of it.
+    fn next_scope(&self, session: &SessionId, scope: ReviewScope) -> ReviewScope {
+        let told = (self.state.diffs.get(session)).is_some_and(|diff| diff.commit.shown.is_some());
+        match scope {
+            ReviewScope::Session if told => ReviewScope::Uncommitted,
+            scope => scope.next(),
         }
     }
 
@@ -32,7 +41,12 @@ impl App {
             return;
         };
         let session = session.clone();
+        ui.touched = true;
         match pick {
+            ReviewPick::Tick(at) => self.commit_press(&session, at, true),
+            ReviewPick::File(at) if *scope == ReviewScope::Uncommitted => {
+                self.commit_press(&session, at, false);
+            }
             ReviewPick::Scope(next) => {
                 *scope = next;
                 ui.jump = Some(0);
@@ -51,13 +65,24 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
-        let Some(PaneContent::SessionDiff { scope, .. }) =
+        if self.commit_key(key) {
+            return;
+        }
+        let next = self
+            .state
+            .focused_pane()
+            .and_then(|pane| match &pane.content {
+                PaneContent::SessionDiff { scope, .. } => Some(self.next_scope(&session, *scope)),
+                _ => None,
+            });
+        let Some(PaneContent::SessionDiff { scope, ui, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {
             return;
         };
+        ui.touched = true;
         if key.code == KeyCode::Char('s') {
-            *scope = scope.next();
+            *scope = next.unwrap_or_default();
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
@@ -125,7 +150,9 @@ impl App {
     }
 
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
-        self.diff_mut(session).branch_due = true;
+        let diff = self.diff_mut(session);
+        diff.branch_due = true;
+        diff.commit.ask(crate::commit::Ask::Changes);
     }
 
     pub(super) fn ask_branches(&mut self, outbound: &crate::client::Outbound) {

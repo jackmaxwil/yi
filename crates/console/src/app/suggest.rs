@@ -26,6 +26,10 @@ impl App {
             self.draft_answered(*id, reply);
             return true;
         }
+        if let RequestKind::Commit(session, ask) = kind {
+            self.commit_answered(session, ask, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -64,6 +68,9 @@ impl App {
         }
         if let RequestKind::Draft(id) = kind {
             return self.lose_draft(*id);
+        }
+        if let RequestKind::Commit(session, ask) = kind {
+            return self.commit_lost(session, ask);
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

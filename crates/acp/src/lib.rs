@@ -6,6 +6,7 @@ mod attach;
 pub mod cells;
 mod check;
 pub mod client_tools;
+mod commit;
 pub mod daemon;
 mod draft;
 mod fork;
@@ -926,6 +927,16 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
+                        yi_types::commit::CHANGES_METHOD
+                        | yi_types::commit::COMMIT_METHOD
+                        | yi_types::commit::COMMIT_MESSAGE_METHOD
+                        | yi_types::commit::COMMIT_STOP_METHOD
+                        | yi_types::commit::PUSH_METHOD => {
+                            state.commit_verb(id.clone(), &method, &params)
+                        }
+                        yi_types::lane::REVERT_HUNK_METHOD if params.get("id").is_some() => {
+                            state.commit_verb(id.clone(), &method, &params)
+                        }
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),

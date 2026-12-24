@@ -297,6 +297,7 @@ pub enum ReviewScope {
     Branch,
     Turn,
     Session,
+    Uncommitted,
 }
 
 impl ReviewScope {
@@ -304,7 +305,7 @@ impl ReviewScope {
         match self {
             Self::Branch => Self::Turn,
             Self::Turn => Self::Session,
-            Self::Session => Self::Branch,
+            Self::Session | Self::Uncommitted => Self::Branch,
         }
     }
 
@@ -313,6 +314,7 @@ impl ReviewScope {
             Self::Branch => "branch",
             Self::Turn => "turn",
             Self::Session => "session",
+            Self::Uncommitted => "uncommitted",
         }
     }
 }
@@ -324,6 +326,7 @@ pub struct SessionDiff {
     pub reads: BTreeMap<String, u32>,
     pub branch: Option<yi_types::lane::BranchDiff>,
     pub branch_due: bool,
+    pub commit: crate::commit::Uncommitted,
     pub selected: usize,
     pub why: BTreeMap<String, Vec<String>>,
     pub why_due: Option<(String, Vec<u32>)>,

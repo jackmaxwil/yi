@@ -699,6 +699,9 @@ impl AcpState {
         for job in yi_runtime::running_jobs() {
             blockers.push(format!("a job is running: {job}"));
         }
+        for top in yi_runtime::commit::running() {
+            blockers.push(format!("a commit or push is running in {}", top.display()));
+        }
         let asking = self
             .pending
             .lock()

@@ -27,6 +27,7 @@ mod child_transcript;
 mod claims;
 mod classifier_e2e;
 mod client_read;
+mod commit;
 mod compaction_faux;
 mod documents;
 mod draft;

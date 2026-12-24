@@ -483,6 +483,7 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
+            | RequestKind::Commit(..)
             | RequestKind::Draft(_) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
@@ -849,12 +850,7 @@ impl App {
                     *selected = 0;
                     self.dirty = true;
                 }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) || self.editor_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
+                Mode::Normal if self.state.zone == Zone::Panes => self.pane_paste(text),
                 _ => {}
             },
             _ => {}
@@ -970,6 +966,7 @@ mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+mod commit;
 mod diffs;
 mod draft;
 mod editor;

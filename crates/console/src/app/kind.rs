@@ -17,6 +17,7 @@ pub enum RequestKind {
     Tracked(SessionId, Vec<String>, bool),
     BranchDiff(SessionId),
     Why(SessionId),
+    Commit(SessionId, crate::commit::Ask),
     Slash(SessionId),
     Secret(SessionId),
     Rewind(SessionId),

@@ -169,7 +169,11 @@ pub const REVERT_HUNK_METHOD: &str = "_yi/revert_hunk";
 #[serde(rename_all = "camelCase")]
 pub struct RevertHunkParams {
     pub path: String,
+    #[serde(default)]
     pub hunk: String,
+    /// Instead of `hunk`: a piece `_yi/changes` listed, which goes back to the last commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// `_yi/merge`: brings a Yi checkout's branch into its project folder with `git merge --no-ff`,

@@ -4,6 +4,7 @@ use yi_types::config::RewriteLength;
 
 use super::{App, RequestKind};
 use crate::client::Outbound;
+use crate::commit::Ask;
 use crate::layout::PaneId;
 use crate::model::{PaneContent, SessionId};
 use std::time::Duration;
@@ -12,6 +13,9 @@ use std::time::Duration;
 const REWRITE_DEADLINE: Duration = Duration::from_secs(30);
 /// Incident: a first engine start downloads its model, 18 GB for Inkling, before it answers.
 const LOCAL_DEADLINE: Duration = Duration::from_secs(60 * 60);
+/// A drafted commit message has 60 s on the host, and a big folder's changes take their time.
+const DRAFT_DEADLINE: Duration = Duration::from_secs(90);
+const HOOK_DEADLINE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(super) fn trace_answered(pending: &super::Pending) {
     if yi_types::trace::enabled() {
@@ -26,6 +30,9 @@ pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
     match kind {
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
+        // A hook runs for as long as it runs; Stop is the person's.
+        RequestKind::Commit(_, Ask::Commit(_) | Ask::Push) => HOOK_DEADLINE,
+        RequestKind::Commit(..) => DRAFT_DEADLINE,
         _ => super::REQUEST_DEADLINE,
     }
 }

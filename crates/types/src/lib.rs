@@ -91,6 +91,7 @@ pub mod cdp;
 pub mod channel;
 pub mod checkpoint;
 pub mod classifier;
+pub mod commit;
 pub mod compaction;
 pub mod compress;
 pub mod config;

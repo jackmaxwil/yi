@@ -332,6 +332,7 @@ impl App {
                 }
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Commit(run) => self.commit_changed(id, run),
             Decoded::Replaced => {
                 self.look_session(id);
                 let pane = self
@@ -625,6 +626,7 @@ impl App {
 
     pub(super) fn pump_chats(&mut self, outbound: &Outbound) {
         self.ask_branches(outbound);
+        self.ask_commits(outbound);
         let clock = self.clock;
         let ids: Vec<PaneId> = self.state.panes.keys().copied().collect();
         for pane_id in ids {

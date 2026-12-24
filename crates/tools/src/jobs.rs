@@ -133,7 +133,7 @@ struct LiveBuffer {
 
 /// A running job's output so far, bounded by [`crate::process::OUTPUT_CAP`].
 #[derive(Debug, Default)]
-pub(crate) struct LiveOutput {
+pub struct LiveOutput {
     inner: Mutex<LiveBuffer>,
 }
 
@@ -155,7 +155,8 @@ impl LiveOutput {
         }
     }
 
-    fn since(&self, cursor: u64) -> OutputChunk {
+    /// What was printed past `cursor`, a byte count, as far as it is still held.
+    pub fn since(&self, cursor: u64) -> OutputChunk {
         let buffer = self.lock();
         let held = u64::try_from(buffer.bytes.len()).unwrap_or(u64::MAX);
         let from = usize::try_from(cursor.saturating_sub(buffer.start))

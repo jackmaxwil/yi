@@ -89,6 +89,20 @@ pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
+/// The host's git for a commit or push a person pressed for: their hooks run and their key signs,
+/// as when they type it. With no terminal to ask at, a prompt fails and says what it wanted.
+pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
+    let mut process = host_command("git", cwd)?;
+    // Invariant: the entries past this count (hooks, signing) are the ones left out.
+    process.env("GIT_CONFIG_COUNT", PERSON_GIT_CONFIG.to_string());
+    process.env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("SSH_ASKPASS").is_none() {
+        process.env("SSH_ASKPASS", "false");
+    }
+    process.env("SSH_ASKPASS_REQUIRE", "force");
+    Ok(process)
+}
+
 /// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
 /// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
 fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
@@ -143,6 +157,9 @@ const HOST_GIT_CONFIG: [(&str, &str); 5] = [
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
 ];
+
+/// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
+const PERSON_GIT_CONFIG: usize = 2;
 
 /// A caller's repository context never redirects the host's git; identity and transport stay.
 fn host_git_config(process: &mut Command) {
@@ -572,6 +589,15 @@ pub fn run_captured(
     cap: usize,
 ) -> Result<CommandCapture, String> {
     run_captured_live(command, stdin, cancelled, cap, None, None)
+}
+
+/// [`run_captured`] with what is printed readable from `live` as it comes.
+pub fn run_captured_told(
+    command: Command,
+    cancelled: &CancelFlag,
+    live: Arc<LiveOutput>,
+) -> Result<CommandCapture, String> {
+    run_captured_live(command, None, cancelled, OUTPUT_CAP, Some(live), None)
 }
 
 pub fn run_captured_until(
