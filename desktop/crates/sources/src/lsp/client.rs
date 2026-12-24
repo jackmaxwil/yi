@@ -4,25 +4,25 @@
 mod answers;
 mod ask;
 mod edit;
-mod server;
 
 use std::collections::BTreeMap;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use answers::Texts;
 use serde_json::{Value, json};
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::RowId;
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::row::Row;
-
-use answers::{Shown, Stats, Texts};
-use ask::{Ask, Spot};
-use server::{Doc, Out, Server, State, exited, kill, reap, start, stop, which};
+use yi_lsp::model::{
+    Ask, End, Event, GRACE, Generation, Language, LanguageRef, Out, RequestId, Server, Shown, Spot,
+    State, Stats, TrustProfile,
+};
+use yi_lsp::server::{exited, kill, reap, start, stop, which};
 
 use super::protocol::{self, Incoming, ReadError};
 use crate::fs::inside;
@@ -32,48 +32,12 @@ pub use yd_core::command::tools::lsp::{
 };
 pub use yd_core::feed::LSP as FEED;
 
-/// One row of the server table: which server a file's extension starts, and how.
-#[derive(Debug)]
-pub struct Language {
-    /// The name its row shows and its id carries.
-    pub server: &'static str,
-    pub language: &'static str,
-    /// The protocol's language id.
-    pub id: &'static str,
-    pub extensions: &'static [&'static str],
-    /// Looked for on `PATH`, then in the folders a Dock launch lacks.
-    pub program: &'static str,
-    pub args: &'static [&'static str],
-    /// Sent as `initializationOptions`.
-    pub options: fn() -> Value,
-}
-
-pub const LANGUAGES: &[Language] = &[Language {
-    server: "rust-analyzer",
-    language: "Rust",
-    id: "rust",
-    extensions: &["rs"],
-    program: "rust-analyzer",
-    args: &[],
-    options: no_project_code,
-}];
-
-/// Invariant: opening a file runs no code from the project: no build scripts, proc-macros
-/// or cargo check. Owner decision to revisit: a per-folder trust setting.
-fn no_project_code() -> Value {
-    json!({"cargo": {"buildScripts": {"enable": false}}, "procMacro": {"enable": false}, "checkOnSave": false})
-}
+pub use yi_lsp::registry::LANGUAGES;
 
 /// How long a question may wait for its answer, and `initialize` for its own.
 const TIMEOUT: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(30);
-/// How long a server has to exit after `shutdown` and `exit` before its group is killed.
-const GRACE: Duration = Duration::from_secs(2);
-/// Messages waiting to be written to one server; past it the server is ended.
-const QUEUE: usize = 256;
 const EVENTS: usize = 1024;
-/// Folders a Dock launch's bare `PATH` lacks, where language servers are installed.
-const MORE_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     serve(out, cmds, LANGUAGES)
@@ -100,9 +64,10 @@ pub(crate) fn serve(
         events,
         languages,
         root: None,
+        trust: TrustProfile::Restricted,
         servers: BTreeMap::new(),
         found: BTreeMap::new(),
-        serial: 0,
+        serial: Generation(0),
         shown: BTreeMap::new(),
         fixes: BTreeMap::new(),
         diagnostics: BTreeMap::new(),
@@ -111,32 +76,21 @@ pub(crate) fn serve(
         .out
         .send(FeedEvent::Reset(Vec::new()))
         .and_then(|()| lsp.serve(&inbox));
-    lsp.stop_all();
+    lsp.stop_all(&inbox);
     ended
 }
 
-enum Event {
-    Cmd(SourceCmd),
-    Done,
-    Message(u64, Value),
-    Ended(u64, End),
-}
-
 /// Why a server's pipes stopped.
-enum End {
-    Read(ReadError),
-    Write(io::Error),
-}
-
 struct Lsp {
     out: FeedTx,
-    events: SyncSender<Event>,
+    events: SyncSender<Event<SourceCmd>>,
     languages: &'static [Language],
     root: Option<PathBuf>,
+    trust: TrustProfile,
     servers: BTreeMap<&'static str, Server>,
     /// Each server's program as found on `PATH`, looked for once.
     found: BTreeMap<&'static str, Option<PathBuf>>,
-    serial: u64,
+    serial: Generation,
     /// The rows last sent for each kind of answer about each file.
     shown: BTreeMap<String, Vec<RowId>>,
     /// Each fix row's edit and the diff it showed.
@@ -146,13 +100,13 @@ struct Lsp {
 }
 
 impl Lsp {
-    fn serve(&mut self, inbox: &Receiver<Event>) -> Result<(), Closed> {
+    fn serve(&mut self, inbox: &Receiver<Event<SourceCmd>>) -> Result<(), Closed> {
         loop {
             let wait = self
                 .next_deadline()
                 .map_or(TIMEOUT, |at| at.saturating_duration_since(Instant::now()));
             match inbox.recv_timeout(wait) {
-                Ok(Event::Cmd(cmd)) => self.command(cmd)?,
+                Ok(Event::Cmd(cmd)) => self.command(cmd, inbox)?,
                 Ok(Event::Message(serial, message)) => self.message(serial, message)?,
                 Ok(Event::Ended(serial, end)) => self.ended(serial, end)?,
                 Ok(Event::Done) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -162,22 +116,26 @@ impl Lsp {
         }
     }
 
-    fn command(&mut self, cmd: SourceCmd) -> Result<(), Closed> {
+    fn command(
+        &mut self,
+        cmd: SourceCmd,
+        inbox: &Receiver<Event<SourceCmd>>,
+    ) -> Result<(), Closed> {
         match cmd {
             SourceCmd::Root(folder) => {
                 let folder = folder.canonicalize().unwrap_or(folder);
                 if self.root.as_ref() == Some(&folder) {
                     return Ok(());
                 }
-                self.stop_all();
+                self.stop_all(inbox);
                 self.root = Some(folder);
                 self.out.send(FeedEvent::Reset(Vec::new()))
             }
             SourceCmd::Close => {
-                self.stop_all();
+                self.stop_all(inbox);
                 self.out.send(FeedEvent::Reset(Vec::new()))
             }
-            SourceCmd::Run(run) => self.run(&run),
+            SourceCmd::Run(run) => self.run(&run, inbox),
             SourceCmd::Input(_)
             | SourceCmd::Resize { .. }
             | SourceCmd::Refresh
@@ -204,17 +162,17 @@ impl Lsp {
         self.replace(format!("hover:{}", s.path), vec![card])
     }
 
-    fn run(&mut self, run: &Run) -> Result<(), Closed> {
+    fn run(&mut self, run: &Run, inbox: &Receiver<Event<SourceCmd>>) -> Result<(), Closed> {
         let Some(root) = self.root.clone() else {
             return self.refuse("language servers start once the thread's working folder is known");
         };
         if run.command == RESTART {
-            return self.restart(run, &root);
+            return self.restart(run, &root, inbox);
         }
         if run.command == APPLY_FIX {
             return self.apply_fix(run, &root);
         }
-        let Some(spot) = Spot::of(run) else {
+        let Some(spot) = ask::of(run) else {
             return self.refuse(format!("{} needs a file or lines address", run.command.0));
         };
         let ask = match run.command {
@@ -277,14 +235,22 @@ impl Lsp {
             .clone();
         let Some(program) = program else {
             self.out.send(FeedEvent::Upsert(answers::server_row(
-                lang,
+                &LanguageRef::Builtin(lang),
                 root,
                 &Shown::Missing,
             )))?;
             return Ok(None);
         };
-        self.serial = self.serial.saturating_add(1);
-        match start(lang, &program, root, self.serial, &self.events) {
+        self.serial = self.serial.next();
+        match start(
+            LanguageRef::Builtin(lang),
+            &program,
+            root,
+            self.serial,
+            &self.events,
+            "Yi Desktop",
+            self.trust,
+        ) {
             Ok(server) => {
                 self.servers.insert(lang.server, server);
                 self.publish(lang.server)?;
@@ -292,7 +258,11 @@ impl Lsp {
             }
             Err(why) => {
                 let why = format!("could not start {}: {why}", program.display());
-                let row = answers::server_row(lang, root, &Shown::Failed(&why, &Stats::default()));
+                let row = answers::server_row(
+                    &LanguageRef::Builtin(lang),
+                    root,
+                    &Shown::Failed(&why, &Stats::default()),
+                );
                 self.out.send(FeedEvent::Upsert(row))?;
                 Ok(None)
             }
@@ -320,25 +290,9 @@ impl Lsp {
             return Ok(None);
         };
         let uri = protocol::uri_of(&abs);
-        let sent = match server.docs.get_mut(path) {
-            Some(doc) if doc.text == text => Ok(()),
-            Some(doc) => {
-                doc.version = doc.version.saturating_add(1);
-                doc.text.clone_from(&text);
-                let version = doc.version;
-                let change = json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": text}]});
-                server.note("textDocument/didChange", change)
-            }
-            None => {
-                let item = json!({"textDocument": {"uri": uri, "languageId": server.lang.id, "version": 1, "text": text}});
-                server
-                    .docs
-                    .insert(path.to_owned(), Doc { version: 1, text });
-                server.note("textDocument/didOpen", item)
-            }
-        };
+        let sent = server.sync_document(path, uri, text);
         match sent {
-            Ok(()) => Ok(Some(abs)),
+            Ok(_) => Ok(Some(abs)),
             Err(why) => self.fail(name, why).map(|()| None),
         }
     }
@@ -347,6 +301,10 @@ impl Lsp {
         let Some(server) = self.servers.get_mut(name) else {
             return Ok(());
         };
+        if server.ready() && !server.supports(&ask) {
+            let why = format!("{} does not support {}", server.lang.server(), ask.method());
+            return self.tell(&ask, why);
+        }
         let uri = protocol::uri_of(abs);
         let text = server
             .docs
@@ -368,6 +326,18 @@ impl Lsp {
                 let lines = text.map_or(0, |t| t.lines().count());
                 json!({"textDocument": doc, "range": {"start": {"line": 0, "character": 0}, "end": {"line": lines, "character": 0}}})
             }
+            Ask::PullDiagnostics(_) => {
+                return self.tell(
+                    &ask,
+                    "pull diagnostics are not available in Desktop".to_owned(),
+                );
+            }
+            Ask::Rename { .. } => {
+                return self.tell(
+                    &ask,
+                    "rename proposals are not available in Desktop".to_owned(),
+                );
+            }
             Ask::Fixes(s) => {
                 let on_line = |d: &&Value| {
                     d.pointer("/range/start/line").and_then(Value::as_u64)
@@ -384,27 +354,37 @@ impl Lsp {
         }
     }
 
-    fn message(&mut self, serial: u64, message: Value) -> Result<(), Closed> {
+    fn message(&mut self, serial: Generation, message: Value) -> Result<(), Closed> {
         let Some(name) = self.name_of(serial) else {
             return Ok(());
         };
         match protocol::classify(message) {
-            Incoming::Answer { id, result } => self.answer(name, id, result),
+            Incoming::Answer { id, result, .. } => self.answer(name, id, result),
             Incoming::Ask { id, method, params } => {
-                let result = match method.as_str() {
-                    "workspace/configuration" => {
-                        let items = params
-                            .get("items")
-                            .and_then(Value::as_array)
-                            .map_or(0, Vec::len);
-                        Value::Array(vec![Value::Null; items.min(QUEUE)])
-                    }
-                    _ => Value::Null,
+                let Some(root) = self.root.clone() else {
+                    return Ok(());
                 };
-                let sent = self
-                    .servers
-                    .get_mut(name)
-                    .map(|s| s.send(&protocol::answer(id, result)));
+                let registered = match method.as_str() {
+                    "client/registerCapability" => Some(
+                        self.servers
+                            .get_mut(name)
+                            .ok_or("language server stopped".to_owned())
+                            .and_then(|server| server.register(&params)),
+                    ),
+                    "client/unregisterCapability" => Some(
+                        self.servers
+                            .get_mut(name)
+                            .ok_or("language server stopped".to_owned())
+                            .and_then(|server| server.unregister(&params)),
+                    ),
+                    _ => None,
+                };
+                let answer = match registered {
+                    Some(Ok(())) => protocol::answer(id, Value::Null),
+                    Some(Err(why)) => protocol::error(id, -32602, &why),
+                    None => protocol::server_answer(id, &method, &params, &root),
+                };
+                let sent = self.servers.get_mut(name).map(|s| s.send(&answer));
                 match sent {
                     Some(Err(why)) => self.fail(name, why),
                     Some(Ok(())) | None => Ok(()),
@@ -423,17 +403,17 @@ impl Lsp {
         }
     }
 
-    fn name_of(&self, serial: u64) -> Option<&'static str> {
+    fn name_of(&self, serial: Generation) -> Option<&'static str> {
         self.servers
             .iter()
-            .find(|(_, s)| s.serial == serial)
+            .find(|(_, s)| s.generation == serial)
             .map(|(name, _)| *name)
     }
 
     fn answer(
         &mut self,
         name: &'static str,
-        id: u64,
+        id: RequestId,
         result: Result<Value, String>,
     ) -> Result<(), Closed> {
         let (Some(root), Some(server)) = (self.root.clone(), self.servers.get_mut(name)) else {
@@ -484,6 +464,18 @@ impl Lsp {
                 (format!("fix:{}", s.path), rows)
             }
             Ask::Initialize => return Ok(()),
+            Ask::PullDiagnostics(_) => {
+                return self.fail(
+                    name,
+                    "pull diagnostics are not available in Desktop".to_owned(),
+                );
+            }
+            Ask::Rename { .. } => {
+                return self.fail(
+                    name,
+                    "rename proposals are not available in Desktop".to_owned(),
+                );
+            }
         };
         if matches!(pending.ask, Ask::References(_) | Ask::Hints(_)) {
             server.stats.cut = texts.cut;
@@ -497,17 +489,33 @@ impl Lsp {
         let Some(server) = self.servers.get_mut(name) else {
             return Ok(());
         };
-        server.stats.can = answers::can_do(result);
+        server.capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
+        server.stats.can = yi_lsp::model::can_do(result);
+        server.sync = yi_lsp::model::sync_kind(result);
         server.state = State::Ready;
         let mut sent = server.send(&protocol::notification("initialized", json!({})));
+        let mut unsupported = Vec::new();
         for out in std::mem::take(&mut server.held) {
+            if let Out::Call(ask, _) = &out
+                && !server.supports(ask)
+            {
+                unsupported.push(ask.clone());
+                continue;
+            }
             sent = sent.and_then(|()| match out {
                 Out::Note(method, params) => server.send(&protocol::notification(method, params)),
                 Out::Call(ask, params) => server.call(ask, params),
             });
         }
         match sent {
-            Ok(()) => self.publish(name),
+            Ok(()) => {
+                self.publish(name)?;
+                for ask in unsupported {
+                    let why = format!("{} does not support {}", name, ask.method());
+                    self.tell(&ask, why)?;
+                }
+                Ok(())
+            }
             Err(why) => self.fail(name, why),
         }
     }
@@ -528,7 +536,7 @@ impl Lsp {
             .cloned()
             .unwrap_or_default();
         let mut texts = Texts::new(&root, &server.docs);
-        let rows = answers::problems(server.lang.server, uri, &list, &mut texts);
+        let rows = answers::problems(server.lang.server(), uri, &list, &mut texts);
         server.stats.cut = texts.cut;
         let path = answers::rel_of(&root, &abs);
         self.diagnostics.insert(path.clone(), list);
@@ -545,16 +553,16 @@ impl Lsp {
         if std::mem::replace(&mut server.idle, true) {
             return Ok(());
         }
-        let lang = server.lang.id;
+        let lang = server.lang.id();
         let mut told = Vec::new();
         for (path, doc) in &mut server.docs {
             let Some(abs) = inside(&root, path) else {
                 continue;
             };
             let uri = protocol::uri_of(&abs);
-            doc.version = doc.version.saturating_add(1);
+            doc.version = doc.version.next();
             let item =
-                json!({"uri": uri, "languageId": lang, "version": doc.version, "text": doc.text});
+                json!({"uri": uri, "languageId": lang, "version": doc.version.0, "text": doc.text});
             told.push((
                 json!({"textDocument": {"uri": uri}}),
                 json!({"textDocument": item}),
@@ -599,7 +607,7 @@ impl Lsp {
         let (Some(root), Some(server)) = (&self.root, self.servers.get(name)) else {
             return Ok(());
         };
-        let row = answers::server_row(server.lang, root, &server.shown());
+        let row = answers::server_row(&server.lang, root, &server.shown());
         self.out.send(FeedEvent::Upsert(row))
     }
 
@@ -617,7 +625,7 @@ impl Lsp {
         self.publish(name)
     }
 
-    fn ended(&mut self, serial: u64, end: End) -> Result<(), Closed> {
+    fn ended(&mut self, serial: Generation, end: End) -> Result<(), Closed> {
         let Some(name) = self.name_of(serial) else {
             return Ok(());
         };
@@ -654,7 +662,7 @@ impl Lsp {
 
     fn next_deadline(&self) -> Option<Instant> {
         let pending = self.servers.values().flat_map(|s| s.pending.values());
-        pending.filter_map(server::Pending::due).min()
+        pending.filter_map(yi_lsp::model::Pending::due).min()
     }
 
     /// Drops questions past their limit; an unanswered `initialize` ends its server.
@@ -665,7 +673,7 @@ impl Lsp {
             let Some(server) = self.servers.get_mut(name) else {
                 continue;
             };
-            let late: Vec<(u64, Ask)> = server
+            let late: Vec<(RequestId, Ask)> = server
                 .pending
                 .iter()
                 .filter(|(_, p)| p.due().is_some_and(|at| at <= now))
@@ -688,7 +696,7 @@ impl Lsp {
                 sent = sent.and_then(|()| {
                     server.send(&protocol::notification(
                         "$/cancelRequest",
-                        json!({"id": id}),
+                        json!({"id": id.0}),
                     ))
                 });
             }
@@ -707,7 +715,12 @@ impl Lsp {
     }
 
     /// Restarts the server a `server:` address names, or every server, reopening its files.
-    fn restart(&mut self, run: &Run, root: &Path) -> Result<(), Closed> {
+    fn restart(
+        &mut self,
+        run: &Run,
+        root: &Path,
+        inbox: &Receiver<Event<SourceCmd>>,
+    ) -> Result<(), Closed> {
         let named = match &run.target {
             Target::Thing(address) => address.id().strip_prefix("server:"),
             Target::App | Target::Pane(_) => None,
@@ -724,7 +737,7 @@ impl Lsp {
                 .map(|s| s.docs.keys().cloned().collect())
                 .unwrap_or_default();
             if let Some(server) = self.servers.remove(lang.server) {
-                stop(vec![server]);
+                stop(vec![server], inbox);
             }
             self.found.remove(lang.server);
             if self.launch(lang, root)?.is_some() {
@@ -767,8 +780,11 @@ impl Lsp {
         }
     }
 
-    fn stop_all(&mut self) {
-        stop(std::mem::take(&mut self.servers).into_values().collect());
+    fn stop_all(&mut self, inbox: &Receiver<Event<SourceCmd>>) {
+        stop(
+            std::mem::take(&mut self.servers).into_values().collect(),
+            inbox,
+        );
         self.shown.clear();
         self.fixes.clear();
         self.diagnostics.clear();

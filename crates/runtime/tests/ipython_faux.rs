@@ -295,6 +295,7 @@ async fn a_prewarmed_kernel_is_the_one_the_first_cell_runs_on() -> Result<(), Bo
     let _host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             kernel_prewarm: true,
             sessions_dir: Some(sessions.clone()),
             home: home(),

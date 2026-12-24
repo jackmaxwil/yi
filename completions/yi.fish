@@ -4,6 +4,7 @@ complete -c yi -n __fish_use_subcommand -a ask -d 'run one turn and print the an
 complete -c yi -n __fish_use_subcommand -a rpc -d 'speak the Pi JSON-RPC protocol on stdio'
 complete -c yi -n __fish_use_subcommand -a acp -d 'speak ACP v2 on stdio'
 complete -c yi -n __fish_use_subcommand -a undo -d 'restore the files the last turn changed'
+complete -c yi -n __fish_use_subcommand -a lsp -d 'read language-server status, navigation and diagnostics'
 complete -c yi -n __fish_use_subcommand -a lanes -d 'list the lane slots, or reap one'
 complete -c yi -n __fish_use_subcommand -a trust -d 'trust this repository, or list or revoke'
 complete -c yi -n __fish_use_subcommand -a gate -d 'say whether a command would run, and why'

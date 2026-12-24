@@ -5,7 +5,17 @@ use serde_json::{Value, json};
 pub(super) use yi_types::acp_page::PAGE_VERBS as VERBS;
 use yi_types::acp_page::{PAGE_CLOSE_METHOD, PAGE_METHOD};
 
-use super::{ClientId, Origin, Supervisor, error_frame};
+use super::{ClientId, Origin, Supervisor, error_frame, result_frame};
+
+pub(super) fn handles(verb: &str) -> bool {
+    VERBS.contains(&verb)
+        || matches!(
+            verb,
+            yi_types::acp_method::LSP_METHOD
+                | yi_types::acp_method::LSP_CANCEL_METHOD
+                | yi_types::acp_method::LSP_PERMIT_METHOD
+        )
+}
 
 /// Who owns a client's pages: a paired device by its name, across its connections, and any
 /// other client (this machine's socket, a Mac over ssh) by the connection itself.
@@ -41,6 +51,17 @@ impl Supervisor {
         method: &str,
         frame: Value,
     ) {
+        if method == yi_types::acp_method::LSP_PERMIT_METHOD {
+            self.lsp_permit(client, id, frame);
+            return;
+        }
+        if matches!(
+            method,
+            yi_types::acp_method::LSP_METHOD | yi_types::acp_method::LSP_CANCEL_METHOD
+        ) {
+            self.route_session_frame(client, id, method, frame).await;
+            return;
+        }
         match (self.stamped(client, frame), id) {
             (Some(frame), id) => self.route_session_frame(client, id, method, frame).await,
             (None, Some(id)) => {
@@ -49,6 +70,51 @@ impl Supervisor {
             }
             (None, None) => {}
         }
+    }
+
+    fn lsp_permit(&mut self, client: ClientId, id: Option<Value>, frame: Value) {
+        let Some(id) = id else { return };
+        let asked: yi_types::acp_method::AcpLspPermitParams =
+            crate::method::parse(crate::method::params_of(&frame));
+        if asked.owner.is_empty() || asked.root.is_empty() {
+            let why = "an LSP permit takes a nonempty owner and root";
+            self.send_client(client, error_frame(id, -32602, why));
+            return;
+        }
+        let result = match asked.action.as_str() {
+            "acquire" => {
+                let limit = asked.max_servers.unwrap_or(8);
+                match self.lsp_permits.acquire(asked.owner, asked.root, limit) {
+                    Ok(()) => yi_types::acp_method::AcpLspPermitResult {
+                        admitted: true,
+                        retry_after_ms: None,
+                        released: false,
+                        extra: serde_json::Map::new(),
+                    },
+                    Err(busy) => yi_types::acp_method::AcpLspPermitResult {
+                        admitted: false,
+                        retry_after_ms: Some(busy.retry_after_ms),
+                        released: false,
+                        extra: serde_json::Map::new(),
+                    },
+                }
+            }
+            "release" => {
+                let released = self.lsp_permits.release(&asked.owner);
+                yi_types::acp_method::AcpLspPermitResult {
+                    admitted: true,
+                    retry_after_ms: None,
+                    released,
+                    extra: serde_json::Map::new(),
+                }
+            }
+            _ => {
+                let why = "an LSP permit action is acquire or release";
+                self.send_client(client, error_frame(id, -32602, why));
+                return;
+            }
+        };
+        self.send_client(client, result_frame(id, crate::method::lsp_permit(result)));
     }
 
     /// True when `frame` is a page's notification, which goes to the client that owns the
@@ -179,6 +245,35 @@ mod tests {
         assert_eq!(sent["method"], yi_types::acp_page::PAGE_OPEN_METHOD);
         assert_eq!(sent["params"]["peer"], "peer:phone", "{line}");
         assert_eq!(sent["params"].get("all"), None, "{line}");
+        Ok(())
+    }
+
+    #[test]
+    fn lsp_permits_are_bounded_released_and_freed_with_the_worker() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (sink, mut heard) = mpsc::channel(8);
+        supervisor.clients.insert(7, sink);
+        let call = |id: u64, owner: &str, root: &str, action: &str| json!({"jsonrpc": "2.0", "id": id, "params": {"owner": owner, "root": root, "action": action, "maxServers": 1}});
+        supervisor.lsp_permit(7, Some(json!(1)), call(1, "a", "/a", "acquire"));
+        let first: Value = serde_json::from_str(&heard.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(first["result"]["admitted"], true);
+        supervisor.lsp_permit(7, Some(json!(2)), call(2, "b", "/b", "acquire"));
+        let busy: Value = serde_json::from_str(&heard.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(busy["result"]["admitted"], false);
+        assert_eq!(busy["result"]["retryAfterMs"], 50);
+        supervisor.lsp_permit(7, Some(json!(3)), call(3, "a", "/a", "release"));
+        let released: Value = serde_json::from_str(&heard.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(released["result"]["released"], true);
+        supervisor.lsp_permit(7, Some(json!(4)), call(4, "b", "/b", "acquire"));
+        let admitted: Value = serde_json::from_str(&heard.try_recv().map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(admitted["result"]["admitted"], true);
+        assert!(handles(yi_types::acp_method::LSP_PERMIT_METHOD));
+        supervisor.handle_worker_closed("/b".to_owned());
+        assert!(supervisor.lsp_permits.is_empty());
         Ok(())
     }
 

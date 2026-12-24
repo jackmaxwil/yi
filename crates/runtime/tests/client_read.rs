@@ -62,6 +62,7 @@ fn wired(
         supervises: false,
     });
     let wiring = yi_runtime::RuntimeWiring {
+        lsp: None,
         cwd: root.join("ws"),
         depth: u8::from(link.is_some()),
         parent_link: link,

@@ -972,6 +972,7 @@ async fn the_wired_resolver_reads_names_until_a_history_wall_turns_them_off() ->
         let _host = yi_runtime::attach_runtime(
             &mut session,
             yi_runtime::RuntimeWiring {
+                lsp: None,
                 compact: Default::default(),
                 provider,
                 system_prompt: String::new(),

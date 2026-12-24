@@ -61,6 +61,8 @@ mod lanes;
 mod lease_e2e;
 mod lent_tool;
 mod levers;
+mod lsp_broker;
+mod lsp_service;
 mod memo;
 mod memory_inject;
 mod memory_journal;

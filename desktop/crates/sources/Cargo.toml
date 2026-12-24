@@ -22,3 +22,4 @@ vt100 = { workspace = true }
 yd-core = { workspace = true }
 yi-browser = { workspace = true }
 yi-types = { workspace = true }
+yi-lsp = { workspace = true }

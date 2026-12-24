@@ -166,6 +166,7 @@ fn session_tools() -> Result<LiveSession, Box<dyn Error>> {
     let host = yi_runtime::attach_runtime(
         &mut session,
         yi_runtime::RuntimeWiring {
+            lsp: None,
             compact: Default::default(),
             provider,
             system_prompt: String::new(),

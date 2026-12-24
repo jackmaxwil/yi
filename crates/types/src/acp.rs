@@ -224,6 +224,14 @@ pub enum AcpToolKind {
     Unknown(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLspCapabilities {
+    pub version: u32,
+    pub operations: Vec<String>,
+    pub cancellation: bool,
+}
+
 /// The spec forbids custom fields at the root of its types; Yi's ride `_meta.yi`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpMeta {
@@ -264,6 +272,8 @@ pub struct AcpYiMeta {
     /// frame to that client alone, rewritten to the id that client sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_to: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lsp: Option<AcpLspCapabilities>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

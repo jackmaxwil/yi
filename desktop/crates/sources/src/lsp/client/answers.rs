@@ -4,27 +4,15 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde_json::Value;
 use yd_core::row::{Dot, Row, Tone, Value as Cell};
 
+use super::ask::Spot;
 use super::edit::{self, EditError};
-use super::server::Doc;
-use super::{Language, Spot};
 use crate::fs::MAX_TEXT;
 use crate::lsp::protocol::{char_of, path_of, position};
-
-/// A server capability and the words the pane shows for it.
-const CAN_DO: &[(&str, &str)] = &[
-    ("hoverProvider", "Hover"),
-    ("definitionProvider", "Go to definition"),
-    ("referencesProvider", "Find references"),
-    ("renameProvider", "Rename"),
-    ("documentFormattingProvider", "Format"),
-    ("inlayHintProvider", "Type hints"),
-    ("codeActionProvider", "Quick fixes"),
-];
+use yi_lsp::model::{Doc, LanguageRef, Shown, Stats};
 
 /// Most references one answer turns into rows.
 pub const MAX_REFS: usize = 500;
@@ -33,31 +21,13 @@ pub const MAX_PER_FILE: usize = 1000;
 /// Most files one answer reads for line text; past it a row's text is empty.
 const MAX_FILES: usize = 64;
 
-/// What a server has answered since it started.
-#[derive(Debug, Default)]
-pub struct Stats {
-    pub can: Vec<&'static str>,
-    pub answered: u64,
-    pub slowest: Duration,
-    pub late: u64,
-    /// The last capped answer's notice: what it kept of what it held.
-    pub cut: Option<String>,
-}
-
 /// Where a server stands, as its row shows it.
-pub enum Shown<'a> {
-    Missing,
-    Starting,
-    Ready(&'a Stats),
-    Failed(&'a str, &'a Stats),
-}
-
-pub fn server_row(lang: &Language, root: &Path, shown: &Shown) -> Row {
+pub fn server_row(lang: &LanguageRef, root: &Path, shown: &Shown) -> Row {
     let project = root.file_name().map(|n| n.to_string_lossy().into_owned());
     let (dot, status, can, actions): (Dot, String, &[&str], &[&str]) = match shown {
         Shown::Missing => (
             Dot::Stop,
-            format!("not installed · {} was not found on PATH", lang.program),
+            format!("not installed · {} was not found on PATH", lang.program()),
             &[],
             &["Settings", "Attach"],
         ),
@@ -80,10 +50,10 @@ pub fn server_row(lang: &Language, root: &Path, shown: &Shown) -> Row {
             &["Restart", "Settings", "Attach"],
         ),
     };
-    let mut row = Row::new(format!("server:{}", lang.server))
+    let mut row = Row::new(format!("server:{}", lang.server()))
         .cell("state", Cell::Dot(dot))
-        .text("server", lang.server)
-        .text("language", lang.language)
+        .text("server", lang.server())
+        .text("language", lang.language())
         .text("project", project.unwrap_or_default())
         .text("memory", "–")
         .text("status", status)
@@ -113,20 +83,6 @@ fn answered(stats: &Stats) -> String {
         text.push_str(&format!(" · {cut}"));
     }
     text
-}
-
-/// What an `initialize` answer says the server can do; problems are always pushed.
-pub fn can_do(result: &Value) -> Vec<&'static str> {
-    let caps = result.get("capabilities");
-    let has = |key: &str| {
-        caps.and_then(|c| c.get(key))
-            .is_some_and(|v| !v.is_null() && v != &Value::Bool(false))
-    };
-    let named = CAN_DO
-        .iter()
-        .filter(|(key, _)| has(key))
-        .map(|(_, name)| *name);
-    std::iter::once("Problems").chain(named).collect()
 }
 
 /// The text of the files answers point into: an open file's as sent, else as on disk.

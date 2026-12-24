@@ -15,6 +15,7 @@ mod host;
 mod kill;
 mod lanes;
 mod local;
+mod lsp;
 mod mcp_child;
 mod memory;
 mod models;
@@ -357,6 +358,7 @@ fn build_session(
                     Some(tools_home.join(".yi/tools")),
                 )
             }),
+            lsp: config().lsp.clone(),
             depth: 0,
             max_depth: config()
                 .rlm

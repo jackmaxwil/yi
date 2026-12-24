@@ -290,6 +290,7 @@ pub(crate) struct Supervisor {
     pushes: push::Pushes,
     terminals: pty::Terminals,
     blank: blank::Seen,
+    lsp_permits: yi_lsp::admission::Permits,
 }
 
 impl Supervisor {
@@ -412,23 +413,7 @@ impl Supervisor {
         // A frame with an id and no method is a response to a
         // worker-originated request (the permission bridge).
         if method.is_empty() {
-            if let Some(request_id) = id.as_ref().and_then(Value::as_str) {
-                let shown = ["show_", "handoff_"]
-                    .iter()
-                    .any(|kind| request_id.starts_with(kind));
-                let held = self.worker_requests.get(request_id);
-                let foreign = held
-                    .and_then(|held| held.only)
-                    .is_some_and(|only| only != client);
-                let asked = if (frame.get("error").is_some() && shown) || foreign {
-                    None
-                } else {
-                    self.worker_requests.remove(request_id)
-                };
-                if let Some(held) = asked {
-                    self.forward_response_to_worker(&held.root, frame).await;
-                }
-            }
+            self.worker_response(client, frame).await;
             return;
         }
         self.keep_worked(&method, &frame);
@@ -530,7 +515,7 @@ impl Supervisor {
             verb if feed::VERBS.contains(&verb) => self.feed(client, id, &method, &frame),
             "_yi/slash" if self.app_slash(client, id.as_ref(), &frame).await => {}
             "_yi/host" => self.host(client, id, frame).await,
-            verb if page::VERBS.contains(&verb) => self.page(client, id, &method, frame).await,
+            verb if page::handles(verb) => self.page(client, id, &method, frame).await,
             // The worker's own ids name what it releases; a client's release is not the daemon's.
             yi_types::acp_method::HOST_RELEASE_METHOD => {}
             yi_types::acp::TOOLS_WITHDRAWN_METHOD => self.refuse_withdrawal(client, id),
@@ -824,6 +809,7 @@ impl Supervisor {
     }
 
     fn handle_worker_closed(&mut self, root: String) {
+        self.lsp_permits.release_root(&root);
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
@@ -934,6 +920,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             blank: blank::Seen::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input: input_tx.clone(),
         };
         supervisor
@@ -1076,6 +1063,7 @@ mod tests {
             pushes: push::Pushes::default(),
             terminals: pty::Terminals::default(),
             blank: blank::Seen::default(),
+            lsp_permits: yi_lsp::admission::Permits::default(),
             input,
         };
         for (id, pinned_ms) in [("pinned", Some(1)), ("loose", None)] {
