@@ -76,8 +76,34 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
     })
 }
 
-/// The plan for the checkout at `root`, merged into its project folder unless `dry`; a conflict
-/// is left as git left it, and named.
+/// The files the merge would clash in, by a merge made in the object store alone.
+fn clashes(plan: &MergePlan) -> Vec<String> {
+    let home = Path::new(&plan.home);
+    // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
+    let found = crate::lane::stage::merge_commits(home, &plan.base, &plan.branch);
+    let stages = found.map(|found| found.stages).unwrap_or_default();
+    let mut names: Vec<String> = stages.into_iter().map(|row| row.path).collect();
+    names.dedup();
+    names
+}
+
+fn clashed(plan: MergePlan, clashes: Vec<String>) -> MergeResult {
+    let base = &plan.base;
+    let files = yi_types::text::plural(clashes.len(), "file");
+    let why = format!(
+        "{base} and this chat changed the same lines in {} {files}, so nothing was merged. Bring {base} into this chat first and settle them there.",
+        clashes.len()
+    );
+    MergeResult {
+        plan: Some(plan),
+        refused: Some(why),
+        clashes,
+        ..MergeResult::default()
+    }
+}
+
+/// The plan for the checkout at `root`, merged into its project folder unless `dry`. Invariant:
+/// the project folder is left merged or as it was, never between the two.
 pub fn merge(root: &Path, dry: bool) -> MergeResult {
     let plan = match plan(root) {
         Ok(plan) => plan,
@@ -89,6 +115,10 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
             };
         }
     };
+    let names = clashes(&plan);
+    if !names.is_empty() {
+        return clashed(plan, names);
+    }
     if dry {
         return MergeResult {
             plan: Some(plan),
@@ -98,33 +128,24 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
     let home = Path::new(&plan.home);
     let merge = ["merge", "--no-ff", "--no-edit", &plan.branch];
     let args = [&crate::lane::hostgit::identity(home)[..], &merge[..]].concat();
-    let merged = git(home, &args);
     let (branch, base) = (&plan.branch, &plan.base);
     let files = format!(
         "{} {}",
         plan.files,
         yi_types::text::plural(plan.files as usize, "file")
     );
-    let said = match merged {
+    let said = match git(home, &args) {
         Ok(_) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
         Err(why) => {
             let unmerged = git(home, &["diff", "--name-only", "--diff-filter=U"]);
-            let names: Vec<String> = unmerged
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect();
-            match names.is_empty() {
-                true => format!(
-                    "git could not merge {branch}: {why}. {} is as git left it.",
-                    plan.home
-                ),
-                false => format!(
-                    "The merge stopped on a conflict in {}; {} is left as git left it.",
-                    names.join(", "),
-                    plan.home
-                ),
+            let names = unmerged.unwrap_or_default();
+            let names: Vec<String> = names.lines().map(str::to_owned).collect();
+            // Refused when git never began the merge, which leaves nothing to undo.
+            let _never_begun = git(home, &["merge", "--abort"]);
+            if !names.is_empty() {
+                return clashed(plan, names);
             }
+            format!("git could not merge {branch}, so nothing was changed: {why}")
         }
     };
     MergeResult {

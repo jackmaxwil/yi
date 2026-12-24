@@ -132,6 +132,7 @@ pub mod record;
 pub mod schedule;
 pub mod secret;
 pub mod settings;
+pub mod settle;
 pub mod spec;
 pub mod status_mark;
 pub mod subagent;

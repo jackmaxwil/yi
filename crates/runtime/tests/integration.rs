@@ -126,6 +126,7 @@ mod secret_capture;
 mod session_faux;
 mod session_mail;
 mod session_tools;
+mod settle;
 mod skills_e2e;
 mod snapshot_e2e;
 mod spec_e2e;

@@ -23,6 +23,7 @@ pub mod replay;
 mod resident;
 pub mod review;
 mod rewrite;
+mod settle;
 pub mod show;
 mod stop;
 mod suggest;
@@ -641,12 +642,6 @@ impl AcpState {
                 Ok(method::empty())
             }
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
-            yi_types::lane::MERGE_METHOD => {
-                let asked: yi_types::lane::MergeParams = method::parse(params);
-                let root = crate::review::root(&found?.0, &self.cwd);
-                let merged = yi_runtime::environment::merge(&root, asked.dry);
-                Ok(serde_json::to_value(merged).unwrap_or(Value::Null))
-            }
             yi_types::lane::REVERT_HUNK_METHOD => {
                 let asked: yi_types::lane::RevertHunkParams = method::parse(params);
                 let root = crate::review::root(&found?.0, &self.cwd);
@@ -926,6 +921,9 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
+                        yi_types::settle::SETTLE_METHOD => state.settle_file(id.clone(), &params),
+                        yi_types::settle::BRING_METHOD => state.bring(id.clone(), &params),
+                        yi_types::lane::MERGE_METHOD => state.merge(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),

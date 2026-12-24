@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"bring","method":"_yi/bring","params":{"do":"start","sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"bring","result":{"from":"main","into":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","active":true,"files":[{"path":"src/limit.rs","left":2}]}}
+{"jsonrpc":"2.0","id":"finish","method":"_yi/bring","params":{"do":"finish","sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"finish","result":{"from":"main","into":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","files":[],"said":"main is in yi/01a2a93e-7f37-736c-8fe7-18ba994295e4 now, 1 file settled."}}

@@ -5,6 +5,12 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+mod bring;
+mod settle;
+
+pub use bring::bring;
+pub use settle::settle;
+
 use crate::file_cache::Stamp;
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{
@@ -207,6 +213,12 @@ enum Written {
     Moved,
 }
 
+/// The branch being brought in, for a draft that is a file's part of that merge.
+fn merging(draft: &StoredDraft) -> Option<&str> {
+    let settling = draft.settling.as_ref()?;
+    Some(&settling.merging.as_ref()?.from)
+}
+
 /// How a file and its draft stand, `whole` with their texts.
 fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: bool) -> DraftResult {
     let disk = found.hash();
@@ -223,6 +235,7 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
         result.hash = hash(draft.text.as_bytes());
         result.base.clone_from(&draft.base);
         result.dirty = true;
+        result.merging = merging(draft).map(str::to_owned);
         if whole {
             result.text = Some(draft.text.clone());
             result.was = Some(draft.was.clone());
@@ -242,11 +255,15 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
     result
 }
 
+// ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
+fn lock(home: &Path) -> Result<File, String> {
+    yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
+        .map_err(|error| format!("the drafts are not reachable: {error}"))
+}
+
 /// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
-    // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
-    let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
-        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    let _lock = lock(home)?;
     let (file, path) = placed(root, path)?;
     let at = draft_file(home, &file);
     let slot = Slot { at, file };
@@ -256,6 +273,24 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
         stale: true,
         ..standing(path, draft, &found, true)
     };
+    // Invariant: a merge's draft is written by finishing the merge alone, so no save, and no
+    // answer an older app gives its bar, puts half a merge in the folder.
+    let part = draft.as_ref().and_then(merging);
+    if let Some(from) = part.filter(|_| bring::under_way(home, root)) {
+        match &ask {
+            DraftAsk::Save { .. } => {
+                let mut held = standing(path, draft.as_ref(), &found, true);
+                (held.text, held.was) = (None, None);
+                return Ok(held);
+            }
+            DraftAsk::Keep { .. } | DraftAsk::Drop { .. } => {
+                return Err(format!(
+                    "{path} is part of bringing {from} in: finish that or abandon it"
+                ));
+            }
+            DraftAsk::Open | DraftAsk::Edit { .. } => {}
+        }
+    }
     match ask {
         DraftAsk::Open => Ok(standing(path, draft.as_ref(), &found, true)),
         DraftAsk::Drop { hash: seen } => {
@@ -275,6 +310,7 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
             if disk == found.hash() {
                 draft.base = disk;
                 draft.was = String::new();
+                draft.settling = None;
                 if let Found::Text(disk) = &found {
                     (draft.was, draft.crlf) = (disk.text.clone(), disk.crlf);
                 }
@@ -315,6 +351,9 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
                 return Err(format!(
                     "the text would be {kept} bytes; one past {cap} bytes (MAX_DRAFT) is not edited"
                 ));
+            }
+            if let Some(settling) = &mut next.settling {
+                yi_types::settle::typed(&mut settling.pieces, &text);
             }
             next.text = text;
             next.file = slot.file.to_string_lossy().into_owned();

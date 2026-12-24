@@ -205,6 +205,9 @@ pub struct MergeResult {
     pub refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncommitted: bool,
+    /// The files both branches changed on the same lines: refused until `_yi/bring` settles them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }
