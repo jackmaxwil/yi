@@ -1,0 +1,104 @@
+{
+ "about": "A save is a row of the file's timeline, and the text before it goes back into the editor, unsaved until ⌘S.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "tap",
+     "key": "code-7.L1"
+    },
+    {
+     "t": 9,
+     "type": "type",
+     "text": " 日本 mine"
+    },
+    {
+     "t": 10.5,
+     "type": "key",
+     "name": "s",
+     "cmd": true
+    },
+    {
+     "t": 12,
+     "type": "tap",
+     "key": "code-7.timeline"
+    },
+    {
+     "t": 14,
+     "type": "tap",
+     "key": "code-7.past.before"
+    },
+    {
+     "t": 16.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Unsaved · kept safe"
+    ],
+    "holds": {
+     "README": "seed 日本 mine\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "tap",
+     "key": "code-7.save"
+    },
+    {
+     "t": 10.5,
+     "type": "tap",
+     "key": "code-7.timeline"
+    },
+    {
+     "t": 13,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Saved in an editor",
+     "Seed"
+    ],
+    "holds": {
+     "README": "seed\n"
+    }
+   }
+  }
+ ]
+}

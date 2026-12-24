@@ -68,6 +68,7 @@ pub const WINDOWED: &[CommandId] = &[
     yd_panes::chat::pane::environment::TOGGLE,
     yd_panes::code_view::edit::SAVE,
     yd_panes::code_view::edit::FIND,
+    yd_panes::code_view::past::WHO,
 ];
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.
@@ -141,6 +142,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::settings::pane::pane_word(win, tx, command, target)
         || yd_panes::starts::carry(win, tx, command, show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
+        || yd_panes::code_view::past::carry(win, tx, command, target)
         || yd_panes::agents::pane::carry(win, tx, command, target)
         || yd_panes::chat::pane::child::carry(win, tx, command, target)
         || yd_panes::chat::pane::moves::carry(win, tx, command, target)

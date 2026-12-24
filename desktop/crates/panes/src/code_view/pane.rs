@@ -31,7 +31,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, refs};
+use super::{bars, edit, past, refs};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
 
@@ -49,6 +49,7 @@ pub const DEF: PaneDef = PaneDef {
         crate::starts::PICK_FILE_COMMAND,
         edit::SAVE_COMMAND,
         edit::FIND_COMMAND,
+        past::WHO_COMMAND,
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",
@@ -453,6 +454,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let crumb = file.map(|file| {
         let mut right = bars::standing_part(pane, &key);
         let typed = !right.is_empty();
+        right.extend(past::opens(pane, &key));
         right.extend(marks::server(pane.hub, &key, file));
         let draft = edit::draft_of(pane.hub, pane.pane);
         let editable = draft.is_some_and(Draft::writable);
@@ -481,7 +483,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let loaded = shown.as_ref()?.loaded.as_ref();
         edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc))
     };
-    let body = bars::compare(pane, &key, whole)
+    let body = past::body(pane, &key, whole)
+        .or_else(|| bars::compare(pane, &key, whole))
         .or_else(typed)
         .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
@@ -506,6 +509,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
         .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
+        .children(past::wrote(pane, &key))
         .children(found)
         .children(cut)
         .child(body)

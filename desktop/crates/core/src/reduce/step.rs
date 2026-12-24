@@ -178,6 +178,11 @@ impl Wire {
                         self.yi_wrote(&id, event);
                     }
                 }
+                let ended = matches!(
+                    &*event,
+                    Kept::Known(yi_types::event::AgentEvent::AgentEnd { .. })
+                );
+                let ended = ended && child.is_none();
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
@@ -187,6 +192,10 @@ impl Wire {
                     }
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
+                }
+                if ended {
+                    // Its last steps may be one row with its turn until now.
+                    self.look_pasts(Some(&id), at, out);
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
@@ -479,6 +488,8 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
+            Asked::Wrote(file) => self.who_told(&file, Ok(result)),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +514,8 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
+            (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

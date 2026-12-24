@@ -17,6 +17,7 @@ use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftId};
+use yd_core::reduce::past::Past;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
@@ -276,12 +277,20 @@ impl Hop {
 /// The file of the project a journey types into.
 const FILE: &str = "limit.rs";
 
-fn draft(model: &Model) -> Option<&Draft> {
+fn id(model: &Model) -> Option<DraftId> {
     let thread = model.wire.threads.values().next()?;
-    model.wire.drafts.get(&DraftId {
+    Some(DraftId {
         thread: thread.id.clone(),
         path: format!("{}/{FILE}", thread.cwd),
     })
+}
+
+fn draft(model: &Model) -> Option<&Draft> {
+    model.wire.drafts.get(&id(model)?)
+}
+
+fn past(model: &Model) -> Option<&Past> {
+    Some(&model.wire.pasts.get(&id(model)?)?.past)
 }
 
 struct Phone {
@@ -428,6 +437,19 @@ impl Phone {
         self.until("the file may be typed into", |_, model| {
             draft(model).is_some_and(Draft::writable)
         })
+    }
+
+    /// Opens [`FILE`]'s timeline and, in it, its newest change, which `title` names.
+    fn change(&mut self, title: &str) -> Check {
+        self.press(".timeline")?;
+        self.until("the change is read", |_, model| {
+            past(model).is_some_and(|past| past.patch().is_some_and(|patch| patch.is_ok()))
+        })?;
+        let row = past(&self.runtime.state.hub.try_borrow()?.model)
+            .and_then(|past| past.rows().first().cloned());
+        let row = row.ok_or("no change listed")?;
+        assert_eq!(row.title, title);
+        self.press(&format!(".past.row.{}", row.id))
     }
 
     /// Goes back, from a session or New chat, until the thread list's `end` is shown.
@@ -664,5 +686,58 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| !draft.dirty())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
+    Ok(())
+}
+
+/// Dies with a phone's save missing from the file's timeline, a version that writes the file
+/// before Save does, or a file deleted on the computer that the phone cannot bring back.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let first = "// 日本\nlet limit = 20;\n";
+    std::fs::write(&file, first)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let saved = |phone: &mut Phone| -> Check {
+        phone.press(".save")?;
+        phone.until("the save is told", |_, model| {
+            draft(model).is_some_and(|draft| !draft.dirty())
+        })
+    };
+    saved(&mut phone)?;
+    let mine = std::fs::read_to_string(&file)?;
+    assert!(mine.contains("mine "));
+
+    phone.change("Saved in an editor")?;
+    phone.press(".past.before")?;
+    phone.until("the first text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, mine, "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+
+    std::fs::remove_file(&file)?;
+    phone.until("the deleted file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.read_only().is_some())
+    })?;
+    phone.change("Saved in an editor")?;
+    phone.press(".past.restore")?;
+    phone.until("its text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert!(!file.exists(), "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
     Ok(())
 }

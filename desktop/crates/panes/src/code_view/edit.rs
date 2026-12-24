@@ -80,6 +80,8 @@ pub struct Editor {
     pub(super) found: RefCell<Found>,
     /// Both texts show instead of the editor; which of them where only one fits.
     pub(super) compare: Option<usize>,
+    /// The picked change shows where a narrow pane's timeline has room for one of the two.
+    pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
     /// The time as the last poll that changed what the pane says had it.
@@ -369,6 +371,14 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         None => {}
     }
     true
+}
+
+/// The 0-based line the caret is on, in the code pane the person types into.
+pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
+    let pane = panes(win).first().copied()?;
+    let edit = win.edits.get(&text_of(pane))?;
+    let before = edit.text.get(..edit.focus)?;
+    Some((pane, before.matches('\n').count()))
 }
 
 /// Whether the pane's draft has words its editor does not show.
