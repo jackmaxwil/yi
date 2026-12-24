@@ -15,8 +15,7 @@ use yd_ui::win::{Hub, Win};
 use yi_orb::{Orb, OrbFrame, OrbState};
 
 use crate::chat::pane::{chat_mut, toggle};
-use crate::chat::work::{Now, failed};
-use crate::chat_doc::view::chevron;
+use crate::chat::work::{Now, chevron, failed};
 
 #[cfg(test)]
 mod tests;
@@ -207,7 +206,7 @@ pub fn pinned(
                 tx.scroll_to_bottom(place.clone());
             })
             .child(about)
-            .child(chevron(tokens, open, 11.0)),
+            .child(chevron(tokens, open)),
     )
 }
 

@@ -1,4 +1,6 @@
 ---
+version: 0.1591.0
+decisions: D928
 issue: Closes #3190
 decision: the apps draw a run of tool calls and thoughts as one line, "Worked 31 s · 6 steps", in a new Collapsed view that a phone starts on; a Mac starts on Compact as before, and the view is one setting for every chat of an app, not one a chat | the owner, 2026-12-23: "Lets do C as default with B as optional setting -- the Yi TUI already has verbose, compact, collapsed settings we can follow that code path", after "takes up way too much space and is low value to user"; in 126 recent chats (15,214 calls) 83% of steps sit in unbroken runs of three or more, and six took 620 of a phone's 750 points. It amends D715 for this view alone: a plan's step in hand no longer stays open in the transcript, the plan's own line over the composer says it | give `View::first` in the phone's root `View::Compact`, or delete `chat/work.rs` and the `Collapsed` arm
 shares: #3141 its draft of 2026-12-21 also edits the chat's pane, composer and view files and three test files; each change here is a few lines in them

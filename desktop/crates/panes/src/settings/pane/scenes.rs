@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Value, rows_from_json};
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::schema::{Control, Setting, SettingValue, Store, choice};
 use yd_core::settings::store;
 use yd_core::settings::store::SettingsMsg;
 use yd_core::settings::store::text::render;
@@ -38,13 +38,6 @@ const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
         name,
         stage: Stage::Pane(PaneKind::Settings),
         setup,
-    }
-}
-
-const fn choice(label: &'static str, value: &'static str) -> Choice {
-    Choice {
-        label: Cow::Borrowed(label),
-        value: Cow::Borrowed(value),
     }
 }
 

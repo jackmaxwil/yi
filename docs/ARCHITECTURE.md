@@ -1,7 +1,7 @@
 # Yi — Architecture Map
 
 ```
-version: 0.1590.0         # the recorder bumps it once per change file in docs/changes/
+version: 0.1591.0         # the recorder bumps it once per change file in docs/changes/
 design:  YI_DESIGN.md   # the law; § refs below point into it
 status:  a Rust coding agent: one `yi` binary and a Python kernel beside it; open work is forge issues
 ```
@@ -384,6 +384,7 @@ Rows D1–D199 are archived verbatim in [archive/decisions-D1-to-D199.md](archiv
 
 | id | decision | why | reversible via |
 |---|---|---|---|
+| D928 | the apps draw a run of tool calls and thoughts as one line, "Worked 31 s · 6 steps", in a new Collapsed view that a phone starts on; a Mac starts on Compact as before, and the view is one setting for every chat of an app, not one a chat | the owner, 2026-12-23: "Lets do C as default with B as optional setting -- the Yi TUI already has verbose, compact, collapsed settings we can follow that code path", after "takes up way too much space and is low value to user"; in 126 recent chats (15,214 calls) 83% of steps sit in unbroken runs of three or more, and six took 620 of a phone's 750 points. It amends D715 for this view alone: a plan's step in hand no longer stays open in the transcript, the plan's own line over the composer says it | give `View::first` in the phone's root `View::Compact`, or delete `chat/work.rs` and the `Collapsed` arm |
 | D927 | when a panel opens beside it the chat keeps at least half the window, or what it had if that was less | the owner, 2026-12-22, "Build it" to "Chat always keeps at least half the window when a panel opens, unless you drag it smaller"; before, a kept layout's tracks could leave the chat a quarter | delete `grid/step/room.rs` and its one call in `step::apply` |
 | D926 | Yi Desktop opens no panel by itself: a session opens as it was left, a new one is the chat alone, a panel belongs to the session it was opened in whatever its kind, and new work is a button in the chat ("Changes 3") | the owner, 2026-12-22: "why does it feel like random panels are opening all the time?", then "Build it" to "Build it so no panel opens unless you open it?"; replayed on a real saved layout, a folder with uncommitted work gave Changes 1,349 of 1,786 points in every session. It replaces "Add a quiet tab" and "Stay with the window" of 2026-11-21 (desktop/docs/layout.md, section 12) | give `PaneKind` back its table of kinds that arrive and `Windows::opens_alone` its fallback to it; the panes a session keeps are unchanged by either |
 | D925 | the desktop and phone apps pace a reply's words as the terminal does, whole words at what waits over the gap between bursts, and show reasoning while it is written, folded to its line once the answer starts | the owner, 2026-12-22: "Why is text streaming markdown, tool calls, the chat scroll back on desktop and IOS not buttery smooth like in TUI", and of reasoning, "i want that same behavior on ios and desktop"; a burst was drawn whole in one frame, 120 bytes measured | delete `chat/pace.rs` and its two poll calls, and `messages::thinking`; nothing stored depends on either |

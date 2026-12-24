@@ -35,7 +35,8 @@ use super::agents::{Tally, slug, tone};
 use crate::chat::composer::current;
 use crate::chat::messages::{count, line};
 use crate::chat::tools::open;
-use crate::chat_doc::view::{WIDTH as READING, chevron};
+use crate::chat::work::chevron_icon;
+use crate::chat_doc::view::WIDTH as READING;
 use crate::settings::pane::file;
 
 /// Wide enough for a 56 point label and a branch or a model name, the record's dense rows.
@@ -279,13 +280,14 @@ fn empty(part: Section) -> &'static str {
 }
 
 fn head(tokens: &Tokens, key: &str, pane: PaneId, part: Section, open: bool) -> El {
+    let icon = chevron_icon(open);
     row()
         .key(format!("{key}.environment.{}.head", part.slug()))
         .label(format!("Fold {}", part.title()))
         .pl(tokens.gutter)
         .center_y()
         .cursor(Cursor::Pointer)
-        .child(chevron(tokens, open, 9.0))
+        .child(glyph(icon, 9.0, tokens.faint))
         .child(section(tokens, part.title(), None, None).px(4.0))
         .on_press(move |win: &mut Win, _: &mut Tx| {
             column_mut(win, pane, |column| {
