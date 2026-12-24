@@ -1,5 +1,5 @@
 //! The collapsed view, drawn in process: a run of six cells as one line, what no fold hides,
-//! and the run still going, which the orb says.
+//! and the run still going, a line for each of its newest batches.
 
 use std::error::Error;
 
@@ -11,7 +11,9 @@ use yd_ui::win::{Hub, Win};
 
 use super::super::scenes::agents::{CALL, Kid, family};
 use super::super::scenes::waits;
-use super::super::scenes::work::{MANY, RUN, done, failed, going, many, open, rows};
+use super::super::scenes::work::{
+    MANY, done, failed, going, many, open, rows, trail, trail_answered, trail_thinking,
+};
 use super::super::{Chat, View};
 use super::{draw, has, inside, pictured, press, texts};
 
@@ -58,7 +60,7 @@ fn labelled(tree: &[ElementInfo], key: &str) -> Result<String, Box<dyn Error>> {
 fn a_run_of_steps_is_one_line_over_the_answer_and_a_press_opens_it() -> Check {
     let mut rt = draw(|hub| finger(hub, done), PHONE)?;
     let line = inside(&rt.elements(), LINE)?;
-    assert_eq!(line.trim(), "Worked 31 s · 6 steps");
+    assert_eq!(line.trim(), "Worked 31 s · ran 6 cells");
     assert_eq!(steps(&rt), Vec::<String>::new(), "no step has a row");
     assert!(has(&rt.elements(), "Uploads are now limited to"));
     press(&mut rt, LINE)?;
@@ -88,59 +90,127 @@ fn a_steps_code_and_its_ipython_link_are_in_the_opened_step_alone() -> Check {
 fn a_folded_run_says_how_many_of_its_steps_failed() -> Check {
     let rt = draw(|hub| finger(hub, failed), PHONE)?;
     let line = inside(&rt.elements(), LINE)?;
-    assert_eq!(line.trim(), "Worked 31 s · 6 steps · 1 failed");
+    assert_eq!(line.trim(), "Worked 31 s · ran 6 cells · 1 failed");
     assert_eq!(
         labelled(&rt.elements(), LINE)?,
-        "Open Worked 31 s · 6 steps · 1 failed"
+        "Open Worked 31 s · ran 6 cells · 1 failed"
     );
     Ok(())
 }
 
-/// Dies with `Computing…` beside the orb and a row a step over it while a turn works.
-#[test]
-fn a_run_still_going_is_said_beside_the_orb_and_a_press_on_it_opens_the_steps() -> Check {
-    let mut rt = draw(|hub| finger(hub, going), PHONE)?;
-    let said = inside(&rt.elements(), ORB)?;
-    assert!(
-        said.contains("Run the suite with the limiter in place.")
-            && said.contains("6 steps · 23 s"),
-        "{said:?}"
-    );
-    assert_eq!(steps(&rt), Vec::<String>::new());
-    assert_eq!(keyed(&rt, ".work."), Vec::<String>::new(), "said once");
-    press(&mut rt, ORB)?;
-    assert_eq!(steps(&rt).len(), 6);
-    Ok(())
+/// What the lines of the trail say, top to bottom.
+fn trail_of(rt: &Runtime<Win>) -> Vec<String> {
+    let tree = rt.elements();
+    let lines = tree.iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        let id = key.strip_prefix("chat-0.").unwrap_or_default();
+        !e.exiting && (key == LINE || id.starts_with("trail.") && !id.ends_with(".rows"))
+    });
+    let said = lines.filter_map(|e| e.label.as_deref()?.split_once(' '));
+    said.map(|(_, said)| said.to_owned()).collect()
 }
 
-/// Dies with the answer written under the screen: the pane stopped following its newest line at
-/// the end of a run the reader had opened from the orb.
-#[test]
-fn a_run_opened_from_the_orb_stays_open_and_the_answer_is_followed() -> Check {
-    let mut rt = draw(|hub| finger(hub, going), (390.0, 330.0))?;
-    press(&mut rt, ORB)?;
-    let answered = draw(done, PHONE)?;
-    let ended = answered.state.hub.try_borrow()?.model.wire.threads.clone();
+/// The hub's threads after `scene`, put in the open window as the wire would.
+fn becomes(rt: &mut Runtime<Win>, scene: fn(&mut Hub)) -> Check {
+    let next = draw(scene, PHONE)?;
+    let threads = next.state.hub.try_borrow()?.model.wire.threads.clone();
     rt.update(|win: &mut Win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            hub.model.wire.threads = ended;
+            hub.model.wire.threads = threads;
         }
     });
-    for _ in 0..90 {
-        rt.frame(0.016);
-    }
-    assert_eq!(steps(&rt).len(), 6, "open still");
+    Ok(())
+}
+
+/// Dies with the owner's words of 2026-12-23: the reasoning went and nothing was in its place,
+/// no line for a tool call or a batch of them.
+#[test]
+fn a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted() -> Check {
+    let rt = draw(|hub| finger(hub, trail), PHONE)?;
+    assert_eq!(
+        trail_of(&rt),
+        [
+            "3 earlier steps",
+            "Searched “take_token”, read server.rs",
+            "Changed limits.rs +24 −6",
+            "Running cargo test -p atlas-api upload…",
+        ]
+    );
+    assert_eq!(steps(&rt), Vec::<String>::new(), "a line, not a row a step");
+    let orb = inside(&rt.elements(), ORB)?;
+    assert!(orb.contains("Working…"), "the orb names no tool: {orb:?}");
+    Ok(())
+}
+
+/// Dies with a line that opens nothing, or the count opening no more than one batch.
+#[test]
+fn a_press_on_a_batch_opens_its_steps_and_on_the_count_all_of_them() -> Check {
+    let mut rt = draw(|hub| finger(hub, trail), PHONE)?;
+    press(&mut rt, "chat-0.trail.2")?;
+    assert_eq!(steps(&rt), ["g0", "r3"]);
+    press(&mut rt, "chat-0.trail.2")?;
+    assert_eq!(steps(&rt), Vec::<String>::new(), "a second press folds it");
+    press(&mut rt, LINE)?;
+    assert_eq!(steps(&rt).len(), 7, "{:?}", steps(&rt));
+    Ok(())
+}
+
+/// Dies with the steps shut on their reader by the answer, or a line that takes two presses to
+/// fold them again.
+#[test]
+fn a_batch_being_read_stays_open_once_the_run_is_over() -> Check {
+    let mut rt = draw(|hub| finger(hub, trail), PHONE)?;
+    press(&mut rt, "chat-0.trail.3")?;
+    becomes(&mut rt, trail_answered)?;
+    rt.frame(0.016);
+    assert_eq!(steps(&rt).len(), 7, "open still");
+    let line = labelled(&rt.elements(), LINE)?;
+    assert!(
+        line.contains("read 4 files, changed 1, ran 1 command, 1 more step"),
+        "{line:?}"
+    );
+    press(&mut rt, LINE)?;
+    assert_eq!(steps(&rt), Vec::<String>::new());
     let hub = rt.state.hub.try_borrow()?;
     let chat = hub.panes.get::<Chat>(Some(yd_ui::pane::SCENE_PANE));
-    let chat = chat.ok_or("no chat state")?;
-    assert_eq!(chat.steps, [CallId::new(RUN)]);
-    assert!(!chat.away, "the newest line is on screen");
+    assert_eq!(chat.ok_or("no chat state")?.steps, Vec::<CallId>::new());
+    Ok(())
+}
+
+/// Dies with the thought gone in one frame, its four lines' height with it.
+#[test]
+fn a_thought_glides_shut_into_the_line_of_what_it_led_to() -> Check {
+    let block = |rt: &Runtime<Win>| -> Result<f32, Box<dyn Error>> {
+        let key = format!("{LINE}.run");
+        let tree = rt.elements();
+        let run = tree.iter().find(|e| e.key.as_deref() == Some(&key));
+        Ok(run.ok_or("no run")?.rect[3])
+    };
+    let settle = |rt: &mut Runtime<Win>| {
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    let mut rt = draw(|hub| finger(hub, trail_thinking), PHONE)?;
+    settle(&mut rt);
+    let thinking = block(&rt)?;
+    assert!(has(&rt.elements(), "Now the tests."));
+    becomes(&mut rt, trail)?;
+    let mut heights = Vec::new();
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+        heights.push(block(&rt)?);
+    }
+    let rest = *heights.last().ok_or("no frame")?;
+    assert!(rest < thinking - 40.0, "{thinking} to {rest}");
+    let between = |h: &&f32| **h > rest + 2.0 && **h < thinking - 2.0;
+    assert!(heights.iter().filter(between).count() >= 4, "{heights:?}");
     Ok(())
 }
 
 /// Dies with a turn at work that says nothing while the keyboard is up, which hides the orb.
 #[test]
-fn a_run_still_going_has_a_line_while_the_keyboard_hides_the_orb() -> Check {
+fn a_run_still_going_keeps_its_lines_while_the_keyboard_hides_the_orb() -> Check {
     let typing = |hub: &mut Hub| {
         finger(hub, going);
         narrow::set(hub, WindowId(0), true);
@@ -149,7 +219,7 @@ fn a_run_still_going_has_a_line_while_the_keyboard_hides_the_orb() -> Check {
     };
     let rt = draw(typing, PHONE)?;
     assert_eq!(keyed(&rt, ORB), Vec::<String>::new());
-    assert_eq!(inside(&rt.elements(), LINE)?.trim(), "Working · 6 steps");
+    assert_eq!(trail_of(&rt).len(), 4, "{:?}", trail_of(&rt));
     Ok(())
 }
 
@@ -192,7 +262,7 @@ fn a_picture_a_child_and_a_lost_approval_are_drawn_beside_the_folded_run() -> Ch
 fn a_run_longer_than_a_turn_draws_is_counted_from_its_first_step() -> Check {
     let mut rt = draw(|hub| finger(hub, many), PHONE)?;
     let line = inside(&rt.elements(), LINE)?;
-    assert!(line.contains(&format!("{MANY} steps")), "{line:?}");
+    assert!(line.contains(&format!("ran {MANY} cells")), "{line:?}");
     press(&mut rt, LINE)?;
     let tree = rt.elements();
     let notice = format!("[…] 200 of {MANY} rows shown (newest)");
@@ -262,7 +332,8 @@ fn a_long_run_folds_and_another_view_lands_in_under_a_second() -> Check {
     let drawn = after(&mut rt, 45)?;
     assert!((drawn - rest).abs() < 1.0, "{drawn}, {rest} at rest");
     let line = keyed(&rt, ".work.");
-    let line = line.first().ok_or("no line")?;
+    let line = line.iter().find(|key| !key.ends_with(".run"));
+    let line = line.ok_or("no line")?;
     press(&mut rt, line)?;
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);

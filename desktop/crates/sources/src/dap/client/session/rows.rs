@@ -1,11 +1,11 @@
 //! How the debugger's rows are written: the console, breakpoints, and the text in cells.
 
 use std::collections::VecDeque;
-use std::path::Path;
 
 use yd_core::feed::FeedEvent;
 use yd_core::ids::RowId;
 use yd_core::inbox::{Closed, FeedTx};
+use yd_core::path::base_name;
 use yd_core::row::{Row, Value as Cell};
 
 use super::super::Locate;
@@ -85,11 +85,7 @@ pub(super) fn line_of(part: &str) -> Option<u64> {
 }
 
 pub(super) fn name_of(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(path)
-        .to_owned()
+    base_name(path).to_owned()
 }
 
 pub(super) fn looked(at: &Locate<'_>) -> String {

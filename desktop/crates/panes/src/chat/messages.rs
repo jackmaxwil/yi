@@ -45,7 +45,7 @@ impl Default for Budget {
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
 /// Rows folding open and shut in a turn that is over: a quarter of a second, with no bounce.
-const FOLD: rune::Spring = rune::Spring::new(0.25, 0.0);
+pub(super) const FOLD: rune::Spring = rune::Spring::new(0.25, 0.0);
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
@@ -222,9 +222,8 @@ pub struct Frame<'a> {
     pub moving: bool,
     /// The agent is at work, so the open turn's last run is still going.
     pub running: bool,
-    /// The orb is up to say what the last run is doing, which it reads from `going`.
+    /// The orb is up to say that the agent thinks.
     pub orb: bool,
-    pub going: &'a RefCell<Option<work::Now>>,
     /// The reader lifted this pane's byte budget: every turn of the thread is drawn here.
     pub every: bool,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
@@ -333,7 +332,6 @@ impl Frame<'_> {
         let shown = all.get(first..).unwrap_or_default();
         let skip = self.skipped(shown);
         let build = || {
-            self.going.replace(None);
             let mut rows = Vec::new();
             if skip > 0 {
                 rows.push(self.notice(&format!(
@@ -563,7 +561,7 @@ impl Frame<'_> {
                 let key = format!("{}.arrived.{at}", self.key);
                 let row = || waits::arrived(self.tokens, &key, &job, &printed);
                 if work.going() {
-                    work.row(self, message, (at, 0), || vec![row()]);
+                    work.note(message, (at, 0), vec![row()]);
                     continue;
                 }
                 plan.said(self, &mut steps);
@@ -576,7 +574,7 @@ impl Frame<'_> {
                 let key = format!("{}.watched.{at}", self.key);
                 let row = || waits::watched(self.tokens, &key, &watch);
                 if work.going() {
-                    work.row(self, message, (at, 0), || vec![row()]);
+                    work.note(message, (at, 0), vec![row()]);
                     continue;
                 }
                 plan.said(self, &mut steps);
@@ -592,9 +590,7 @@ impl Frame<'_> {
             if let Some(notice) = message.notice() {
                 let key = format!("{}.notice.{at}", self.key);
                 if work.going() && notice.level == Level::Model {
-                    work.row(self, message, (at, 0), || {
-                        notices::fold(self, at, &[(key, notice)])
-                    });
+                    work.note(message, (at, 0), notices::fold(self, at, &[(key, notice)]));
                     continue;
                 }
                 plan.said(self, &mut steps);
@@ -767,12 +763,12 @@ impl Frame<'_> {
 
     /// Draws `message`, read as `said`, into `out`; its tool rows wait in `steps` for the
     /// rows that follow.
-    fn message(
-        &self,
+    fn message<'r>(
+        &'r self,
         message: &Message,
-        said: &Said,
+        said: &'r Said,
         place: Place,
-        (steps, plan, mut work): Waiting,
+        (steps, plan, mut work): Waiting<'_, 'r>,
         out: &mut Vec<El>,
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
@@ -825,10 +821,15 @@ impl Frame<'_> {
                     let took = message.thought(n);
                     if message.thinks(n, said.blocks.len()) {
                         flush(steps, out);
-                        if let Some(work) = work.as_deref_mut() {
-                            work.land(self, self.running, out);
-                        }
-                        out.extend(thinking(self.tokens, &key, words, took));
+                        let Some(work) = work.as_deref_mut() else {
+                            out.extend(thinking(self.tokens, &key, words, took, THINKING));
+                            continue;
+                        };
+                        let rows = thinking(self.tokens, &key, words, took, TRAILED);
+                        // The orb says that Yi thinks; the measure would say it twice.
+                        let rows = rows.into_iter().skip(usize::from(self.orb));
+                        work.think(message, at, rows.collect());
+                        work.land(self, self.running, out);
                         continue;
                     }
                     let next = said.blocks.get(n.saturating_add(1));
@@ -839,12 +840,12 @@ impl Frame<'_> {
                         continue;
                     }
                     let id = CallId::new(format!("thought.{}.{n}", place.at));
-                    let rows = || self.thought(&key, id, words, took);
+                    let rows = self.thought(&key, id, words, took);
                     match work.as_deref_mut() {
-                        Some(work) => work.row(self, message, at, rows),
+                        Some(work) => work.note(message, at, rows),
                         None => {
                             flush(steps, out);
-                            out.extend(rows());
+                            out.extend(rows);
                         }
                     }
                 }
@@ -864,7 +865,7 @@ impl Frame<'_> {
                     // Named by its thought, which the run began with while it was still read.
                     let at = (at.0, at.1.saturating_sub(usize::from(led.is_some())));
                     if let (Some(work), Some(call)) = (work.as_deref_mut(), call) {
-                        work.call(self, message, at, (call, led), children);
+                        work.call(message, at, (call, led), children);
                         continue;
                     }
                     if let Some(call) = call {
@@ -1240,10 +1241,10 @@ pub(super) fn open_file(win: &mut Win, tx: &mut rune::Tx, path: &std::path::Path
 
 /// The rows not yet drawn: the steps, the plan step they sit under, and the run that folds them
 /// all in the collapsed view.
-type Waiting<'a> = (
+type Waiting<'a, 'r> = (
     &'a mut Vec<El>,
     &'a mut plan::Track,
-    Option<&'a mut work::Run>,
+    Option<&'a mut work::Run<'r>>,
 );
 
 /// Where a message sits: its number in the transcript, its turn, and the files that turn's
@@ -1260,7 +1261,9 @@ struct Place {
 }
 
 /// Lines of a thought drawn while it is reasoned, its newest: the terminal's window of one.
-const THINKING: f32 = 8.0;
+pub(crate) const THINKING: f32 = 8.0;
+/// The same under a run's trail, whose lines stand over it.
+const TRAILED: f32 = 4.0;
 /// Bytes of it laid out for them: more than fill the window at a document's width.
 const THINKING_BYTES: usize = 2_400;
 
@@ -1299,7 +1302,13 @@ fn measured(word: &str, words: &str, at: Option<Millis>) -> String {
 }
 
 /// A thought while it is reasoned: its measure over its newest lines, which grow to a window.
-pub(crate) fn thinking(tokens: &Tokens, key: &str, words: &str, took: Option<Millis>) -> Vec<El> {
+pub(crate) fn thinking(
+    tokens: &Tokens,
+    key: &str,
+    words: &str,
+    took: Option<Millis>,
+    window: f32,
+) -> Vec<El> {
     let faint = colour(tokens.faint);
     let head = text(measured("Thinking", words, took))
         .font(META)
@@ -1312,7 +1321,7 @@ pub(crate) fn thinking(tokens: &Tokens, key: &str, words: &str, took: Option<Mil
     let window = col()
         .key(format!("{key}.window"))
         .w_full()
-        .max_h(THINKING * BODY.line_height)
+        .max_h(window * BODY.line_height)
         .clip_rounded(0.0)
         .justify_end()
         .child(lines);

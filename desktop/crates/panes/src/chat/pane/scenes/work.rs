@@ -57,8 +57,8 @@ const CELLS: [(&str, &str, &str, u64); 6] = [
 /// The step of [`CELLS`] that raises in [`failed`].
 const RAISES: usize = 3;
 
-/// The turn's prompt and `count` cells, [`CELLS`] over again past the sixth, the last left running unless `ends`, cell `raises` failing.
-fn cells(s: &mut Script, count: usize, ends: bool, raises: Option<usize>) {
+/// Starts the session and its turn with the person's prompt.
+fn begin(s: &mut Script) {
     let asked = user(&quote("Rate-limit the upload endpoint"));
     s.at(ASKED)
         .line(&recv(
@@ -71,6 +71,11 @@ fn cells(s: &mut Script, count: usize, ends: bool, raises: Option<usize>) {
         .event(r#"{"type":"agent_start"}"#)
         .event(&format!(r#"{{"type":"message_start","message":{asked}}}"#))
         .event(&format!(r#"{{"type":"message_end","message":{asked}}}"#));
+}
+
+/// The turn's prompt and `count` cells, [`CELLS`] over again past the sixth, the last left running unless `ends`, cell `raises` failing.
+fn cells(s: &mut Script, count: usize, ends: bool, raises: Option<usize>) {
+    begin(s);
     let mut at = ASKED + 1_000;
     for (n, (why, code, printed, took)) in CELLS.into_iter().cycle().take(count).enumerate() {
         let (id, args) = (format!("w{n}"), format!(r#"{{"code":{}}}"#, quote(code)));
@@ -119,13 +124,144 @@ fn told(hub: &mut Hub, count: usize, ends: bool, raises: Option<usize>) {
     View::Collapsed.first(hub);
 }
 
-/// Five cells done and the sixth running for four seconds: the orb says what it is for.
-pub(crate) fn going(hub: &mut Hub) {
-    told(hub, CELLS.len(), false, None);
+/// What a turn did, a message each: why, then each call's id, tool, arguments, print and details.
+type Told = (&'static str, &'static [[&'static str; 5]]);
+
+const TOLD: [Told; 4] = [
+    (
+        "I need to see where the limit is set today. The upload route goes through a helper.",
+        &[
+            [
+                "r0",
+                "read",
+                r#"{"path":"src/middleware/limits.rs"}"#,
+                "1 use",
+                "{}",
+            ],
+            ["r1", "read", r#"{"path":"src/keys.rs"}"#, "1 use", "{}"],
+            [
+                "r2",
+                "read",
+                r#"{"path":"src/routes/upload.rs"}"#,
+                "1 use",
+                "{}",
+            ],
+        ],
+    ),
+    (
+        "The limit is counted per address, not per key. Find every caller of the counter.",
+        &[
+            [
+                "g0",
+                "grep",
+                r#"{"pattern":"take_token","path":"src"}"#,
+                "2 hits",
+                "{}",
+            ],
+            ["r3", "read", r#"{"path":"src/server.rs"}"#, "1 use", "{}"],
+        ],
+    ),
+    (
+        "Only two callers. I can key the counter by the API key.",
+        &[[
+            "e0",
+            "edit",
+            r#"{"patch":"[src/middleware/limits.rs#1D52]\n+use crate::keys::Key;"}"#,
+            "ok",
+            r#"{"added":24,"removed":6}"#,
+        ]],
+    ),
+    (
+        "Now the tests. Run the upload suite first, then everything.",
+        &[[
+            "b0",
+            "bash",
+            r#"{"command":"cd ~/atlas-api && cargo test -p atlas-api upload 2>&1 | tail -5"}"#,
+            "test result: ok. 41 passed",
+            "{}",
+        ]],
+    ),
+];
+
+/// The first `whole` messages of [`TOLD`] with their calls over, then the next: its call still
+/// running, or with `thinks` its thought still reasoned.
+fn batches(hub: &mut Hub, whole: usize, thinks: bool) {
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 0,
+    };
+    begin(&mut s);
+    let mut at = ASKED + 1_000;
+    for (n, (why, calls)) in TOLD.into_iter().take(whole + 1).enumerate() {
+        if n == whole && thinks {
+            let empty = assistant("", 1, "0");
+            let part = |event: &str| {
+                format!(r#"{{"type":"message_update","assistantMessageEvent":{event}}}"#)
+            };
+            let said = quote(&format!("{why} ").repeat(6));
+            s.at(at)
+                .event(&format!(r#"{{"type":"message_start","message":{empty}}}"#))
+                .event(&part(r#"{"type":"thinking_start","contentIndex":0}"#))
+                .event(&part(&format!(
+                    r#"{{"type":"thinking_delta","contentIndex":0,"delta":{said}}}"#
+                )));
+            break;
+        }
+        let thought = format!(r#"{{"type":"thinking","thinking":{}}}"#, quote(why));
+        let called = calls
+            .iter()
+            .map(|[id, name, args, ..]| call(id, name, args));
+        let blocks: Vec<String> = std::iter::once(thought).chain(called).collect();
+        let said = assistant(&blocks.join(","), 40, "0");
+        s.at(at)
+            .event(&format!(r#"{{"type":"message_start","message":{said}}}"#))
+            .event(&format!(r#"{{"type":"message_end","message":{said}}}"#));
+        for [id, name, args, printed, details] in calls {
+            s.event(&format!(
+                r#"{{"type":"tool_execution_start","toolCallId":"{id}","toolName":"{name}","args":{args}}}"#
+            ));
+            if n < whole {
+                s.event(&format!(
+                    r#"{{"type":"tool_execution_end","toolCallId":"{id}","toolName":"{name}","result":{{"content":[{{"type":"text","text":{}}}],"details":{details}}},"isError":false}}"#,
+                    quote(printed)
+                ));
+            }
+        }
+        at = at.saturating_add(3_000);
+    }
+    View::Collapsed.first(hub);
+    at_work(hub);
+}
+
+/// Three batches over and a command running: a line each, the oldest counted.
+pub(crate) fn trail(hub: &mut Hub) {
+    batches(hub, 3, false);
+}
+
+/// Three batches over and the next thought still reasoned, under their lines.
+pub(crate) fn trail_thinking(hub: &mut Hub) {
+    batches(hub, 3, true);
+}
+
+/// The same turn answered: all four batches over.
+#[cfg(test)]
+pub(crate) fn trail_answered(hub: &mut Hub) {
+    batches(hub, TOLD.len(), false);
+    let idle = update(r#""sessionUpdate":"state_update","state":"idle""#);
+    let _ = play_line(&mut hub.model, &idle);
+}
+
+fn at_work(hub: &mut Hub) {
     let running = update(r#""sessionUpdate":"state_update","state":"running""#);
     let _ = play_line(&mut hub.model, &running);
     let now = hub.model.now.0.saturating_add(4_000);
     step(&mut hub.model, Msg::Tick(Millis(now)));
+}
+
+/// Five cells done and the sixth running for four seconds.
+pub(crate) fn going(hub: &mut Hub) {
+    told(hub, CELLS.len(), false, None);
+    at_work(hub);
 }
 
 /// The turn answered: one line for its six cells over the answer.
