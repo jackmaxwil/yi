@@ -85,6 +85,9 @@ impl App {
                     self.diff_mut(&session).why_due = Some((path, lines));
                 }
             }
+            KeyCode::Char('b' | 'B') => {
+                self.bring_key(&session, key.code == KeyCode::Char('B'));
+            }
             KeyCode::Char('l') => match armed {
                 Some(title) => {
                     let chat = self.state.chats_mut(&session).into_iter().next();
@@ -126,6 +129,7 @@ impl App {
 
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
         self.diff_mut(session).branch_due = true;
+        self.look_bring(session);
     }
 
     pub(super) fn ask_branches(&mut self, outbound: &crate::client::Outbound) {
@@ -149,6 +153,7 @@ impl App {
             .iter_mut()
             .filter_map(|(id, diff)| std::mem::take(&mut diff.branch_due).then(|| id.clone()))
             .collect();
+        self.send_brings(outbound);
         for session in due {
             self.send_request(
                 outbound,

@@ -290,6 +290,13 @@ impl Merge {
                 "This chat works on {from} itself, in the project folder. Start a chat in its own copy to keep its work apart."
             )));
         }
+        // Drafts stay under the session's folder, and a merge changes files outside a part of it.
+        let inside = run(&self.root, &["rev-parse", "--show-prefix"]).map_err(refused)?;
+        if !inside.is_empty() {
+            return Err(refused(format!(
+                "This chat works in {inside}, a part of the project. Start a chat in the whole project to bring {from} in."
+            )));
+        }
         let status = ["status", "--porcelain", "--untracked-files=no"];
         if !run(&self.root, &status).map_err(refused)?.is_empty() {
             let why =

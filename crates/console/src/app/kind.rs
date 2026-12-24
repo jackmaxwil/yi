@@ -35,6 +35,13 @@ pub enum RequestKind {
     Recap(SessionId),
     Watch(PaneId),
     Handoff,
-    /// The editor, by its draft's id: its tab may have moved since the ask.
-    Draft(u64),
+    Draft(DraftKind),
+}
+
+/// An ask about an unsaved text; an editor goes by its draft's id, as its tab may move meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftKind {
+    Text(u64),
+    Clashes(u64),
+    Bring(SessionId),
 }

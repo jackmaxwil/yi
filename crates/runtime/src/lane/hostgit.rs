@@ -174,10 +174,13 @@ pub(crate) fn git_capture(
     if capture.exit_code == Some(0) {
         return Ok(capture);
     }
+    // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
+    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
-        exit_code: capture.exit_code,
-        output: format!("{}{}", capture.stdout, capture.stderr),
+        exit_code,
+        output: format!("{stdout}{stderr}"),
     })
 }
 

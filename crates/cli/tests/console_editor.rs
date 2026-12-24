@@ -17,8 +17,11 @@ use yi_console::{ConsoleStep, input_event, parse_script};
 use yi_runtime::draft::{answer, changed};
 use yi_tui::drive::Step;
 use yi_types::draft::{DraftAsk, DraftParams};
+use yi_types::settle::{BringParams, SettleParams};
 
 use crate::scratch::Scratch;
+
+mod settle;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -34,6 +37,8 @@ struct Desk {
     held: bool,
     /// An older server's answer to `_yi/draft`.
     refusal: Option<&'static str>,
+    /// The server is from before clashes could be settled one at a time.
+    unsettled: bool,
     /// A session the server no longer knows.
     dead: Option<Value>,
     marks: u64,
@@ -71,6 +76,7 @@ impl Desk {
             asks: VecDeque::new(),
             held: false,
             refusal: None,
+            unsettled: false,
             dead: None,
             marks: 0,
             dir,
@@ -130,7 +136,7 @@ impl Desk {
                 break;
             }
             let result = match frame["method"].as_str().unwrap_or_default() {
-                "_yi/draft" => {
+                "_yi/draft" | "_yi/settle" | "_yi/bring" => {
                     self.asks.push_back(frame);
                     continue;
                 }
@@ -175,6 +181,28 @@ impl Desk {
                 &frame,
                 json!({"error": {"code": -32602, "message": "unknown session"}}),
             );
+            return Ok(true);
+        }
+        let (home, root) = (self.dir.join("home"), self.root());
+        if frame["method"] == "_yi/settle" {
+            if self.unsettled {
+                let refusal = json!({"code": -32601, "message": "unknown method: _yi/settle"});
+                self.reply(&frame, json!({"error": refusal}));
+                return Ok(true);
+            }
+            let ask: SettleParams = serde_json::from_value(frame["params"].clone())?;
+            match yi_runtime::draft::settle(&home, &root, &ask.path, ask.ask) {
+                Ok((result, _)) => self.reply(&frame, json!({"result": result})),
+                Err(why) => self.reply(&frame, json!({"error": {"code": -32602, "message": why}})),
+            }
+            return Ok(true);
+        }
+        if frame["method"] == "_yi/bring" {
+            let ask: BringParams = serde_json::from_value(frame["params"].clone())?;
+            match yi_runtime::draft::bring(&home, &root, ask.ask) {
+                Ok(result) => self.reply(&frame, json!({"result": result})),
+                Err(why) => self.reply(&frame, json!({"error": {"code": -32602, "message": why}})),
+            }
             return Ok(true);
         }
         let ask: DraftParams = serde_json::from_value(frame["params"].clone())?;
@@ -379,17 +407,16 @@ fn a_file_changed_under_typing_is_written_only_after_keep_mine() -> TestResult {
     assert_eq!(desk.file()?, theirs, "and writes nothing");
     desk.pause()?;
     desk.play("key enter")?;
+    desk.rest()?;
     let rows = desk.rows()?;
-    let has = |needle: &str| rows.iter().any(|row| row.trim_end().ends_with(needle));
+    let holds = |needle: &str| rows.iter().any(|row| row.contains(needle));
     assert!(
-        has("fn theirs() {") && has("// mine:ark!fn limit() {"),
+        holds("│ fn theirs() {") && holds("│ // mine:ark!fn limit() {"),
         "{rows:#?}"
     );
-    assert!(
-        rows[3].ends_with("− is the file's, + is yours."),
-        "{rows:#?}"
-    );
-    desk.play("key enter\ntype k")?;
+    desk.play("key esc")?;
+    desk.pause()?;
+    desk.play("type k")?;
     desk.rest()?;
     assert_eq!(desk.bar()?, "2     // 日本 naïve");
     assert_eq!(desk.file()?, theirs, "keep mine alone writes nothing");
@@ -1015,16 +1042,15 @@ fn a_file_changed_while_typing_is_compared_kept_and_saved_through_the_binary() -
     let script = "wait-frame 9000 !read-only\ntype // mine:\n\
                   wait-frame 15000 k keep mine\nkey esc\nwait-frame 3000 !k keep mine\ncmd-s\n\
                   wait-frame 3000 k keep mine\nwait 1000\nkey enter\n\
-                  wait-frame 3000 ↵ back to the text\nwait 300\nquit";
+                  wait-frame 9000 1 left before you can save\nwait 300\nquit";
     let first = Drive::start(&dir, &socket, "first", NEW, script)?;
     first.row("unsaved · kept safe")?;
     let theirs = TEXT.replace("limit", "theirs");
     std::fs::write(&file, &theirs)?;
     let bar = first.row("This file changed on disk")?;
     assert!(bar.contains(SAFE), "{bar}");
-    let old = first.row("fn theirs() {")?;
-    assert!(old.contains("-  1 │ fn theirs() {"), "{old}");
-    first.row("+    │ // mine:fn limit() {")?;
+    first.row("│ fn theirs() {")?;
+    first.row("│ // mine:fn limit() {")?;
     first.finish()?;
     assert_eq!(
         std::fs::read_to_string(&file)?,

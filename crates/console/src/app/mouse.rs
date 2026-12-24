@@ -197,8 +197,9 @@ impl App {
         }
         if let Some(pane) = self.state.panes.get_mut(&pane_id) {
             if let PaneContent::Editor(editor) = &mut pane.content {
-                let top = match &mut editor.draft.compare {
-                    Some(compare) => &mut compare.top,
+                let settling = editor.draft.settling.as_mut();
+                let top = match settling.filter(|settling| !settling.writing) {
+                    Some(settling) => &mut settling.top,
                     None => &mut editor.scroll_top,
                 };
                 *top = if delta >= 0 {
@@ -221,7 +222,7 @@ impl App {
             return None;
         };
         let under = y.checked_sub(editor.room.y)?;
-        if under >= editor.room.height || editor.draft.compare.is_some() {
+        if under >= editor.room.height || editor.draft.text_hidden() {
             return None;
         }
         let row = usize::from(under).saturating_add(editor.scroll_top);

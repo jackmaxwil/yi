@@ -133,6 +133,7 @@ pub mod schedule;
 pub mod secret;
 pub mod settings;
 pub mod settle;
+pub mod settle_screen;
 pub mod spec;
 pub mod status_mark;
 pub mod subagent;

@@ -1,15 +1,24 @@
 ---
 issue: Closes #3206
-growth: +1 the merge screen
-raise: comments +56
-raise: crate acp +117
-raise: crate runtime +1111
-raise: crate types +707
-raise: tests +1136
+growth: +3192 the merge of two sides over what both began from, kept with the draft and re-merged when a file moves again with its answers carried; the trunk brought into a chat's branch in git's object store, with nothing written until its end; and one model of the screen that the terminal, Mac and phone all draw (`yi_types::settle_screen`); weighed for deletion: the apps' two-text comparison (deleted, with its console page), a second merge screen for git's clashes (refused: both causes settle as drafts), a merge routine of our own (refused: git's diff finds the hunks and a test holds the result equal to `git merge-file`), and a merge crate (refused: git is already there)
 cut: crates/runtime/src/environment/merge.rs |                     "The merge stopped on a conflict in {}; {} is left as git left it.", | the project folder is never left half merged now
 cut: none crates/runtime/src/environment/merge.rs
 cut: none crates/runtime/src/lane/stage.rs
 cut: none crates/acp/src/lib.rs
+raise: comments +91
+raise: crate acp +117
+raise: crate console +792
+raise: crate runtime +1121
+raise: crate types +1193
+raise: tests +1787
 decision: merges resolve in the session's copy, and the project folder is never left half merged: a merge that would clash is refused before anything is written, main is merged in git's object store, each clashing file is settled as a draft, and the session's branch takes the result in one fast-forward | plan section 4.7, approved by the owner 2026-12-23; `git merge` in the project folder left its markers there for a person to find | delete `_yi/settle` and `_yi/bring` with `runtime/src/draft/`, and give the changed-file bar its two-text comparison back
+ledger+: console editor and viewers | clashes of a changed file are settled one at a time with `1`, `2`, `3` or typed words over a result that shows what gets saved, and main is brought into a chat from the review, file by file (`console_editor::settle::clashes_are_settled_one_at_a_time_and_then_saved`, `console_editor::settle::main_is_brought_in_from_the_review_file_by_file`, T2)
+ledger+: desktop app | on the Mac, iPhone and iPad a file that clashes is settled a clash at a time with both sides and the result in view, and main is brought into a chat's own copy from Changes (`code_view::edit::tests::settle`, `changes::pane::tests::bring`, T0)
 ---
-When a file changed under words typed into it, or main and a chat changed the same lines, one screen settles it.
+When a file changed on disk under words you typed, or main and a chat changed the same lines, one screen settles it. It shows the clashes one at a time: your text, the other text, and the result that will be saved. Take yours, theirs, both, or type your own. Changes to other lines are already in, and the screen says which.
+
+The chat's Changes offers main once it has moved on. A clean one comes in on one press. Files that clash are listed there and settled in the same screen, and nothing in the chat's copy changes until you press Bring main in. Stop leaves everything as it was.
+
+A merge into the project folder that would clash is now refused before anything is touched. It used to stop half way and leave conflict marks in your files.
+
+Ask Yi puts the three texts of the clash in the chat for you to send. Its answer is advice: it settles nothing by itself.

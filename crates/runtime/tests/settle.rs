@@ -56,6 +56,21 @@ impl Desk {
         Ok(desk)
     }
 
+    /// `mine` typed over a file whose text the host no longer has, `theirs` there now.
+    fn unknown(mine: &str, theirs: &str) -> Result<Self, Box<dyn Error>> {
+        let desk = Self::new(theirs)?;
+        desk.ask(DraftAsk::Edit {
+            at: 0,
+            cut: theirs.len(),
+            put: mine.to_owned(),
+            over: hash(theirs.as_bytes()),
+            hash: hash(mine.as_bytes()),
+            was: Some("not the text of that file\n".to_owned()),
+            base: Some(hash(WAS.as_bytes())),
+        })?;
+        Ok(desk)
+    }
+
     fn put(&self, text: &str) -> std::io::Result<()> {
         std::fs::write(self.root.join(FILE), text)
     }
@@ -396,17 +411,7 @@ fn line_ends_and_a_missing_last_one_are_kept() -> TestResult {
 /// be taken in, or taken out, without a question.
 #[test]
 fn with_no_known_beginning_every_difference_is_asked() -> TestResult {
-    let desk = Desk::new(&theirs())?;
-    let ask = DraftAsk::Edit {
-        at: 0,
-        cut: theirs().len(),
-        put: mine(),
-        over: hash(theirs().as_bytes()),
-        hash: hash(mine().as_bytes()),
-        was: Some("not the text of that file\n".to_owned()),
-        base: Some(hash(WAS.as_bytes())),
-    };
-    desk.ask(ask)?;
+    let desk = Desk::unknown(&mine(), &theirs())?;
     let begun = desk.start()?;
     assert!(begun.unknown);
     assert_eq!(clashes(&begun).len(), 3, "{:?}", begun.pieces);
@@ -726,6 +731,12 @@ fn what_cannot_be_brought_in_is_said() -> TestResult {
     let trunk = bring(&repo.home, &repo.project, BringAsk::Start)?;
     assert!(trunk.project && trunk.refused.is_some_and(|why| why.contains("main itself")));
 
+    let part = bring(&repo.home, &repo.lane.join("src"), BringAsk::Start)?;
+    assert!(
+        part.refused
+            .is_some_and(|why| why.contains("works in src/, a part of the project"))
+    );
+
     std::fs::write(repo.lane.join("calm.txt"), "being written\n")?;
     let pending = repo.bring(BringAsk::Start)?;
     assert!(pending.uncommitted && pending.refused.is_some());
@@ -785,5 +796,15 @@ fn a_merge_belongs_to_the_branch_it_was_begun_on() -> TestResult {
     let next = repo.bring(BringAsk::Look)?;
     assert_eq!((next.active, next.into.as_str()), (false, "yi/next"));
     assert!(!answer(&repo.home, &repo.lane, FILE, DraftAsk::Open)?.dirty);
+    Ok(())
+}
+/// Dies with git's answer cut at its cap and read as if whole: the lines past the cut would be
+/// merged as unchanged.
+#[test]
+fn a_comparison_too_long_to_read_is_refused() -> TestResult {
+    let desk = Desk::unknown(&"\n".repeat(MAX_DRAFT), &"x\n".repeat(MAX_DRAFT / 2))?;
+    let why = desk.start().err().ok_or("a cut answer was read")?;
+    assert!(why.contains("output cut at"), "{why}");
+    assert!(desk.ask(DraftAsk::Open)?.dirty, "the words typed are kept");
     Ok(())
 }
