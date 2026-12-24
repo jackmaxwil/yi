@@ -1042,3 +1042,4 @@ todo tool + loop coupling | `todo_ride::an_answer_does_not_close_a_second_open_r
 todo tool + loop coupling | `todo_ride::the_environment_todos_line_names_the_running_item_and_open_ids` (T0)
 spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_artifact_rule_and_the_one_shot_freeze` (T0)
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
+desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`

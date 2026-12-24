@@ -25,7 +25,7 @@ use yd_ui::win::{Hub, Win};
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{
-    Block as Part, clean, clock, line, marked, model_name, thinking, thought,
+    Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
@@ -464,7 +464,8 @@ impl Page<'_> {
                 let id = CallId::new(format!("thought.{at}.{n}"));
                 let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
                 if message.thinks(n, said.blocks.len()) {
-                    out.extend(thinking(self.tokens(), &key, words, message.thought(n)));
+                    let took = message.thought(n);
+                    out.extend(thinking(self.tokens(), &key, words, took, THINKING));
                     continue;
                 }
                 let open = opened.contains(&id);
@@ -647,7 +648,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
-    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), None, cx);
+    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), cx);
     let since = current.map_or(Millis(0), |turn| turn.started);
     let notes = thread.notes.iter().enumerate();
     let answers = notes.filter(|(_, note)| note.asked && note.at >= since);

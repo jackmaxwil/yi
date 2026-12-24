@@ -2,6 +2,7 @@
 
 pub mod approval;
 pub mod composer;
+mod did;
 pub mod messages;
 mod notices;
 pub mod orb;

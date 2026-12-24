@@ -1,7 +1,7 @@
 //! What the agent did between two things it said, as one line a press opens to its steps; while
-//! it is still going the line is beside the orb instead.
+//! it is still going, a line for each of the newest batches of tool calls it made.
 
-use rune::{Cursor, El, Icon, TextStyle, Tx, col, row, text};
+use rune::{Cursor, El, Icon, Spring, SpringPair, TextStyle, Transition, Tx, col, row, text};
 use yd_core::ids::Millis;
 use yd_core::reduce::turns::{CallId, Message, ToolCall, ToolState};
 use yd_core::tokens::Tokens;
@@ -10,32 +10,12 @@ use yd_ui::theme::look::{BODY, colour, white};
 use yd_ui::theme::scale::line_hit;
 use yd_ui::win::Win;
 
-use crate::chat::messages::{Frame, MAX_SHOWN, took};
-use crate::chat::pane::{chat_mut, toggle};
+use crate::chat::did;
+use crate::chat::messages::{FOLD, Frame, MAX_SHOWN, took};
+use crate::chat::pane::chat_mut;
 use crate::chat::plan::Rows;
 use crate::chat::tools::{self, Why};
 use crate::chat_doc::view::CHEVRON;
-
-/// The work still going, which the orb's line says.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Now {
-    /// What a press on it opens among the pane's steps.
-    pub id: CallId,
-    pub steps: usize,
-    pub failed: usize,
-    pub since: Millis,
-    /// What the call in hand is for; none between two calls.
-    pub words: Option<String>,
-}
-
-impl Now {
-    /// `6 steps · 34 s`.
-    pub fn measure(&self, now: Millis) -> String {
-        let ran = now.0.saturating_sub(self.since.0);
-        let ran = (ran >= 1_000).then(|| format!(" · {}", took(ran)));
-        count(self.steps) + &ran.unwrap_or_default()
-    }
-}
 
 /// `6 steps`.
 fn count(steps: usize) -> String {
@@ -51,163 +31,259 @@ pub(super) fn failed(tokens: &Tokens, failed: usize, font: TextStyle) -> Option<
     (failed > 0).then(|| text(words).font(font).color(colour(tokens.bad)))
 }
 
-/// The run being read. Its rows are built only while they are drawn: open, or a run of one step,
-/// which says more as itself than as a count.
-#[derive(Default)]
-pub struct Run {
-    at: Option<(CallId, Millis)>,
-    until: Millis,
-    steps: usize,
-    failed: usize,
-    words: Option<String>,
-    open: bool,
-    rows: Vec<El>,
-    /// The first step, whose picture is kept once a second folds its row away.
-    first: Option<CallId>,
-    plans: Rows,
-    /// What no fold hides: a child agent, a picture, a file it shows you, an approval lost.
-    kept: Vec<El>,
+/// Batches a run still going draws a line of, its newest: older ones are counted over them.
+const TRAIL: usize = 3;
+
+/// One thing in a run.
+enum Item<'a> {
+    Step(&'a ToolCall, Option<Why<'a>>, Option<El>),
+    /// A thought that led to no step, a note, a job's news: read in the opened run.
+    Note(Vec<El>),
 }
 
-impl Run {
-    /// Counts `message`'s block `n` at `at` in, the first of a run giving the run its id.
-    fn join(&mut self, frame: &Frame, message: &Message, (at, n): (usize, usize)) {
+/// What one message of the agent's called, which is one line while the run goes on.
+struct Batch<'a> {
+    /// The message's index.
+    at: usize,
+    items: Vec<Item<'a>>,
+}
+
+impl<'a> Batch<'a> {
+    /// The message is in it, which is how a kept turn knows a press was in it.
+    fn id(&self) -> CallId {
+        CallId::new(format!("trail.{}", self.at))
+    }
+
+    fn calls(&self) -> Vec<&'a ToolCall> {
+        let call = |item: &Item<'a>| match item {
+            Item::Step(call, ..) => Some(*call),
+            Item::Note(_) => None,
+        };
+        self.items.iter().filter_map(call).collect()
+    }
+
+    /// What no fold hides: a child agent, a picture, a file it shows you, an approval lost.
+    fn kept(self, frame: &Frame) -> Vec<El> {
+        let mut kept = Vec::new();
+        for item in self.items {
+            let Item::Step(call, why, children) = item else {
+                continue;
+            };
+            // Incident: folded with the rest, a lost approval would hide the one button that
+            // frees Yi.
+            if call.state == ToolState::Lost || tools::shows(call) {
+                kept.push(tools::step(frame, call, why));
+            } else {
+                let key = format!("{}.step.{}", frame.key, call.id.as_str());
+                kept.extend(crate::chat::pictures::returned(&key, call));
+            }
+            kept.extend(children);
+        }
+        kept
+    }
+}
+
+/// The run being read: what the agent did since it last said something.
+#[derive(Default)]
+pub struct Run<'a> {
+    at: Option<(CallId, Millis)>,
+    until: Millis,
+    batches: Vec<Batch<'a>>,
+    /// The thought being read now, under the lines.
+    thought: Vec<El>,
+}
+
+impl<'a> Run<'a> {
+    /// Puts `item`, `message`'s block `n` at `at`, in: the first of a run gives the run its id.
+    fn join(&mut self, message: &Message, (at, n): (usize, usize), item: Item<'a>) {
         if self.at.is_none() {
-            // The message leads the id, which is how a kept turn knows a press was in it.
-            let id = CallId::new(format!("work.{at}.{n}"));
-            self.open = frame.open(&id, false);
-            self.at = Some((id, message.at));
+            self.at = Some((CallId::new(format!("work.{at}.{n}")), message.at));
         }
         self.until = self.until.max(message.done.unwrap_or(message.at));
+        match self.batches.last_mut().filter(|batch| batch.at == at) {
+            Some(batch) => batch.items.push(item),
+            None => self.batches.push(Batch {
+                at,
+                items: vec![item],
+            }),
+        }
+    }
+
+    /// The thought being reasoned now, inside the run's one element: the height it gives up once
+    /// it leads to a batch glides shut, where a row of its own was gone in a frame.
+    pub fn think(&mut self, message: &Message, at: (usize, usize), rows: Vec<El>) {
+        self.join(message, at, Item::Note(Vec::new()));
+        self.thought = rows;
     }
 
     pub fn going(&self) -> bool {
         self.at.is_some()
     }
 
-    fn drawn(&self) -> bool {
-        self.open || self.steps < 2
-    }
-
-    /// Rows that are no step: a thought that led to none, a note, a job's news.
-    pub fn row(
-        &mut self,
-        frame: &Frame,
-        message: &Message,
-        at: (usize, usize),
-        rows: impl FnOnce() -> Vec<El>,
-    ) {
-        self.join(frame, message, at);
-        if self.drawn() {
-            self.plans.flush(frame, &mut self.rows);
-            self.rows.extend(rows());
-        }
+    pub fn note(&mut self, message: &Message, at: (usize, usize), rows: Vec<El>) {
+        self.join(message, at, Item::Note(rows));
     }
 
     pub fn call(
         &mut self,
-        frame: &Frame,
         message: &Message,
         at: (usize, usize),
-        (call, why): (&ToolCall, Option<Why>),
+        (call, why): (&'a ToolCall, Option<Why<'a>>),
         children: Option<El>,
     ) {
-        self.join(frame, message, at);
-        self.steps = self.steps.saturating_add(1);
+        self.join(message, at, Item::Step(call, why, children));
         self.until = self.until.max(call.ended.unwrap_or(self.until));
-        if call.state == ToolState::Failed {
-            self.failed = self.failed.saturating_add(1);
-        }
-        if !matches!(call.state, ToolState::Done | ToolState::Failed) {
-            let why = why.map(|why| why.line());
-            self.words = why.or_else(|| tools::target(call));
-        }
-        if self.open {
-            self.step(frame, call, why);
-            self.rows.extend(children);
-            return;
-        }
-        // Incident: folded with the rest, a lost approval would hide the one button that frees Yi.
-        if call.state == ToolState::Lost || tools::shows(call) {
-            self.kept.push(tools::step(frame, call, why));
-        } else if self.drawn() {
-            self.step(frame, call, why);
-        } else {
-            self.rows.clear();
-            self.plans = Rows::default();
-            let first = self.first.take();
-            let first = first.and_then(|id| frame.transcript.tools.get(id.as_str()));
-            for call in first.into_iter().chain([call]) {
-                let key = format!("{}.step.{}", frame.key, call.id.as_str());
-                self.kept
-                    .extend(crate::chat::pictures::returned(&key, call));
-            }
-        }
-        if self.steps == 1 {
-            self.first = Some(call.id.clone());
-        }
-        self.kept.extend(children);
     }
 
-    fn step(&mut self, frame: &Frame, call: &ToolCall, why: Option<Why>) {
-        if !self.plans.continues(frame, call) {
-            self.plans.flush(frame, &mut self.rows);
-        }
-        if !self.plans.take(frame, call, &mut self.rows) {
-            self.rows.push(tools::step(frame, call, why));
-        }
-    }
-
-    /// Ends the run: its line, its rows while open and what never folds, into `out`. A run still
-    /// `live` is told to the orb, and drawn here only when it is open or no orb says it.
+    /// Ends the run into `out`: its line, or while it is `live` a line a batch, with the rows of
+    /// what the reader opened. One element either way, so its height glides from one to the other.
     pub fn land(&mut self, frame: &Frame, live: bool, out: &mut Vec<El>) {
-        let mut run = std::mem::take(self);
-        let Some((id, since)) = run.at.take() else {
+        let run = std::mem::take(self);
+        let Some((id, since)) = run.at else {
             return;
         };
-        run.plans.flush(frame, &mut run.rows);
-        let told = live && frame.orb;
-        if told && run.steps > 0 {
-            frame.going.replace(Some(Now {
-                id: id.clone(),
-                steps: run.steps,
-                failed: run.failed,
-                since,
-                words: run.words.take(),
-            }));
-        }
-        if !run.open && run.steps < 2 {
-            if !told {
-                out.push(col().w_full().children(run.rows));
-            }
-        } else if run.open || !told {
+        let calls: Vec<&ToolCall> = run.batches.iter().flat_map(Batch::calls).collect();
+        let read = run.batches.iter().map(Batch::id);
+        let read: Vec<CallId> = read.filter(|id| frame.open(id, false)).collect();
+        let key = format!("{}.{}", frame.key, id.as_str());
+        // A batch opened while the run went on is still being read once the run is over.
+        let open = frame.open(&id, false) || (!live && !read.is_empty());
+        let lines = if live && !open {
+            trail(frame, (&key, id), run.batches)
+        } else if calls.is_empty() || (!open && calls.len() < 2) {
+            // One step says more as itself than as a count.
+            rows(frame, run.batches)
+        } else {
             let ran = run.until.0.saturating_sub(since.0);
-            let steps = count(run.steps);
+            let did = did::sum(&calls).unwrap_or_else(|| count(calls.len()));
             let said = match live {
-                true => format!("Working · {steps}"),
-                false if ran < 1_000 => format!("Worked · {steps}"),
-                false => format!("Worked {} · {steps}", took(ran)),
+                true => format!("Working · {}", count(calls.len())),
+                false if ran < 1_000 => format!("Worked · {did}"),
+                false => format!("Worked {} · {did}", took(ran)),
             };
-            out.push(head(frame, id.clone(), (said, run.failed), run.open));
-            if run.open {
-                let key = format!("{}.{}.rows", frame.key, id.as_str());
-                out.push(under(frame, run.rows).key(key));
-            }
+            let ids = std::iter::once(id).chain(read).collect();
+            let over = head(frame, &key, ids, (said, failures(&calls)), (open, None));
+            let under = match open {
+                true => vec![under(frame, rows(frame, run.batches)).key(format!("{key}.rows"))],
+                false => run
+                    .batches
+                    .into_iter()
+                    .flat_map(|b| b.kept(frame))
+                    .collect(),
+            };
+            std::iter::once(over).chain(under).collect()
+        };
+        let gap = if lines.is_empty() { 0.0 } else { 8.0 };
+        let thought = (!run.thought.is_empty()).then(|| {
+            let thought = col().key(format!("{key}.thought")).w_full().pt(gap);
+            fades(thought.children(run.thought))
+        });
+        let lines: Vec<El> = lines.into_iter().chain(thought).collect();
+        if !lines.is_empty() {
+            let run = col().key(format!("{key}.run")).w_full().children(lines);
+            out.push(run.fold_glide(FOLD));
         }
-        out.extend(run.kept);
     }
 }
 
-/// The run's one line.
-fn head(frame: &Frame, id: CallId, (said, bad): (String, usize), open: bool) -> El {
-    let (tokens, pane) = (frame.tokens, frame.pane);
-    let key = format!("{}.{}", frame.key, id.as_str());
-    let held = key.clone();
+/// The newest [`TRAIL`] batches of a run still going, a line each, under a count of those before.
+fn trail(frame: &Frame, (key, id): (&str, CallId), mut batches: Vec<Batch>) -> Vec<El> {
+    batches.retain(|batch| !batch.calls().is_empty());
+    let newest = batches.last().map(|batch| batch.at);
+    let hidden = batches.len().saturating_sub(TRAIL);
+    let earlier: usize = batches.iter().take(hidden).map(|b| b.calls().len()).sum();
+    let (mut lines, mut kept) = (Vec::new(), Vec::new());
+    if earlier > 0 {
+        let said = format!(
+            "{earlier} earlier {}",
+            if earlier == 1 { "step" } else { "steps" }
+        );
+        lines.push(head(frame, key, vec![id], (said, 0), (false, Some(false))));
+    }
+    for (n, batch) in batches.into_iter().enumerate() {
+        if n < hidden {
+            kept.extend(batch.kept(frame));
+            continue;
+        }
+        let (calls, id) = (batch.calls(), batch.id());
+        let going = Some(batch.at) == newest && did::unfinished(&calls);
+        let (key, open) = (
+            format!("{}.{}", frame.key, id.as_str()),
+            frame.open(&id, false),
+        );
+        let said = (did::said(&calls, going), failures(&calls));
+        lines.push(fades(head(
+            frame,
+            &key,
+            vec![id],
+            said,
+            (open, Some(going)),
+        )));
+        match open {
+            true => lines.push(under(frame, rows(frame, vec![batch])).key(format!("{key}.rows"))),
+            false => kept.extend(batch.kept(frame)),
+        }
+    }
+    lines.extend(kept);
+    lines
+}
+
+/// Comes in as its height opens, and is gone before the line that takes its place is read.
+fn fades(el: El) -> El {
+    let springs = SpringPair::new(FOLD, Spring::new(0.12, 0.0));
+    el.transition(Transition::opacity().springs(springs))
+}
+
+fn failures(calls: &[&ToolCall]) -> usize {
+    let failed = calls.iter().filter(|call| call.state == ToolState::Failed);
+    failed.count()
+}
+
+/// Every step and note of `batches`, a row or more each.
+fn rows(frame: &Frame, batches: Vec<Batch>) -> Vec<El> {
+    let (mut rows, mut plans) = (Vec::new(), Rows::default());
+    for item in batches.into_iter().flat_map(|batch| batch.items) {
+        match item {
+            Item::Note(note) => {
+                plans.flush(frame, &mut rows);
+                rows.extend(note);
+            }
+            Item::Step(call, why, children) => {
+                if !plans.continues(frame, call) {
+                    plans.flush(frame, &mut rows);
+                }
+                if !plans.take(frame, call, &mut rows) {
+                    rows.push(tools::step(frame, call, why));
+                }
+                rows.extend(children);
+            }
+        }
+    }
+    plans.flush(frame, &mut rows);
+    rows
+}
+
+/// A line a press opens to its rows and folds again, which closes whatever of `ids` is open:
+/// a run's, or in its `trail` a batch's, lit while the batch is going.
+fn head(
+    frame: &Frame,
+    key: &str,
+    ids: Vec<CallId>,
+    (said, bad): (String, usize),
+    (open, trail): (bool, Option<bool>),
+) -> El {
+    let (tokens, pane, held) = (frame.tokens, frame.pane, key.to_owned());
     let verb = if open { "Close" } else { "Open" };
+    let tall = line_hit(tokens) * if trail.is_some() { 0.75 } else { 1.0 };
+    let ink = match trail {
+        Some(true) => tokens.fg,
+        _ => tokens.dim,
+    };
+    let mark = || chevron(tokens, open);
     row()
         .key(key)
         .w_full()
-        .h(line_hit(tokens).max(20.0))
+        .h(tall.max(20.0))
         .gap(4.0)
         .center_y()
         .cursor(Cursor::Pointer)
@@ -217,19 +293,25 @@ fn head(frame: &Frame, id: CallId, (said, bad): (String, usize), open: bool) -> 
         })
         .on_press(move |win: &mut Win, tx: &mut Tx| {
             tx.keep_on_screen(held.clone());
-            toggle(win, pane, &id);
-            chat_mut(win, pane, |chat| chat.followed = None);
+            chat_mut(win, pane, |chat| {
+                let was = chat.steps.len();
+                chat.steps.retain(|step| !ids.contains(step));
+                if chat.steps.len() == was {
+                    chat.steps.extend(ids.first().cloned());
+                }
+            });
         })
+        .children(trail.map(|_| mark()))
         .child(
             text(said)
                 .font(BODY)
-                .color(colour(tokens.dim))
+                .color(colour(ink))
                 .truncate()
                 .shrink()
                 .min_w(0.0),
         )
         .children(failed(tokens, bad, BODY))
-        .child(chevron(tokens, open))
+        .children(trail.is_none().then(mark))
 }
 
 pub(super) fn chevron(tokens: &Tokens, open: bool) -> El {

@@ -176,6 +176,16 @@ pub const SCENES: &[Scene] = &[
         setup: |hub| worked(hub, "chat/work-going"),
     },
     Scene {
+        name: "shell/narrow-work-trail",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-trail"),
+    },
+    Scene {
+        name: "shell/narrow-work-trail-thinking",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/work-trail-thinking"),
+    },
+    Scene {
         name: "shell/narrow-work-done",
         stage: Stage::View(yd_panes::compact::view),
         setup: |hub| worked(hub, "chat/work-done"),
