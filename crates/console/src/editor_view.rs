@@ -567,6 +567,7 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let selection = editor.text.selection_range();
     let base = Style::default().fg(theme.text);
     let mut out = Vec::new();
+    let runs = editor.draft.marks();
     for (index, line) in editor
         .text
         .lines()
@@ -580,7 +581,6 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
             index.saturating_add(1),
             width = gutter.saturating_sub(1)
         );
-        let runs = &editor.draft.marks;
         let run = runs.partition_point(|run| run.end <= index);
         let changed = runs.get(run).is_some_and(|run| run.contains(&index));
         let (number, bar) = match changed {

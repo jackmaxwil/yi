@@ -51,7 +51,6 @@ pub struct Draft {
     pub dirty: bool,
     kept: bool,
     kept_at: Option<Instant>,
-    pub(crate) marks: Vec<Range<usize>>,
     pub(crate) turn: u64,
     pub(crate) said: String,
 }
@@ -78,7 +77,6 @@ impl Draft {
             dirty: false,
             kept: false,
             kept_at: None,
-            marks: Vec::new(),
             turn: 0,
             said: String::new(),
         }
@@ -94,6 +92,13 @@ impl Draft {
 
     pub(crate) fn typable(&self) -> bool {
         self.why_not().is_none() && self.buffer.ready()
+    }
+
+    pub(crate) fn marks(&self) -> Vec<Range<usize>> {
+        match self.dirty {
+            true => changed_lines(self.buffer.was(), &self.now),
+            false => Vec::new(),
+        }
     }
 
     /// The clash whose bar is up.
@@ -156,10 +161,6 @@ impl Editor {
         let now = self.text.lines().join("\n");
         draft.kept = draft.buffer.settled(&now) || (draft.kept && now == draft.now);
         draft.dirty = draft.buffer.dirty(&now);
-        draft.marks = match draft.dirty {
-            true => changed_lines(draft.buffer.was(), &now),
-            false => Vec::new(),
-        };
         draft.now = now;
         draft.seen = Some(self.rev);
         draft.turn = draft.turn.wrapping_add(1);
