@@ -646,9 +646,14 @@ fn a_guarded_file_has_no_timeline_and_no_version() -> TestResult {
     for path in [".git/config", "../../etc/hosts"] {
         assert!(desk.list(path).is_err(), "{path}");
     }
+    // A saved text answers by its own name, so only the gate minds the path beside it.
+    desk.save(&desk.chat("one", &desk.root)?, "日本\n")?;
     let row = desk.list(FILE)?.rows.remove(0);
     let version = row.now.ok_or("an address")?;
     let (at, _) = version.rsplit_once("/src/").ok_or("a path")?;
+    let beside = format!("{at}/src/other.rs");
+    let text = desk.ask(FILE, HistoryAsk::Text { version: beside })?.text;
+    assert_eq!(text.as_deref(), Some("日本\n"));
     for bad in [
         format!("{at}/.git/config"),
         "git://-x/a".into(),

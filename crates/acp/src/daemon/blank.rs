@@ -9,6 +9,7 @@ use serde_json::Value;
 use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
+use yi_types::checkpoint::FILE_SAVED_ENTRY_TYPE;
 
 use super::{SessionEntry, Supervisor};
 
@@ -81,7 +82,7 @@ impl Seen {
         let Log::Blank(path) = log else {
             return false;
         };
-        if !header_only(path) {
+        if !holds_no_chat(path) {
             *log = Log::Kept;
             return false;
         }
@@ -131,9 +132,14 @@ fn small(path: &Path) -> std::io::Result<Vec<u8>> {
     fits.then_some(bytes).ok_or_else(refused)
 }
 
-/// Every message, name, goal and plan is a line after the header.
-fn header_only(path: &Path) -> bool {
-    small(path).is_ok_and(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').count() == 1)
+/// Every message, name, goal and plan is a line after the header; so is a file saved in an
+/// editor, which is on that file's timeline and leaves the chat as empty as it was.
+fn holds_no_chat(path: &Path) -> bool {
+    let saved = format!(r#""customType":"{FILE_SAVED_ENTRY_TYPE}""#);
+    small(path).is_ok_and(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        !text.is_empty() && text.lines().skip(1).all(|line| line.contains(&saved))
+    })
 }
 
 fn no_mail(sessions: &Path, id: &str) -> bool {
@@ -170,7 +176,7 @@ mod tests {
     };
     use yi_types::message::{AgentMessage, UserContent};
 
-    use super::BLANK_BYTES_MAX;
+    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE};
     use crate::daemon::tests::supervisor_with_rows;
     use crate::daemon::{SessionEntry, Supervisor};
 
@@ -217,7 +223,7 @@ mod tests {
     /// Dies with the sidebar filling up with windows nobody typed into.
     #[test]
     fn a_blank_unattached_session_is_hidden_and_stays_on_disk() -> TestResult {
-        let (mut supervisor, _session, id) = blank_row("hidden")?;
+        let (mut supervisor, session, id) = blank_row("hidden")?;
         let born = json!({"jobs": [born(&id)]}).to_string();
         write(
             &supervisor,
@@ -225,6 +231,9 @@ mod tests {
             &born,
         )?;
         assert_eq!(listed(&mut supervisor), 0);
+        let saved = json!({"root": "/repo", "path": "日 本.rs", "now": "00"});
+        lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, Some(saved))?;
+        assert_eq!(listed(&mut supervisor), 0, "a file saved is no chat");
         assert!(
             supervisor.sessions.contains_key(&id),
             "the row stays routable"
