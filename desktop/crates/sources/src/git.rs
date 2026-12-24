@@ -175,8 +175,8 @@ fn publish(
     }
 }
 
-/// The `repo` row (`branch`, `commit`, `ahead`, `behind`, `project`, `base`, `host`, and `added`
-/// and `removed` over every change) and one `change:<path>` row per changed file, read from `root`.
+/// The `repo` row (`branch`, `commit`, `ahead`, `behind`, `project`, `base`, `moved`, `host`, and
+/// `added` and `removed` over every change) and one `change:<path>` row per changed file, read from `root`.
 pub fn snapshot(root: &Path) -> Result<Vec<Row>, GitError> {
     let status = git(
         root,
@@ -251,7 +251,11 @@ pub fn snapshot(root: &Path) -> Result<Vec<Row>, GitError> {
         .text("removed", total.1.to_string());
     rows.extend(checkouts(root, base.as_deref().unwrap_or("HEAD")));
     if let Some(base) = base {
-        repo = repo.text("base", base);
+        // The commits the base has and this branch lacks.
+        let range = ["HEAD..refs/heads/", &base].concat();
+        let moved = git(root, &["rev-list", "--count", &range], b"").unwrap_or_default();
+        let moved = String::from_utf8_lossy(&moved).trim().to_owned();
+        repo = repo.text("moved", moved).text("base", base);
     }
     if let Some(host) = host::name() {
         repo = repo.text("host", host);

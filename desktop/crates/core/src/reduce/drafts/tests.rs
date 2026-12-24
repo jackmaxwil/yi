@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 
-use super::{DraftAct, DraftId, DraftMsg};
+use yi_types::settle::{BringAsk, Side};
+
+use super::{DraftAct, DraftId, DraftMsg, SettleAct};
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
@@ -305,5 +307,159 @@ fn keeping_mine_names_the_file_that_was_on_screen() -> Check {
         (&params["do"], &params["disk"]),
         (&json!("keep"), &json!(hash(b"first")))
     );
+    Ok(())
+}
+
+/// A server that settles and brings, for a file that moved under the words.
+struct Settles {
+    app: App,
+    host: super::stand_in::Host,
+    at: u64,
+}
+
+impl Settles {
+    fn new(older: bool) -> Result<Settles, Box<dyn std::error::Error>> {
+        let mut app = App(Model::default());
+        app.up(1_000)?;
+        let host = super::stand_in::Host::on(&id(), "src/limit.rs", TEXT);
+        let mut it = Settles {
+            app,
+            host,
+            at: 1_000,
+        };
+        it.host.older = older;
+        it.act(DraftAct::Open);
+        it.act(DraftAct::Type(TEXT.replace("limit", "mine")));
+        it.host
+            .yi_writes(&mut it.app.0, &TEXT.replace("limit", "theirs"));
+        it.act(DraftAct::Settle(SettleAct::Open));
+        Ok(it)
+    }
+
+    fn act(&mut self, act: DraftAct) {
+        let mut effects = step(&mut self.app.0, Msg::Draft(DraftMsg::Act(id(), act)));
+        self.at += 1_000;
+        let now = Msg::Draft(DraftMsg::Now(Millis(self.at)));
+        effects.extend(step(&mut self.app.0, now));
+        self.host.answer(&mut self.app.0, effects);
+    }
+
+    fn left(&self) -> Option<usize> {
+        let screen = self.app.draft().ok()?.settling()?.screen.as_ref()?;
+        Some(screen.left())
+    }
+}
+
+/// Dies with a clash the app does not hold an answer for saved over, words typed among the
+/// clashes that never reach the server, or a screen left up once the file is written.
+#[test]
+fn a_clash_is_settled_and_only_then_saved() -> Check {
+    let mut it = Settles::new(false)?;
+    assert_eq!(it.left(), Some(1));
+    let theirs = it.host.disk.clone();
+    it.act(DraftAct::Save);
+    assert_eq!(it.host.disk, theirs, "saved with one open");
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let both = "fn mine() {}\nfn theirs() {}\n// 日本\n";
+    assert_eq!((it.left(), it.app.draft()?.text.as_str()), (Some(0), both));
+    let own = both.replace("mine", "both");
+    it.act(DraftAct::Type(own.clone()));
+    it.act(DraftAct::Settle(SettleAct::Open));
+    assert_eq!(it.left(), Some(0), "typing keeps it settled");
+    it.act(DraftAct::Save);
+    it.act(DraftAct::Open);
+    assert_eq!(it.host.disk, own);
+    assert!(it.app.draft()?.settling().is_none(), "back to the text");
+    Ok(())
+}
+
+/// Dies with an older server's refusal left as a screen that never fills, or said in its code.
+#[test]
+fn an_older_server_leaves_the_two_answers_and_says_why() -> Check {
+    let mut it = Settles::new(true)?;
+    let draft = it.app.draft()?;
+    assert!(draft.settling().is_none() && draft.clash().is_some());
+    let said = draft.said.clone().unwrap_or_default();
+    assert_eq!(
+        said,
+        "Yi on this computer is older than this app and cannot settle changes one at a time: keep yours or take the file’s"
+    );
+    it.act(DraftAct::Keep);
+    assert_eq!(it.app.draft()?.said, None, "what it was about is over");
+    Ok(())
+}
+
+fn brings(effects: &[Effect]) -> Vec<Value> {
+    let lines = effects.iter().filter_map(|effect| match effect {
+        Effect::Wire(request) => serde_json::from_str::<Value>(&request.line).ok(),
+        _ => None,
+    });
+    lines.filter(|line| line["method"] == "_yi/bring").collect()
+}
+
+/// Dies with main brought in by a look, two asks out at once, a refusal said to nobody who
+/// asked, or a file settled in the Code pane still counted as open in Changes.
+#[test]
+fn main_is_brought_in_only_when_asked() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let bring = |app: &mut App, ask: BringAsk| {
+        let msg = DraftMsg::Bring(thread.clone(), ask);
+        brings(&step(&mut app.0, Msg::Draft(msg)))
+    };
+    let say = |app: &mut App, ask: &[Value], result: Value| {
+        let id = ask.first().map(|ask| ask["id"].clone());
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let line = WireEvent::Line(line.to_string());
+        brings(&step(&mut app.0, Msg::Wire(line)))
+    };
+    let look = bring(&mut app, BringAsk::Look);
+    assert_eq!(look[0]["params"]["do"], "look");
+    let why = "Commit them first.";
+    let refused = json!({"from": "main", "into": "yi/1", "refused": why});
+    say(&mut app, &look, refused.clone());
+    let said = |app: &App| app.0.wire.brings.get(&thread).and_then(|b| b.said.clone());
+    assert_eq!(said(&app), None, "a refusal nobody asked for");
+    let start = bring(&mut app, BringAsk::Start);
+    assert_eq!(start[0]["params"]["do"], "start");
+    assert!(bring(&mut app, BringAsk::Look).is_empty(), "two at once");
+    let next = say(&mut app, &start, refused);
+    assert_eq!(said(&app).as_deref(), Some(why));
+    assert_eq!(next[0]["params"]["do"], "look", "the one that waited");
+    let files = json!([{"path": "a.rs", "left": 1}]);
+    let begun = json!({"from": "main", "into": "yi/1", "active": true, "files": files});
+    say(&mut app, &next, begun);
+    let settle = DraftMsg::Act(id(), DraftAct::Settle(SettleAct::Open));
+    let mut effects = step(&mut app.0, Msg::Draft(settle));
+    effects.extend(step(&mut app.0, Msg::Draft(DraftMsg::Now(Millis(2_000)))));
+    let asked = effects.iter().find_map(|effect| match effect {
+        Effect::Wire(request) if request.line.contains("_yi/settle") => {
+            serde_json::from_str::<Value>(&request.line).ok()
+        }
+        _ => None,
+    });
+    let settled = json!({"path": "a.rs", "hash": hash(b""), "whole":
+        {"yours": {"bytes": 1}, "theirs": {"bytes": null}, "answer": "yours"}});
+    let again = say(
+        &mut app,
+        &[asked.ok_or("the clashes were not asked for")?],
+        settled,
+    );
+    assert_eq!(again[0]["params"]["do"], "look");
+    let all = json!([{"path": "a.rs", "left": 0}]);
+    let ready = json!({"from": "main", "into": "yi/1", "active": true, "files": all});
+    say(&mut app, &again, ready);
+    let finish = bring(&mut app, BringAsk::Finish);
+    let done = "main is in this chat now, 1 file settled.";
+    let next = say(
+        &mut app,
+        &finish,
+        json!({"from": "main", "into": "yi/1", "said": done}),
+    );
+    assert_eq!(next[0]["params"]["do"], "look");
+    let bring = app.0.wire.brings.get(&thread).ok_or("no merge")?;
+    assert_eq!(bring.stands, None, "main is not offered again meanwhile");
+    assert!(!bring.busy() && bring.said.as_deref() == Some(done));
     Ok(())
 }

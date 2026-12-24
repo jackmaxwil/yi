@@ -281,6 +281,60 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
     Ok(())
 }
 
+/// Dies with a merge that would clash offered on the phone as one that can be made, or refused
+/// without a word.
+#[test]
+fn a_merge_that_would_clash_is_refused_in_the_hosts_words() -> Check {
+    let at = changes_project("clash")?;
+    let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
+    let why = "main and this chat changed the same lines in 1 file, so nothing was merged.";
+    let told = json!({"plan": plan, "refused": why, "clashes": ["src/日本.rs"]});
+    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?
+        .with("_yi/merge", json!({"dry": true}), told.clone())
+        .with("_yi/merge", json!({"dry": false}), told);
+    let mut joined = joined(&host)?;
+    let (tx, rx) = sync_channel(8);
+    tx.send(SourceCmd::Root(at))?;
+    tx.send(SourceCmd::Run(Run::new(MERGE)))?;
+    drop(tx);
+    changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
+    joined.inbox.drain(&mut joined.model);
+    let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
+    assert_eq!(merge.words("base"), Some("main"), "its button shows");
+    assert_eq!(merge.words("refused"), Some(why));
+    assert_eq!(merge.words("said"), Some(why));
+    Ok(())
+}
+
+/// Dies with main never offered on a phone, or offered where the host says there is nothing new
+/// in it.
+#[test]
+fn the_phone_says_the_base_moved_only_when_the_host_does() -> Check {
+    let offered = json!({"from": "main", "into": "yi/0f3e"});
+    let begun = json!({"from": "main", "into": "yi/0f3e", "active": true, "refused": "later"});
+    let none = json!({"from": "main", "into": "yi/0f3e", "refused": "nothing new"});
+    for (n, (told, moved)) in [(offered, Some("1")), (begun, Some("1")), (none, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = changes_project(&format!("moved-{n}"))?;
+        let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?.with(
+            "_yi/bring",
+            json!({"do": "look"}),
+            told,
+        );
+        let mut joined = joined(&host)?;
+        let (tx, rx) = sync_channel(8);
+        tx.send(SourceCmd::Root(at))?;
+        drop(tx);
+        changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
+        joined.inbox.drain(&mut joined.model);
+        let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
+        assert_eq!(repo.words("moved"), moved);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_diff_the_host_could_not_make_says_so_and_draws_no_counts() -> Check {
     let at = changes_project("null")?;

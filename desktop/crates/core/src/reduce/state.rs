@@ -9,7 +9,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
-use crate::reduce::drafts::{DraftId, Drafts};
+use crate::reduce::drafts::{Brings, DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
@@ -78,6 +78,8 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Each checkout's merge of the branch it began from.
+    pub brings: Brings,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -186,6 +188,8 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    Settle(DraftId),
+    Bring(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -248,6 +252,11 @@ impl Asked {
                 thread,
                 path: text("/path").unwrap_or_default().to_owned(),
             }),
+            (yi_types::settle::SETTLE_METHOD, Some(thread)) => Self::Settle(DraftId {
+                thread,
+                path: text("/path").unwrap_or_default().to_owned(),
+            }),
+            (yi_types::settle::BRING_METHOD, Some(thread)) => Self::Bring(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -334,6 +343,8 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Settle(_)
+            | Asked::Bring(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

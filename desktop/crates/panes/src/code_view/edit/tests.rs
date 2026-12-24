@@ -25,6 +25,8 @@ use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of};
 use crate::test_support::{press, tap};
 
+mod settle;
+
 type Check = Result<(), Box<dyn Error>>;
 
 static DEFS: &[&PaneDef] = &[&DEF];
@@ -169,10 +171,10 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     Ok(())
 }
 
-/// Dies with typed words lost when the file changes under them, a bar that does not say so, a
-/// Compare without both texts, or an answer that does not do what it says.
+/// Dies with typed words lost when the file changes under them, a bar that does not say so, or
+/// an answer for the whole file that does not do what it says.
 #[test]
-fn a_file_yi_changed_keeps_the_words_and_offers_three_answers() -> Check {
+fn a_file_yi_changed_keeps_the_words_and_offers_both_whole() -> Check {
     for (answer, keeps) in [("code-0.keep", true), ("code-0.take", false)] {
         let mut desk = Desk::open(|_, _| {})?;
         let theirs = desk.host.disk.replacen("u32 = 20;", "u32 = 25;", 1);
@@ -189,13 +191,9 @@ fn a_file_yi_changed_keeps_the_words_and_offers_three_answers() -> Check {
         desk.tap("code-0.save")?;
         desk.pass(500)?;
         assert_eq!(desk.host.disk, theirs, "a save never writes over it");
-        desk.tap("code-0.compare")?;
-        assert!(desk.rect("code-0.both").is_some());
-        assert!(desk.says("20;// mine!") || desk.says("// mine!"));
         desk.tap(answer)?;
         desk.pass(500)?;
         assert!(!desk.says("while you were typing"));
-        assert!(desk.rect("code-0.both").is_none(), "back to the text");
         assert_eq!(desk.text(), if keeps { &mine } else { &theirs });
         assert_eq!(desk.host.disk, theirs, "keeping saves nothing by itself");
         desk.typed("// more");
@@ -206,7 +204,6 @@ fn a_file_yi_changed_keeps_the_words_and_offers_three_answers() -> Check {
         desk.pass(500)?;
         desk.yi_writes(&theirs.replacen("25;", "26;", 1))?;
         assert!(desk.says("Yi changed this file while you were typing."));
-        assert!(desk.rect("code-0.both").is_none(), "asked afresh");
     }
     Ok(())
 }
@@ -426,8 +423,7 @@ fn every_answer_fits_a_phone() -> Check {
         desk.yi_writes(&theirs)?;
         // The bar moves in, and a press on it lands where it was drawn.
         desk.pass(500)?;
-        desk.tap("code-0.compare")?;
-        for key in ["compare", "keep", "take", "save", "which.0", "which.1"] {
+        for key in ["compare", "keep", "take", "save"] {
             let [x, _, w, h] = desk.rect(&format!("code-0.{key}")).ok_or(key)?;
             assert!(
                 x >= 0.0 && x + w <= wide,
@@ -437,6 +433,7 @@ fn every_answer_fits_a_phone() -> Check {
             let (w, h) = (w * k, h * k);
             assert!(w >= 43.9 && h >= 43.9, "{key} is {w} by {h} on the glass");
         }
+        desk.tap("code-0.compare")?;
         assert!(
             desk.rect("code-0.keys").is_none(),
             "keys over text not shown"

@@ -1,7 +1,7 @@
 //! The clashes as both apps draw them: which is on screen, the result with its folds, what is said.
 use std::error::Error;
 
-use yi_types::settle::{BringFile, Hunk, SettleAsk, SettleResult, Side, merged};
+use yi_types::settle::{BringFile, Hunk, SettleAsk, SettleResult, Side, Whole, merged};
 use yi_types::settle_screen::{Clashes, Row, Screen, Whose, ago, clashing, flush};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -162,6 +162,12 @@ fn asks_go_one_at_a_time_and_only_over_words_the_host_holds() {
     );
     assert!(clashes.saves());
     assert!(!clashes.saves(), "one save");
+    clashes.look();
+    assert!(clashes.next(true).is_some());
+    clashes.look();
+    assert_eq!(clashes.next(true), None, "one is out");
+    clashes.lost();
+    assert!(clashes.next(true).is_some(), "its answer never came");
 }
 
 #[test]
@@ -201,5 +207,62 @@ fn a_merge_says_all_its_files_and_those_left() {
     assert_eq!(
         clashing("main", &files(&[2, 0])),
         "main clashes in 2 files, 1 to settle"
+    );
+}
+
+/// Dies with a screen that comes up on a clash settled in another app, keys that run past the
+/// last one, or a file that moved under the answers without a word of it.
+#[test]
+fn a_screen_comes_up_on_the_first_open_clash_and_stays_among_them() -> TestResult {
+    let mut found = result(&[5, 15], &[]);
+    let clash = found.pieces.iter_mut().find(|piece| piece.is_clash());
+    clash.ok_or("no clash")?.settle(Some(Side::Yours), None);
+    let mut screen = Screen::new(found.clone(), Whose::File);
+    assert_eq!(screen.at(), 1);
+    screen.step(1);
+    assert_eq!(screen.at(), 1, "the last one");
+    screen.step(-5);
+    assert_eq!(screen.at(), 0);
+    assert!(screen.notes().is_empty());
+    (found.moved, found.unknown) = (true, true);
+    screen.take(found);
+    assert_eq!(
+        screen.notes(),
+        [
+            "The text both began from is not known, so every difference is asked.",
+            "The file's text changed again. Your answers were kept.",
+        ]
+    );
+    Ok(())
+}
+
+/// Dies with one line folded into a row that takes the room it saves.
+#[test]
+fn two_lines_fold_and_one_does_not() {
+    let folds = |second: usize| {
+        let rows = drawn(&Screen::new(result(&[4, second], &[]), Whose::Yi));
+        rows.into_iter()
+            .filter(|row| row.starts_with('~'))
+            .collect()
+    };
+    let (one, two): (Vec<String>, Vec<String>) = (folds(14), folds(15));
+    assert!(one.is_empty(), "{one:?}");
+    assert_eq!(two, ["~2"]);
+}
+
+/// Dies with a file deleted on one side taken as both texts, which no file can hold.
+#[test]
+fn a_file_settled_whole_takes_one_side() {
+    let whole = SettleResult {
+        whole: Some(Whole::default()),
+        ..SettleResult::default()
+    };
+    let screen = Screen::new(whole, Whose::File);
+    assert_eq!(screen.pick(Some(Side::Both)), None);
+    assert_eq!(screen.pick(Some(Side::Own)), None);
+    assert!(screen.pick(Some(Side::Yours)).is_some());
+    assert_eq!(
+        (screen.left(), screen.standing().as_str()),
+        (1, "0 of 1 settled")
     );
 }

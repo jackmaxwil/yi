@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod bring;
 mod edits;
 mod lines;
 mod merge;
@@ -116,6 +117,7 @@ pub struct State {
     pub merge: Option<(Option<ThreadId>, merge::Merge)>,
     /// The commit whose diff is open under it, by its hash.
     pub commit: Option<String>,
+    pub bring: bring::Seen,
 }
 
 use yd_core::feed::Commit;
@@ -314,6 +316,8 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
     let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
+    let said = [said, bring::rows(pane, &key, table, &state.bring)];
+    let said: Vec<El> = said.into_iter().flatten().collect();
     let ours = pane.thread().map(edits::edits);
     let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
     let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
@@ -342,9 +346,9 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     if files.is_empty() && commits.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
-        return match said {
-            Some(said) => col().w_full().h_full().child(said).child(body),
-            None => body,
+        return match said.is_empty() {
+            false => col().w_full().h_full().children(said).child(body),
+            true => body,
         };
     }
     let on = state

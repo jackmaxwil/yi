@@ -5,7 +5,7 @@ Usage: run.py [NAME ...] (default: every tests/journeys/daily/fixtures/*.json). 
 target/journey/daily-<name>/ with its own HOME, socket and git project, on the offline
 faux/faux-1 model. A journey is `seed` (threads made over the wire before the app starts),
 `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
-run a command), and `runs`: one app launch each, with Rune `--script` `steps` and an `expect`
+run a command), and `runs`: one app launch each, after the files it `writes`, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
 final tree must hold, `files` the project must hold, and `holds`, a file's whole text. Every prompt after the seed is typed
 into the app's own composer. Exit 0 when every journey passed.
@@ -151,6 +151,11 @@ def serve(work, home, sock, flags):
     return server
 
 
+def works_in(folder):
+    """A thread with a checkout of its own keeps its files there."""
+    return next((folder.parent / "home/.yi/lanes").glob("*/[0-9]/"), folder)
+
+
 def check(expect, tree, folder):
     problems = harness.check({"expect": expect}, tree)
     texts = [e.get("text") or "" for e in tree.get("elements", [])]
@@ -158,8 +163,7 @@ def check(expect, tree, folder):
                  if not any(c in t for t in texts)]
     problems += [f"the project has no {f}" for f in expect.get("files", [])
                  if not (folder / f).exists()]
-    # A thread with a checkout of its own keeps its files there.
-    own = next((folder.parent / "home/.yi/lanes").glob("*/[0-9]/"), folder)
+    own = works_in(folder)
     problems += [f"{f} holds {(own / f).read_text()!r}" for f, held in expect.get("holds", {}).items()
                  if (own / f).read_text() != held]
     problems += [f"the project has {f}" for f in expect.get("absent", []) if (folder / f).exists()]
@@ -213,6 +217,8 @@ def run(name):
         if journey.get("empty"):
             wire.request("session/new", {"cwd": str(folder), "mcpServers": []})
         for n, step in enumerate(journey["runs"]):
+            for f, text in step.get("writes", {}).items():
+                (works_in(folder) / f).write_text(text)
             tree, failed = launch(work, home, sock, step, n)
             problems += failed or [f"run {n}: {p}" for p in check(step["expect"], tree, folder)]
         wire.close()

@@ -53,6 +53,31 @@ fn count(root: &Path, args: &[&str]) -> Result<String, String> {
         .map_err(|why| why.to_string())
 }
 
+/// The files the merge would clash in, from a merge git makes without a folder; none from a git
+/// before 2.39, whose merge [`run`] undoes when it clashes.
+fn clashes(root: &Path, base: &str, branch: &str) -> Vec<String> {
+    let args = [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "--stdin",
+    ];
+    let asked = format!("{base} {branch}\n");
+    let told = git(root, &args, asked.as_bytes()).unwrap_or_default();
+    let told = String::from_utf8_lossy(&told);
+    // Whether it is clean, the tree, then a name each up to an empty one.
+    let names = told.split('\0').skip(2).take_while(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
+}
+
+fn clashed(base: &str, names: &[String]) -> String {
+    format!(
+        "{base} and this chat changed the same lines in {}, so nothing was merged. Bring {base} into this chat first and settle them there.",
+        some(names.len(), "file")
+    )
+}
+
 /// The merge of `branch` into `base`, or why the project folder must not take it now.
 fn plan(root: &Path, branch: &str, base: &str) -> Result<Plan, String> {
     let home = home(root).ok_or("the project folder of this checkout was not found")?;
@@ -90,6 +115,10 @@ fn plan(root: &Path, branch: &str, base: &str) -> Result<Plan, String> {
             "{branch} has no commit that {base} lacks: nothing to merge."
         ));
     }
+    let names = clashes(root, base, branch);
+    if !names.is_empty() {
+        return Err(clashed(base, &names));
+    }
     let files = count(
         root,
         &["diff", "--name-only", &[base, "...", branch].concat()],
@@ -126,8 +155,8 @@ pub(crate) fn row(root: &Path, repo: Option<&Row>, said: &Said) -> Option<Row> {
     })
 }
 
-/// Merges the checkout's branch into the project folder with `git merge --no-ff`, checked
-/// again first; a conflict is left as git left it. Never a push, never another folder.
+/// Merges the checkout's branch with `git merge --no-ff`, checked again first; never a push.
+/// Invariant: the project folder is left merged or as it was, never between the two.
 pub(crate) fn merge(root: &Path, said: &mut Said) {
     said.done = said.done.saturating_add(1);
     said.words = match run(root) {
@@ -156,16 +185,15 @@ fn run(root: &Path) -> Result<String, String> {
     };
     let unmerged = count(&plan.home, &["diff", "--name-only", "--diff-filter=U"]);
     let unmerged = unmerged.unwrap_or_default();
-    let names: Vec<&str> = unmerged.lines().collect();
+    let names: Vec<String> = unmerged.lines().map(str::to_owned).collect();
+    // Refused when git never began the merge, which leaves nothing to undo.
+    let _never_begun = git(&plan.home, &["merge", "--abort"], b"");
     if names.is_empty() {
         return Err(format!(
-            "git could not merge {branch}: {why}. {home} is as git left it."
+            "git could not merge {branch}, so nothing was changed: {why}"
         ));
     }
-    let names = names.join(", ");
-    Err(format!(
-        "The merge stopped on a conflict in {names}; {home} is left as git left it."
-    ))
+    Err(clashed(&base, &names))
 }
 
 #[cfg(test)]
@@ -257,25 +285,31 @@ mod tests {
         Ok(())
     }
 
+    /// Dies with a project folder left half merged, or a merge offered that cannot be made.
     #[test]
-    fn a_conflict_is_left_as_git_left_it_and_says_where() -> Result<(), Box<dyn Error>> {
+    fn a_merge_that_would_clash_never_touches_the_project_folder() -> Result<(), Box<dyn Error>> {
         if old_git()? {
             return Ok(());
         }
         let (home, lane) = project("merge-conflict")?;
-        std::fs::write(lane.join("a.rs"), "lane\n")?;
+        std::fs::write(home.join("日本 1.rs"), "one\n")?;
+        commit(&home, "b")?;
+        sh(&lane, &["merge", "-q", "--ff-only", "main"])?;
+        for file in ["a.rs", "日本 1.rs"] {
+            std::fs::write(lane.join(file), "lane\n")?;
+            std::fs::write(home.join(file), "home\n")?;
+        }
         commit(&lane, "e")?;
-        std::fs::write(home.join("a.rs"), "home\n")?;
         commit(&home, "h")?;
-        let words = said(&lane);
-        assert!(
-            words.starts_with("The merge stopped on a conflict in a.rs; "),
-            "{words}"
-        );
-        assert!(
-            home.join(".git/MERGE_HEAD").exists(),
-            "git's own state is kept"
-        );
+        assert_eq!(clashes(&lane, "main", "yi/0f3e"), ["a.rs", "日本 1.rs"]);
+        let why = "main and this chat changed the same lines in 2 files, so nothing was merged. Bring main into this chat first and settle them there.";
+        let rows = super::super::snapshot(&lane)?;
+        let row = row(&lane, rows.first(), &Said::default()).ok_or("no merge row")?;
+        assert_eq!(row.words("refused"), Some(why), "said before it is asked");
+        assert_eq!(said(&lane), why);
+        assert!(!home.join(".git/MERGE_HEAD").exists());
+        assert_eq!(std::fs::read_to_string(home.join("a.rs"))?, "home\n");
+        assert_eq!(count(&home, &["status", "--porcelain"])?, "");
         Ok(())
     }
 
@@ -318,6 +352,29 @@ mod tests {
         );
         assert_eq!((cell("commits"), cell("files")), (Some("1"), Some("2")));
         assert_eq!(cell("refused"), None);
+        Ok(())
+    }
+
+    /// Dies with main offered to a checkout that has all of it, or not once it moved on.
+    #[test]
+    fn the_repo_row_counts_the_commits_the_base_has_and_the_branch_lacks()
+    -> Result<(), Box<dyn Error>> {
+        if old_git()? {
+            return Ok(());
+        }
+        let (home, lane) = project("moved")?;
+        std::fs::write(lane.join("by.rs"), "fn by() {}\n")?;
+        commit(&lane, "e")?;
+        let moved = |at: &Path| -> Result<Option<String>, Box<dyn Error>> {
+            let rows = super::super::snapshot(at)?;
+            let repo = rows.first().and_then(|repo| repo.words("moved"));
+            Ok(repo.map(str::to_owned))
+        };
+        assert_eq!(moved(&lane)?.as_deref(), Some("0"));
+        std::fs::write(home.join("日.rs"), "h\n")?;
+        commit(&home, "h")?;
+        assert_eq!(moved(&lane)?.as_deref(), Some("1"));
+        assert_eq!(moved(&home)?.as_deref(), Some("0"), "main itself");
         Ok(())
     }
 }

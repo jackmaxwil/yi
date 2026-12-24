@@ -200,10 +200,12 @@ fn the_pieces_are_the_merge_git_makes() -> TestResult {
     for case in 0..80 {
         // Repeated lines, since they are what two diffs line up differently.
         let was: Vec<String> = (0..12).map(|_| format!("w{}\n", next(9))).collect();
-        let (mine, theirs) = (edited(&was, &mut next), edited(&was, &mut next));
+        // Every fourth case has the other side start from mine, so both made some changes alike.
+        let mine = edited(&was, &mut next);
+        let theirs = edited(if case % 4 == 0 { &mine } else { &was }, &mut next);
         let texts = [mine.concat(), was.concat(), theirs.concat()];
         let [mine, was, theirs] = [&texts[0], &texts[1], &texts[2]];
-        if mine == was || theirs == was {
+        if mine == was || theirs == was || mine == theirs {
             continue;
         }
         let desk = Desk::clash(was, mine, theirs)?;
@@ -361,7 +363,7 @@ fn text_that_looks_like_a_merge_is_only_text() -> TestResult {
     let was = "<<<<<<< a\n=======\n>>>>>>> b\n@@ -1 +1 @@\n\\ No newline at end of file\nend\n";
     let mine = was.replace("=======\n", "<<<<<<<<<<<<<<<\n||||||| was\n");
     let theirs = was
-        .replace("=======\n", "=======\n@@ -9 +9 @@\n")
+        .replace("=======\n", "=======\n@@ -1 +1 @@\n")
         .replace("end\n", "fin\n");
     let desk = Desk::clash(was, &mine, &theirs)?;
     let begun = desk.start()?;
@@ -369,7 +371,7 @@ fn text_that_looks_like_a_merge_is_only_text() -> TestResult {
     assert_eq!(clashes(&begun).len(), 1, "{:?}", begun.pieces);
     desk.pick(&id, Side::Both)?;
     desk.save()?;
-    let both = "<<<<<<<<<<<<<<<\n||||||| was\n=======\n@@ -9 +9 @@\n";
+    let both = "<<<<<<<<<<<<<<<\n||||||| was\n=======\n@@ -1 +1 @@\n";
     let want = was.replace("=======\n", both).replace("end\n", "fin\n");
     assert_eq!(desk.file()?, want);
     Ok(())

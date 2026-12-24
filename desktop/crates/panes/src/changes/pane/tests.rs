@@ -12,6 +12,8 @@ use yd_ui::win::{Hub, Win};
 use super::FEED;
 use super::scenes::sample;
 
+mod bring;
+
 type Sent = Rc<RefCell<Vec<Effect>>>;
 
 /// The changes pane alone in a window over the scene's sample; effects land in the vector.

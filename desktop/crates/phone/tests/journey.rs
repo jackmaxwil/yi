@@ -364,6 +364,14 @@ impl Phone {
         Ok(())
     }
 
+    /// Lets what just appeared move into its place: until then a press lands where it was.
+    fn rests(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn typed(&mut self, field: &str, words: &str) -> Check {
         self.press(field)?;
         self.runtime.key(KeyEvent::from(Key::Text(words.into())));
@@ -650,10 +658,7 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| draft.clash().is_some())
     })?;
     next.press(".save")?;
-    for _ in 0..60 {
-        next.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    next.rests();
     assert_eq!(std::fs::read_to_string(&file)?, theirs, "never overwritten");
     next.press(".keep")?;
     next.until("the clash is settled", |_, model| {
@@ -664,5 +669,53 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| !draft.dirty())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
+    Ok(())
+}
+
+/// Dies with a clash a phone cannot settle, the change nobody clashed over lost, or the settled
+/// text not what the host writes.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_clash_is_settled_on_a_phone_and_saved_by_the_host() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let was = "// 日本\n\n\n\nlet limit = 20;\n";
+    std::fs::write(&file, was)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    std::fs::write(&file, was.replace("//", "/// of").replace("20", "25"))?;
+    phone.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    phone.rests();
+    phone.press(".compare")?;
+    let left = |model: &Model| {
+        let settling = draft(model)?.settling()?;
+        Some(settling.screen.as_ref()?.left())
+    };
+    phone.until("the clash is shown", |_, model| left(model) == Some(1))?;
+    phone.rests();
+    phone.press(".settle.both")?;
+    phone.until("the clash is settled", |_, model| left(model) == Some(0))?;
+    phone.rests();
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        "mine // 日本\n/// of 日本\n\n\n\nlet limit = 25;\n"
+    );
     Ok(())
 }

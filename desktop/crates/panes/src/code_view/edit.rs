@@ -25,8 +25,9 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::settle::{self, Settling};
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -78,8 +79,8 @@ pub struct Editor {
     on: Option<On>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
-    /// Both texts show instead of the editor; which of them where only one fits.
-    pub(super) compare: Option<usize>,
+    /// What this pane shows of the file's clashes.
+    pub(super) settle: Settling,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
     /// The time as the last poll that changed what the pane says had it.
@@ -329,7 +330,7 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key != Key::Escape {
         return false;
     }
-    if !find::close(win, pane, tx) {
+    if !find::close(win, pane, tx) && !settle::wrote(win, pane, tx) {
         stop(win, pane, tx);
     }
     true
@@ -417,11 +418,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
         shows |= draft.dirty();
-        let settled =
-            editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
+        let settled = draft.settling().is_none();
+        let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
         if settled {
-            with(win, pane, |editor| editor.compare = None);
+            with(win, pane, |editor| editor.settle = Settling::default());
             changed = true;
         }
         if behind(win, pane) {

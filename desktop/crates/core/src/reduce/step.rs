@@ -479,6 +479,8 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
+            Asked::Bring(thread) => self.brought(&thread, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +505,8 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
+            (Asked::Bring(thread), _) => return self.brought(thread, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

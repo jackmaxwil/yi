@@ -7,6 +7,8 @@ use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftParams, DraftResult};
 pub use yi_types::draft::{Clash, Splice, changed_lines};
 use yi_types::event::AgentEvent;
+use yi_types::settle::BringAsk;
+use yi_types::settle_screen::Clashes;
 
 use crate::ids::{Millis, ThreadId};
 use crate::reduce::state::{Link, Wire};
@@ -44,11 +46,14 @@ pub enum DraftAct {
     Keep,
     /// The file's text in place of theirs.
     Take,
+    Settle(SettleAct),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DraftMsg {
     Act(DraftId, DraftAct),
+    /// The branch a thread's checkout began from, brought into it.
+    Bring(ThreadId, BringAsk),
     /// The time is now this: what is due is sent. A window's poll sends it, as
     /// [`Wire::drafts_due`] asks.
     Now(Millis),
@@ -79,6 +84,9 @@ pub struct Draft {
     pub refused: Option<String>,
     /// The thread's own agent wrote the file under words not saved, as its edit's result said.
     pub by_yi: bool,
+    /// What came of the last answer to a clash, until the next.
+    pub said: Option<String>,
+    settling: Option<Clashes>,
     buffer: Buffer,
     /// The path the server names the file by in its notices.
     named: String,
@@ -159,6 +167,7 @@ impl Draft {
 
     fn lost(&mut self, retry: Option<Millis>) {
         self.buffer.lost();
+        self.settling.iter_mut().for_each(Clashes::look);
         self.when = retry.map_or(When::Idle, When::At);
     }
 }
@@ -211,6 +220,10 @@ impl Wire {
     pub(crate) fn draft(&mut self, msg: DraftMsg, out: &mut Vec<Request>) {
         let (id, act) = match msg {
             DraftMsg::Act(id, act) => (id, act),
+            DraftMsg::Bring(thread, ask) => {
+                self.bring(thread, ask);
+                return self.send_settles(self.seen, out);
+            }
             DraftMsg::Now(now) => {
                 let now = self.clock(now);
                 return self.send_drafts(now, out);
@@ -224,14 +237,28 @@ impl Wire {
         };
         let draft = self.drafts.open(&id);
         draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
+        if act != DraftAct::Open {
+            draft.said = None;
+        }
+        let mut asked = None;
         match act {
             DraftAct::Type(text) => return draft.typed(text),
             DraftAct::Open => {}
-            DraftAct::Save => draft.buffer.save(),
+            DraftAct::Settle(act) => asked = draft.settle(act, &id.path),
+            // An answer may still be on its way; what is open then is not saved.
+            DraftAct::Save => match &mut draft.settling {
+                Some(clashes) => clashes.save(),
+                None => draft.buffer.save(),
+            },
             DraftAct::Keep => draft.buffer.keep_mine(),
             DraftAct::Take => draft.buffer.take_theirs(&draft.text),
         }
         draft.when = When::Now;
+        if let Some(asked) = asked
+            && let Some(thread) = self.threads.get_mut(&id.thread)
+        {
+            thread.prefill.get_or_insert(asked);
+        }
     }
 
     /// How long until [`DraftMsg::Now`] would send something: zero when it is due, none when
@@ -257,6 +284,7 @@ impl Wire {
             if !draft.due(now) {
                 continue;
             }
+            draft.save_settled();
             if let Some(ask) = draft.buffer.next(&draft.text) {
                 asks.push(DraftParams {
                     session_id: id.thread.as_str().to_owned(),
@@ -270,6 +298,7 @@ impl Wire {
                 self.call(DRAFT_METHOD, params, now, out);
             }
         }
+        self.send_settles(now, out);
     }
 
     pub(crate) fn drafted(
@@ -308,6 +337,9 @@ impl Wire {
         if told.kept {
             draft.kept = Some(at);
         }
+        if told.saved {
+            draft.settling = None;
+        }
         // Words typed while the ask was out have waited long enough.
         if draft.when != When::Idle {
             draft.when = When::Now;
@@ -330,8 +362,10 @@ impl Wire {
         for (id, draft) in &mut self.drafts.files {
             if id.thread == *thread && draft.named == notice.path {
                 draft.buffer.told(notice);
+                draft.settling.iter_mut().for_each(Clashes::look);
             }
         }
+        self.look_bring(thread);
         self.send_drafts(at, out);
     }
 
@@ -361,10 +395,29 @@ impl Wire {
         for (id, draft) in &mut self.drafts.files {
             if thread.is_none_or(|thread| *thread == id.thread) {
                 draft.buffer.look();
+                draft.settling.iter_mut().for_each(Clashes::lost);
             }
+        }
+        let threads: Vec<ThreadId> = self.brings.keys().cloned().collect();
+        for id in threads
+            .iter()
+            .filter(|id| thread.is_none_or(|thread| thread == *id))
+        {
+            self.look_bring(id);
         }
         self.send_drafts(at, out);
     }
+}
+
+mod settle;
+pub use settle::{Bring, Brings, SettleAct};
+
+/// The clashes of a file as every app draws them.
+pub mod clashes {
+    pub use yi_types::settle::{BringAsk, BringFile, BringResult, Side, Spot, spots, text_of};
+    pub use yi_types::settle_screen::{
+        Row, Screen, Tint, ago, clashing, flush, held_text, lines_of,
+    };
 }
 
 pub mod stand_in;

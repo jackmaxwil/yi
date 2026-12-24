@@ -40,6 +40,7 @@ use yd_core::wire::request::{
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_sources::git::commits::{self, Commits, of_host};
 use yd_ui::screen::surface::Screen;
+use yi_types::settle::{BRING_METHOD, BringResult};
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
 /// pieces the model would see it in.
@@ -340,7 +341,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                             said.words = serde_json::from_value::<Option<MergeResult>>(answer)
                                 .ok()
                                 .flatten()
-                                .and_then(|result| result.said)
+                                .and_then(|result| result.said.or(result.refused))
                                 .unwrap_or_default();
                             read = true;
                         }
@@ -357,6 +358,9 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
                 Ok(Some(answer)) => {
                     let mut rows = diff::rows(root, &answer);
+                    if let Some(repo) = rows.first_mut().filter(|_| base_moved(host, &session)) {
+                        *repo = std::mem::replace(repo, Row::new("repo")).text("moved", "1");
+                    }
                     rows.extend(merge_row(host, &session, &said));
                     rows.extend(listed(host, &session, &commits));
                     mirror.publish(&out, rows)?;
@@ -381,6 +385,17 @@ struct Said {
     words: String,
 }
 
+/// Whether the base has commits this checkout's branch lacks, or is being brought into it.
+fn base_moved(host: &Host, session: &ThreadId) -> bool {
+    let answer = host.call(session, BRING_METHOD, json!({"do": "look"}));
+    let stands = answer
+        .ok()
+        .and_then(|told| serde_json::from_value::<BringResult>(told).ok());
+    stands.is_some_and(|stands| {
+        stands.active || (stands.refused.is_none() && !stands.from.is_empty())
+    })
+}
+
 /// What merging this checkout's branch into its project folder would take, from the host's dry
 /// `_yi/merge`: the plan the pane's button reads, or why not.
 fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
@@ -390,12 +405,13 @@ fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
         .text("said", said.words.as_str())
         .text("done", said.done.to_string());
     match (result.plan, result.refused) {
-        (Some(plan), _) => Some(
+        (Some(plan), refused) => Some(
             row.text("branch", plan.branch)
                 .text("base", plan.base)
                 .text("home", plan.home)
                 .text("commits", plan.commits.to_string())
-                .text("files", plan.files.to_string()),
+                .text("files", plan.files.to_string())
+                .text("refused", refused.unwrap_or_default()),
         ),
         (None, Some(why)) if !why.contains("is not a Yi checkout's branch") => Some(
             row.text("refused", why)
