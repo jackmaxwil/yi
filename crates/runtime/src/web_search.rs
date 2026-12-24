@@ -45,10 +45,18 @@ impl WebSearchTool {
     }
 
     fn request(input: &Map<String, Value>) -> Result<SearchRequest, String> {
-        if let Some(key) = input
-            .keys()
-            .find(|key| !matches!(key.as_str(), "query" | "count" | "domains" | "mode"))
-        {
+        const ALLOWED: [&str; 9] = [
+            "query",
+            "count",
+            "domains",
+            "excludeDomains",
+            "publishedAfter",
+            "publishedBefore",
+            "mode",
+            "objective",
+            "maxAgeHours",
+        ];
+        if let Some(key) = input.keys().find(|key| !ALLOWED.contains(&key.as_str())) {
             return Err(format!("unknown web_search argument: {key}"));
         }
         let query = SearchQuery::new(yi_tools::require_str(input, "query")?)
@@ -63,21 +71,14 @@ impl WebSearchTool {
                 ResultCount::new(count).map_err(|error| error.to_string())?
             }
         };
-        let domains = match input.get("domains") {
-            None => Vec::new(),
-            Some(Value::Array(values)) => values
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .ok_or_else(|| "domains must contain only strings".to_owned())
-                        .and_then(|domain| {
-                            SearchDomain::new(domain).map_err(|error| error.to_string())
-                        })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            Some(_) => return Err("domains must be an array of domain strings".to_owned()),
-        };
+        let domains = domain_list(input, "domains")?;
+        let exclude_domains = domain_list(input, "excludeDomains")?;
+        if domains.len() > 1_200 {
+            return Err("domains must contain at most 1200 entries".to_owned());
+        }
+        if exclude_domains.len() > 1_200 {
+            return Err("excludeDomains must contain at most 1200 entries".to_owned());
+        }
         let mode = match input.get("mode") {
             None => SearchMode::default(),
             Some(Value::String(mode)) => mode
@@ -85,7 +86,26 @@ impl WebSearchTool {
                 .map_err(|error: SearchError| error.to_string())?,
             Some(_) => return Err("mode must be a string".to_owned()),
         };
-        Ok(SearchRequest::new(query, count, domains, mode))
+        let mut request = SearchRequest::new(query, count, domains, mode);
+        request.exclude_domains = exclude_domains;
+        request.published_after = optional_text(input, "publishedAfter")?;
+        request.published_before = optional_text(input, "publishedBefore")?;
+        request.objective = optional_text(input, "objective")?;
+        if request
+            .objective
+            .as_deref()
+            .is_some_and(|objective| objective.chars().count() > 4_096)
+        {
+            return Err("objective must be at most 4096 characters".to_owned());
+        }
+        request.max_age_hours = match input.get("maxAgeHours") {
+            None => None,
+            Some(value) => {
+                let hours = value.as_i64().ok_or("maxAgeHours must be an integer")?;
+                Some(i32::try_from(hours).map_err(|_| "maxAgeHours is out of range")?)
+            }
+        };
+        Ok(request)
     }
 
     fn capped(
@@ -115,7 +135,32 @@ impl WebSearchTool {
     }
 }
 
-pub(crate) const GUIDE: &str = "Search current public facts, not anything on this machine: the query leaves the machine and a call costs about $0.01. Reach for it for a library's current release, a person, a price, or a spec that changed after training; the result cites its sources. Look in the tree first when the answer is there.";
+fn domain_list(input: &Map<String, Value>, key: &str) -> Result<Vec<SearchDomain>, String> {
+    match input.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .ok_or_else(|| format!("{key} must contain only strings"))
+                    .and_then(|domain| SearchDomain::new(domain).map_err(|error| error.to_string()))
+            })
+            .collect(),
+        Some(_) => Err(format!("{key} must be an array of domain strings")),
+    }
+}
+
+fn optional_text(input: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match input.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.clone())),
+        Some(Value::String(_)) => Err(format!("{key} must not be empty")),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+pub(crate) const GUIDE: &str = "Search current public facts, not anything on this machine: the query leaves the machine and a call costs about $0.01. With an Exa key, search uses Exa; with no key, it uses today's search path. Reach for it for a library's current release, a person, a price, or a spec that changed after training; the result cites its sources. Look in the tree first when the answer is there.";
 
 pub(crate) fn schema() -> Value {
     json!({
@@ -124,7 +169,12 @@ pub(crate) fn schema() -> Value {
             "query": {"type": "string", "description": "Search question"},
             "count": {"type": "integer", "minimum": 1, "maximum": 25, "default": 5},
             "domains": {"type": "array", "items": {"type": "string"}},
-            "mode": {"type": "string", "enum": ["instant", "fast", "auto", "deep-lite", "deep", "deep-reasoning"], "default": "auto"}
+            "excludeDomains": {"type": "array", "items": {"type": "string"}},
+            "publishedAfter": {"type": "string"},
+            "publishedBefore": {"type": "string"},
+            "mode": {"type": "string", "enum": ["lite", "auto", "deep-lite", "deep", "instant", "fast", "deep-reasoning"], "default": "auto"},
+            "objective": {"type": "string"},
+            "maxAgeHours": {"type": "integer"}
         },
         "required": ["query"],
         "additionalProperties": false
@@ -137,7 +187,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search current public facts with the configured search model: its provider's own search (Anthropic, OpenAI) or OpenRouter with Exa as the default engine; the query leaves this machine and a call costs about $0.01; returns cited sources. Guide: read(\"yi://tools/web_search\")."
+        "Search current public facts: Exa when an Exa key is present, otherwise the configured search model's own search; the query leaves this machine and a call costs about $0.01; returns cited sources. Guide: read(\"yi://tools/web_search\")."
     }
 
     fn schema(&self) -> Value {
@@ -199,11 +249,18 @@ impl Tool for WebSearchTool {
         let mut citation_cut = false;
         for (index, citation) in response.citations.iter().enumerate() {
             let (excerpt, cut) = Self::excerpt(&citation.excerpt);
+            let date = citation
+                .published
+                .as_deref()
+                .filter(|date| !date.is_empty())
+                .map(|date| format!("\n{date}"))
+                .unwrap_or_default();
             let mut rendered = format!(
-                "\n\n{}. {}\n{}\n{}",
+                "\n\n{}. {}\n{}{}\n{}",
                 index.saturating_add(1),
                 citation.title,
                 citation.url.as_str(),
+                date,
                 excerpt
             );
             if let Some(cut) = cut {
@@ -251,6 +308,13 @@ impl Tool for WebSearchTool {
                 body.push_str(&cut);
             }
         }
+        if !response.notices.is_empty() {
+            body.push_str("\n\nNotices");
+            for notice in &response.notices {
+                body.push('\n');
+                body.push_str(notice);
+            }
+        }
         let mut output = text_output(crate::fetch::fence_screened(
             &self.screen,
             "search",
@@ -267,6 +331,7 @@ impl Tool for WebSearchTool {
             "durationMs": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "searches": response.searches.get(),
             "upstream": response.upstream,
+            "requestId": response.request_id,
         });
         output.result.usage = Some(response.usage);
         output

@@ -1288,7 +1288,7 @@ fn an_installed_console_restarts_on_its_replaced_file_with_the_terminal_given_ba
     )?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
-    let control = dir.join("c.sock");
+    let control = dir.unix_socket("c.sock");
     let started = std::os::unix::net::UnixListener::bind(&control)?;
     let (raw, marker) = (dir.join("raw"), dir.join("execed"));
     #[expect(
