@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{
     Color, Cursor, El, Image, ImageCache, Span, SurfaceFit, Tx, col, el, memo, rich, row, text,
 };
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::reduce::cells::{Mime, Output, Picture};
 use yd_core::reduce::turns::{ToolCall, ToolState};
@@ -17,6 +17,7 @@ use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::view::Look;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{BODY, CODE_LINE, META, colour};
+use yd_ui::theme::prose::prose;
 use yd_ui::theme::scale::{CONSOLE, HOVER, RADIUS_CHIP};
 use yd_ui::win::Win;
 
@@ -250,8 +251,7 @@ impl Drawn<'_> {
             }
             Output::Display { mime, body } => self.display(key, n, mime, body, false),
             Output::Value(Mime::Markdown, said) => {
-                let style = MarkdownStyle::neutral(true).body_font(BODY);
-                let style = yd_ui::theme::scale::fenced(style, self.tokens);
+                let style = prose(self.tokens, BODY);
                 let body = Markdown::new(*said)
                     .selectable(true)
                     .wrap_anywhere(true)

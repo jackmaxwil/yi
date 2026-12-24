@@ -310,7 +310,7 @@ impl Message {
     }
 
     /// A prompt in the requester's own words opens a turn; what the host says does not.
-    fn opens_turn(&self) -> bool {
+    pub fn opens_turn(&self) -> bool {
         match &self.body {
             Body::Message(message) => match message.as_ref() {
                 AgentMessage::User {

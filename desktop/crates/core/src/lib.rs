@@ -16,6 +16,7 @@ pub mod list;
 pub mod model;
 pub mod msg;
 pub mod pane;
+pub mod path;
 pub mod reduce;
 pub mod row;
 pub mod settings;
