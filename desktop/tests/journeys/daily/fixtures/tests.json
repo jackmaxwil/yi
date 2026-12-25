@@ -1,5 +1,5 @@
 {
- "about": "⌘⇧T opens Tests on what the folder has; Run all runs it, and a failure shows its reason.",
+ "about": "⌘⇧T opens Tests on what the folder has; Run all runs it, a failure shows its reason, and Debug test brings the debugger.",
  "serve": [
   "--yolo"
  ],
@@ -65,6 +65,38 @@
     ],
     "keys": [
      "tests-9.run-failed"
+    ]
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "t",
+     "cmd": true,
+     "shift": true
+    },
+    {
+     "t": 7,
+     "type": "tap",
+     "key": "tests-9.test.src/calc.test.ts.adds"
+    },
+    {
+     "t": 8,
+     "type": "tap",
+     "key": "tests-9.debug"
+    },
+    {
+     "t": 12,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "The debugger has it",
+     "js-debug is not installed"
     ]
    }
   }

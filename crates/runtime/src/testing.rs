@@ -2,6 +2,7 @@
 //! of the host, so every app on the session sees one list and one run.
 
 mod book;
+mod one;
 mod read;
 mod runners;
 mod scan;
@@ -17,12 +18,13 @@ use std::time::{Duration, Instant};
 use yi_tools::jobs::{JobOwner, JobState, Outcome, registry, spawn_job};
 use yi_types::testing::{
     AcpTestsChanged, RunState, TEST_DETAILS, Test, TestPlace, TestProblem, TestRun, TestState,
-    TestsAsk, TestsOf,
+    TestsAsk, TestsOf, outline,
 };
 
 use book::{Book, Folder, Moved, OUTPUT, resolve};
+pub use one::Launch;
 use read::{Event, Reader};
-use runners::{Kind, NAMED, Pick};
+use runners::{Kind, NAMED, Pick, Unit};
 use scan::{Placed, Places, Scan, scan};
 
 /// How often a run's output is read and the apps are told what moved in it.
@@ -33,6 +35,8 @@ const LINE: usize = 16 << 20;
 const PASS: usize = 4 << 20;
 
 pub type Tell = Arc<dyn Fn(AcpTestsChanged) + Send + Sync>;
+/// Starts the session's debugger on one test.
+pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
@@ -41,7 +45,7 @@ fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The tests of the session `owner`, which tells its apps through `tell`.
-pub fn of(owner: JobOwner, home: &Path, tell: Tell) -> Arc<Bench> {
+pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> {
     let mut benches = locked(&BENCHES);
     let bench = benches.get_or_insert_default().entry(owner);
     Arc::clone(bench.or_insert_with(|| {
@@ -49,6 +53,7 @@ pub fn of(owner: JobOwner, home: &Path, tell: Tell) -> Arc<Bench> {
         Arc::new(Bench {
             home,
             tell,
+            start,
             book: Mutex::new(Book::new()),
         })
     }))
@@ -77,13 +82,25 @@ pub(crate) fn retire(owner: JobOwner) {
 pub struct Bench {
     home: PathBuf,
     tell: Tell,
+    start: Start,
     book: Mutex<Book>,
 }
 
 /// One program to run, for one of the scan's units.
 struct Step {
     unit: usize,
+    /// Whose words its output is read as.
+    reads: Kind,
     command: String,
+}
+
+/// What a press is for.
+#[derive(Clone, Copy)]
+enum Goal<'a> {
+    List,
+    Run(&'a TestsOf),
+    /// The test of a file's path and its own name.
+    Debug(&'a str, &'a str),
 }
 
 /// What an ask comes to: the programs, the tests they are of, and the runners not there.
@@ -93,23 +110,74 @@ struct Plan {
     problems: Vec<TestProblem>,
 }
 
-fn plan(
-    book: &Book,
-    scan: &Scan,
-    root: &Path,
-    of: Option<&TestsOf>,
-    dir: &Path,
-) -> Result<Plan, String> {
+/// An ask under way: what its thread needs to carry it to the end.
+struct Begun {
+    rev: u64,
+    scan: Scan,
+    steps: Vec<Step>,
+    dir: PathBuf,
+    stop: Arc<AtomicBool>,
+    at: Instant,
+}
+
+fn unknown(path: &str, name: &str) -> String {
+    format!("{path} has no test named {name}. Save the file first if you just wrote it.")
+}
+
+/// Why the runner of `unit` cannot be started, where it is not there.
+fn missing(unit: &Unit) -> Option<String> {
+    let install = unit.program.as_ref().err()?;
+    let place = match unit.dir.as_str() {
+        "" => String::new(),
+        dir => format!(" for {dir}"),
+    };
+    Some(format!(
+        "{} is not installed{place}. To install it: {install}",
+        unit.kind.name()
+    ))
+}
+
+/// What there is to build before the one test `name` of `path` runs under the debugger.
+fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Result<Plan, String> {
+    let pick = book.one(path, name).ok_or_else(|| unknown(path, name))?;
+    let unit = scan.unit_of.get(path).copied();
+    let unit = unit.and_then(|at| Some((at, scan.units.get(at)?)));
+    let (at, unit) = unit.ok_or_else(|| format!("Nothing says which file {name} is in."))?;
+    if let Some(why) = one::refused(unit.kind) {
+        return Err(why.to_owned());
+    }
+    if let Some(why) = missing(unit) {
+        return Err(why);
+    }
+    let cargo = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
+    let package = || Some(scan.marks(root).package(&pick.path)?.1);
+    let package = cargo
+        .then(|| pick.package.clone().or_else(package))
+        .flatten();
+    let step = |package: String| Step {
+        unit: at,
+        reads: Kind::Cargo,
+        command: one::listed(&package),
+    };
+    Ok(Plan {
+        steps: package.map(step).into_iter().collect(),
+        picked: Moved::default(),
+        problems: Vec::new(),
+    })
+}
+
+fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Result<Plan, String> {
+    let of = match goal {
+        Goal::List => None,
+        Goal::Run(of) => Some(of),
+        Goal::Debug(path, name) => return plan_one(book, scan, root, path, name),
+    };
     let marks = scan.marks(root);
     let picks = of.map(|of| book.picked(of)).unwrap_or_default();
     let all = matches!(of, None | Some(TestsOf::All));
     if picks.is_empty() && !all {
         return Err(match of {
-            Some(TestsOf::One { path, name }) => {
-                format!(
-                    "{path} has no test named {name}. Save the file first if you just wrote it."
-                )
-            }
+            Some(TestsOf::One { path, name }) => unknown(path, name),
             Some(TestsOf::File { path }) => format!("No tests found in {path}."),
             _ => "No test has failed.".to_owned(),
         });
@@ -141,16 +209,7 @@ fn plan(
         let Some(unit) = scan.units.get(at) else {
             continue;
         };
-        if let Err(install) = &unit.program {
-            let place = if unit.dir.is_empty() {
-                String::new()
-            } else {
-                format!(" for {}", unit.dir)
-            };
-            let text = format!(
-                "{} is not installed{place}. To install it: {install}",
-                unit.kind.name()
-            );
+        if let Some(text) = missing(unit) {
             problems.push(TestProblem { text, at: None });
             continue;
         }
@@ -168,7 +227,11 @@ fn plan(
         };
         if let Some(command) = command {
             runs.insert(at);
-            steps.push(Step { unit: at, command });
+            steps.push(Step {
+                unit: at,
+                reads: unit.kind,
+                command,
+            });
         }
     }
     if steps.is_empty() {
@@ -193,8 +256,17 @@ fn plan(
     })
 }
 
+/// An answer with nothing in it but how far the notices are.
+fn only(rev: u64) -> AcpTestsChanged {
+    AcpTestsChanged {
+        rev,
+        ..AcpTestsChanged::default()
+    }
+}
+
 impl Bench {
-    /// Answers one ask. Blocks while the folder is read, and never for a run.
+    /// Answers one ask. Blocks while the folder is read, never for a run, and for a test to debug
+    /// until its debugger has it: the answer is what tells the app that asked to show that.
     pub fn ask(self: &Arc<Self>, root: &Path, ask: &TestsAsk) -> Result<AcpTestsChanged, String> {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         match ask {
@@ -214,22 +286,70 @@ impl Bench {
                 {
                     stop.store(true, Ordering::SeqCst);
                 }
-                Ok(AcpTestsChanged {
-                    rev: book.rev,
-                    ..AcpTestsChanged::default()
-                })
+                Ok(only(book.rev))
             }
-            TestsAsk::List => self.begin(&root, None),
-            TestsAsk::Run(of) => self.begin(&root, Some(of)),
+            TestsAsk::List => self.go(root, Goal::List),
+            TestsAsk::Run(of) => self.go(root, Goal::Run(of)),
+            TestsAsk::Debug { path, name } => self.debug(&root, path, name),
         }
     }
 
-    /// Starts a run of `of`, or for none a list, once every reason not to is out of the way.
-    fn begin(
-        self: &Arc<Self>,
-        root: &Path,
-        of: Option<&TestsOf>,
-    ) -> Result<AcpTestsChanged, String> {
+    /// A run or a list, on a thread of its own.
+    fn go(self: &Arc<Self>, root: PathBuf, goal: Goal<'_>) -> Result<AcpTestsChanged, String> {
+        let begun = self.begin(&root, goal)?;
+        let (bench, rev) = (Arc::clone(self), begun.rev);
+        std::thread::spawn(move || {
+            let whole = bench.drive(&root, &begun);
+            bench.end(&begun, whole, None);
+        });
+        Ok(only(rev))
+    }
+
+    /// Builds the one test where it has to be built, and starts the debugger on it.
+    fn debug(&self, root: &Path, path: &str, name: &str) -> Result<AcpTestsChanged, String> {
+        let begun = self.begin(root, Goal::Debug(path, name))?;
+        let whole = self.drive(root, &begun);
+        let started = match whole {
+            true => self.launch(root, &begun.scan, path, name),
+            false => Err("Stopped before the debugger started.".to_owned()),
+        };
+        let started = started.and_then(|launch| (self.start)(launch));
+        let why = started.as_ref().err().cloned();
+        let why = why.unwrap_or_else(|| "The debugger has it".to_owned());
+        self.end(&begun, whole, Some(why));
+        started.map(|()| only(begun.rev))
+    }
+
+    fn launch(&self, root: &Path, scan: &Scan, path: &str, name: &str) -> Result<Launch, String> {
+        let (pick, built, own, line) = {
+            let book = locked(&self.book);
+            let broke = |run: &TestRun| run.problems.iter().any(|problem| problem.at.is_some());
+            if book.run.as_ref().is_some_and(broke) {
+                return Err(format!("{name} did not build, so it was not started."));
+            }
+            let tests = book.files.get(path).map(|file| &file.tests);
+            let test = tests.and_then(|tests| tests.iter().find(|test| test.name == name));
+            let line = test.map_or(0, |test| test.line);
+            let own = test.and_then(|test| test.of.clone());
+            let own = own.unwrap_or_else(|| name.to_owned());
+            (book.one(path, name), book.built(path, name), own, line)
+        };
+        let pick = pick.ok_or_else(|| unknown(path, name))?;
+        let unit = scan.unit_of.get(path).and_then(|at| scan.units.get(*at));
+        let unit = unit.ok_or_else(|| unknown(path, name))?;
+        let text = scan::text(root, path).ok_or_else(|| format!("{path} could not be read."))?;
+        let seen = outline(path, &text)
+            .into_iter()
+            .find(|test| test.name == own);
+        // A test only its runner named is held where its file begins.
+        let line = seen.map_or(line, |test| test.line).max(1);
+        let line = one::body(path, &text, line);
+        let line = u64::try_from(line).unwrap_or(u64::MAX);
+        one::launch(&scan.marks(root), unit, &pick, built, line)
+    }
+
+    /// Takes the one run there is for `goal`, once every reason not to is out of the way.
+    fn begin(&self, root: &Path, goal: Goal<'_>) -> Result<Begun, String> {
         const GOING: &str = "Tests are running. Stop them first.";
         if locked(&self.book).going() {
             return Err(GOING.to_owned());
@@ -242,7 +362,8 @@ impl Bench {
             return Err(GOING.to_owned());
         }
         book.take(root, &scan);
-        let plan = plan(&book, &scan, root, of, &dir.0)?;
+        book.unbuilt();
+        let plan = plan(&book, &scan, root, goal, &dir.0)?;
         let id = book.run.as_ref().map_or(1, |run| run.id.saturating_add(1));
         for (path, file) in &mut book.files {
             let Some(names) = plan.picked.get(path) else {
@@ -270,22 +391,22 @@ impl Bench {
         book.log.clear();
         book.run = Some(TestRun {
             id,
-            what: match of {
-                None => "the list".to_owned(),
-                Some(TestsOf::All) => "all tests".to_owned(),
-                Some(TestsOf::Failed) => "failed tests".to_owned(),
-                Some(TestsOf::File { path }) => path.clone(),
-                Some(TestsOf::One { name, .. }) => name.clone(),
+            what: match goal {
+                Goal::List => "the list".to_owned(),
+                Goal::Run(TestsOf::All) => "all tests".to_owned(),
+                Goal::Run(TestsOf::Failed) => "failed tests".to_owned(),
+                Goal::Run(TestsOf::File { path }) => path.clone(),
+                Goal::Run(TestsOf::One { name, .. }) => name.clone(),
+                Goal::Debug(_, name) => format!("debug {name}"),
             },
-            state: if of.is_some() {
-                RunState::Running
-            } else {
-                RunState::Listing
+            state: match goal {
+                Goal::Run(_) => RunState::Running,
+                Goal::List | Goal::Debug(..) => RunState::Listing,
             },
             problems: plan.problems,
-            unsaved: match of {
-                Some(_) => crate::draft::unsaved_under(&self.home, root),
-                None => Vec::new(),
+            unsaved: match goal {
+                Goal::List => Vec::new(),
+                _ => crate::draft::unsaved_under(&self.home, root),
             },
             ..TestRun::default()
         });
@@ -294,30 +415,39 @@ impl Bench {
         // Told under the lock, as every notice is, so they leave in the order they are counted.
         (self.tell)(news);
         drop(book);
-        let (bench, root) = (Arc::clone(self), root.to_path_buf());
-        std::thread::spawn(move || bench.drive(&root, &scan, &plan.steps, &at, &stop));
-        Ok(AcpTestsChanged {
+        Ok(Begun {
             rev,
-            ..AcpTestsChanged::default()
+            scan,
+            steps: plan.steps,
+            dir: at,
+            stop,
+            at: Instant::now(),
         })
     }
 
-    /// Runs the steps one after another, on a thread of its own, to the end or a stop.
-    fn drive(&self, root: &Path, scan: &Scan, steps: &[Step], dir: &Path, stop: &Arc<AtomicBool>) {
-        let begun = Instant::now();
+    /// Runs the steps one after another; false when a stop, or the end of the session, cut them.
+    fn drive(&self, root: &Path, begun: &Begun) -> bool {
+        let (scan, stop) = (&begun.scan, &begun.stop);
         let marks = scan.marks(root);
-        for step in steps {
+        for step in &begun.steps {
             let Some(unit) = scan.units.get(step.unit) else {
                 continue;
             };
-            let places = Places::new(scan, &marks, step.unit, unit);
-            let ended = self.step(root, &places, step, dir, stop, begun);
-            if stop.load(Ordering::SeqCst) || !ended {
-                stop.store(true, Ordering::SeqCst);
-                break;
+            let unit = Unit {
+                kind: step.reads,
+                ..unit.clone()
+            };
+            let places = Places::new(scan, &marks, step.unit, &unit);
+            if !self.step(root, &places, step, begun) || stop.load(Ordering::SeqCst) {
+                return false;
             }
         }
-        let stopped = stop.load(Ordering::SeqCst);
+        !stop.load(Ordering::SeqCst)
+    }
+
+    /// The run is over; `whole` when every step of it ran, `why` in place of a run's own reason.
+    fn end(&self, begun: &Begun, whole: bool, why: Option<String>) {
+        let stopped = !whole;
         let mut book = locked(&self.book);
         book.settle();
         let results = book.results;
@@ -328,13 +458,16 @@ impl Bench {
             } else {
                 RunState::Done
             };
-            run.ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
+            run.ms = u64::try_from(begun.at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let broke = run.problems.iter().any(|problem| problem.at.is_some());
-            run.why = (results == 0 && !stopped).then(|| match (lists, broke) {
+            let own = || match (lists, broke) {
                 (_, true) => "The tests did not build".to_owned(),
                 (true, false) => "No runner gave a list".to_owned(),
                 (false, false) => "No test ran".to_owned(),
-            });
+            };
+            run.why = (!stopped)
+                .then(|| why.or_else(|| (results == 0).then(own)))
+                .flatten();
         }
         book.stop = None;
         let news = book.news();
@@ -342,15 +475,8 @@ impl Bench {
     }
 
     /// One runner from its start to its end; false when something else ended it.
-    fn step(
-        &self,
-        root: &Path,
-        places: &Places,
-        step: &Step,
-        dir: &Path,
-        stop: &Arc<AtomicBool>,
-        begun: Instant,
-    ) -> bool {
+    fn step(&self, root: &Path, places: &Places, step: &Step, begun: &Begun) -> bool {
+        let (dir, stop, begun) = (&begun.dir, &begun.stop, begun.at);
         let unit = &places.unit;
         let output = dir.join(OUTPUT);
         if let Some(run) = &mut locked(&self.book).run {

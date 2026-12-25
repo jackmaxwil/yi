@@ -27,7 +27,7 @@ pub const TEST_PROBLEMS: usize = 200;
 /// Tests a project's list holds.
 pub const TESTS_LISTED: usize = 20_000;
 
-/// `_yi/tests` params. Only `list` and `run` start anything of the project's.
+/// `_yi/tests` params. Only `list`, `run` and `debug` start anything of the project's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestsParams {
@@ -47,6 +47,12 @@ pub enum TestsAsk {
     /// Ends run `run` and every process it started; a run already over is left as it is.
     Stop {
         run: u64,
+    },
+    /// Builds the one test and starts the session's debugger on it, held at its first line. Not
+    /// answered until the debugger has it, or with why it does not.
+    Debug {
+        path: String,
+        name: String,
     },
 }
 
@@ -327,6 +333,8 @@ pub struct Bench {
     synced: bool,
     due: bool,
     asks: u64,
+    /// Tests this app asked for that a debugger has taken.
+    debugs: u64,
     out: BTreeMap<u64, TestsAsk>,
     pressed: VecDeque<TestsAsk>,
     runners: Vec<TestRunner>,
@@ -413,7 +421,7 @@ impl Bench {
                 self.said = None;
                 self.rebuild();
             }
-            Ok(_) => {}
+            Ok(_) => self.debugs += u64::from(matches!(asked, TestsAsk::Debug { .. })),
             Err(why) => {
                 // A list the host cannot give is asked for by the next press, not in a loop.
                 self.wanted &= asked != TestsAsk::Open;
@@ -493,6 +501,12 @@ impl Bench {
     #[must_use]
     pub fn cut(&self) -> &[String] {
         &self.cut
+    }
+
+    /// Moves as the debugger takes a test this app asked for: what shows it may come to the front.
+    #[must_use]
+    pub fn debugs(&self) -> u64 {
+        self.debugs
     }
 
     /// Why the last press or the list came to nothing.
@@ -588,6 +602,18 @@ impl Bench {
             }
             _ => None,
         }
+    }
+
+    /// The ask that debugs the test of a row; none for one of Go's, or one in no known file, which
+    /// no debugger of Yi's takes.
+    #[must_use]
+    pub fn debug(&self, row: Row) -> Option<TestsAsk> {
+        let (file, test) = self.test(row)?;
+        let taken = !file.loose && !file.path.ends_with(".go");
+        taken.then(|| TestsAsk::Debug {
+            path: file.path.clone(),
+            name: test.name.clone(),
+        })
     }
 
     #[must_use]
@@ -703,18 +729,13 @@ impl Bench {
         let took = took(run.ms);
         let quiet = self.counts.passed == 0 && self.counts.failed == 0;
         match &run.state {
-            RunState::Listing => "Asking for the list…".to_owned(),
             // Before the first result a runner is building, and its own last line says what.
-            RunState::Running if quiet => {
-                let last = run
-                    .log
-                    .lines()
-                    .rev()
-                    .map(str::trim)
-                    .find(|row| !row.is_empty());
+            RunState::Running if !quiet => counts,
+            RunState::Running | RunState::Listing => {
+                let mut rows = run.log.lines().rev().map(str::trim);
+                let last = rows.find(|row| !row.is_empty());
                 last.unwrap_or("Starting…").to_owned()
             }
-            RunState::Running => counts,
             RunState::Stopped if counts.is_empty() => "Stopped".to_owned(),
             RunState::Stopped => format!("Stopped · {counts}"),
             RunState::Done | RunState::Other(_) => match (&run.why, counts.is_empty()) {

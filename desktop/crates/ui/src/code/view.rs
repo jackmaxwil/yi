@@ -501,7 +501,7 @@ impl CodeView {
             let press = row()
                 .key(format!("{key}.test"))
                 .role("button")
-                .label("Run this test")
+                .label(sign.label())
                 .absolute(g.test_x, 0.0)
                 .size((g.marks_w - g.test_x).max(SIGN), g.line_h)
                 .center()

@@ -240,6 +240,32 @@ impl Book {
         picks
     }
 
+    /// The one test `path` and `name` are of, as a command takes it.
+    pub(super) fn one(&self, path: &str, name: &str) -> Option<Pick> {
+        let of = TestsOf::One {
+            path: path.to_owned(),
+            name: name.to_owned(),
+        };
+        self.picked(&of).pop().map(|(_, pick)| pick)
+    }
+
+    /// The program the test was built into and its name there; its first case's, where it has them.
+    pub(super) fn built(&self, path: &str, name: &str) -> Option<(String, String)> {
+        let tests = self.files.get(path)?.tests.iter();
+        let mut named = tests.filter(|test| test.name == name || test.of.as_deref() == Some(name));
+        named.find_map(|test| {
+            let known = self.known.get(&(path.to_owned(), test.name.clone()))?;
+            Some((known.program.clone()?, known.full.clone()?))
+        })
+    }
+
+    /// Forgets the programs of an earlier build, which this one may leave a test out of.
+    pub(super) fn unbuilt(&mut self) {
+        self.known
+            .values_mut()
+            .for_each(|known| known.program = None);
+    }
+
     /// Puts what a runner said of a test in its row. A finished result of this run stays unless the
     /// runner itself says another.
     pub(super) fn put(
@@ -262,6 +288,7 @@ impl Book {
         let known = self.known.entry(key.clone()).or_default();
         if at.known.full.is_some() {
             (known.full, known.package) = (at.known.full, at.known.package);
+            known.program = at.known.program;
         }
         let mut test = held.cloned().unwrap_or(at.test);
         let Some(state) = state else {

@@ -19,6 +19,8 @@ pub(super) enum Suite {
     Binary {
         package: Option<String>,
         binary: String,
+        /// The program itself, where that is said too.
+        program: Option<String>,
     },
 }
 
@@ -211,12 +213,13 @@ impl Reader {
         {
             self.failed(out);
             // `target/debug/deps/alpha_one-52c6abafa4f7dde8`
-            let program = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            let binary = program.rsplit_once('-').map_or(program, |(name, _)| name);
+            let last = file.rsplit(['/', '\\']).next().unwrap_or(file);
+            let binary = last.rsplit_once('-').map_or(last, |(name, _)| name);
             let library = what.starts_with("unittests src/lib.rs");
             self.binary = Some(Suite::Binary {
                 package: library.then(|| binary.to_owned()),
                 binary: binary.to_owned(),
+                program: Some(file.to_owned()),
             });
             return false;
         }
@@ -225,6 +228,7 @@ impl Reader {
             self.binary = Some(Suite::Binary {
                 package: Some(package.to_owned()),
                 binary: "doc tests".to_owned(),
+                program: None,
             });
             return false;
         }
@@ -392,6 +396,7 @@ fn nextest(line: &str, out: &mut Vec<Event>) -> bool {
             let suite_of = Suite::Binary {
                 package: text("package-name"),
                 binary: text("binary-name").unwrap_or_default(),
+                program: None,
             };
             let names = suite.get("testcases").and_then(Value::as_object);
             out.extend(
@@ -427,6 +432,7 @@ fn nextest(line: &str, out: &mut Vec<Event>) -> bool {
         suite: Suite::Binary {
             package: Some(package.to_owned()),
             binary: binary.to_owned(),
+            program: None,
         },
         name: tried.map_or(name, |(name, _)| name).to_owned(),
     };

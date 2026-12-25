@@ -744,7 +744,7 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
 }
 
 /// Dies with a phone that runs the host's tests before a press, cannot show why one failed, put it
-/// on a message, or stop a run with every process it began.
+/// on a message, stop a run with every process it began, or hand a test to the debugger.
 #[test]
 #[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
 fn the_hosts_tests_run_from_the_phone_and_stop_when_it_says() -> Check {
@@ -786,6 +786,14 @@ fn the_hosts_tests_run_from_the_phone_and_stop_when_it_says() -> Check {
     let count = std::fs::metadata(&beats)?.len();
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(std::fs::metadata(&beats)?.len(), count, "it runs on");
+    phone.press(".debug")?;
+    phone.until("the debugger names what is missing", |_, model| {
+        debugged(model).is_some_and(|state| state.status == DebugStatus::Missing)
+    })?;
+    phone.until("its pane is in front", |win, model| {
+        let front = model.grid.fills(win.window);
+        front.and_then(|pane| model.grid.kind(pane)) == Some(PaneKind::Debugger)
+    })?;
     Ok(())
 }
 

@@ -1,8 +1,8 @@
 //! The one client side of a folder's tests, fed the frames a host sends, and the tests read off
 //! a file's own text.
 use yi_types::testing::{
-    AcpTestsChanged, Bench, Row, Test, TestFile, TestPlace, TestRun, TestState, TestsAsk, TestsOf,
-    outline, refusal, took,
+    AcpTestsChanged, Bench, Row, RunState, Test, TestFile, TestPlace, TestRun, TestState, TestsAsk,
+    TestsOf, outline, refusal, took,
 };
 
 const ONE: &str = "src/été.rs";
@@ -101,6 +101,37 @@ fn a_press_goes_out_once_and_only_a_stop_during_a_run() {
     assert!(bench.press(TestsAsk::Stop { run: 1 }));
     let stop = bench.ask("s").map(|(_, params)| params.ask);
     assert_eq!(stop, Some(TestsAsk::Stop { run: 1 }));
+}
+
+/// Dies with the debugger brought forward for a press it refused, for another app's, or never;
+/// or with a build before it whose last line does not show.
+#[test]
+fn only_a_test_the_debugger_took_counts_as_debugged() {
+    let mut bench = opened();
+    bench.go(ONE, "tests::takes");
+    let row = bench.picked().map(|(_, row)| row).unwrap();
+    let debug = bench.debug(row).unwrap();
+    let (path, name) = (ONE.to_owned(), "tests::takes".to_owned());
+    assert_eq!(debug, TestsAsk::Debug { path, name });
+    let mut press = |answer: Result<AcpTestsChanged, String>| {
+        assert!(bench.press(debug.clone()));
+        let (ask, _) = bench.ask("s").unwrap();
+        bench.answered(ask, answer);
+        bench.debugs()
+    };
+    assert_eq!(press(Err("no debugger".to_owned())), 0);
+    assert_eq!(press(Ok(AcpTestsChanged::default())), 1);
+    let building = |rev, log: &str| {
+        let mut news = moved(rev, TestState::Idle);
+        let run = news.run.as_mut().unwrap();
+        (run.state, run.log) = (RunState::Listing, log.to_owned());
+        news
+    };
+    bench.changed(building(4, ""));
+    assert_eq!(bench.headline(), "Starting…");
+    bench.changed(building(5, "\n   Compiling été v0.1.0\n\n"));
+    assert_eq!(bench.headline(), "Compiling été v0.1.0");
+    assert_eq!(bench.debugs(), 1);
 }
 
 /// Dies with a run begun by itself after the connection came back, or an answer to an ask of the

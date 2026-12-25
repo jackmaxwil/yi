@@ -6,7 +6,7 @@ pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
-use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, row, spacer, text};
+use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, spacer, text};
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
@@ -17,7 +17,7 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::{Bench, Row, RunState, TestPlace, TestsAct, TestsAsk, TestsOf};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::grid_view::view::{focused, preview_file};
+use yd_ui::grid_view::view::{focused, narrow, preview_file, show_pane};
 use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::shown;
@@ -26,6 +26,7 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour, white};
 use yd_ui::theme::scale::{RADIUS_BUTTON, SOFT, code_line, touch, zoom};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
+use crate::compact;
 use crate::copy::empty::{SERVER, down, threadless};
 
 pub const DEF: PaneDef = PaneDef {
@@ -44,6 +45,8 @@ pub const DEF: PaneDef = PaneDef {
 pub struct State {
     /// What the last press said, until the next one.
     note: Option<String>,
+    /// How many tests its debugger had taken when a press here asked for one more.
+    debugs: Option<u64>,
 }
 
 pub(super) fn bench_of(hub: &Hub, pane: PaneId) -> Option<&Bench> {
@@ -66,6 +69,40 @@ pub(super) fn act(win: &mut Win, pane: PaneId, act: TestsAct) {
         note(win, pane, None);
         dispatch(win, Msg::Tests(thread, act));
     }
+}
+
+/// Runs a test under the debugger, whose pane comes to the front once it has the test: a Rust
+/// test is built first, and this pane says how that goes.
+fn debug(win: &mut Win, pane: PaneId, ask: TestsAsk) {
+    let had = win.hub.try_borrow().ok();
+    let had = had.and_then(|hub| Some(bench_of(&hub, pane)?.debugs()));
+    act(win, pane, TestsAct::Press(ask));
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(state) = hub.panes.get_mut::<State>(Some(pane))
+    {
+        state.debugs = had;
+    }
+}
+
+/// Brings the debugger to the front as it is first laid out: the view itself cannot.
+fn debugged(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
+    let (id, had) = (pane.pane, pane.state::<State>()?.debugs?);
+    let shows = el().key(format!("{key}.debugged.{}", bench.debugs()));
+    let shows = shows
+        .size(0.0, 0.0)
+        .on_layout_tx(move |win: &mut Win, _, tx: &mut Tx| {
+            let narrow = win.hub.try_borrow_mut().is_ok_and(|mut hub| {
+                if let Some(state) = hub.panes.get_mut::<State>(Some(id)) {
+                    state.debugs = None;
+                }
+                narrow::of(&hub, win.window).is_some()
+            });
+            match narrow {
+                true => compact::show(win, tx, PaneKind::Debugger),
+                false => _ = show_pane(win, tx, PaneKind::Debugger),
+            }
+        });
+    (bench.debugs() != had).then_some(shows)
 }
 
 /// Asks for the list the first time the tests of `thread` are on screen.
@@ -189,6 +226,7 @@ fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
         .child(standing(pane, &key, bench))
         .child(rows::list(pane, &key, bench))
         .children(told(pane, &key, bench))
+        .children(debugged(pane, &key, bench))
         .children(thread)
 }
 
@@ -211,7 +249,8 @@ fn presses(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
         .px(8.0)
         .py(6.0)
         .gap(6.0)
-        .center_y();
+        .center_y()
+        .flex_wrap();
     // With no server a press would start nothing, so none is offered.
     if down(pane).is_some() {
         return strip.h(0.0).py(0.0);
@@ -335,6 +374,13 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
             .key(format!("{key}.again"))
             .on_press(move |win: &mut Win| act(win, id, again.clone()))
     });
+    let debugs = (row_picked.and_then(|row| bench.debug(row)))
+        .filter(|_| !bench.going() && down(pane).is_none());
+    let debugs = debugs.map(|ask| {
+        button(tokens, Button::Plain, "Debug test", None)
+            .key(format!("{key}.debug"))
+            .on_press(move |win: &mut Win| debug(win, id, ask.clone()))
+    });
     let chat = (test.is_some() || problem.is_some()).then(|| {
         button(tokens, Button::Plain, "Add to chat", None)
             .key(format!("{key}.add"))
@@ -348,10 +394,12 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         .py(5.0)
         .gap(6.0)
         .center_y()
+        .flex_wrap()
         .child(title.truncate().min_w(0.0).shrink())
         .child(spacer())
         .children(place)
         .children(again)
+        .children(debugs)
         .children(chat);
     let note = pane.state::<State>().and_then(|state| state.note.clone());
     let note = note.map(|note| {

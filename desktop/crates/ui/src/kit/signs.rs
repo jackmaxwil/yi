@@ -41,6 +41,18 @@ impl Sign {
         }
     }
 
+    /// What a press does, and how the test stands for one who hears the file and sees no colour.
+    pub fn label(self) -> &'static str {
+        match self {
+            Sign::Run => "Run this test",
+            Sign::Queued => "Run this test, queued",
+            Sign::Running => "Run this test, running",
+            Sign::Passed => "Run this test, passed",
+            Sign::Failed => "Run this test, failed",
+            Sign::Skipped => "Run this test, skipped",
+        }
+    }
+
     pub fn icon(self) -> &'static Icon {
         match self {
             Sign::Run => &PLAY,

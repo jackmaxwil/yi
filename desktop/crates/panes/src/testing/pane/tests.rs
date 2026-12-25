@@ -7,11 +7,14 @@ use std::rc::Rc;
 use rune::{Cx, El, Env, Runtime, col};
 use yd_core::address::attach::MAX_ATTACHED;
 use yd_core::command::run::shown_path;
+use yd_core::grid::step::GridMsg;
 use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
-use yd_core::reduce::benches::{Test, TestState, TestsAsk, TestsOf};
+use yd_core::reduce::benches::{
+    AcpTestsChanged, RunState, Test, TestFile, TestState, TestsAsk, TestsOf,
+};
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
@@ -165,6 +168,64 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     Ok(())
 }
 
+/// Dies with Debug test running the test beside others or not at all, the debugger left for the
+/// person to find, or one that comes to the front with no press here.
+#[test]
+fn a_debugged_test_brings_the_debugger_to_the_front_once() -> Check {
+    let mut desk = Desk::open(|hub| {
+        let (window, saved) = (WindowId(0), "chat");
+        step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
+        failed(hub)
+    })?;
+    let shown = |desk: &Desk| -> Result<usize, Box<dyn Error>> {
+        let hub = desk.rt.state.hub.try_borrow()?;
+        let panes = hub.model.grid.panes.iter();
+        Ok(panes.filter(|pane| pane.kind == PaneKind::Debugger).count())
+    };
+    desk.tap("tests-0.debug")?;
+    let (path, name) = (LIMIT.to_owned(), "tests::refuses_past_it".to_owned());
+    assert_eq!(desk.host.asked, [TestsAsk::Debug { path, name }]);
+    assert_eq!(shown(&desk)?, 1);
+    let state = |desk: &Desk| -> Result<Option<super::State>, Box<dyn Error>> {
+        let hub = desk.rt.state.hub.try_borrow()?;
+        Ok(hub.panes.get::<super::State>(Some(SCENE_PANE)).cloned())
+    };
+    assert_eq!(state(&desk)?.ok_or("no state")?.debugs, None);
+    Ok(())
+}
+
+/// Dies with Debug test offered for a test no debugger takes, or in the middle of a run.
+#[test]
+fn debugging_is_offered_only_where_a_debugger_takes_it() -> Check {
+    let mut desk = Desk::open(|hub| {
+        let mut host = failed(hub);
+        let go = TestFile {
+            path: "go/calc_test.go".to_owned(),
+            tests: vec![Test {
+                name: "TestAdd".to_owned(),
+                line: 3,
+                ..Test::default()
+            }],
+            ..TestFile::default()
+        };
+        let files = vec![go];
+        let news = AcpTestsChanged {
+            files,
+            ..AcpTestsChanged::default()
+        };
+        host.tell(&mut hub.model, news);
+        host
+    })?;
+    assert!(desk.rect("tests-0.debug").is_some());
+    desk.told(|host, hub| host.runs(&mut hub.model, RunState::Running))?;
+    assert!(desk.rect("tests-0.debug").is_none(), "during a run");
+    desk.told(|host, hub| host.runs(&mut hub.model, RunState::Done))?;
+    desk.tap(&at("go/calc_test.go", "TestAdd"))?;
+    assert!(desk.rect("tests-0.again").is_some());
+    assert!(desk.rect("tests-0.debug").is_none(), "for a Go test");
+    Ok(())
+}
+
 /// Dies with a test put on the message without its reason, twice, or sent with no press of Send.
 #[test]
 fn a_failed_test_waits_in_the_chat_box_with_what_it_said() -> Check {
@@ -238,10 +299,31 @@ fn a_phones_presses_each_fit_a_finger() -> Check {
         "tests-0.run-all",
         "tests-0.run-failed",
         "tests-0.add",
+        "tests-0.debug",
         sign.as_str(),
     ] {
         let [_, _, w, h] = desk.rect(key).ok_or(key)?;
         assert!(w * k >= 43.9 && h * k >= 43.9, "{key} is {w}x{h}");
+    }
+    Ok(())
+}
+
+/// Dies with a press out of sight past the edge of a pane a grid made narrow.
+#[test]
+fn a_narrow_pane_keeps_every_press_inside_it() -> Check {
+    let desk = Desk::sized(PaneKind::Tests, (200.0, 620.0), failed)?;
+    for name in [
+        "run-all",
+        "run-failed",
+        "list",
+        "only",
+        "place",
+        "again",
+        "debug",
+        "add",
+    ] {
+        let [x, _, w, _] = desk.rect(&format!("tests-0.{name}")).ok_or(name)?;
+        assert!(x >= 0.0 && x + w <= 200.0, "{name} is {w} wide at {x}");
     }
     Ok(())
 }
@@ -279,9 +361,13 @@ fn a_sign_beside_a_test_in_its_file_runs_that_one() -> Check {
         run: 2,
         ..Test::default()
     };
+    let reads = |desk: &Desk| {
+        let all = desk.rt.elements();
+        let sign = (all.iter()).find(|e| !e.exiting && e.key.as_ref() == Some(&signs[1]));
+        sign.and_then(|sign| sign.label.clone())
+    };
+    assert_ne!(reads(&desk).as_deref(), Some("Run this test, passed"));
     desk.told(|host, hub| host.tell(&mut hub.model, moved(&path, vec![passed])))?;
-    let hub = desk.rt.state.hub.try_borrow()?;
-    let bench = super::bench_of(&hub, SCENE_PANE).ok_or("no tests")?;
-    assert!(!bench.any_failed());
+    assert_eq!(reads(&desk).as_deref(), Some("Run this test, passed"));
     Ok(())
 }

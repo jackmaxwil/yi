@@ -4,14 +4,16 @@
 use std::sync::Arc;
 
 use serde_json::Value;
-use yi_runtime::testing::of;
+use yi_runtime::debug::{Place, of as debugger};
+use yi_runtime::testing::{Launch, of};
 use yi_types::testing::{AcpTestsChanged, TestsParams};
 
-use crate::update::{tests_changed, update_notification};
+use crate::update::{debug_changed, tests_changed, update_notification};
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
 impl AcpState {
-    /// Answered from a blocking task: the folder is read for its tests before a run begins.
+    /// Answered from a blocking task: the folder is read for its tests before a run begins, and a
+    /// test to debug is built.
     pub(crate) fn tests(
         &mut self,
         request: Value,
@@ -32,12 +34,28 @@ impl AcpState {
             Err(error) => return Some(Err((INVALID_PARAMS, format!("_yi/tests: {error}")))),
         };
         let (tells, session) = (Arc::clone(&self.sink), asked.session_id);
+        let (told, debugged) = (Arc::clone(&tells), session.clone());
         let tell = Arc::new(move |changed: AcpTestsChanged| {
             tells(&update_notification(&session, tests_changed(changed)));
         });
+        let place = Place {
+            home: self.home.clone(),
+            root: root.clone(),
+            project: self.cwd.clone(),
+        };
+        let start = Arc::new(move |Launch { argv, cwd, stop }: Launch| {
+            let (tells, session) = (Arc::clone(&told), debugged.clone());
+            let tell = Arc::new(move |changed| {
+                tells(&update_notification(&session, debug_changed(changed)));
+            });
+            let debugger = debugger(owner, place.clone(), tell);
+            debugger
+                .command(&argv, Some(cwd), stop)
+                .map(|_told_to_every_app| ())
+        });
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         tokio::task::spawn_blocking(move || {
-            let stands = of(owner, &home, tell).ask(&root, &asked.ask);
+            let stands = of(owner, &home, tell, start).ask(&root, &asked.ask);
             let answer = stands
                 .and_then(|stands| serde_json::to_value(stands).map_err(|error| error.to_string()));
             crate::respond(&sink, request, answer.map_err(|why| (INTERNAL_ERROR, why)));

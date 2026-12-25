@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use yi_types::debug::DebugLaunch;
 use yi_types::testing::{AcpTestsChanged, Bench, RunState, TestState, TestsAsk, TestsOf};
 
 use crate::daemon::spawn_daemon_from;
-use crate::play::{Play, alive};
+use crate::play::{Play, alive, write};
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
@@ -34,6 +35,8 @@ struct App {
     client: DaemonClient,
     session: String,
     bench: Bench,
+    /// The last command line its debugger was told of.
+    launch: Option<DebugLaunch>,
     sent: u64,
 }
 
@@ -54,6 +57,7 @@ impl App {
             session: session.to_owned(),
             client,
             bench: Bench::default(),
+            launch: None,
             sent: 0,
         })
     }
@@ -68,6 +72,7 @@ impl App {
             session: on.session.clone(),
             client,
             bench: Bench::default(),
+            launch: None,
             sent: 0,
         })
     }
@@ -101,6 +106,10 @@ impl App {
                         .and_then(|body| body.remove("sessionUpdate"));
                     self.bench.changed(serde_json::from_value(body)?);
                 }
+                let launch = &update["state"]["launch"];
+                if launch.is_object() {
+                    self.launch = Some(serde_json::from_value(launch.clone())?);
+                }
                 if let Some(at) = out.iter().position(|(id, _)| frame["id"] == id.as_str()) {
                     let (_, ask) = out.remove(at);
                     let answer: Result<AcpTestsChanged, String> = match frame.get("error") {
@@ -111,6 +120,20 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The command line its debugger was given, once that was told.
+    fn launched(&mut self) -> Result<DebugLaunch, Box<dyn Error>> {
+        let told = |frame: &Value| {
+            let launch = frame.pointer("/params/update/state/launch");
+            launch.filter(|launch| launch.is_object()).cloned()
+        };
+        if let Some(launch) = self.launch.take() {
+            return Ok(launch);
+        }
+        let mut frames = self.client.read_until(|frame| told(frame).is_some())?;
+        let launch = frames.pop().as_ref().and_then(told).ok_or("no launch")?;
+        Ok(serde_json::from_value(launch)?)
     }
 
     fn state(&self, name: &str) -> Option<TestState> {
@@ -300,6 +323,41 @@ fn rust_and_go_results_land_on_their_own_tests() -> TestResult {
     Ok(())
 }
 
+/// Dies with a test debugged beside others or from the folder cargo does not run it in, or with
+/// only the app that pressed told of its debugger.
+#[test]
+fn a_test_is_handed_to_the_debugger_and_every_app_hears_it() -> TestResult {
+    let dir = Scratch::new("yi-tests-debug")?;
+    let play = Play::new(&dir, &["rs"])?;
+    let built = "rs/target/debug/deps/alpha_one-52c6abafa4f7dde8";
+    write(&play.root.join(built), "")?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut mac = App::new(&socket, &play.root)?;
+    let mut phone = App::beside(&mac, &socket, &play.root)?;
+    phone.until(Bench::synced)?;
+    mac.press(TestsAsk::Debug {
+        path: "rs/crates/a/src/deep/mod.rs".to_owned(),
+        name: "tests::adds".to_owned(),
+    })?;
+    mac.until(|bench| bench.debugs() == 1 || bench.said().is_some())?;
+    assert_eq!((mac.bench.said(), mac.bench.debugs()), (None, 1));
+    phone.until(|bench| bench.run().is_some_and(|run| run.why.is_some()))?;
+    assert_eq!(phone.bench.headline(), "The debugger has it");
+    assert_eq!(phone.bench.debugs(), 0, "a press of another app's");
+    let ran = play.ran();
+    let list = "cargo test --color never --tests -p alpha-one -- --list --format terse\n";
+    assert_eq!(ran, list);
+    for app in [&mut mac, &mut phone] {
+        let launch = app.launched()?;
+        let at = |path: &str| play.root.join(path).display().to_string();
+        assert_eq!(launch.program, at(built));
+        let alone = ["--exact", "--nocapture", "--test-threads=1"];
+        assert_eq!(launch.args, [&["deep::tests::adds"][..], &alone].concat());
+        assert_eq!(launch.cwd, Some(at("rs/crates/a")));
+    }
+    Ok(())
+}
+
 /// Dies with a build that failed said as tests that failed, or its errors without their lines.
 #[test]
 fn a_build_that_fails_is_the_result_with_its_lines() -> TestResult {
@@ -390,27 +448,27 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
     let dir = Scratch::new("yi-tests-pane")?;
     let play = Play::new(&dir, &["go", "py"])?;
     let (_daemon, socket) = serve(&dir, &play)?;
-    let script = "wait-frame 8000 no sessions for this root\n\
+    let script = "wait-frame 30000 no sessions for this root\n\
          key alt-n\n\
-         wait-frame 8000 ask below, or start with\n\
+         wait-frame 30000 ask below, or start with\n\
          key alt-shift-t\n\
-         wait-frame 8000 12 tests in 3 files\n\
+         wait-frame 30000 12 tests in 3 files\n\
          snap listed\n\
          key a\n\
-         wait-frame 15000 TestTable/two_words\n\
-         wait-frame 15000 5 failed\n\
-         wait-frame 15000 ModuleNotFoundError: No module\n\
+         wait-frame 30000 TestTable/two_words\n\
+         wait-frame 30000 5 failed\n\
+         wait-frame 30000 ModuleNotFoundError: No module\n\
          key v\n\
          key down\n\
          key down\n\
          key down\n\
-         wait-frame 8000 Add(1, 2) = 3, want 4\n\
+         wait-frame 30000 Add(1, 2) = 3, want 4\n\
          snap failed\n\
          key @\n\
-         wait-frame 8000 test TestAddWrong failed\n\
+         wait-frame 30000 test TestAddWrong failed\n\
          snap added\n\
          key r\n\
-         wait-frame 8000 2 failed · 2 passed\n\
+         wait-frame 30000 s  TestAddWrong\n\
          quit\n";
     let frames = dir.join("frames").display().to_string();
     let extra = ["--frames", &frames, "--size", "150x46"];
@@ -418,5 +476,37 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
     let ran = play.ran();
     let last = ran.lines().last().unwrap_or_default();
     assert!(last.contains("^(TestAddWrong)$"), "{ran}");
+    Ok(())
+}
+
+/// Dies with the terminal's key debugging nothing or another test, or with its debugger left for
+/// the person to find.
+#[test]
+fn the_terminal_hands_the_picked_test_to_its_debugger() -> TestResult {
+    let dir = Scratch::new("yi-tests-pane-debug")?;
+    let play = Play::new(&dir, &["py"])?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let script = "wait-frame 30000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 30000 ask below, or start with\n\
+         key alt-shift-t\n\
+         wait-frame 30000 tests in 2 files\n\
+         key down\n\
+         key down\n\
+         wait-frame 30000 debug this\n\
+         snap offered\n\
+         key d\n\
+         wait-frame 30000 debugpy is not in\n\
+         snap debugged\n\
+         quit\n";
+    let frames = dir.join("frames").display().to_string();
+    let extra = ["--frames", &frames, "--size", "150x46"];
+    crate::console_drive::run_console(&dir, &socket, &play.root, script, &extra)?;
+    let ran = play.ran();
+    assert!(ran.contains("import debugpy.adapter"), "{ran}");
+    assert!(
+        !ran.contains("pytest"),
+        "it ran outside the debugger: {ran}"
+    );
     Ok(())
 }

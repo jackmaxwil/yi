@@ -14,6 +14,7 @@ use yi_types::testing::{
 };
 
 use super::{App, Outbound, RequestKind};
+use crate::debugger::Debugger;
 use crate::layout::PaneId;
 use crate::model::{Editor, PaneContent, SessionId};
 use crate::tests_view::{Act, Spot, TestsPane, asked};
@@ -83,23 +84,15 @@ impl App {
         let session = self.tested_session();
         let panes = self.state.tab().map(|tab| tab.layout.pane_ids());
         let open = (panes.into_iter().flatten()).find(|id| self.tests_of(*id).is_some());
-        if let Some(pane) = open {
-            self.focus_pane(pane);
-        } else {
-            let Some(session) = session else {
-                return self.note("start a chat in a folder to run its tests");
-            };
+        let blank = session.map(|session| {
             let root = self.folder_of(&session).unwrap_or_default();
-            let home = self.state.focused_pane_id();
-            self.split_share(Direction::Horizontal, 0.5);
-            let opened = self.state.focused_pane_id().filter(|id| Some(*id) != home);
-            let Some(pane) = opened.and_then(|id| self.state.panes.get_mut(&id)) else {
-                return;
-            };
             let tests = TestsPane::new(session, root.display().to_string());
-            pane.content = PaneContent::Tests(Box::new(tests));
+            PaneContent::Tests(Box::new(tests))
+        });
+        if open.is_none() && blank.is_none() {
+            return self.note("start a chat in a folder to run its tests");
         }
-        self.state.focus_panes();
+        self.show_beside(open, blank);
         if let Some(pane) = self.state.focused_pane_id()
             && let Some((_, bench)) = self.tests_of(pane)
         {
@@ -108,7 +101,43 @@ impl App {
                 bench.go(&path, &name);
             }
         }
+    }
+
+    /// The pane `open` takes the keys, or a new one with `content` does, beside the focused pane.
+    fn show_beside(&mut self, open: Option<PaneId>, content: Option<PaneContent>) {
+        let home = self.state.focused_pane_id();
+        match open {
+            Some(pane) => self.focus_pane(pane),
+            None => self.split_share(Direction::Horizontal, 0.5),
+        }
+        let made = self.state.focused_pane_id().filter(|id| Some(*id) != home);
+        let made = made.filter(|_| open.is_none());
+        if let (Some(id), Some(content)) = (made, content)
+            && let Some(pane) = self.state.panes.get_mut(&id)
+        {
+            pane.content = content;
+        }
+        self.state.focus_panes();
         self.dirty = true;
+    }
+
+    /// The debugger has the test asked for here: its pane takes the keys, unless the person went
+    /// on to something else while the test was built.
+    fn show_debugger(&mut self, session: &SessionId) {
+        let here = self.state.focused_pane().map(|pane| &pane.content);
+        let waits = matches!(here, Some(PaneContent::Tests(tests)) if tests.session == *session);
+        if !waits {
+            let said = "the debugger has the test · ⌥d shows it".to_owned();
+            self.flash = Some((said, self.clock.now()));
+            return;
+        }
+        let ids = self.state.tab().map(|tab| tab.layout.pane_ids());
+        let open = ids.into_iter().flatten().find(|id| {
+            let content = self.state.panes.get(id).map(|pane| &pane.content);
+            matches!(content, Some(PaneContent::Debugger(pane)) if pane.session == *session)
+        });
+        let blank = PaneContent::Debugger(Box::new(Debugger::new(session.clone())));
+        self.show_beside(open, Some(blank));
     }
 
     pub(super) fn tests_key(&mut self, key: KeyEvent) {
@@ -299,6 +328,7 @@ impl App {
             return;
         };
         self.dirty = true;
+        let had = bench.debugs();
         match reply.get("error") {
             Some(error) if error.get("code").and_then(Value::as_i64) == Some(BUSY) => {
                 bench.unanswered(ask);
@@ -311,6 +341,9 @@ impl App {
                     .map_err(|error| format!("Yi's answer could not be read: {error}"));
                 bench.answered(ask, body);
             }
+        }
+        if bench.debugs() != had {
+            self.show_debugger(session);
         }
         self.say_tests(session);
     }

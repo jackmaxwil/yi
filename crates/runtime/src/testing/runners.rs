@@ -47,10 +47,19 @@ impl Kind {
 pub(super) struct Unit {
     pub kind: Kind,
     pub dir: String,
-    /// How a shell starts it, or the command that would install it.
-    pub program: Result<String, String>,
+    /// The words that start it, or the command that would install it.
+    pub program: Result<Vec<String>, String>,
     /// Go's module path.
     pub module: String,
+}
+
+impl Unit {
+    /// How a shell starts it.
+    fn shell(&self) -> Option<String> {
+        let words = self.program.as_ref().ok()?.iter();
+        let words: Vec<String> = words.map(|word| yi_types::debug::quoted(word)).collect();
+        Some(words.join(" "))
+    }
 }
 
 /// The files that say how a folder is tested, by their paths under the root.
@@ -136,7 +145,7 @@ impl Marks<'_> {
             kind: if nextest { Kind::Nextest } else { Kind::Cargo },
             dir: dir.to_owned(),
             program: match self.on_path("cargo") {
-                true => Ok("cargo".to_owned()),
+                true => Ok(vec!["cargo".to_owned()]),
                 false => Err("curl https://sh.rustup.rs -sSf | sh".to_owned()),
             },
             module: String::new(),
@@ -153,7 +162,7 @@ impl Marks<'_> {
             kind: Kind::Go,
             dir: dir.to_owned(),
             program: match self.on_path("go") {
-                true => Ok("go".to_owned()),
+                true => Ok(vec!["go".to_owned()]),
                 false => Err("install Go from https://go.dev/dl".to_owned()),
             },
             module: module.unwrap_or_default().trim().to_owned(),
@@ -172,14 +181,18 @@ impl Marks<'_> {
             .filter(|(dir, name, bin)| self.there(dir, &[name, "/", bin].concat()))
             .map(|(dir, name, bin)| join(dir, &[name, "/", bin].concat()));
         let program = match own.next() {
-            Some(bin) if self.there(&bin, "pytest") || self.there(&bin, "pytest.exe") => Ok([
-                &quoted(&self.root.join(&bin).join("python").to_string_lossy()),
-                " -m pytest",
-            ]
-            .concat()),
+            Some(bin) if self.there(&bin, "pytest") || self.there(&bin, "pytest.exe") => Ok(vec![
+                self.root
+                    .join(&bin)
+                    .join("python")
+                    .to_string_lossy()
+                    .into_owned(),
+                "-m".to_owned(),
+                "pytest".to_owned(),
+            ]),
             Some(_) if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
             Some(bin) => Err(format!("{bin}/python -m pip install pytest")),
-            None if self.on_path("pytest") => Ok("pytest".to_owned()),
+            None if self.on_path("pytest") => Ok(vec!["pytest".to_owned()]),
             None if self.there(dir, "uv.lock") => Err("uv add --dev pytest".to_owned()),
             None => Err("python3 -m pip install pytest".to_owned()),
         };
@@ -231,7 +244,7 @@ impl Marks<'_> {
         Some(Unit {
             kind,
             program: program
-                .map(|bin| quoted(&bin.to_string_lossy()))
+                .map(|bin| vec![bin.to_string_lossy().into_owned()])
                 .ok_or_else(|| install().to_owned()),
             dir,
             module: String::new(),
@@ -339,6 +352,12 @@ pub(super) fn template(title: &str) -> Option<String> {
     any.then_some(pattern)
 }
 
+/// A test's titles as the one text they are matched as, a space between each and the next.
+pub(super) fn titled(name: &str) -> String {
+    let titles = name.split(" > ").collect::<Vec<_>>().join(" ");
+    template(&titles).unwrap_or_else(|| escaped(&titles))
+}
+
 /// What a run is of in one unit: all of it, or the tests picked.
 pub(super) type Picks<'a> = Option<&'a [Pick]>;
 
@@ -349,7 +368,7 @@ pub(super) fn run(
     picks: Picks<'_>,
     report: &Path,
 ) -> Option<String> {
-    let program = unit.program.as_ref().ok()?;
+    let program = unit.shell()?;
     let report = quoted(&report.to_string_lossy());
     let picks = picks.unwrap_or_default();
     let named = picks.len() <= NAMED;
@@ -406,13 +425,7 @@ pub(super) fn run(
         }
         Kind::Vitest | Kind::Jest => {
             let files = list(picks.iter().map(file).collect());
-            // Titles are matched as one text, a space between each and the next.
-            let titles: Vec<String> = (picks.iter())
-                .map(|pick| {
-                    let titles = pick.name.split(" > ").collect::<Vec<_>>().join(" ");
-                    template(&titles).unwrap_or_else(|| escaped(&titles))
-                })
-                .collect();
+            let titles: Vec<String> = picks.iter().map(|pick| titled(&pick.name)).collect();
             let filter = match picks.is_empty() || !named {
                 true => String::new(),
                 false => format!(" -t {}", quoted(&format!("^({})$", titles.join("|")))),
@@ -468,7 +481,7 @@ pub(super) fn run(
 
 /// The command that asks `unit` for its own names, none for a runner that has none to give.
 pub(super) fn list(unit: &Unit, report: &Path) -> Option<String> {
-    let program = unit.program.as_ref().ok()?;
+    let program = unit.shell()?;
     Some(match unit.kind {
         Kind::Nextest => format!("{program} nextest list --color never --message-format json"),
         Kind::Cargo => format!("{program} test --color never -- --list --format terse"),

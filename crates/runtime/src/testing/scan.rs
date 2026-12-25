@@ -25,6 +25,8 @@ pub(super) struct Known {
     pub read: bool,
     pub full: Option<String>,
     pub package: Option<String>,
+    /// The program it was built into, once a build for the debugger named it.
+    pub program: Option<String>,
 }
 
 /// The project as its files say it is.
@@ -34,6 +36,15 @@ pub(super) struct Scan {
     pub units: Vec<Unit>,
     pub unit_of: HashMap<String, usize>,
     pub cut: Vec<String>,
+}
+
+/// A file under `root` as a reader may have it.
+pub(super) fn text(root: &Path, path: &str) -> Option<String> {
+    let gate = CatastrophicContext::detect(root);
+    let mut bytes = Vec::new();
+    let mut file = ReadGate::new(&gate).open(&root.join(path), &[]).ok()?;
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub(super) fn scan(root: &Path) -> Scan {
@@ -293,7 +304,11 @@ impl Places {
                 .filter_map(|(at, _)| full.get(..at))
         };
         let (title, found, of) = match &name.suite {
-            Suite::Binary { package, binary } => {
+            Suite::Binary {
+                package,
+                binary,
+                program,
+            } => {
                 let find = |full: &str| self.rust(package.as_deref(), binary, full);
                 let own = find(full).map(|place| (place, false));
                 let found =
@@ -312,6 +327,7 @@ impl Places {
                     package: found
                         .and_then(|(place, _)| place.package.clone())
                         .or(package),
+                    program: program.clone(),
                     read: false,
                 };
                 return match found {

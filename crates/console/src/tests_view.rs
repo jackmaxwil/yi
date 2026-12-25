@@ -21,6 +21,8 @@ pub enum Act {
     RunFailed,
     /// Runs the picked test, or the picked file.
     RunPicked,
+    /// Runs the picked test under the debugger.
+    Debug,
     List,
     Stop,
     OnlyFailed,
@@ -101,6 +103,7 @@ impl TestsPane {
             KeyCode::Char('a') => return Some(Act::RunAll),
             KeyCode::Char('f') => return Some(Act::RunFailed),
             KeyCode::Char('r') => return Some(Act::RunPicked),
+            KeyCode::Char('d') => return Some(Act::Debug),
             KeyCode::Char('l') => return Some(Act::List),
             KeyCode::Char('s') => return Some(Act::Stop),
             KeyCode::Char('v') => return Some(Act::OnlyFailed),
@@ -136,6 +139,8 @@ pub(crate) fn asked(bench: &Bench, act: Act) -> Option<Result<TestsAsk, &'static
             Some(run) => Ok(TestsAsk::Stop { run: run.id }),
             None => Err("no tests are running"),
         },
+        Act::Debug => (row.and_then(|row| bench.debug(row)))
+            .ok_or("pick a Rust, Python or JavaScript test to debug it"),
         Act::RunPicked => {
             let test = row
                 .and_then(|row| bench.test(row))
@@ -186,10 +191,14 @@ impl Page<'_> {
     fn buttons(&mut self, bench: &Bench) {
         let (theme, going) = (self.theme, bench.going());
         let failed = bench.any_failed();
+        let debug = bench
+            .picked()
+            .is_some_and(|(_, row)| bench.debug(row).is_some());
         let buttons: &[(&str, Act, bool)] = &[
             (" ▷ Run all ", Act::RunAll, !going),
             (" ↻ Run failed ", Act::RunFailed, !going && failed),
             (" ≡ List ", Act::List, !going),
+            (" ◉ Debug test ", Act::Debug, !going && debug),
             (" ■ Stop ", Act::Stop, going),
         ];
         let mut line = Line::default();
@@ -530,6 +539,9 @@ fn foot(pane: &TestsPane, bench: &Bench, width: usize, theme: &Theme) -> Vec<Lin
     } else {
         if row.is_some_and(|row| bench.problem(row).is_none()) {
             keys.push(("r", "run this"));
+        }
+        if row.is_some_and(|row| bench.debug(row).is_some()) {
+            keys.push(("d", "debug this"));
         }
         keys.push(("a", "run all"));
         if bench.any_failed() {

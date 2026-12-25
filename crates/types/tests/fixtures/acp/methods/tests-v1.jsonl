@@ -16,3 +16,5 @@
 {"jsonrpc":"2.0","id":"tests-8","result":{"rev":1}}
 {"jsonrpc":"2.0","id":"tests-9","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"list"}}
 {"jsonrpc":"2.0","id":"tests-9","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-10","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"debug","path":"go/calc/calc_test.go","name":"TestAdd"}}
+{"jsonrpc":"2.0","id":"tests-10","error":{"code":-32603,"message":"Go tests cannot be debugged here yet: Yi's debugger runs Rust, Python and JavaScript."}}

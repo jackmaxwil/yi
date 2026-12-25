@@ -45,7 +45,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 58);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 57);
     Ok(())
 }
 
@@ -107,7 +107,7 @@ fn a_recorded_tests_request_is_what_its_params_type_writes() -> Result<(), Box<d
         assert_eq!(&serde_json::to_value(typed)?, params);
         asks = asks.saturating_add(1);
     }
-    assert_eq!(asks, 9);
+    assert_eq!(asks, 10);
     Ok(())
 }
 

@@ -6,8 +6,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use yi_runtime::testing::{Bench as Host, live, of};
+use yi_runtime::debug::{Debug, Place, TOOLS};
+use yi_runtime::testing::{Bench as Host, Launch, live, of};
 use yi_tools::jobs::JobOwner;
+use yi_types::debug::{DebugStatus, DebugView};
 use yi_types::draft::DraftAsk;
 use yi_types::testing::{
     AcpTestsChanged, Bench, Row, RunState, TEST_DETAILS, TEST_LOG, TEST_MESSAGE, TEST_OUTPUT,
@@ -24,6 +26,8 @@ struct Desk {
     host: Arc<Host>,
     owner: JobOwner,
     news: Receiver<AcpTestsChanged>,
+    /// What the debugger was handed; it refuses a test named `test_refused`.
+    debugged: Receiver<Launch>,
     app: Bench,
     home: PathBuf,
     play: Play,
@@ -41,13 +45,25 @@ impl Desk {
                 let _the_test_is_over = tells.send(changed);
             }
         });
+        let (starts, debugged) = channel();
+        let starts = Mutex::new(starts);
+        let start = Arc::new(move |launch: Launch| {
+            let refused = (launch.argv.iter()).any(|word| word.ends_with("::test_refused"));
+            let starts = starts.lock().map_err(|error| error.to_string())?;
+            starts.send(launch).map_err(|error| error.to_string())?;
+            match refused {
+                true => Err("the debugger has ended".to_owned()),
+                false => Ok(()),
+            }
+        });
         let (owner, home) = (JobOwner::mint(), dir.join("home"));
         std::fs::create_dir_all(&home)?;
-        let host = of(owner, &home, tell);
+        let host = of(owner, &home, tell, start);
         Ok(Self {
             host,
             owner,
             news,
+            debugged,
             app: Bench::default(),
             home,
             play,
@@ -92,6 +108,22 @@ impl Desk {
         self.until(|app| app.run().is_some_and(|run| Some(run.id) != last) && !app.going())
     }
 
+    /// Debugs a test: the words the debugger was handed, and the line it is to stop at.
+    fn debug(&mut self, path: &str, name: &str) -> Result<(Vec<String>, String), Box<dyn Error>> {
+        self.press(debug(path, name));
+        let said = self.app.said().unwrap_or("nothing was started").to_owned();
+        let launch = self.debugged.try_recv().map_err(|_| said)?;
+        let file = self.play.root.join(path);
+        assert_eq!(launch.stop.0, file.display().to_string());
+        let folder = path.split_once('/').map_or("", |(folder, _)| folder);
+        let folder = self.play.root.join(folder).display().to_string();
+        assert_eq!(launch.cwd, folder);
+        let at = usize::try_from(launch.stop.1)?.saturating_sub(1);
+        let text = std::fs::read_to_string(file)?;
+        let line = text.lines().nth(at).unwrap_or_default();
+        Ok((launch.argv, line.trim().to_owned()))
+    }
+
     fn test(&self, path: &str, name: &str) -> Result<&Test, String> {
         let mut files = self.app.files().iter().filter(|file| file.path == path);
         let test = files.find_map(|file| file.tests.iter().find(|test| test.name == name));
@@ -104,6 +136,13 @@ impl Desk {
         tests
             .map(|test| (test.name.clone(), test.state.clone()))
             .collect()
+    }
+}
+
+fn debug(path: &str, name: &str) -> TestsAsk {
+    TestsAsk::Debug {
+        path: path.to_owned(),
+        name: name.to_owned(),
     }
 }
 
@@ -316,6 +355,143 @@ fn a_pick_names_only_its_tests() -> TestResult {
     desk.press(TestsAsk::Run(one("py/tests/test_calc.py", "test_gone")));
     let said = desk.app.said().unwrap_or_default();
     assert!(said.contains("Save the file first"), "{said}");
+    Ok(())
+}
+
+/// Dies with a test debugged beside others, through a wrapper no debugger follows, ended by its
+/// runner's clock while a person looks at it, or held as its file is read and not in the test.
+#[test]
+fn a_test_to_debug_is_started_alone_and_held_inside_it() -> TestResult {
+    let mut desk = Desk::new(&["py", "js", "jest"])?;
+    desk.app.want();
+    desk.send();
+    let at = |path: &str| desk.play.root.join(path).display().to_string();
+    let (python, vitest, jest) = (
+        at("py/.venv/bin/python"),
+        at("js/node_modules/vitest/vitest.mjs"),
+        at("jest/node_modules/jest/bin/jest.js"),
+    );
+    let held = "86400000";
+    let (words, line) = desk.debug("py/tests/test_calc.py", "TestGroup::test_inside")?;
+    let id = "tests/test_calc.py::TestGroup::test_inside";
+    assert_eq!(words, [&*python, "-m", "pytest", "-s", id]);
+    assert_eq!(line, "pass");
+    let (words, line) = desk.debug("js/src/calc.test.ts", "sums (all) > inner > takes %i")?;
+    let title = r"^sums \(all\) inner takes .*$";
+    let (own, hooks) = (["--testTimeout", held], ["--hookTimeout", held]);
+    let wanted = [&["node", &*vitest, "run"][..], &own, &hooks].concat();
+    assert_eq!(
+        words,
+        [&wanted[..], &["-t", title, "src/calc.test.ts"]].concat()
+    );
+    assert_eq!(line, "expect(n).toBeGreaterThan(0)");
+    let (words, line) = desk.debug("jest/src/calc.test.js", "adds")?;
+    let wanted = [&["node", &*jest, "--runInBand"][..], &own].concat();
+    let last = ["-t", "^adds$", "--runTestsByPath", "src/calc.test.js"];
+    assert_eq!(words, [&wanted[..], &last].concat());
+    assert_eq!(line, "expect(add(1, 2)).toBe(3)");
+    assert_eq!(desk.play.ran(), "", "a runner ran outside the debugger");
+    assert_eq!(desk.app.debugs(), 3);
+    desk.until(|app| {
+        app.run()
+            .is_some_and(|run| run.why.is_some() && run.id == 3)
+    })?;
+    assert_eq!(desk.app.headline(), "The debugger has it");
+    assert_eq!(desk.test("jest/src/calc.test.js", "adds")?.state, Idle);
+    Ok(())
+}
+
+/// Dies with a breakpoint on a line the file runs as it is read, on words that are never run, or
+/// in the next test.
+#[test]
+fn a_test_is_held_at_its_first_line_however_it_is_written() -> TestResult {
+    let mut desk = Desk::new(&["py", "js"])?;
+    let (py, js) = ("py/tests/test_été.py", "js/src/é.test.ts");
+    let written = r#"def test_日本(
+    tmp_path,
+):
+    """What it is for:
+
+    in words.
+    """
+    # why
+
+    held = '日本'
+def test_short(): one = 1
+def helper():
+    three = 3
+def test_said():
+    '''One row.'''
+    two = 2
+def test_bare():
+    '''Nothing but words.'''
+"#;
+    write(&desk.play.root.join(py), written)?;
+    let written = r"test('on one line', () => expect(1).toBe(1))
+test('with options', { timeout: 5 },
+  async () => {
+  // why
+  /* and
+   * more */
+
+  expect(2).toBe(2)
+})
+const helper = () => {
+  help()
+}
+it('old', function () {
+  old()
+})
+";
+    write(&desk.play.root.join(js), written)?;
+    desk.app.want();
+    desk.send();
+    for (path, name, wanted) in [
+        (py, "test_日本", "held = '日本'"),
+        (py, "test_short", "def test_short(): one = 1"),
+        (py, "test_said", "two = 2"),
+        (py, "test_bare", "def test_bare():"),
+        (
+            js,
+            "on one line",
+            "test('on one line', () => expect(1).toBe(1))",
+        ),
+        (js, "with options", "expect(2).toBe(2)"),
+        (js, "old", "old()"),
+    ] {
+        assert_eq!(desk.debug(path, name)?.1, wanted, "{name}");
+    }
+    Ok(())
+}
+
+/// Dies with a press that starts nothing and says nothing, or that leaves the host busy.
+#[test]
+fn a_test_no_debugger_takes_says_why() -> TestResult {
+    let mut desk = Desk::new(&["py", "js", "go"])?;
+    std::fs::remove_file(desk.play.root.join("js/node_modules/.bin/vitest"))?;
+    let refused = "py/tests/test_no.py";
+    write(&desk.play.root.join(refused), "def test_refused(): pass\n")?;
+    desk.app.want();
+    desk.send();
+    let calc = "py/tests/test_calc.py";
+    for (path, name, why) in [
+        (
+            "go/calc/calc_test.go",
+            "TestTable",
+            "Go tests cannot be debugged",
+        ),
+        ("js/src/calc.test.ts", "adds", "To install it: npm install"),
+        (calc, "test_gone", "Save the file first"),
+        (refused, "test_refused", "the debugger has ended"),
+    ] {
+        desk.press(debug(path, name));
+        let said = desk.app.said().unwrap_or_default().to_owned();
+        assert!(said.contains(why), "{name}: {said}");
+        assert!(!live(desk.owner), "{name} left the host busy");
+    }
+    desk.until(|app| app.run().is_some_and(|run| run.why.is_some()))?;
+    assert_eq!(desk.app.headline(), "the debugger has ended");
+    assert_eq!((desk.app.debugs(), desk.play.ran().as_str()), (0, ""));
     Ok(())
 }
 
@@ -739,5 +915,66 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
     };
     desk.run(one)?;
     assert_eq!(desk.app.counts().words(), "1 passed");
+    for (path, name) in [
+        ("rs/crates/a/src/deep/mod.rs", "tests::adds"),
+        ("rs/crates/a/tests/whole.rs", "from_outside"),
+    ] {
+        desk.press(debug(path, name));
+        let said = desk.app.said().unwrap_or("nothing was started").to_owned();
+        let launch = desk.debugged.try_recv().map_err(|_| said)?;
+        let folder = desk.play.root.join("rs/crates/a").display().to_string();
+        assert_eq!(launch.cwd, folder);
+        let (program, args) = launch.argv.split_first().ok_or("no program")?;
+        let alone = yi_tools::keyless_command(program).args(args).output()?;
+        let said = String::from_utf8_lossy(&alone.stdout).into_owned();
+        assert!(said.contains(&format!("{name} ... ok")), "{said}");
+        assert!(said.contains("1 passed; 0 failed"), "{said}");
+        desk.until(|app| !app.going())?;
+    }
+    Ok(())
+}
+
+/// Dies with the machine's own LLDB held in the test harness, in another test, or nowhere.
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn the_machines_own_debugger_holds_a_rust_test_inside_it() -> TestResult {
+    let mut desk = Desk::new(&["rs"])?;
+    let there = yi_tools::command("xcrun").args(["-f", "lldb-dap"]).output();
+    if !there.is_ok_and(|out| out.status.success()) {
+        eprintln!("skipped: no lldb-dap here");
+        return Ok(());
+    }
+    let place = Place {
+        home: desk.home.clone(),
+        root: desk.play.root.clone(),
+        project: desk.play.root.clone(),
+    };
+    let (tells, told) = channel();
+    let tells = Mutex::new(tells);
+    let tell = Arc::new(move |changed| {
+        if let Ok(tells) = tells.lock() {
+            let _the_test_is_over = tells.send(changed);
+        }
+    });
+    let debugger = Debug::new(place, TOOLS, tell);
+    let (path, name) = ("rs/crates/a/src/lib.rs", "tests::adds");
+    desk.press(debug(path, name));
+    let said = desk.app.said().unwrap_or("nothing was started").to_owned();
+    let Launch { argv, cwd, stop } = desk.debugged.try_recv().map_err(|_| said)?;
+    debugger.command(&argv, Some(cwd), stop.clone())?;
+    let mut view = DebugView::default();
+    while view.state.status != DebugStatus::Paused || view.state.frames.is_empty() {
+        let changed = told.recv_timeout(Duration::from_secs(60));
+        view.take(changed.map_err(|_| format!("never held: {view:#?}"))?);
+        let over = matches!(view.state.status, DebugStatus::Failed | DebugStatus::Exited);
+        assert!(!over, "{view:#?}");
+    }
+    let frame = view.state.frames.first().ok_or("no frame")?;
+    assert_eq!(
+        (frame.path.as_deref(), frame.line),
+        (Some(&*stop.0), stop.1),
+        "{view:#?}"
+    );
+    assert!(frame.name.contains("tests::adds"), "{}", frame.name);
     Ok(())
 }
