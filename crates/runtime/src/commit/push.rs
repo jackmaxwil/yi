@@ -6,7 +6,7 @@ use std::sync::Arc;
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
 use super::make::{Run, refused, told};
-use super::{Repo, asked};
+use super::{Repo, asked, steady};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
 pub(super) fn hidden(text: &str, address: &str) -> String {
@@ -52,17 +52,15 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
     let follows = follows
         .as_deref()
         .map(|merge| merge.strip_prefix("refs/heads/").unwrap_or(merge));
-    let follows_on = |name: &str| {
-        let there = config(&own("remote")).as_deref() == Some(name);
-        follows.filter(|merge| there && *merge != branch)
-    };
     if let Some((key, name)) = set.as_ref().filter(|(_, name)| !known(name)) {
         if !name.contains([':', '/']) {
             return Err(format!(
                 "This branch is set to push to {name}, which is not one of this project's remotes."
             ));
         }
-        let (key, to) = (yi_tools::quoted(key), follows_on(name).unwrap_or(branch));
+        let there = config(&own("remote")).as_ref() == Some(name);
+        let to = follows.filter(|_| there).unwrap_or(branch);
+        let key = yi_tools::quoted(key);
         let to = yi_tools::quoted(&format!("HEAD:refs/heads/{to}"));
         return Err(format!(
             "This branch is set to push to {}, an address and not one of this project's remotes. `git push \"$(git config {key})\" {to}` in a terminal pushes it.",
@@ -73,16 +71,6 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
         .or_else(|| Some("origin".to_owned()).filter(|name| known(name)))
         .or_else(|| remotes.lines().next().map(str::to_owned));
     let Some(name) = name else { return Ok(None) };
-    let same = config("push.default").is_some_and(|how| how == "current" || how == "matching");
-    if let Some(merge) = follows_on(&name).filter(|_| !same) {
-        let (remote, to) = (
-            yi_tools::quoted(&name),
-            yi_tools::quoted(&format!("HEAD:{merge}")),
-        );
-        return Err(format!(
-            "This branch follows {merge} on {name}, and git would not push it under its own name. In a terminal `git push {remote} {to}` adds to {merge}, and `git push -u {remote} HEAD` makes a branch of its own there."
-        ));
-    }
     let there = format!("refs/remotes/{name}/{branch}");
     let held = asked(top, &["rev-parse", "-q", "--verify", &there]).is_some();
     let (all, range) = (format!("--remotes={name}"), format!("{there}..HEAD"));
@@ -112,9 +100,10 @@ pub fn push(root: &Path, asked: &PushParams, run: &Arc<Run>) -> CommitResult {
 
 fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<CommitResult, String> {
     let repo = Repo::of(root)?;
-    repo.still_on(ask.branch.as_deref())?;
-    let on = branch(&repo).ok_or("This folder is on no branch, so there is nothing to push.")?;
-    let to = where_to(&repo, &on).map_err(|why| format!("{why} Nothing was pushed."))?;
+    let unsent = |why: String| format!("{why} Nothing was pushed.");
+    let on = repo.still_on(ask.branch.as_deref())?;
+    let on = on.ok_or("This folder is on no branch, so there is nothing to push.")?;
+    let to = steady(|| where_to(&repo, &on)).flatten().map_err(unsent)?;
     let to = to.ok_or("This project has no remote to push to.")?;
     let name = &to.remote;
     if to.main && ask.confirm.as_deref() != Some(&on) {
@@ -125,17 +114,16 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
     }
     let spec = format!("refs/heads/{on}:refs/heads/{on}");
     let push = crate::lane::land::push_args(&[], name, &spec);
-    let addresses = asked(&repo.top, &["remote", "get-url", "--push", "--all", name]);
+    let addresses = ["remote", "get-url", "--push", "--all", name];
+    let addresses = steady(|| asked(&repo.top, &addresses)).map_err(unsent)?;
     let addresses = addresses.unwrap_or_default();
     let _one_run_is_one_push = (run.addresses).set(addresses.lines().map(str::to_owned).collect());
     let ran = told(&repo.top, run, &[], &push)?;
     let (output, there) = (run.printed(), to.name());
     if ran.code == Some(0) {
-        let follows = asked(
-            &repo.top,
-            &["config", "--get", &format!("branch.{on}.merge")],
-        );
-        if follows.is_none() {
+        let merge = format!("branch.{on}.merge");
+        let follows = steady(|| asked(&repo.top, &["config", "--get", &merge]));
+        if follows == Ok(None) {
             // Its own git, so that the config it writes is told from one a hook wrote.
             let upstream = format!("--set-upstream-to={name}/{on}");
             let follow = ["branch", &upstream, &on];

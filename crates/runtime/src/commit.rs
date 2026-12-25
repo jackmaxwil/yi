@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,12 +11,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use yi_types::commit::{ChangedFile, ChangesResult, CommitPiece, FileState};
 use yi_types::draft::{draft_file, hash};
 
+mod ask;
 mod make;
 mod message;
 mod push;
 
+use ask::{asked, git, git_upto, steady};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
-use make::{running_in, sweep};
+use make::{kept, real, running_in, sweep};
 pub use message::draft_message;
 pub use push::push;
 use push::{branch, where_to};
@@ -74,105 +75,10 @@ impl Drop for Scratch {
     }
 }
 
-/// Every git reading a person's patch is asked for the same bytes, whatever their config says.
-const PLAIN: [&str; 14] = [
-    "--literal-pathspecs",
-    "-c",
-    "core.quotePath=false",
-    "-c",
-    "diff.noprefix=false",
-    "-c",
-    "diff.mnemonicPrefix=false",
-    "-c",
-    "diff.suppressBlankEmpty=false",
-    "-c",
-    "diff.interHunkContext=0",
-    "-c",
-    "apply.ignoreWhitespace=no",
-    "--no-optional-locks",
-];
-
 struct Repo {
     top: PathBuf,
     gitdir: PathBuf,
     index: PathBuf,
-}
-
-fn asked(root: &Path, args: &[&str]) -> Option<String> {
-    // The seal refuses one git, not an answer: taken as "not set", a push went to another remote.
-    let out = match git(root, None, args, None) {
-        Err(why) if why.contains("this git did not run") => git(root, None, args, None),
-        out => out,
-    };
-    let text = String::from_utf8(out.ok()?).ok()?;
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    (!text.is_empty()).then(|| text.to_owned())
-}
-
-/// One git over `index` (the folder's own when none), `input` a file it reads; its bytes, or what
-/// it said. Reading a repository has no deadline: a big one takes as long as it takes.
-fn git(
-    cwd: &Path,
-    index: Option<&Path>,
-    args: &[impl AsRef<OsStr>],
-    input: Option<&Path>,
-) -> Result<Vec<u8>, String> {
-    let mut command = asking(cwd, index, args)?;
-    match input {
-        Some(at) => command.stdin(std::fs::File::open(at).map_err(|error| error.to_string())?),
-        None => command.stdin(std::process::Stdio::null()),
-    };
-    let out = command.output().map_err(|error| error.to_string())?;
-    if out.status.success() {
-        return Ok(out.stdout);
-    }
-    Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-}
-
-fn asking(
-    cwd: &Path,
-    index: Option<&Path>,
-    args: &[impl AsRef<OsStr>],
-) -> Result<std::process::Command, String> {
-    let mut command = yi_tools::host_command("git", cwd).map_err(|error| error.to_string())?;
-    command.current_dir(cwd).args(PLAIN).args(args);
-    // Some of what it says is read here, so it says it in English.
-    command.env("LC_ALL", "C");
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
-    Ok(command)
-}
-
-/// [`git`] read no further than `cap` bytes, and whether that was all it had to print. What it
-/// says goes by the file `said`: nobody reads a second pipe while the first fills.
-fn git_upto(
-    (cwd, index): (&Path, &Path),
-    args: &[impl AsRef<OsStr>],
-    said: &Path,
-    cap: usize,
-) -> Result<(Vec<u8>, bool), String> {
-    let words = |error: std::io::Error| error.to_string();
-    let mut command = asking(cwd, Some(index), args)?;
-    let mut child = command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::fs::File::create(said).map_err(words)?)
-        .spawn()
-        .map_err(words)?;
-    let mut out = Vec::new();
-    let most = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
-    let read = (child.stdout.take()).map(|pipe| pipe.take(most).read_to_end(&mut out));
-    let all = out.len() <= cap && matches!(read, Some(Ok(_)));
-    if !all {
-        let _it_ended_by_itself = child.kill();
-    }
-    let status = child.wait().map_err(words)?;
-    if all && !status.success() {
-        let said = std::fs::read(said).unwrap_or_default();
-        return Err(String::from_utf8_lossy(&said).trim().to_owned());
-    }
-    Ok((out, all))
 }
 
 impl Repo {
@@ -245,11 +151,11 @@ impl Repo {
         doing.or(conflict)
     }
 
-    /// Refuses when the folder left the branch an app showed; an older app names none.
-    fn still_on(&self, shown: Option<&str>) -> Result<(), String> {
-        let on = branch(self);
+    /// The branch it is on; refuses when that is not the one an app showed. An older app names none.
+    fn still_on(&self, shown: Option<&str>) -> Result<Option<String>, String> {
+        let on = steady(|| branch(self))?;
         if shown.is_none() || shown == on.as_deref() {
-            return Ok(());
+            return Ok(on);
         }
         let on = on.as_deref().unwrap_or("no branch");
         let shown = shown.unwrap_or_default();
@@ -855,17 +761,17 @@ pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>
     let turn = Arc::clone(all.entry(root.to_path_buf()).or_default());
     drop(all);
     let one = turn.lock().unwrap_or_else(PoisonError::into_inner);
-    let (mut result, top) = match Look::at(root) {
+    let (result, top) = match Look::at(root) {
         Ok(look) => {
             let top = Some(look.repo.top.clone());
-            (listed(home, root, look, writing), top)
+            (steady(|| listed(home, root, look, writing)), top)
         }
-        Err(why) => {
-            let refused = Some(why);
-            let none = ChangesResult::default();
-            (ChangesResult { refused, ..none }, None)
-        }
+        Err(why) => (Err(why), None),
     };
+    let mut result = result.unwrap_or_else(|why| ChangesResult {
+        refused: Some(why),
+        ..ChangesResult::default()
+    });
     drop(one);
     result.id = short(&serde_json::to_vec(&result).unwrap_or_default());
     let running = top.and_then(|top| running_in(&top));
@@ -882,7 +788,6 @@ pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>
 
 fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesResult {
     let (repo, head, total) = (&look.repo, &look.head, look.total);
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let writing: Vec<PathBuf> = writing.iter().map(|path| real(path)).collect();
     let on = branch(repo);
     let to = on.as_deref().map_or(Ok(None), |on| where_to(repo, on));
@@ -900,6 +805,7 @@ fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesR
         let said = format!("This chat is in {under}; what shows here is the whole repository's.");
         result.note = both(Some(said), result.note);
     }
+    result.note = both(result.note, kept(repo));
     if total > look.found.len() {
         result.cut = Some(format!(
             "[… {} of {total} changed files shown: MAX_FILES is {MAX_FILES}; `git status` in the folder lists the rest]",

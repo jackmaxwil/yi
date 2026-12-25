@@ -1,13 +1,13 @@
 ---
 issue: Closes #3204
-growth: +4613 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +4685 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +216
 raise: crate console +1735
-raise: crate runtime +1988
-raise: crate tools +156
+raise: crate runtime +2046
+raise: crate tools +170
 raise: crate types +518
-raise: comments +249
-raise: tests +2349
+raise: comments +258
+raise: tests +2538
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/tools/src/lib.rs
@@ -34,5 +34,7 @@ folder is clean, and does not keep the commit made from being pushed.
 A Yi that is killed mid-commit leaves nothing for a person to clear up: the next look at the
 folder finishes what git had done and drops the rest. A commit that would leave a conflict's
 markers in, or land on another branch than the one shown, is refused in words, and so is a push to
-a bare address or from a branch that follows one of another name, with the git command that does
-it. A part that takes the place of other staged text says so.
+a bare address, with the git command that does it. A branch made from another one is pushed under
+its own name, which is shown before the press. A part that takes the place of other staged text
+says so, and so does a folder whose git settings Yi put back, for as long as the changed ones are
+kept.

@@ -137,10 +137,13 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
         false => None,
     };
     let beside = beside.unwrap_or_else(|| path.to_path_buf());
+    let name = |n: u32| {
+        let mut name = beside.clone().into_os_string();
+        name.push(format!(".yi-changed-{n}"));
+        PathBuf::from(name)
+    };
     for n in 1_u32.. {
-        let mut aside = beside.clone().into_os_string();
-        aside.push(format!(".yi-changed-{n}"));
-        let aside = PathBuf::from(aside);
+        let aside = name(n);
         let made = match meta.is_dir() {
             true => std::fs::create_dir(&aside),
             false => std::fs::File::create_new(&aside).map(drop),
@@ -157,7 +160,18 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
             }
             _ => std::fs::rename(path, &aside)?,
         }
-        return Ok(Some(aside));
+        // Whatever writes the same again and again leaves one copy of it.
+        let whole = |at: &Path| save(at, &mut Budget::default(), 0);
+        let kept = whole(&aside);
+        let twin = (1..n).rev().map(name).find(|twin| whole(twin) == kept);
+        let Some(twin) = twin.filter(|_| kept != Saved::TooLarge) else {
+            return Ok(Some(aside));
+        };
+        match meta.is_dir() {
+            true => std::fs::remove_dir_all(&aside)?,
+            false => std::fs::remove_file(&aside)?,
+        }
+        return Ok(Some(twin));
     }
     Ok(None)
 }

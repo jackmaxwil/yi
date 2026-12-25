@@ -435,6 +435,17 @@ fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
         yi_tools::host_command("git", &dir).is_ok(),
         "restored, so the next one runs"
     );
+    // A tool that writes the same again and again keeps one copy, whatever came between.
+    for (text, kept) in [("evil", 2), ("other", 3), ("evil", 2), ("other", 3)] {
+        std::fs::write(&config, format!("[core]\n\tfsmonitor = ./{text}\n"))?;
+        let refused = verify_seal().err().ok_or("not seen")?.to_string();
+        assert!(
+            refused.contains(&*aside(kept).to_string_lossy()),
+            "{refused}"
+        );
+        assert!(std::fs::read_to_string(aside(kept))?.contains(text));
+        assert!(!aside(4).exists());
+    }
     Ok(())
 }
 

@@ -144,7 +144,7 @@ fn where_a_push_goes_is_said_as_it_is() {
         (ahead(0, false), "On wörk · pushes to origin"),
         (
             ahead(1, true),
-            "On wörk · pushes to origin, a new branch there · 1 commit not pushed",
+            "On wörk · pushes to a new branch, origin/wörk · 1 commit not pushed",
         ),
         (
             ahead(2, false),

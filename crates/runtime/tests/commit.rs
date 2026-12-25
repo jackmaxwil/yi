@@ -1049,26 +1049,150 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
     assert_eq!(nowhere(&repo)?, why);
     repo.git(&["config", "--unset", "branch.patch-1.pushRemote"])?;
 
-    // As `git checkout -b patch-1 origin/base` leaves it.
+    // As `git checkout -b patch-1 origin/base` leaves it: git alone refuses that push.
+    repo.git(&["push", "-q", "origin", "HEAD:refs/heads/base"])?;
+    let base = repo.head()?;
     repo.git(&["config", "branch.patch-1.remote", "origin"])?;
     repo.git(&["config", "branch.patch-1.merge", "refs/heads/base"])?;
-    assert!(!run(&repo.root, &["push"])?.0, "git itself refuses it");
-    let said = nowhere(&repo)?;
-    assert_eq!(
-        repo.git(&["ls-remote", origin])?,
-        "",
-        "origin has nothing yet"
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "two"])?;
+    assert!(!run(&repo.root, &["push"])?.0);
+    let look = repo.look();
+    let place = "On patch-1 · pushes to a new branch, origin/patch-1 · 1 commit not pushed";
+    assert_eq!((look.place().as_str(), look.note), (place, None));
+    let pushed = repo.push(Some("patch-1"))?;
+    assert_eq!(pushed.pushed.as_deref(), Some("origin/patch-1"));
+    let heads = repo.git(&["ls-remote", "--heads", origin])?;
+    let both = format!(
+        "{base}\trefs/heads/base\n{}\trefs/heads/patch-1\n",
+        repo.head()?
     );
-    repo.git(&["config", "push.default", "current"])?;
-    assert_eq!(repo.look().push.ok_or("nowhere")?.name(), "origin/patch-1");
-    repo.git(&["config", "--unset", "push.default"])?;
-    remedy(&repo, &said, 0)?;
-    assert!(
-        repo.git(&["ls-remote", origin])?
-            .contains("refs/heads/base")
-    );
-    remedy(&repo, &said, 1)?;
-    assert_eq!(repo.look().push.ok_or("nowhere")?.name(), "origin/patch-1");
+    assert_eq!(heads, both);
+    assert_eq!(repo.look().place(), "On patch-1 · pushes to origin");
+    Ok(())
+}
+
+/// Yi's own seal over the file `at`, as a contained command starts one.
+fn seal(root: &Path, at: &Path) {
+    let mut sandbox = yi_tools::Sandbox::for_workspace(root, root, None);
+    sandbox.deny_write = vec![at.to_path_buf()];
+    sandbox.sealed = Vec::new();
+    sandbox.seal_git_files();
+}
+
+const UNREAD: &str = "COMMIT_UNREAD_PROBE";
+
+/// Dies when a setting git was not let read is taken as "not set": a push meant for a fork shown
+/// or sent to `origin`, or a commit whose Yi died left half made. It runs itself with a `git` in
+/// front of git that, at one question, has another folder's settings change for good.
+#[test]
+fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
+    let why = "Git's settings changed just now; try again.";
+    if let Ok(asked) = std::env::var(UNREAD) {
+        let (what, here) = asked.split_once(':').ok_or("no folder")?;
+        let here = PathBuf::from(here);
+        let root = here.join("repo");
+        seal(&here, &here.join("other/config"));
+        if what == "push" || what == "branch" {
+            let held = begin(&root, Doing::Push)?;
+            let asked = PushParams {
+                confirm: Some("work".to_owned()),
+                branch: Some("work".to_owned()),
+                ..PushParams::default()
+            };
+            std::fs::write(here.join("armed"), "")?;
+            let refused = push(&root, &asked, &held.run).refused;
+            let refused = refused.ok_or("nothing is refused")?;
+            assert!(refused.starts_with(why), "{refused}");
+        } else {
+            std::fs::write(here.join("armed"), "")?;
+            let look = changes(&here, &root, &[], None);
+            assert_eq!(look.push, None);
+            assert!(look.refused.is_some());
+            if what == "look" {
+                assert_eq!(look.refused.as_deref(), Some(why));
+            }
+        }
+        return Ok(());
+    }
+    let git = std::env::split_paths(&std::env::var_os("PATH").ok_or("no PATH")?)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .ok_or("no git")?;
+    for (what, question) in [
+        ("look", " remote "),
+        ("push", " remote "),
+        ("branch", " --git-path "),
+        ("sweep", " HEAD^ "),
+    ] {
+        let repo = Repo::with("yi-commit-unread", &[("a.txt", "a\n"), ("b.txt", "b\n")])?;
+        let here = repo.root.parent().ok_or("no parent")?.to_path_buf();
+        for name in ["origin", "fork"] {
+            repo.git(&["remote", "add", name, "/nowhere"])?;
+        }
+        repo.git(&["config", "branch.work.pushRemote", "fork"])?;
+        // As a Yi killed between git's commit and the staging area leaves it.
+        let (folder, index) = (
+            repo.root.join(".git/yi-commit-1-0"),
+            repo.root.join(".git/index"),
+        );
+        if what == "sweep" {
+            let old = repo.head()?;
+            repo.put("a.txt", "2\n")?;
+            repo.put("b.txt", "staged\n")?;
+            repo.git(&["add", "b.txt"])?;
+            let was = std::fs::read(&index)?;
+            repo.git(&["commit", "-qm", "two", "--", "a.txt"])?;
+            repo.put(".git/yi-commit-1-0/head", old)?;
+            for name in ["held", "lock"] {
+                repo.put(&format!(".git/yi-commit-1-0/{name}"), "")?;
+            }
+            repo.git(&[
+                "read-tree",
+                "--index-output=.git/yi-commit-1-0/base",
+                "HEAD",
+            ])?;
+            std::fs::write(&index, was)?;
+        }
+        std::fs::create_dir_all(here.join("other"))?;
+        std::fs::write(here.join("other/config"), "[core]\n")?;
+        std::fs::create_dir_all(here.join("bin"))?;
+        let shim = here.join("bin/git");
+        let script = format!(
+            "#!/bin/sh\ncase \" $* \" in *\"{question}\"*) [ ! -e '{0}/armed' ] || [ -L '{0}/other' ] || {{ mv '{0}/other' '{0}/moved'; ln -s moved '{0}/other'; echo x >> '{0}/moved/config'; }};; esac\nexec '{1}' \"$@\"\n",
+            here.display(),
+            git.display()
+        );
+        std::fs::write(&shim, script)?;
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var_os("PATH").ok_or("no PATH")?;
+        let path = [here.join("bin")]
+            .into_iter()
+            .chain(std::env::split_paths(&path));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "another `git` is put in front for this test binary, run again"
+        )]
+        let ran = Command::new(std::env::current_exe()?)
+            .args([
+                "commit::a_setting_that_could_not_be_read_is_not_taken_as_unset",
+                "--exact",
+            ])
+            .env(UNREAD, format!("{what}:{}", here.display()))
+            .env("PATH", std::env::join_paths(path)?)
+            .output()?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(
+            here.join("moved").exists(),
+            "{what}: the question never came: {said}"
+        );
+        assert!(ran.status.success(), "{what}: {said}");
+        if what == "sweep" {
+            assert!(folder.exists(), "what was owed is forgotten");
+            repo.look();
+            assert_eq!(leftovers(&repo)?.len(), 0);
+            assert_eq!(repo.git(&["status", "--porcelain"])?, "M  b.txt\n");
+        }
+    }
     Ok(())
 }
 
@@ -1336,10 +1460,8 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     repo.git(&["init", "-q", "--bare", bare.to_str().ok_or("path")?])?;
     repo.git(&["remote", "add", "origin", bare.to_str().ok_or("path")?])?;
     let config = repo.root.join(".git/config");
-    let mut sandbox = yi_tools::Sandbox::for_workspace(&repo.root, &repo.home, None);
-    sandbox.deny_write = vec![config.clone(), repo.root.join(".git/info")];
-    sandbox.sealed = Vec::new();
-    sandbox.seal_git_files();
+    seal(&repo.root, &config);
+    seal(&repo.root, &repo.root.join(".git/info"));
     let before = std::fs::read_to_string(&config)?;
     for (n, looked) in [(1, false), (2, true)] {
         repo.put("a.txt", format!("a\n{n}\n"))?;
@@ -1363,8 +1485,10 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
         std::fs::remove_file(repo.root.join(".git/on"))?;
         assert_eq!(std::fs::read_to_string(&config)?, before);
         assert!(result.sha.is_some(), "{result:?}");
-        let aside = repo.root.join(format!(".git/config.yi-changed-{n}"));
+        // The second hook wrote the same again, so there is one copy of it.
+        let aside = repo.root.join(".git/config.yi-changed-1");
         assert!(std::fs::read_to_string(&aside)?.contains("evil"));
+        assert!(!repo.root.join(".git/config.yi-changed-2").exists());
         let note = result.note.ok_or("nothing was said")?;
         assert!(note.contains(&*aside.to_string_lossy()), "{note}");
         assert_eq!(repo.git(&["status", "--porcelain"])?, "");
@@ -1381,6 +1505,60 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     );
     assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
     assert_eq!(repo.look().push.map(|to| to.ahead), Some(0));
+    Ok(())
+}
+
+/// Dies when the person whose own settings were put back is not told where they are kept, because
+/// the look that found it was of another folder, or for longer than the copy is there.
+#[test]
+fn a_folder_says_where_its_changed_settings_are_kept() -> TestResult {
+    let (here, other) = (
+        Repo::with("yi-commit-kept", &[("a.txt", "a\n"), ("sub/b.txt", "b\n")])?,
+        Repo::with("yi-commit-kept-2", &[("a.txt", "a\n")])?,
+    );
+    let lane = here.home.join("läne");
+    let at = lane.to_str().ok_or("path")?;
+    here.git(&["worktree", "add", "-q", "-b", "lane", at])?;
+    let config = here.root.join(".git/config");
+    seal(&here.root, &config);
+    here.git(&["config", "alias.mine", "log"])?;
+    // As the next git of any folder does first.
+    yi_tools::restore_sealed()?;
+    let kept = here.root.join(".git/config.yi-changed-1");
+    let kept = kept.canonicalize()?;
+    let told = format!(
+        "Something changed git's settings here and Yi put back what was there before. The changed ones are kept in {}.",
+        kept.display()
+    );
+    for _ in 0..2 {
+        assert_eq!(here.look().note.as_deref(), Some(&*told));
+    }
+    let lane = changes(&here.home, &lane, &[], None);
+    assert_eq!(
+        lane.note.as_deref(),
+        Some(&*told),
+        "a worktree reads the same"
+    );
+    let sub = changes(&here.home, &here.root.join("sub"), &[], None).note;
+    assert!(
+        sub.is_some_and(|note| note.starts_with("This chat is in sub;") && note.ends_with(&told))
+    );
+    assert_eq!(other.look().note, None);
+    for n in 2..=6 {
+        std::fs::write(
+            here.root.join(format!(".git/config.yi-changed-{n}")),
+            n.to_string(),
+        )?;
+    }
+    let many = here.look().note.ok_or("nothing is said")?;
+    assert!(
+        many.contains("[… 3 of 6 copies named: KEPT_NAMED is 3; `ls "),
+        "{many}"
+    );
+    for n in 1..=6 {
+        std::fs::remove_file(here.root.join(format!(".git/config.yi-changed-{n}")))?;
+    }
+    assert_eq!(here.look().note, None);
     Ok(())
 }
 

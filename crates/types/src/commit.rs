@@ -128,18 +128,18 @@ impl ChangesResult {
             }
         };
         let Some(push) = &self.push else { return on };
-        let new = if push.new { ", a new branch there" } else { "" };
         let ahead = match push.ahead {
             0 => String::new(),
             1 => " · 1 commit not pushed".to_owned(),
             many => format!(" · {many} commits not pushed"),
         };
-        // A branch pushed under its own name is not named twice.
+        // A branch pushed under its own name is named twice only where it is a new one.
         let to = match self.branch.as_ref() == Some(&push.branch) {
+            _ if push.new => format!("a new branch, {}", push.name()),
             true => push.remote.clone(),
             false => push.name(),
         };
-        format!("{on} · pushes to {to}{new}{ahead}")
+        format!("{on} · pushes to {to}{ahead}")
     }
 }
 

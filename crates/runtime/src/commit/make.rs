@@ -16,7 +16,7 @@ use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing
 use super::push::hidden;
 use super::{
     Found, Look, Repo, SCRATCH, Scratch, asked, both, forget, git, hold, list, lossy, names, os,
-    stamp, write,
+    stamp, steady, write,
 };
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
@@ -145,6 +145,48 @@ pub(super) struct Ran {
     pub changed: Option<String>,
 }
 
+pub(super) fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The folder every worktree of the repository at `top` keeps its settings in.
+fn common(top: &Path) -> PathBuf {
+    let own = asked(top, &["rev-parse", "--git-common-dir"]);
+    real(&top.join(own.unwrap_or_default()))
+}
+
+/// How many copies the note of [`kept`] names.
+const KEPT_NAMED: usize = 3;
+
+/// Where settings of this repository that Yi put back are kept, for as long as they are: the git
+/// that found them changed may have been another folder's.
+pub(super) fn kept(repo: &Repo) -> Option<String> {
+    let own = common(&repo.top);
+    let copies = std::fs::read_dir(&own).ok()?.flatten();
+    let mut copies: Vec<PathBuf> = copies
+        .filter(|entry| lossy(entry.file_name().as_bytes()).contains(".yi-changed-"))
+        .map(|entry| entry.path())
+        .collect();
+    copies.sort();
+    let named: Vec<String> = (copies.iter().take(KEPT_NAMED))
+        .map(|copy| copy.display().to_string())
+        .collect();
+    let more = (copies.len() > KEPT_NAMED).then(|| {
+        format!(
+            "[… {KEPT_NAMED} of {} copies named: KEPT_NAMED is {KEPT_NAMED}; `ls {}` lists the rest]",
+            copies.len(),
+            yi_tools::quoted(&own.display().to_string())
+        )
+    });
+    let said = (!named.is_empty()).then(|| {
+        format!(
+            "Something changed git's settings here and Yi put back what was there before. The changed ones are kept in {}.",
+            named.join(", ")
+        )
+    });
+    both(said, more)
+}
+
 /// Runs git as the person would, its output told as it comes and Stop heard.
 pub(super) fn told(
     top: &Path,
@@ -159,9 +201,7 @@ pub(super) fn told(
         .envs(envs.iter().copied());
     let stop = Arc::clone(run);
     let cancelled: CancelFlag = Arc::new(move || stop.stop.load(Ordering::SeqCst));
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let own = asked(top, &["rev-parse", "--git-common-dir"]);
-    let own = real(&top.join(own.unwrap_or_default()));
+    let own = common(top);
     let before = yi_tools::restored_since(0).len();
     let ran = yi_tools::run_told(command, &cancelled, &run.live);
     // Neither a commit nor a push writes these itself, so whatever did was another process.
@@ -319,10 +359,12 @@ pub(super) fn sweep(repo: &Repo) {
             .as_deref()
             .map(|head| Some(head.trim()).filter(|head| !head.is_empty()));
         // No head is said once the index was brought up to the commit.
-        let owed = head.and_then(|head| {
+        let owed = steady(|| {
+            let head = head?;
             let now = repo.head().filter(|now| Some(now.as_str()) != head)?;
             (holding || is_ours(repo, &at.join("base"), head)).then_some((head, now))
         });
+        let Ok(owed) = owed else { continue };
         // The lock is gone where a person removed it by hand: it is taken again for this.
         if owed.is_some() && !holding && std::fs::hard_link(&ours, &lock).is_err() {
             continue;
