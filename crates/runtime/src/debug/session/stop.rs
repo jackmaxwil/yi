@@ -126,14 +126,17 @@ impl Debugger {
     }
 
     pub(super) fn threads_of(&mut self, conn: u32, want: Option<u64>, reply: &Value) {
-        let got: dap::Threads = body(reply);
+        let mut threads = body::<dap::Threads>(reply).threads;
         let Some(session) = self.sessions.get_mut(&conn) else {
             return;
         };
-        let thread = want
-            .filter(|want| got.threads.iter().any(|thread| thread.id == *want))
-            .or_else(|| got.threads.first().map(|thread| thread.id));
-        session.threads = got.threads;
+        let thread = want.or_else(|| threads.first().map(|thread| thread.id));
+        // Incident: `lldb-dap` names a stop's new thread before its `threads` answer lists it.
+        if let Some(id) = want.filter(|id| threads.iter().all(|thread| thread.id != *id)) {
+            let name = format!("thread {id}");
+            threads.push(dap::Thread { id, name });
+        }
+        session.threads = threads;
         let paused = session.paused.is_some();
         self.threads();
         if let Some(thread) = thread.filter(|_| paused && conn == self.focus) {
@@ -161,6 +164,25 @@ impl Debugger {
         state.status = DebugStatus::Paused;
         let args = json!({"threadId": thread, "startFrame": 0, "levels": PAGE});
         self.send(self.focus, "stackTrace", args, Pending::Stack(thread));
+    }
+
+    /// A thread with no stack to read has ended: it leaves the list, and the next one is shown.
+    pub(super) fn no_stack(&mut self, conn: u32, thread: u64, why: &str) {
+        if conn != self.focus || self.thread_shown() != Some(thread) {
+            return;
+        }
+        let session = self.sessions.get_mut(&conn);
+        let Some(session) = session.filter(|session| session.paused.is_some()) else {
+            return;
+        };
+        session.threads.retain(|held| held.id != thread);
+        let next = session.threads.first().map(|held| held.id);
+        self.wrong(why);
+        match next {
+            Some(next) => self.stack_of(next),
+            None => self.stack(conn, thread, &Value::Null),
+        }
+        self.threads();
     }
 
     pub(super) fn stack(&mut self, conn: u32, thread: u64, reply: &Value) {
