@@ -52,6 +52,15 @@ pub(crate) fn unsaved_under(home: &Path, root: &Path) -> Vec<String> {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Stamps([Option<Stamp>; 2]);
 
+impl Stamps {
+    /// These with the file as `before` had it: a change to it during the ask is still one to tell.
+    #[must_use]
+    pub fn since(self, before: Self) -> Self {
+        let ([file, _], [_, draft]) = (before.0, self.0);
+        Self([file, draft])
+    }
+}
+
 #[must_use]
 pub fn stamps(home: &Path, file: &Path) -> Stamps {
     Stamps([file.to_path_buf(), draft_file(home, file)].map(|at| Stamp::of(&at, None)))

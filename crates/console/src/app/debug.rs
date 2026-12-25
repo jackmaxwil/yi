@@ -6,7 +6,7 @@ use ratatui::layout::Direction;
 use serde_json::Value;
 use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugField, DebugFrame, DebugHeld,
-    DebugParams, DebugStatus, UNSURE, toggled,
+    DebugParams, DebugStatus, UNDER_CLASHES, UNDER_TIMELINE, UNSURE, toggled,
 };
 use yi_types::search::{BUSY, RESTARTING};
 
@@ -433,9 +433,9 @@ impl App {
         let (row, session) = (editor.text.cursor().0, editor.draft.session.clone());
         if pressed == 9 {
             if editor.past.is_some() {
-                self.note("close the timeline to set a breakpoint");
+                self.note(UNDER_TIMELINE);
             } else if editor.draft.text_hidden() {
-                self.note("settle this file first, then set a breakpoint");
+                self.note(UNDER_CLASHES);
             } else {
                 self.toggle_mark(outbound, row);
             }
@@ -737,7 +737,7 @@ mod tests {
         let said = app.state.banner.take();
         assert_eq!(
             said.as_deref(),
-            Some("close the timeline to set a breakpoint")
+            Some("Close the timeline to set a breakpoint")
         );
         app.editor_mut().ok_or("no file")?.open_settling();
         assert!(!press(&mut app));
@@ -745,7 +745,7 @@ mod tests {
         let said = app.state.banner.take();
         assert_eq!(
             said.as_deref(),
-            Some("settle this file first, then set a breakpoint")
+            Some("Settle this file first, then set a breakpoint")
         );
         assert!(asked(&sent).is_empty());
         app.editor_mut().ok_or("no file")?.draft.settling = None;

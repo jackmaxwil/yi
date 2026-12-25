@@ -555,6 +555,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
         .children(debugger::refusal(pane, &key))
+        .children(bars::unmarked(pane, &key))
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)

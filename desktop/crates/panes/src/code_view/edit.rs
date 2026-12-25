@@ -14,6 +14,7 @@ use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::Mark;
+use yd_core::reduce::debug::{UNDER_CLASHES, UNDER_TIMELINE};
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
 use yd_core::row::{Row, Rows};
 use yd_ui::code::doc::{Doc, Lang, LineNo};
@@ -93,6 +94,8 @@ pub struct Editor {
     pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
+    /// F9 was pressed over a text that is covered: why it set nothing shows.
+    pub(super) unmarked: bool,
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
@@ -438,6 +441,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
         with(win, pane, |_| ());
+        let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
+        if open.is_ok_and(|over| over.is_none()) {
+            let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
+            changed |= said == Some(true);
+        }
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
@@ -630,13 +638,23 @@ pub(super) fn gutter(win: &mut Win, pane: PaneId, line: LineNo) {
     }
 }
 
+/// Why no breakpoint is set in what `pane` shows: its file's timeline or its clashes cover it.
+pub(super) fn covering(hub: &Hub, pane: PaneId) -> Option<&'static str> {
+    if past::open_in(hub, pane).is_some() {
+        return Some(UNDER_TIMELINE);
+    }
+    settle::over(hub, pane).then_some(UNDER_CLASHES)
+}
+
 /// The file and the line the person is on in this window: the caret's, else the first selected.
-/// None while a timeline or clashes stand over the text, or for the project's copy.
+/// None for the project's copy, and while the text is covered, which the pane then says.
 pub fn caret(win: &Win) -> Option<(String, u64)> {
     let pane = *panes(win).first()?;
     let hub = win.hub.try_borrow().ok()?;
     fields::beside(&hub, pane)?;
-    if past::open_in(&hub, pane).is_some() || settle::over(&hub, pane) {
+    if covering(&hub, pane).is_some() {
+        drop(hub);
+        with(win, pane, |editor| editor.unmarked = true);
         return None;
     }
     let path = shown_path(&hub.model, pane)?.to_owned();

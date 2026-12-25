@@ -111,6 +111,24 @@ fn a_breakpoint_keeps_its_line_through_a_replace_and_its_undo() -> TestResult {
     stands(&debug, &text, &on("    use(LIMIT);"))
 }
 
+/// Dies with a breakpoint left on its old number, its line called gone, once words are typed into a
+/// file that has both kinds of line end.
+#[test]
+fn a_breakpoint_follows_typing_in_a_file_of_mixed_line_ends() -> TestResult {
+    let mixed = WAS.replacen('\n', "\r\n", 5);
+    let desk = Desk::clash(&mixed, &mixed, &mixed)?;
+    let debug = debugger(&desk.home, &desk.root, &desk.root);
+    mark(&debug, 3)?;
+    mark(&debug, 6)?;
+    let typed = format!("// 日本\r\n\n{mixed}");
+    desk.type_text(&typed)?;
+    let on = [("const B: u32 = 2;", None), ("    use(LIMIT);", None)];
+    stands(&debug, &typed, &on)?;
+    desk.save()?;
+    assert_eq!(desk.file()?, typed);
+    stands(&debug, &typed, &on)
+}
+
 /// Dies with a breakpoint thrown out with its file, or on its old number when an older version of
 /// the file is put back in a draft; one that version does not have says so.
 #[test]
