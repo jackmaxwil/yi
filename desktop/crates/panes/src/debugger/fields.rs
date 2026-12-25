@@ -42,6 +42,14 @@ pub fn debugger(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&DebugHeld
     Some((thread, hub.model.wire.debugs.get(thread)))
 }
 
+/// The debugger of what `pane` shows, which is none for the project's copy of a file while the chat
+/// works in a checkout of its own: a line there is not that line of what runs.
+pub fn beside(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&DebugHeld>)> {
+    let thread = shown::of_pane(hub, pane)?;
+    let own = shown::panes_in(hub, thread) == shown::works_in(hub, thread);
+    debugger(hub, pane).filter(|_| own)
+}
+
 pub fn ask(win: &mut Win, pane: PaneId, ask: DebugAsk) {
     let thread = win.hub.try_borrow().ok();
     let thread = thread.and_then(|hub| Some(debugger(&hub, pane)?.0.clone()));

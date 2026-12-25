@@ -516,6 +516,10 @@ impl DebugView {
     }
 }
 
+/// What an ask of a person came to whose answer the lost connection took along.
+pub const UNSURE: &str =
+    "The connection dropped before the answer came, so this may or may not have been done.";
+
 /// How long an app waits for the answer to a look before it asks again.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(3);
 
@@ -528,6 +532,8 @@ pub struct DebugHeld {
     pub refused: Option<String>,
     /// The host has no debugger: [`Self::refused`] says to update it.
     pub older: bool,
+    /// [`Self::refused`] is about what a person asked, so a look that is answered leaves it.
+    theirs: bool,
     look: Look,
 }
 
@@ -569,12 +575,22 @@ impl DebugHeld {
         (self.look, self.older) = (Look::Never, false);
     }
 
+    /// Takes why an ask came to nothing; `look` when it was a look.
+    pub fn refuse(&mut self, look: bool, why: String) {
+        if self.older || !(look && self.theirs) {
+            (self.refused, self.theirs) = (Some(why), !look);
+        }
+    }
+
     /// Takes an answer, however late; `look` when it was a look's.
     pub fn answered(&mut self, look: bool, changed: AcpDebugChanged) {
         if look {
             self.look = Look::Answered;
         }
-        (self.refused, self.older) = (None, false);
+        if !(look && self.theirs) {
+            (self.refused, self.theirs) = (None, false);
+        }
+        self.older = false;
         self.view.answered(changed);
     }
 }

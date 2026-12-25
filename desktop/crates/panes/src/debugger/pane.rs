@@ -177,6 +177,12 @@ fn does(
                     Does::Ask(turned(view, &path, line))
                 }));
             };
+            let code = crate::code_view::edit::panes(win);
+            let hub = win.hub.try_borrow().ok()?;
+            // The menu of a line of the project's copy names it as a line of the checkout's.
+            if (code.first()).is_some_and(|code| fields::beside(&hub, *code).is_none()) {
+                return Some(Does::Nothing);
+            }
             let part = line.part_text().and_then(|part| part.strip_prefix('L'));
             let digits = part.map(|part| part.chars().take_while(char::is_ascii_digit));
             let no = digits.and_then(|digits| digits.collect::<String>().parse().ok());

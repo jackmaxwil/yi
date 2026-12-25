@@ -12,7 +12,9 @@ use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
 use crate::reduce::debug::DebugAsk;
-use crate::reduce::drafts::DraftMsg;
+use crate::reduce::drafts::{DraftId, DraftMsg};
+use crate::reduce::past::PastAct;
+use crate::reduce::searches::SearchMsg;
 use crate::settings::store::{self, SettingsMsg};
 use crate::tokens::Tokens;
 use crate::wire::event::WireEvent;
@@ -36,6 +38,9 @@ pub enum Msg {
     Draft(DraftMsg),
     /// Something asked of a thread's debugger.
     Debug(ThreadId, DebugAsk),
+    /// What a person does to a file's timeline.
+    Past(DraftId, PastAct),
+    Search(SearchMsg),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -102,6 +107,18 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= ask != DebugAsk::Look;
             model.wire.debug(&thread, ask, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Past(file, act) => {
+            let mut out = Vec::new();
+            model.acted = true;
+            model.wire.past(file, act, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Search(change) => {
+            let mut out = Vec::new();
+            model.acted |= matches!(change, SearchMsg::Act(..));
+            model.wire.search(change, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

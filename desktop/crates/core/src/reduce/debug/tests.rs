@@ -200,3 +200,33 @@ fn a_look_with_no_answer_is_asked_again_and_a_late_answer_is_taken() -> Check {
     assert_eq!(asks(&app.poll(90_000)), [], "it is known");
     Ok(())
 }
+
+/// Dies with what a person asked lost in silence when the link drops or the server restarts, or
+/// the words gone as soon as the app asks how things stand.
+#[test]
+fn what_a_lost_ask_came_to_is_said_until_the_next_is_answered() -> Check {
+    let mut app = App::up();
+    let stands = read(r#"{"state":{"began":1,"rev":1,"status":"idle"}}"#);
+    let first = app.ask(DebugAsk::Look);
+    answer(&mut app.0, &first, Ok(&stands));
+    app.ask(DebugAsk::Over);
+    let down = WireEvent::Down {
+        at: Millis(1),
+        why: Down::Closed("gone".to_owned()),
+    };
+    step(&mut app.0, Msg::Wire(down));
+    let unsure = Some(yi_types::debug::UNSURE);
+    assert_eq!(app.held()?.refused.as_deref(), unsure);
+    let again = app.link();
+    assert_eq!(asks(&again), [DebugAsk::Look]);
+    answer(&mut app.0, &again, Ok(&stands));
+    assert_eq!(app.held()?.refused.as_deref(), unsure);
+    let next = app.ask(DebugAsk::Over);
+    answer(&mut app.0, &next, Err(-32000));
+    let restarting = Some(yi_types::search::RESTARTING);
+    assert_eq!(app.held()?.refused.as_deref(), restarting);
+    let next = app.ask(DebugAsk::Over);
+    answer(&mut app.0, &next, Ok(&stands));
+    assert_eq!(app.held()?.refused, None);
+    Ok(())
+}

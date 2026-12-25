@@ -7,13 +7,14 @@ pub const SECRET_NAME_MARKS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", 
 
 /// Each provider's key variable, by provider name. No host process running code the model wrote
 /// or can edit (bash, the kernel, checks, lane setup) inherits one, contained or not (#906).
-pub const PROVIDER_KEY_VARS: [(&str, &str); 6] = [
+pub const PROVIDER_KEY_VARS: [(&str, &str); 7] = [
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("lyber", "LYBER_API_KEY"),
     ("google", "GEMINI_API_KEY"),
     ("fireworks", "FIREWORKS_API_KEY"),
+    ("exa", "EXA_API_KEY"),
 ];
 
 /// Set by `yi serve` on a worker it starts, to the daemon's pid: a worker keeps a session's
@@ -99,13 +100,16 @@ pub mod debug;
 pub mod desktop;
 pub mod diff;
 pub mod draft;
+pub mod edits;
 pub mod egress;
 pub mod encoding;
 pub mod entry;
 pub mod event;
+pub mod exa;
 pub mod fetch;
 pub mod goal;
 pub mod graph;
+pub mod history;
 pub mod host_verb;
 pub mod image;
 pub mod install;
@@ -125,6 +129,7 @@ pub mod notice;
 pub mod oauth;
 pub mod pairing;
 pub mod pairing_wire;
+pub mod past;
 pub mod permission;
 pub mod place_state;
 pub mod plan;
@@ -132,8 +137,11 @@ pub mod plan_row;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;
+pub mod search;
 pub mod secret;
 pub mod settings;
+pub mod settle;
+pub mod settle_screen;
 pub mod spec;
 pub mod status_mark;
 pub mod subagent;

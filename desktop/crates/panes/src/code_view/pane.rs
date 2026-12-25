@@ -31,7 +31,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, refs};
+use super::{bars, edit, past, refs, settle};
 use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
@@ -50,6 +50,7 @@ pub const DEF: PaneDef = PaneDef {
         crate::starts::PICK_FILE_COMMAND,
         edit::SAVE_COMMAND,
         edit::FIND_COMMAND,
+        past::WHO_COMMAND,
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",
@@ -262,7 +263,7 @@ impl<'a> Shown<'a> {
             true => base.tint_all(Tint::Added),
             false => base,
         };
-        let base = match fields::debugger(hub, pane).and_then(|(_, held)| held) {
+        let base = match fields::beside(hub, pane).and_then(|(_, held)| held) {
             Some(held) => source::onto(base, &held.view, self.path),
             None => base,
         };
@@ -278,6 +279,10 @@ impl<'a> Shown<'a> {
 pub fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
     if let Some(reference) = refs::thing_at(hub, pane, key) {
         return Some(reference);
+    }
+    // A line of a timeline's change has the number it had then.
+    if past::open_in(hub, pane).is_some() {
+        return None;
     }
     let shown = Shown::of(hub, pane)?;
     let line = line_of(key)?;
@@ -328,7 +333,7 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
             }
             tx.live_only();
         }
-        CodeEvent::GutterPress(line) => source::toggle(win, open.pane, &open.path, line),
+        CodeEvent::GutterPress(line) => edit::gutter(win, open.pane, line),
         CodeEvent::HoverStart(_)
         | CodeEvent::HoverEnd(_)
         | CodeEvent::Press(_)
@@ -466,6 +471,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let crumb = file.map(|file| {
         let mut right = bars::standing_part(pane, &key);
         let typed = !right.is_empty();
+        right.extend(past::opens(pane, &key));
         right.extend(marks::server(pane.hub, &key, file));
         let draft = edit::draft_of(pane.hub, pane.pane);
         let editable = draft.is_some_and(Draft::writable);
@@ -494,7 +500,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let loaded = shown.as_ref()?.loaded.as_ref();
         edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc), wide)
     };
-    let body = bars::compare(pane, &key, whole)
+    let body = past::body(pane, &key, whole)
+        .or_else(|| settle::view(pane, &key, whole))
         .or_else(typed)
         .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
@@ -519,7 +526,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
         .children(debugger::refusal(pane, &key))
-        .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
+        .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
+        .children(past::wrote(pane, &key))
         .children(found)
         .children(cut)
         .child(body)

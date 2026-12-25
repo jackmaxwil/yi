@@ -15,7 +15,7 @@ use crate::daemon::spawn_daemon;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-pub fn run_console(
+pub(crate) fn run_console(
     dir: &Path,
     socket: &Path,
     root: &Path,

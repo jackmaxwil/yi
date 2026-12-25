@@ -9,7 +9,8 @@ pub use yi_types::debug::{
     DebugLine, DebugRole, DebugState, DebugStatus, DebugThread, DebugVariable, DebugView,
     DebugWatch, more, quoted, toggled,
 };
-use yi_types::debug::{DEBUG_METHOD, DebugParams};
+use yi_types::debug::{DEBUG_METHOD, DebugParams, UNSURE};
+use yi_types::search::{BUSY, RESTARTING};
 
 use crate::ids::ThreadId;
 use crate::reduce::state::{Link, Wire};
@@ -20,8 +21,6 @@ pub mod stand_in;
 
 /// JSON-RPC's "method not found", from a server that predates the debugger.
 const UNKNOWN: i64 = -32601;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
 
 /// Every thread's debugger that a pane showed.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -91,12 +90,14 @@ impl Wire {
                 format!("Yi on {host} is older than this app: update it there to debug")
             }
             Err(Refusal::Unsent) => "Not connected to Yi".to_owned(),
+            Err(Refusal::Server { code: BUSY, .. }) if !look => RESTARTING.to_owned(),
+            Err(Refusal::TimedOut | Refusal::Lost) if !look => UNSURE.to_owned(),
             Err(Refusal::Server { code: BUSY, .. } | Refusal::TimedOut | Refusal::Lost) => {
                 "Yi did not answer; asking again".to_owned()
             }
             Err(Refusal::Server { message, .. }) => message.clone(),
         };
-        held.refused = Some(why);
+        held.refuse(look, why);
     }
 
     pub(crate) fn debug_told(&mut self, thread: &ThreadId, changed: AcpDebugChanged) {

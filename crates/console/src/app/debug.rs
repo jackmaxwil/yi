@@ -6,8 +6,9 @@ use ratatui::layout::Direction;
 use serde_json::Value;
 use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugField, DebugFrame, DebugHeld,
-    DebugParams, DebugStatus, toggled,
+    DebugParams, DebugStatus, UNSURE, toggled,
 };
+use yi_types::search::{BUSY, RESTARTING};
 
 use super::{App, Outbound, RequestKind};
 use crate::debugger::{At, Debugger, Press, chord, control, function_key};
@@ -29,6 +30,20 @@ impl App {
         let params = serde_json::to_value(params).unwrap_or_default();
         let kind = RequestKind::Debug(session.clone(), look);
         self.send_request(outbound, kind, DEBUG_METHOD, params);
+    }
+
+    /// The link is gone, and what a person asked with it: that is said, and how each debugger
+    /// stands is asked again.
+    pub(super) fn lose_debug(&mut self) {
+        let lost = (self.pending)
+            .extract_if(|_, pending| matches!(pending.kind, RequestKind::Debug(_, false)));
+        for (_, pending) in lost {
+            if let RequestKind::Debug(session, look) = pending.kind {
+                let held = self.debugs.entry(session).or_default();
+                held.refuse(look, UNSURE.to_owned());
+            }
+        }
+        self.look_debug(None);
     }
 
     /// Asks again how a session's debugger stands, or each one's: its worker was replaced, or the
@@ -79,12 +94,13 @@ impl App {
                 let fix = &self.update_daemon;
                 format!("this Yi is too old to debug · run `{fix}`, then start it again")
             }
+            None if !look && code == Some(BUSY) => RESTARTING.to_owned(),
             None => {
                 let why = reply.pointer("/error/message").and_then(Value::as_str);
                 why.unwrap_or("the debugger did not answer").to_owned()
             }
         };
-        held.refused = Some(why.clone());
+        held.refuse(look, why.clone());
         if !look {
             self.note(&why);
         }
@@ -129,7 +145,11 @@ impl App {
         }
         let (home, dir) = (self.state.focused_pane_id(), self.session_dir());
         let zoomed = self.state.tab().is_some_and(|tab| tab.zoomed);
-        if let Err(error) = self.show_file(path, dir, usize::try_from(line).ok(), false) {
+        let show = super::editor::Show {
+            stay,
+            ..Default::default()
+        };
+        if let Err(error) = self.show_file(path, dir, usize::try_from(line).ok(), show) {
             self.note(&error);
         }
         if let (true, Some(home)) = (stay, home) {
@@ -412,7 +432,13 @@ impl App {
         };
         let (row, session) = (editor.text.cursor().0, editor.draft.session.clone());
         if pressed == 9 {
-            self.toggle_mark(outbound, row);
+            if editor.past.is_some() {
+                self.note("close the timeline to set a breakpoint");
+            } else if editor.draft.text_hidden() {
+                self.note("settle this file first, then set a breakpoint");
+            } else {
+                self.toggle_mark(outbound, row);
+            }
             return true;
         }
         let (Some(control_key), Some(session)) = (function_key(key), session) else {
@@ -463,7 +489,8 @@ impl App {
         let room = tabs.room;
         let inside = (room.x..room.x.saturating_add(wide)).contains(&x)
             && (room.y..room.bottom()).contains(&y)
-            && tabs.draft.compare.is_none();
+            && !tabs.draft.text_hidden()
+            && tabs.past.is_none();
         let row = usize::from(y.saturating_sub(room.y)).saturating_add(tabs.scroll_top);
         if !inside || row >= tabs.text.lines().len() {
             return false;
@@ -492,6 +519,10 @@ pub struct FileMarks {
 }
 
 impl FileMarks {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
     pub(crate) fn of(held: Option<&DebugHeld>, editor: &Editor) -> Self {
         let Some(state) = held.map(|held| &held.view.state) else {
             return Self::default();
@@ -563,7 +594,12 @@ mod tests {
         }
         let file = dir.join("take.py");
         std::fs::write(&file, "left = 1\n")?;
-        app.show_file(&file.display().to_string(), String::new(), None, false)?;
+        app.show_file(
+            &file.display().to_string(),
+            String::new(),
+            None,
+            Default::default(),
+        )?;
         std::fs::remove_dir_all(&dir)?;
         app.editor_mut().ok_or("no file")?.draft.session = Some(session);
         app.state.link = crate::model::Link::Connected;
@@ -618,7 +654,7 @@ mod tests {
         assert_eq!(asked(&sent), ["look"], "a refusal may pass");
 
         for pending in app.pending.values_mut() {
-            pending.deadline = std::time::Instant::now();
+            pending.deadline = pending.deadline.map(|_| std::time::Instant::now());
         }
         app.tick(&outbound);
         let stands = json!({"began": 1, "rev": 1, "status": "paused"});
@@ -681,6 +717,93 @@ mod tests {
         }
         app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
         assert_eq!(asked(&sent), ["attach"]);
+        Ok(())
+    }
+
+    /// Dies with a breakpoint set on a line of the file that nobody sees: its timeline or its
+    /// clashes stand over it, and the key or the press said nothing.
+    #[test]
+    fn a_covered_file_takes_no_breakpoint_and_says_why() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("covered")?;
+        let pane = app.state.focused_pane_id().ok_or("a pane")?;
+        let f9 = KeyEvent::from(KeyCode::F(9));
+        let press = |app: &mut App| app.gutter_press(&outbound, pane, (0, 0));
+        let editor = app.editor_mut().ok_or("no file")?;
+        editor.room = ratatui::layout::Rect::new(0, 0, 60, 20);
+        let path = editor.path.clone();
+        editor.past = Some(Box::new(crate::past_view::PastPane::new(&path, None)));
+        assert!(!press(&mut app));
+        assert!(app.debug_key(&outbound, &f9));
+        let said = app.state.banner.take();
+        assert_eq!(
+            said.as_deref(),
+            Some("close the timeline to set a breakpoint")
+        );
+        app.editor_mut().ok_or("no file")?.open_settling();
+        assert!(!press(&mut app));
+        assert!(app.debug_key(&outbound, &f9));
+        let said = app.state.banner.take();
+        assert_eq!(
+            said.as_deref(),
+            Some("settle this file first, then set a breakpoint")
+        );
+        assert!(asked(&sent).is_empty());
+        app.editor_mut().ok_or("no file")?.draft.settling = None;
+        assert!(press(&mut app) && app.debug_key(&outbound, &f9));
+        assert_eq!(asked(&sent), ["break", "break"]);
+        Ok(())
+    }
+
+    /// Dies with a stop throwing out the timeline a person reads in the file it stopped in.
+    #[test]
+    fn a_stop_leaves_a_timeline_open() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _outbound, _sent) = beside("stop")?;
+        let session = SessionId("s-1".to_owned());
+        let editor = app.editor_mut().ok_or("no file")?;
+        let (path, real) = (editor.path.clone(), editor.real.clone());
+        editor.past = Some(Box::new(crate::past_view::PastPane::new(&path, None)));
+        std::fs::create_dir_all(std::path::Path::new(&real).parent().ok_or("no folder")?)?;
+        std::fs::write(&real, "left = 1\n")?;
+        app.open_debugger();
+        let frame = json!({"name": "take", "path": real, "line": 1});
+        let stands = json!({"began": 1, "rev": 1, "status": "paused", "frames": [frame]});
+        app.debug_answered(&session, true, &json!({"result": {"state": stands}}));
+        assert!(app.debugger_mut().is_some_and(|pane| pane.shown.is_some()));
+        let mut panes = app.state.panes.values();
+        let past = panes
+            .any(|pane| matches!(&pane.content, PaneContent::Editor(tabs) if tabs.past.is_some()));
+        std::fs::remove_file(&real)?;
+        assert!(past);
+        Ok(())
+    }
+
+    /// Dies with what a person asked lost in silence when the link drops or the server restarts,
+    /// or the words gone as soon as the console asks how things stand.
+    #[test]
+    fn what_a_lost_ask_came_to_is_said_until_the_next_is_answered()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("lost")?;
+        let session = SessionId("s-1".to_owned());
+        let f9 = KeyEvent::from(KeyCode::F(9));
+        let refused = |app: &App| {
+            app.debugs
+                .get(&session)
+                .and_then(|held| held.refused.clone())
+        };
+        let stands = json!({"result": {"state": {"began": 1, "rev": 1, "status": "idle"}}});
+        app.debug_key(&outbound, &f9);
+        app.park_prompts();
+        assert_eq!(refused(&app).as_deref(), Some(UNSURE));
+        asked(&sent);
+        app.pump_debug(&outbound, std::time::Duration::from_secs(9));
+        assert_eq!(asked(&sent), ["look"], "how it stands is asked again");
+        app.debug_answered(&session, true, &stands);
+        assert_eq!(refused(&app).as_deref(), Some(UNSURE));
+        app.debug_answered(&session, false, &stands);
+        assert_eq!(refused(&app), None);
+        let busy = json!({"error": {"code": BUSY, "message": "busy"}});
+        app.debug_answered(&session, false, &busy);
+        assert_eq!(refused(&app).as_deref(), Some(RESTARTING));
         Ok(())
     }
 }

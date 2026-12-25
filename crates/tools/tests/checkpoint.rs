@@ -537,3 +537,48 @@ mod deadline {
         Ok(())
     }
 }
+
+/// Dies with a person's save waiting out a snapshot of the whole project.
+#[test]
+fn a_kept_file_waits_for_no_capture() -> TestResult {
+    let root = Scratch::new("yi-checkpoint-keep")?;
+    let project = root.join("project");
+    fs::create_dir_all(&project)?;
+    // Bytes that do not compress, so the capture is at it far longer than a few git calls.
+    let mut seed = 1_u32;
+    let noise = (0..96 << 20).map(|_| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed.to_le_bytes()[3]
+    });
+    fs::write(project.join("big.bin"), noise.collect::<Vec<u8>>())?;
+    let shadow = root.join("shadow");
+    let store = yi_tools::Checkpoints::open(&shadow, &project)?;
+    let locked = || {
+        let stores = fs::read_dir(&shadow).into_iter().flatten().flatten();
+        let mut files = stores
+            .flat_map(|store| fs::read_dir(store.path()))
+            .flatten();
+        files
+            .any(|file| file.is_ok_and(|file| file.path().extension().is_some_and(|e| e == "lock")))
+    };
+    std::thread::scope(|scope| -> TestResult {
+        let capture = scope.spawn(|| store.capture().is_ok());
+        while !locked() && !capture.is_finished() {
+            std::thread::yield_now();
+        }
+        let kept = store.keep("src/日本.rs", b"mine\n")?;
+        assert!(locked(), "the save was kept only once the capture was done");
+        let name = store.spelled("src/cafe\u{301}.rs");
+        assert!(
+            locked(),
+            "{name} was spelled only once the capture was done"
+        );
+        assert_eq!(store.show(&kept, "src/日本.rs")?, "mine\n");
+        assert!(
+            store.show(&kept, "big.bin").is_err(),
+            "it holds that file alone"
+        );
+        assert!(capture.join().is_ok_and(|done| done));
+        Ok(())
+    })
+}

@@ -5,8 +5,10 @@ use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::stand_in::Host;
-use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
+use yd_core::reduce::past::{PastAct, stand_in as past};
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
@@ -15,20 +17,28 @@ use yd_ui::win::Hub;
 
 use super::super::pane::scenes::{FILE, file};
 use super::Editor;
-use crate::debugger::pane::scenes::marked;
+use crate::debugger::pane::scenes::{marked, marks};
 
-pub(in crate::code_view) const SCENES: &[Scene; 7] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 12] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
     scene("code/changed-under", |hub| {
         changed_under(hub);
     }),
-    scene("code/compare", |hub| {
-        changed_under(hub);
-        if let Some(editor) = hub.panes.get_mut::<Editor>(Some(SCENE_PANE)) {
-            editor.compare = Some(0);
-        }
+    scene("code/settle", |hub| {
+        clashing(hub, &[Side::Yours]);
+    }),
+    scene("code/settled", |hub| {
+        clashing(hub, &[Side::Yours, Side::Theirs]);
+    }),
+    scene("code/settle-phone", |hub| {
+        clashing(hub, &[Side::Yours]);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/settled-phone", |hub| {
+        clashing(hub, &[Side::Yours, Side::Both]);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
     scene("code/unsaved-long", |hub| {
         opened(
@@ -43,6 +53,11 @@ pub(in crate::code_view) const SCENES: &[Scene; 7] = &[
     scene("code/breakpoints", marked),
     scene("code/breakpoints-phone", |hub| {
         marked(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/margin", margin),
+    scene("code/margin-phone", |hub| {
+        margin(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
 ];
@@ -83,6 +98,15 @@ pub(crate) fn opened(hub: &mut Hub, text: &str) -> Host {
         let row = row.text("path", FILE).text("text", text);
         step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
     }
+    listed(hub);
+    let text = super::read(hub, FILE).and_then(|row| row.words("text"));
+    let mut host = Host::on(&shown_file(), FILE, text.unwrap_or_default());
+    told(hub, &mut host, DraftAct::Open);
+    host
+}
+
+/// A server that lists the scene's session, which the panes then show.
+pub(crate) fn listed(hub: &mut Hub) {
     let sessions = format!(
         r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":2,"result":{{"sessions":[{{"sessionId":"{THREAD}","cwd":"/work/atlas-api","title":"Rate-limit uploads"}}]}}}}}}"#
     );
@@ -93,10 +117,6 @@ pub(crate) fn opened(hub: &mut Hub, text: &str) -> Host {
         &sessions,
     ];
     let _ = play(&mut hub.model, &listed.join("\n"));
-    let text = super::read(hub, FILE).and_then(|row| row.words("text"));
-    let mut host = Host::on(&shown_file(), FILE, text.unwrap_or_default());
-    told(hub, &mut host, DraftAct::Open);
-    host
 }
 
 /// Two lines changed and not saved.
@@ -117,4 +137,32 @@ fn changed_under(hub: &mut Hub) {
     let mut host = unsaved(hub);
     let theirs = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 25");
     host.yi_writes(&mut hub.model, &theirs);
+}
+
+/// Everything a file's margin and its bars show at once: breakpoints, lines not saved, who wrote
+/// one, and a change made under them.
+fn margin(hub: &mut Hub) {
+    changed_under(hub);
+    marks(hub);
+    let asks = step(&mut hub.model, Msg::Past(shown_file(), PastAct::Who(1)));
+    past::answers(&mut hub.model, asks);
+}
+
+/// Two clashes and a change only Yi made, the clashes shown and the first ones settled so.
+pub(in crate::code_view) fn clashing(hub: &mut Hub, sides: &[Side]) -> Host {
+    let mut host = opened(hub, "");
+    let refill = "None => Err(self.refill_at - now),";
+    let typed = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 30");
+    let yours = "None => Err(self.refill_at\n                .saturating_duration_since(now)),";
+    let theirs = "None => Err(self.refill_at\n                .checked_duration_since(now)\n                .unwrap_or_default()),";
+    told(hub, &mut host, DraftAct::Type(typed.replace(refill, yours)));
+    let wrote = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 25");
+    let wrote = wrote.replace(refill, theirs);
+    let wrote = wrote.replace("Twenty uploads a minute", "Uploads a minute");
+    host.yi_writes(&mut hub.model, &wrote);
+    let picks = sides.iter().cloned().map(SettleAct::Pick);
+    for act in std::iter::once(SettleAct::Open).chain(picks) {
+        told(hub, &mut host, DraftAct::Settle(act));
+    }
+    host
 }

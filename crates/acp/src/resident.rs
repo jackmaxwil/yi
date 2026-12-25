@@ -368,7 +368,10 @@ mod tests {
             initialized: true,
             cwd: root.clone(),
             home: root.join("home"),
+            sessions_dir: root.join("sessions"),
             prompt_serial: 0,
+            merging: Arc::default(),
+            changing: Arc::default(),
         };
         away().insert("wake-reload".to_owned(), Away::Evicted);
 

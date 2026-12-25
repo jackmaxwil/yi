@@ -61,6 +61,10 @@ pub(crate) fn suggester(
 pub(crate) fn web_search_provider(
     proxy: Option<yi_runtime::ProxyConfig>,
 ) -> Result<Option<std::sync::Arc<dyn yi_runtime::search::SearchProvider>>, String> {
+    if let Some(credential) = yi_runtime::auth::resolve_with_proxy("exa", proxy.as_ref()) {
+        let provider = yi_runtime::search::ExaSearch::new(credential.secret, proxy);
+        return Ok(Some(std::sync::Arc::new(provider)));
+    }
     let roles = crate::configured_roles();
     let engine = crate::config()
         .web_search

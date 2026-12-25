@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 use yi_types::config::RewriteLength;
+use yi_types::settle::BringAsk;
 
+use super::kind::DraftKind;
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::layout::PaneId;
@@ -22,12 +24,17 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
-    match kind {
+/// None for what writes a folder or starts a program: it ends when it is done, whether or not
+/// anybody waits, and only its answer says what it did.
+pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
+    Some(match kind {
+        RequestKind::Edits(_)
+        | RequestKind::Debug(..)
+        | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
         _ => super::REQUEST_DEADLINE,
-    }
+    })
 }
 
 pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<String>, String> {
@@ -262,5 +269,12 @@ mod tests {
         );
         outbound.shutdown();
         Ok(())
+    }
+
+    /// Dies with a replace of a large folder said to be lost while it runs, its undo dropped.
+    #[test]
+    fn a_replace_is_waited_for_and_a_search_is_given_up() {
+        assert_eq!(super::deadline_of(&crate::app::RequestKind::Edits(1)), None);
+        assert!(super::deadline_of(&crate::app::RequestKind::Search(1, 1)).is_some());
     }
 }

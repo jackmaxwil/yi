@@ -8,7 +8,6 @@ use yi_tui::colors::Theme;
 use yi_tui::markdown::{cell_width, expand_tabs_at as expand};
 
 use crate::model::Editor;
-use yi_tui::diffview::{self, DiffBudget};
 
 use std::ops::{Deref, DerefMut};
 
@@ -322,7 +321,7 @@ pub(crate) fn widest(editor: &mut Editor) -> usize {
 
 pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
     let editor = &tabs.shown;
-    if editor.draft.compare.is_some() {
+    if editor.draft.text_hidden() || editor.past.is_some() {
         return None;
     }
     let inner = Rect {
@@ -357,7 +356,10 @@ pub(crate) fn view(
     let mut out = vec![strip(tabs, area, theme)];
     let editor = &mut tabs.shown;
     editor.draft.said = editor.draft.aside(std::time::Instant::now());
-    out.extend(bar(editor, area, theme));
+    // A clash is settled over the text, so its bar waits under an open timeline.
+    if editor.past.is_none() || editor.draft.why_not().is_some() {
+        out.extend(bar(editor, area, theme));
+    }
     let foot = foot(editor, area, theme, cmd);
     let above = u16::try_from(out.len()).unwrap_or(u16::MAX);
     let around = above.saturating_add(u16::try_from(foot.len()).unwrap_or(u16::MAX));
@@ -369,7 +371,12 @@ pub(crate) fn view(
     editor.room = inner;
     let mark = if editor.draft.dirty { " ●" } else { "" };
     let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
-    if let Some((rows, extent)) = compared(editor, inner, theme) {
+    let past = crate::past_view::view(editor, inner, crate::model::now_ms(), theme);
+    let title = match &past {
+        Some(_) => format!("{title} · timeline"),
+        None => title,
+    };
+    if let Some((rows, extent)) = past.or_else(|| crate::settle::view(editor, inner, theme)) {
         out.extend(rows);
         out.resize(
             usize::from(inner.height.saturating_add(above)),
@@ -428,13 +435,18 @@ pub(crate) fn view(
 }
 
 /// Keys and what each does, flowed over as many rows as `width` needs.
-fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn hints<T: AsRef<str>>(
+    items: &[(&str, T)],
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     const GAP: &str = "   ";
     let key = Style::default()
         .fg(theme.warning)
         .add_modifier(Modifier::BOLD);
     let mut rows = vec![Line::default()];
     for (chord, what) in items {
+        let what = what.as_ref();
         let wide = format!("{chord} {what}").width();
         let full = |row: &Line| row.width().saturating_add(GAP.len()).saturating_add(wide) > width;
         if rows.last().is_some_and(|row| row.width() > 0 && full(row)) {
@@ -457,7 +469,14 @@ fn bar(editor: &Editor, area: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let room = width.saturating_sub(2);
     let strong = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
     let plain = Style::default().fg(theme.text);
-    let (said, keys) = if let Some(why) = editor.draft.why_not() {
+    let (said, keys) = if let Some(settling) = &editor.draft.settling {
+        if !settling.writing {
+            return Vec::new();
+        }
+        let said = "Your own words for this clash go here.";
+        let keys = [("esc", "done, back to the clashes")];
+        (vec![Span::styled(said, strong)], hints(&keys, room, theme))
+    } else if let Some(why) = editor.draft.why_not() {
         let said = vec![
             Span::styled("Read-only: ", strong),
             Span::styled(why.to_owned(), plain),
@@ -465,33 +484,22 @@ fn bar(editor: &Editor, area: Rect, theme: &Theme) -> Vec<Line<'static>> {
         (said, Vec::new())
     } else if let Some(clash) = editor.draft.clash() {
         let yi = editor.draft.by_yi;
-        let what = match (&clash.disk, yi) {
-            (None, _) => "This file is gone from disk, or no longer text.",
-            (Some(_), true) => "Yi changed this file while you were typing.",
-            (Some(_), false) => "This file changed on disk while you were typing.",
-        };
-        let comparing = editor.draft.compare.is_some();
-        let then = match (comparing, yi) {
-            (false, _) => " Your text is safe.",
-            (true, true) => " − is Yi's, + is yours.",
-            (true, false) => " − is the file's, + is yours.",
+        let what = match (&clash.disk, yi, editor.draft.merging()) {
+            (.., Some(_)) => "This file is part of a merge.",
+            (None, ..) => "This file is gone from disk, or no longer text.",
+            (Some(_), true, _) => "Yi changed this file while you were typing.",
+            (Some(_), false, _) => "This file changed on disk while you were typing.",
         };
         let theirs = match (&clash.disk, yi) {
             (None, _) => "drop mine",
             (Some(_), true) => "take Yi's",
             (Some(_), false) => "take the file's",
         };
-        let compare = if comparing {
-            "back to the text"
-        } else {
-            "compare"
-        };
-        let keys = [
-            ("↵", compare),
-            ("k", "keep mine"),
-            ("r", theirs),
-            ("esc", "keep typing"),
-        ];
+        let mut keys = vec![("↵", "compare"), ("esc", "keep typing")];
+        if editor.draft.merging().is_none() {
+            keys.splice(1..1, [("k", "keep mine"), ("r", theirs)]);
+        }
+        let then = " Your text is safe.";
         let said = vec![Span::styled(what, strong), Span::styled(then, plain)];
         (said, hints(&keys, room, theme))
     } else {
@@ -521,6 +529,24 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
     }
     let width = usize::from(area.width);
     let mut rows = vec![Line::styled("─".repeat(width), theme.dim_style())];
+    if let Some(past) = &editor.past {
+        rows.extend(hints(&crate::past_view::keys(&past.past), width, theme));
+        return rows;
+    }
+    let settling = editor.draft.settling.as_ref();
+    if let Some((said, keys)) = settling.and_then(|settling| crate::settle::foot(settling, cmd)) {
+        let strong = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+        rows.push(Line::styled(said, strong));
+        rows.extend(hints(&keys, width, theme));
+        return rows;
+    }
+    if let Some((line, who)) = &editor.wrote {
+        let said = Line::from(vec![
+            Span::styled(format!("line {line} "), theme.muted_style()),
+            Span::styled(who.clone(), Style::default().fg(theme.text)),
+        ]);
+        rows.extend(yi_tui::wrap::wrap_line(&said, width, "  "));
+    }
     if let Some((pattern, at)) = &editor.found {
         rows.push(Line::from(vec![
             Span::styled("find ", theme.muted_style()),
@@ -531,36 +557,15 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
     let edits = editor.draft.why_not().is_none();
     let keys: Vec<(&str, &str)> = crate::keys::EDITOR
         .iter()
-        .filter(|(_, _, what)| edits || *what == "find")
+        .filter(|(_, _, what)| edits || !matches!(*what, "save" | "undo" | "redo"))
         .map(|(with, without, what)| (if cmd { *with } else { *without }, *what))
         .collect();
     rows.extend(hints(&keys, width, theme));
     rows
 }
 
-type Compared = (Vec<Line<'static>>, Option<(usize, usize)>);
-
-fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared> {
-    let mut compare = editor.draft.compare.take()?;
-    let key = (editor.draft.turn, inner.width);
-    let all = crate::panes::cached(&mut compare.drawn, key, theme.palette(), || {
-        match editor.clash_patch() {
-            Some(patch) => {
-                diffview::render(&patch, usize::from(inner.width), theme, DiffBudget::FULL)
-            }
-            None => vec![Line::styled("reading the file…", theme.muted_style())],
-        }
-    });
-    let height = usize::from(inner.height).max(1);
-    compare.top = compare.top.min(all.len().saturating_sub(height));
-    let rows = all.iter().skip(compare.top).take(height).cloned().collect();
-    let extent = (all.len() > height).then_some((all.len(), compare.top));
-    editor.draft.compare = Some(compare);
-    Some((rows, extent))
-}
-
 /// The visible window, primed from the nearest parse checkpoint.
-fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
     let gutter = editor.gutter();
     let mut lang = editor.primed_lang();
@@ -576,33 +581,28 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
         .skip(editor.scroll_top)
         .take(height)
     {
-        let number = format!(
-            "{:>width$} ",
-            index.saturating_add(1),
-            width = gutter.saturating_sub(1)
-        );
         let run = runs.partition_point(|run| run.end <= index);
         let changed = runs.get(run).is_some_and(|run| run.contains(&index));
-        let (number, bar) = match changed {
-            true => (number.trim_end().to_owned(), "▎"),
-            false => (number, ""),
-        };
-        let mut spans = vec![
-            Span::styled(number, theme.dim_style()),
-            Span::styled(bar, Style::default().fg(theme.accent)),
-        ];
         let at = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
-        let stopped = editor.debug.stopped == Some(at);
         let marks = &editor.debug.breakpoints;
         let mark = match marks.iter().find(|mark| mark.line == at) {
             Some(mark) => Some(crate::debugger::glyph(mark, theme)),
-            None if stopped => Some(("▸", Style::default().fg(theme.warning))),
+            None if editor.debug.stopped == Some(at) => {
+                Some(("▸", Style::default().fg(theme.warning)))
+            }
             None => None,
         };
-        if let Some((glyph, style)) = mark {
-            let number = format!("{at:>width$}", width = gutter.saturating_sub(1));
-            spans = vec![Span::styled(number, style), Span::styled(glyph, style)];
-        }
+        let marked = usize::from(!editor.debug.is_empty());
+        let width = gutter.saturating_sub(marked.saturating_add(1));
+        let (glyph, style) = mark.unwrap_or((" ", theme.dim_style()));
+        let mut spans = vec![
+            Span::styled(format!("{at:>width$}"), style),
+            Span::styled(if marked == 0 { "" } else { glyph }, style),
+            match changed {
+                true => Span::styled("▎", Style::default().fg(theme.accent)),
+                false => Span::raw(" "),
+            },
+        ];
         let selected = selection.and_then(|(start, end)| {
             let from = if index == start.0 { start.1 } else { 0 };
             let to = if index == end.0 {
@@ -637,7 +637,7 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
         let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
         let mut line = Line::from(spans);
-        if stopped {
+        if editor.debug.stopped == Some(at) {
             let pad = usize::from(inner.width).saturating_sub(line.width());
             line.push_span(" ".repeat(pad));
             line = line.style(Style::default().bg(theme.selection_bg()));
