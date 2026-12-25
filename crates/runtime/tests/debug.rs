@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -1434,34 +1434,53 @@ fn no_line_is_claimed_in_a_file_newer_than_the_program() -> TestResult {
     Ok(())
 }
 
-/// Dies with a program that ran already taken for one that starts when it is attached to, or with
-/// none of its lines known however long it ran.
-#[test]
-fn a_file_saved_since_an_attached_program_started_claims_no_line() -> TestResult {
-    let rig = Rig::new(leaked(&["python3", &fixture("adapter.py"), "act"]))?;
-    rig.mark("probe.c", C_LINE)?;
-    let known = (C_LINE, None);
+/// Builds `name`, which only waits, starts it and attaches to it.
+fn waiting(rig: &Rig, name: &str) -> Result<(Child, Claims), Box<dyn Error>> {
+    if !rig.place.root.join(name).is_file() {
+        std::fs::write(rig.file("wait.c"), WAITS)?;
+        let mut cc = yi_tools::command("cc");
+        cc.args(["-o", name, "wait.c"]).current_dir(&rig.place.root);
+        assert!(cc.status()?.success());
+    }
+    let theirs = yi_tools::command(rig.file(name)).spawn()?;
+    rig.ask(DebugAsk::Attach { pid: theirs.id() })?;
+    let pid = Some(u64::from(theirs.id()));
+    rig.until("their program", |view| {
+        view.state.pid == pid && stands(view)
+    })?;
+    Ok((theirs, claims(rig)?))
+}
+
+const WAITS: &str = "#include <unistd.h>\nint main(void) { return sleep(60); }\n";
+
+/// `name` attached to, started late enough that its line in the file is known. `ps` counts in
+/// seconds, so one started right after the file was saved is not known to be the later.
+fn waiting_known(rig: &Rig, name: &str, line: u64) -> Result<Child, Box<dyn Error>> {
     let until = Instant::now() + Duration::from_secs(30);
-    // `ps` counts in seconds, so one started right after the file was saved is not known to be.
-    let mut theirs = loop {
-        let mut theirs = yi_tools::command("sleep").arg("600").spawn()?;
-        rig.ask(DebugAsk::Attach { pid: theirs.id() })?;
-        let pid = Some(u64::from(theirs.id()));
-        rig.until("their program", |view| {
-            view.state.pid == pid && stands(view)
-        })?;
-        let (frame, ..) = claims(&rig)?;
-        if frame == known || Instant::now() > until {
-            assert_eq!(frame, known);
-            break theirs;
+    loop {
+        let (mut theirs, (frame, ..)) = waiting(rig, name)?;
+        if frame == (line, None) {
+            return Ok(theirs);
         }
         theirs.kill()?;
         theirs.wait()?;
-    };
+        assert!(Instant::now() < until, "{frame:?} is not line {line}");
+    }
+}
+
+/// Dies with an attached program that ran before the file was saved, or was built before it and
+/// started after, taken for one made of it; or with no line known however new the program is.
+#[test]
+fn a_file_saved_since_an_attached_program_was_made_claims_no_line() -> TestResult {
+    let rig = Rig::new(leaked(&["python3", &fixture("adapter.py"), "act"]))?;
+    rig.mark("probe.c", C_LINE)?;
+    let mut theirs = waiting_known(&rig, "old", C_LINE)?;
+    let text = std::fs::read_to_string(rig.file("probe.c"))?;
+    let newer = Some(NEWER.to_owned());
+    let nothing = ((0, newer.clone()), (C_LINE + 1, newer), "[]".to_owned());
     let seen = (|| {
         rig.ask(DebugAsk::Stop)?;
         rig.until("the end", |_| !rig.debug.live())?;
-        let text = std::fs::read_to_string(rig.file("probe.c"))?;
         std::fs::write(rig.file("probe.c"), format!("//\n{text}"))?;
         rig.ask(DebugAsk::Attach { pid: theirs.id() })?;
         rig.until("their program", stands)?;
@@ -1469,9 +1488,15 @@ fn a_file_saved_since_an_attached_program_started_claims_no_line() -> TestResult
     })();
     theirs.kill()?;
     theirs.wait()?;
-    let newer = Some(NEWER.to_owned());
-    let nothing = ((0, newer.clone()), (C_LINE + 1, newer), "[]".to_owned());
-    assert_eq!(seen?, nothing);
+    assert_eq!(seen?, nothing, "it ran before");
+
+    let mut new = waiting_known(&rig, "new", C_LINE + 1)?;
+    new.kill()?;
+    new.wait()?;
+    let (mut old, seen) = waiting(&rig, "old")?;
+    old.kill()?;
+    old.wait()?;
+    assert_eq!(seen, nothing, "it was built before and started after");
     Ok(())
 }
 

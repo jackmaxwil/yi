@@ -232,6 +232,17 @@ pub(super) fn started(pid: u32) -> Option<u64> {
     Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
 }
 
+/// The file the program `pid` was loaded from, when the system names it whole.
+pub(super) fn loaded(pid: u32) -> Option<std::fs::Metadata> {
+    let named = || {
+        let path = told("comm=", u64::from(pid))?;
+        let path = Path::new(path.trim_end_matches('\n'));
+        path.is_absolute().then(|| path.metadata().ok())?
+    };
+    let linked = std::fs::metadata(format!("/proc/{pid}/exe"));
+    linked.ok().or_else(named)
+}
+
 /// `[[days-]hours:]minutes:seconds`.
 fn seconds(age: &str) -> Option<u64> {
     let (days, clock) = age.trim().split_once('-').unwrap_or(("0", age.trim()));

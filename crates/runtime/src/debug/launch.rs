@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use yi_types::debug::{DebugLaunch, DebugRole, quoted};
 
-use super::link::started;
+use super::link::{loaded, started};
 
 /// How an adapter is spoken to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,11 +115,14 @@ pub(super) struct Site<'a> {
 }
 
 pub(super) fn attach(site: &Site<'_>, pid: u32) -> Result<Plan, Refused> {
+    let began = started(pid).unwrap_or_default();
+    // It may be an old build that was started late.
+    let built = loaded(pid).map_or(began, |file| changed(&file));
     Ok(Plan {
         adapter: native(site)?,
         request: "attach",
         arguments: json!({"pid": pid}),
-        made: started(pid).unwrap_or_default(),
+        made: began.min(built),
     })
 }
 
