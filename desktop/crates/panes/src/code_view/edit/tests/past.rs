@@ -4,7 +4,9 @@ use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{TIMELINE, WHICH_TURN};
 use yd_core::command::table::Target;
 use yd_core::kind::Kind;
+use yd_core::msg::{Msg, step};
 use yd_core::reduce::drafts::GONE;
+use yd_core::reduce::past::PastAct;
 use yd_ui::theme::scale::{phone, zoom};
 
 use super::*;
@@ -84,6 +86,34 @@ fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     assert!(desk.rect("code-0.past.rows").is_some());
     desk.tap("code-0.timeline")?;
     assert!(desk.rect("code-0.past").is_none());
+    Ok(())
+}
+
+/// Dies with a commit that renamed the file listed without the name it took it from, or with an
+/// empty change that says nothing, on a Mac or a phone.
+#[test]
+fn a_change_that_renamed_the_file_names_what_it_was() -> Check {
+    for small in [false, true] {
+        let mut desk = at(
+            if small {
+                (402.0, 780.0)
+            } else {
+                (900.0, 460.0)
+            },
+            small,
+        )?;
+        let hub = desk.rt.state.hub.clone();
+        let mut held = hub.try_borrow_mut()?;
+        let asks = step(&mut held.model, Msg::Past(shown_file(), PastAct::Open));
+        stand_in::answers_from(stand_in::RENAMED, &mut held.model, asks);
+        drop(held);
+        desk.pass(100)?;
+        assert!(desk.says("Ada · renamed from src/limit rate.rs"), "listed");
+        let newest = row(&desk, "Name it")?;
+        desk.tap(&newest)?;
+        assert!(desk.says("Ada · renamed from src/limit rate.rs"), "picked");
+        assert!(desk.says("The two are the same"));
+    }
     Ok(())
 }
 

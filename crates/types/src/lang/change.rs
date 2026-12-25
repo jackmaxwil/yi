@@ -7,7 +7,7 @@ use super::text::shifted;
 use super::{Ask, Found, Help, MOVED, word};
 use crate::acp_method::LspItem;
 use crate::draft::Splice;
-use crate::edits::{EditsKind, EditsParams};
+use crate::edits::{EditsKind, EditsParams, EditsResult, FileEdits};
 use crate::search::{BUSY, Finder, RESTARTING, SearchFile, SearchHit, refusal};
 
 const LOST: &str = "No answer came. Look at the files to see what was changed.";
@@ -137,18 +137,22 @@ impl Help {
     }
 
     /// What came of [`Help::make`]: the host's result, its JSON-RPC error, or none when no
-    /// answer came.
-    pub fn change_done(&mut self, answer: Option<Result<Value, Value>>) {
+    /// answer came. Says what puts the files back: in one that is open it is an edit of theirs.
+    pub fn change_done(&mut self, answer: Option<Result<Value, Value>>) -> Vec<FileEdits> {
         let Some(change) = &mut self.change else {
-            return;
+            return Vec::new();
         };
         let unread = |why| format!("Yi's answer could not be read: {why}");
-        change.changed(match answer {
+        let made: Result<EditsResult, String> = match answer {
             Some(Ok(result)) => serde_json::from_value(result).map_err(unread),
             Some(Err(error)) if error["code"] == BUSY => Err(RESTARTING.to_owned()),
             Some(Err(error)) => Err(refusal(&error)),
             None => Err(LOST.to_owned()),
-        });
+        };
+        let undo = made.as_ref().map(|made| made.undo.clone());
+        let undo = undo.unwrap_or_default();
+        change.changed(made);
+        undo
     }
 
     /// The text with the fix `item` made, and the caret in it. A fix whose edits are still to come

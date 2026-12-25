@@ -518,7 +518,7 @@ impl Wire {
             Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
             Asked::Wrote(file) => self.who_told(&file, Ok(result)),
             Asked::Lang(ticket) => self.lang_said(&ticket, Ok(result), at, out),
-            Asked::Change(file) => self.lang_made(&file, Ok(result)),
+            Asked::Change(file) => self.lang_made(&file, Ok(result), at, out),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Tests { thread, ask } => self.tested(&thread, ask, Ok(result), at, out),
@@ -558,7 +558,7 @@ impl Wire {
             (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
             (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
             (Asked::Lang(ticket), _) => return self.lang_said(ticket, Err(&why), at, out),
-            (Asked::Change(file), _) => return self.lang_made(file, Err(&why)),
+            (Asked::Change(file), _) => return self.lang_made(file, Err(&why), at, out),
             (Asked::Search { thread, ask }, _) => {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }

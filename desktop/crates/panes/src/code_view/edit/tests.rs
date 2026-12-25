@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
-use rune::{Cx, El, Env, Ime, Key, Runtime, TextEdit, col};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, col};
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{DebugAsk, stand_in};
+use yd_core::reduce::debug::{DebugAsk, stand_in as debugs};
 use yd_core::reduce::drafts::stand_in::Host;
-use yd_core::reduce::past::stand_in::answers;
+use yd_core::reduce::past::stand_in::{self, answers};
 use yd_core::reduce::state::Link;
 use yd_core::row::Rows;
 use yd_ui::grid_view::view::alone;
@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
 use super::scenes::{opened, shown_file};
-use super::{Editor, FIND, SAVE, carry, follow, text_of};
+use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
 use crate::test_support::{press, tap};
 
 mod breakpoints;
@@ -109,7 +109,7 @@ impl Desk {
                     self.did.extend(did.map(|(did, _)| did.to_owned()));
                 }
             }
-            let debug = stand_in::asks(&asked).into_iter();
+            let debug = debugs::asks(&asked).into_iter();
             self.debug
                 .extend(debug.filter(|ask| *ask != DebugAsk::Look));
             if !asked.is_empty() {
@@ -161,6 +161,13 @@ impl Desk {
     pub fn press_line(&mut self, n: u32) -> Check {
         let [x, y, w, h] = self.rect(&format!("code-0.L{n}")).ok_or("no line")?;
         self.press_at(x + w.min(600.0) - 5.0, y + h / 2.0)
+    }
+
+    /// Another app of the person's makes the server's text `text`.
+    fn other_types(&mut self, text: &str) -> Check {
+        text.clone_into(&mut self.host.text);
+        let disk = self.host.disk.clone();
+        self.yi_writes(&disk)
     }
 
     pub fn yi_writes(&mut self, text: &str) -> Check {
@@ -253,6 +260,239 @@ fn a_file_at_rest_follows_yi_and_keeps_the_caret() -> Check {
     let moved = "// new first line\n".len();
     assert_eq!(caret(&desk), Some((before + moved, true)));
     Ok(())
+}
+
+/// Dies with undo taking another app's words, or the server told that it did, one of two carets'
+/// words left behind, or a step that is gone not said.
+#[test]
+fn undo_takes_back_only_what_was_typed_here() -> Check {
+    let mut desk = Desk::open(|_, _| {})?;
+    let disk = desk.host.disk.clone();
+    desk.press_line(3)?;
+    desk.typed("Q");
+    desk.pass(500)?;
+    let both = format!("// 日本 from the phone\n{}🦀\n", desk.host.text);
+    desk.other_types(&both)?;
+    assert_eq!(desk.text(), both);
+    desk.tap("code-0.undo")?;
+    desk.pass(500)?;
+    let theirs = both.replacen('Q', "", 1);
+    assert_eq!((desk.text(), &*desk.host.text), (&*theirs, &*theirs));
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), theirs, "nothing of this app's is left");
+    let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+    let edit = edit.ok_or("no editor")?;
+    edit.set_caret(0);
+    assert!(edit.add_caret(edit.text.len()));
+    desk.typed("W");
+    desk.pass(500)?;
+    let both = desk.host.text.replacen("u32 = 20;", "u32 = 25;", 1);
+    assert!(both.starts_with('W') && both.ends_with('W'));
+    desk.other_types(&both)?;
+    desk.typed("X");
+    assert_eq!(desk.text().matches("WX").count(), 2, "both carets stay");
+    desk.tap("code-0.undo")?;
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), theirs.replacen("20;", "25;", 1));
+    assert!(!desk.says("Undo skips"));
+    // Words put over others, then changed in the other app: what they stood over is not guessed.
+    desk.pass(500)?;
+    let at = desk.text().find("25").ok_or("no number")?;
+    let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+    edit.ok_or("no editor")?.set_selection(at, at + 2);
+    desk.typed("7");
+    desk.pass(500)?;
+    let changed = desk.host.text.replacen("= 7;", "= 1000;", 1);
+    desk.other_types(&changed)?;
+    assert!(desk.says("Undo skips some of your edits."));
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), changed);
+    desk.pass(9_000)?;
+    assert!(!desk.says("Undo skips"));
+    assert_ne!(desk.host.text, disk);
+    Ok(())
+}
+
+/// Dies with a Replace All, or the file's text taken, giving another app's line between its places
+/// back or away when undone, on the Mac or on the phone.
+#[test]
+fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
+    for small in [false, true] {
+        let open = || {
+            Desk::open(|hub, host| {
+                if small {
+                    hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+                }
+                host.yi_writes(&mut hub.model, "use(LIMIT);\nb = 2;\nc = 3;\nuse(LIMIT);\n");
+            })
+        };
+        let mut desk = open()?;
+        let before = desk.host.disk.clone();
+        desk.rt
+            .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+        desk.pass(200)?;
+        desk.typed("LIMIT");
+        desk.pass(100)?;
+        desk.tap("code-0.find.swap")?;
+        let field = swap_of(SCENE_PANE);
+        desk.rt.state.edits.insert(field, TextEdit::new("CAP"));
+        desk.tap("code-0.find.all")?;
+        desk.pass(500)?;
+        assert_eq!(desk.text(), before.replace("LIMIT", "CAP"));
+        let theirs = |text: &str| text.replace("b = 2;\n", "b = 25;\n// theirs\n");
+        let changed = theirs(&desk.host.text);
+        desk.other_types(&changed)?;
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        assert_eq!(desk.text(), theirs(&before), "Replace All, {small}");
+
+        let mut desk = open()?;
+        if small {
+            desk.tap("code-0.begin")?;
+        } else {
+            desk.press_line(1)?;
+        }
+        for line in ["use(LIMIT);", "c = 3;\nuse(LIMIT);"] {
+            let at = desk.text().find(line).ok_or("no line")? + line.len();
+            let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+            edit.ok_or("no editor")?.set_caret(at);
+            desk.typed("Q");
+        }
+        desk.pass(500)?;
+        let mine = desk.text().to_owned();
+        assert_eq!(mine.matches(";Q\n").count(), 2, "{mine}");
+        let disk = before.replace("LIMIT", "CAP");
+        desk.yi_writes(&disk)?;
+        desk.tap("code-0.take")?;
+        desk.pass(500)?;
+        assert_eq!(desk.text(), disk);
+        desk.other_types(&theirs(&disk))?;
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        assert_eq!(desk.text(), theirs(&mine), "Take the file's, {small}");
+        assert!(!desk.says("Undo skips"));
+    }
+    Ok(())
+}
+
+/// Dies with the lines being read or typed into moving on screen as another app puts some in above
+/// them, or takes some out.
+#[test]
+fn the_letters_stay_where_they_are_as_lines_come_above_them() -> Check {
+    let long = |n: usize| {
+        (0..n)
+            .map(|n| format!("let line_{n} = {n};\n"))
+            .collect::<String>()
+    };
+    let mut desk = Desk::open(|hub, host| host.yi_writes(&mut hub.model, &long(400)))?;
+    desk.press_line(3)?;
+    assert_eq!(desk.text(), long(400));
+    desk.typed("Q");
+    desk.pass(500)?;
+    desk.rt.wheel(300.0, 200.0, -3_000.0);
+    desk.pass(500)?;
+    let row = |desk: &Desk, words: &str| -> Result<f32, Box<dyn Error>> {
+        let [_, top, _, tall] = desk.rect("code-0.edit").ok_or("no text")?;
+        let text = desk.text();
+        let above = text
+            .split(words)
+            .next()
+            .ok_or("no words")?
+            .matches('\n')
+            .count();
+        Ok(top + tall * above as f32 / text.split('\n').count() as f32)
+    };
+    for caret in ["line_3 ", "line_160 "] {
+        let at = desk.text().find(caret).ok_or("no line")?;
+        let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+        edit.ok_or("no editor")?.set_caret(at);
+        desk.pass(500)?;
+        for theirs in [
+            format!("// one\n// two\n// 日本\n{}", desk.text()),
+            desk.text().to_owned(),
+        ] {
+            let before = row(&desk, "line_160 ")?;
+            desk.other_types(&theirs)?;
+            desk.pass(500)?;
+            let after = row(&desk, "line_160 ")?;
+            assert!((before - after).abs() < 1.0, "{caret}: {before} to {after}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with the person's own answer to a clash out of undo's reach.
+#[test]
+fn taking_the_files_text_can_be_undone() -> Check {
+    let mut desk = Desk::open(|_, _| {})?;
+    desk.press_line(3)?;
+    desk.typed("// mine");
+    desk.pass(500)?;
+    let (mine, disk) = (desk.text().to_owned(), desk.host.disk.clone());
+    desk.yi_writes(&disk.replacen("u32 = 20;", "u32 = 25;", 1))?;
+    desk.tap("code-0.take")?;
+    desk.pass(500)?;
+    assert!(!desk.text().contains("// mine"));
+    press(&mut desk.rt, Key::Text("z".to_owned()), true);
+    assert_eq!(desk.text(), mine);
+    Ok(())
+}
+
+/// Dies with a letter of another app's moved, taken or left behind by this app's undo, over many
+/// rounds of both. Capitals are typed here; the rest is the other app's.
+#[test]
+fn undo_leaves_exactly_the_other_apps_text() {
+    let mut dice = 20_261_225_u64;
+    let mut roll = move |sides: usize| {
+        dice = dice.wrapping_mul(6_364_136_223_846_793_005);
+        dice = dice.wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(dice >> 33).unwrap_or(0) % sides.max(1)
+    };
+    let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
+    for round in 0..300 {
+        let mut edit = TextEdit::new("一 one\r\ntwo\nthree 🦀\n");
+        for _ in 0..30 {
+            let mut places: Vec<usize> = edit.text.char_indices().map(|(at, _)| at).collect();
+            places.push(edit.text.len());
+            let at = places[roll(places.len())];
+            match roll(6) {
+                0..=2 => {
+                    edit.set_caret(at);
+                    if roll(3) == 0 {
+                        edit.add_caret(places[roll(places.len())]);
+                    }
+                    for c in ["A", "BC", "DEF"][roll(3)].chars() {
+                        let key = Key::Text(c.to_string());
+                        let mods = Default::default();
+                        edit.key(&KeyEvent { key, mods }, None);
+                    }
+                }
+                3 => edit.undo(),
+                4 => edit.redo(),
+                _ => {
+                    let mut text = edit.text.clone();
+                    let next = text.get(at..).and_then(|rest| rest.chars().next());
+                    if roll(3) == 0 && next.is_some_and(|c| !c.is_ascii()) {
+                        text.remove(at);
+                    } else {
+                        text.insert_str(at, others[roll(others.len())]);
+                    }
+                    let steps = edit.history_len();
+                    let lost = super::steps::take_in(&mut edit, &text);
+                    assert_eq!(edit.text, text, "round {round}");
+                    let left = edit.history_len();
+                    assert_eq!(steps.0 + steps.1, left.0 + left.1 + lost, "round {round}");
+                }
+            }
+        }
+        let theirs: String = edit
+            .text
+            .chars()
+            .filter(|c| !matches!(c, 'A'..='F'))
+            .collect();
+        while edit.history_len().0 > 0 {
+            edit.undo();
+        }
+        assert_eq!(edit.text, theirs, "round {round}");
+    }
 }
 
 /// Dies with a file that cannot be edited taking keys, or not saying why.

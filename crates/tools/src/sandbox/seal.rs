@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use super::notes::{HOST_NOTES, added, follows, note};
 
@@ -13,6 +15,14 @@ const ROOTS_MAX: usize = 8_192;
 const ROOT_FILES_MAX: usize = 1_024;
 const ROOT_BYTES_MAX: u64 = 16 << 20;
 const DEPTH_MAX: usize = 8;
+
+/// How long a write waits for git's own lock on the file, and how often a changed one is looked at.
+const LOCKED: Duration = Duration::from_millis(500);
+const LOOKS: u32 = 5;
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// A plain file, read by all and written by its owner.
+const NEW_FILE: u32 = 0o100_644;
 
 /// A sealed git file changed, or could not be judged: the host's git does not run this time.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -179,7 +189,7 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
             false => std::fs::File::create_new(&aside).map(drop),
         };
         match made {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             made => made?,
         }
         match saved {
@@ -279,6 +289,22 @@ fn take_in(path: &Path, root: &mut Root) {
     }
 }
 
+/// Whether `path` is as sealed. Looks again for a moment, as another Yi notes a write just before
+/// it makes it, and may make the next one between two reads here.
+fn stands(path: &Path, root: &mut Root) -> bool {
+    for _ in 0..LOOKS {
+        take_in(path, root);
+        if current(path, &root.saved) == root.saved {
+            return true;
+        }
+        if root.notes.is_none() {
+            break;
+        }
+        std::thread::sleep(PAUSE);
+    }
+    false
+}
+
 /// Every sealed root, since a host git in one tree reads a config another tree's process could write.
 /// Invariant: a root whose directory is gone belongs to a retired tree and leaves the seal.
 pub fn verify() -> Result<(), SealBroken> {
@@ -327,8 +353,7 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
         if current(path, &root.saved) == root.saved {
             continue;
         }
-        take_in(path, root);
-        if current(path, &root.saved) == root.saved {
+        if stands(path, root) {
             continue;
         }
         if parent_of(path) != root.parent_real {
@@ -379,34 +404,29 @@ fn noted(
     file: &Path,
     change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
 ) -> Result<Option<Saved>, String> {
-    for (path, root) in held.iter_mut() {
-        if root.real(path).as_deref() == Some(file) && current(path, &root.saved) != root.saved {
-            take_in(path, root);
-            // What a process wrote meanwhile is not the host's.
-            if current(path, &root.saved) != root.saved {
-                return Err("git's settings changed just now".to_owned());
-            }
-        }
-    }
+    // Read once. Incident: compared by one read and changed from the next, a line a program put in
+    // between was taken for Yi's own.
     let was = saved(file);
-    let Saved::File { bytes, mode } = &was else {
-        return Err("git's settings here are no plain file".to_owned());
+    for (path, root) in held.iter_mut() {
+        if root.real(path).as_deref() != Some(file) || root.saved == was {
+            continue;
+        }
+        let theirs = root.notes.as_deref();
+        if !theirs.is_some_and(|notes| follows(notes, file, &root.saved, &was)) {
+            return Err("git's settings changed just now".to_owned());
+        }
+        root.saved = was.clone();
+    }
+    let (bytes, mode) = match &was {
+        Saved::File { bytes, mode } => (&bytes[..], *mode),
+        Saved::Absent => (&[][..], NEW_FILE),
+        _ => return Err("git's settings here are no plain file".to_owned()),
     };
-    let now = change(bytes).map(|bytes| Saved::File { bytes, mode: *mode });
+    let now = change(bytes).map(|bytes| Saved::File { bytes, mode });
     if let Some(now) = &now {
         note(&home.join(HOST_NOTES), file, &was, now)?;
     }
     Ok(now)
-}
-
-/// Notes what a git of the host's is about to make of `file`, for this home's other Yis.
-pub fn host_changes(
-    home: &Path,
-    file: &Path,
-    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
-) -> Result<(), String> {
-    let mut held = (roots().lock()).map_err(|_| "the seal's lock is poisoned".to_owned())?;
-    noted(&mut held, home, file, change).map(drop)
 }
 
 /// Rewrites git's `file` as `change` says, under git's own lock. Invariant: what is sealed and noted
@@ -425,7 +445,15 @@ pub fn host_writes(
             file.display()
         )
     };
-    let mut out = std::fs::File::create_new(&lock).map_err(failed)?;
+    let begun = Instant::now();
+    let mut out = loop {
+        match std::fs::File::create_new(&lock) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && begun.elapsed() < LOCKED => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            made => break made.map_err(failed)?,
+        }
+    };
     let wrote = noted(&mut held, home, file, change).and_then(|now| {
         let Some(Saved::File { bytes, mode }) = &now else {
             return Ok(None);
@@ -448,18 +476,15 @@ pub fn host_writes(
     Ok(())
 }
 
-/// `git <verb>` that writes a sealed file when the host itself runs it.
+/// `git <verb>` that writes a sealed file when the host itself runs it. What all worktrees share of
+/// the settings is not among these: [`host_writes`] alone changes that.
 #[must_use]
 pub fn writes_sealed(args: &[&str]) -> bool {
-    const WRITERS: [&str; 10] = [
-        "config",
-        "branch",
+    const WRITERS: [&str; 6] = [
         "worktree",
         "submodule",
-        "remote",
         "init",
         "clone",
-        "push",
         "checkout",
         "switch",
     ];

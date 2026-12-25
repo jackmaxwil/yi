@@ -9,7 +9,6 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_tools::Program;
 use yi_types::dap::{self, Message, body};
 use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugLine, DebugRole, DebugState,
@@ -18,7 +17,7 @@ use yi_types::debug::{
 
 use super::breaks::Mark;
 use super::launch::{self, Plan, Refused, Site, Speaks, Tools};
-use super::link::{Conn, Input, Process};
+use super::link::{Conn, Input, Named, Process};
 use super::marks::{Maps, Marks, Texts};
 use super::protocol::{frame, request, response};
 use super::variables::{Asks, Variables};
@@ -125,7 +124,7 @@ pub(super) struct Session {
     paused: Option<u64>,
     threads: Vec<dap::Thread>,
     /// It may lead a group of its own, which the end of the adapter's does not reach.
-    program: Option<Program>,
+    program: Option<Named>,
 }
 
 pub(super) struct Debugger {
@@ -556,7 +555,7 @@ impl Debugger {
         self.process = None;
         if !self.attached() {
             let programs = sessions.values().filter_map(|s| s.program.as_ref());
-            programs.for_each(Program::end);
+            (programs.filter_map(Named::end)).for_each(|left| self.wrong(&left));
         }
         self.plan = None;
         self.pending.clear();
@@ -878,8 +877,9 @@ impl Debugger {
             "process" => {
                 let process: dap::Process = body(reply);
                 let pid = process.system_process_id;
+                let program = pid.and_then(|pid| self.process.as_ref()?.named(pid));
                 if let Some(session) = self.sessions.get_mut(&conn) {
-                    session.program = pid.and_then(|pid| Program::of(u32::try_from(pid).ok()?));
+                    session.program = program;
                 }
                 let state = self.change();
                 state.pid = pid;

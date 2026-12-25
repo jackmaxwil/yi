@@ -808,7 +808,7 @@ impl Pool {
         let (guard, _) = self.probe(slot)?;
         let branch = BranchName::for_session(session)?;
         let path = self.slot_path(slot);
-        git(&path, &["checkout", "-q", branch.as_str()])?;
+        self.check_out(&path, branch.as_str())?;
         remember_repo(&path, &self.repo);
         Ok(Lane {
             slot,
@@ -913,7 +913,7 @@ impl Lane {
         }
         let branch = BranchName::for_session(session)?;
         if branch != self.branch {
-            git(&self.path, &["branch", "-q", "-m", branch.as_str()])?;
+            (self.pool).rename_branch(&self.path, self.branch.as_str(), branch.as_str())?;
             self.branch = branch;
         }
         self.session = session.to_owned();
@@ -933,10 +933,10 @@ impl Lane {
 
     pub fn discard(self) -> Result<Wiped, LaneError> {
         let branch = self.branch.as_str().to_owned();
-        let repo = self.pool.repo.clone();
+        let pool = self.pool.clone();
         // Invariant: only a release warms; a discard deletes the branch a warmer would build for.
-        let wiped = self.take_slot(false)?;
-        let _ = git(&repo, &["branch", "-q", "-D", &branch]);
+        let mut wiped = self.take_slot(false)?;
+        wiped.stays = pool.drop_left(&branch);
         Ok(wiped)
     }
 

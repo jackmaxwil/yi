@@ -360,7 +360,13 @@ impl Wire {
     }
 
     /// What came of the change to several files that the file `id` asked for.
-    pub(crate) fn lang_made(&mut self, id: &DraftId, answer: Result<Value, &Refusal>) {
+    pub(crate) fn lang_made(
+        &mut self,
+        id: &DraftId,
+        answer: Result<Value, &Refusal>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
         let answer = match answer {
             Ok(result) => Some(Ok(result)),
             Err(Refusal::Server { code, message }) => {
@@ -369,7 +375,9 @@ impl Wire {
             Err(_) => None,
         };
         if let Some(file) = self.langs.files.get_mut(id) {
-            file.help.change_done(answer);
+            let undo = file.help.change_done(answer);
+            self.drafts.mine(&id.thread, &undo);
+            self.send_drafts(at, out);
         }
     }
 
@@ -389,6 +397,7 @@ impl Wire {
             DraftMsg::Act(id.clone(), DraftAct::Type(text)),
             &mut Vec::new(),
         );
+        self.drafts.owned(id);
     }
 
     /// A question about the shown folder's servers.

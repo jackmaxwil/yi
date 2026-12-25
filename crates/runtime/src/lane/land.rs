@@ -9,7 +9,7 @@ use serde_json::Value;
 use yi_types::acp::DaemonLedger;
 use yi_types::event::AgentEvent;
 use yi_types::lane::{JobState, Landing, LandingJob, PrNumber};
-use yi_types::message::AgentMessage;
+use yi_types::message::{AgentMessage, HostSource};
 use yi_types::schedule::DeliveryMode;
 
 use super::{ClaimBase, Holder, Lane, LaneError, Pool, SlotIndex, SlotView, TreeState, git};
@@ -39,6 +39,17 @@ fn landing_failed(error: &str) -> String {
 /// The one push Yi makes, for a lane or for a person. Invariant: nothing here can force it.
 pub(crate) fn push_args<'a>(flags: &[&'a str], remote: &'a str, spec: &'a str) -> Vec<&'a str> {
     [&["push"], flags, &[remote, spec]].concat()
+}
+
+/// Pushes the lane's branch to origin, which it then follows; or why it does not.
+pub(crate) fn send(lane: &Lane) -> Result<Option<String>, LaneError> {
+    let push = push_args(&["-q"], "origin", lane.branch().as_str());
+    super::capture(lane.path(), "git", &push, PUSH_TIMEOUT).map_err(LaneError::Forge)?;
+    let unset = lane.pool().pushed(lane.branch()).err();
+    Ok(unset.map(|why| {
+        let branch = lane.branch();
+        format!("origin has {branch}, but what {branch} follows was not set: {why}")
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -470,7 +481,7 @@ impl LaneHandle {
             if let Err(error) = handle.land_blocking(&title) {
                 let text = landing_failed(&error.to_string());
                 (handle.steer)(
-                    crate::session::host_text(yi_types::message::HostSource::Landing, &text),
+                    crate::session::host_text(HostSource::Landing, &text),
                     DeliveryMode::Steer,
                 );
             }
@@ -571,12 +582,10 @@ impl LaneHandle {
             None => {
                 let (forge, url) = self.with_lane(|lane| detect(lane.pool().repo()))?;
                 self.merge_main()?;
-                self.with_lane(|lane| {
-                    let branch = lane.branch().to_string();
-                    let push = push_args(&["-q", "-u"], "origin", &branch);
-                    super::capture(lane.path(), "git", &push, PUSH_TIMEOUT)
-                        .map_err(LaneError::Forge)
-                })?;
+                if let Some(unset) = self.with_lane(send)? {
+                    let told = crate::session::host_text(HostSource::Landing, &unset);
+                    (self.steer)(told, DeliveryMode::Steer);
+                }
                 let branch = self.with_lane(|lane| Ok(lane.branch().to_string()))?;
                 self.set_landing(Landing::Pushed { branch });
                 Some(self.with_lane(|lane| open_pr(forge, &url, lane, title))?)
@@ -606,7 +615,7 @@ impl LaneHandle {
                 Err(error) => {
                     (self.steer)(
                         crate::session::host_text(
-                            yi_types::message::HostSource::Landing,
+                            HostSource::Landing,
                             &format!("gate poll failed: {error}"),
                         ),
                         DeliveryMode::Steer,
@@ -642,7 +651,7 @@ impl LaneHandle {
                 if latched.insert(job.name.clone()) {
                     (self.steer)(
                         crate::session::host_text(
-                            yi_types::message::HostSource::Landing,
+                            HostSource::Landing,
                             &format!(
                                 "gate red on pull request {pr}: job\n```\n{}\n```\nread its log, fix, and /land again",
                                 job.name

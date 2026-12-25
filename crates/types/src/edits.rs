@@ -125,6 +125,21 @@ impl EditState {
     }
 }
 
+impl FileEdits {
+    /// `text` with the edits made; none where they do not fit it.
+    #[must_use]
+    pub fn made_in(&self, text: &str) -> Option<String> {
+        let (mut out, mut from) = (String::with_capacity(text.len()), 0_usize);
+        for edit in &self.edits {
+            out.push_str(text.get(from..edit.at)?);
+            out.push_str(&edit.put);
+            from = edit.at.checked_add(edit.cut)?;
+        }
+        out.push_str(text.get(from..)?);
+        Some(out)
+    }
+}
+
 impl EditsResult {
     /// The files that stopped the whole, none when all of it was made.
     pub fn stopped(&self) -> impl Iterator<Item = &EditedFile> {

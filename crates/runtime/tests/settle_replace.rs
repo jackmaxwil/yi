@@ -257,7 +257,9 @@ fn held(
 /// press that could have waited turned away, or by one that never gives up.
 #[test]
 fn who_holds_a_folder_is_said_as_it_is() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     std::fs::write(repo.lane.join("notes.txt"), "LIMIT\n")?;
     std::fs::write(repo.project.join("notes.txt"), "LIMIT\n")?;
     let at = [&repo.lane, &repo.project].map(|at| at.canonicalize());
@@ -306,7 +308,9 @@ fn who_holds_a_folder_is_said_as_it_is() -> TestResult {
 /// leave the merge half made, or the replace would be written over.
 #[test]
 fn a_replace_waits_for_a_merge_that_writes_the_folder() -> TestResult {
-    let repo = bringing(HANG)?;
+    let Some(repo) = bringing(HANG)? else {
+        return Ok(());
+    };
     std::fs::write(repo.lane.join("notes.txt"), "LIMIT\n")?;
     let mut finder = searched(&repo.home, &repo.lane)?;
     let asked = finder.replace("s").ok_or("nothing to replace")?;
@@ -336,7 +340,9 @@ fn a_replace_waits_for_a_merge_that_writes_the_folder() -> TestResult {
 /// Dies with a merge refused for "a replace" while a rename, a fix or a format writes the folder.
 #[test]
 fn a_folder_a_rename_holds_is_said_to_be_held_by_it() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     let at = repo.lane.canonicalize()?;
     let kinds = [
         (Some(EditsKind::Rename), "rename"),

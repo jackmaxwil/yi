@@ -165,7 +165,8 @@ fn a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is() -> TestResult {
 }
 
 /// Dies with a rename over two files that changes only the one on screen, or either before the
-/// person saw it, and with an undo that leaves one of them changed.
+/// person saw it, with an undo that leaves one of them changed, or with one made no step of the
+/// open file's own undo.
 #[test]
 fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
     let mut script = script();
@@ -204,7 +205,9 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
              key enter\n\
              wait-frame 8000 Renamed 2 in 2 files\n\
              key escape\n\
-             wait-frame 8000 let né =\n"
+             wait-frame 8000 let né =\n\
+             key ctrl-z\n\
+             wait-frame 8000 !let né\n"
         ),
     )?;
     let (_, rows) = seen(&screens, "Changes").ok_or("no list")?;

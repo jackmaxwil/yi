@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use yi_types::edits::EDITS_METHOD;
+use yi_types::edits::{EDITS_METHOD, EditsResult};
 use yi_types::search::{BUSY, RESTARTING, SEARCH_METHOD, refusal};
 pub use yi_types::search::{Count, Finder, Piece, Query, SearchFile, SearchHit, Tick};
 
@@ -205,12 +205,18 @@ impl Wire {
         // Refused before it was carried out, by a worker that was going away.
         let busy = matches!(answer, Err(Refusal::Server { code: BUSY, .. }));
         match self::answer(answer) {
-            Some(answer) => search.finder.changed(answer),
+            Some(answer) => {
+                let made = answer.as_ref().ok();
+                self.drafts
+                    .mine(thread, made.map_or(&[], |made: &EditsResult| &made.undo));
+                search.finder.changed(answer);
+            }
             None if busy => (search.finder).changed(Err(RESTARTING.to_owned())),
             None => search.finder.unsure(),
         }
         search.when = When::Now;
         self.send_searches(at, out);
+        self.send_drafts(at, out);
     }
 }
 

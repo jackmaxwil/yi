@@ -39,6 +39,7 @@ mod settle;
 pub mod sidebar;
 pub mod sound;
 mod start;
+mod steps;
 pub mod tests_view;
 mod title;
 

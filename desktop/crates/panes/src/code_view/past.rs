@@ -390,7 +390,7 @@ fn change(pane: &PaneCx<'_>, key: &str, open: &Timeline, two: bool) -> El {
             .key(format!("{key}.{name}"))
             .on_press(move |win: &mut Win, tx: &mut Tx| {
                 // The text as it is goes first, so undo takes the version back out.
-                edit::start(win, id, None, true);
+                edit::start(win, id, None, true, tx);
                 act(win, id, ask.clone());
                 tx.wake_after(std::time::Duration::ZERO);
             })

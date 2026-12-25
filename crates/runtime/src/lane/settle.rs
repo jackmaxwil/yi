@@ -59,11 +59,8 @@ impl Settled {
     /// one `settle` deleted already (a no-op child's tip is on main) is the outcome asked for.
     pub fn discard(self) -> Result<Candidate, LaneError> {
         if self.pool.branch_exists(&self.candidate.branch)? {
-            git_by(
-                &self.pool.repo,
-                &["branch", "-q", "-D", self.candidate.branch.as_str()],
-                None,
-            )?;
+            let name = self.candidate.branch.as_str();
+            self.pool.drop_branch("-D", name, None)?;
         }
         Ok(self.candidate)
     }
@@ -232,7 +229,7 @@ pub fn drop_integration_pin(pool: &Pool, integrated: &Sha) -> Result<(), LaneErr
         None,
     )?;
     for branch in refs.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        git_by(pool.repo(), &["branch", "-q", "-D", branch], None)?;
+        pool.drop_branch("-D", branch, None)?;
     }
     Ok(())
 }
@@ -251,7 +248,7 @@ pub fn drop_staging(pool: &Pool, session: &str) -> Result<bool, LaneError> {
     }
     let branch = BranchName::for_session(session)?;
     if pool.branch_exists(&branch)? {
-        git_by(pool.repo(), &["branch", "-q", "-D", branch.as_str()], None)?;
+        pool.drop_branch("-D", branch.as_str(), None)?;
         dropped = true;
     }
     Ok(dropped)

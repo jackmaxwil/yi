@@ -225,6 +225,8 @@ fn a_fix_in_a_row_changes_the_draft_and_nothing_on_disk() -> Check {
     let want = TEXT.replace("= c;", "= é;");
     assert_eq!(desk.draft(), want);
     assert_eq!(desk.host.disk, TEXT, "it is saved by the person");
+    let draft = desk.model.wire.drafts.get(&desk.id).ok_or("no draft")?;
+    assert!(draft.own, "it is the person's to undo");
     assert!(desk.row(&fix).is_none(), "the fix is spent");
     assert_eq!(
         desk.model.wire.lang_put(&desk.id).map(|(text, _)| text),
@@ -274,6 +276,33 @@ fn a_rename_past_this_file_waits_to_be_looked_at_and_is_never_sent_twice() -> Ch
         said.failed && said.text.starts_with("No answer came."),
         "{said:?}"
     );
+    Ok(())
+}
+
+/// Dies with a rename over several files that undo in the open one does not take back.
+#[test]
+fn a_rename_made_in_every_file_is_the_persons_own_edit_in_the_open_one() -> Check {
+    let made = TEXT.replace("= c;", "= z;");
+    let mut desk = Desk::open(|host| {
+        let at = TEXT.find("c;").unwrap_or_default();
+        let edit = json!({"id": "0", "at": at, "cut": 1, "put": "c"});
+        let hash = yi_types::draft::hash(TEXT.replace("= c;", "= z;").as_bytes());
+        let undo = json!({"path": PATH, "hash": hash, "edits": [edit]});
+        let file = json!({"path": PATH, "state": "made", "edits": 1});
+        host.finds
+            .insert("edits", json!({"files": [file], "undo": [undo]}));
+        let range = json!({"at": at, "cut": 1, "put": "z"});
+        let hit = json!({"line": 1, "at": 0, "text": TEXT, "ranges": [range]});
+        let item = json!({"text": "z", "files": [{"path": PATH, "hash": "h", "hits": [hit]}]});
+        host.finds.insert("rename", json!([item]));
+    });
+    desk.act(LangAct::Renames(0));
+    desk.act(LangAct::Ask(Ask::Rename("z".to_owned()), 0));
+    desk.pass(50);
+    desk.host.text.clone_from(&made);
+    desk.act(LangAct::Make { back: false });
+    let draft = desk.model.wire.drafts.get(&desk.id).ok_or("no draft")?;
+    assert_eq!((&*draft.text, draft.own), (&*made, true));
     Ok(())
 }
 

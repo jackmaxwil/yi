@@ -208,12 +208,19 @@ pub(crate) fn bytes(gate: &ReadGate, file: &Path) -> Result<Option<Vec<u8>>, Str
     Ok(Some(bytes))
 }
 
-/// `path` under `root` by its real place, and as it reads from there; a link out is refused.
+/// `path` under `root` by its real place, and as it reads from there; a link out is refused, and
+/// so is what git keeps for itself, of this repository or one inside it.
 pub(crate) fn placed(root: &Path, path: &str) -> Result<(PathBuf, String), String> {
     let outside = || format!("{path} is outside this session's folder, so it is not opened here");
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let file = resolved(&root.join(path)).map_err(|error| format!("{path}: {error}"))?;
     let under = file.strip_prefix(&root).map_err(|_| outside())?;
+    let mut parts = under.components();
+    if parts.any(|part| part.as_os_str().eq_ignore_ascii_case(".git")) {
+        return Err(format!(
+            "{path} is a protected path: git keeps it, so it is not edited here"
+        ));
+    }
     let shown = under.to_str().ok_or("the path is not UTF-8")?.to_owned();
     Ok((file, shown))
 }
@@ -303,6 +310,13 @@ impl Slot {
             std::fs::create_dir_all(folder).map_err(failed)?;
         }
         let file = gate.open_write(&self.file, &[]).map_err(failed)?;
+        // Invariant: `file` is the one under the session's folder. Its folder may have become a
+        // link out since it was placed; one swapped later is caught by name at the rename.
+        if resolved(&self.file).map_err(failed)? != self.file {
+            return Err(
+                "the file was not saved: its folder is a link to another place now".to_owned(),
+            );
+        }
         // Invariant: judged and written through one handle, whose name is checked again at the
         // rename, so a file put there meanwhile is never the one replaced.
         let opened = read(&file).map_err(failed)?.hash();

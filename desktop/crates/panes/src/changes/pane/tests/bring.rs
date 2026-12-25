@@ -41,8 +41,12 @@ fn over(
         let files = files.map(|f| format!(r#"{{"path":"{}","left":{}}}"#, f.path, f.left));
         let files = files.collect::<Vec<_>>().join(",");
         let (into, active, project) = (stands.into, stands.active, stands.project);
+        let refused = stands
+            .refused
+            .map(|why| format!(r#","refused":"{why}","oldGit":true"#));
+        let refused = refused.unwrap_or_default();
         let told = format!(
-            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"from":"main","into":"{into}","active":{active},"project":{project},"files":[{files}]}}}}"#
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"from":"main","into":"{into}","active":{active},"project":{project},"files":[{files}]{refused}}}}}"#
         );
         step(&mut hub.model, Msg::Wire(WireEvent::Line(told)));
     }
@@ -84,6 +88,21 @@ fn main_is_offered_and_brought_in_by_a_press() -> Result<(), Box<dyn Error>> {
     assert_eq!(asked(&sent), ["start"]);
     rt.frame(0.016);
     assert!(says(&rt, "Working…"));
+    Ok(())
+}
+
+/// Dies with main offered where the host's git cannot bring it in, or no word there of what to do
+/// and no way to look once it is done. The phone draws the same rows.
+#[test]
+fn an_old_git_is_said_before_anybody_presses() -> Result<(), Box<dyn Error>> {
+    let why = "Bringing main into this chat needs git 2.38 or newer, and the computer Yi runs on has 2.34. Update git there, or ask the agent to merge main into this chat.";
+    let (mut rt, sent) = over(0, |stands| {
+        (stands.active, stands.old_git) = (false, true);
+        stands.refused = Some(why.to_owned());
+    })?;
+    assert!(says(&rt, why) && !says(&rt, "Bring main in"));
+    click(&mut rt, "Look again")?;
+    assert_eq!(asked(&sent), ["look"]);
     Ok(())
 }
 

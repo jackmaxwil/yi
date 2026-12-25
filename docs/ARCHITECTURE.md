@@ -197,7 +197,8 @@ Repudiation has no instance beyond the refused git's own error, and spoofing non
 running binary's own path. Residual, stated: no network wall, since Landlock's port rules would break
 the loopback servers a test starts, so a client that ignores the proxy variables reaches anything. A
 contained process in a main checkout can change a sealed file between a host writer's verify and its
-reseal, a window of one command, and it is blessed. A person's own `git config` in that checkout is
+reseal, a window of one command, and it is blessed; the shared `config` and origin's `HEAD` have no such
+window, as the host rewrites them itself from the text it compared. A person's own `git config` in that checkout is
 put back too, until the host's next writer. A lane on a branch outside `yi/` cannot move it, nor
 stash, since neither leaf has a parent the rules may name.
 

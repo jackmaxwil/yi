@@ -12,10 +12,10 @@ use yi_types::lang::{Ask, Help, OLDER, Sent, rows, word};
 use super::editor::Show;
 use super::{App, Outbound, RequestKind};
 use crate::code::{Asked, What, byte};
-use crate::draft::place;
 use crate::keys::Code;
 use crate::layout::PaneId;
 use crate::model::{Editor, Mode, PaneContent, SessionId};
+use crate::steps::place;
 
 /// The JSON-RPC code of a method the host does not know.
 const UNKNOWN: i64 = -32601;
@@ -60,8 +60,8 @@ impl Editor {
 
     /// Puts a text help made in place of what is shown, as one step to undo.
     fn code_put(&mut self, (text, caret): (String, usize), now: Instant) {
-        self.show(&text);
-        let (row, col) = place(&text, caret);
+        self.show(&text, true);
+        let (row, col) = place(self.text.lines(), caret);
         self.jump(row, col);
         self.touched(0, now);
         self.hurry(now);
@@ -442,11 +442,12 @@ impl App {
             None => Ok(reply.get("result").cloned().unwrap_or_default()),
         });
         self.dirty = true;
-        let help = self
-            .draft_editor(id)
-            .and_then(|editor| editor.code.help.as_mut());
-        if let Some(help) = help {
-            help.change_done(answer);
+        let made = self.draft_editor(id).and_then(|editor| {
+            let session = editor.draft.session.clone()?;
+            Some((session, editor.code.help.as_mut()?.change_done(answer)))
+        });
+        if let Some((session, undo)) = made {
+            self.drafts_mine(&session, &undo);
         }
     }
 
@@ -671,7 +672,7 @@ mod tests {
             let mut app = open("one\ntwo")?;
             editor(&mut app)?.jump(1, 0);
             app.code_ask(Code::Rename, Instant::now());
-            editor(&mut app)?.show(theirs);
+            editor(&mut app)?.show(theirs, false);
             let (outbound, _sent) = Outbound::capture();
             for code in [KeyCode::Char('é'), KeyCode::Enter] {
                 app.code_box_key(&outbound, &KeyEvent::from(code));

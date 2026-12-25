@@ -371,7 +371,7 @@ impl ChildTree {
         self.retire();
         if unchanged {
             let branch = candidate.branch.as_str();
-            let _gone_already_is_fine = git(pool.repo(), &["branch", "-q", "-D", branch]);
+            let _gone_already_is_fine = pool.drop_branch("-D", branch, None);
         }
         Ok(SettledTree { candidate, pool })
     }
@@ -449,10 +449,8 @@ impl SettledTree {
     /// The `Discarded` path: the branch goes too.
     pub fn discard(self) -> Result<Candidate, LaneError> {
         if self.pool.branch_exists(&self.candidate.branch)? {
-            git(
-                self.pool.repo(),
-                &["branch", "-q", "-D", self.candidate.branch.as_str()],
-            )?;
+            let name = self.candidate.branch.as_str();
+            self.pool.drop_branch("-D", name, None)?;
         }
         Ok(self.candidate)
     }

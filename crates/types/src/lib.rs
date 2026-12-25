@@ -146,6 +146,7 @@ pub mod settle;
 pub mod settle_screen;
 pub mod spec;
 pub mod status_mark;
+pub mod steps;
 pub mod subagent;
 pub mod task;
 pub mod telemetry;

@@ -1,7 +1,6 @@
 //! A kernel child's hand-back: its worktree settled, merged into the parent, and its check read.
 
 use super::fork::{ChildTree, SettledTree};
-use super::hostgit::git_by;
 use super::settle::*;
 use super::{BranchName, Pool, Sha};
 use crate::subagent::{ChildRecord, SubagentHost};
@@ -328,11 +327,8 @@ impl SubagentHost {
                         reply.insert("kept_yours".to_owned(), json!(kept));
                         reply.insert("next".to_owned(), json!(KEPT_YOURS));
                     }
-                    let _merged_branch_goes_with_the_slot = git_by(
-                        pool.repo(),
-                        &["branch", "-q", "-d", settled.candidate.branch.as_str()],
-                        deadline,
-                    );
+                    let _merged_branch_goes_with_the_slot =
+                        pool.drop_branch("-d", settled.candidate.branch.as_str(), deadline);
                     return Ok(reply);
                 }
                 Publish::Moved { expected, found } => {

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::lane::hostgit::settings::sets;
 use yi_types::workspace::{Bindings, FoldersResult, Home, WorkspaceId, WorkspaceRow, Workspaces};
 
 const GIT_KEY: &str = "yi.workspace";
@@ -47,7 +48,10 @@ impl Checkout {
 
     pub fn store(&self, id: &WorkspaceId) -> Result<(), String> {
         match self {
-            Self::Git(top) => git(top, &["config", "--local", GIT_KEY, id.as_str()]).map(drop),
+            Self::Git(top) => {
+                let home = yi_tools::plugin::home().ok_or("no home folder")?;
+                sets(&home, top, "[yi]", &[("workspace", id.as_str())])
+            }
             Self::Dir(dir) => {
                 let file = dir.join(".yi/workspace");
                 std::fs::create_dir_all(dir.join(".yi"))
@@ -70,7 +74,8 @@ impl Checkout {
 }
 
 /// `git -C dir args`, its trimmed stdout; exit 1 with nothing on stderr (an unset key) is none.
-fn git(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    allowed(args)?;
     let output = yi_tools::host_command("git", dir)
         .map_err(|error| error.to_string())?
         .arg("-C")
@@ -157,6 +162,28 @@ pub fn origin(checkout: &Path) -> Option<String> {
     git(checkout, &["remote", "get-url", "origin"])
         .ok()
         .flatten()
+}
+
+/// Refuses a git that would write the settings of a repository, which only [`add_remote`] and its
+/// like may; for the gits of the binary that are run outside this crate.
+pub fn allowed(args: &[&str]) -> Result<(), String> {
+    crate::lane::hostgit::settings::allowed(args)
+}
+
+/// Names `url` as the remote `name` of the repository at `top`; refused where one has that name.
+pub fn add_remote(top: &Path, name: &str, url: &str) -> Result<(), String> {
+    if git(
+        top,
+        &["config", "--local", "--get", &format!("remote.{name}.url")],
+    )?
+    .is_some()
+    {
+        return Err(format!("a remote named {name} is there already"));
+    }
+    let home = yi_tools::plugin::home().ok_or("no home folder")?;
+    let fetch = format!("+refs/heads/*:refs/remotes/{name}/*");
+    let head = format!("[remote \"{name}\"]");
+    sets(&home, top, &head, &[("url", url), ("fetch", &fetch)])
 }
 
 /// Makes this machine home to `row`: its checkout takes the id, unless it already holds another.

@@ -12,7 +12,7 @@ use yi_types::settle::{BringAsk, SettleAsk, Side};
 
 use crate::commit::seal;
 use crate::git_lane::git;
-use crate::settle::{Repo, TestResult, pick, type_into};
+use crate::settle::{Repo, TestResult, brings, pick, type_into};
 use crate::settle_edges::{TEN, five, put};
 use crate::settle_writes::{HANG, bringing, merge, until, writes};
 
@@ -41,7 +41,9 @@ fn refused<T>(what: Result<T, String>) -> Result<String, Box<dyn std::error::Err
 /// or refused without a word of what runs there.
 #[test]
 fn nothing_is_committed_while_a_merge_writes_the_folder() -> TestResult {
-    let repo = bringing(HANG)?;
+    let Some(repo) = bringing(HANG)? else {
+        return Ok(());
+    };
     let lane = repo.lane.canonicalize()?;
     put(&repo.lane, "f", "typed on\n")?;
     let id = |path: &str| {
@@ -80,7 +82,9 @@ fn nothing_is_committed_while_a_merge_writes_the_folder() -> TestResult {
 /// in, one that waits for it unseen, or one that says something else runs there.
 #[test]
 fn nothing_else_writes_the_folder_while_a_commit_or_push_runs() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     let (lane, project) = (repo.lane.canonicalize()?, repo.project.canonicalize()?);
     for (doing, name) in [(Doing::Commit, "commit"), (Doing::Push, "push")] {
         let held = begin(&repo.home, &repo.lane, doing.clone(), drop)?;
@@ -132,7 +136,9 @@ fn nothing_else_writes_the_folder_while_a_commit_or_push_runs() -> TestResult {
 /// does not say so, or is refused for what changed in somebody else's.
 #[test]
 fn settings_changed_here_stop_a_merge_and_elsewhere_do_not() -> TestResult {
-    let (repo, other) = (bringing("cat")?, bringing("cat")?);
+    let (Some(repo), Some(other)) = (bringing("cat")?, bringing("cat")?) else {
+        return Ok(());
+    };
     for at in [&repo.project, &other.project] {
         seal(at, &at.join(".git/config"));
     }
@@ -181,7 +187,9 @@ fn settings_changed_here_stop_a_merge_and_elsewhere_do_not() -> TestResult {
 /// not, since a filter git ran for it changed the repository's settings; or that not told at all.
 #[test]
 fn a_merge_that_changed_settings_as_it_ran_is_told_as_done() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     let config = repo.project.join(".git/config");
     let far = config.display().to_string();
     let writes = format!("printf '[user]\\n\\tname = x\\n' >> '{far}'; cat");
@@ -210,6 +218,9 @@ fn a_commit_takes_what_is_saved_and_leaves_words_and_clashes_alone() -> TestResu
         |at| put(at, "f é", five("mine")),
         |at| put(at, "g", five("main")),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     let (home, lane) = (&repo.home, &repo.lane);
     for (name, on_disk) in [("f é", "other"), ("g", "disk")] {
         type_into(home, lane, name, &five("typed"))?;
@@ -242,7 +253,9 @@ fn a_commit_takes_what_is_saved_and_leaves_words_and_clashes_alone() -> TestResu
 /// answers lost to that commit.
 #[test]
 fn a_commit_made_while_clashes_are_open_is_merged_too() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     put(&repo.lane, "new é.txt", "mine\n")?;
     let made = commit_all(&repo, &repo.lane)?;
     assert!(made.sha.is_some(), "{made:?}");

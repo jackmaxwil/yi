@@ -13,6 +13,7 @@ use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
 
+pub(crate) mod settings;
 pub(crate) mod writes;
 
 /// Plumbing a caller parses is read whole: past this the runner errors rather than cut its middle.
@@ -48,6 +49,9 @@ pub(crate) fn capture_named(
     cap: usize,
     sandbox: Option<&yi_tools::Sandbox>,
 ) -> Result<yi_tools::CommandCapture, String> {
+    if program == "git" {
+        settings::allowed(args)?;
+    }
     let capture =
         run(cwd, program, args, &[], deadline, cap).map_err(|error| format!("{label}: {error}"))?;
     if program == "git" && yi_tools::writes_sealed(args) {
@@ -55,6 +59,10 @@ pub(crate) fn capture_named(
     }
     if capture.exit_code == Some(0) {
         return Ok(capture);
+    }
+    if capture.cancelled {
+        let said = format!("{}{}", capture.stdout, capture.stderr);
+        return Err(format!("{label} failed: no answer in {deadline:?}\n{said}"));
     }
     let output = format!("{}{}", capture.stdout, capture.stderr);
     let denied = sandbox
@@ -129,7 +137,8 @@ pub(crate) fn git_fed(
         exit_code,
         output,
     };
-    let mut command = host_git(cwd).map_err(|output| failed(None, output))?;
+    let command = settings::allowed(args).and_then(|()| host_git(cwd));
+    let mut command = command.map_err(|output| failed(None, output))?;
     command.args(args);
     let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
     let until = until.unwrap_or_else(Instant::now);
@@ -170,40 +179,28 @@ pub(super) fn adds(home: &Path, repo: &Path, tree: &Path) {
     }
 }
 
-/// `config` without what it says of the branch `name`, as `git branch -D` leaves it; None where it
-/// says nothing.
-fn without_branch(config: &[u8], name: &str) -> Option<Vec<u8>> {
-    let head = format!("[branch \"{name}\"]");
-    let mut its = false;
-    let lines = config.split_inclusive(|byte| *byte == b'\n');
-    let kept: Vec<&[u8]> = lines
-        .filter(|line| {
-            let line = line.trim_ascii();
-            its = match line.starts_with(b"[") {
-                true => line == head.as_bytes(),
-                false => its,
-            };
-            !its
-        })
-        .collect();
-    let kept = kept.concat();
-    (kept.len() < config.len()).then_some(kept)
-}
-
-/// Tells this home's other Yis what a git with `args` is about to take out of the settings.
-fn tells(repo: &Path, args: &[&str]) {
-    let ["branch", "-q", "-D", name] = args else {
-        return;
-    };
-    let config = yi_permission::git_dirs(repo).pop();
-    let config = config.and_then(|common| Some(common.canonicalize().ok()?.join("config")));
-    if let Some((config, home)) = config.zip(yi_tools::plugin::home()) {
-        let _another_yi_puts_it_back_then =
-            yi_tools::host_changes(&home, &config, |text| without_branch(text, name));
-    }
-}
-
 pub(crate) fn git_capture(
+    cwd: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    deadline: Option<Instant>,
+    cap: usize,
+) -> Result<yi_tools::CommandCapture, LaneError> {
+    settings::allowed(args).map_err(|output| LaneError::Git {
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        exit_code: None,
+        output,
+    })?;
+    captured(cwd, args, envs, deadline, cap)
+}
+
+/// A git as a person types it, which a test's repository is made by.
+#[cfg(test)]
+pub(crate) fn by_hand(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
+    captured(cwd, args, &[], None, PLUMBING_CAP).map(|ran| ran.stdout)
+}
+
+fn captured(
     cwd: &Path,
     args: &[&str],
     envs: &[(&str, &str)],
@@ -216,7 +213,6 @@ pub(crate) fn git_capture(
         .checked_add(Duration::from_millis(GIT_TIMEOUT_MS))
         .unwrap_or_else(Instant::now);
     let until = deadline.map_or(own, |at| own.min(at));
-    tells(cwd, args);
     let capture = run(
         cwd,
         "git",
@@ -237,7 +233,12 @@ pub(crate) fn git_capture(
         return Ok(capture);
     }
     // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
-    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let late = if capture.cancelled {
+        "no answer in time\n"
+    } else {
+        ""
+    };
+    let (exit_code, stderr) = (capture.exit_code, format!("{late}{}", capture.stderr));
     let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
@@ -415,31 +416,15 @@ mod tests {
         assert!(matches!(cut, Err(LaneError::Cut { cap: 8, .. })), "{cut:?}");
     }
 
-    /// Dies when what another Yi is told a dropped branch leaves is not what git leaves: it puts
-    /// the settings back then, and the branch's own section with them.
+    /// Dies when a program ended at its deadline is told as failed with no reason after it.
     #[test]
-    fn a_dropped_branch_leaves_what_git_leaves() -> Result<(), Box<dyn std::error::Error>> {
-        let at = std::env::temp_dir().join(format!("yi-drop-{}", std::process::id()));
-        std::fs::create_dir_all(&at)?;
-        let config = at.join(".git/config");
-        git(&at, &["init", "-q"])?;
-        let own = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-        let first = [&own[..], &["commit", "-q", "--allow-empty", "-m", "1"]].concat();
-        git(&at, &first)?;
-        for name in ["yi/läne", "yi/läne-2"] {
-            git(&at, &["branch", name])?;
-            let mut text = std::fs::read(&config)?;
-            let section = format!("[branch \"{name}\"]\n\tremote = origin\n\tmerge = x\n");
-            text.extend_from_slice(section.as_bytes());
-            std::fs::write(&config, text)?;
-        }
-        let was = std::fs::read(&config)?;
-        let told = without_branch(&was, "yi/läne").ok_or("nothing to say")?;
-        assert_eq!(without_branch(&told, "yi/läne"), None);
-        git(&at, &["branch", "-q", "-D", "yi/läne"])?;
-        let left = std::fs::read(&config)?;
-        std::fs::remove_dir_all(&at)?;
-        assert_eq!(String::from_utf8(told)?, String::from_utf8(left)?);
-        Ok(())
+    fn no_answer_in_time_is_said() {
+        let short = Duration::from_millis(50);
+        let here = Path::new(".");
+        let late = capture_named(here, "sleep 30", "sleep", &["30"], short, 8, None).err();
+        assert_eq!(
+            late.as_deref(),
+            Some("sleep 30 failed: no answer in 50ms\n")
+        );
     }
 }
