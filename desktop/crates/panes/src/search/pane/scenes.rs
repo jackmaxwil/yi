@@ -19,6 +19,7 @@ pub const SCENES: &[Scene] = &[
         chosen(hub);
         told(hub, SearchAct::Replace);
     }),
+    scene("search/changed", changed),
     scene("search/pattern", |hub| {
         listed(hub);
         told(
@@ -37,6 +38,10 @@ pub const SCENES: &[Scene] = &[
     scene("search/replaced-phone", |hub| {
         chosen(hub);
         told(hub, SearchAct::Replace);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("search/changed-phone", |hub| {
+        changed(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
 ];
@@ -70,6 +75,21 @@ pub(super) fn asked() -> Query {
         word: true,
         ..Query::default()
     }
+}
+
+/// A line of a file was left out, and another program then wrote the file.
+pub(super) fn changed(hub: &mut Hub) {
+    chosen(hub);
+    let again = |hub: &mut Hub, act| {
+        let act = SearchMsg::Act(ThreadId::new(THREAD), act);
+        let asked = step(&mut hub.model, Msg::Search(act));
+        let due = Msg::Search(SearchMsg::Now(hub.model.now));
+        let asked = [asked, step(&mut hub.model, due)].concat();
+        stand_in::answer_moved(&mut hub.model, asked, "src/middleware/rate_limit.rs");
+    };
+    let line = SearchAct::Toggle("src/middleware/rate_limit.rs".to_owned(), Some(15));
+    told(hub, line);
+    again(hub, SearchAct::Again);
 }
 
 pub(super) fn chosen(hub: &mut Hub) {

@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use globset::{GlobBuilder, GlobMatcher};
 use regex::Regex;
 use yi_permission::{CatastrophicContext, ReadGate};
-use yi_tools::search::{How, Opened, has_nul, hits_in, matcher, open, walk};
+use yi_tools::search::{How, Opened, matcher, open, walk};
 use yi_types::draft::{MAX_DRAFT, StoredDraft, hash};
 use yi_types::search::{
-    Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_TOTAL, SearchAfter, SearchFile, SearchHit, SearchRange,
-    SearchResult,
+    PATTERN_LINE, Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT, SEARCH_TOTAL, SearchAfter,
+    SearchFile, SearchHit, SearchRange, SearchResult,
 };
 
 use crate::draft::{drafts, reads_as};
@@ -141,7 +141,6 @@ fn ranges(matcher: &Regex, put: &Put, line: &str, from: usize) -> Vec<SearchRang
 /// The line as it is shown: its indentation off, and at most [`SEARCH_LINE`] characters round the
 /// first match.
 fn shown(line: &str, from: usize, ranges: &[SearchRange]) -> (usize, String, Option<String>) {
-    let line = line.strip_suffix('\r').unwrap_or(line);
     let first = ranges.first().map_or(0, |range| range.at);
     let first = first.saturating_sub(from);
     let indent = line
@@ -171,6 +170,8 @@ fn shown(line: &str, from: usize, ranges: &[SearchRange]) -> (usize, String, Opt
 /// Everything one search asks of every file.
 struct Asked<'a> {
     matcher: Regex,
+    /// The words are a pattern, which a long line can hold for minutes.
+    pattern: bool,
     put: Put,
     gate: ReadGate,
     drafts: HashMap<PathBuf, StoredDraft>,
@@ -180,7 +181,8 @@ struct Asked<'a> {
 
 /// One file as the search left it.
 enum Read {
-    Hits(SearchFile),
+    /// The hits, none where nothing matched, and the lines past [`PATTERN_LINE`] left out.
+    Text(SearchFile, Vec<usize>),
     None,
     Binary,
     Large,
@@ -188,14 +190,15 @@ enum Read {
 }
 
 impl Asked<'_> {
-    fn read(&self, path: &Path) -> Read {
+    fn read(&self, path: &Path, stop: &(dyn Fn() -> bool + Sync)) -> Read {
         let draft = self.drafts.get(path);
         let text = match draft {
             Some(draft) => draft.text.clone(),
             None => match open(&self.gate, path, &[]) {
                 Opened::Gone => return Read::None,
                 Opened::Refused => return Read::Refused,
-                Opened::Bytes(bytes) if has_nul(&bytes) => return Read::Binary,
+                // The whole file, as an edit judges it: one found and not editable stops a replace.
+                Opened::Bytes(bytes) if bytes.contains(&0) => return Read::Binary,
                 Opened::Bytes(bytes) if bytes.len() > MAX_DRAFT => return Read::Large,
                 Opened::Bytes(bytes) => match String::from_utf8(bytes) {
                     Ok(text) => reads_as(text).0,
@@ -213,34 +216,46 @@ impl Asked<'_> {
         // A byte order mark is no part of the first line, and still counts in its offsets.
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let mut at = text.len().saturating_sub(body.len());
-        let mut wanted = hits_in(&self.matcher, body, false, false)
-            .into_iter()
-            .peekable();
-        let mut hits = Vec::new();
+        let (mut hits, mut long, mut held) = (Vec::new(), Vec::new(), 0_usize);
         for (index, line) in body.split('\n').enumerate() {
-            if wanted.peek().is_none() {
+            if stop() {
                 break;
             }
-            if wanted.next_if_eq(&index).is_some() && index >= from {
-                let ranges = ranges(&self.matcher, &self.put, line, at);
-                if !ranges.is_empty() {
-                    let (at, text, cut) = shown(line, at, &ranges);
-                    let line = index.saturating_add(1);
-                    #[rustfmt::skip]
-                    hits.push(SearchHit { line, at, text, ranges, cut });
+            let begins = at;
+            at = at.saturating_add(line.len()).saturating_add(1);
+            if index < from {
+                continue;
+            }
+            let number = index.saturating_add(1);
+            if self.pattern && line.len() > PATTERN_LINE {
+                long.push(number);
+                continue;
+            }
+            // A mixed file's text keeps its `\r`s, and they are no part of what a line says.
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            let ranges = ranges(&self.matcher, &self.put, line, begins);
+            if !ranges.is_empty() {
+                // One line past a full page says that there are more, and the next page reads them.
+                let full = held >= SEARCH_PAGE;
+                held = held.saturating_add(ranges.len());
+                let (at, text, cut) = shown(line, begins, &ranges);
+                #[rustfmt::skip]
+                hits.push(SearchHit { line: number, at, text, ranges, cut });
+                if full {
+                    break;
                 }
             }
-            at = at.saturating_add(line.len()).saturating_add(1);
         }
-        if hits.is_empty() {
+        if hits.is_empty() && long.is_empty() {
             return Read::None;
         }
-        Read::Hits(SearchFile {
+        let file = SearchFile {
             path: name.to_owned(),
             hash: hash(text.as_bytes()),
             unsaved: draft.is_some(),
             hits,
-        })
+        };
+        Read::Text(file, long)
     }
 
     /// `files` read side by side, their answers in the order given.
@@ -253,7 +268,7 @@ impl Asked<'_> {
                 let Some(file) = files.get(at).filter(|_| !stop()) else {
                     return mine;
                 };
-                mine.push((at, self.read(file)));
+                mine.push((at, self.read(file, stop)));
             }
         };
         let mut read: Vec<(usize, Read)> = std::thread::scope(|scope| {
@@ -277,7 +292,7 @@ struct Page {
 impl Page {
     /// Takes `file`'s hits; false once the page is full or the search has listed all it lists,
     /// which is known only when a match is left over.
-    fn take(&mut self, mut file: SearchFile) -> bool {
+    fn take(&mut self, mut file: SearchFile, long: &[usize]) -> bool {
         let mut fits = 0_usize;
         for hit in &file.hits {
             if self.held >= SEARCH_PAGE || self.after.seen >= SEARCH_TOTAL {
@@ -286,11 +301,17 @@ impl Page {
             fits = fits.saturating_add(1);
             self.held = self.held.saturating_add(hit.ranges.len());
             self.after.seen = self.after.seen.saturating_add(hit.ranges.len());
-            self.after.line = hit.line;
-            self.after.path.clone_from(&file.path);
         }
         let whole = fits == file.hits.len();
         file.hits.truncate(fits);
+        let last = file.hits.last().map_or(0, |hit| hit.line);
+        if !whole {
+            // The next page begins here, so no file before it is read, or counted, twice.
+            self.after.path.clone_from(&file.path);
+            self.after.line = last;
+        }
+        let long = long.iter().filter(|line| whole || **line <= last).count();
+        self.after.long = self.after.long.saturating_add(long);
         if fits > 0 {
             self.files.push(file);
         }
@@ -306,13 +327,20 @@ pub fn search(
     after: Option<SearchAfter>,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SearchResult, String> {
-    let began = Instant::now();
+    let asked_at = Instant::now();
     let stopped = || SearchResult {
         stopped: true,
         ..SearchResult::default()
     };
     if query.query.is_empty() {
         return Err("there is nothing to search for".to_owned());
+    }
+    if let Some(put) = query.replace.as_ref().map(String::len)
+        && put > SEARCH_PUT
+    {
+        return Err(format!(
+            "The replacement is {put} bytes, and a search takes one of {SEARCH_PUT} (SEARCH_PUT). Shorten it."
+        ));
     }
     let how = How {
         literal: !query.regex,
@@ -353,6 +381,7 @@ pub fn search(
     let asked = Asked {
         put: Put::of(query, &matcher),
         matcher,
+        pattern: query.regex,
         gate: ReadGate::new(&CatastrophicContext::detect(&root)),
         drafts: drafts(home, &root),
         root: &root,
@@ -364,6 +393,8 @@ pub fn search(
         after: after.clone(),
     };
     let (mut full, mut resumed) = (false, None);
+    // Begun after the walk, which in a huge folder alone outlasts a slice.
+    let began = Instant::now();
     for (at, batch) in left.chunks(BATCH).enumerate() {
         let next = batch
             .first()
@@ -383,8 +414,8 @@ pub fn search(
                 Read::Binary => &mut after.binary,
                 Read::Large => &mut after.large,
                 Read::Refused => &mut after.refused,
-                Read::Hits(file) => {
-                    full = !page.take(file);
+                Read::Text(file, long) => {
+                    full = !page.take(file, &long);
                     if full {
                         break;
                     }
@@ -410,7 +441,7 @@ pub fn search(
             false => left_out(&after, listed, walked.stopped),
         },
         next: more.then_some(after),
-        ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ms: u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
         ..SearchResult::default()
     })
 }
@@ -442,6 +473,15 @@ fn left_out(after: &SearchAfter, listed: bool, unvisited: bool) -> Vec<String> {
         rows.push(format!(
             "[… {} not UTF-8 text, so not searched; use rg -a in a terminal for them]",
             files(after.binary)
+        ));
+    }
+    if after.long > 0 {
+        rows.push(format!(
+            "[… {} longer than a pattern is matched on, so not searched (PATTERN_LINE {PATTERN_LINE} bytes); turn the pattern off to search them]",
+            match after.long {
+                1 => "1 line".to_owned(),
+                lines => format!("{lines} lines"),
+            }
         ));
     }
     if after.refused > 0 {

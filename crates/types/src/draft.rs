@@ -31,6 +31,8 @@ pub struct DraftParams {
 pub enum DraftAsk {
     /// The text to show: the draft where one is kept, else the file's.
     Open,
+    /// The same text for a passing look: the file is not watched, so no notice of it follows.
+    Peek,
     /// Replaces `cut` bytes at `at` of the text `over` with `put`; `hash` is the whole text then.
     /// `was` and `base` start a draft from a file that changed since this client opened it.
     Edit {
@@ -474,7 +476,7 @@ impl Buffer {
             DraftAsk::Keep { disk } => self.wishes.keep = Some(disk),
             DraftAsk::Edit { was, hash, .. } => self.doubt(was.is_some(), hash),
             DraftAsk::Drop { .. } => self.wishes.discard = Some(hash(sent.as_bytes())),
-            DraftAsk::Open => {}
+            DraftAsk::Open | DraftAsk::Peek => {}
         }
         self.wishes.look = true;
     }

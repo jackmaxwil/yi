@@ -181,6 +181,28 @@ fn a_dropped_connection_asks_the_search_again_and_never_the_change() -> Check {
     Ok(())
 }
 
+/// Dies with a long replace given up at the deadline of any other ask, its undo with it.
+#[test]
+fn a_replace_is_waited_for_however_long_it_takes() -> Check {
+    let mut app = App::up(0);
+    app.act(SearchAct::Want(Query {
+        replace: Some("UPLOAD_LIMIT".to_owned()),
+        ..query("LIMIT")
+    }));
+    app.wait(0);
+    let sent = app.wait(150);
+    stand_in::answer(&mut app.0, sent);
+    let sent = app.act(SearchAct::Replace);
+    let at = Millis(crate::reduce::step::DEADLINE.0.saturating_mul(20));
+    step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
+    assert!(app.finder()?.changing());
+    stand_in::answer(&mut app.0, sent);
+    let said = app.finder()?.said().ok_or("nothing said")?;
+    assert_eq!(said.text, "Replaced 5 in 3 files");
+    assert!(app.finder()?.can_undo());
+    Ok(())
+}
+
 /// An older server has no such verb: the app says what to do in plain words, and asks no more.
 #[test]
 fn an_older_server_is_named_in_plain_words() -> Check {

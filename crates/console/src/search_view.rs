@@ -68,6 +68,8 @@ enum Row {
     Gap,
     File(usize),
     Hit(usize, usize),
+    /// A row of what was cut from the hit above, wrapped.
+    Short(usize, usize, usize),
     Cut(usize),
 }
 
@@ -92,9 +94,11 @@ pub struct SearchPane {
     at: Stop,
     row: usize,
     top: usize,
-    typed: Option<Instant>,
+    /// Nothing is asked for before this.
+    due: Option<Instant>,
     /// The `[…]` rows, wrapped to the last width drawn.
     cuts: Vec<Line<'static>>,
+    width: usize,
     pub(crate) looked: Option<Looked>,
     pub(crate) drawn: Vec<(Rect, Spot)>,
     cursor: Option<(u16, u16)>,
@@ -119,8 +123,9 @@ impl SearchPane {
             at: Stop::Find,
             row: 0,
             top: 0,
-            typed: None,
+            due: None,
             cuts: Vec::new(),
+            width: 0,
             looked: None,
             drawn: Vec::new(),
             cursor: None,
@@ -149,7 +154,7 @@ impl SearchPane {
             replace: Some(field(&self.replace)).filter(|put| !put.is_empty()),
         });
         if wanted {
-            self.typed = Some(now);
+            self.rest(now + PAUSE);
         }
     }
 
@@ -192,13 +197,17 @@ impl SearchPane {
             }
             KeyCode::Tab => self.step(false),
             KeyCode::BackTab => self.step(true),
+            // A letter with Ctrl, Alt or Cmd held is another command, and none of the list's.
+            _ if self.at == Stop::List && !held.is_empty() => {}
             _ if self.at == Stop::List => return self.list_key(key, now),
             KeyCode::Down => self.at = Stop::List,
             KeyCode::Enter if self.text().is_some() => {
                 self.finder.again();
                 self.at = Stop::List;
             }
-            KeyCode::Enter | KeyCode::Char(' ') if self.text().is_none() => self.go(self.at, now),
+            KeyCode::Enter | KeyCode::Char(' ') if self.text().is_none() && held.is_empty() => {
+                self.go(self.at, now);
+            }
             _ => {
                 if let Some(field) = self.text()
                     && yi_tui::composer::edit_key(field, key)
@@ -240,12 +249,23 @@ impl SearchPane {
                 rows.push(Row::Gap);
             }
             rows.push(Row::File(at));
-            rows.extend((0..file.hits.len()).map(|hit| Row::Hit(at, hit)));
+            for (hit, found) in file.hits.iter().enumerate() {
+                rows.push(Row::Hit(at, hit));
+                rows.extend((0..self.short(found).len()).map(|part| Row::Short(at, hit, part)));
+            }
         }
         for cut in 0..self.cuts.len() {
             rows.push(Row::Cut(cut));
         }
         rows
+    }
+
+    fn short(&self, hit: &SearchHit) -> Vec<Line<'static>> {
+        let wrapped = |cut: &String| {
+            let indent = "       ";
+            yi_tui::wrap::wrap_line(&Line::raw([indent, cut].concat()), self.width, indent)
+        };
+        hit.cut.as_ref().map_or_else(Vec::new, wrapped)
     }
 
     fn lands(row: &Row) -> bool {
@@ -285,7 +305,7 @@ impl SearchPane {
                 let file = self.finder.files().get(*at)?;
                 Some((file, file.hits.get(*hit)))
             }
-            Row::Gap | Row::Cut(_) => None,
+            Row::Gap | Row::Short(..) | Row::Cut(_) => None,
         }
     }
 
@@ -295,13 +315,13 @@ impl SearchPane {
         Some((file, hit.or_else(|| file.hits.first())?))
     }
 
+    pub(crate) fn rest(&mut self, until: Instant) {
+        self.due = Some(until);
+    }
+
     /// Whether what is typed has rested long enough to be asked for.
-    pub(crate) fn rested(&mut self, now: Instant) -> bool {
-        let rested = self.typed.is_none_or(|at| now >= at + PAUSE);
-        if rested {
-            self.typed = None;
-        }
-        rested
+    pub(crate) fn rested(&self, now: Instant) -> bool {
+        self.due.is_none_or(|at| now >= at)
     }
 
     /// The file to read for the preview, once: the one the picked line is in, as it was searched.
@@ -367,6 +387,7 @@ pub(crate) fn view(pane: &mut SearchPane, area: Rect, theme: &Theme, cmd: bool) 
     pane.drawn.clear();
     pane.cursor = None;
     let width = usize::from(area.width);
+    pane.width = width;
     let cut = |cut: &String| {
         let line = Line::styled(cut.clone(), theme.muted_style());
         yi_tui::wrap::wrap_line(&line, width, "  ")
@@ -630,6 +651,10 @@ fn row_line(
                 Span::styled(mark, style),
                 Span::styled(file.path.clone(), bold),
             ]);
+            if pane.finder.changed_since(&file.path) {
+                let warning = Style::default().fg(theme.warning);
+                line.push_span(Span::styled("  changed · tick again", warning));
+            }
             if file.unsaved {
                 line.push_span(Span::styled("  unsaved text included", theme.muted_style()));
             }
@@ -638,6 +663,11 @@ fn row_line(
             line.push_span(" ".repeat(room.saturating_sub(line.width()).saturating_add(1)));
             line.push_span(Span::styled(count, theme.muted_style()));
             line
+        }
+        Row::Short(at, hit, part) => {
+            let hit = named(at).and_then(|file| file.hits.get(hit));
+            let row = hit.and_then(|hit| pane.short(hit).into_iter().nth(part));
+            row.unwrap_or_default().patch_style(theme.muted_style())
         }
         Row::Hit(at, hit) => {
             let Some((file, hit)) = named(at).and_then(|file| Some((file, file.hits.get(hit)?)))
@@ -755,14 +785,22 @@ fn preview(pane: &mut SearchPane, area: Rect, theme: &Theme) -> Option<Vec<Line<
         );
         let whole = editor.text.lines().get(row).cloned().unwrap_or_default();
         let from = whole.find(&shown).unwrap_or(0);
+        // A line can hold thousands of matches, and only those on the pane are painted.
+        let edge = whole
+            .char_indices()
+            .nth(width)
+            .map_or(whole.len(), |(at, _)| at);
         for (at, mut line) in rows.into_iter().enumerate() {
             if at == row.saturating_sub(editor.scroll_top) {
                 for (start, cut) in &ranges {
                     let start = from.saturating_add(*start);
+                    if start >= edge {
+                        break;
+                    }
                     let chars =
                         |to: usize| Some(expand_tabs_at(whole.get(..to)?, 0).chars().count());
                     if let (Some(start), Some(end)) =
-                        (chars(start), chars(start.saturating_add(*cut)))
+                        (chars(start), chars(start.saturating_add(*cut).min(edge)))
                     {
                         line = marked(line, start, end, theme);
                     }
@@ -826,16 +864,21 @@ fn foot(pane: &SearchPane, width: usize, theme: &Theme, cmd: bool) -> Vec<Line<'
     let finder = &pane.finder;
     let mut out = Vec::new();
     let found = finder.found();
-    if let Some(said) = finder.said() {
+    if finder.changing() {
+        out.push(Line::styled("Replacing…", theme.muted_style()));
+    } else if let Some(said) = finder.said() {
         let style = match said.failed {
             true => Style::default().fg(theme.warning),
             false => Style::default().fg(theme.success),
         };
-        out.extend(yi_tui::wrap::wrap_line(
-            &Line::styled(said.text.clone(), style),
-            width.max(1),
-            "",
-        ));
+        let mut line = Line::from(Span::styled(said.text.clone(), style));
+        if finder.can_undo() {
+            // The letter is the list's; in a field it is typed.
+            let key = if pane.at == Stop::List { "u" } else { "↓ u" };
+            line.push_span(Span::styled(format!("  {key}"), theme.accent));
+            line.push_span(Span::styled(" undo", theme.muted_style()));
+        }
+        out.extend(yi_tui::wrap::wrap_line(&line, width.max(1), ""));
     }
     if found.matches > 0 {
         let chosen = finder.chosen();
@@ -867,9 +910,6 @@ fn foot(pane: &SearchPane, width: usize, theme: &Theme, cmd: bool) -> Vec<Line<'
     keys.extend(replace.as_deref().map(|what| (send, what)));
     if pane.at == Stop::List && found.matches > 0 {
         keys.push(("@", "add to chat"));
-    }
-    if finder.can_undo() && pane.at == Stop::List {
-        keys.push(("u", "undo"));
     }
     keys.push(("tab", "fields"));
     out.extend(crate::editor_view::hints(&keys, width, theme));

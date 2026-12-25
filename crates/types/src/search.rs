@@ -1,7 +1,7 @@
 //! Search over a session's folder, the `_yi/search` verb, and [`Finder`], the one client side
 //! every app searches and replaces through.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -15,6 +15,10 @@ pub const SEARCH_PAGE: usize = 500;
 pub const SEARCH_TOTAL: usize = 5_000;
 /// Characters of a line a hit carries; the rest is named in its `cut`.
 pub const SEARCH_LINE: usize = 400;
+/// Bytes of the longest line a pattern is matched on; plain words are matched on any line.
+pub const PATTERN_LINE: usize = 10_000;
+/// Bytes of the longest replacement: a page carries it once a match.
+pub const SEARCH_PUT: usize = 1_000;
 
 /// What a person asked for: the fields and switches of the search pane.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +68,9 @@ pub struct SearchAfter {
     pub large: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub refused: usize,
+    /// Lines past [`PATTERN_LINE`], which no pattern was matched on.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub long: usize,
 }
 
 #[expect(
@@ -190,6 +197,18 @@ pub struct Said {
     pub failed: bool,
 }
 
+/// What the person left out of one file, as lines of the text `hash` names.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Left {
+    hash: String,
+    /// The whole file is left out, those of its lines still to come too.
+    all: bool,
+    /// The lines that go the other way than `all`.
+    but: BTreeSet<usize>,
+    /// The text changed since, so its lines are not the ones left out and none is kept.
+    changed: bool,
+}
+
 /// An app's side of one search pane: what is typed, the pages that came, what is ticked and what
 /// can be undone. Invariant: only the answer to the ask sent last is read, by its number.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -207,7 +226,7 @@ pub struct Finder {
     cut: Vec<String>,
     ms: u64,
     refused: Option<String>,
-    dropped: BTreeSet<(String, usize)>,
+    left: BTreeMap<String, Left>,
     changing: Option<Change>,
     /// The lines shown were just replaced: what is typed would be put into them a second time.
     replaced: bool,
@@ -250,7 +269,7 @@ impl Finder {
         };
         // Ticks outlive a new replacement, and no other change: they name lines this query found.
         if !same(&query, &self.wanted) {
-            self.dropped.clear();
+            self.left.clear();
         }
         self.wanted = query;
         (self.due, self.replaced) = (true, false);
@@ -324,6 +343,16 @@ impl Finder {
             }
         };
         for file in page.files {
+            if let Some(left) = self.left.get_mut(&file.path)
+                && left.hash != file.hash
+            {
+                *left = Left {
+                    hash: file.hash.clone(),
+                    all: true,
+                    changed: true,
+                    ..Left::default()
+                };
+            }
             match self.files.last_mut().filter(|last| last.path == file.path) {
                 Some(last) if last.hash == file.hash => last.hits.extend(file.hits),
                 // It changed between the two pages, so the lines of the first are not its lines now.
@@ -408,7 +437,14 @@ impl Finder {
 
     #[must_use]
     pub fn keeps(&self, path: &str, line: usize) -> bool {
-        !self.dropped.contains(&(path.to_owned(), line))
+        let left = self.left.get(path);
+        left.is_none_or(|left| left.all == left.but.contains(&line))
+    }
+
+    /// The file changed after a part of it was left out, so all of it waits to be ticked again.
+    #[must_use]
+    pub fn changed_since(&self, path: &str) -> bool {
+        self.left.get(path).is_some_and(|left| left.changed)
     }
 
     #[must_use]
@@ -423,24 +459,20 @@ impl Finder {
 
     /// Keeps or drops a line, or with no line the whole file.
     pub fn toggle(&mut self, path: &str, line: Option<usize>) {
-        if let Some(line) = line {
-            let line = (path.to_owned(), line);
-            if !self.dropped.remove(&line) {
-                self.dropped.insert(line);
-            }
-            return;
-        }
         let Some(file) = self.files.iter().find(|file| file.path == path) else {
             return;
         };
-        let lines: Vec<(String, usize)> = (file.hits.iter())
-            .map(|hit| (path.to_owned(), hit.line))
-            .collect();
-        match self.tick(file) {
-            Tick::All => self.dropped.extend(lines),
-            Tick::Some | Tick::None => lines.iter().for_each(|line| {
-                self.dropped.remove(line);
-            }),
+        if line.is_none() && self.tick(file) != Tick::All {
+            self.left.remove(path);
+            return;
+        }
+        let hash = file.hash.clone();
+        let left = self.left.entry(path.to_owned()).or_default();
+        (left.hash, left.changed) = (hash, false);
+        match line {
+            Some(line) if left.but.remove(&line) => {}
+            Some(line) => _ = left.but.insert(line),
+            None => (left.all, left.but) = (true, BTreeSet::new()),
         }
     }
 
@@ -538,9 +570,19 @@ impl Finder {
                 return;
             }
         };
+        // Our own change moves no line, so what was left out of the file still is.
+        for file in &result.files {
+            let left = (self.left.get_mut(&file.path)).filter(|_| file.state == EditState::Made);
+            if let Some(left) = left {
+                left.hash.clone_from(&file.hash);
+            }
+        }
         let made = result.made();
         let stopped: Vec<String> = (result.stopped())
             .map(|file| match (&file.state, &file.why) {
+                (EditState::Moved, _) if change == Change::Undo => {
+                    format!("{} changed since and stays as it is", file.path)
+                }
                 (EditState::Moved, _) => format!("{} changed since", file.path),
                 (_, Some(why)) => format!("{}: {why}", file.path),
                 _ => format!("{} was not changed", file.path),
@@ -563,11 +605,18 @@ impl Finder {
         }
         match change {
             Change::Undo => {
-                let back = |path: &str| {
+                // One that changed since is never written over, and must not hold up the others.
+                let done = |path: &str| {
                     let mut files = result.files.iter();
-                    files.any(|file| file.path == path && file.state == EditState::Made)
+                    files.any(|file| {
+                        file.path == path
+                            && matches!(file.state, EditState::Made | EditState::Moved)
+                    })
                 };
-                self.undo.retain(|file| !back(&file.path));
+                self.undo.retain(|file| !done(&file.path));
+                if !stopped.is_empty() && !self.undo.is_empty() {
+                    text.push_str(". Undo again puts back the others.");
+                }
             }
             Change::Replace if made.1 > 0 => (self.undo, self.replaced) = (result.undo, true),
             Change::Replace => {}
@@ -592,6 +641,11 @@ fn count(files: &[SearchFile], keeps: impl Fn(&str, usize) -> bool) -> Count {
 
 /// Lines one press of Add to chat adds, in every app.
 pub const SEARCH_ADD: usize = 12;
+
+/// The code of a host whose worker is being swapped: what was asked was not carried out.
+pub const BUSY: i64 = -32000;
+/// What a change met by [`BUSY`] came to.
+pub const RESTARTING: &str = "Yi was restarting, so nothing was changed. Try again.";
 
 /// Why a host refused, in the words every app shows; a host older than the verb has no such method.
 #[must_use]

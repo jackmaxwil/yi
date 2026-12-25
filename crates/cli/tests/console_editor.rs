@@ -20,6 +20,8 @@ use yi_types::draft::{DraftAsk, DraftParams};
 
 use crate::scratch::Scratch;
 
+mod search;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 const FILE: &str = "limit.rs";
@@ -32,6 +34,8 @@ struct Desk {
     /// `_yi/draft` asks the host has not answered.
     asks: VecDeque<Value>,
     held: bool,
+    /// The searches and replaces a test answers itself; none is a server without them.
+    found: Option<VecDeque<Value>>,
     /// An older server's answer to `_yi/draft`.
     refusal: Option<&'static str>,
     /// A session the server no longer knows.
@@ -70,6 +74,7 @@ impl Desk {
             socket: BufReader::new(stream),
             asks: VecDeque::new(),
             held: false,
+            found: None,
             refusal: None,
             dead: None,
             marks: 0,
@@ -129,7 +134,13 @@ impl Desk {
             if frame == mark {
                 break;
             }
-            let result = match frame["method"].as_str().unwrap_or_default() {
+            let method = frame["method"].as_str().unwrap_or_default();
+            let searches = matches!(method, "_yi/search" | "_yi/edits");
+            if let Some(found) = self.found.as_mut().filter(|_| searches) {
+                found.push_back(frame);
+                continue;
+            }
+            let result = match method {
                 "_yi/search" => {
                     let error = json!({"code": -32601, "message": "unknown method _yi/search"});
                     self.reply(&frame, json!({"error": error}));
@@ -183,7 +194,7 @@ impl Desk {
             return Ok(true);
         }
         let ask: DraftParams = serde_json::from_value(frame["params"].clone())?;
-        let looked = ask.ask == DraftAsk::Open;
+        let looked = matches!(ask.ask, DraftAsk::Open | DraftAsk::Peek);
         match answer(&self.dir.join("home"), &self.root(), &ask.path, ask.ask) {
             Ok(result) => {
                 self.reply(&frame, json!({"result": result}));

@@ -2,7 +2,7 @@
 //! the panes and the chat beside it.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{Event as CtEvent, KeyEvent};
 use ratatui::layout::Direction;
@@ -10,12 +10,15 @@ use serde_json::Value;
 use yi_tui::input::handle_terminal_event;
 use yi_types::draft::{DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 use yi_types::edits::{EDITS_METHOD, EditsParams};
-use yi_types::search::{SEARCH_ADD, SEARCH_METHOD, refusal};
+use yi_types::search::{BUSY, RESTARTING, SEARCH_ADD, SEARCH_METHOD, refusal};
 
 use super::{App, Outbound, RequestKind};
 use crate::layout::PaneId;
 use crate::model::{PaneContent, SessionId};
 use crate::search_view::{Ask, SearchPane, Spot};
+
+/// How long a daemon that is swapping workers is left before it is asked again.
+const AGAIN: Duration = Duration::from_secs(2);
 
 /// The body of `reply`, or why there is none; no reply is a daemon that did not answer in time.
 fn read(reply: Option<&Value>) -> Result<Value, String> {
@@ -235,7 +238,7 @@ impl App {
             }
             if let Some(path) = pane.look() {
                 let kind = RequestKind::SearchFile(pane.id, path.clone());
-                let ask = DraftAsk::Open;
+                let ask = DraftAsk::Peek;
                 let params = DraftParams {
                     session_id: session,
                     path,
@@ -261,8 +264,14 @@ impl App {
         let Some(pane) = self.searches().find(|pane| pane.id == *id) else {
             return true;
         };
+        let busy = reply.and_then(|reply| reply.pointer("/error/code")?.as_i64()) == Some(BUSY);
         let body = read(reply);
         match kind {
+            RequestKind::Search(..) if busy => {
+                pane.finder.unanswered();
+                pane.rest(Instant::now() + AGAIN);
+            }
+            RequestKind::Edits(_) if busy => pane.finder.changed(Err(RESTARTING.to_owned())),
             RequestKind::Search(_, ask) => {
                 let page = body.and_then(|body| serde_json::from_value(body).map_err(unread));
                 pane.finder.answered(*ask, page);

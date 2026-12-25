@@ -219,6 +219,35 @@ fn a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_ne
     Ok(())
 }
 
+/// Dies with a file open in an editor no longer told of, once a search pane has shown as many
+/// files as one worker watches.
+#[test]
+fn looking_through_a_search_leaves_open_files_watched() -> TestResult {
+    let dir = Scratch::new("yi-search-peek")?;
+    dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("open.rs"), "mine é\n")?;
+    for at in 0..64 {
+        std::fs::write(root.join(format!("{at}.rs")), "LIMIT\n")?;
+    }
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut editor, mut pane) = (Served::join(&socket, &root)?, Served::join(&socket, &root)?);
+    let open = json!({"sessionId": editor.session, "path": "open.rs", "do": "open"});
+    editor.client.request("open", "_yi/draft", open)?;
+    for at in 0..64 {
+        let peek = json!({"sessionId": pane.session, "path": format!("{at}.rs"), "do": "peek"});
+        let seen = pane.client.request("peek", "_yi/draft", peek)?;
+        assert_eq!(seen["result"]["text"], "LIMIT\n", "{seen}");
+    }
+    std::fs::write(root.join("open.rs"), "the agent's\n")?;
+    editor
+        .client
+        .read_until(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/draft_changed")?;
+    Ok(())
+}
+
 /// Dies with the terminal's pane replacing a line that was dropped, sending the replace twice,
 /// losing its undo, or leaving the chat without the lines added to it.
 #[test]

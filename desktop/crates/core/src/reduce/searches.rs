@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use yi_types::edits::EDITS_METHOD;
+use yi_types::search::{BUSY, RESTARTING, SEARCH_METHOD, refusal};
 pub use yi_types::search::{Count, Finder, Piece, Query, SearchFile, SearchHit, Tick};
-use yi_types::search::{SEARCH_METHOD, refusal};
 
 use crate::ids::{Millis, ThreadId};
 use crate::reduce::state::{Asked, Link, Wire};
@@ -19,9 +19,6 @@ pub const PAUSE: Millis = Millis(150);
 const AGAIN: Millis = Millis(2_000);
 /// Sessions whose search is kept; past it the ones looked at longest ago go.
 const KEPT: usize = 16;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
-const RESTARTING: &str = "Yi was restarting, so nothing was changed. Try again.";
 
 /// What a person does to a search.
 #[derive(Debug, Clone, PartialEq)]

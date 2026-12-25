@@ -77,6 +77,18 @@ pub fn answer_with(model: &mut Model, effects: Vec<Effect>, body: &str) {
     });
 }
 
+/// [`answer`] by a server where `path` was written since: its text has another hash.
+pub fn answer_moved(model: &mut Model, effects: Vec<Effect>, path: &str) {
+    answer_by(model, effects, &|_, asked| {
+        let mut line = says(asked, false)?;
+        let files = line["result"]["files"].as_array_mut()?;
+        for file in files.iter_mut().filter(|file| file["path"] == path) {
+            file["hash"] = "moved".into();
+        }
+        Some(line)
+    });
+}
+
 type Says<'a> = &'a dyn Fn(&Model, &Value) -> Option<Value>;
 
 fn answer_by(model: &mut Model, mut effects: Vec<Effect>, says: Says<'_>) {

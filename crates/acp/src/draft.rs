@@ -99,6 +99,7 @@ impl AcpState {
         let root = if project { self.cwd.clone() } else { root };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         tokio::spawn(async move {
+            let peeks = asked.ask == DraftAsk::Peek;
             let reads = asked.ask == DraftAsk::Open;
             let (at, from) = (home.clone(), root.clone());
             let done = tokio::task::spawn_blocking(move || {
@@ -124,6 +125,10 @@ impl AcpState {
                     return crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
                 }
             };
+            if peeks {
+                let answer = serde_json::to_value(result).unwrap_or(Value::Null);
+                return crate::respond(&sink, request, Ok(answer));
+            }
             let first = watch(Watch {
                 session: asked.session_id,
                 root,

@@ -294,7 +294,8 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            // A replace changes the files whether or not it is waited for, and only its answer undoes it.
+            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. } | Asked::Edits(_))
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {

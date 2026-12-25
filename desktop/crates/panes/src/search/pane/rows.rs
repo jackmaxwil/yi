@@ -142,14 +142,15 @@ impl Rows {
         let count = text(count.to_string())
             .font(META)
             .color(colour(tokens.faint));
-        let unsaved = file.unsaved.then(|| {
-            let words = if short {
-                "unsaved text"
-            } else {
-                "unsaved text included"
-            };
-            text(words).font(META).color(colour(tokens.faint))
-        });
+        let changed = finder.changed_since(&file.path);
+        let state = match (changed, file.unsaved, short) {
+            (true, ..) => Some("changed · tick again"),
+            (false, true, true) => Some("unsaved text"),
+            (false, true, false) => Some("unsaved text included"),
+            (false, false, _) => None,
+        };
+        let ink = if changed { tokens.warn } else { tokens.faint };
+        let state = state.map(|words| text(words).font(META).color(colour(ink)));
         let name = text(file.path.as_str())
             .font(CODE_LINE)
             .color(colour(tokens.fg))
@@ -167,8 +168,8 @@ impl Rows {
             .child(self.tick(tokens, &key, finder.tick(file), &file.path, None))
             .child(name);
         let line = match short {
-            true => line.child(spacer()).children(unsaved),
-            false => line.children(unsaved).child(spacer()),
+            true => line.child(spacer()).children(state),
+            false => line.children(state).child(spacer()),
         };
         a11y::item(line.child(count), tokens, false)
             .label(file.path.clone())
@@ -233,7 +234,9 @@ impl Rows {
             .label(format!("Line {at}: {}", hit.text))
             .cursor(Cursor::Pointer)
             .on_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
+                let held = event.mods.cmd || event.mods.ctrl || event.mods.alt;
                 let does = match &event.key {
+                    Key::Text(_) if held => return false,
                     Key::Text(typed) if typed == " " => {
                         SearchAct::Toggle(keys.clone(), Some(toggled))
                     }

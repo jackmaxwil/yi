@@ -17,7 +17,7 @@ use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::theme::scale::{phone, zoom};
 use yd_ui::win::{Hub, Win, field};
 
-use super::scenes::{asked, chosen, told};
+use super::scenes::{asked, changed, chosen, told};
 use super::{DEF, FIND, IN, REPLACE, SKIP, State, follow, meta};
 use crate::code_view::edit::scenes::{THREAD, listed};
 use crate::test_support::{press, tap};
@@ -190,9 +190,25 @@ fn the_keyboard_goes_to_the_lines_drops_one_and_replaces() -> Check {
         desk.says("6 of 6"),
         "the first line, the README's, is kept again"
     );
+    press(&mut desk.rt, Key::Text(" ".to_owned()), true);
+    desk.pass(100)?;
+    assert!(desk.says("6 of 6"), "with ⌘ held it is no press of Space");
     press(&mut desk.rt, Key::Enter, true);
     desk.pass(100)?;
     assert!(desk.says("Replaced 5 in 3 files"));
+    Ok(())
+}
+
+/// Dies with a file that changed after a line of it was left out ticked again, or not said to
+/// have changed.
+#[test]
+fn a_file_changed_since_it_was_ticked_waits_to_be_ticked_again() -> Check {
+    let mut desk = Desk::open(changed)?;
+    assert!(desk.says("changed · tick again"));
+    assert!(desk.says("3 of 6") && desk.says("chosen · 2 files"));
+    desk.tap("search-0.file.src/middleware/rate_limit.rs.tick")?;
+    assert!(!desk.says("changed · tick again"));
+    assert!(desk.says("5 of 6"));
     Ok(())
 }
 

@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 pub use crate::builtins::Walked;
-pub use crate::document::has_nul;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct How {
@@ -80,7 +79,12 @@ pub fn open(gate: &yi_permission::ReadGate, path: &Path, deny: &[PathBuf]) -> Op
 
 /// The 0-based lines of `text` with a match on them; `def` keeps those that declare something.
 #[must_use]
-pub fn hits_in(matcher: &regex::Regex, text: &str, multiline: bool, def: bool) -> Vec<usize> {
+pub(crate) fn hits_in(
+    matcher: &regex::Regex,
+    text: &str,
+    multiline: bool,
+    def: bool,
+) -> Vec<usize> {
     let mut hits: Vec<usize> = if multiline {
         let newlines: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
         matcher

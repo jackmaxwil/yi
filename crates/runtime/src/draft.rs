@@ -87,7 +87,9 @@ fn disk(bytes: Vec<u8>) -> Result<Disk, String> {
 /// the `\r`s left out, so a save never touches a line of a mixed file the person did not.
 pub(crate) fn reads_as(text: String) -> (String, bool) {
     let ends = text.matches('\n').count();
-    match ends > 0 && text.matches("\r\n").count() == ends {
+    // A `\r` before the `\r\n` would be lost on the way back.
+    let whole = ends > 0 && !text.contains("\r\r\n");
+    match whole && text.matches("\r\n").count() == ends {
         true => (text.replace("\r\n", "\n"), true),
         false => (text, false),
     }
@@ -276,7 +278,7 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
         ..standing(path, draft, &found, true)
     };
     match ask {
-        DraftAsk::Open => Ok(standing(path, draft.as_ref(), &found, true)),
+        DraftAsk::Open | DraftAsk::Peek => Ok(standing(path, draft.as_ref(), &found, true)),
         DraftAsk::Drop { hash: seen } => {
             if let Some(kept) = draft.filter(|draft| hash(draft.text.as_bytes()) != seen) {
                 return Ok(stale(Some(&kept), path));

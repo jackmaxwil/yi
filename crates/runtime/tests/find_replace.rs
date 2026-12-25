@@ -3,12 +3,13 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use yi_runtime::draft::edits::{PREVIEW_BYTES, answer, answer_after};
+use yi_runtime::draft::edits::{EDITS_FILES, PREVIEW_BYTES, answer, answer_after};
 use yi_runtime::find::search;
 use yi_types::draft::{DraftAsk, MAX_DRAFT, hash};
 use yi_types::edits::{Edit, EditState, EditsAsk, EditsParams, EditsResult, FileEdits};
 use yi_types::search::{
-    Count, Finder, Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_TOTAL, SearchAfter, SearchResult, Tick,
+    Count, Finder, PATTERN_LINE, Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT, SEARCH_TOTAL,
+    SearchAfter, SearchResult, Tick,
 };
 
 use crate::scratch::Scratch;
@@ -191,7 +192,10 @@ fn a_word_is_replaced_where_it_is_kept_and_undone_byte_for_byte() -> TestResult 
         0o755
     );
     assert_eq!(app.finder.found(), count(1, 1), "searched again");
+    assert_eq!(app.finder.chosen(), count(0, 0), "still left out");
+    assert!(!app.finder.changed_since(LIMIT), "the change was our own");
     app.undo(&desk)?;
+    assert_eq!(app.finder.chosen(), count(3, 2), "and after the undo");
     assert_eq!(app.said(), "Put back 3 in 2 files");
     assert_eq!(
         (desk.file(LIMIT)?, desk.file(README)?),
@@ -352,9 +356,16 @@ fn one_file_that_moved_means_nothing_is_written() -> TestResult {
     assert_eq!(desk.file(LIMIT)?, "UPLOAD moved\n");
     desk.draft(README, "typed since\n")?;
     app.undo(&desk)?;
-    assert_eq!(app.said(), "Nothing was put back: README.md changed since");
+    assert_eq!(
+        app.said(),
+        "Nothing was put back: README.md changed since and stays as it is. Undo again puts back the others."
+    );
     assert_eq!(desk.file(LIMIT)?, "UPLOAD moved\n");
-    assert!(app.finder.can_undo(), "it can be tried again");
+    app.undo(&desk)?;
+    assert_eq!(app.said(), "Put back 1 in 1 file");
+    assert_eq!(desk.file(LIMIT)?, "LIMIT moved\n");
+    assert_eq!(desk.drafted(README)?.as_deref(), Some("typed since\n"));
+    assert!(!app.finder.can_undo());
     Ok(())
 }
 
@@ -530,6 +541,234 @@ fn a_search_that_was_stopped_shows_nothing_and_is_asked_again() -> TestResult {
         count(5, 2),
         "the older answer changed the newer one"
     );
+    Ok(())
+}
+
+/// Dies with a line the person left out replaced, once the lines above it moved it.
+#[test]
+fn nothing_left_out_comes_back_ticked_when_its_file_changes() -> TestResult {
+    let text = "use é;\nLIMIT keep me\nother\nLIMIT change me\n";
+    let desk = Desk::new(&[("a.rs", text.as_bytes()), ("b.rs", b"LIMIT\n")])?;
+    let mut app = App::searched(&desk, replacing("LIMIT", "CAP"));
+    app.finder.toggle("a.rs", Some(2));
+    let moved = format!("use w;\n{text}");
+    desk.put("a.rs", moved.as_bytes())?;
+    app.replace(&desk)?;
+    assert_eq!(app.lines(), [("b.rs".to_owned(), 1)]);
+    assert!(app.finder.changed_since("a.rs") && !app.finder.changed_since("b.rs"));
+    app.replace(&desk)?;
+    assert_eq!(desk.file("a.rs")?, moved);
+    app.finder.again();
+    app.settle(&desk);
+    app.finder.toggle("a.rs", Some(5));
+    assert!(!app.finder.changed_since("a.rs"), "it was looked at");
+    app.replace(&desk)?;
+    assert_eq!(
+        desk.file("a.rs")?,
+        moved.replace("LIMIT change", "CAP change")
+    );
+    Ok(())
+}
+
+/// Dies with the rest of a file left out ticked as its next page comes.
+#[test]
+fn a_file_left_out_stays_out_on_every_page() -> TestResult {
+    let desk = Desk::new(&[("a.txt", "é LIMIT\n".repeat(SEARCH_PAGE + 200).as_bytes())])?;
+    let mut app = App::searched(&desk, Query::default());
+    app.finder.want(replacing("LIMIT", "CAP"));
+    let (ask, params) = app.finder.ask("s").ok_or("no ask")?;
+    let page = desk.page(&params.query, params.after);
+    app.finder.answered(ask, page);
+    app.finder.toggle("a.txt", None);
+    app.finder.toggle("a.txt", Some(3));
+    app.settle(&desk);
+    assert_eq!(app.finder.found(), count(SEARCH_PAGE + 200, 1));
+    assert_eq!(app.lines(), [("a.txt".to_owned(), 3)]);
+    Ok(())
+}
+
+/// Dies with a pattern that sees the return a mixed file's line ends in: `.*` replaces it and
+/// `$` never matches before it.
+#[test]
+fn a_pattern_reads_a_line_without_its_return() -> TestResult {
+    let desk = Desk::new(&[("a.txt", "foo é\r\nplain\nfoo two\r\n".as_bytes())])?;
+    let pattern = |query: &str, put: &str| Query {
+        regex: true,
+        ..replacing(query, put)
+    };
+    let app = App::searched(&desk, pattern("two$", ""));
+    assert_eq!(app.lines(), [("a.txt".to_owned(), 3)]);
+    App::searched(&desk, pattern("foo.*", "bar")).replace(&desk)?;
+    assert_eq!(desk.file("a.txt")?, "bar\r\nplain\nbar\r\n");
+    Ok(())
+}
+
+/// Dies with a page that reads on through a file far past its last match, or that takes a page
+/// filled by its last line for the whole file.
+#[test]
+fn a_page_reads_no_further_than_the_first_line_past_it() -> TestResult {
+    let one = "é LIMIT\n";
+    let line = |matches: usize| format!("{}\n", "LIMIT ".repeat(matches));
+    let desk = Desk::new(&[("a.txt", one.repeat(100_000).as_bytes())])?;
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let stop = || {
+        looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    };
+    let page = search(&desk.home, &desk.root, &words("LIMIT"), None, &stop)?;
+    assert_eq!(page.next.map(|next| next.line), Some(SEARCH_PAGE));
+    let looks = looks.into_inner();
+    assert!(looks > SEARCH_PAGE, "a stop is heard between lines");
+    assert!(looks < SEARCH_PAGE * 2, "{looks} lines read for one page");
+
+    let text = [
+        one.repeat(SEARCH_PAGE - 1),
+        line(2),
+        line(SEARCH_PAGE),
+        line(1),
+    ]
+    .concat();
+    let desk = Desk::new(&[("a.txt", text.as_bytes())])?;
+    let app = App::searched(&desk, words("LIMIT"));
+    assert_eq!(app.finder.found(), count(SEARCH_PAGE * 2 + 2, 1));
+    Ok(())
+}
+
+/// Dies with a replacement of megabytes sent back once a match.
+#[test]
+fn a_replacement_past_its_limit_is_refused_by_name() -> TestResult {
+    let desk = Desk::small()?;
+    let put = "é".repeat(SEARCH_PUT / 2);
+    let app = App::searched(&desk, replacing("LIMIT", &put));
+    assert_eq!(app.finder.found(), count(5, 2));
+    let app = App::searched(&desk, replacing("LIMIT", &format!("{put}x")));
+    assert_eq!(
+        app.finder.refused(),
+        Some(
+            "The replacement is 1001 bytes, and a search takes one of 1000 (SEARCH_PUT). Shorten it."
+        )
+    );
+    Ok(())
+}
+
+/// Dies with a pattern left to run for minutes on one line of minified code, or a line left out
+/// and not said.
+#[test]
+fn a_pattern_leaves_out_the_longest_lines_and_says_so() -> TestResult {
+    let line = |bytes: usize| format!("LIMIT{}\n", "x".repeat(bytes - 5));
+    let long = line(PATTERN_LINE + 1);
+    let text = [
+        line(PATTERN_LINE),
+        long.clone(),
+        "LIMIT\n".repeat(SEARCH_PAGE),
+        long,
+    ]
+    .concat();
+    let desk = Desk::new(&[("a.js", text.as_bytes()), ("b.js", b"LIMIT\n")])?;
+    let pattern = Query {
+        regex: true,
+        ..words("LIMIT")
+    };
+    let app = App::searched(&desk, pattern);
+    assert_eq!(app.finder.found(), count(SEARCH_PAGE + 2, 2));
+    assert_eq!(
+        app.finder.cut(),
+        [
+            "[… 2 lines longer than a pattern is matched on, so not searched (PATTERN_LINE 10000 bytes); turn the pattern off to search them]"
+        ]
+    );
+    let app = App::searched(&desk, words("LIMIT"));
+    assert_eq!(app.finder.found(), count(SEARCH_PAGE + 4, 2));
+    assert!(app.finder.cut().is_empty());
+    Ok(())
+}
+
+/// Dies with a folder whose walk alone outlasts a page's slice shown one batch of files a page.
+#[test]
+fn a_slow_walk_takes_nothing_from_the_reading() -> TestResult {
+    let desk = Desk::new(&[])?;
+    for at in 0..600 {
+        desk.put(&format!("{at:03}.txt"), b"none\n")?;
+    }
+    let slow = std::time::Duration::from_millis(200);
+    let whole = || {
+        let walked = std::sync::Once::new();
+        let stop = || {
+            walked.call_once(|| std::thread::sleep(slow));
+            false
+        };
+        search(&desk.home, &desk.root, &words("LIMIT"), None, &stop)
+    };
+    // Reading 512 files can outlast a slice too on a machine that is busy, so once is enough.
+    for _ in 0..20 {
+        if whole()?.next.is_none() {
+            return Ok(());
+        }
+    }
+    Err("600 files never fit one page after a slow walk".into())
+}
+
+/// Dies with a file left out counted once a page, where a page ends before the file after it.
+#[test]
+fn a_file_left_out_is_counted_once_over_all_pages() -> TestResult {
+    let page = "LIMIT\n".repeat(SEARCH_PAGE);
+    let files = [
+        ("a.txt", page.as_bytes()),
+        ("b.bin", b"\0"),
+        ("c.txt", b"LIMIT\n"),
+    ];
+    let desk = Desk::new(&files)?;
+    let app = App::searched(&desk, words("LIMIT"));
+    assert_eq!(app.finder.found(), count(SEARCH_PAGE + 1, 2));
+    let row = "[… 1 file not UTF-8 text, so not searched; use rg -a in a terminal for them]";
+    assert_eq!(app.finder.cut(), [row]);
+    Ok(())
+}
+
+/// Dies with a match listed in a file no edit is made to, which stops the replace of all others.
+#[test]
+fn a_file_with_a_zero_byte_far_in_holds_up_no_replace() -> TestResult {
+    let late = [b"LIMIT\n".as_slice(), &[b'x'; 70_000], b"\0\n"].concat();
+    let desk = Desk::new(&[("a.rs", b"LIMIT\n"), ("late.dat", &late)])?;
+    let mut app = App::searched(&desk, replacing("LIMIT", "CAP"));
+    app.replace(&desk)?;
+    assert_eq!(app.said(), "Replaced 1 in 1 file");
+    Ok(())
+}
+
+/// Dies with a file read once for each time it is named, or a set with no end to its files.
+#[test]
+fn a_set_names_each_file_once_and_only_so_many() -> TestResult {
+    let desk = Desk::new(&[("latin.txt", b"\xe9t\xe9\n")])?;
+    let apply = EditsAsk::Apply { keep: None };
+    let mut files = vec![one("latin.txt", "", &[]); EDITS_FILES];
+    let result = answer(&desk.home, &desk.root, &files, &apply)?;
+    let why = |at: usize| result.files.get(at).and_then(|file| file.why.as_deref());
+    assert!(why(0).is_some_and(|why| why.contains("not UTF-8")));
+    assert_eq!(why(1), Some("this file is named twice"));
+    files.push(one("a.txt", "", &[]));
+    let refused = answer(&desk.home, &desk.root, &files, &apply);
+    let row = "5001 files in one set, and one takes 5000 (EDITS_FILES); send them in two";
+    assert_eq!(refused.err().as_deref(), Some(row));
+    Ok(())
+}
+
+/// Dies with a preview queued behind another app's replace of a whole folder.
+#[test]
+fn a_preview_waits_for_no_change() -> TestResult {
+    let desk = Desk::small()?;
+    let lock = yi_runtime::draft::drafts_dir(&desk.home).with_extension("lock");
+    let held = yi_session::lock_file(&lock)?;
+    let file = one(README, "LIMIT sets how many.\nOne line.\n", &[(0, 5, "é")]);
+    let (home, root) = (desk.home.clone(), desk.root.clone());
+    let (seen, answered) = std::sync::mpsc::channel();
+    let app =
+        std::thread::spawn(move || seen.send(answer(&home, &root, &[file], &EditsAsk::Preview)));
+    let seen = answered.recv_timeout(std::time::Duration::from_secs(10));
+    drop(held);
+    let _sent = app.join();
+    let seen = seen.map_err(|_| "the preview waited for the lock")??;
+    assert_eq!(seen.stopped().count(), 0, "{seen:?}");
     Ok(())
 }
 

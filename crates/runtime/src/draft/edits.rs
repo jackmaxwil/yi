@@ -7,11 +7,14 @@ use std::path::Path;
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
 use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
+use yi_types::search::SEARCH_TOTAL;
 
 use super::{Found, Slot, Written, drafts_dir, look, placed};
 
 /// Bytes of diffs one preview carries over all its files.
 pub const PREVIEW_BYTES: usize = 512 * 1024;
+/// Files one set changes: a search lists no more matches than this, so no more files.
+pub const EDITS_FILES: usize = SEARCH_TOTAL;
 
 /// One file of the proposal, checked and worked out before anything is written.
 struct Planned {
@@ -213,8 +216,12 @@ pub fn answer_after(
     ask: &EditsAsk,
     held: &mut dyn FnMut(&Path),
 ) -> Result<EditsResult, String> {
-    let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
-        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    if files.len() > EDITS_FILES {
+        return Err(format!(
+            "{} files in one set, and one takes {EDITS_FILES} (EDITS_FILES); send them in two",
+            files.len()
+        ));
+    }
     let gate = ReadGate::new(&CatastrophicContext::detect(root));
     let keep: Option<BTreeSet<&str>> = match ask {
         EditsAsk::Apply { keep } => {
@@ -228,19 +235,27 @@ pub fn answer_after(
         }
         EditsAsk::Preview => None,
     };
-    let mut plans: Vec<Plan> = Vec::new();
+    // Two lists of edits for one file would each be made on text the other had not changed.
     let mut named = BTreeSet::new();
-    for asked in files {
-        let plan = plan(home, root, &gate, asked, keep.as_ref());
-        // Two lists of edits for one file would each be made on text the other had not changed.
-        let twice = matches!(&plan, Plan::Ready(plan) if !named.insert(plan.slot.file.clone()));
+    let twice = files.iter().map(|asked| {
+        let placed = placed(root, &asked.path);
+        placed.is_ok_and(|(file, _)| !named.insert(file))
+    });
+    let twice: Vec<bool> = twice.collect();
+    // A preview writes nothing, and a draft is only ever replaced whole, so it waits for nobody.
+    let _lock = (*ask != EditsAsk::Preview)
+        .then(|| yi_session::lock_file(&drafts_dir(home).with_extension("lock")))
+        .transpose()
+        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    let mut plans: Vec<Plan> = Vec::new();
+    for (asked, twice) in files.iter().zip(twice) {
         plans.push(match twice {
             true => Plan::Stopped(
                 EditState::Refused,
                 String::new(),
                 Some("this file is named twice".to_owned()),
             ),
-            false => plan,
+            false => plan(home, root, &gate, asked, keep.as_ref()),
         });
     }
     let sound = plans.iter().all(|plan| matches!(plan, Plan::Ready(_)));

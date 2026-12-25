@@ -194,9 +194,7 @@ pub struct Walked {
 }
 
 impl Walked {
-    /// A `[…]` row for each reason something was left out.
-    #[must_use]
-    pub fn notices(self) -> Vec<String> {
+    pub(crate) fn notices(self) -> Vec<String> {
         let walled = format!(
             "[{} paths left out: the reviewer wall's deny_read covers them, and no call reaches them this run]",
             self.walled
