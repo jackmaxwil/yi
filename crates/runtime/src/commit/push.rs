@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
-use super::make::{Run, common, refused, told};
+use super::make::{Run, common, refused, told, with_put_back};
 use super::{Repo, asked, asking, steady};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
@@ -95,7 +95,8 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
 /// Pushes the branch to the one of its own name, never by force. To the project's main branch, or
 /// what may be it, only once `asked.confirm` names it.
 pub fn push(root: &Path, asked: &PushParams, run: &Arc<Run>) -> CommitResult {
-    pushed_or_not(root, asked, run).unwrap_or_else(refused)
+    let result = pushed_or_not(root, asked, run).unwrap_or_else(refused);
+    with_put_back(root, run, result)
 }
 
 fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<CommitResult, String> {
@@ -135,7 +136,6 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
         return Ok(CommitResult {
             pushed: Some(there),
             output,
-            note: ran.changed,
             ..CommitResult::default()
         });
     }
@@ -148,7 +148,6 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
     };
     Ok(CommitResult {
         output,
-        note: ran.changed,
         ..refused(why)
     })
 }

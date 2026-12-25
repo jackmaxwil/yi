@@ -1633,6 +1633,53 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     Ok(())
 }
 
+/// Dies when the settings a person changed in a terminal just before Commit or Push are put back,
+/// and the work done with the old ones, without the result saying so and where theirs are kept.
+#[test]
+fn settings_changed_just_before_a_press_are_named_in_its_result() -> TestResult {
+    let (repo, other) = (
+        Repo::with("yi-commit-own", &[("ä.txt", "a\n")])?,
+        Repo::with("yi-commit-own-2", &[("b.txt", "b\n")])?,
+    );
+    let bare = repo.home.join("far");
+    let bare = bare.to_str().ok_or("path")?;
+    repo.git(&["init", "-q", "--bare", bare])?;
+    repo.git(&["remote", "add", "origin", bare])?;
+    for repo in [&repo, &other] {
+        seal(&repo.root, &repo.root.join(".git/config"));
+    }
+    repo.put("ä.txt", "a\n2\n")?;
+    let piece = whole(&repo.file("ä.txt")?);
+    let change = |n: u32| -> TestResult {
+        repo.git(&["config", "user.email", &format!("{n}@t")])?;
+        other.git(&["config", "user.email", &format!("{n}@t")])?;
+        Ok(())
+    };
+    let named = |result: &CommitResult, n: u32| {
+        let config = repo.root.join(".git/config");
+        let told = format!(
+            "Git's settings here were changed, by hand or by a program: {0} (the changed one is now {0}.yi-changed-{n}). Yi put back what was there before.",
+            config.display()
+        );
+        assert_eq!(result.note.as_deref(), Some(&*told), "{result:?}");
+    };
+    change(1)?;
+    let commit = repo.commit(vec![piece.clone()])?;
+    assert!(commit.sha.is_some(), "{commit:?}");
+    named(&commit, 1);
+    change(2)?;
+    let push = repo.push(Some("work"))?;
+    assert_eq!(push.pushed.as_deref(), Some("origin/work"));
+    named(&push, 2);
+    // Nothing is committed here, and the settings were put back all the same.
+    change(3)?;
+    let refused = repo.commit(vec![piece])?;
+    assert!(refused.refused.is_some(), "{refused:?}");
+    named(&refused, 3);
+    assert_eq!(repo.push(Some("work"))?.note, None);
+    Ok(())
+}
+
 /// Dies when the person whose own settings were put back is not told where they are kept, because
 /// the look that found it was of another folder, or for longer than the copy is there.
 #[test]

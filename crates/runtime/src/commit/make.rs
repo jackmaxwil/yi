@@ -29,6 +29,8 @@ pub struct Run {
     pub(super) live: Arc<LiveOutput>,
     /// The addresses of the remote a push goes to, whose keys no output shows.
     pub(super) addresses: OnceLock<Vec<String>>,
+    /// How many put-back settings this process had logged before this run's first git.
+    before: usize,
 }
 
 impl Run {
@@ -111,6 +113,7 @@ impl Drop for Guard {
 
 /// Takes `root`'s repository for one commit or push; a second is refused while the first runs.
 pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
+    let before = yi_tools::restored_since(0).len();
     let top = Repo::of(root)?.top;
     let mut runs = runs();
     if let Some(run) = runs.get(&top) {
@@ -125,6 +128,7 @@ pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
         stop: AtomicBool::new(false),
         live: Arc::default(),
         addresses: OnceLock::new(),
+        before,
     });
     runs.insert(top.clone(), Arc::clone(&run));
     Ok(Guard { top, run })
@@ -141,8 +145,6 @@ pub(super) fn refused(why: impl Into<String>) -> CommitResult {
 pub(super) struct Ran {
     pub code: Option<i32>,
     pub stopped: bool,
-    /// Set when something wrote the config or hooks the host's own git reads while this one ran.
-    pub changed: Option<String>,
 }
 
 pub(super) fn real(path: &Path) -> PathBuf {
@@ -201,27 +203,28 @@ pub(super) fn told(
         .envs(envs.iter().copied());
     let stop = Arc::clone(run);
     let cancelled: CancelFlag = Arc::new(move || stop.stop.load(Ordering::SeqCst));
-    let own = common(top);
-    let before = yi_tools::restored_since(0).len();
-    let ran = yi_tools::run_told(command, &cancelled, &run.live);
+    let (code, stopped) = yi_tools::run_told(command, &cancelled, &run.live)?;
+    Ok(Ran { code, stopped })
+}
+
+/// `result`, and what of the git settings of `root`'s own folder was put back since the press.
+/// Incident: a person's own change just before it was put back, and nothing said so.
+pub(super) fn with_put_back(root: &Path, run: &Run, mut result: CommitResult) -> CommitResult {
     // Neither a commit nor a push writes these itself, so whatever did was another process.
     let failed = yi_tools::restore_sealed().err().map(|why| why.to_string());
-    // An app's look puts them back too, while a hook still runs, and so does one of another folder.
-    let mut changed = yi_tools::restored_since(before);
+    let own = common(root);
+    // Any git of this process puts them back, a look's of another folder too.
+    let mut changed = yi_tools::restored_since(run.before);
     changed.retain(|one| (one.path.parent()).is_some_and(|at| real(at).starts_with(&own)));
+    changed.dedup();
     let changed = (!changed.is_empty()).then(|| {
         format!(
-            "While this ran, a hook or another program changed {}. What was there before was put back.",
+            "Git's settings here were changed, by hand or by a program: {}. Yi put back what was there before.",
             yi_tools::put_back_words(&changed)
         )
     });
-    let changed = both(changed, failed);
-    let (code, stopped) = ran?;
-    Ok(Ran {
-        code,
-        stopped,
-        changed,
-    })
+    result.note = both(result.note, both(changed, failed));
+    result
 }
 
 fn moved_words(moved: &[String]) -> String {
@@ -480,7 +483,8 @@ fn by_hand(repo: &Repo, old: Option<&str>, new: &str) -> String {
 
 /// Commits exactly `asked.pieces` with the person's hooks and signing, or says why not.
 pub fn commit(root: &Path, asked: &CommitParams, run: &Arc<Run>) -> CommitResult {
-    made_or_not(root, asked, run).unwrap_or_else(refused)
+    let result = made_or_not(root, asked, run).unwrap_or_else(refused);
+    with_put_back(root, run, result)
 }
 
 fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<CommitResult, String> {
@@ -553,7 +557,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
         return Ok(CommitResult {
             sha: Some(sha),
             output,
-            note: both(behind.or(replaced), ran.changed),
+            note: behind.or(replaced),
             ..CommitResult::default()
         });
     }
@@ -573,7 +577,6 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     };
     Ok(CommitResult {
         output,
-        note: ran.changed,
         ..refused(why)
     })
 }
