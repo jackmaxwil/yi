@@ -13,6 +13,7 @@ use crate::model::Model;
 use crate::reduce;
 use crate::reduce::drafts::DraftMsg;
 use crate::reduce::langs::{self, LangMsg};
+use crate::reduce::searches::SearchMsg;
 use crate::settings::store::{self, SettingsMsg};
 use crate::tokens::Tokens;
 use crate::wire::event::WireEvent;
@@ -36,6 +37,7 @@ pub enum Msg {
     Draft(DraftMsg),
     /// A file's language help: what to complete, look up, or change.
     Lang(LangMsg),
+    Search(SearchMsg),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -101,6 +103,12 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
         Msg::Lang(change) => {
             let mut out = Vec::new();
             model.wire.lang(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Search(change) => {
+            let mut out = Vec::new();
+            model.acted |= matches!(change, SearchMsg::Act(..));
+            model.wire.search(change, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

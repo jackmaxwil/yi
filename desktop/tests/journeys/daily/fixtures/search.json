@@ -1,0 +1,105 @@
+{
+ "about": "⌘⇧F opens Search on its field: a word is found in the folder, replaced in it with ⌘↵, and Undo puts it back.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "f",
+     "cmd": true,
+     "shift": true
+    },
+    {
+     "t": 7,
+     "type": "type",
+     "text": "seed"
+    },
+    {
+     "t": 7.5,
+     "type": "key",
+     "name": "Tab"
+    },
+    {
+     "t": 8,
+     "type": "type",
+     "text": "日本 sprout"
+    },
+    {
+     "t": 10,
+     "type": "key",
+     "name": "Enter",
+     "cmd": true
+    },
+    {
+     "t": 12,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "texts": [
+     "Replaced 1 in 1 file",
+     "Undo"
+    ],
+    "holds": {
+     "README": "日本 sprout\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "f",
+     "cmd": true,
+     "shift": true
+    },
+    {
+     "t": 7,
+     "type": "type",
+     "text": "sprout"
+    },
+    {
+     "t": 7.5,
+     "type": "key",
+     "name": "Tab"
+    },
+    {
+     "t": 8,
+     "type": "type",
+     "text": "seed"
+    },
+    {
+     "t": 10,
+     "type": "key",
+     "name": "Enter",
+     "cmd": true
+    },
+    {
+     "t": 12,
+     "type": "tap",
+     "key": "search-9.undo"
+    },
+    {
+     "t": 14,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "texts": [
+     "Put back 1 in 1 file"
+    ],
+    "holds": {
+     "README": "日本 sprout\n"
+    }
+   }
+  }
+ ]
+}

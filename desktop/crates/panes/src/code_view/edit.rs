@@ -27,7 +27,7 @@ use super::bars::key_of;
 use super::find::{self, Find, Found};
 use super::help;
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 pub(super) mod tests;
 

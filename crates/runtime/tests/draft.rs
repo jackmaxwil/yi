@@ -245,6 +245,7 @@ fn line_endings_and_mode_are_what_they_were_after_a_save() -> TestResult {
     for (name, before, shown) in [
         ("crlf", "a\r\nb\r\n", "a\nb\n"),
         ("mixed", "a\r\nb\n", "a\r\nb\n"),
+        ("a doubled return", "a\r\r\nb\r\n", "a\r\r\nb\r\n"),
         ("no last newline", "a\nb", "a\nb"),
     ] {
         let desk = Desk::new(before.as_bytes())?;

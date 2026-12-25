@@ -14,6 +14,7 @@ use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::langs::Langs;
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
+use crate::reduce::searches::Searches;
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -81,6 +82,7 @@ pub struct Wire {
     pub drafts: Drafts,
     /// Language help in the files on screen.
     pub langs: Langs,
+    pub searches: Searches,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -191,6 +193,13 @@ pub enum Asked {
     Draft(DraftId),
     /// A question to a file's language server, by its ticket: `_yi/lsp`.
     Lang(String),
+    /// A page of a session's search: `_yi/search`, by the number its answer is read by.
+    Search {
+        thread: ThreadId,
+        ask: u64,
+    },
+    /// A session's Replace or Undo: `_yi/edits`.
+    Edits(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -256,6 +265,8 @@ impl Asked {
             (yi_types::acp_method::LSP_METHOD, _) => {
                 Self::Lang(text("/ticket").unwrap_or_default().to_owned())
             }
+            (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
+            (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -343,6 +354,8 @@ impl Wire {
             | Asked::Job(_)
             | Asked::Draft(_)
             | Asked::Lang(_)
+            | Asked::Search { .. }
+            | Asked::Edits(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

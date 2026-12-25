@@ -23,6 +23,7 @@ pub mod replay;
 mod resident;
 pub mod review;
 mod rewrite;
+mod search;
 pub mod show;
 mod stop;
 mod suggest;
@@ -925,6 +926,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
+                        yi_types::search::SEARCH_METHOD => state.search(id.clone(), &params),
+                        yi_types::edits::EDITS_METHOD => state.edits(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),

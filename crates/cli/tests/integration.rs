@@ -80,6 +80,7 @@ mod remote_login;
 mod rewrite_drive;
 mod root_words;
 mod rpc_protocol;
+mod search_wire;
 mod second_machine;
 mod secret_box;
 mod secret_broker;

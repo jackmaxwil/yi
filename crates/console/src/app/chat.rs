@@ -153,13 +153,15 @@ impl App {
         multi: bool,
     ) -> bool {
         match action {
-            Action::ToggleZone => (on_chat && self.tab_stays_in_chat()) || self.code_takes_tab(),
+            Action::ToggleZone => {
+                self.on_search() || (on_chat && self.tab_stays_in_chat()) || self.code_takes_tab()
+            }
             // The composer has its own ⌥ keys; code help is asked of a file.
             Action::Code(_) => on_chat,
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
-            Action::PageUp | Action::PageDown => self.on_editor(),
+            Action::PageUp | Action::PageDown => self.on_editor() || self.on_search(),
             Action::Undo | Action::Redo => on_chat,
             Action::ToggleSidebar => {
                 on_chat && key.modifiers.contains(KeyModifiers::ALT) && self.chat_takes_ctrl_c()

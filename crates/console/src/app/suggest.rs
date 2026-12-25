@@ -32,6 +32,9 @@ impl App {
             self.code_answered(*id, ticket, reply, Instant::now());
             return true;
         }
+        if self.search_answered(kind, Some(reply)) {
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -73,6 +76,9 @@ impl App {
         }
         if let RequestKind::Code(id, ticket) = kind {
             return self.code_lost(*id, ticket, Instant::now());
+        }
+        if self.search_answered(kind, None) {
+            return;
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

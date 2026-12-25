@@ -433,7 +433,7 @@ pub(crate) fn view(
 }
 
 /// Keys and what each does, flowed over as many rows as `width` needs.
-fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
     const GAP: &str = "   ";
     let key = Style::default()
         .fg(theme.warning)
@@ -571,7 +571,7 @@ fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared>
 }
 
 /// The visible window, primed from the nearest parse checkpoint.
-fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
     let gutter = editor.gutter();
     let mut lang = editor.primed_lang();

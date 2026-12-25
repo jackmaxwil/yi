@@ -40,6 +40,7 @@ mod family_cache;
 mod faux_model;
 mod fetch_grep;
 mod fetch_session;
+mod find_replace;
 mod gate;
 mod gate_battery;
 mod git_lane;

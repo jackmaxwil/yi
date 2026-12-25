@@ -50,7 +50,7 @@ const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
     }
 }
 
-const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
+pub(crate) const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
 
 /// The file of the scenes by its thread and its whole path.
 pub(in crate::code_view) fn shown_file() -> DraftId {
@@ -70,14 +70,8 @@ fn told(hub: &mut Hub, host: &mut Host, act: DraftAct) {
     }
 }
 
-/// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
-pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
-    file(hub);
-    if !text.is_empty() {
-        let row = Row::new(format!("file:{FILE}"));
-        let row = row.text("path", FILE).text("text", text);
-        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
-    }
+/// The session of the scenes, listed by a server that is there.
+pub(crate) fn listed(hub: &mut Hub) {
     let sessions = format!(
         r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":2,"result":{{"sessions":[{{"sessionId":"{THREAD}","cwd":"/work/atlas-api","title":"Rate-limit uploads"}}]}}}}}}"#
     );
@@ -88,6 +82,17 @@ pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
         &sessions,
     ];
     let _ = play(&mut hub.model, &listed.join("\n"));
+}
+
+/// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
+pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
+    file(hub);
+    if !text.is_empty() {
+        let row = Row::new(format!("file:{FILE}"));
+        let row = row.text("path", FILE).text("text", text);
+        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
+    }
+    listed(hub);
     let root = LangMsg::Root(ThreadId::new(THREAD), "/work/atlas-api".to_owned());
     step(&mut hub.model, Msg::Lang(root));
     let text = super::read(hub, FILE).and_then(|row| row.words("text"));

@@ -25,7 +25,9 @@ impl App {
                 self.code_words();
             }
             Mode::Normal if self.state.zone == Zone::Panes => {
-                let taken = self.settings_paste(&text) || self.editor_paste(&text);
+                let taken = self.settings_paste(&text)
+                    || self.editor_paste(&text)
+                    || self.search_paste(&text);
                 if !taken {
                     self.chat_event(CtEvent::Paste(text));
                 }

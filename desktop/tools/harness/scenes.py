@@ -31,6 +31,7 @@ SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # The owner's iPhone 17 Pro, where the composer's row ran out of room, and a file changed under words.
 SIZES |= {"shell/narrow-composer": "402x874", "code/changed-under-phone": "402x874"}
 SIZES |= {f"code/{name}-phone": "402x874" for name in ("outlined", "trust")}
+SIZES |= {f"search/{name}-phone": "402x874" for name in ("chosen", "replaced")}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 

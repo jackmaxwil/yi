@@ -1078,3 +1078,7 @@ TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_small
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
 desktop app | `code_view::help::tests::typing::enter_is_a_new_line_until_a_completion_is_chosen`
 desktop app | `code_view::help::tests::typing::a_phone_offers_the_words_over_its_keyboard`
+project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
+project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
+desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)
+desktop app | `search::pane::tests::a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger` (T0, `just check` inside `desktop/`)
