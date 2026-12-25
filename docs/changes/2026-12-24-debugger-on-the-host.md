@@ -1,13 +1,13 @@
 ---
 issue: Closes #3208
-growth: +6516 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
+growth: +6535 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
 raise: crate acp +55
 raise: crate console +1599
-raise: crate runtime +3755
+raise: crate runtime +3774
 raise: crate tools +165
 raise: crate types +942
-raise: comments +303
-raise: tests +3295
+raise: comments +307
+raise: tests +3358
 cut: desktop/crates/core/src/feed.rs | pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]); | a phone asks the host for the debugger itself; it is no longer a copy of the Mac app's rows
 cut: desktop/crates/panes/src/debugger/desc.rs | fact(row, "Changed at", "changed_at"), | where a value last changed came from the same lldb stop, which is gone
 cut: desktop/crates/panes/src/debugger/pane.rs | row_command(desc::STOP_WHEN_CHANGES, "Stop When It Changes", VARIABLES), | only lldb could stop when a value changed, and every app drives every debugger alike
