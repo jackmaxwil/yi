@@ -263,10 +263,24 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     shell
 }
 
-/// Kills what the shell `pid`, a job of a host that is no more, still has running.
-pub fn end_orphan(pid: u32) {
+/// Prints when the process `$p` began, as its system has it: a number is given out again.
+pub const BEGAN: &str =
+    r#"cut -d' ' -f22 "/proc/$p/stat" 2>/dev/null || LC_ALL=C TZ=UTC0 ps -o lstart= -p "$p""#;
+
+/// Kills what the shell `pid`, a job of a host that is no more, still has running. `began` is what
+/// [`BEGAN`] said of it; a number that is another program's by now is let be.
+pub fn end_orphan(pid: u32, began: &str) {
     #[cfg(unix)]
     {
+        let mut now = command("sh");
+        now.args(["-c", BEGAN]).env("p", pid.to_string());
+        let now = now.stderr(Stdio::null()).output();
+        let now = now.map_or_else(|_| Vec::new(), |now| now.stdout);
+        let now = String::from_utf8_lossy(&now);
+        // One that is gone may have left a group, which keeps its number from every other.
+        if began.trim().is_empty() || !["", began.trim()].contains(&now.trim()) {
+            return;
+        }
         // Walked first: a killed shell's children have another parent.
         let tree = descendants(pid).unwrap_or_default();
         let _gone_already = group_signal("KILL", pid);

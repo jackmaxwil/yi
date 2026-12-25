@@ -240,6 +240,9 @@ pub struct TestRun {
     pub why: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<TestProblem>,
+    /// Tests of a run that went well which its runners left out, by their own settings.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: usize,
     /// Files with unsaved words as it began: it ran what was saved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsaved: Vec<String>,
@@ -745,12 +748,18 @@ impl Bench {
             }
             RunState::Stopped if counts.is_empty() => "Stopped".to_owned(),
             RunState::Stopped => format!("Stopped · {counts}"),
-            RunState::Done | RunState::Other(_) => match (&run.why, counts.is_empty()) {
-                (Some(why), true) => why.clone(),
-                (Some(why), false) => format!("{counts} · {why}"),
-                (None, true) => format!("Done in {took}"),
-                (None, false) => format!("{counts} in {took}"),
-            },
+            RunState::Done | RunState::Other(_) => {
+                let said = match (&run.why, counts.is_empty()) {
+                    (Some(why), true) => why.clone(),
+                    (Some(why), false) => format!("{counts} · {why}"),
+                    (None, true) => format!("Done in {took}"),
+                    (None, false) => format!("{counts} in {took}"),
+                };
+                match run.left_out {
+                    0 => said,
+                    left => format!("{said} · {left} not part of this run"),
+                }
+            }
         }
     }
 

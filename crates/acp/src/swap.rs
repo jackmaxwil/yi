@@ -34,7 +34,10 @@ pub(crate) struct Swaps {
     pub(crate) next_generation: u64,
     next_id: u64,
     active: HashMap<String, Swap>,
-    crashed: HashMap<String, Instant>,
+    /// When the worker of each root was started.
+    pub(crate) begun: HashMap<String, Instant>,
+    /// The roots whose last worker died as it loaded.
+    unloaded: std::collections::HashSet<String>,
     pub(crate) image: crate::daemon::handover::Image,
     /// The file a handover onto failed; a connect does not try that same file again.
     pub(crate) upgrade_failed: Option<yi_runtime::image::Stamp>,
@@ -211,6 +214,7 @@ impl Supervisor {
             generation,
         };
         self.workers.insert(root.to_owned(), worker);
+        self.swap.begun.insert(root.to_owned(), Instant::now());
         Ok(())
     }
     pub(crate) async fn write_worker(&mut self, root: &str, line: String) -> bool {
@@ -648,11 +652,15 @@ impl Supervisor {
         if let Some(pid) = pid {
             let _ends = std::thread::spawn(move || yi_runtime::testing::orphaned(pid));
         }
-        // A worker that dies as it loads would else be started again by its own apps without end.
-        const APART: Duration = Duration::from_secs(60);
-        let now = Instant::now();
-        let last = self.swap.crashed.insert(root.to_owned(), now);
-        if last.is_none_or(|last| now.duration_since(last) >= APART) {
+        // One that dies as it loads, and again, would be started by its own apps without end.
+        const LOADED: Duration = Duration::from_secs(3);
+        let begun = self.swap.begun.remove(root);
+        let loaded = begun.is_none_or(|begun| begun.elapsed() >= LOADED);
+        let before = self.swap.unloaded.remove(root);
+        if !loaded {
+            self.swap.unloaded.insert(root.to_owned());
+        }
+        if loaded || !before {
             let binary = self.swap.image.spawned().to_path_buf();
             let _sessions = self.notify_replaced(root, generation, &binary);
         }

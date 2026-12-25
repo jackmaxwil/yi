@@ -12,10 +12,10 @@ use yi_types::testing::{
 
 use super::read::{self, Done};
 use super::runners::{Pick, Unit, join};
-use super::scan::{Known, Placed, Scan};
+use super::scan::{Known, Placed, Places, Scan};
 
 pub(super) const OUTPUT: &str = "output.txt";
-/// Holds the process id of the job out now, while there is one.
+/// Holds the process id of the job out now, and when it began, while there is one.
 pub(super) const JOB: &str = "job";
 
 /// Where the folders of a host's runs are, and what their names begin with.
@@ -24,7 +24,8 @@ fn runs_of(host: u32) -> (PathBuf, String) {
     (std::env::temp_dir(), format!("yi-tests-{host}-"))
 }
 
-/// A host was killed: ends the runner it left and removes the folders of its runs.
+/// Removes the folders of `host`'s runs. Of another host, which was killed, it ends the runner
+/// too; a folder of this one's number may be of a host that had it before.
 pub fn orphaned(host: u32) {
     let (all, stem) = runs_of(host);
     for entry in std::fs::read_dir(all).into_iter().flatten().flatten() {
@@ -36,9 +37,12 @@ pub fn orphaned(host: u32) {
             continue;
         }
         let dir = Folder(entry.path());
-        let job = std::fs::read_to_string(dir.0.join(JOB)).ok();
-        if let Some(job) = job.and_then(|pid| pid.trim().parse().ok()) {
-            yi_tools::end_orphan(job);
+        let job = std::fs::read_to_string(dir.0.join(JOB)).unwrap_or_default();
+        if let Some((pid, began)) = job.split_once('\n')
+            && let Ok(pid) = pid.parse()
+            && host != std::process::id()
+        {
+            yi_tools::end_orphan(pid, began);
         }
     }
 }
@@ -89,8 +93,14 @@ pub(super) struct Book {
     /// What the run is of: the tests named, the files run whole, or everything where none is said.
     named: Moved,
     whole: Option<BTreeSet<String>>,
+    /// How the tests of the run stood before it, for those it comes to no result of.
+    before: HashMap<(String, String), Test>,
+    /// Those of them its runners said they skipped.
+    skipped: Moved,
     /// What each file said as each run began.
     texts: BTreeMap<u64, HashMap<String, u64>>,
+    /// A test the runner out now was not asked for failed, which its exit code tells too.
+    pub aside: bool,
     /// Rows went away since the apps were told.
     pub dropped: bool,
 }
@@ -141,21 +151,27 @@ impl Book {
         whole: Option<BTreeSet<String>>,
         scan: &Scan,
     ) {
+        (self.before, self.skipped) = (HashMap::new(), Moved::default());
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
             for test in &mut file.tests {
-                if named.holds(path, test) {
-                    *test = Test {
-                        name: std::mem::take(&mut test.name),
-                        line: test.line,
-                        of: test.of.take(),
-                        state: TestState::Queued,
-                        run: id,
-                        ..Test::default()
-                    };
-                    self.moved.add(path.clone(), test.name.clone());
-                }
                 runs.insert(test.run);
+                if !named.holds(path, test) {
+                    continue;
+                }
+                let queued = Test {
+                    name: test.name.clone(),
+                    line: test.line,
+                    of: test.of.clone(),
+                    state: TestState::Queued,
+                    run: id,
+                    ..Test::default()
+                };
+                self.moved.add(path.clone(), test.name.clone());
+                let held = std::mem::replace(test, queued);
+                if held.state.finished() {
+                    self.before.insert((path.clone(), held.name.clone()), held);
+                }
             }
         }
         (self.named, self.whole) = (named, whole);
@@ -166,8 +182,12 @@ impl Book {
     /// Whether the run is of the test `at`: a runner names those beside it too, and what a test
     /// printed may read as a result.
     pub(super) fn asked(&self, at: &Placed) -> bool {
-        let whole = |files: &BTreeSet<String>| files.contains(&at.path);
-        self.whole.as_ref().is_none_or(whole) || self.named.holds(&at.path, &at.test)
+        self.runs_whole(&at.path) || self.named.holds(&at.path, &at.test)
+    }
+
+    /// Whether every test of the file `path` was asked for, and not some by name.
+    fn runs_whole(&self, path: &str) -> bool {
+        self.whole.as_ref().is_none_or(|files| files.contains(path))
     }
 
     pub(super) fn finished(&self) -> Vec<String> {
@@ -371,14 +391,15 @@ impl Book {
     }
 
     /// Puts what a runner said of a test in its row. Of two results of one run the worst stays,
-    /// unless one is the last word.
+    /// unless one is the last word. False for a test its runner passed over, which is no result.
     pub(super) fn put(
         &mut self,
         at: Placed,
         state: Option<TestState>,
         done: Option<Done>,
         run: u64,
-    ) {
+    ) -> bool {
+        let named = !self.runs_whole(&at.path);
         let key = (at.path.clone(), at.test.name.clone());
         let file = self
             .files
@@ -400,17 +421,27 @@ impl Book {
                 file.put(test);
                 self.moved.add(key.0, key.1);
             }
-            return;
+            return true;
         };
+        // Asked for by name, it stands as it stood: vitest says "skipped" of all a name missed.
+        if state == TestState::Skipped && named && self.before.contains_key(&key) {
+            if test.run == run && test.state == TestState::Running {
+                test.state = TestState::Queued;
+                file.put(test);
+                self.moved.add(key.0.clone(), key.1.clone());
+            }
+            self.skipped.add(key.0, key.1);
+            return false;
+        }
         // One not asked for is not begun: nextest names the ignored tests beside a picked one.
         let begins = state == TestState::Running;
         if begins && (test.run != run || test.state != TestState::Queued) {
-            return;
+            return true;
         }
         let last = done.as_ref().is_some_and(|done| done.last);
         let held = test.run == run && test.state.finished();
         if held && !last && state < test.state {
-            return;
+            return true;
         }
         (test.state, test.run, test.old) = (state.clone(), run, false);
         if let Some(done) = done {
@@ -445,6 +476,7 @@ impl Book {
                 file.put(parent);
             }
         }
+        true
     }
 
     pub(super) fn said(&self) -> (usize, usize) {
@@ -452,25 +484,34 @@ impl Book {
         (self.results, problems)
     }
 
-    /// A runner is over: says how many tests it gave no result of, and fails the one it was in.
-    /// `clean` is whether it says itself that all went well, none where it wrote no report.
+    /// A runner is over. `clean` is whether it says that all went well, none where it wrote no
+    /// report, and `closed` whether it came to its own end.
     pub(super) fn over(
         &mut self,
-        own: impl Fn(&str) -> bool,
-        ended: &str,
+        places: &Places,
+        code: &str,
         clean: Option<bool>,
+        closed: bool,
         before: (usize, usize),
     ) {
         let Some(run) = &self.run else {
             return;
         };
+        let runner = places.unit.kind.name();
+        let ended = format!("{runner} ended with {code}");
         let (id, lists) = (run.id, run.state == RunState::Listing);
         let (answered, quiet) = (self.results > before.0, run.problems.len() == before.1);
         // Why a file that did not load gave no result is said already.
         let broken = run.problems.iter().flat_map(|problem| &problem.at);
         let broken: HashSet<String> = broken.map(|at| at.path.clone()).collect();
+        let loose = self.files.values().filter(|file| file.loose);
+        let loose = loose.filter(|file| {
+            let pick = || self.one(&file.path, &file.tests.first()?.name);
+            pick().is_some_and(|pick| places.unit.owns(&pick))
+        });
+        let loose: HashSet<String> = loose.map(|file| file.path.clone()).collect();
         let mut files: Vec<&mut TestFile> = (self.files.values_mut())
-            .filter(|file| own(&file.path))
+            .filter(|file| places.holds(&file.path) || loose.contains(&file.path))
             .collect();
         let has = |files: &[&mut TestFile], state: TestState| {
             files.iter().any(|file| {
@@ -480,10 +521,14 @@ impl Book {
                 file.tests.iter().any(|test| own(&test))
             })
         };
-        let failed = has(&files, TestState::Failed);
-        let died = has(&files, TestState::Running) || clean.is_none_or(|clean| !clean && !failed);
-        let mut left = 0_usize;
+        let failed = has(&files, TestState::Failed) | std::mem::take(&mut self.aside);
+        let died = has(&files, TestState::Running)
+            || clean.is_none_or(|clean| !clean && !failed && broken.is_empty());
+        let closed = closed && !died;
+        // Those of a file run whole, and those asked for by name.
+        let (mut left, mut missed) = (0_usize, 0_usize);
         for file in &mut files {
+            let whole = self.whole.as_ref().is_none_or(|of| of.contains(&file.path));
             let done = file
                 .tests
                 .iter()
@@ -493,42 +538,77 @@ impl Book {
             let held = file.tests.len();
             // A case with no result, of a test that has one, is of a parameter that is there no more.
             let gone = |test: &Test| {
-                let of = test.of.as_ref().is_some_and(|of| done.contains(of));
-                of && test.run == id && test.state.waits()
+                let all = |of: &String| whole || self.named.has(&file.path, of);
+                let of = (test.of.as_ref()).is_some_and(|of| done.contains(of) && all(of));
+                let named = self.skipped.has(&file.path, &test.name);
+                of && !named && test.run == id && test.state.waits()
             };
             file.tests.retain(|test| died || !gone(test));
-            self.dropped |= file.tests.len() < held;
             let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
-            for test in &mut file.tests {
+            let loose = file.loose;
+            file.tests.retain_mut(|test| {
                 let own = test.run == id && !cased.contains(&test.name);
                 if !own || !test.state.waits() || broken.contains(&file.path) {
-                    continue;
+                    return true;
                 }
-                left = left.saturating_add(1);
+                let count = if whole { &mut left } else { &mut missed };
+                *count = count.saturating_add(1);
                 if test.state == TestState::Running {
                     test.state = TestState::Failed;
                     test.message = Some(format!("{ended} while this test was running."));
                     self.moved.add(file.path.clone(), test.name.clone());
                 }
-            }
+                // Only its runner knew of it, and a whole run names it no more.
+                !(loose && whole && closed)
+            });
+            self.dropped |= file.tests.len() < held;
         }
         let below = "What it printed is below.";
-        let text = match (left, answered) {
-            (_, false) if !quiet => return,
-            (0, _) if clean == Some(true) || failed || !quiet || (lists && answered) => return,
-            (_, false) => format!("{ended} and no result. {below}"),
-            (0, true) => format!("{ended} and no test failed. {below}"),
-            (1, true) => format!("1 test gave no result: {ended}"),
-            (_, true) => format!("{left} tests gave no result: {ended}"),
+        let all = left.saturating_add(missed);
+        let text = if closed && all > 0 {
+            if let Some(run) = &mut self.run {
+                run.left_out = run.left_out.saturating_add(left);
+            }
+            match missed {
+                0 => return,
+                1 => format!(
+                    "1 test asked for was not run and stands as it did: {runner} skipped it or did not find it."
+                ),
+                _ => format!(
+                    "{missed} tests asked for were not run and stand as they did: {runner} skipped them or did not find them."
+                ),
+            }
+        } else {
+            match (all, answered) {
+                (_, false) if !quiet => return,
+                (0, _) if clean == Some(true) || failed || !quiet || (lists && answered) => return,
+                (_, false) => format!("{ended} and no result. {below}"),
+                (0, true) => format!("{ended} and no test failed. {below}"),
+                (1, true) => format!("1 test gave no result: {ended}"),
+                (_, true) => format!("{all} tests gave no result: {ended}"),
+            }
         };
         self.problem(TestProblem { text, at: None });
     }
 
-    /// The run is over: a test it never came to is as if it was not asked for, and one with cases
-    /// stands as the worst of them, those of an earlier run too.
+    /// The run is over: a test it never came to stands as it stood before, and one with cases as
+    /// the worst of them, those of an earlier run too.
     pub(super) fn settle(&mut self) {
         let run = self.run.as_ref().map_or(0, |run| run.id);
         for (path, file) in &mut self.files {
+            let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
+            for test in &mut file.tests {
+                // One with cases runs once a case of it has a result.
+                let never = test.state == TestState::Queued
+                    || (test.state == TestState::Running && !cased.contains(&test.name));
+                if test.run != run || !never {
+                    continue;
+                }
+                if let Some(held) = self.before.remove(&(path.clone(), test.name.clone())) {
+                    *test = held;
+                    self.moved.add(path.clone(), test.name.clone());
+                }
+            }
             let mut worst: HashMap<String, TestState> = HashMap::new();
             for case in file.tests.iter().filter(|case| case.state.finished()) {
                 if let Some(of) = case.of.clone() {
@@ -652,4 +732,54 @@ pub(super) fn resolve(root: &Path, units: &[Unit], beside: &str, named: &str) ->
     let named = named.trim_start_matches("./");
     let dirs = units.iter().map(|unit| unit.dir.as_str()).chain([beside]);
     own(named).or_else(|| dirs.into_iter().find_map(|dir| own(&join(dir, named))))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::CommandExt as _;
+
+    /// Dies with a program of somebody else's ended by the number a dead host's folder names, or
+    /// with the runner that host left going on.
+    #[test]
+    fn only_the_program_a_dead_host_wrote_down_is_ended() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let own = std::process::id();
+        // No system gives a process so high a number.
+        let dead = own.saturating_add(3_000_000_000);
+        for (host, began, ends) in [
+            (own, None, false),
+            (dead, Some("Thu Jan  1 00:00:00 1970\n"), false),
+            (dead, Some(""), false),
+            (dead, None, true),
+        ] {
+            let (all, stem) = super::runs_of(host);
+            let dir = all.join(format!("{stem}77"));
+            yi_tools::private_dir(&dir)?;
+            let (wrote, job) = (dir.join("wrote"), dir.join(super::JOB));
+            let script = format!(
+                "p=$$; {{ echo $p; {}; }} > '{1}' && mv '{1}' '{2}'; exec sleep 600",
+                yi_tools::BEGAN,
+                wrote.display(),
+                job.display()
+            );
+            let mut shell = yi_tools::keyless_command("sh");
+            let mut shell = shell.args(["-c", &script]).process_group(0).spawn()?;
+            while !job.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if let Some(began) = began {
+                std::fs::write(&job, format!("{}\n{began}", shell.id()))?;
+            }
+            super::orphaned(host);
+            let ended = (0..50).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                shell.try_wait().is_ok_and(|status| status.is_some())
+            });
+            let _gone_already = shell.kill();
+            shell.wait()?;
+            assert_eq!(ended, ends, "host {host}, began {began:?}");
+            assert!(!dir.exists(), "{} is still there", dir.display());
+        }
+        Ok(())
+    }
 }

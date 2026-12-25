@@ -1,0 +1,11 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ✓ src/again.test.ts > comes back 3ms (retry x1)
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  04:40:38
+   Duration  80ms (transform 51%, import 23%, tests 17%, worker 9%)
+
+JSON report written to @REPORT@

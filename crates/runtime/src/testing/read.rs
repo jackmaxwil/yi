@@ -1,7 +1,7 @@
 //! What each runner prints, read as results. Every shape here is one a real runner wrote, kept
 //! under `tests/fixtures/testing`; a line none of them wrote is left for the run's log.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde_json::Value;
@@ -53,6 +53,19 @@ pub(super) enum Event {
     Said(String),
 }
 
+/// Which of its suites a runner began, and has not said the end of.
+#[derive(Default)]
+struct Suites {
+    open: HashSet<Suite>,
+    ended: bool,
+}
+
+impl Suites {
+    fn ends(&mut self, suite: &Suite) {
+        self.ended |= self.open.remove(suite);
+    }
+}
+
 pub(super) struct Reader<'a> {
     kind: Kind,
     /// The package a program of cargo's is built from, which `cargo test` does not print.
@@ -71,6 +84,7 @@ pub(super) struct Reader<'a> {
     printed: HashMap<(String, String), Printed>,
     /// A compiler's error, until the blank line that ends it.
     error: Option<(Option<TestPlace>, Printed)>,
+    suites: Suites,
 }
 
 /// What a test printed. Its end is kept, so one that prints without end holds no more than that.
@@ -181,6 +195,17 @@ impl<'a> Reader<'a> {
             over: false,
             printed: HashMap::new(),
             error: None,
+            suites: Suites::default(),
+        }
+    }
+
+    /// Whether every suite it began came to its own end; the others say so by writing a report.
+    pub(super) fn closed(&self) -> bool {
+        match self.kind {
+            Kind::Pytest | Kind::Vitest | Kind::Jest => true,
+            Kind::Nextest | Kind::Cargo | Kind::Go => {
+                self.suites.ended && self.suites.open.is_empty()
+            }
         }
     }
 
@@ -190,7 +215,7 @@ impl<'a> Reader<'a> {
         match self.kind {
             Kind::Nextest => {
                 self.compiler(line, out);
-                nextest(line, gone, out)
+                nextest(line, gone, &mut self.suites, out)
             }
             Kind::Cargo => {
                 // Every test is built before the first runs, and may print a compiler's words.
@@ -309,6 +334,13 @@ impl<'a> Reader<'a> {
             self.failing = Some((named(&self.broke.remove(at)), Printed::default()));
             return true;
         }
+        // `running 6 tests`, which a program with a harness of its own does not say.
+        let running = line.strip_prefix("running ");
+        if running.is_some_and(|rest| rest.ends_with(" test") || rest.ends_with(" tests")) {
+            self.suites.open.insert(suite.clone());
+        } else if line.starts_with("test result: ") {
+            self.suites.ends(&suite);
+        }
         self.over |= line == "failures:" && !self.broke.is_empty();
         if self.over {
             return false;
@@ -376,6 +408,13 @@ impl<'a> Reader<'a> {
             .strip_prefix(self.module.as_str())
             .unwrap_or(package);
         let suite = Suite::Dir(under.trim_start_matches('/').to_owned());
+        let whole = text("Test").is_none();
+        // A package's `fail` says too that its program died; only one that ended prints `FAIL`.
+        if matches!(action, "start" | "run") {
+            self.suites.open.insert(suite.clone());
+        } else if whole && (matches!(action, "pass" | "skip") || said == "FAIL\n") {
+            self.suites.ends(&suite);
+        }
         let Some(test) = text("Test") else {
             // A list is printed as its package's own output, a name to a line.
             let listed = |name: &str| {
@@ -473,7 +512,7 @@ fn worst(events: Vec<Event>) -> Vec<Event> {
     out
 }
 
-fn nextest(line: &str, gone: usize, out: &mut Vec<Event>) -> bool {
+fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -> bool {
     if !line.starts_with('{') {
         return false;
     }
@@ -508,6 +547,17 @@ fn nextest(line: &str, gone: usize, out: &mut Vec<Event>) -> bool {
         return false;
     };
     if text("type") != Some("test") {
+        let named = |key: &str| Some(event.get("nextest")?.get(key)?.as_str()?.to_owned());
+        let suite = Suite::Binary {
+            package: named("crate"),
+            binary: named("test_binary").unwrap_or_default(),
+            program: None,
+        };
+        if what == "started" {
+            suites.open.insert(suite);
+        } else {
+            suites.ends(&suite);
+        }
         return true;
     }
     // `alpha-one::alpha_one$tests::adds`, and `#2` after a second try.
@@ -638,6 +688,8 @@ fn vitest(line: &str, out: &mut Vec<Event>) -> bool {
     };
     // `src/calc.test.ts:5` where the project asks for places.
     let file = file.split_once(':').map_or(file, |(file, _)| file);
+    // `calls 2ms (retry x1)`
+    let name = name.rsplit_once(" (retry x").map_or(name, |(name, _)| name);
     let timed = name.rsplit_once(' ').and_then(|(name, took)| {
         let ms = took.strip_suffix("ms")?.parse::<u64>().ok()?;
         Some((name, ms))

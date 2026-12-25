@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yi_types::debug::DebugLaunch;
-use yi_types::testing::{AcpTestsChanged, Bench, RunState, TestState, TestsAsk, TestsOf};
+use yi_types::testing::{AcpTestsChanged, Bench, RunState, TestRun, TestState, TestsAsk, TestsOf};
 
 use crate::daemon::spawn_daemon_from;
 use crate::play::{Play, alive, write};
@@ -331,20 +331,36 @@ fn the_terminal_lets_go_of_a_run_whose_worker_was_killed() -> TestResult {
     ended(&dir, &pids)
 }
 
-/// Dies with a run going on after the chat it was started in is closed.
+/// Dies with a run going on after the chat it was started in is closed, or with what a run printed
+/// kept on the disk after its chat.
 #[test]
 fn a_run_ends_with_the_chat_it_was_started_in() -> TestResult {
     let dir = Scratch::new("yi-tests-chat")?;
     let play = Play::new(&dir, &["go"])?;
-    let pids = stuck(&play)?;
     let (_daemon, socket) = serve(&dir, &play)?;
-    let mut mac = App::new(&socket, &play.root)?;
-    mac.press(TestsAsk::Run(TestsOf::All))?;
-    begun(&pids)?;
-    let close = json!({"sessionId": mac.session});
-    let closed = mac.client.request("close", "session/close", close)?;
-    assert!(closed.get("error").is_none(), "{closed}");
-    ended(&dir, &pids)
+    for (method, at_work) in [
+        ("session/close", false),
+        ("session/delete", false),
+        ("session/close", true),
+    ] {
+        let mut mac = App::new(&socket, &play.root)?;
+        let pids = if at_work {
+            stuck(&play)?
+        } else {
+            PathBuf::new()
+        };
+        mac.press(TestsAsk::Run(TestsOf::All))?;
+        if at_work {
+            begun(&pids)?;
+        } else {
+            mac.until(|bench| bench.run().is_some() && !bench.going())?;
+        }
+        let gone = json!({"sessionId": mac.session});
+        let gone = mac.client.request("gone", method, gone)?;
+        assert!(gone.get("error").is_none(), "{gone}");
+        ended(&dir, &pids).map_err(|why| format!("{method}: {why}"))?;
+    }
+    Ok(())
 }
 
 /// Dies with a run, or its folder, left behind by the server that started it.
@@ -600,6 +616,86 @@ fn a_go_run_cut_short_and_a_rust_test_that_prints_results_are_told_right() -> Te
     let said = "1 test gave no result: go test ended with exit code 1";
     assert_eq!(problems(&app), [said]);
     Ok(())
+}
+
+/// Dies with a failed example of a comment that cannot be run again, its failure wiped by the try,
+/// or with the tests of another system told as a run that went wrong.
+#[test]
+fn a_doc_test_runs_again_and_a_build_tag_is_no_failure() -> TestResult {
+    use TestState::{Failed, Idle, Passed};
+    const DOC: &str = "crates/b/src/lib.rs - held (line 1)";
+    let dir = Scratch::new("yi-tests-doc")?;
+    let play = Play::new(&dir, &["rs", "go"])?;
+    std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+    let (beta, linux) = ("rs/crates/b/src/lib.rs", "go/linux/linux_test.go");
+    let text = "mod tests {\n    #[test]\n    fn adds() {}\n    #[cfg(target_os = \"none\")]\n    #[test]\n    fn elsewhere() {}\n}\n";
+    write(&play.root.join(beta), text)?;
+    write(
+        &play.root.join(linux),
+        "package linux\nfunc TestLinux(t *testing.T) {}\n",
+    )?;
+    play.replay("go", "go-linux.txt", "", 1)?;
+    play.replay("cargo", "cargo-doc.txt", "", 101)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    let mut run = |of: TestsOf| -> Result<Bench, Box<dyn Error>> {
+        let last = app.bench.run().map(|run| run.id);
+        app.press(TestsAsk::Run(of))?;
+        app.until(|bench| {
+            let over = |run: &TestRun| Some(run.id) != last && !run.going();
+            bench.synced() && bench.run().is_some_and(over)
+        })?;
+        Ok(app.bench.clone())
+    };
+    let state = |bench: &Bench, name: &str| {
+        let files = bench.files().iter();
+        let files = files.filter(|file| !file.path.starts_with("rs/crates/a/"));
+        let mut tests = files.flat_map(|file| &file.tests);
+        let test = tests.find(|test| test.name == name);
+        test.map(|test| test.state.clone())
+    };
+    let rows = |bench: &Bench| -> Vec<String> {
+        let run = bench.run().into_iter();
+        let problems = run.flat_map(|run| &run.problems);
+        problems.map(|problem| problem.text.clone()).collect()
+    };
+    let none = Vec::<String>::new();
+    let whole = |path: &str| TestsOf::File {
+        path: path.to_owned(),
+    };
+    let bench = run(TestsOf::All)?;
+    assert_eq!(state(&bench, "TestLinux"), Some(Idle));
+    assert_eq!(state(&bench, "tests::elsewhere"), Some(Idle));
+    let said = bench.headline();
+    assert!(said.contains(" not part of this run"), "{said}");
+    assert_eq!(rows(&bench), none);
+    let bench = run(whole(beta))?;
+    assert_eq!(state(&bench, "tests::adds"), Some(Passed));
+    assert_eq!(state(&bench, DOC), Some(Failed));
+    assert!(bench.headline().ends_with(" · 1 not part of this run"));
+    let alone = "cargo test --doc --no-fail-fast --color never -p beta\n";
+    play.replay("cargo", "cargo-doc-alone.txt", "", 101)?;
+    let doc = TestsOf::One {
+        path: "beta doc tests".to_owned(),
+        name: DOC.to_owned(),
+    };
+    for of in [doc.clone(), whole("beta doc tests")] {
+        let bench = run(of)?;
+        assert!(play.ran().ends_with(alone), "{}", play.ran());
+        assert_eq!(state(&bench, DOC), Some(Failed));
+        assert_eq!(rows(&bench), none);
+    }
+    // With the package not building, no example of it runs.
+    let cargo = play.bin.join("cargo");
+    play.stand_in(&cargo, "echo 'error: could not compile'\nexit 101")?;
+    let bench = run(TestsOf::Failed)?;
+    assert_eq!(state(&bench, DOC), Some(Failed));
+    assert_eq!(rows(&bench).len(), 1, "{:?}", rows(&bench));
+    // Its line is in its name: moved, it is another, and the one of before is no more.
+    let gone = "echo '   Doc-tests beta'; echo 'running 0 tests'; echo 'test result: ok. 0 passed'";
+    play.stand_in(&cargo, gone)?;
+    run(doc)?;
+    app.until(|bench| state(bench, DOC).is_none())
 }
 
 /// Dies with Run all of a workspace whose root is a package too leaving out every other package.

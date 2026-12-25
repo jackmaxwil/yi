@@ -346,7 +346,7 @@ fn a_pick_names_only_its_tests() -> TestResult {
     );
     desk.run(one("js/src/calc.test.ts", "sums (all) > inner > takes %i"))?;
     let ran = desk.play.ran();
-    let pattern = r" -t ^(sums \(all\) inner takes .*)$ src/calc.test.ts";
+    let pattern = r" -t ^(sums \(all\)( >)? inner( >)? takes .*)$ src/calc.test.ts";
     assert!(ran.trim_end().ends_with(pattern), "{ran}");
     desk.run(TestsOf::All)?;
     desk.run(TestsOf::Failed)?;
@@ -378,7 +378,7 @@ fn a_test_to_debug_is_started_alone_and_held_inside_it() -> TestResult {
     assert_eq!(words, [&*python, "-m", "pytest", "-s", id]);
     assert_eq!(line, "pass");
     let (words, line) = desk.debug("js/src/calc.test.ts", "sums (all) > inner > takes %i")?;
-    let title = r"^sums \(all\) inner takes .*$";
+    let title = r"^sums \(all\)( >)? inner( >)? takes .*$";
     let (own, hooks) = (["--testTimeout", held], ["--hookTimeout", held]);
     let wanted = [&["node", &*vitest, "run"][..], &own, &hooks].concat();
     assert_eq!(
@@ -956,6 +956,149 @@ fn one_test_pressed_leaves_the_others_as_they_stood() -> TestResult {
         let wrong = desk.test(path, "sums (all) > is off by one")?;
         assert!(wrong.message.is_some() && wrong.at.is_some(), "{wrong:?}");
     }
+    Ok(())
+}
+
+/// Dies with a failure wiped by a run that never came to its test: vitest 5.1 names a test in a
+/// `describe` otherwise than the versions before it, and says "skipped" of all a pattern missed.
+#[test]
+fn a_test_its_runner_missed_stands_as_it_stood() -> TestResult {
+    const MISSED: &str = "was not run and stands as it did: vitest skipped it or did not find it.";
+    let mut desk = Desk::new(&["py", "js"])?;
+    let (deep, calc) = ("js/src/deep.test.ts", "py/tests/test_calc.py");
+    let text = "test('adds', () => {})\ndescribe('sums', () => {\n  test('adds', () => {})\n})\n";
+    write(&desk.play.root.join(deep), text)?;
+    let play = |desk: &Desk, said: &str, code| {
+        let (text, report) = (format!("{said}.txt"), format!("{said}.json"));
+        desk.play.replay("vitest", &text, &report, code)
+    };
+    play(&desk, "vitest-deep", 1)?;
+    desk.run(file(deep))?;
+    let stood = desk.test(deep, "sums > adds")?.clone();
+    assert!(stood.state == Failed && stood.message.is_some() && stood.at.is_some());
+    play(&desk, "vitest-missed", 0)?;
+    for of in [one(deep, "sums > adds"), TestsOf::Failed] {
+        desk.run(of)?;
+        let ran = desk.play.ran();
+        assert!(ran.contains(" -t ^(sums( >)? adds)$ "), "{ran}");
+        assert_eq!(desk.test(deep, "sums > adds")?, &stood);
+        assert_eq!(problems(&desk), [format!("1 test asked for {MISSED}")]);
+        assert_eq!(desk.app.headline(), "No test ran");
+    }
+    // A name pytest does not find ends it before any test.
+    desk.run(file(calc))?;
+    let stood = desk.test(calc, "test_adds_wrong")?.clone();
+    assert_eq!(stood.state, Failed);
+    let python = desk.play.root.join("py/.venv/bin/python");
+    desk.play
+        .stand_in(&python, "echo 'ERROR: not found: test_adds_wrong'\nexit 4")?;
+    desk.run(one(calc, "test_adds_wrong"))?;
+    assert_eq!(desk.test(calc, "test_adds_wrong")?, &stood);
+    assert_eq!(problems(&desk).len(), 1, "{:?}", problems(&desk));
+    Ok(())
+}
+
+/// Dies with a run that went well marked as broken for the tests its own settings leave out, or
+/// with their results gone.
+#[test]
+fn what_a_run_leaves_out_by_its_settings_is_no_failure() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let slow = "py/tests/test_slow.py";
+    let text = "def test_quick(): ...\ndef test_bad(): ...\ndef test_slow(): ...\n";
+    write(&desk.play.root.join(slow), text)?;
+    let python = desk.play.root.join("py/.venv/bin/python");
+    let passes = "echo 'tests/test_slow.py::test_slow PASSED [100%]'";
+    desk.play.stand_in(&python, passes)?;
+    desk.run(one(slow, "test_slow"))?;
+    // `-m 'not slow'` in the project's settings.
+    desk.play
+        .replay("python", "pytest-slow.txt", "pytest-slow.xml", 1)?;
+    desk.run(file(slow))?;
+    let wanted = [
+        ("test_quick", Passed),
+        ("test_bad", Failed),
+        ("test_slow", Passed),
+    ];
+    assert_eq!(desk.states(slow), stated(&wanted));
+    assert_eq!(problems(&desk), Vec::<&str>::new());
+    let said = desk.app.headline();
+    assert!(said.starts_with("1 failed · 1 passed in "), "{said}");
+    assert!(said.ends_with(" · 1 not part of this run"), "{said}");
+    // One that was asked for by its name is no such thing.
+    desk.play
+        .replay("python", "pytest-slow.txt", "pytest-slow.xml", 5)?;
+    desk.run(one(slow, "test_slow"))?;
+    assert_eq!(desk.test(slow, "test_slow")?.state, Passed);
+    let said = problems(&desk);
+    assert!(
+        said.iter()
+            .any(|text| text.starts_with("1 test asked for was not run")),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+/// Dies with pytest let write without end the file it keeps a test's words in, or stopped with
+/// no word of the limit.
+#[test]
+fn a_test_that_fills_pytests_own_file_is_told_of_its_limit() -> TestResult {
+    const FILE: u64 = 16 << 30;
+    let mut desk = Desk::new(&["py"])?;
+    let loud = "py/tests/test_loud.py";
+    let text = "def test_before(): ...\ndef test_loud(): ...\ndef test_after(): ...\n";
+    write(&desk.play.root.join(loud), text)?;
+    desk.play
+        .replay("python", "pytest-full.txt", "pytest-full.xml", 1)?;
+    desk.run(file(loud))?;
+    let wanted = [
+        ("test_before", Passed),
+        ("test_loud", Failed),
+        ("test_after", Passed),
+    ];
+    assert_eq!(desk.states(loud), stated(&wanted));
+    let said = problems(&desk);
+    let named = format!("[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor ");
+    assert!(said.len() == 1 && said[0].starts_with(&named), "{said:?}");
+    // The runner starts with that limit, in 512 or 1,024 bytes, or with a lower one of this machine.
+    let python = desk.play.root.join("py/.venv/bin/python");
+    desk.play.stand_in(&python, "ulimit -f")?;
+    desk.run(file(loud))?;
+    let log = desk.app.run().ok_or("no run")?.log.clone();
+    let units: u64 = log.trim().parse()?;
+    assert!(units <= FILE / 512, "{units}");
+    Ok(())
+}
+
+/// Dies with a second row, `comes back 3ms (retry x1)`, for a test that passed at its second try.
+#[test]
+fn a_test_that_passed_at_its_second_try_has_one_row() -> TestResult {
+    let mut desk = Desk::new(&["js"])?;
+    let path = "js/src/again.test.ts";
+    let text = "test('comes back', { retry: 1 }, () => {})\n";
+    write(&desk.play.root.join(path), text)?;
+    desk.play
+        .replay("vitest", "vitest-again.txt", "vitest-again.json", 0)?;
+    desk.run(file(path))?;
+    assert_eq!(desk.states(path), stated(&[("comes back", Passed)]));
+    Ok(())
+}
+
+/// Dies with a project whose tests have names of its own said to have none, and no word why.
+#[test]
+fn names_of_the_projects_own_are_said_not_to_be_read() -> TestResult {
+    let mut desk = Desk::new(&[])?;
+    let settings = "[pytest]\npython_functions = check_*\n";
+    write(&desk.play.root.join("pytest.ini"), settings)?;
+    // The rule pytest has anyway hides nothing.
+    let usual = "[tool.pytest.ini_options]\npython_functions = [\"test_*\"]\n";
+    write(&desk.play.root.join("usual/pyproject.toml"), usual)?;
+    let text = "def check_sums(): pass\n";
+    write(&desk.play.root.join("test_a.py"), text)?;
+    desk.app.want();
+    desk.send();
+    let named = "[… pytest.ini names tests by a rule of its own (python_functions)";
+    let cut = desk.app.cut();
+    assert!(cut.len() == 1 && cut[0].starts_with(named), "{cut:?}");
     Ok(())
 }
 

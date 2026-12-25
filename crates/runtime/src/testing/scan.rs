@@ -14,7 +14,7 @@ use yi_types::draft::MAX_DRAFT;
 use yi_types::testing::{TESTS_LISTED, Test, TestFile, may_test, outline};
 
 use super::read::{Name, Suite};
-use super::runners::{Kind, MARKS, Marks, Unit, join, modules, template, under};
+use super::runners::{Kind, MARKS, Marks, Unit, join, modules, same_package, template, under};
 
 /// Files a folder is looked through for tests.
 const FILES: usize = 100_000;
@@ -98,6 +98,18 @@ pub(super) fn scan(root: &Path) -> Scan {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if mark {
+            let rules = ["python_functions", "python_classes"];
+            let rule = rules.iter().find(|rule| {
+                let mut said = text
+                    .lines()
+                    .filter_map(|line| line.trim_start().strip_prefix(*rule));
+                // Many projects write down the rule pytest has without one.
+                let usual = |rule: &str| ["test", "test_*", "Test", "Test*"].contains(&rule);
+                said.any(|rule| !usual(rule.trim_matches([' ', '=', '[', ']', '"', '\''])))
+            });
+            cut.extend(rule.map(|rule| {
+                format!("[… {path} names tests by a rule of its own ({rule}), which is not read here; run pytest in a terminal for those not listed]")
+            }));
             marks.insert(path, text);
             continue;
         }
@@ -206,10 +218,6 @@ pub(super) struct Placed {
     pub loose: bool,
     pub test: Test,
     pub known: Known,
-}
-
-pub(super) fn same_package(a: &str, b: &str) -> bool {
-    a.replace('-', "_") == b.replace('-', "_")
 }
 
 impl Places {

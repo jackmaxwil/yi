@@ -57,6 +57,15 @@ pub(super) struct Unit {
 }
 
 impl Unit {
+    /// Whether it runs a test that is in no file the reading found.
+    pub(super) fn owns(&self, loose: &Pick) -> bool {
+        match (&loose.package, self.kind) {
+            (Some(_), Kind::Nextest) => !loose.doc(),
+            (Some(_), kind) => kind == Kind::Cargo,
+            (None, kind) => kind == Kind::Go && loose.path.starts_with(&self.dir),
+        }
+    }
+
     /// How a shell starts it.
     fn shell(&self) -> Option<String> {
         let words = self.program.as_ref().ok()?.iter();
@@ -124,6 +133,12 @@ impl Marks<'_> {
             let name = package_name(self.text(dir, "Cargo.toml")?)?;
             Some((dir.to_owned(), name))
         })
+    }
+
+    /// The package whose crate is called `name`.
+    fn named(&self, name: &str) -> Option<String> {
+        let mut names = self.texts.values().filter_map(|text| package_name(text));
+        names.find(|own| same_package(own, name))
     }
 
     /// The package `program` is built from: cargo names its first source in a `.d` file beside it.
@@ -295,6 +310,13 @@ pub(super) struct Pick {
     pub package: Option<String>,
 }
 
+impl Pick {
+    /// Whether it is an example in a comment, which no command can name alone.
+    pub(super) fn doc(&self) -> bool {
+        self.package.is_some() && self.path.ends_with(" doc tests/")
+    }
+}
+
 /// The modules a Rust file's tests stand in, and whether it is one of the package's own test
 /// binaries, where the first of them may be the binary's name and not a module.
 pub(super) fn modules(under_package: &str) -> (Vec<String>, bool) {
@@ -312,6 +334,10 @@ pub(super) fn modules(under_package: &str) -> (Vec<String>, bool) {
         parts.pop();
     }
     (parts.into_iter().map(str::to_owned).collect(), tests)
+}
+
+pub(super) fn same_package(a: &str, b: &str) -> bool {
+    a.replace('-', "_") == b.replace('-', "_")
 }
 
 fn escaped(text: &str) -> String {
@@ -367,10 +393,12 @@ pub(super) fn template(title: &str) -> Option<String> {
     any.then_some(pattern)
 }
 
-/// A test's titles as the one text they are matched as, a space between each and the next.
+/// A test's titles as the one text they are matched as. Between two of them jest and vitest put a
+/// space, and vitest from 5.1 on ` > `.
 pub(super) fn titled(name: &str) -> String {
-    let titles = name.split(" > ").collect::<Vec<_>>().join(" ");
-    template(&titles).unwrap_or_else(|| escaped(&titles))
+    let titles = name.split(" > ");
+    let titles = titles.map(|title| template(title).unwrap_or_else(|| escaped(title)));
+    titles.collect::<Vec<_>>().join("( >)? ")
 }
 
 /// The command that runs `picks` in `unit`, or all of it for none, its report going to `report`.
@@ -401,20 +429,36 @@ pub(super) fn run(
     Some(match unit.kind {
         Kind::Nextest | Kind::Cargo => {
             let package = |pick: &Pick| {
+                // A doc test says its crate's name, in which each `-` is a `_`.
+                let named = |name: &String| marks.named(name).unwrap_or_else(|| name.clone());
                 let own = || Some(marks.package(&pick.path)?.1);
-                pick.package.clone().or_else(own)
+                pick.package.as_ref().map(named).or_else(own)
             };
-            let packages: BTreeSet<String> = picks.iter().filter_map(package).collect();
-            let mut packages: String = packages
-                .iter()
-                .map(|name| format!(" -p {}", quoted(name)))
-                .collect();
-            if picks.is_empty() {
-                packages.push_str(WORKSPACE);
+            let of = |picks: &[&Pick]| -> String {
+                let names: BTreeSet<String> =
+                    picks.iter().filter_map(|pick| package(pick)).collect();
+                let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
+                names.collect()
+            };
+            let (docs, tests): (Vec<&Pick>, Vec<&Pick>) = picks.iter().partition(|pick| pick.doc());
+            let docs = (!docs.is_empty()).then(|| {
+                format!(
+                    "{program} test --doc --no-fail-fast --color never{}",
+                    of(&docs)
+                )
+            });
+            if tests.is_empty()
+                && let Some(docs) = docs
+            {
+                return Some(docs);
             }
+            let packages = match picks.is_empty() {
+                true => WORKSPACE.to_owned(),
+                false => of(&tests),
+            };
             if unit.kind == Kind::Nextest {
                 let patterns: Vec<String> =
-                    picks.iter().map(|pick| rust_pattern(marks, pick)).collect();
+                    tests.iter().map(|pick| rust_pattern(marks, pick)).collect();
                 let filter = (!picks.is_empty() && named)
                     .then(|| format!(" -E {}", quoted(&patterns.join(" | "))));
                 let filter = filter.unwrap_or_default();
@@ -422,8 +466,8 @@ pub(super) fn run(
                     "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 {program} nextest run --no-fail-fast --color never --status-level none --final-status-level none --failure-output never --message-format libtest-json-plus{packages}{filter}"
                 )
             } else {
-                let exact = !picks.is_empty() && picks.iter().all(|pick| pick.full.is_some());
-                let names = picks
+                let exact = !tests.is_empty() && tests.iter().all(|pick| pick.full.is_some());
+                let names = tests
                     .iter()
                     .map(|pick| pick.full.clone().unwrap_or_else(|| pick.name.clone()));
                 let names = list(names.collect());
@@ -432,7 +476,12 @@ pub(super) fn run(
                     (false, true) => format!(" -- --exact{names}"),
                     (false, false) => format!(" --{names}"),
                 };
-                format!("{program} test --no-fail-fast --color never{packages}{filter}")
+                let tests =
+                    format!("{program} test --no-fail-fast --color never{packages}{filter}");
+                match docs {
+                    Some(docs) => format!("{tests}; code=$?; {docs} && (exit $code)"),
+                    None => tests,
+                }
             }
         }
         Kind::Pytest => {

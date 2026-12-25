@@ -34,6 +34,11 @@ const TICK: Duration = Duration::from_millis(200);
 const PASS: usize = 4 << 20;
 /// Bytes of output a run may print, all of it on the disk; one that prints more is stopped.
 const PRINTED: u64 = 256 << 20;
+/// Bytes one file of pytest's may hold: it keeps what a test prints in one the host cannot see. A
+/// project's own tests write files of a few GB, which this leaves alone.
+const FILE: u64 = 16 << 30;
+/// What Python says of a write past a file's limit.
+const TOO_LARGE: &str = "[Errno 27] File too large";
 /// How often the files with results are looked at for an edit.
 const EDITED: Duration = Duration::from_secs(2);
 
@@ -146,6 +151,16 @@ struct Begun {
     at: Instant,
 }
 
+/// The line of a shell after which no file it or its programs write passes `bytes`.
+fn capped(bytes: u64) -> String {
+    // Incident: bash counts in 1,024 bytes and dash, the `sh` of a slim image, in 512.
+    let unit = match yi_tools::jobs::interpreter() {
+        "bash" => 1024,
+        _ => 512,
+    };
+    format!("ulimit -f {}\n", bytes / unit)
+}
+
 fn unknown(path: &str, name: &str) -> String {
     format!("{path} has no test named {name}. Save the file first if you just wrote it.")
 }
@@ -215,14 +230,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
     let mut names = Vec::new();
     for (path, pick) in picks {
         // A loose test is one its runner named: the unit whose package or folder it is in.
-        let loose = || {
-            scan.units
-                .iter()
-                .position(|unit| match (&pick.package, unit.kind) {
-                    (Some(_), kind) => matches!(kind, Kind::Nextest | Kind::Cargo),
-                    (None, kind) => kind == Kind::Go && pick.path.starts_with(&unit.dir),
-                })
-        };
+        let loose = || scan.units.iter().position(|unit| unit.owns(&pick));
         if let Some(unit) = scan.unit_of.get(&path).copied().or_else(loose) {
             names.push((path.clone(), pick.name.clone(), unit));
             by_unit.entry(unit).or_default().push((path, pick));
@@ -242,9 +250,9 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             problems.push(TestProblem { text, at: None });
             continue;
         }
-        if file || picks.len() > NAMED {
-            whole.extend(picks.iter().map(|(path, _)| path.clone()));
-        }
+        let every = file || picks.len() > NAMED;
+        let runs_whole = picks.iter().filter(|(_, pick)| every || pick.doc());
+        whole.extend(runs_whole.map(|(path, _)| path.clone()));
         let picks: Vec<Pick> = picks.into_iter().map(|(_, pick)| pick).collect();
         if picks.len() > NAMED {
             let text = format!(
@@ -562,8 +570,14 @@ impl Bench {
         let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
         let pid = dir.join(JOB);
         let command = format!(
-            "echo $$ > {}\nexport NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
+            "p=$$\n{{ echo $p; {}; }} > {}\n{}export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
+            yi_tools::BEGAN,
             quoted(&pid),
+            if unit.kind == Kind::Pytest {
+                capped(FILE)
+            } else {
+                String::new()
+            },
             step.command,
             quoted(&output)
         );
@@ -610,6 +624,11 @@ impl Bench {
             {
                 read = read.saturating_add(line.len()).saturating_add(1);
                 let line = yi_tools::reduce::strip_ansi(&line);
+                if unit.kind == Kind::Pytest && line.contains(TOO_LARGE) {
+                    self.problem(format!(
+                        "[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor what a test prints while pytest keeps it; run pytest in a terminal for the whole]"
+                    ));
+                }
                 if !reader.line(&line, gone, &mut events) {
                     raw.push((line, gone));
                 }
@@ -640,13 +659,15 @@ impl Bench {
         let wrote = report.is_some();
         events.extend(report.into_iter().flatten());
         self.heard(root, places, events, &[], begun);
+        // pytest writes its report when it is cut short too, and 5 is of a run with nothing to run.
+        let whole = [Some(0), Some(1), Some(5)].contains(&code);
+        let closed = wrote && reader.closed() && (unit.kind != Kind::Pytest || whole);
+        let clean = wrote.then_some(code == Some(0) || (code == Some(5) && closed));
         let code = code.map_or_else(
             || "no exit code".to_owned(),
             |code| format!("exit code {code}"),
         );
-        let ended = format!("{} ended with {code}", unit.kind.name());
-        let clean = wrote.then_some(code == "exit code 0");
-        locked(&self.book).over(|path| places.holds(path), &ended, clean, before);
+        locked(&self.book).over(places, &code, clean, closed, before);
         true
     }
 
@@ -688,16 +709,16 @@ impl Bench {
             match (event, at) {
                 (Event::Found(_), Some(at)) if lists => {
                     book.results = book.results.saturating_add(1);
-                    book.put(at, None, None, id);
+                    let _listed = book.put(at, None, None, id);
                 }
                 (Event::Found(_) | Event::Started(_), Some(at)) => {
-                    book.put(at, Some(TestState::Running), None, id);
+                    let _begun = book.put(at, Some(TestState::Running), None, id);
                 }
                 (Event::Done(mut done), Some(at)) => {
                     if !book.asked(&at) {
+                        book.aside |= done.state == TestState::Failed;
                         continue;
                     }
-                    book.results = book.results.saturating_add(1);
                     if done.output.is_some() {
                         book.detailed = book.detailed.saturating_add(1);
                         if book.detailed > TEST_DETAILS {
@@ -707,7 +728,8 @@ impl Bench {
                         }
                     }
                     let state = done.state.clone();
-                    book.put(at, Some(state), Some(done), id);
+                    let result = book.put(at, Some(state), Some(done), id);
+                    book.results = book.results.saturating_add(usize::from(result));
                 }
                 (Event::Said(line), _) => {
                     book.say(&line, 0);
@@ -731,5 +753,26 @@ impl Bench {
         }
         let news = book.news();
         (self.tell)(news);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Dies with the limit counted in another unit than the shell's: a file of the project's own
+    /// refused at half of it, or one with no end let on to twice as much.
+    #[test]
+    fn a_file_ends_at_its_limit_to_the_byte() -> Result<(), Box<dyn std::error::Error>> {
+        const LIMIT: u64 = 1 << 20;
+        let dir = super::Folder::new()?;
+        for asked in [LIMIT, LIMIT + 1, LIMIT * 3] {
+            let script = format!("{}exec head -c {asked} /dev/zero", super::capped(LIMIT));
+            let at = dir.0.join("held");
+            let held = std::fs::File::create(&at)?;
+            let mut shell = yi_tools::keyless_command(yi_tools::jobs::interpreter());
+            let ended = shell.args(["-c", &script]).stdout(held).status()?;
+            assert_eq!(ended.success(), asked == LIMIT, "{asked}");
+            assert_eq!(std::fs::metadata(&at)?.len(), LIMIT, "{asked}");
+        }
+        Ok(())
     }
 }

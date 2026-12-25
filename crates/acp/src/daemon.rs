@@ -1087,12 +1087,17 @@ mod tests {
     /// Dies with an app left showing what a dead worker was doing, or a worker that dies as it loads
     /// started again and again by its own apps.
     #[test]
-    fn a_worker_that_died_is_told_to_its_apps_once_a_minute() -> Result<(), String> {
+    fn a_worker_that_died_is_told_to_its_apps_unless_each_dies_as_it_loads() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
         let (sink, mut seen) = mpsc::channel(8);
         supervisor.clients.insert(7, sink);
-        supervisor.tell_crashed("/repo", Some((1, None)));
-        supervisor.tell_crashed("/repo", Some((2, None)));
+        let now = std::time::Instant::now();
+        let earlier = now.checked_sub(std::time::Duration::from_secs(4));
+        let lives = [earlier, earlier, Some(now), Some(now), Some(now), earlier];
+        for (generation, begun) in (1..).zip(lives) {
+            (supervisor.swap.begun).extend(begun.map(|begun| ("/repo".to_owned(), begun)));
+            supervisor.tell_crashed("/repo", Some((generation, None)));
+        }
         let mut told = Vec::new();
         while let Ok(line) = seen.try_recv() {
             let frame: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
@@ -1104,7 +1109,9 @@ mod tests {
             ));
         }
         told.sort();
-        let wanted = ["loose", "pinned"].map(|id| format!("\"{id}\" \"_yi/worker_replaced\" 1"));
+        let row = |id: &str, n: u8| format!("\"{id}\" \"_yi/worker_replaced\" {n}");
+        let wanted = ["loose", "pinned"].map(|id| [1, 2, 3, 6].map(|n| row(id, n)));
+        let wanted = wanted.concat();
         assert_eq!(told, wanted);
         Ok(())
     }
