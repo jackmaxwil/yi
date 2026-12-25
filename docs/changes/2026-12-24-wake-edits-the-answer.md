@@ -9,6 +9,9 @@ cut: crates/runtime/src/session/projection.rs | fn remember_calls(shared: &Arc<S
 cut: none crates/runtime/src/session/run.rs
 cut: crates/tui/src/transcript.rs | if matches!(outcome, "revised" | "unchanged") { | only a record marked `edited` replaces the answer, so the outcome alone no longer decides
 cut: crates/runtime/tests/answer_turn.rs | async fn a_mutating_reconciliation_with_the_same_answer_is_visible() -> TestResult { | it held the `attention` record, which is gone; the wake tests beside it hold what a job may do to a delivered answer
+shares: #3212 .config/nextest.toml: this branch renames one answer test in the slow list, #3212 edits the yi-cli binary lines; they merge clean
+shares: #3199 .config/nextest.toml: this branch renames one answer test in the slow list, #3199 removes two console rows; they merge clean
+shares: #3141 .config/nextest.toml, session.rs, run.rs and wiring.rs: this branch changes how a delivered answer is held, #3141 adds language intelligence; one conflict in wiring.rs, where #3141 moves the tool list into `wire_attached_tools` and the `answer::tool` call there loses its second argument; conflict
 raise: tests +290, comments +35, crate context +1, crate runtime +106, crate tools +47, crate tui +46
 growth: +200 deleted the draft file route (`answer_write`, `set_write`, the tag header) and the attention gate; weighed a separate edit tool and letting `write` into the session store, and patched through `answer` instead
 ---
