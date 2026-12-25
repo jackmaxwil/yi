@@ -64,7 +64,12 @@ fn parse_paths(value: Option<&Value>, cwd: &Path, key: &str) -> Result<Vec<PathB
                     "{key} takes paths, not globs or empty entries, got {text:?}: it walls everything under the path given (a glob confining writes is scope=)"
                 ));
             }
-            Ok(yi_permission::resolve_target(text, cwd))
+            let at = yi_permission::resolve_target(text, cwd);
+            // The closing slash still says it was a folder once the folder is deleted.
+            Ok(match key == "deny_read" && at.is_dir() {
+                true => at.join(""),
+                false => at,
+            })
         })
         .collect()
 }
@@ -356,7 +361,7 @@ impl Wall {
         let walled = (self.deny_read.iter()).filter(|_| *url.scheme() == Scheme::Checkpoint);
         if let Some(folder) = walled
             .clone()
-            .find(|at| at.is_dir() && !stores.contains(at))
+            .find(|at| (at.is_dir() || slashed(at)) && !stores.contains(at))
         {
             let target = format!(
                 "{rendered}, which may be from inside {} (a snapshot's address does not say which folder it was taken in)",
@@ -760,6 +765,10 @@ impl Wall {
             None => Ok(()),
         }
     }
+}
+
+fn slashed(entry: &Path) -> bool {
+    entry.as_os_str().as_encoded_bytes().ends_with(b"/")
 }
 
 /// The file a `checkpoint://` or `git://` address names, past the version it names it in.

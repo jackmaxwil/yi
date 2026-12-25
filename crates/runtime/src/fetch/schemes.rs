@@ -582,6 +582,17 @@ impl Resolver {
                 scheme: url.scheme().to_string(),
             });
         };
+        // Invariant: a wall judges the path from the repository's top, and git reads a `./` or `../`
+        // from the session's own folder.
+        let mut parts = std::path::Path::new(path).components();
+        if !parts.all(|part| matches!(part, std::path::Component::Normal(_))) {
+            return Err(FetchError::BadAddress {
+                url: url.to_string(),
+                detail: format!(
+                    "write the path from the repository's top, as in git://{commit}/src/main.rs, with no ./ or ../ in it"
+                ),
+            });
+        }
         // Invariant: only a commit's paths are the ones a wall judged, not a folder's by its own id.
         let name = [format!("{commit}^{{commit}}:{path}")];
         let found = yi_tools::repo_objects(&self.workspace, &name, true);

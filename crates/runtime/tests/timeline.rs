@@ -90,13 +90,22 @@ impl Desk {
 
     /// What the model's own read tool answers under a wall over `deny`, or why it does not.
     fn read(&self, deny: Vec<PathBuf>, url: &str) -> Result<String, Box<dyn Error>> {
+        self.read_from(&self.root, deny, url)
+    }
+
+    fn read_from(
+        &self,
+        cwd: &Path,
+        deny: Vec<PathBuf>,
+        url: &str,
+    ) -> Result<String, Box<dyn Error>> {
         let wall = yi_runtime::wall::Wall {
             deny_read: deny,
             deny_url: vec!["history://".to_owned()],
             ..Default::default()
         };
-        let show = yi_runtime::fetch::open_checkpoint_show(&self.home, &self.root)?;
-        let read = yi_runtime::fetch::Resolver::new(self.root.clone(), wall);
+        let show = yi_runtime::fetch::open_checkpoint_show(&self.home, cwd)?;
+        let read = yi_runtime::fetch::Resolver::new(cwd.to_path_buf(), wall);
         let read = read.with_checkpoint_show(show);
         let read = read.with_session_stores(vec![self.sessions()]);
         Ok(match read.fetch(&url.parse()?) {
@@ -803,6 +812,54 @@ fn a_walled_folder_is_walled_from_inside_it_too() -> TestResult {
         let why = "a snapshot's address does not say which folder it was taken in";
         assert_eq!(told.contains(why), url.starts_with("checkpoint"), "{told}");
     }
+    let wall = |entry: &str| {
+        let given = json!({ "deny_read": [entry] });
+        let given = given.as_object().ok_or("an object")?;
+        yi_runtime::wall::Wall::from_kwargs(given, &desk.root)
+    };
+    let set = wall("private")?.deny_read;
+    std::fs::remove_dir_all(&private)?;
+    for deny in [set, wall("private/")?.deny_read] {
+        let told = desk.read(deny, &inside)?;
+        assert!(!told.contains("words"), "since deleted: {told}");
+    }
+    Ok(())
+}
+
+/// Dies with a walled file read by a spelling git takes from the agent's own folder and the wall
+/// from the repository's top.
+#[test]
+fn a_walled_file_is_walled_from_a_path_beside_the_agent() -> TestResult {
+    let desk = Desk::new(true)?;
+    let private = desk.root.join("private");
+    std::fs::create_dir_all(&private)?;
+    let file = private.join("plan.txt");
+    std::fs::write(&file, "walled words\n")?;
+    desk.commit("Start")?;
+    let commit = desk.list("private/plan.txt")?.rows[0].id.clone();
+    let tree = desk.chat("aaaa", &desk.root)?.shots.capture()?;
+    let (src, at) = (desk.root.join("src"), format!("git://{commit}"));
+    let plain = desk.read_from(&src, Vec::new(), &format!("{at}/private/plan.txt"))?;
+    assert_eq!(plain, "walled words\n");
+    for (cwd, url) in [
+        (&src, format!("{at}/../private/plan.txt")),
+        (&private, format!("{at}/./plan.txt")),
+        (&src, format!("{at}/src/../private/plan.txt")),
+        (&src, format!("{at}/private/plan.txt")),
+        (
+            &src,
+            format!("checkpoint://{}/../private/plan.txt", tree.as_str()),
+        ),
+        (
+            &src,
+            format!("checkpoint://{}/./private/plan.txt", tree.as_str()),
+        ),
+    ] {
+        let told = desk.read_from(cwd, vec![file.clone()], &url)?;
+        assert!(!told.contains("words"), "{url}: {told}");
+    }
+    let told = desk.read_from(&src, Vec::new(), &format!("{at}/../src/a.rs"))?;
+    assert!(told.contains("from the repository's top"), "{told}");
     Ok(())
 }
 
