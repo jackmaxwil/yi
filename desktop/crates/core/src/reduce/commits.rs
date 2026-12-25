@@ -352,7 +352,11 @@ impl Wire {
         });
         if ask == CommitAsk::Changes {
             (commit.waiting, commit.older) = (false, older);
-            if let Some(shown) = answer.ok().and_then(|v| serde_json::from_value(v).ok()) {
+            let shown = answer.ok().and_then(|v| serde_json::from_value(v).ok());
+            if let Some(shown) = shown as Option<ChangesResult> {
+                // A phone's feed of the branch reads only as it is told to, and a commit moves it.
+                let was = commit.shown.as_ref().map(|was| &was.id);
+                self.changed |= !shown.same && was != Some(&shown.id);
                 commit.told(shown);
             }
             return;

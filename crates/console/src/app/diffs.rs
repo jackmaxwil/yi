@@ -421,9 +421,22 @@ impl App {
         if on_side {
             return self.apply_action(outbound, Action::ClosePane);
         }
-        let session = self.state.focused_session();
-        if kind != SideKind::Notebook && session.is_none() {
-            return self.note("no session in this pane");
+        let session = match kind {
+            SideKind::Notebook => self.state.focused_session(),
+            SideKind::Diff => self.searched_session(),
+        };
+        if kind == SideKind::Diff {
+            let Some(session) = &session else {
+                return self.note("no session in this pane");
+            };
+            let panes = self.state.tab().map(|tab| tab.layout.pane_ids());
+            let open = panes.into_iter().flatten().find(|id| {
+                let content = self.state.panes.get(id).map(|pane| &pane.content);
+                matches!(content, Some(PaneContent::SessionDiff { session: of, .. }) if of == session)
+            });
+            if let Some(open) = open {
+                return self.focus_pane(open);
+            }
         }
         self.open_side(home, session, kind);
         let matches_kind = |pane: &crate::model::Pane| match kind {
@@ -738,5 +751,32 @@ mod tests {
         );
         outbound.shutdown();
         assert_eq!(app.state.panes.len(), 1, "reopened behind the user's back");
+    }
+
+    /// Dies with the review's key saying "no session in this pane" to a person who just saved a
+    /// file, or with a second review opened beside the first.
+    #[test]
+    fn the_review_opens_from_a_file_and_only_once() {
+        let (mut app, session) = app_with_session();
+        let (outbound, _) = Outbound::capture();
+        let home = app.state.focused_pane_id();
+        app.state.split_focused(Direction::Horizontal);
+        let file = app.state.focused_pane_id().expect("a second pane");
+        assert_ne!(Some(file), home);
+        if let Some(pane) = app.state.focused_pane_mut() {
+            let editor = crate::model::Editor::new("/repo/é.rs", "x\n", "/repo".to_owned());
+            pane.content = PaneContent::Editor(Box::new(crate::editor_view::Tabs::new(editor)));
+        }
+        for _ in 0..2 {
+            app.focus_pane(file);
+            app.toggle_side(&outbound, SideKind::Diff);
+            let shown = app.state.focused_pane().map(|pane| &pane.content);
+            assert!(
+                matches!(shown, Some(PaneContent::SessionDiff { session: of, .. }) if *of == session)
+            );
+            assert_eq!(app.state.panes.len(), 3, "one review");
+        }
+        app.toggle_side(&outbound, SideKind::Diff);
+        assert_eq!(app.state.panes.len(), 2, "the key closes it from inside");
     }
 }

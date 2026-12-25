@@ -309,6 +309,28 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     Ok(())
 }
 
+/// Dies with words put back in the file since they were taken out put in once more by undo.
+#[test]
+fn undo_puts_in_nothing_that_was_put_back_already() -> Check {
+    let old = "a\nx é\nx é\n{\n  日本\n}\nend\n";
+    for gone in ["é", "x é\n", "{\n  日本\n}\n"] {
+        let mut desk = Desk::open(|hub, host| host.yi_writes(&mut hub.model, old))?;
+        desk.press_line(1)?;
+        let at = old.find(gone).ok_or("no words")?;
+        let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+        let edit = edit.ok_or("no editor")?;
+        edit.set_selection(at, at + gone.len());
+        press(&mut desk.rt, Key::Backspace, false);
+        desk.pass(500)?;
+        assert_eq!(desk.text(), old.replacen(gone, "", 1));
+        desk.other_types(old)?;
+        assert_eq!(desk.text(), old);
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        assert_eq!(desk.text(), old, "{gone:?}");
+    }
+    Ok(())
+}
+
 /// Dies with a Replace All, or the file's text taken, giving another app's line between its places
 /// back or away when undone, on the Mac or on the phone.
 #[test]

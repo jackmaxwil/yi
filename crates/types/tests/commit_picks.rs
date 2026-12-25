@@ -1,6 +1,8 @@
 //! The ticks every app keeps over `_yi/changes`: what a press sends to `_yi/commit`.
 
-use yi_types::commit::{ChangedFile, ChangesResult, FileState, Picks, PushStep, PushTo, Tick};
+use yi_types::commit::{
+    ChangedFile, ChangesResult, FileState, Picks, PushStep, PushTo, Tally, Tick,
+};
 
 /// Two pieces, their first changed lines past the context, one of them only a removal.
 const PATCH: &str = "diff --git a/ü.rs b/ü.rs\n--- a/ü.rs\n+++ b/ü.rs\n@@ -20,3 +20,4 @@ fn 日本() {\n one\n two\n+-- three\n four\n@@ -40,3 +41,2 @@\n a\n-++ b\n c\n";
@@ -54,8 +56,9 @@ fn a_person_who_ticked_sends_what_they_ticked_and_nothing_since() {
     let tally = picks.tally(&files);
     assert_eq!(
         (tally.pieces_line(), tally.files_line()),
-        ("2 of 5 pieces".to_owned(), "2 files".to_owned())
+        ("2 of 5 pieces".to_owned(), "2 files ·".to_owned())
     );
+    assert_eq!(Tally::default().files_line(), "0 files");
     assert_eq!((tally.added, tally.removed), (2, 1));
     let mut moved = files.clone();
     if let Some(file) = moved.first_mut() {

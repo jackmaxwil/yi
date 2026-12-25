@@ -659,3 +659,13 @@ fn a_commit_that_ended_has_an_open_timeline_read_again() -> Result<(), Box<dyn E
     assert_eq!(lists(&mut desk), 1);
     Ok(())
 }
+
+/// Dies with a sum of nothing drawn as a dot with no words after it.
+#[test]
+fn nothing_ticked_is_said_with_no_sum() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    desk.press("↓ ↓ ");
+    let rows = desk.rows();
+    assert!(desk.has("0 of 2 pieces · 0 files"), "{rows:#?}");
+    Ok(())
+}

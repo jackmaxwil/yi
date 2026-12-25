@@ -113,7 +113,7 @@ fn current(table: &Table) -> Option<&Row> {
 
 /// Opens `file` from a handler: runs `code.open`, which makes its tab the one that shows
 /// and asks the files source for its text.
-pub fn show(win: &mut Win, file: &Address) {
+fn show(win: &mut Win, file: &Address) {
     let run = Run::new(OPEN_FILE).on(Target::Thing(file.clone()));
     dispatch(win, Msg::Command(Route::Model, run));
 }

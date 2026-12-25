@@ -145,6 +145,39 @@ impl Step {
         })
     }
 
+    /// Whether one of `outs` puts in to `text` just what this step would, at the same place, so that
+    /// it is taken back already. That one goes: both sides lead on from the text with the words in.
+    fn is_done(&self, outs: &mut Vec<Splice>, text: impl FnOnce() -> String) -> bool {
+        let [Swap { at, here, there }] = &self.0[..] else {
+            return false;
+        };
+        let like = |out: &Splice| here.is_empty() && out.cut == 0 && out.put.len() == there.len();
+        if !outs.iter().any(like) {
+            return false;
+        }
+        let text = text();
+        let found = outs.iter().position(|out| {
+            // The words between the two places, of which one is empty: `é` before an `é` or after.
+            let words = |from: usize, to: usize| text.as_bytes().get(from..to).unwrap_or_default();
+            let (on, off) = (words(*at, out.at), words(out.at, *at));
+            let mine = off.iter().chain(there.as_bytes()).chain(on);
+            like(out) && mine.eq(on.iter().chain(out.put.as_bytes()).chain(off))
+        });
+        let Some((n, out)) = found.and_then(|n| Some((n, outs.get(n)?))) else {
+            return false;
+        };
+        let (first, last) = (out.at.min(*at), out.at.max(*at));
+        let near = |out: &&Splice| out.at <= last && out.at.saturating_add(out.cut) >= first;
+        if outs.iter().filter(near).count() > 1 {
+            return false;
+        }
+        outs.remove(n);
+        for out in outs.iter_mut().filter(|out| out.at > last) {
+            out.at = out.at.saturating_add(there.len());
+        }
+        true
+    }
+
     /// This step in the text `out` leaves, less the words `out` changed, and `out` in the text
     /// this step leaves.
     fn past(self, out: Splice) -> (Self, Splice) {
@@ -233,8 +266,21 @@ pub fn row_after(all: &[Splice], old: &str, new: &str, row: usize) -> usize {
 pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
     let mut outs = Splice::all_between(old, new);
     let mut less = 0_usize;
-    for step in std::mem::take(steps) {
-        let mut step = step.parted();
+    let all = std::mem::take(steps);
+    // The text before step `at`, worked out only where it is looked at.
+    let (mut text, mut at) = (old.to_owned(), 0);
+    for (n, step) in all.iter().enumerate() {
+        let mut step = step.clone().parted();
+        let here = || {
+            for one in all.get(at..n).unwrap_or_default() {
+                text = one.apply(&text).unwrap_or_default();
+            }
+            at = n;
+            text.clone()
+        };
+        if step.is_done(&mut outs, here) {
+            continue;
+        }
         let bytes = step.bytes();
         for out in &mut outs {
             (step, *out) = step.past(out.clone());

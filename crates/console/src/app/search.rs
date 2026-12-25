@@ -60,8 +60,8 @@ impl App {
             .is_some_and(|pane| matches!(pane.content, PaneContent::Search(_)))
     }
 
-    /// The session whose folder a search from the focused pane covers.
-    fn searched_session(&self) -> Option<SessionId> {
+    /// The session whose folder a search or a review from the focused pane covers.
+    pub(super) fn searched_session(&self) -> Option<SessionId> {
         let here = match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } | PaneContent::Child { session, .. } => {
                 Some(session.clone())

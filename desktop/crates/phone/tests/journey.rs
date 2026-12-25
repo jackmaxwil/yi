@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use rune::credentials::Credentials;
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx};
 use yd_core::command::table::{Route, Run as Ran};
+use yd_core::feed::CHANGES;
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
@@ -26,6 +27,7 @@ use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
+use yd_core::row::Rows;
 use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
 use yd_panes::{compact, thread_list};
@@ -1226,5 +1228,10 @@ fn a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses() -> Check {
             (tally.pieces, tally.picked) == (1, 0)
         })
     })?;
-    Ok(())
+    phone.until("the branch lists the commit", |_, model| {
+        model.tables.get(CHANGES).is_some_and(|table| {
+            let mut rows = (0..table.len()).filter_map(|n| table.get(n));
+            rows.any(|row| row.words("subject") == Some("Keep the wanted line"))
+        })
+    })
 }

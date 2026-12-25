@@ -249,6 +249,122 @@ fn changes_apart_are_told_apart_up_to_a_limit() -> TestResult {
     Ok(())
 }
 
+/// Dies with words another side put back put in a second time by undo or by redo, or with a step
+/// given up for words that are not the ones it took, or not at its place.
+#[test]
+fn words_put_back_elsewhere_are_not_put_back_twice() -> TestResult {
+    let old = "top\nx é\nx é\ny\n{\n  日本\n}\nend\n";
+    let block = "{\n  日本\n}\n";
+    for (at, cut) in [
+        (6, "é"),
+        (4, "x é\n"),
+        (9, "x é\n"),
+        (8, "\nx é"),
+        (16, block),
+    ] {
+        let mut hand = Hand::on(old);
+        hand.types(&[(at, cut.len(), "")])?;
+        let gone = hand.text.clone();
+        // With a line of theirs before it and one after.
+        let theirs = format!("a\n{old}b\n");
+        assert_eq!(hand.elsewhere(&theirs), 0, "{cut:?}");
+        assert!(!hand.step(true)?, "{cut:?} is there already");
+        // The same words typed, undone, and put in by the other side.
+        let mut hand = Hand::on(&gone);
+        hand.types(&[(at, 0, cut)])?;
+        hand.step(true)?;
+        assert_eq!(hand.elsewhere(&theirs), 0, "{cut:?}");
+        assert!(!hand.step(false)?, "{cut:?} is there already");
+    }
+    // One letter of two alike, each taken by its own press: one is put back, one is still to be.
+    let mut hand = Hand::on("daab\n");
+    hand.types(&[(2, 1, "")])?;
+    hand.types(&[(1, 1, "")])?;
+    assert_eq!(hand.elsewhere("dab\n"), 0);
+    assert_eq!(hand.all(true)?, "daab\n");
+    assert_eq!(hand.all(false)?, "dab\n");
+    // Not the words, or not the place.
+    for (theirs, undone) in [
+        ("a\nX\nc\n", "a\nX\nb\nc\n"),
+        ("a\nc\nb\n", "a\nb\nc\nb\n"),
+        ("b\na\nc\n", "b\na\nb\nc\n"),
+    ] {
+        let mut hand = Hand::on("a\nb\nc\n");
+        hand.types(&[(2, 2, "")])?;
+        assert_eq!(hand.elsewhere(theirs), 0);
+        let mut lines: Vec<_> = hand.all(true)?.lines().map(str::to_owned).collect();
+        let mut wanted: Vec<_> = undone.lines().map(str::to_owned).collect();
+        lines.sort();
+        wanted.sort();
+        assert_eq!(lines, wanted, "{theirs:?}");
+        assert_eq!(hand.all(false)?, theirs);
+    }
+    Ok(())
+}
+
+/// Dies with a letter lost or doubled, before undo or after it, over many rounds of a person
+/// deleting and the other side putting in letters of its own and just what one press took, both at
+/// once where each letter is a line.
+#[test]
+fn no_letter_is_lost_or_doubled_as_words_are_put_back() -> TestResult {
+    let mut dice = Dice(20_261_226);
+    let mut back = 0;
+    for round in 0..600 {
+        let mut next = 0x4E00;
+        let mut fresh = || {
+            next += 1;
+            char::from_u32(next).unwrap_or('?')
+        };
+        let lines = round % 2 == 1;
+        let told = |letter: char| match lines {
+            true => format!("{letter}\n"),
+            false => letter.to_string(),
+        };
+        // Each letter, and the press that took it.
+        let mut all: Vec<(char, usize)> = (0..30).map(|_| (fresh(), 0)).collect();
+        let shown = |all: &[(char, usize)]| -> String {
+            let shown = all.iter().filter(|(_, by)| *by == 0);
+            shown.map(|(letter, _)| told(*letter)).collect()
+        };
+        let mut hand = Hand::on(&shown(&all));
+        for press in 1..10 {
+            // Never beside a place another press took from: which came first is not told there.
+            let len = 1 + dice.roll(3);
+            let from = 1 + dice.roll(all.len() - len - 1);
+            if all[from - 1..=from + len].iter().all(|(_, by)| *by == 0) {
+                let at = shown(&all[..from]).len();
+                let cut = shown(&all[from..from + len]).len();
+                hand.types(&[(at, cut, "")])?;
+                all[from..from + len]
+                    .iter_mut()
+                    .for_each(|one| one.1 = press);
+            }
+            let puts = dice.roll(2) == 0;
+            if lines || !puts {
+                let at = dice.roll(all.len() - 1);
+                if all[at].1 == 0 && all[at + 1].1 == 0 {
+                    all.insert(at + 1, (fresh(), 0));
+                }
+            }
+            if puts {
+                let by = 1 + dice.roll(press);
+                back += usize::from(all.iter().any(|one| one.1 == by));
+                for one in all.iter_mut().filter(|one| one.1 == by) {
+                    one.1 = 0;
+                }
+            }
+            assert_eq!(hand.elsewhere(&shown(&all)), 0, "round {round}");
+            assert_eq!(hand.text, shown(&all));
+        }
+        let theirs = hand.text.clone();
+        let whole: String = all.iter().map(|(letter, _)| told(*letter)).collect();
+        assert_eq!(hand.all(true)?, whole, "round {round}");
+        assert_eq!(hand.all(false)?, theirs, "round {round}");
+    }
+    assert!(back > 500, "only {back} put back");
+    Ok(())
+}
+
 /// A letter, who wrote it and who took it away: what the text would be without the person's
 /// steps, worked out with no step at all.
 struct Letter {
@@ -442,5 +558,29 @@ fn every_step_undone_leaves_exactly_the_others_text() -> TestResult {
         }
     }
     assert!(whole > 200, "only {whole} rounds kept every step");
+    Ok(())
+}
+
+/// Dies with the changes between two texts not leading from one to the other: a line put in beside
+/// one like it was not told, and every later change landed in another place.
+#[test]
+fn the_changes_lead_to_the_text_whatever_lines_are_alike() -> TestResult {
+    let mut dice = Dice(20_261_227);
+    let lines = ["x é\n", "y\n", "{\n", "}\n", "\n", "日本\n", "z"];
+    let mut text = |most| -> String {
+        let len = dice.roll(most);
+        (0..len)
+            .filter_map(|_| lines.get(dice.roll(lines.len())))
+            .copied()
+            .collect()
+    };
+    for _ in 0..4_000 {
+        let (old, new) = (text(9), text(12));
+        let all = Splice::all_between(&old, &new);
+        let last = all
+            .iter()
+            .try_fold(old.clone(), |text, one| one.apply(&text));
+        assert_eq!(last.as_ref(), Some(&new), "{old:?}: {all:?}");
+    }
     Ok(())
 }

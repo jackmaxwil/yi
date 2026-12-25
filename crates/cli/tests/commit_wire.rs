@@ -221,6 +221,13 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
     let left = &left["files"][0]["hunks"];
     assert_eq!(left.as_array().map(Vec::len), Some(1), "{left}");
 
+    // Git tells a commit's time in whole seconds: what comes after it in the timeline is a second on.
+    let made: u64 = git_in(&here, &["log", "-1", "--format=%ct"])?
+        .trim()
+        .parse()?;
+    while std::time::UNIX_EPOCH.elapsed()?.as_secs() <= made {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let back = json!({"path": FILE, "id": left[0]});
     phone.ask("back", "_yi/revert_hunk", &back)?;
     assert_eq!(std::fs::read_to_string(here.join(FILE))?, inside);
