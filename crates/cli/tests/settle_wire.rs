@@ -95,6 +95,17 @@ fn text(at: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
+/// The copy of the project at `root` that its one session works in.
+fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let listed = text(root, &["worktree", "list", "--porcelain"])?;
+    let mut lanes = listed
+        .lines()
+        .filter_map(|line| line.strip_prefix("worktree "));
+    let lane = PathBuf::from(lanes.next_back().ok_or("no worktree")?);
+    assert_ne!(lane.canonicalize()?, root.canonicalize()?, "{listed}");
+    Ok(lane)
+}
+
 /// Dies with a merge that clashes leaving the project folder half merged, or with no way from
 /// there to main in the session's copy and then the session's work in the project.
 #[test]
@@ -116,12 +127,7 @@ fn a_merge_that_clashes_is_settled_in_the_sessions_copy() -> TestResult {
     let _daemon = crate::reaped::Reaped(daemon);
     let mut mac = App::join(&socket, &root)?;
     mac.ask("open", "_yi/draft", json!({"do": "open"}))?;
-    let listed = text(&root, &["worktree", "list", "--porcelain"])?;
-    let mut lanes = listed
-        .lines()
-        .filter_map(|line| line.strip_prefix("worktree "));
-    let lane = PathBuf::from(lanes.next_back().ok_or("no worktree")?);
-    assert_ne!(lane.canonicalize()?, root.canonicalize()?, "{listed}");
+    let lane = lane(&root)?;
     std::fs::write(lane.join(FILE), mine())?;
     commit(&lane, "The session's work")?;
     std::fs::write(root.join(FILE), theirs())?;
@@ -157,5 +163,62 @@ fn a_merge_that_clashes_is_settled_in_the_sessions_copy() -> TestResult {
     let merged = mac.verb("merged", "_yi/merge", json!({"dry": false}))?;
     assert!(merged["result"].get("refused").is_none(), "{merged}");
     assert_eq!(std::fs::read_to_string(root.join(FILE))?, settled);
+    Ok(())
+}
+
+/// Dies with a worker swapped out under a merge, or with a git that outlived its worker run beside
+/// a second one, or with no way to end it from the app that asks next.
+#[test]
+fn a_merge_outlives_its_worker_and_is_ended_from_another() -> TestResult {
+    let dir = Scratch::new("yi-merge-wire")?;
+    let home = dir.home()?;
+    let [root, began] = ["repo", "began"].map(|name| dir.join(name));
+    std::fs::create_dir_all(&root)?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let commit = |at: &Path| -> TestResult {
+        git_in(at, &["add", "."])?;
+        git_in(at, &[&who[..], &["commit", "-qm", "Work"]].concat())?;
+        Ok(())
+    };
+    git_in(&root, &["init", "-q", "-b", "main"])?;
+    std::fs::write(root.join(".gitattributes"), "*.big filter=slow\n")?;
+    std::fs::write(root.join(".gitignore"), "sessions/\n")?;
+    commit(&root)?;
+    let hang = format!("touch '{}'; sleep 600; cat", began.display());
+    git_in(&root, &["config", "filter.slow.smudge", &hang])?;
+    git_in(&root, &["config", "filter.slow.clean", "cat"])?;
+    let faux = ["--model", "faux/faux-1"];
+    let command = crate::yi_bin::yi_command(&home);
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &faux)?;
+    let session = crate::acp_protocol::new_faux_session(&mut client, &root)?;
+    let look = json!({"sessionId": session, "dry": true});
+    client.request("l", "_yi/merge", look)?;
+    let lane = lane(&root)?;
+    std::fs::write(lane.join("日.big"), "x\n")?;
+    commit(&lane)?;
+    let asked = json!({"sessionId": session, "dry": false});
+    client.send(&json!({"jsonrpc": "2.0", "id": "m", "method": "_yi/merge", "params": asked}))?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !began.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(began.exists(), "the merge did not begin");
+    let swap = client.request("w", "_yi/prepare_replace", json!({}))?;
+    let swap = swap.last().ok_or("no answer")?;
+    assert_eq!(swap["result"]["prepared"], false, "{swap}");
+    let why = swap["result"]["blockers"].to_string();
+    assert!(why.contains("a merge is running"), "{swap}");
+    drop(client);
+
+    let merge = |stop: bool| {
+        let asked = yi_types::lane::MergeParams { dry: stop, stop };
+        yi_runtime::environment::merge(&home, &lane, &asked)
+    };
+    let second = merge(false);
+    let stopped = merge(true);
+    assert!(second.running, "{second:?}");
+    let said = stopped.said.as_deref();
+    assert_eq!(said, Some("Stopped. Nothing was changed."));
+    assert_eq!(text(&root, &["status", "--porcelain"])?, "");
     Ok(())
 }

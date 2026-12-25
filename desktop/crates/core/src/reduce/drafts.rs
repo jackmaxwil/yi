@@ -55,7 +55,7 @@ pub enum DraftMsg {
     /// The branch a thread's checkout began from, brought into it.
     Bring(ThreadId, BringAsk),
     /// The work in a thread's checkout, merged into its project folder.
-    Merge(ThreadId),
+    Merge(ThreadId, MergeAsk),
     /// The time is now this: what is due is sent. A window's poll sends it, as
     /// [`Wire::drafts_due`] asks.
     Now(Millis),
@@ -226,7 +226,9 @@ impl Wire {
                 self.bring(thread, ask);
                 return self.send_settles(self.seen, out);
             }
-            DraftMsg::Merge(thread) => return self.merge_home(&thread, out),
+            DraftMsg::Merge(thread, ask) => {
+                return self.merge_home(&thread, ask, self.seen, out);
+            }
             DraftMsg::Now(now) => {
                 let now = self.clock(now);
                 return self.send_drafts(now, out);
@@ -416,12 +418,20 @@ impl Wire {
         {
             self.look_bring(id);
         }
+        let asks = |(id, merge): (&ThreadId, &Merge)| {
+            let asks = merge.lost && merge.out.is_none() && merge.stands.is_none();
+            (asks && thread.is_none_or(|thread| thread == id)).then(|| id.clone())
+        };
+        let lost: Vec<ThreadId> = self.merges.iter().filter_map(asks).collect();
+        for id in lost {
+            self.merge_home(&id, MergeAsk::Look, at, out);
+        }
         self.send_drafts(at, out);
     }
 }
 
 mod settle;
-pub use settle::{Bring, Brings, Merge, Merges, SettleAct};
+pub use settle::{Bring, Brings, Merge, MergeAsk, Merges, SettleAct};
 
 /// The clashes of a file as every app draws them.
 pub mod clashes {

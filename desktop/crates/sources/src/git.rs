@@ -2,7 +2,6 @@
 
 pub mod commits;
 mod host;
-mod merge;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -159,7 +158,6 @@ fn publish(
 ) -> Result<(), Closed> {
     match snapshot(root) {
         Ok(mut rows) => {
-            rows.extend(merge::row(root, rows.first()));
             if let Some((listed, more)) = commits::log(root, commits.pages) {
                 rows.extend(commits.rows(&listed, more));
             }
@@ -693,8 +691,18 @@ mod tests {
             (Some("M"), Some("12"))
         );
         assert_eq!(change(&rows, "by.rs")?.words("status"), Some("A"));
-        let base = rows.first().and_then(|repo| repo.words("base"));
-        assert_eq!(base, Some("main"));
+        let cell = |at: &Path, name: &str| -> Result<Option<String>, Box<dyn Error>> {
+            let rows = snapshot(at)?;
+            let cell = rows.first().and_then(|repo| repo.words(name));
+            Ok(cell.map(str::to_owned))
+        };
+        assert_eq!(cell(&lane, "base")?.as_deref(), Some("main"));
+        // Main is offered to a checkout once it has a commit that lacks, never to itself.
+        assert_eq!(cell(&lane, "moved")?.as_deref(), Some("0"));
+        std::fs::write(at.join("a.rs"), "h\n")?;
+        sh(&at, &commit)?;
+        assert_eq!(cell(&lane, "moved")?.as_deref(), Some("1"));
+        assert_eq!(cell(&at, "moved")?.as_deref(), Some("0"), "main itself");
         Ok(())
     }
 

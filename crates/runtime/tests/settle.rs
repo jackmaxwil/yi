@@ -12,6 +12,7 @@ use yi_types::settle::{
 
 use crate::git_lane::git;
 use crate::scratch::Scratch;
+use crate::settle_writes::merge;
 
 pub(crate) type TestResult = Result<(), Box<dyn Error>>;
 
@@ -581,12 +582,12 @@ impl Repo {
 fn a_merge_that_would_clash_never_touches_the_project_folder() -> TestResult {
     let repo = Repo::new()?;
     let before = repo.seen(&repo.project)?;
-    for dry in [true, false] {
-        let merged = yi_runtime::environment::merge(&repo.lane, dry);
-        assert_eq!(merged.clashes, [FILE], "dry={dry}");
+    for ask in ["look", "merge"] {
+        let merged = merge(&repo, ask);
+        assert_eq!(merged.clashes, [FILE], "{ask}");
         let why = merged.refused.ok_or("not refused")?;
         assert!(why.contains("nothing was merged"), "{why}");
-        assert_eq!(repo.seen(&repo.project)?, before, "dry={dry}");
+        assert_eq!(repo.seen(&repo.project)?, before, "{ask}");
     }
     Ok(())
 }
@@ -639,7 +640,7 @@ fn main_is_brought_into_the_sessions_copy_once_settled() -> TestResult {
     );
     assert_eq!(repo.seen(&repo.project)?, project);
     assert_eq!(std::fs::read_dir(drafts_dir(&repo.home))?.count(), 0);
-    let merged = yi_runtime::environment::merge(&repo.lane, false);
+    let merged = merge(&repo, "merge");
     assert!(
         merged
             .said

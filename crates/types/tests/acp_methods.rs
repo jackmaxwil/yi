@@ -47,7 +47,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 35);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 36);
     Ok(())
 }
 
@@ -142,8 +142,12 @@ fn a_recorded_settle_and_merge_read_as_they_were_written() -> Result<(), Box<dyn
         assert_eq!(&serde_json::to_value(typed)?, params);
     }
     let merge = frames("merge-v1.jsonl")?;
-    let asked: MergeParams = serde_json::from_value(merge[0]["params"].clone())?;
-    assert!(!asked.dry);
+    for params in merge.iter().filter_map(|frame| frame.get("params")) {
+        let typed: MergeParams = serde_json::from_value(params.clone())?;
+        let mut typed = serde_json::to_value(typed)?;
+        typed["sessionId"] = params["sessionId"].clone();
+        assert_eq!(&typed, params);
+    }
     let results = merge.iter().filter_map(|frame| frame.get("result"));
     let results = results.map(|result| {
         let typed: MergeResult = serde_json::from_value(result.clone())?;
@@ -152,7 +156,7 @@ fn a_recorded_settle_and_merge_read_as_they_were_written() -> Result<(), Box<dyn
     });
     let results: Vec<MergeResult> = results.collect::<Result<_, serde_json::Error>>()?;
     assert_eq!(results[0].clashes, ["src/limit.rs"]);
-    assert!(results[1].said.is_some());
+    assert!(results[1].said.is_some() && results[2].running);
     Ok(())
 }
 

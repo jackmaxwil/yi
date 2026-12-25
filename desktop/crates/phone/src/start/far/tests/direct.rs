@@ -225,8 +225,8 @@ fn an_untracked_file_the_host_sends_as_a_patch_is_a_change_row() -> Check {
     Ok(())
 }
 
-/// Dies when the phone puts a hunk back on its own, or when its merge row is not the host's dry
-/// plan.
+/// Dies when the phone puts a hunk back on its own, or offers no merge with a host that cannot
+/// bring main in.
 #[test]
 fn a_hunk_goes_back_and_a_checkout_plans_its_merge_by_the_hosts_verbs() -> Check {
     let at = changes_project("verbs")?;
@@ -256,34 +256,9 @@ fn a_hunk_goes_back_and_a_checkout_plans_its_merge_by_the_hosts_verbs() -> Check
         .ok_or("the host's revert was not asked")?;
     assert_eq!(revert["params"]["path"], Value::from("src/main.rs"));
     assert_eq!(revert["params"]["hunk"], Value::from(hunk));
-    let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
-    assert_eq!(merge.words("base"), Some("main"));
-    assert_eq!(merge.words("branch"), Some("yi/0f3e"));
-    Ok(())
-}
-
-/// Dies with a merge that would clash offered on the phone as one that can be made, or refused
-/// without a word.
-#[test]
-fn a_merge_that_would_clash_is_refused_in_the_hosts_words() -> Check {
-    let at = changes_project("clash")?;
-    let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
-    let why = "main and this chat changed the same lines in 1 file, so nothing was merged.";
-    let told = json!({"plan": plan, "refused": why, "clashes": ["src/日本.rs"]});
-    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?.with(
-        "_yi/merge",
-        json!({"dry": true}),
-        told,
-    );
-    let mut joined = joined(&host)?;
-    let (tx, rx) = sync_channel(8);
-    tx.send(SourceCmd::Root(at))?;
-    drop(tx);
-    changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
-    joined.inbox.drain(&mut joined.model);
-    let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
-    assert_eq!(merge.words("base"), Some("main"), "its button shows");
-    assert_eq!(merge.words("refused"), Some(why));
+    let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
+    let named = (repo.words("base").is_some(), repo.words("branch"));
+    assert_eq!(named, (true, Some("yi/0f3e")), "an older host's checkout");
     Ok(())
 }
 
@@ -312,6 +287,11 @@ fn the_phone_says_the_base_moved_only_when_the_host_does() -> Check {
         joined.inbox.drain(&mut joined.model);
         let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
         assert_eq!(repo.words("moved"), moved);
+        assert_eq!(
+            repo.words("branch"),
+            Some("yi/0f3e"),
+            "its merge is offered"
+        );
     }
     Ok(())
 }

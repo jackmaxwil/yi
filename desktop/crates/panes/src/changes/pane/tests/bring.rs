@@ -147,6 +147,18 @@ fn a_settled_merge_is_finished_and_an_open_one_stopped_by_two_presses() -> Resul
     Ok(())
 }
 
+/// Dies with a finish that hangs and no way to end it, or one that takes the answers with it.
+#[test]
+fn a_finish_under_way_is_stopped_by_one_press() -> Result<(), Box<dyn Error>> {
+    let (mut rt, sent) = over(1, |_| {})?;
+    click(&mut rt, "Bring main in")?;
+    rt.frame(0.016);
+    assert!(says(&rt, "Working…"));
+    click(&mut rt, "Stop")?;
+    assert_eq!(asked(&sent), ["finish", "stop"]);
+    Ok(())
+}
+
 /// Dies with a merge that could not be made said to nobody, or said for ever.
 #[test]
 fn what_an_ask_came_to_is_said_until_it_is_read() -> Result<(), Box<dyn Error>> {
@@ -168,5 +180,14 @@ fn what_an_ask_came_to_is_said_until_it_is_read() -> Result<(), Box<dyn Error>> 
     click(&mut rt, "OK")?;
     rt.frame(0.016);
     assert!(!says(&rt, "not committed yet"));
+    let back = "To take out only these: `git -C '/w' stash push`.";
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let bring = hub.model.wire.brings.values_mut().next();
+        bring.ok_or("no merge")?.said = Some(back.to_owned());
+    }
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(says(&rt, back), "a command with other quotes does not run");
     Ok(())
 }

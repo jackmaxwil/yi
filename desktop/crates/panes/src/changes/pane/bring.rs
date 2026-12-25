@@ -51,18 +51,8 @@ fn look(key: &str, thread: &ThreadId, table: Option<&Table>) -> Option<El> {
     let repo = table?.find(&RowId::new("repo"))?;
     repo.words("moved").filter(|moved| *moved != "0")?;
     let mut at = DefaultHasher::new();
-    for name in ["repo", "merge"] {
-        let row = table.and_then(|table| table.find(&RowId::new(name)));
-        for cell in [
-            "branch",
-            "commit",
-            "moved",
-            "commits",
-            "uncommitted",
-            "done",
-        ] {
-            row.and_then(|row| row.words(cell)).hash(&mut at);
-        }
+    for cell in ["branch", "commit", "moved"] {
+        repo.words(cell).hash(&mut at);
     }
     let name = format!("{key}.bring.{}.{}.ask", thread.as_str(), at.finish());
     let look = DraftMsg::Bring(thread.clone(), BringAsk::Look);
@@ -109,8 +99,13 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
             .flex_wrap()
     };
     let said = |words: &str, ink| {
-        let words = text(words.replace('\'', "’")).font(META).color(colour(ink));
-        words.wrap().min_w(0.0).shrink()
+        // A command to copy keeps the quotes it is run with.
+        let words = match words.contains('`') {
+            true => words.to_owned(),
+            false => words.replace('\'', "’"),
+        };
+        let words = text(words).font(META).color(colour(ink));
+        words.wrap_anywhere().min_w(0.0).shrink().selectable(true)
     };
     let does = |part: &str, words: &str, kind, go: fn(&mut Win, PaneId, &ThreadId)| {
         let thread = thread.id.clone();
@@ -143,7 +138,13 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
     };
     let head = line().child(said(&words, tokens.fg)).child(spacer());
     if bring.busy() {
-        return Some(list.child(head.child(said("Working…", tokens.faint))));
+        let stop = bring.finishing().then(|| {
+            does("halt", "Stop", Button::Ghost, |win, _, thread| {
+                tell(win, thread, BringAsk::Stop);
+            })
+        });
+        let head = head.child(said("Working…", tokens.faint)).children(stop);
+        return Some(list.child(head));
     }
     if !stands.active {
         let name = format!("Bring {} in", stands.from);

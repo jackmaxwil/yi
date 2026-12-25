@@ -433,3 +433,52 @@ fn a_merge_asked_for_as_the_connection_drops_is_looked_at_again() -> TestResult 
     row(&desk.rows()?, "1 left before main can come in")?;
     Ok(())
 }
+
+/// Dies with no way out while git writes the session's copy, a stop that takes the answers, or
+/// the command that puts back what git left cut off, or gone at the next look.
+#[test]
+fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
+    let mut desk = parted(&[FILE.to_owned()])?;
+    desk.play("type b")?;
+    desk.rest()?;
+    let pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
+    desk.play("type b")?;
+    desk.rest()?;
+    desk.play("type 1")?;
+    desk.rest()?;
+    focus(&mut desk, pane)?;
+    desk.held = true;
+    desk.play("type b")?;
+    desk.rest()?;
+    row(
+        &review(&mut desk)?,
+        "main is coming in · B stop, answers kept",
+    )?;
+    desk.play("type B")?;
+    desk.rest()?;
+    let asks: Vec<Value> = desk.asks.drain(..).collect();
+    let does: Vec<_> = asks
+        .iter()
+        .map(|ask| ask["params"]["do"].as_str())
+        .collect();
+    assert_eq!(does, [Some("finish"), Some("stop")]);
+    let back = "git stopped part way. To take out only these: `git -C '/日本' stash push --all`.";
+    let home = desk.dir.join("home");
+    let mut stands = json!(yi_runtime::draft::bring(
+        &home,
+        &desk.root(),
+        BringAsk::Look
+    )?);
+    stands["said"] = json!(back);
+    for ask in asks.iter().rev() {
+        desk.reply(ask, json!({"result": stands}));
+    }
+    desk.held = false;
+    desk.stir()?;
+    desk.rest()?;
+    let rows = review(&mut desk)?;
+    row(&rows, "main is settled · b finish · B stop")?;
+    let one = |text: &str| text.split_whitespace().collect::<String>();
+    assert!(one(&rows.concat()).contains(&one(back)), "{rows:#?}");
+    Ok(())
+}

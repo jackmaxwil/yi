@@ -13,7 +13,7 @@ use yi_types::settle_screen::{CHAT_FULL, Clashes, NOT_BY_LINE, Whose};
 
 use super::{Draft, DraftId, UNKNOWN, When};
 use crate::ids::{Millis, ThreadId};
-use crate::reduce::state::{Link, Wire};
+use crate::reduce::state::{Asked, Link, Wire};
 use crate::wire::frame::Refusal;
 use crate::wire::request::{MERGE, Request};
 
@@ -38,12 +38,37 @@ pub enum SettleAct {
     },
 }
 
+/// What a `_yi/merge` is sent for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeAsk {
+    /// What it would take, or why it cannot be made.
+    Look,
+    Go,
+    Stop,
+}
+
+impl MergeAsk {
+    pub(crate) fn of(params: &Value) -> Self {
+        let is = |name: &str| params.get(name).and_then(Value::as_bool) == Some(true);
+        match (is("stop"), is("dry")) {
+            (true, _) => Self::Stop,
+            (false, true) => Self::Look,
+            (false, false) => Self::Go,
+        }
+    }
+}
+
 /// The work in a thread's checkout going into its project folder: `_yi/merge`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Merge {
-    pub out: bool,
-    /// What the last one came to.
+    /// The ask that is out; a stop of a merge that is out itself is not.
+    pub out: Option<MergeAsk>,
+    /// What the host last answered.
+    pub stands: Option<MergeResult>,
+    /// What there is to say of it; none while it is only asked whether to merge.
     pub said: Option<String>,
+    /// The answer to a merge was lost, so `stands` is asked after it.
+    pub lost: bool,
 }
 
 pub type Merges = BTreeMap<ThreadId, Merge>;
@@ -57,7 +82,7 @@ pub struct Bring {
     /// What the last ask came to.
     pub said: Option<String>,
     due: Option<BringAsk>,
-    out: bool,
+    out: Option<BringAsk>,
 }
 
 impl Bring {
@@ -67,7 +92,12 @@ impl Bring {
 
     /// Whether an ask of the person's waits or is out.
     pub fn busy(&self) -> bool {
-        self.asked && (self.out || self.due.is_some())
+        self.asked && (self.out.is_some() || self.due.is_some())
+    }
+
+    /// Whether git may be writing the checkout's folder, which a stop ends.
+    pub fn finishing(&self) -> bool {
+        self.out == Some(BringAsk::Finish)
     }
 }
 
@@ -78,7 +108,8 @@ fn why(refusal: &Refusal, older: String) -> String {
     match refusal {
         Refusal::Server { code: UNKNOWN, .. } => older,
         Refusal::Server { message, .. } => message.clone(),
-        Refusal::Lost | Refusal::Unsent | Refusal::TimedOut => "The connection was lost.".into(),
+        Refusal::TimedOut => "Yi has not answered yet, and may still be at it.".into(),
+        Refusal::Lost | Refusal::Unsent => "The connection was lost.".into(),
     }
 }
 
@@ -158,10 +189,11 @@ impl Wire {
             asks.extend(params.map(|params| (SETTLE_METHOD, serde_json::to_value(params))));
         }
         for (thread, bring) in &mut self.brings {
-            let Some(ask) = bring.due.take_if(|_| !bring.out) else {
+            let free = bring.out.is_none();
+            let Some(ask) = (bring.due).take_if(|ask| free || *ask == BringAsk::Stop) else {
                 continue;
             };
-            bring.out = true;
+            bring.out = Some(ask.clone());
             let session_id = thread.as_str().to_owned();
             let params = BringParams { session_id, ask };
             asks.push((BRING_METHOD, serde_json::to_value(params)));
@@ -219,44 +251,102 @@ impl Wire {
     }
 
     /// The thread's work goes into its project folder, by the host's own git.
-    pub(super) fn merge_home(&mut self, thread: &ThreadId, out: &mut Vec<Request>) {
+    pub(super) fn merge_home(
+        &mut self,
+        thread: &ThreadId,
+        ask: MergeAsk,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
         let up = matches!(self.link, Link::Up { .. });
         let merge = self.merges.entry(thread.clone()).or_default();
-        if merge.out {
+        let stops = ask == MergeAsk::Stop && merge.out == Some(MergeAsk::Go);
+        if merge.out.is_some() && !stops {
             return;
         }
-        merge.out = up;
-        merge.said = (!up).then(|| "Yi is not connected, so nothing was merged.".to_owned());
-        if up {
-            let params = json!({"sessionId": thread.as_str(), "dry": false});
-            self.call(MERGE, params, self.seen, out);
+        let nothing = "Yi is not connected, so nothing was merged.";
+        merge.said = match (up, stops) {
+            (false, _) => (!merge.lost).then(|| nothing.to_owned()),
+            (true, true) => Some("Stopping…".to_owned()),
+            (true, false) => None,
+        };
+        if !up {
+            return;
+        }
+        if !stops {
+            merge.out = Some(ask);
+        }
+        merge.lost &= ask == MergeAsk::Look;
+        let mut params = json!({"sessionId": thread.as_str(), "dry": ask != MergeAsk::Go});
+        if ask == MergeAsk::Stop {
+            params["stop"] = json!(true);
+        }
+        self.call(MERGE, params, at, out);
+    }
+
+    pub(crate) fn merged(
+        &mut self,
+        thread: &ThreadId,
+        ask: MergeAsk,
+        answer: Result<Value, &Refusal>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let merge = self.merges.entry(thread.clone()).or_default();
+        let mine = merge.out == Some(ask);
+        self.changed |= ask != MergeAsk::Look;
+        let lost = matches!(answer, Err(Refusal::Lost | Refusal::TimedOut));
+        if mine && lost && ask == MergeAsk::Go {
+            // The host goes on without this app, so what came of it is asked.
+            *merge = Merge {
+                lost: true,
+                ..Merge::default()
+            };
+            return self.merge_home(thread, MergeAsk::Look, at, out);
+        }
+        let older = format!("Yi on {host} is older than this app: update it there to merge");
+        let result = answer
+            .map_err(|refusal| why(refusal, older))
+            .and_then(|result| {
+                serde_json::from_value::<Option<MergeResult>>(result)
+                    .map_err(|why| format!("the server's answer did not read: {why}"))
+            });
+        if !mine {
+            // The merge that a stop was for says itself what came of it.
+            let older = matches!(&result, Ok(Some(result)) if result.said.is_none());
+            if older && merge.out == Some(MergeAsk::Go) {
+                merge.said = Some(format!(
+                    "Yi on {host} is older than this app and cannot stop a merge. Still merging…"
+                ));
+            }
+            return;
+        }
+        merge.out = None;
+        (merge.stands, merge.said) = match result {
+            Ok(Some(result)) => {
+                let said = result.said.clone().or_else(|| result.refused.clone());
+                (Some(result), said)
+            }
+            Ok(None) => (None, None),
+            Err(why) => (None, Some(why)),
+        };
+        let asks = merge.stands.as_ref().is_some_and(|it| it.plan.is_some());
+        if !asks && merge.said.is_none() {
+            merge.said = Some("The merge ended without a word.".to_owned());
         }
     }
 
-    pub(crate) fn merged(&mut self, thread: &ThreadId, answer: Result<Value, &Refusal>) {
-        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
-        let said = match answer {
-            Ok(result) => match serde_json::from_value::<Option<MergeResult>>(result) {
-                Ok(Some(result)) => result.said.or(result.refused),
-                Ok(None) => None,
-                Err(why) => Some(format!("the server's answer did not read: {why}")),
-            },
-            // The host goes on without this app, so what came of it is not known here.
-            Err(Refusal::Lost | Refusal::TimedOut) => Some(
-                "The connection was lost. The merge may still have been made: see below whether it is still offered.".to_owned(),
-            ),
-            Err(refusal) => Some(why(
-                refusal,
-                format!("Yi on {host} is older than this app: update it there to merge"),
-            )),
-        };
-        let said = said.unwrap_or_else(|| "The merge ended without a word.".to_owned());
-        let merge = self.merges.entry(thread.clone()).or_default();
-        *merge = Merge {
-            out: false,
-            said: Some(said),
-        };
-        self.changed = true;
+    /// The server of `thread` started over: what was asked of the last one is not answered, and a
+    /// git it began may still be at it.
+    pub(crate) fn lose_merges(&mut self, thread: &ThreadId, at: Millis, out: &mut Vec<Request>) {
+        let lost = self.pending.iter().filter(|(_, pending)| {
+            matches!(&pending.asked, Asked::Merge(of, _) | Asked::Bring(of) if of == thread)
+        });
+        let lost: Vec<_> = lost.map(|(id, _)| id.clone()).collect();
+        for id in lost {
+            self.settle(&id, Err(Refusal::Lost), at, out);
+        }
     }
 
     /// Only a look is made for no person.
@@ -278,7 +368,11 @@ impl Wire {
     ) {
         let host = self.host.as_deref().unwrap_or("this computer").to_owned();
         let bring = self.brings.entry(thread.clone()).or_default();
-        bring.out = false;
+        // A look that is lost is not asked again, or a silent server would be asked for good.
+        let was = bring.out.take().filter(|ask| *ask != BringAsk::Look);
+        if let (Some(_), Err(Refusal::Lost | Refusal::TimedOut)) = (was, &answer) {
+            bring.due.get_or_insert(BringAsk::Look);
+        }
         let older =
             format!("Yi on {host} is older than this app: update it there to bring main in");
         let read = answer

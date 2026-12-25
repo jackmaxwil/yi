@@ -1,5 +1,5 @@
 //! What an independent review of settling found by trying to break it: renames, links, broken
-//! text, twins, a person's git settings, and git ended half way.
+//! text, twins and a person's git settings.
 use std::path::{Path, PathBuf};
 
 use yi_runtime::draft::{answer, bring, drafts_dir};
@@ -9,17 +9,18 @@ use yi_types::settle::{BringAsk, SettleAsk, Side, WHOLE, left, text_of};
 use crate::git_lane::git;
 use crate::scratch::Scratch;
 use crate::settle::{Desk, Repo, TestResult, clashes, first, pick, type_into};
+use crate::settle_writes::merge;
 
-const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n日\n";
+pub(crate) const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n日\n";
 const START: SettleAsk = SettleAsk::Start { again: false };
 
-fn put(at: &Path, name: &str, text: impl AsRef<[u8]>) -> TestResult {
+pub(crate) fn put(at: &Path, name: &str, text: impl AsRef<[u8]>) -> TestResult {
     let file = at.join(name);
     std::fs::create_dir_all(file.parent().ok_or("no folder")?)?;
     Ok(std::fs::write(file, text)?)
 }
 
-fn five(text: &str) -> String {
+pub(crate) fn five(text: &str) -> String {
     TEN.replace("5\n", &format!("{text}\n"))
 }
 
@@ -105,37 +106,6 @@ fn a_file_one_side_renamed_is_settled_by_line() -> TestResult {
     Ok(())
 }
 
-/// Dies with a mark of git's that neither side's text has committed, or a file that is about them
-/// no longer mergeable.
-#[test]
-fn a_mark_nobody_had_is_never_committed() -> TestResult {
-    let repo = clashing()?;
-    repo.bring(BringAsk::Start)?;
-    let id = first(&repo.settle("f", START)?)?;
-    let marked = "<<<<<<< ours\nmine\n=======\nmain\n>>>>>>> main\n";
-    repo.settle("f", pick(&id, Side::Own, Some(marked)))?;
-    let refused = repo.bring(BringAsk::Finish)?;
-    let said = refused.said.unwrap_or_default();
-    assert!(
-        refused.active && said.contains("on line 5: <<<<<<< ours."),
-        "{said}"
-    );
-    assert_eq!(std::fs::read_to_string(repo.lane.join("f"))?, five("mine"));
-
-    let about = |line: &str| format!("a\n<<<<<<< HEAD\n{line}\n>>>>>>> b\n");
-    let repo = Repo::of(
-        |at| put(at, "f", about("x")),
-        |at| put(at, "f", about("mine")),
-        |at| put(at, "f", about("main")),
-    )?;
-    repo.bring(BringAsk::Start)?;
-    repo.all("f", &Side::Theirs)?;
-    let done = repo.bring(BringAsk::Finish)?;
-    assert!(!done.active, "{done:?}");
-    assert_eq!(std::fs::read_to_string(repo.lane.join("f"))?, about("main"));
-    Ok(())
-}
-
 fn twins() -> Result<Desk, Box<dyn std::error::Error>> {
     let was = "x\n1\n2\n3\n4\n5\nx\n";
     Desk::clash(was, &was.replace('x', "mine"), &was.replace('x', "theirs"))
@@ -181,68 +151,10 @@ fn a_merge_of_the_persons_own_is_left_alone() -> TestResult {
     git(at, &["switch", "-q", "main"])?;
     git(at, &["merge", "-q", "--no-commit", "-s", "ours", "side"])?;
     let begun = std::fs::read(at.join(".git/MERGE_HEAD"))?;
-    let merged = yi_runtime::environment::merge(&repo.lane, false);
+    let merged = merge(&repo, "merge");
     let why = merged.refused.ok_or("not refused")?;
     assert!(why.contains("a merge of its own under way"), "{why}");
     assert_eq!(std::fs::read(at.join(".git/MERGE_HEAD"))?, begun);
-    Ok(())
-}
-
-/// Nine files main lacks, each run through `smudge` as git writes it to the project folder.
-fn filtered(smudge: &str) -> Result<Repo, Box<dyn std::error::Error>> {
-    let repo = Repo::of(
-        |at| put(at, "f", TEN),
-        |at| {
-            put(at, ".gitattributes", "*.big filter=slow\n")?;
-            (0..9).try_for_each(|n| put(at, &format!("{n}.big"), "x\n"))
-        },
-        |at| put(at, "h", "main\n"),
-    )?;
-    git(&repo.project, &["config", "filter.slow.smudge", smudge])?;
-    git(&repo.project, &["config", "filter.slow.clean", "cat"])?;
-    Ok(repo)
-}
-
-/// Dies with a merge ended by a clock as it writes the project folder: it had five seconds.
-#[test]
-fn a_slow_merge_is_waited_for() -> TestResult {
-    let repo = filtered("case %f in 4.big) sleep 6;; esac; cat")?;
-    let merged = yi_runtime::environment::merge(&repo.lane, false);
-    let said = merged.said.unwrap_or_default();
-    assert!(said.starts_with("Merged yi/0f3e"), "{said}");
-    assert_eq!(git(&repo.project, &["status", "--porcelain"])?.trim(), "");
-    Ok(())
-}
-
-/// Dies with a project folder left half written and said to be as it was, or a way to put it back
-/// that does not.
-#[test]
-fn a_merge_that_dies_half_way_says_so_and_is_put_back_as_it_says() -> TestResult {
-    let repo = filtered("case %f in 4.big) kill -9 $PPID;; esac; cat")?;
-    let at = &repo.project;
-    let seen = || -> Result<[String; 2], Box<dyn std::error::Error>> {
-        Ok([
-            git(at, &["rev-parse", "HEAD"])?,
-            git(at, &["status", "--porcelain"])?,
-        ])
-    };
-    let before = seen()?;
-    let merged = yi_runtime::environment::merge(&repo.lane, false);
-    let said = merged.said.unwrap_or_default();
-    assert!(!said.contains("Nothing was changed"), "{said}");
-    assert!(said.contains("may hold half of it"), "{said}");
-    assert!(at.join("0.big").exists(), "the case is not the one meant");
-    let lock = at.join(".git/index.lock");
-    if lock.exists() {
-        assert!(
-            said.contains("index.lock behind: delete it first"),
-            "{said}"
-        );
-        std::fs::remove_file(lock)?;
-    }
-    assert!(said.contains("run `git stash -u` in "), "{said}");
-    git(at, &["stash", "-u"])?;
-    assert_eq!(seen()?, before);
     Ok(())
 }
 

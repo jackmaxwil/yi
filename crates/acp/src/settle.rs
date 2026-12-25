@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use yi_types::lane::{MERGE_METHOD, MergeParams};
-use yi_types::settle::{BRING_METHOD, BringParams, SETTLE_METHOD, SettleParams};
+use yi_types::settle::{BRING_METHOD, BringAsk, BringParams, SETTLE_METHOD, SettleParams};
 
 use crate::draft::{look, tell};
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
@@ -44,13 +44,16 @@ impl AcpState {
     }
 
     /// Answers `request` with what `work` returns, then runs `after` on its own thread's time.
+    /// This worker is not replaced while `writes` is unanswered.
     fn away(
         &self,
         request: Value,
+        writes: bool,
         work: impl FnOnce() -> Result<Value, String> + Send + 'static,
         after: impl FnOnce() + Send + 'static,
     ) {
         let sink = Arc::clone(&self.sink);
+        let merging = writes.then(|| Arc::clone(&self.merging));
         tokio::spawn(async move {
             let answer = match tokio::task::spawn_blocking(work).await {
                 Ok(Ok(done)) => Ok(done),
@@ -58,6 +61,7 @@ impl AcpState {
                 Err(error) => Err((INTERNAL_ERROR, format!("the task failed: {error}"))),
             };
             crate::respond(&sink, request, answer);
+            drop(merging);
             let _told_again_in_a_second = tokio::task::spawn_blocking(after).await;
         });
     }
@@ -84,7 +88,7 @@ impl AcpState {
             }
             Ok(json(serde_json::to_value(result)))
         };
-        self.away(request, work, || ());
+        self.away(request, false, work, || ());
         None
     }
 
@@ -98,12 +102,12 @@ impl AcpState {
             Err(error) => return refused(BRING_METHOD, &error),
         };
         let (home, sink) = (self.home.clone(), Arc::clone(&self.sink));
-        let at = home.clone();
+        let (at, writes) = (home.clone(), asked.ask != BringAsk::Look);
         let work = move || {
             let done = yi_runtime::draft::bring(&at, &root, asked.ask)?;
             Ok(json(serde_json::to_value(done)))
         };
-        self.away(request, work, move || look(&home, &sink));
+        self.away(request, writes, work, move || look(&home, &sink));
         None
     }
 
@@ -116,11 +120,12 @@ impl AcpState {
             Ok(asked) => asked,
             Err(error) => return refused(MERGE_METHOD, &error),
         };
+        let (home, writes) = (self.home.clone(), !asked.dry);
         let work = move || {
-            let done = yi_runtime::environment::merge(&root, asked.dry);
+            let done = yi_runtime::environment::merge(&home, &root, &asked);
             Ok(json(serde_json::to_value(done)))
         };
-        self.away(request, work, || ());
+        self.away(request, writes, work, || ());
         None
     }
 }

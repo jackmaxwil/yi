@@ -339,10 +339,10 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
                 Ok(Some(answer)) => {
                     let mut rows = diff::rows(root, &answer);
-                    if let Some(repo) = rows.first_mut().filter(|_| base_moved(host, &session)) {
-                        *repo = std::mem::replace(repo, Row::new("repo")).text("moved", "1");
+                    if let Some(repo) = rows.first_mut() {
+                        let told = std::mem::replace(repo, Row::new("repo"));
+                        *repo = checkout(host, &session, told);
                     }
-                    rows.extend(merge_row(host, &session));
                     rows.extend(listed(host, &session, &commits));
                     mirror.publish(&out, rows)?;
                 }
@@ -358,37 +358,23 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
     Ok(())
 }
 
-/// Whether the base has commits this checkout's branch lacks, or is being brought into it.
-fn base_moved(host: &Host, session: &ThreadId) -> bool {
-    let answer = host.call(session, BRING_METHOD, json!({"do": "look"}));
-    let stands = answer
-        .ok()
-        .and_then(|told| serde_json::from_value::<BringResult>(told).ok());
-    stands.is_some_and(|stands| {
-        stands.active || (stands.refused.is_none() && !stands.from.is_empty())
-    })
-}
-
-/// What merging this checkout's branch into its project folder would take, from the host's dry
-/// `_yi/merge`: the plan the pane's button reads, or why not.
-fn merge_row(host: &Host, session: &ThreadId) -> Option<Row> {
-    let answer = host.call(session, MERGE, json!({"dry": true})).ok()?;
-    let result = serde_json::from_value::<Option<MergeResult>>(answer).ok()??;
-    let row = Row::new("merge");
-    match (result.plan, result.refused) {
-        (Some(plan), refused) => Some(
-            row.text("branch", plan.branch)
-                .text("base", plan.base)
-                .text("home", plan.home)
-                .text("commits", plan.commits.to_string())
-                .text("files", plan.files.to_string())
-                .text("refused", refused.unwrap_or_default()),
-        ),
-        (None, Some(why)) if !why.contains("is not a Yi checkout's branch") => Some(
-            row.text("refused", why)
-                .text("uncommitted", if result.uncommitted { "1" } else { "0" }),
-        ),
-        _ => None,
+/// The `repo` row with the branch the session works on, and `moved` where its base has commits
+/// that lacks or is being brought into it.
+fn checkout(host: &Host, session: &ThreadId, repo: Row) -> Row {
+    let look = host.call(session, BRING_METHOD, json!({"do": "look"})).ok();
+    let Some(stands) = look.and_then(|told| serde_json::from_value::<BringResult>(told).ok())
+    else {
+        // A host that cannot bring still merges, and names the branch once it is all committed.
+        let plan = host.call(session, MERGE, json!({"dry": true})).ok();
+        let plan = plan.and_then(|told| serde_json::from_value::<Option<MergeResult>>(told).ok());
+        let plan = plan.flatten().and_then(|result| result.plan);
+        return repo.text("branch", plan.map_or_else(String::new, |plan| plan.branch));
+    };
+    let offered = stands.refused.is_none() && !stands.from.is_empty();
+    let repo = repo.text("branch", stands.into);
+    match stands.active || offered {
+        true => repo.text("moved", "1"),
+        false => repo,
     }
 }
 

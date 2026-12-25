@@ -707,6 +707,9 @@ impl AcpState {
         if asking {
             blockers.push("a permission ask is in flight".to_owned());
         }
+        if Arc::strong_count(&self.merging) > 1 {
+            blockers.push("a merge is running".to_owned());
+        }
         blockers
     }
 

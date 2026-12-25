@@ -15,6 +15,7 @@ use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
+use crate::reduce::drafts::MergeAsk;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
@@ -196,6 +197,7 @@ impl Wire {
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
+                    self.lose_merges(&id, at, out);
                     self.look_drafts(Some(&id), at, out);
                 }
                 if self.thread(&id).sync.live() {
@@ -298,10 +300,10 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // A merge that writes a folder has no clock on it; its answer comes when it is done.
+            // A merge that writes a folder has no clock on it; the person has Stop.
             let waits = matches!(
                 pending.asked,
-                Asked::Prompt { .. } | Asked::Bring(_) | Asked::Merge(_)
+                Asked::Prompt { .. } | Asked::Merge(_, MergeAsk::Go)
             );
             late(pending.at) && !waits
         });
@@ -490,7 +492,7 @@ impl Wire {
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
             Asked::Bring(thread) => self.brought(&thread, Ok(result), at, out),
-            Asked::Merge(thread) => self.merged(&thread, Ok(result)),
+            Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -517,7 +519,9 @@ impl Wire {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
             (Asked::Bring(thread), _) => return self.brought(thread, Err(&why), at, out),
-            (Asked::Merge(thread), _) => return self.merged(thread, Err(&why)),
+            (Asked::Merge(thread, ask), _) => {
+                return self.merged(thread, *ask, Err(&why), at, out);
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

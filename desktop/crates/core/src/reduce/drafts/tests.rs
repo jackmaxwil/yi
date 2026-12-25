@@ -4,7 +4,7 @@ use yi_types::draft::hash;
 use yi_types::settle::{BringAsk, Side};
 use yi_types::settle_screen::CHAT_FULL;
 
-use super::{DraftAct, DraftId, DraftMsg, SettleAct};
+use super::{Bring, DraftAct, DraftId, DraftMsg, MergeAsk, SettleAct};
 use crate::feed::SourceCmd;
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
@@ -415,55 +415,134 @@ fn the_question_for_yi_never_replaces_words_that_wait() -> Check {
     Ok(())
 }
 
+fn merge(app: &mut App, ask: MergeAsk) -> Vec<Value> {
+    let ask = DraftMsg::Merge(ThreadId::new("s"), ask);
+    calls(&step(&mut app.0, Msg::Draft(ask)), "_yi/merge")
+}
+
+fn merges(app: &App) -> super::Merge {
+    let merge = app.0.wire.merges.get(&ThreadId::new("s"));
+    merge.cloned().unwrap_or_default()
+}
+
+fn told(app: &mut App, ask: &Value, key: &str, told: Value) -> Vec<Effect> {
+    let mut line = json!({"jsonrpc": "2.0", "id": ask["id"]});
+    line[key] = told;
+    step(&mut app.0, Msg::Wire(WireEvent::Line(line.to_string())))
+}
+
 /// Dies with a merge the app gives up on while the host still writes files, one asked for twice,
-/// a lost answer said to have changed nothing, or an older server's refusal said in its code.
+/// one that cannot be stopped, or an older server's refusal said in its code.
 #[test]
 fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
     let mut app = App(Model::default());
     app.up(1_000)?;
-    let thread = ThreadId::new("s");
-    let merge = |app: &mut App| {
-        let effects = step(&mut app.0, Msg::Draft(DraftMsg::Merge(thread.clone())));
-        calls(&effects, "_yi/merge")
-    };
-    let stands = |app: &App| app.0.wire.merges.get(&thread).cloned().unwrap_or_default();
-    let answer = |app: &mut App, ask: &Value, key: &str, told: Value| {
-        let mut line = json!({"jsonrpc": "2.0", "id": ask["id"]});
-        line[key] = told;
-        step(&mut app.0, Msg::Wire(WireEvent::Line(line.to_string())))
-    };
-    let ask = merge(&mut app);
+    let ask = merge(&mut app, MergeAsk::Look);
+    assert_eq!(ask[0]["params"], json!({"sessionId": "s", "dry": true}));
+    let plan = json!({"branch": "yi/1", "base": "main", "home": "/p", "commits": 1, "files": 1});
+    told(&mut app, &ask[0], "result", json!({"plan": plan}));
+    let ask = merge(&mut app, MergeAsk::Go);
     assert_eq!(ask[0]["params"], json!({"sessionId": "s", "dry": false}));
     let at = Millis(10 * 60_000);
     step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
-    assert!(stands(&app).out && stands(&app).said.is_none());
-    assert!(merge(&mut app).is_empty(), "two at once");
-    let why = "There is a merge going on there.";
-    let refresh = answer(&mut app, &ask[0], "result", json!({"refused": why}));
-    assert_eq!(stands(&app).said.as_deref(), Some(why));
+    assert_eq!(merges(&app).out, Some(MergeAsk::Go));
+    assert_eq!(merges(&app).said, None);
+    assert!(merge(&mut app, MergeAsk::Go).is_empty(), "two at once");
+    let stop = merge(&mut app, MergeAsk::Stop);
+    let params = json!({"sessionId": "s", "dry": true, "stop": true});
+    assert_eq!(stop[0]["params"], params, "an older host only looks");
+    told(&mut app, &stop[0], "result", json!({"plan": plan}));
+    let said = merges(&app).said.unwrap_or_default();
+    assert!(
+        said.contains("cannot stop a merge. Still merging"),
+        "{said}"
+    );
+    let why = "yi/1 was not merged. Nothing was changed.";
+    let refresh = told(&mut app, &ask[0], "result", json!({"said": why}));
+    assert_eq!(merges(&app).said.as_deref(), Some(why));
     let read = |effect: &Effect| matches!(effect, Effect::Source(_, SourceCmd::Refresh));
     assert!(refresh.iter().any(read), "Changes still shows what was");
 
     let older = json!({"code": -32601, "message": "unknown method"});
-    let ask = merge(&mut app);
-    answer(&mut app, &ask[0], "error", older);
+    let ask = merge(&mut app, MergeAsk::Go);
+    told(&mut app, &ask[0], "error", older);
     let said = "Yi on this computer is older than this app: update it there to merge";
-    assert_eq!(stands(&app).said.as_deref(), Some(said));
+    assert_eq!(merges(&app).said.as_deref(), Some(said));
 
-    merge(&mut app);
+    merge(&mut app, MergeAsk::Go);
     let down = WireEvent::Down {
         at: Millis(700_000),
         why: Down::Closed("gone".to_owned()),
     };
     step(&mut app.0, Msg::Wire(down));
-    let said = stands(&app).said.unwrap_or_default();
-    assert!(
-        !stands(&app).out && said.contains("may still have been made"),
-        "{said}"
-    );
-    assert!(merge(&mut app).is_empty());
-    let said = stands(&app).said.unwrap_or_default();
+    let lost = merges(&app);
+    assert!(lost.lost && lost.out.is_none() && lost.said.is_none());
+    let mut app = App(Model::default());
+    assert!(merge(&mut app, MergeAsk::Look).is_empty());
+    let said = merges(&app).said.unwrap_or_default();
     assert_eq!(said, "Yi is not connected, so nothing was merged.");
+    Ok(())
+}
+
+/// Dies with Merge and Bring shut for good since the worker that was asked is gone and answers
+/// nothing, or with what came of them never looked at.
+#[test]
+fn a_replaced_worker_or_a_silent_one_leaves_no_merge_shut() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let bring = |ask| Msg::Draft(DraftMsg::Bring(ThreadId::new("s"), ask));
+    let busy = |app: &App| app.0.wire.brings.get(&thread).is_some_and(Bring::busy);
+    merge(&mut app, MergeAsk::Go);
+    step(&mut app.0, bring(BringAsk::Finish));
+    let swapped = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s",
+        "update": {"sessionUpdate": "_yi/worker_replaced", "binary": "yi", "generation": 2}}});
+    let next = step(&mut app.0, Msg::Wire(WireEvent::Line(swapped.to_string())));
+    let looks = [calls(&next, "_yi/merge"), brings(&next)].concat();
+    assert_eq!(looks.len(), 2, "each is looked at once: {looks:?}");
+    assert_eq!(looks[0]["params"], json!({"sessionId": "s", "dry": true}));
+    assert_eq!(looks[1]["params"]["do"], "look");
+    let why = "A merge is already running in the project folder.";
+    told(
+        &mut app,
+        &looks[0],
+        "result",
+        json!({"refused": why, "running": true}),
+    );
+    let stands = json!({"from": "main", "into": "yi/1", "active": true});
+    told(&mut app, &looks[1], "result", stands.clone());
+    let now = merges(&app);
+    assert!(now.lost && now.out.is_none() && now.stands.is_some_and(|it| it.running));
+    assert!(!busy(&app));
+
+    let stop = merge(&mut app, MergeAsk::Stop);
+    told(
+        &mut app,
+        &stop[0],
+        "result",
+        json!({"said": "Stopped. Nothing was changed."}),
+    );
+    let now = merges(&app);
+    assert_eq!(now.said.as_deref(), Some("Stopped. Nothing was changed."));
+    assert!(!now.lost && now.out.is_none());
+
+    let finish = brings(&step(&mut app.0, bring(BringAsk::Finish)));
+    let stop = brings(&step(&mut app.0, bring(BringAsk::Stop)));
+    assert_eq!(
+        stop[0]["params"]["do"], "stop",
+        "sent while the finish is out"
+    );
+    told(&mut app, &stop[0], "result", stands.clone());
+    told(&mut app, &finish[0], "result", stands);
+    assert!(!busy(&app));
+
+    step(&mut app.0, bring(BringAsk::Finish));
+    let poll = |app: &mut App, at| step(&mut app.0, Msg::Wire(WireEvent::Poll { at: Millis(at) }));
+    assert!(brings(&poll(&mut app, 30_000)).is_empty() && busy(&app));
+    let look = brings(&poll(&mut app, 40_000));
+    assert_eq!(look[0]["params"]["do"], "look");
+    assert!(brings(&poll(&mut app, 80_000)).is_empty(), "asked for good");
+    assert!(!busy(&app));
     Ok(())
 }
 

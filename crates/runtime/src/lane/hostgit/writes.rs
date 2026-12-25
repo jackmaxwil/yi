@@ -1,0 +1,247 @@
+//! The gits that write a folder somebody works in: one at a time for a folder, ended by nobody but
+//! a person, and what one that ended early left there.
+
+use std::collections::HashSet;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use yi_types::text::plural;
+
+use super::{LaneError, PLUMBING_CAP, git};
+
+/// How long a git asked to stop has to take its lock file away before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Files named where a git stopped part way; the list on disk has them all.
+const NAMED: usize = 10;
+
+/// What a git is about to write: the commit it brings in, and each path with whether it is new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Incoming {
+    goal: String,
+    paths: Vec<(bool, String)>,
+}
+
+impl Incoming {
+    pub(crate) fn goal(&self) -> &str {
+        &self.goal
+    }
+
+    /// Kept in the lock file after git's pid, so any host can say what a git was at.
+    fn note(&self) -> String {
+        let paths = self.paths.iter();
+        let paths = paths.map(|(new, path)| format!("\0{}{path}", if *new { 'A' } else { 'M' }));
+        [self.goal.clone()].into_iter().chain(paths).collect()
+    }
+
+    fn read(kept: &str) -> Option<(u32, Self)> {
+        let mut fields = kept.split('\0');
+        let pid = fields.next()?.parse().ok()?;
+        let goal = fields.next()?.to_owned();
+        let path = |field: &str| {
+            let new = field.strip_prefix('A');
+            Some((new.is_some(), new.or(field.strip_prefix('M'))?.to_owned()))
+        };
+        let paths = fields.filter_map(path).collect();
+        Some((pid, Self { goal, paths }))
+    }
+}
+
+/// The right to write the folder `at`, for as long as this or a git run with it lives.
+pub(crate) struct Held {
+    at: PathBuf,
+    file: PathBuf,
+    lock: File,
+}
+
+fn lock_of(home: &Path, at: &Path) -> (PathBuf, PathBuf) {
+    let at = at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
+    let name = yi_types::draft::hash(at.as_os_str().as_encoded_bytes());
+    let dir = crate::draft::drafts_dir(home).with_file_name("merges");
+    (dir.join(name).with_extension("lock"), at)
+}
+
+/// None while another holds the folder. Incident: a second press of Merge ran beside the first,
+/// and its index said that the 400 files the first had just brought in were deleted.
+pub(crate) fn hold(home: &Path, at: &Path) -> Result<Option<Held>, String> {
+    let (file, at) = lock_of(home, at);
+    let lock = yi_session::try_lock_file(&file)
+        .map_err(|error| format!("{} is not reachable: {error}", file.display()))?;
+    let Ok(lock) = lock else { return Ok(None) };
+    // Left by a host that died; a stop would take the pid for this holder's git.
+    lock.set_len(0).map_err(|error| error.to_string())?;
+    Ok(Some(Held { at, file, lock }))
+}
+
+/// Ends the git that writes `at`, whoever began it, and takes the folder; with what that git was
+/// at when there was one.
+pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), String> {
+    let (file, _) = lock_of(home, at);
+    let mut asked: Option<(Instant, Incoming)> = None;
+    loop {
+        if let Some(held) = hold(home, at)? {
+            return Ok((held, asked.map(|(_, was)| was)));
+        }
+        // Invariant: a pid in the file is that of the git that holds the lock.
+        let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        if let Some((pid, was)) = Incoming::read(&kept) {
+            let signal = match &asked {
+                None => Some("TERM"),
+                Some((since, _)) => (since.elapsed() > GRACE).then_some("KILL"),
+            };
+            if let Some(signal) = signal {
+                let _gone_already = yi_tools::group_signal(signal, pid);
+                asked = Some((Instant::now(), was));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn listed(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\0').filter(|field| !field.is_empty())
+}
+
+impl Held {
+    fn git(&self, args: &[&str]) -> Result<String, LaneError> {
+        git(&self.at, args)
+    }
+
+    /// What bringing in `goal`, the two sides of `diff`, writes; or why it would write over
+    /// something git does not keep, which git itself does with a file it is told to ignore.
+    pub(crate) fn incoming(&self, goal: &str, diff: &[&str]) -> Result<Incoming, String> {
+        let failed = |error: LaneError| error.to_string();
+        let names = ["diff", "--name-status", "--no-renames", "-z"];
+        let rows = self.git(&[&names[..], diff].concat()).map_err(failed)?;
+        let changed = self.changed().map_err(failed)?;
+        let mut fields = listed(&rows);
+        let mut paths = Vec::new();
+        while let Some((letter, path)) = fields.next().zip(fields.next()) {
+            paths.push((letter == "A", path.to_owned()));
+        }
+        // In small letters, as a file renamed to other capitals is on disk by both names on a Mac.
+        let tracked = paths.iter().filter(|(new, _)| !new);
+        let tracked: HashSet<String> = tracked.map(|(_, path)| path.to_lowercase()).collect();
+        for (new, path) in &paths {
+            if !new && changed.contains(path) {
+                return Err(format!(
+                    "{path} has changes that are not committed. Commit them first."
+                ));
+            }
+            if let Some(name) = new.then(|| self.in_the_way(path, &tracked)).flatten() {
+                return Err(format!(
+                    "{name} is in {} but not in git, and a file of that name comes in. Move it away first.",
+                    self.at.display()
+                ));
+            }
+        }
+        let goal = goal.to_owned();
+        Ok(Incoming { goal, paths })
+    }
+
+    /// What stands where the new file `path` goes, or where a folder on the way to it does.
+    fn in_the_way(&self, path: &str, tracked: &HashSet<String>) -> Option<String> {
+        let kind = |path: &Path| std::fs::symlink_metadata(self.at.join(path)).ok();
+        if kind(Path::new(path)).is_some_and(|found| found.is_dir()) {
+            let others = ["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+            let others = self.git(&[&others[..], &[path]].concat()).ok()?;
+            return listed(&others).next().map(str::to_owned);
+        }
+        let above = Path::new(path).ancestors().filter_map(Path::to_str);
+        let mut above =
+            above.filter(|name| !name.is_empty() && !tracked.contains(&name.to_lowercase()));
+        let stands = |name: &&str| kind(Path::new(name)).is_some_and(|found| !found.is_dir());
+        above.find(stands).map(str::to_owned)
+    }
+
+    fn changed(&self) -> Result<HashSet<String>, LaneError> {
+        let names = self.git(&["diff", "--name-only", "-z", "HEAD"])?;
+        Ok(listed(&names).map(str::to_owned).collect())
+    }
+
+    /// Whether the folder's branch has the commit `goal`.
+    pub(crate) fn has(&self, goal: &str) -> bool {
+        let args = ["merge-base", "--is-ancestor", goal, "HEAD"];
+        self.git(&args).is_ok()
+    }
+
+    /// Runs a git that writes the folder, to its end; or git's words. Incident: a clock ended a
+    /// merge between two files.
+    pub(crate) fn run(&self, incoming: &Incoming, args: &[&str]) -> Result<(), String> {
+        let mut command =
+            yi_tools::host_command("git", &self.at).map_err(|error| error.to_string())?;
+        command.current_dir(&self.at).args(args);
+        let ran = yi_tools::run_locked(command, &self.lock, &incoming.note(), PLUMBING_CAP);
+        let _a_pid_that_is_gone = self.lock.set_len(0);
+        let why = match ran {
+            Ok(ran) if ran.exit_code == Some(0) => return Ok(()),
+            // Stopped once it was done.
+            Ok(_) if self.has(&incoming.goal) => return Ok(()),
+            Ok(ran) => format!("{}{}", ran.stdout, ran.stderr),
+            Err(why) => why,
+        };
+        Err(why.trim().to_owned())
+    }
+
+    /// What a git that did not finish left of `incoming`, and a way back that takes only that.
+    /// Incident: the way back once named was a stash of everything, the person's notes with it.
+    pub(crate) fn left(&self, incoming: &Incoming, why: &str) -> String {
+        let begun = self.git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+        if begun.is_ok_and(|begun| begun.trim() == incoming.goal) {
+            let _seen_below = self.git(&["merge", "--abort"]);
+        }
+        let changed = self.changed();
+        let there = |(new, path): &&(bool, String)| {
+            let changed = changed
+                .as_ref()
+                .map_or(true, |changed| changed.contains(path));
+            match new {
+                true => std::fs::symlink_metadata(self.at.join(path)).is_ok(),
+                false => changed,
+            }
+        };
+        let there = incoming.paths.iter().filter(there);
+        let there: Vec<&str> = there.map(|(_, path)| path.as_str()).collect();
+        let why = match why {
+            "" => String::new(),
+            why => format!(": {why}"),
+        };
+        if there.is_empty() {
+            return format!(
+                "Nothing was changed{}",
+                if why.is_empty() { "." } else { &why }
+            );
+        }
+        let (at, list) = (self.at.to_string_lossy(), self.file.with_extension("files"));
+        let kept = std::fs::write(&list, there.join("\0"));
+        let list = yi_tools::quoted(&list.to_string_lossy());
+        let named = there.iter().take(NAMED).copied().collect::<Vec<_>>();
+        let cut = (there.len() > NAMED).then(|| {
+            format!(
+                " […] {NAMED} of {} files, all of them in {list}.",
+                there.len()
+            )
+        });
+        let lock = self.git(&["rev-parse", "--git-path", "index.lock"]);
+        let lock = lock.map(|lock| self.at.join(lock.trim())).ok();
+        let lock = lock
+            .filter(|lock| lock.is_file())
+            .map(|lock| format!(" If no git runs there, delete {} first.", lock.display()));
+        let back = match kept {
+            Ok(()) => format!(
+                " To take out only these: `git -C {} --literal-pathspecs stash push --all --pathspec-from-file={list} --pathspec-file-nul`.",
+                yi_tools::quoted(&at)
+            ),
+            Err(_) => String::new(),
+        };
+        format!(
+            "git stopped part way{why}. It left {} {} in {at}: {}.{}{}{back}",
+            there.len(),
+            plural(there.len(), "file"),
+            named.join(", "),
+            cut.unwrap_or_default(),
+            lock.unwrap_or_default(),
+        )
+    }
+}

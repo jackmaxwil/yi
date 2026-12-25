@@ -183,6 +183,8 @@ struct AcpState {
     cwd: PathBuf,
     home: PathBuf,
     prompt_serial: u64,
+    /// Held by each merge that may write a folder, until it is answered.
+    merging: Arc<()>,
 }
 
 impl AcpState {
@@ -852,6 +854,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         initialized: false,
         cwd: options.cwd,
         prompt_serial: 0,
+        merging: Arc::default(),
     };
     let code = runtime.block_on(async move {
         read_stdin(line_tx, pending);

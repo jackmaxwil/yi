@@ -114,7 +114,7 @@ pub struct State {
     pub confirm: Option<(String, usize)>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
-    pub merge: Option<(Option<ThreadId>, merge::Merge)>,
+    pub merge: Option<ThreadId>,
     /// The commit whose diff is open under it, by its hash.
     pub commit: Option<String>,
     pub bring: bring::Seen,
@@ -279,12 +279,16 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
 /// A bar narrower than this has no room for its controls and says what it compares with.
 const CONTROLS_FROM: f32 = 420.0;
 
+/// A cell of the `repo` row that is there and not empty.
+fn repo<'a>(table: Option<&'a Table>, cell: &str) -> Option<&'a str> {
+    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
+    repo.words(cell).filter(|word| !word.is_empty())
+}
+
 /// "vs main · a1b9f3e": what the changes are measured against, as the git feed's row says;
 /// a thread's own checkout is named first, since its edits are not in the project's folder.
 fn against(table: Option<&Table>) -> Option<String> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    let word = |cell: &str| repo.words(cell).filter(|word| !word.is_empty());
-    let (base, commit) = (word("base")?, word("commit")?);
+    let (base, commit) = (repo(table, "base")?, repo(table, "commit")?);
     Some(match lane(table) {
         Some(branch) => format!("checkout {branch} vs {base} · {commit}"),
         None => format!("vs {base} · {commit}"),
@@ -293,9 +297,7 @@ fn against(table: Option<&Table>) -> Option<String> {
 
 /// The branch of the checkout Yi gave the thread, `yi/<session id>`, when it works in one.
 fn lane(table: Option<&Table>) -> Option<&str> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    repo.words("branch")
-        .filter(|branch| branch.starts_with("yi/"))
+    repo(table, "branch").filter(|branch| branch.starts_with("yi/"))
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
@@ -314,11 +316,9 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .is_some_and(|size| size[0] < CONTROLS_FROM);
     let table = pane.model().tables.get(FEED);
     let shown = pane.thread().map(|thread| thread.id.clone());
-    let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
-    let made = shown
-        .as_ref()
-        .and_then(|id| pane.model().wire.merges.get(id));
-    let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m), made);
+    let shown = shown.filter(|shown| state.merge.as_ref() == Some(shown));
+    let made = shown.and_then(|id| pane.model().wire.merges.get(&id));
+    let said = made.map(|made| merge::line(tokens, &key, pane.pane, made));
     let said = [said, bring::rows(pane, &key, table, &state.bring)];
     let said: Vec<El> = said.into_iter().flatten().collect();
     let ours = pane.thread().map(edits::edits);
@@ -382,8 +382,11 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let bar = if narrow || lane(table).is_some() {
         let base = against(table).unwrap_or_default();
         let base = text(base).font(META).color(colour(tokens.faint));
-        bar.child(base.truncate().shrink().min_w(0.0))
-            .children(merge::button_of(tokens, &key, pane.pane, table))
+        bar.child(base.truncate().shrink().min_w(0.0)).children(
+            lane(table)
+                .and(repo(table, "base"))
+                .map(|base| merge::button_of(tokens, &key, pane.pane, base)),
+        )
     } else {
         let mode = format!("{key}.mode");
         bar.child(chip(tokens, Chip::Plain, "This turn", None, true))

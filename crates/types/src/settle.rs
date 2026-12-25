@@ -640,6 +640,8 @@ pub enum BringAsk {
     Look,
     Start,
     Finish,
+    /// Ends a `Finish` whose git does not; every answer is kept.
+    Stop,
     Abandon,
 }
 

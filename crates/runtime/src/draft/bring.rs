@@ -2,7 +2,6 @@
 //! and settled as drafts; the session's folder is written once, by a fast-forward at the end.
 
 use std::collections::HashSet;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use yi_permission::{CatastrophicContext, ReadGate};
@@ -15,7 +14,8 @@ use yi_types::text::plural;
 
 use super::settle::{Texts, begin, remerge, stand};
 use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
-use crate::lane::hostgit::{git_capped, git_writes, identity, trunk};
+use crate::lane::hostgit::writes::{Held as Folder, hold, stop};
+use crate::lane::hostgit::{git_capped, identity, trunk};
 use crate::lane::stage::{MergedTree, merge_commits};
 use crate::lane::{PLUMBING_CAP, git, git_capture, git_fed};
 
@@ -25,34 +25,9 @@ const OLD_GIT: &str = "this needs git 2.38 or newer";
 /// A side's commit has 41 bytes a file here, so this is 1.6 million files.
 const TREE_CAP: usize = 64 << 20;
 
-/// How often a merge is made again because somebody typed into it meanwhile.
-const TRIES: usize = 5;
-
 fn merge_file(home: &Path, root: &Path) -> PathBuf {
     let name = [b"merge\0", root.as_os_str().as_encoded_bytes()].concat();
     drafts_dir(home).join(hash(&name)).join("merge.json")
-}
-
-/// The file on both sides of a clash that git gave another name, since the other side has a folder
-/// or a file of another kind there: `a~<commit>`.
-fn renamed_aside<'a>(path: &'a str, merge: &StoredMerge) -> Option<&'a str> {
-    let sides = [&merge.ours, &merge.theirs].into_iter();
-    let mut names = sides.filter_map(|side| path.split_once(&format!("~{side}")));
-    names.next().map(|(name, _)| name)
-}
-
-/// The first line of `text` that is one of git's marks and is in none of `sides`.
-fn mark<'a>(text: &'a str, sides: &[&str]) -> Option<(usize, &'a str)> {
-    // Seven or more of one of these and a space: git adds one for a merge inside a merge.
-    let is_mark = |line: &str| {
-        let run = |mark: char| line.trim_start_matches(mark);
-        let long = |rest: &str| line.len().saturating_sub(rest.len()) >= 7;
-        let mut rests = ['<', '|', '>'].map(run).into_iter();
-        rests.any(|rest| long(rest) && rest.starts_with(' '))
-    };
-    let had: HashSet<&str> = sides.iter().flat_map(|side| side.lines()).collect();
-    let mut lines = text.lines().enumerate();
-    lines.find(|(_, line)| is_mark(line) && !had.contains(line))
 }
 
 /// Whether a merge is being settled for the folder `root`.
@@ -91,15 +66,6 @@ impl Merge {
         let file = self.root.join(path);
         let at = draft_file(&self.home, &file);
         Slot { at, file }
-    }
-
-    /// One start, finish or stop of this folder's merge at a time. The drafts have their own lock,
-    /// held only to write, so no key typed in any file waits for git.
-    fn alone(&self) -> Result<File, String> {
-        let name = self.dir().file_name().unwrap_or_default();
-        let at = drafts_dir(&self.home).with_file_name("merges").join(name);
-        yi_session::lock_file(&at.with_extension("lock"))
-            .map_err(|error| format!("the merge is not reachable: {error}"))
     }
 
     fn read(&self) -> Result<Option<StoredMerge>, String> {
@@ -203,7 +169,9 @@ impl Merge {
             if path.contains('\u{fffd}') {
                 return Ok(Some(format!("{path} is not a UTF-8 name. {by_hand}")));
             }
-            if let Some(name) = renamed_aside(path, merge) {
+            // Git's own name for the side that has to make way: `a~<commit>`.
+            let aside = |side: &String| path.split_once(&format!("~{side}"));
+            if let Some((name, _)) = aside(&merge.ours).or_else(|| aside(&merge.theirs)) {
                 return Ok(Some(format!(
                     "{name} is a file on one side and something else, such as a folder, on the other. {by_hand}"
                 )));
@@ -241,38 +209,35 @@ impl Merge {
     }
 
     /// Makes `found` the merge being settled: a draft for each clashing text, earlier answers kept.
-    /// Git's work is done first; what was typed or answered meanwhile makes it start again.
+    /// Git's work is done first, and given up when something was typed or answered meanwhile.
     fn follow(&self, merge: &mut StoredMerge, found: MergedTree) -> Result<(), String> {
         if let Some(why) = self.unsettled(merge, &found)? {
             return Err(why);
         }
-        for _ in 0..TRIES {
-            let was = self.read()?;
-            if let Some(was) = &was {
-                merge.files.clone_from(&was.files);
-            }
-            let (files, drafts) = self.drafted(merge, &found)?;
-            let _lock = lock(&self.home)?;
-            let mut same = self.read()? == was;
-            for (slot, began, _) in &drafts {
-                same = same && slot.load()? == *began;
-            }
-            if !same {
-                continue;
-            }
-            let gone = |old: &&MergeFile| !files.iter().any(|file| file.path == old.path);
-            for old in merge.files.iter().filter(gone) {
-                self.put_away(&old.path)?;
-            }
-            merge.files = files;
-            merge.tree.clone_from(&found.tree);
-            self.keep(merge)?;
-            for (slot, _, draft) in drafts {
-                slot.keep(&draft)?;
-            }
-            return Ok(());
+        let was = self.read()?;
+        if let Some(was) = &was {
+            merge.files.clone_from(&was.files);
         }
-        Err("Somebody is typing in these files. Try again in a moment.".to_owned())
+        let (files, drafts) = self.drafted(merge, &found)?;
+        let _lock = lock(&self.home)?;
+        let mut same = self.read()? == was;
+        for (slot, began, _) in &drafts {
+            same = same && slot.load()? == *began;
+        }
+        if !same {
+            return Err("Somebody is typing in these files. Try again in a moment.".to_owned());
+        }
+        let gone = |old: &&MergeFile| !files.iter().any(|file| file.path == old.path);
+        for old in merge.files.iter().filter(gone) {
+            self.put_away(&old.path)?;
+        }
+        merge.files = files;
+        merge.tree = found.tree;
+        self.keep(merge)?;
+        for (slot, _, draft) in drafts {
+            slot.keep(&draft)?;
+        }
+        Ok(())
     }
 
     /// The files of a merge git made, and the draft of each that is settled by line beside the one
@@ -490,19 +455,6 @@ impl Merge {
         let crlf = settling.and_then(|s| Some(s.merging.as_ref()?.crlf));
         let draft = draft.as_ref().zip(crlf);
         let (draft, crlf) = draft.ok_or_else(|| format!("{} lost its draft", file.path))?;
-        let read = |blob: &Option<Blob>| match blob {
-            Some(blob) => self.text(blob),
-            None => Ok(None),
-        };
-        let had = [read(&file.was)?, read(&file.yours)?, read(&file.theirs)?];
-        let had: Vec<&str> = had.iter().flatten().map(|disk| &*disk.text).collect();
-        if let Some((at, line)) = mark(&draft.text, &had) {
-            return Err(format!(
-                "{} holds one of git's marks that neither side had, on line {}: {line}. Take it out first.",
-                file.path,
-                at.saturating_add(1)
-            ));
-        }
         let ended = match crlf {
             true => draft.text.replace("\r\n", "\n").replace('\n', "\r\n"),
             false => draft.text.clone(),
@@ -557,17 +509,27 @@ impl Merge {
     }
 
     /// Commits the merge and moves the folder's branch to it.
-    fn finish(&self, merge: &mut StoredMerge) -> Result<(), String> {
+    fn finish(&self, folder: &Folder, merge: &mut StoredMerge) -> Result<(), String> {
         let nothing = |why: String| format!("Nothing was changed: {why}");
         let commit = self.commit(merge).map_err(nothing)?;
+        let incoming = folder.incoming(&commit, &["HEAD", &commit]);
+        let incoming = incoming.map_err(nothing)?;
         // Kept first, so a merge that ends as the folder is written is known for what it made.
         merge.made = Some(commit.clone());
         {
             let _lock = lock(&self.home).map_err(nothing)?;
             self.keep(merge).map_err(nothing)?;
         }
-        let only = ["merge", "--ff-only", "--no-squash", "--no-autostash"];
-        git_writes(&self.root, &[&only[..], &[&commit]].concat())
+        let args = [
+            "merge",
+            "--ff-only",
+            "--no-squash",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            &commit,
+        ];
+        let ran = folder.run(&incoming, &args);
+        ran.map_err(|why| folder.left(&incoming, &why))
     }
 
     /// Puts away a merge the folder's branch has. Words typed since its commit was made are in
@@ -590,7 +552,9 @@ impl Merge {
             let Some(mut draft) = slot.load()? else {
                 continue;
             };
-            if super::merging(&draft).is_none() || draft.text == made.text {
+            // A file of mixed line ends is settled with all of them one way.
+            let same = level(&draft.text) == level(&made.text);
+            if super::merging(&draft).is_none() || same {
                 continue;
             }
             // The folder's own bytes may be what a filter of git's made of the commit's.
@@ -617,6 +581,10 @@ type Drafted = (
     Vec<MergeFile>,
     Vec<(Slot, Option<StoredDraft>, StoredDraft)>,
 );
+
+fn level(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
 
 /// `settling` with the folder's own text moved to `yours`: the same merge seen from its other side.
 fn rebased(
@@ -659,23 +627,26 @@ pub(super) fn whole(
     ask: &SettleAsk,
 ) -> Result<Option<SettleResult>, String> {
     let at = Merge::new(home, root)?;
-    if !at.at.is_file() {
-        return Ok(None);
-    }
-    let Some(mut merge) = at.load()? else {
-        return Ok(None);
-    };
-    let began = merge.clone();
-    let (from, times) = (merge.from.clone(), [&merge.ours, &merge.theirs]);
-    let [yours_at, theirs_at] = times.map(|commit| at.time(commit));
     let path = Path::new(path);
     let inside = [root, &at.root].map(|root| path.strip_prefix(root).ok());
     let path = inside.into_iter().flatten().next().unwrap_or(path);
-    let files = merge.files.iter_mut();
-    let Some(file) = files
-        .into_iter()
-        .find(|f| f.whole && Path::new(&f.path) == path)
-    else {
+    let this = |file: &MergeFile| file.whole && Path::new(&file.path) == path;
+    if !at.load()?.is_some_and(|merge| merge.files.iter().any(this)) {
+        return Ok(None);
+    }
+    // Incident: an answer changed as the merge was finished was said to be taken, and was not.
+    let _folder = match ask {
+        SettleAsk::Start { again: false } => None,
+        _ => Some(hold(home, &at.root)?.ok_or(
+            "The merge is moving just now, so this was not taken. Try again in a moment.",
+        )?),
+    };
+    let Some(mut merge) = at.load()? else {
+        return Ok(None);
+    };
+    let (from, times) = (merge.from.clone(), [&merge.ours, &merge.theirs]);
+    let [yours_at, theirs_at] = times.map(|commit| at.time(commit));
+    let Some(file) = merge.files.iter_mut().find(|file| this(file)) else {
         return Ok(None);
     };
     let path = file.path.clone();
@@ -714,9 +685,6 @@ pub(super) fn whole(
     };
     if moved {
         let _lock = lock(home)?;
-        if at.read()?.as_ref() != Some(&began) {
-            return Err("The merge moved on meanwhile. Look once more, then answer.".to_owned());
-        }
         at.keep(&merge)?;
     }
     Ok(Some(SettleResult {
@@ -733,9 +701,22 @@ pub(super) fn whole(
 /// Answers one `_yi/bring` ask for the folder `root`.
 pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, String> {
     let at = Merge::new(home, root)?;
-    let _alone = match ask {
-        BringAsk::Look => None,
-        _ => Some(at.alone()?),
+    let (folder, stopped) = match ask {
+        BringAsk::Look => (None, None),
+        BringAsk::Stop | BringAsk::Abandon => {
+            let (folder, was) = stop(home, &at.root)?;
+            (Some(folder), was)
+        }
+        BringAsk::Start | BringAsk::Finish => {
+            let folder = hold(home, &at.root)?;
+            let busy = "This is being done already, here or in another app.";
+            (Some(folder.ok_or(busy)?), None)
+        }
+    };
+    // A git that was ended leaves the merge as it stood, whichever press ended it.
+    let ask = match ask {
+        BringAsk::Abandon if stopped.is_some() => BringAsk::Stop,
+        ask => ask,
     };
     let Some(mut merge) = at.load()? else {
         let mut merge = match at.plan() {
@@ -782,6 +763,7 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
     let mut said = None;
     match ask {
         BringAsk::Look => {}
+        BringAsk::Stop if stopped.is_none() => {}
         BringAsk::Abandon => {
             let _lock = lock(home)?;
             at.forget(&merge)?;
@@ -789,9 +771,14 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
             return Ok(gone(said.to_owned()));
         }
         // The app or the machine went as the last finish wrote the folder, or main came in by hand.
-        BringAsk::Start | BringAsk::Finish if at.has(&merge) => {
+        BringAsk::Start | BringAsk::Finish | BringAsk::Stop if at.has(&merge) => {
             at.close(&merge)?;
             return Ok(gone(format!("{from} is in this chat now.")));
+        }
+        BringAsk::Stop => {
+            let left = folder.as_ref().zip(stopped);
+            let left = left.map(|(folder, was)| folder.left(&was, ""));
+            said = left.map(|left| format!("Stopped. {left} Your answers are kept."));
         }
         BringAsk::Start => _ = at.refresh(&mut merge)?,
         BringAsk::Finish => {
@@ -806,7 +793,7 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
             } else if moved {
                 let why = "This chat got a new commit meanwhile. Look once more, then finish.";
                 said = Some(why.to_owned());
-            } else if let Err(why) = at.finish(&mut merge) {
+            } else if let Some(Err(why)) = folder.as_ref().map(|to| at.finish(to, &mut merge)) {
                 said = Some(why);
             } else {
                 at.close(&merge)?;

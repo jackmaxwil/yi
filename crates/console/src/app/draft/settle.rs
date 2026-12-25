@@ -31,7 +31,7 @@ fn read(reply: &Value) -> Result<Value, String> {
 pub struct Bring {
     pub stands: Option<BringResult>,
     due: Option<BringAsk>,
-    out: bool,
+    out: Option<BringAsk>,
     /// `b` was pressed, so what stands in the way is said.
     pub asked: bool,
     /// `B` was pressed once; the second gives the merge up, and any other key forgets the first.
@@ -41,7 +41,7 @@ pub struct Bring {
 impl Bring {
     /// An ask whose answer never comes may have been carried out, so how it stands is asked.
     pub(in crate::app) fn lost(&mut self) {
-        if std::mem::take(&mut self.out) {
+        if self.out.take().is_some() {
             self.due.get_or_insert(BringAsk::Look);
         }
     }
@@ -125,6 +125,11 @@ impl App {
         let armed = std::mem::take(&mut bring.armed);
         let active = bring.stands.as_ref().filter(|stands| stands.active);
         let open = active.and_then(|stands| stands.files.iter().find(|file| file.left > 0));
+        if abandon && bring.out == Some(BringAsk::Finish) {
+            // Nothing is dropped by it, so the first press is enough.
+            bring.due = Some(BringAsk::Stop);
+            return;
+        }
         if abandon {
             match (active.is_some(), armed) {
                 (true, true) => bring.due = Some(BringAsk::Abandon),
@@ -165,8 +170,10 @@ impl App {
             return;
         }
         let due = self.state.diffs.iter_mut().filter_map(|(id, diff)| {
-            let ask = diff.bring.due.take_if(|_| !diff.bring.out)?;
-            diff.bring.out = true;
+            let bring = &mut diff.bring;
+            let free = bring.out.is_none();
+            let ask = (bring.due).take_if(|ask| free || *ask == BringAsk::Stop)?;
+            bring.out = Some(ask.clone());
             Some((id.clone(), ask))
         });
         let due: Vec<(SessionId, BringAsk)> = due.collect();
@@ -196,11 +203,14 @@ impl App {
         let result: Result<BringResult, String> =
             read(reply).and_then(|v| serde_json::from_value(v).map_err(|e| unread(&e)));
         let bring = &mut self.diff_mut(session).bring;
-        bring.out = false;
+        let looked = bring.out.take() == Some(BringAsk::Look);
         let asked = bring.asked;
         match result {
-            Ok(stands) => {
+            Ok(mut stands) => {
                 let said = stands.said.clone();
+                if looked && stands.active {
+                    stands.said = bring.stands.take().and_then(|was| was.said);
+                }
                 if !stands.active && said.is_some() {
                     (bring.asked, bring.due) = (false, Some(BringAsk::Look));
                 }
@@ -240,6 +250,9 @@ pub(crate) fn bring_rows(bring: &Bring) -> Vec<String> {
     }
     let open = stands.files.iter().filter(|file| file.left > 0).count();
     let mut rows = vec![match (stands.files.len(), open) {
+        _ if bring.out == Some(BringAsk::Finish) => {
+            format!("{from} is coming in · B stop, answers kept")
+        }
         (0, _) => format!("{from} comes in without a clash · b finish · B stop"),
         (_, 0) => format!("{from} is settled · b finish · B stop"),
         _ => {
@@ -252,6 +265,9 @@ pub(crate) fn bring_rows(bring: &Bring) -> Vec<String> {
         0 => format!("  ✓ {}", file.path),
         left => format!("  ● {} · {left} to settle", file.path),
     }));
+    // A way back is a command to copy, which the one line of a note cuts.
+    let back = stands.said.iter().filter(|said| said.contains('`'));
+    rows.splice(1..1, back.cloned());
     if stands.files.len() > BRING_ROWS {
         rows.push(format!(
             "  […] {BRING_ROWS} of {} files listed · b goes through them all",
