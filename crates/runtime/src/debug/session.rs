@@ -566,6 +566,8 @@ impl Debugger {
         if self.state.status.live() {
             self.over_with(status, reason);
         }
+        // The one line a [`super::Debug::command`] stops at goes with its run.
+        self.look_at_marks();
         if let Some(goal) = self.next.take() {
             self.begin(goal);
         }
@@ -587,8 +589,6 @@ impl Debugger {
         state.frame = 0;
         state.variables.clear();
         state.variables_total = None;
-        // The one line a [`super::Debug::command`] stops at goes with its run.
-        self.look_at_marks();
     }
 
     fn fail(&mut self, why: &str) {
