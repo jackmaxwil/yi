@@ -18,17 +18,40 @@ pub struct RowsKey {
     pub signs: u64,
 }
 
-/// The tests of an open file and how each stood last, read again when its text or the list moves.
+/// The tests of an open file and how each stood last, read again when the list moves and once the
+/// typing rests; until then each stays with its own line.
 #[derive(Default)]
 pub struct Signs {
     /// Moves when what is drawn does.
     pub turn: u64,
     text: Option<u64>,
+    /// How many lines the text had when `marks` were put on them.
+    lines: usize,
     list: u64,
     marks: Vec<Mark>,
 }
 
 impl Signs {
+    /// Keeps each test on its line after an edit at `row` left the text `lines` long.
+    pub(crate) fn moved(&mut self, row: usize, lines: usize) {
+        let gone = self.lines.saturating_sub(lines);
+        let more = lines.saturating_sub(self.lines);
+        self.lines = lines;
+        if (gone, more) == (0, 0) {
+            return;
+        }
+        self.marks.retain_mut(|mark| {
+            // `line` counts from 1, `row` from 0.
+            let after = mark.found.line.saturating_sub(1) > row;
+            let cut = after && mark.found.line.saturating_sub(1) <= row.saturating_add(gone);
+            if after {
+                mark.found.line = mark.found.line.saturating_sub(gone).saturating_add(more);
+            }
+            !cut
+        });
+        self.turn = self.turn.wrapping_add(1);
+    }
+
     pub(crate) fn any(&self) -> bool {
         !self.marks.is_empty()
     }
@@ -120,7 +143,9 @@ impl Editor {
     /// Reads the file's tests once a change of its text, and their states once a change of the list.
     pub(crate) fn sign(&mut self, bench: Option<&Bench>) {
         let list = bench.map_or(0, Bench::stamp);
-        let read = self.signs.text == Some(self.rev);
+        // A key waits for its pause: a long file read at each one is a late screen at each one.
+        let typing = self.draft.typing() && self.signs.text.is_some();
+        let read = typing || self.signs.text == Some(self.rev);
         // A checkout's session reads the project folder's own file by its whole path, and no run
         // of that session is of it.
         let place = self
@@ -138,13 +163,15 @@ impl Editor {
             let marks = std::mem::take(&mut self.signs.marks);
             marks.into_iter().map(|mark| mark.found).collect()
         } else {
+            self.signs.text = Some(self.rev);
+            self.signs.lines = self.text.lines().len();
             outline(place, &self.text.lines().join("\n"))
         };
         self.signs.marks = match bench {
             Some(bench) => bench.marks(place, found),
             None => Bench::default().marks(place, found),
         };
-        (self.signs.text, self.signs.list) = (Some(self.rev), list);
+        self.signs.list = list;
         self.signs.turn = self.signs.turn.wrapping_add(1);
     }
 
@@ -198,5 +225,51 @@ impl Editor {
             .to_string()
             .len()
             .saturating_add(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Dies with a sign left on its old line while the person types, or the file read for its
+    /// tests at every key and not once they rest.
+    #[test]
+    fn a_sign_stays_with_its_test_and_the_file_is_read_once_the_typing_rests() {
+        let text = "#[test]\nfn one() {}\n#[test]\nfn été() {}\n";
+        let mut editor = Editor::new("src/a.rs", text, "/repo".to_owned());
+        editor.draft.place = Some("src/a.rs".to_owned());
+        let signs = |editor: &mut Editor| -> Vec<(String, usize)> {
+            editor.sign(None);
+            let marks = editor.signs.marks.iter();
+            marks
+                .map(|mark| (mark.found.name.clone(), mark.found.line))
+                .collect()
+        };
+        let at = |found: &[(&str, usize)]| -> Vec<(String, usize)> {
+            found
+                .iter()
+                .map(|(name, line)| ((*name).to_owned(), *line))
+                .collect()
+        };
+        assert_eq!(signs(&mut editor), at(&[("one", 2), ("été", 4)]));
+        let now = Instant::now();
+        editor.jump(1, 0);
+        editor.text.move_cursor(tui_textarea::CursorMove::End);
+        editor.text.insert_str("\n#[test]\nfn new() {}");
+        editor.touched(1, now);
+        assert_eq!(signs(&mut editor), at(&[("one", 2), ("été", 6)]));
+        editor.next_ask(now + Duration::from_secs(1));
+        let read = at(&[("one", 2), ("new", 4), ("été", 6)]);
+        assert_eq!(signs(&mut editor), read);
+        editor.jump(1, 0);
+        editor.text.start_selection();
+        editor.jump(5, 0);
+        editor.text.cut();
+        editor.touched(1, now);
+        assert_eq!(signs(&mut editor), at(&[("one", 2)]));
+        editor.next_ask(now + Duration::from_secs(1));
+        assert_eq!(signs(&mut editor), at(&[("été", 2)]));
     }
 }

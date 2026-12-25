@@ -32,7 +32,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
     let typed: [(&str, Through); 13] = [
         ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
-        ("tests-v1.jsonl", through::<AcpTestsChanged>),
+        ("../tests/tests-v1.jsonl", through::<AcpTestsChanged>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
@@ -96,7 +96,7 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
 /// Dies the same way for a `_yi/tests` ask: an app of one version runs a host of another's tests.
 #[test]
 fn a_recorded_tests_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
-    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/tests");
     let mut asks = 0_usize;
     for line in std::fs::read_to_string(dir.join("tests-v1.jsonl"))?.lines() {
         let frame: Value = serde_json::from_str(line)?;

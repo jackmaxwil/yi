@@ -92,6 +92,11 @@ impl Draft {
         }
     }
 
+    /// Whether keys were pressed whose pause has not run out.
+    pub(crate) fn typing(&self) -> bool {
+        self.since.is_some() && self.stopped.is_none()
+    }
+
     fn hurry(&mut self, at: Instant) {
         self.due = Some(at);
     }
@@ -226,6 +231,7 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
+        self.signs.moved(row, self.text.lines().len());
         self.draft.window = None;
         self.found = None;
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
@@ -437,6 +443,7 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(from.0);
+        self.signs.moved(from.0, self.text.lines().len());
     }
 }
 

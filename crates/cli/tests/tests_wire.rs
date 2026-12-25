@@ -406,7 +406,7 @@ fn a_build_that_fails_is_the_result_with_its_lines() -> TestResult {
 
 fn exchange() -> std::io::Result<Vec<String>> {
     let methods = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../types/tests/fixtures/acp/methods/tests-v1.jsonl");
+        .join("../types/tests/fixtures/acp/tests/tests-v1.jsonl");
     let text = std::fs::read_to_string(methods)?;
     Ok(text.lines().map(str::to_owned).collect())
 }
