@@ -397,6 +397,36 @@ fn a_write_that_stops_half_way_names_what_was_made_and_what_was_not() -> TestRes
     Ok(())
 }
 
+/// Dies with a file outside the project changed because the folder it was looked up in became a
+/// link to another one, holding the same words, before the write.
+#[test]
+fn a_folder_swapped_for_a_link_out_leaves_the_file_there_alone() -> TestResult {
+    let desk = Desk::small()?;
+    let out = desk.home.join("out");
+    std::fs::create_dir_all(&out)?;
+    let theirs = out.join("rate_limit.rs");
+    std::fs::write(&theirs, CODE)?;
+    let mut app = App::searched(&desk, replacing("LIMIT", "UPLOAD"));
+    let asked = app.finder.replace("s").ok_or("nothing to replace")?;
+    let src = desk.root.join("src");
+    let mut held = |file: &Path| {
+        if file.ends_with(LIMIT) {
+            let _moved = std::fs::rename(&src, desk.root.join("was"));
+            let _swapped = std::os::unix::fs::symlink(&out, &src);
+        }
+    };
+    let result = answer_after(&desk.home, &desk.root, &asked.files, &asked.ask, &mut held)?;
+    assert_eq!(std::fs::read_to_string(&theirs)?, CODE);
+    assert_eq!(std::fs::read_dir(&out)?.count(), 1, "nothing left there");
+    assert_eq!(desk.file("was/rate_limit.rs")?, CODE);
+    let row = result.files.iter().find(|file| file.path == LIMIT);
+    let row = row.ok_or("no such file")?;
+    assert_eq!(row.state, EditState::Failed);
+    let why = row.why.as_deref().unwrap_or_default();
+    assert!(why.contains("link to another place"), "{why}");
+    Ok(())
+}
+
 /// Dies with a page short of its limit, a match lost or shown twice where two pages meet, or the
 /// end of the list not said.
 #[test]
@@ -899,7 +929,10 @@ fn one(path: &str, text: &str, edits: &[(usize, usize, &str)]) -> FileEdits {
 #[test]
 fn a_set_with_one_bad_edit_is_refused_whole() -> TestResult {
     let desk = Desk::small()?;
-    desk.put(".git/config", b"[core]\n")?;
+    let inside = ["inner/.git/config", "other/.GIT/config"];
+    for path in [".git/config"].iter().chain(&inside) {
+        desk.put(path, b"[core]\n")?;
+    }
     desk.put("latin.txt", b"\xe9t\xe9\n")?;
     std::fs::write(desk.home.join("key"), "secret\n")?;
     let good = one(
@@ -923,7 +956,9 @@ fn a_set_with_one_bad_edit_is_refused_whole() -> TestResult {
             one(LIMIT, CODE, &[(0, 0, &"x".repeat(MAX_DRAFT))]),
             "MAX_DRAFT",
         ),
-        (one(".git/config", "[core]\n", &[(0, 0, "a")]), ""),
+        (one(".git/config", "[core]\n", &[(0, 0, "a")]), "protected"),
+        (one(inside[0], "[core]\n", &[(0, 0, "a")]), "protected"),
+        (one(inside[1], "[core]\n", &[(0, 0, "a")]), "protected"),
         (one("latin.txt", "", &[(0, 0, "a")]), "not UTF-8"),
         (one("../home/key", "secret\n", &[(0, 0, "a")]), "outside"),
         (
@@ -955,7 +990,9 @@ fn a_set_with_one_bad_edit_is_refused_whole() -> TestResult {
         assert!(said.contains(why) && !said.is_empty(), "{why}: {said}");
         assert!(result.undo.is_empty());
         assert_eq!(desk.file(README)?, SENTENCE, "{why}");
-        assert_eq!(desk.file(".git/config")?, "[core]\n");
+        for path in [".git/config"].iter().chain(&inside) {
+            assert_eq!(desk.file(path)?, "[core]\n");
+        }
     }
     let unnamed = FileEdits {
         hash: None,
