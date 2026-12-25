@@ -36,6 +36,8 @@ pub(crate) struct Desk {
     held: bool,
     /// An older server's answer to `_yi/draft`.
     pub(crate) refusal: Option<&'static str>,
+    /// A server swapping the folder's worker, which turns `_yi/history` away for now.
+    pub(crate) busy: bool,
     /// `_yi/history` and `_yi/why` asks, in the order they came.
     pub(crate) looks: Vec<Value>,
     /// A session the server no longer knows.
@@ -75,6 +77,7 @@ impl Desk {
             asks: VecDeque::new(),
             held: false,
             refusal: None,
+            busy: false,
             looks: Vec::new(),
             dead: None,
             marks: 0,
@@ -169,12 +172,16 @@ impl Desk {
         if let Some(why) = self.refusal {
             return json!({"error": {"code": -32601, "message": why}});
         }
+        if self.busy {
+            return json!({"error": {"code": -32000, "message": "the folder is restarting"}});
+        }
         let (home, sessions) = (self.dir.join("home"), self.dir.join("sessions"));
         let path = params["path"].as_str().unwrap_or_default();
         let told = Timeline::new(&home, &sessions, &self.root(), path).and_then(|past| {
             if frame["method"] == "_yi/why" {
                 let line = params["lines"][0].as_u64().unwrap_or_default();
-                let by = past.wrote(u32::try_from(line).unwrap_or_default());
+                let by = past.written()?;
+                let by = by.by(u32::try_from(line).unwrap_or_default())?;
                 let answer = json!({"line": line, "uncommitted": true, "by": by});
                 return Ok(json!({"path": path, "answers": [answer], "cap": 8, "unasked": []}));
             }

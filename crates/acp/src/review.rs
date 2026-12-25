@@ -58,18 +58,13 @@ impl crate::AcpState {
     }
 }
 
-/// A call answers at most [`WHY_LINES`]; the lines past it come back as `unasked`, so the
-/// client can name the cut and `yi why <path>:<line>` for the rest.
-pub fn why_answers(root: &Path, path: &str, lines: &[u32]) -> Value {
-    why_told(root, path, lines, &|_| None)
-}
-
-/// [`why_answers`] with `by` asked who wrote each line no commit has yet.
-pub(crate) fn why_told(
+/// A call answers at most [`WHY_LINES`]; the lines past it come back as `unasked`, for the client
+/// to name. `by` says who wrote a line no commit has yet, or why that is not known.
+pub fn why_answers(
     root: &Path,
     path: &str,
     lines: &[u32],
-    by: &dyn Fn(u32) -> Option<HistoryRow>,
+    by: &dyn Fn(u32) -> Result<Option<HistoryRow>, String>,
 ) -> Value {
     let plans = root.join(yi_runtime::plan::PLANS_DIR);
     let (asked, unasked) = lines.split_at(lines.len().min(WHY_LINES));
@@ -85,10 +80,15 @@ pub(crate) fn why_told(
                     goal: found.goal,
                 },
                 Err(yi_runtime::plan::why::WhyError::Uncommitted { .. }) => {
+                    let (by, note) = match by(line) {
+                        Ok(by) => (by.map(Box::new), None),
+                        Err(why) => (None, Some(why)),
+                    };
                     AcpWhyAnswer::Uncommitted {
                         line,
                         uncommitted: true,
-                        by: by(line).map(Box::new),
+                        by,
+                        note,
                     }
                 }
                 Err(error) => AcpWhyAnswer::Failed {

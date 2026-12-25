@@ -29,6 +29,7 @@ pub struct PastPane {
     pub(crate) page: usize,
     /// The file on disk, as the host last said it is.
     pub(crate) disk: Option<Option<String>>,
+    pub(crate) again: Option<std::time::Instant>,
 }
 
 impl PastPane {
@@ -41,6 +42,7 @@ impl PastPane {
             hits: Vec::new(),
             page: 0,
             disk: None,
+            again: None,
         }
     }
 

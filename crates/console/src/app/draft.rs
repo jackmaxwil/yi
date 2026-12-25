@@ -229,7 +229,7 @@ impl App {
             });
         }
         self.send_drafts(outbound, now);
-        self.pump_pasts(outbound);
+        self.pump_pasts(outbound, now);
         let mut moved = false;
         for editor in self.editors() {
             let aside = editor.draft.aside(now);

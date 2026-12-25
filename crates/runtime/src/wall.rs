@@ -337,16 +337,18 @@ impl Wall {
             | Scheme::User
             | Scheme::External(_) => return None,
         };
-        let target = if raw.is_absolute() {
-            raw.to_path_buf()
-        } else {
-            // A commit's paths are the repository's, whichever folder of it the session is in.
-            let top = matches!(url.scheme(), Scheme::External(_))
-                .then(|| yi_tools::git_root(workspace))
-                .flatten();
-            top.as_deref().unwrap_or(workspace).join(raw)
-        };
-        self.check_read_path(&target)
+        // A commit's paths are the repository's, whichever folder of it the session is in.
+        let top = matches!(url.scheme(), Scheme::External(_))
+            .then(|| yi_tools::git_root(workspace))
+            .flatten();
+        // Invariant: a snapshot's are from the folder it was taken in, which its address does not
+        // say, so each folder that would make it a walled file is taken to be that one.
+        let snapshot = *url.scheme() == Scheme::Checkpoint;
+        let taken = (self.deny_read.iter().filter(|_| snapshot))
+            .flat_map(|walled| walled.ancestors().skip(1));
+        std::iter::once(top.as_deref().unwrap_or(workspace))
+            .chain(taken)
+            .find_map(|folder| self.check_read_path(&folder.join(raw)))
     }
 
     /// The `deny_url` entry that walls `address`, matched as a fetch's address is.

@@ -1,7 +1,7 @@
 //! A file's timeline over the host's `_yi/history`, and who wrote a line over its `_yi/why`.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
@@ -20,10 +20,17 @@ use super::{App, RequestKind};
 const OLDER: &str = "this Yi server is older and keeps no timeline to show; restart it";
 /// JSON-RPC's "method not found", from a server that predates timelines.
 const UNKNOWN: i64 = -32601;
+/// The host's code for a worker being swapped, and how long an ask it turned away waits.
+const BUSY: i64 = -32000;
+const AGAIN: Duration = Duration::from_secs(2);
+
+fn code(reply: &Value) -> Option<i64> {
+    reply.pointer("/error/code").and_then(Value::as_i64)
+}
 
 fn refusal(reply: &Value) -> Option<String> {
     let error = reply.get("error")?;
-    let older = error.get("code").and_then(Value::as_i64) == Some(UNKNOWN);
+    let older = code(reply) == Some(UNKNOWN);
     let said = error.get("message").and_then(Value::as_str);
     Some(
         if older {
@@ -155,7 +162,7 @@ impl App {
     }
 
     /// Sends what each open timeline has to ask.
-    pub(super) fn pump_pasts(&mut self, outbound: &Outbound) {
+    pub(super) fn pump_pasts(&mut self, outbound: &Outbound, now: Instant) {
         if !self.connected() {
             return;
         }
@@ -173,6 +180,7 @@ impl App {
                 continue;
             }
             if let Some(session) = editor.draft.session.clone()
+                && pane.again.is_none_or(|again| again <= now)
                 && let Some(ask) = pane.past.ask()
             {
                 asks.push((editor.draft.id, session, editor.path.clone(), ask));
@@ -219,6 +227,11 @@ impl App {
         let Some(pane) = &mut editor.past else {
             return;
         };
+        if code(reply) == Some(BUSY) {
+            pane.past.lost();
+            pane.again = Some(Instant::now() + AGAIN);
+            return;
+        }
         pane.redraw();
         let said = match pane.past.answered(answer) {
             Ok(None) => return,

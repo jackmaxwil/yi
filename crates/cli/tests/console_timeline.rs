@@ -258,3 +258,62 @@ fn the_built_console_restores_what_a_save_replaced() -> TestResult {
     );
     Ok(())
 }
+
+/// Dies with an undo after a restore stopping half way through it, or short of the words that
+/// were there before: 60 edits are more than the text area kept, and one restore two of them.
+#[test]
+fn undo_past_a_restore_gives_back_the_unsaved_words_whole() -> TestResult {
+    let mut desk = desk(&[Some(ONE), Some("alpha\nbeta\n")])?;
+    desk.show(FILE)?;
+    desk.rest()?;
+    desk.play("type mine ")?;
+    let typed = desk.text()?;
+    desk.play("key alt-h")?;
+    desk.rest()?;
+    desk.play("key down\nkey enter")?;
+    desk.rest()?;
+    assert_eq!(desk.text()?, ONE);
+    desk.play(&"type x\n".repeat(60))?;
+    let after = desk.text()?;
+    for _ in 0..60 {
+        desk.play("key ctrl-z")?;
+        let now = desk.text()?;
+        assert!(now.ends_with(ONE), "each undo takes back one edit: {now:?}");
+    }
+    assert_eq!(desk.text()?, ONE);
+    desk.play("key ctrl-z")?;
+    assert_eq!(desk.text()?, typed, "then the restore, as one");
+    desk.play("key ctrl-r")?;
+    assert_eq!(desk.text()?, ONE);
+    desk.play(&"key ctrl-r\n".repeat(60))?;
+    assert_eq!(desk.text()?, after);
+    desk.play(&"key ctrl-z\n".repeat(61))?;
+    assert_eq!(desk.text()?, typed);
+    desk.play("type y\nkey ctrl-r")?;
+    assert!(desk.text()?.contains("alpha"), "a new edit drops the redo");
+    Ok(())
+}
+
+/// Dies with a restore refused in silence, or a list a busy server turned away never asked again.
+#[test]
+fn a_refused_restore_says_why_and_a_busy_server_is_asked_again() -> TestResult {
+    let mut desk = desk(&[Some(ONE)])?;
+    std::fs::write(desk.root().join(FILE), "a\0b")?;
+    let path = desk.root().join(FILE).display().to_string();
+    desk.busy = true;
+    desk.play(&format!("key alt-/\ntype t {path}\nkey enter"))?;
+    desk.rest()?;
+    assert_eq!(desk.looks.len(), 1);
+    assert!(has(&desk.rows()?, "Reading what changed this file"));
+    desk.busy = false;
+    let begun = std::time::Instant::now();
+    while !has(&desk.rows()?, "◆ Change 0") {
+        assert!(begun.elapsed().as_secs() < 20, "{:#?}", desk.rows()?);
+        desk.rest()?;
+    }
+    desk.play("key enter")?;
+    desk.rest()?;
+    let why = "this file only shows here: this file is not UTF-8 text";
+    assert!(desk.says().starts_with(why), "{}", desk.says());
+    Ok(())
+}

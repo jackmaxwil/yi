@@ -259,3 +259,54 @@ fn only_a_gone_file_is_brought_back_over_nothing() {
         "{ask:?}"
     );
 }
+
+/// Dies with the person shown the newest change for the one that wrote their line, because that
+/// one is past the first page, or left on it in silence once every page was read.
+#[test]
+fn a_row_past_the_first_page_is_read_on_to_and_a_missing_one_is_said() -> TestResult {
+    let sought = "a".repeat(40);
+    let mut past = Past::new("日 本.rs", Some("aaaaaaaaaaaa".to_owned()));
+    let first = past.ask().ok_or("an ask")?;
+    assert_eq!(first, list(None));
+    past.answered(Ok(page(&["d", "c"], Some("c"), 4)))?;
+    assert_eq!(past.instead(), Some("Looking for that change…"));
+    let asked = settle(
+        &mut past,
+        &[page(&["b"], Some("b"), 4), page(&[&sought], None, 4)],
+    )?;
+    assert_eq!(asked.first(), Some(&list(Some("c"))));
+    assert_eq!(asked.get(1), Some(&list(Some("b"))));
+    assert_eq!(past.row().map(|row| row.id.as_str()), Some(&*sought));
+    assert_eq!((past.instead(), past.notes("more").len()), (None, 0));
+
+    let mut past = Past::new("日 本.rs", Some("gone".to_owned()));
+    settle(
+        &mut past,
+        &[page(&["d", "c"], Some("c"), 3), page(&["b"], None, 3)],
+    )?;
+    let notes = past.notes("more");
+    let note = notes.first().ok_or("a note")?;
+    assert!(note.starts_with("[… 0 of 3 changes read"), "{note}");
+
+    // A person who picks for themselves is not carried off by the next page.
+    let mut past = Past::new("日 本.rs", Some("a".to_owned()));
+    drop(past.ask());
+    past.answered(Ok(page(&["d", "c"], Some("c"), 3)))?;
+    past.pick(1);
+    settle(&mut past, &[page(&["a"], None, 3)])?;
+    assert_eq!(past.row().map(|row| row.id.as_str()), Some("c"));
+
+    // A host that refuses the page is not asked for ever.
+    let mut past = Past::new("日 本.rs", Some("a".to_owned()));
+    drop(past.ask());
+    past.answered(Ok(page(&["d", "c"], Some("c"), 3)))?;
+    assert_eq!(past.ask(), Some(list(Some("c"))));
+    past.answered(Err("no".to_owned()))?;
+    settle(&mut past, &[])?;
+    assert_eq!(
+        past.notes("more").len(),
+        2,
+        "why, and that it was not found"
+    );
+    Ok(())
+}

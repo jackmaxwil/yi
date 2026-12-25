@@ -44,10 +44,15 @@ impl AcpState {
             params,
             asked.path.clone(),
             move |timeline, root| {
-                let timeline = timeline.ok();
-                let by = |line| timeline.as_ref()?.wrote(line);
+                // Read once, and only where some line has no commit.
+                let read = std::cell::OnceCell::new();
+                let written = || timeline.as_ref().map_err(Clone::clone)?.written();
+                let by = |line| match read.get_or_init(written) {
+                    Ok(written) => written.by(line).map(|by| by.cloned()),
+                    Err(why) => Err(format!("Not known: {why}")),
+                };
                 let (path, lines) = (&asked.path, &asked.lines);
-                Ok(crate::review::why_told(root, path, lines, &by))
+                Ok(crate::review::why_answers(root, path, lines, &by))
             },
         )
     }

@@ -196,18 +196,18 @@ impl Slot {
         &self,
         gate: &ReadGate,
         draft: &StoredDraft,
-        wrote: Wrote<'_>,
+        saved: &mut Option<Saved>,
     ) -> Result<Written, String> {
         let ended = |text: &str| match draft.crlf {
             true => text.replace("\r\n", "\n").replace('\n', "\r\n"),
             false => text.to_owned(),
         };
         let bytes = ended(&draft.text).into_bytes();
-        let saved = Written::Saved(hash(&bytes));
+        let done = Written::Saved(hash(&bytes));
         let failed = |error: std::io::Error| format!("the file was not saved: {error}");
         let there = look(gate, &self.file)?.hash();
         if there == Some(hash(&bytes)) {
-            return Ok(saved);
+            return Ok(done);
         }
         if there != draft.base {
             return Ok(Written::Moved);
@@ -225,13 +225,15 @@ impl Slot {
         yi_tools::overwrite(&file, &self.file, &bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         let was = draft.base.is_some().then(|| ended(&draft.was).into_bytes());
-        wrote(was.as_deref(), &bytes);
-        Ok(saved)
+        *saved = Some((was, bytes));
+        Ok(done)
     }
 }
 
 /// Told of each save that wrote the file: its bytes before, if it was there, and after.
 pub type Wrote<'a> = &'a mut dyn FnMut(Option<&[u8]>, &[u8]);
+
+type Saved = (Option<Vec<u8>>, Vec<u8>);
 
 enum Written {
     Saved(String),
@@ -279,13 +281,29 @@ pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<Dra
     answer_telling(home, root, path, ask, &mut |_, _| {})
 }
 
-/// [`answer`] that tells `wrote` of a save as it lands.
+/// [`answer`] that tells `wrote` of a save once it has landed. Invariant: the lock is let go
+/// first, so what is done with one save holds up no one's typing.
 pub fn answer_telling(
     home: &Path,
     root: &Path,
     path: &str,
     ask: DraftAsk,
     wrote: Wrote<'_>,
+) -> Result<DraftResult, String> {
+    let mut saved = None;
+    let answer = answer_locked(home, root, path, ask, &mut saved);
+    if let Some((was, now)) = saved {
+        wrote(was.as_deref(), &now);
+    }
+    answer
+}
+
+fn answer_locked(
+    home: &Path,
+    root: &Path,
+    path: &str,
+    ask: DraftAsk,
+    saved: &mut Option<Saved>,
 ) -> Result<DraftResult, String> {
     // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
     let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
@@ -384,7 +402,7 @@ pub fn answer_telling(
             if hash(draft.text.as_bytes()) != want {
                 return Ok(stale(Some(&draft), path));
             }
-            match slot.write(&gate, &draft, wrote)? {
+            match slot.write(&gate, &draft, saved)? {
                 Written::Saved(disk) => {
                     slot.drop_draft()?;
                     Ok(DraftResult {

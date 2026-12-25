@@ -79,13 +79,17 @@ pub const GIT: &str = "git";
 /// A path as a `checkpoint://` or `git://` address spells it, so any name git holds has one.
 #[must_use]
 pub fn version_text(path: &str) -> String {
-    path.replace('%', "%25").replace(' ', "%20")
+    path.replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('#', "%23")
 }
 
 /// The path [`version_text`] spelled.
 #[must_use]
 pub fn version_path(text: &str) -> String {
-    text.replace("%20", " ").replace("%25", "%")
+    text.replace("%23", "#")
+        .replace("%20", " ")
+        .replace("%25", "%")
 }
 
 impl std::fmt::Display for Scheme {

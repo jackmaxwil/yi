@@ -34,7 +34,7 @@ pub struct Past {
     next: Option<String>,
     picked: usize,
     against: Against,
-    /// The row to pick once a list holds it.
+    /// The row it was opened on, until a page holds it or the person picks another.
     seek: Option<String>,
     shown: Option<Shown>,
     out: Option<HistoryAsk>,
@@ -103,6 +103,7 @@ impl Past {
     pub fn instead(&self) -> Option<&str> {
         match (&self.refused, self.listed, self.rows.is_empty()) {
             (Some(why), _, true) => Some(why),
+            (_, true, false) if self.seek.is_some() => Some("Looking for that change…"),
             (_, false, _) => Some("Reading what changed this file…"),
             (_, true, true) => Some("No change to this file is recorded yet"),
             _ => None,
@@ -130,6 +131,7 @@ impl Past {
 
     pub fn pick(&mut self, index: usize) {
         if index < self.rows.len() {
+            self.more &= self.seek.is_none();
             (self.picked, self.seek) = (index, None);
         }
     }
@@ -232,7 +234,12 @@ impl Past {
                         let on = self.rows.len();
                         self.rows.extend(told.rows);
                         (self.next, self.total, self.notes) = (told.next, told.total, told.notes);
-                        self.settle(on);
+                        self.settle(None, on);
+                    }
+                    Err(why) if self.seek.is_some() => {
+                        self.next = None;
+                        self.notes.push(format!("[… {why}]"));
+                        self.settle(None, 0);
                     }
                     // The row the page was after is gone, so the list is read from its top.
                     Err(_) => self.listed = false,
@@ -257,19 +264,21 @@ impl Past {
         if self.rows.len() == on {
             self.next = told.next;
         }
-        self.seek = self.seek.take().or(was);
-        self.settle(self.picked);
+        self.settle(was, self.picked);
     }
 
-    fn settle(&mut self, otherwise: usize) {
-        let sought = self.seek.as_ref();
-        let at = sought.and_then(|id| {
-            self.rows
-                .iter()
-                .position(|row| row.id.starts_with(id.as_str()))
-        });
-        if at.is_some() {
-            self.seek = None;
+    /// Picks the row sought, or asks for the page after while there is one; then the row the
+    /// person was on.
+    fn settle(&mut self, was: Option<String>, otherwise: usize) {
+        let place = |id: &String| self.rows.iter().position(|row| row.id.starts_with(id));
+        let sought = self.seek.as_ref().and_then(place);
+        let at = sought.or_else(|| was.as_ref().and_then(place));
+        self.more = sought.is_none() && self.seek.is_some() && self.next.is_some();
+        if !self.more && self.seek.take().is_some() && sought.is_none() {
+            let read = self.rows.len();
+            self.notes.push(format!(
+                "[… 0 of {read} changes read is the one this was opened on; it is no longer listed]"
+            ));
         }
         let last = self.rows.len().saturating_sub(1);
         self.picked = at.unwrap_or(otherwise).min(last);
@@ -321,8 +330,9 @@ pub fn who_wrote(answer: &AcpWhyAnswer) -> (String, Option<String>) {
             (said, Some(commit.clone()))
         }
         AcpWhyAnswer::Uncommitted { by: Some(by), .. } => (by.wrote(), Some(by.id.clone())),
-        AcpWhyAnswer::Uncommitted { by: None, .. } => {
-            ("Changed outside Yi and not committed yet".to_owned(), None)
+        AcpWhyAnswer::Uncommitted { note, .. } => {
+            let outside = || "Changed outside Yi and not committed yet".to_owned();
+            (note.clone().unwrap_or_else(outside), None)
         }
         AcpWhyAnswer::Failed { error, .. } => {
             (error.lines().next().unwrap_or(error).to_owned(), None)

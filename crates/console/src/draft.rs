@@ -1,16 +1,16 @@
 //! One open file's side of its draft on the host: when an ask is due, what is said of the typed
 //! text, and the clash the person has yet to settle.
 
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use tui_textarea::{CursorMove, TextArea};
+use tui_textarea::TextArea;
 use yi_types::draft::{
     Buffer, Clash, DraftAsk, DraftResult, Splice, changed_lines, changed_text_lines,
 };
 
+use crate::editor_model::area;
 use crate::model::{Drawn, Editor, SessionId};
 
 /// An edit goes out this long after the last key, and never later than [`LONGEST`] after the first.
@@ -20,6 +20,8 @@ const RETRY: Duration = Duration::from_secs(2);
 /// Invariant: a clash reads no key as its answer until it has stood, and no key has come, for this
 /// long, so an `r` meant as text never throws the text away.
 const SETTLE: Duration = Duration::from_millis(700);
+/// Replaced texts an undo reaches back through, each held whole.
+const REPLACED: usize = 50;
 const OLDER: &str = "this Yi server is older and cannot keep edits; restart it to edit";
 
 /// The two texts of a clash, shown in place of the file.
@@ -36,8 +38,8 @@ pub struct Draft {
     /// The path as the host spells it, which its notices carry.
     pub(crate) place: Option<String>,
     buffer: Buffer,
-    /// The texts half way through a replacement, which the text area keeps as two edits.
-    halves: Vec<u64>,
+    /// The texts replaced whole and those an undo took back out, each with its own edits.
+    replaced: [Vec<TextArea<'static>>; 2],
     /// Why nothing is asked of a host for this file.
     pub(crate) stopped: Option<String>,
     refusal: Option<String>,
@@ -72,7 +74,7 @@ impl Draft {
             tried: Vec::new(),
             place: None,
             buffer: Buffer::new(),
-            halves: Vec::new(),
+            replaced: [Vec::new(), Vec::new()],
             stopped: None,
             refusal: None,
             due: None,
@@ -403,7 +405,8 @@ impl Editor {
         }
         let back = self.draft.buffer.bring_back();
         if !self.draft.typable() {
-            return self.draft.aside(at);
+            let why = self.draft.why_not().unwrap_or("it has not opened yet");
+            return format!("this file only shows here: {why}");
         }
         self.past = None;
         if !back && self.text.lines().join("\n") == text {
@@ -414,14 +417,25 @@ impl Editor {
         "that version is in the editor, not saved yet · undo takes it back out".to_owned()
     }
 
-    /// One undo or redo, a replacement's two edits taken as the one it was.
+    /// One undo or redo. Past a text's own edits it is the replacement before or after them, so
+    /// no number of edits leaves half of one.
     pub(crate) fn step_history(&mut self, undo: bool) -> bool {
-        let step = |text: &mut TextArea<'static>| if undo { text.undo() } else { text.redo() };
-        let moved = step(&mut self.text);
-        if moved && self.draft.halves.contains(&hashed(self.text.lines())) {
-            step(&mut self.text);
+        let moved = match undo {
+            true => self.text.undo(),
+            false => self.text.redo(),
+        };
+        let [from, to] = &mut self.draft.replaced;
+        let (from, to) = if undo { (from, to) } else { (to, from) };
+        if let Some(text) = (!moved).then(|| from.pop()).flatten() {
+            to.push(std::mem::replace(&mut *self.text, text));
+            return true;
         }
         moved
+    }
+
+    pub(crate) fn edited(&mut self) {
+        let [_, undone] = &mut self.draft.replaced;
+        undone.clear();
     }
 
     /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
@@ -444,33 +458,15 @@ impl Editor {
         } else {
             from
         };
-        let small = |(row, col): (usize, usize)| {
-            Some(CursorMove::Jump(
-                u16::try_from(row).ok()?,
-                u16::try_from(col).ok()?,
-            ))
-        };
-        self.text.cancel_selection();
-        match (small(from), small(to)) {
-            // The text area drops a `\r` from what it inserts, so such a text is set whole.
-            (Some(from), Some(to)) if !put.contains('\r') => {
-                self.text.move_cursor(from);
-                if cut > 0 {
-                    self.text.start_selection();
-                    self.text.move_cursor(to);
-                    self.text.insert_str("");
-                    if !put.is_empty() {
-                        self.draft.halves.push(hashed(self.text.lines()));
-                    }
-                }
-                self.text.insert_str(&put);
-                self.text.cancel_selection();
-            }
-            _ => {
-                let mut whole = TextArea::from(text.split('\n'));
-                whole.set_cursor_line_style(ratatui::style::Style::default());
-                *self.text = whole;
-            }
+        if now != text {
+            self.edited();
+            let mut shown = area(text);
+            shown.set_yank_text(self.text.yank_text());
+            self.text.cancel_selection();
+            let [replaced, _] = &mut self.draft.replaced;
+            replaced.push(std::mem::replace(&mut *self.text, shown));
+            let over = replaced.len().saturating_sub(REPLACED);
+            replaced.drain(..over);
         }
         self.jump(cursor.0, cursor.1);
         self.found = None;
@@ -482,11 +478,6 @@ impl Editor {
         self.widest = None;
         self.primes.edited(from.0);
     }
-}
-
-fn hashed(lines: &[String]) -> u64 {
-    let hasher = BuildHasherDefault::<DefaultHasher>::default();
-    hasher.hash_one(lines)
 }
 
 /// The row and column, in characters, of byte `at` of `text`.

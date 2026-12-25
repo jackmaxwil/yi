@@ -2,7 +2,7 @@
 //! yet. Hiding is all it does; the file and the stored row stay, and the session opens by id.
 
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -16,9 +16,10 @@ use super::{SessionEntry, Supervisor};
 /// Past this a session file or job file is not a blank one, and the row stays listed.
 const BLANK_BYTES_MAX: u64 = 64 * 1024;
 
-/// What a session's file was last found to hold. One that held something stays listed.
+/// What a session's file was last found to hold, a blank one read as far as its second half
+/// says. One that held something stays listed.
 enum Log {
-    Blank(PathBuf),
+    Blank(PathBuf, u64),
     Kept,
 }
 
@@ -77,12 +78,12 @@ impl Seen {
             let found = files.remove(id);
             found
                 .or_else(|| log_of(&sessions.join(session_directory_name(root)), id))
-                .map_or(Log::Kept, Log::Blank)
+                .map_or(Log::Kept, |path| Log::Blank(path, 0))
         });
-        let Log::Blank(path) = log else {
+        let Log::Blank(path, read) = log else {
             return false;
         };
-        if !holds_no_chat(path) {
+        if !holds_no_chat(path, read).unwrap_or(false) {
             *log = Log::Kept;
             return false;
         }
@@ -133,13 +134,25 @@ fn small(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// Every message, name, goal and plan is a line after the header; so is a file saved in an
-/// editor, which is on that file's timeline and leaves the chat as empty as it was.
-fn holds_no_chat(path: &Path) -> bool {
+/// editor, which leaves the chat empty. The lines before `read` were all of those.
+fn holds_no_chat(path: &Path, read: &mut u64) -> std::io::Result<bool> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
     let saved = format!(r#""customType":"{FILE_SAVED_ENTRY_TYPE}""#);
-    small(path).is_ok_and(|bytes| {
-        let text = String::from_utf8_lossy(&bytes);
-        !text.is_empty() && text.lines().skip(1).all(|line| line.contains(&saved))
-    })
+    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    file.seek(SeekFrom::Start(*read))?;
+    loop {
+        let mut line = Vec::new();
+        let mut next = (&mut file).take(BLANK_BYTES_MAX.saturating_add(1));
+        let len = u64::try_from(next.read_until(b'\n', &mut line)?).unwrap_or(u64::MAX);
+        let blank = *read == 0 || String::from_utf8_lossy(&line).contains(&saved);
+        match len {
+            0 => return Ok(*read > 0),
+            1..=BLANK_BYTES_MAX if blank => *read = read.saturating_add(len),
+            _ => return Ok(false),
+        }
+    }
 }
 
 fn no_mail(sessions: &Path, id: &str) -> bool {
@@ -232,8 +245,16 @@ mod tests {
         )?;
         assert_eq!(listed(&mut supervisor), 0);
         let saved = json!({"root": "/repo", "path": "日 本.rs", "now": "00"});
+        for _ in 0..600 {
+            let saved = Some(saved.clone());
+            lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, saved)?;
+        }
+        let log = lock_session(&session).file_path().cloned();
+        let size = std::fs::metadata(log.ok_or("no file")?)?.len();
+        assert!(size > BLANK_BYTES_MAX, "{size}");
+        assert_eq!(listed(&mut supervisor), 0, "files saved are no chat");
         lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, Some(saved))?;
-        assert_eq!(listed(&mut supervisor), 0, "a file saved is no chat");
+        assert_eq!(listed(&mut supervisor), 0, "nor is one more");
         assert!(
             supervisor.sessions.contains_key(&id),
             "the row stays routable"

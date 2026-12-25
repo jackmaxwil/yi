@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::json;
-use yi_runtime::timeline::{Limits, Timeline, record_save};
+use yi_runtime::timeline::{Timeline, record_save};
 use yi_session::{CreateOptions, JsonlRepo, SessionRepo as _, SharedSession, lock_session};
 use yi_tools::Checkpoints;
-use yi_types::checkpoint::{CheckpointAt, CheckpointData, TreeSnapshot};
+use yi_types::checkpoint::{CheckpointAt, CheckpointData, FileSaved, TreeSnapshot};
 use yi_types::draft::{DraftAsk, MAX_DRAFT, hash};
 use yi_types::history::{HISTORY_PAGE, HistoryAsk, HistoryKind, HistoryResult, HistoryRow};
 use yi_types::message::{AgentMessage, UserContent};
@@ -91,6 +91,12 @@ impl Desk {
     fn compare(&self, row: &HistoryRow) -> Result<HistoryResult, String> {
         let (was, now) = (row.was.clone(), row.now.clone());
         self.ask(FILE, HistoryAsk::Compare { was, now })
+    }
+
+    /// Who wrote line `line` of the file on disk, or why that is not known.
+    fn wrote(&self, line: u32) -> Result<Option<String>, String> {
+        let written = self.timeline(FILE)?.written()?;
+        Ok(written.by(line)?.map(HistoryRow::wrote))
     }
 
     fn save(&self, chat: &Chat, text: &str) -> TestResult {
@@ -176,6 +182,21 @@ impl Chat {
         let asked: AgentMessage = serde_json::from_value(asked)?;
         lock_session(&self.store).append_message("main", asked)?;
         self.snapshot(Some(call))
+    }
+
+    /// The person's undo, or redo, that leaves `text` in the file.
+    fn puts_back(&self, desk: &Desk, text: &str) -> TestResult {
+        let replaced = self.shots.capture()?;
+        desk.put(text)?;
+        lock_session(&self.store).append_custom_record(&CheckpointData {
+            tree: replaced.as_str().to_owned(),
+            at: CheckpointAt::Undo,
+            after: Some(self.shots.capture()?.as_str().to_owned()),
+            leaf: None,
+            root: Some(self.root.clone()),
+            steps_off: None,
+        })?;
+        Ok(())
     }
 
     fn snapshot(&self, call: Option<&str>) -> TestResult {
@@ -457,25 +478,62 @@ fn a_list_is_paged_and_each_bound_is_said_past_it_and_not_at_it() -> TestResult 
     assert_eq!(told(&rest), [(HistoryKind::Commit, "Commit 0")]);
     assert_eq!((rest.total, rest.next), (51, None));
 
-    let within = |commits, chats| {
-        let limits = Limits { commits, chats };
-        let timeline = desk.timeline(FILE)?.within(limits);
-        timeline.answer(HistoryAsk::List { after: None })
+    // The chats read, at their bound and one past it, each file only its header.
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let file = lock_session(&chat.store).file_path().cloned();
+    let file = file.ok_or("a session file")?;
+    let header = std::fs::read_to_string(&file)?;
+    for n in 1..2_000 {
+        std::fs::write(
+            file.with_file_name(format!("{n:013}_more{n}.jsonl")),
+            &header,
+        )?;
+    }
+    assert_eq!(desk.list(FILE)?.notes, Vec::<String>::new());
+    std::fs::write(file.with_file_name("0000000002000_one-more.jsonl"), &header)?;
+    let cut = desk.list(FILE)?.notes;
+    let note = cut.first().ok_or("a notice")?;
+    assert!(note.starts_with("[… 2000 of 2001 chats read"), "{note}");
+    Ok(())
+}
+
+/// Dies with commits past the bound left out in silence, or said to be at it.
+#[test]
+fn a_thousand_commits_are_read_and_one_more_is_said() -> TestResult {
+    let desk = Desk::new(true)?;
+    let commits = |range: std::ops::Range<u32>, onto: &str| -> TestResult {
+        let mut told = String::new();
+        for n in range {
+            let (text, onto) = (format!("{n}\n"), if n == 0 { "" } else { onto });
+            told += &format!(
+                "commit refs/heads/main\ncommitter Ada <ada@example.com> {} +0000\ndata 2\nC\n{}M 100644 inline {FILE}\ndata {}\n{text}",
+                1_700_000_000 + n,
+                if n % 1_000 == 0 { onto } else { "" },
+                text.len()
+            );
+        }
+        let mut import = yi_tools::command("git");
+        import
+            .args(["fast-import", "--quiet"])
+            .current_dir(&desk.root);
+        let mut import = import.stdin(std::process::Stdio::piped()).spawn()?;
+        let mut stdin = import.stdin.take().ok_or("stdin")?;
+        std::io::Write::write_all(&mut stdin, told.as_bytes())?;
+        drop(stdin);
+        assert!(import.wait()?.success());
+        Ok(())
     };
-    assert_eq!(within(51, 1)?.notes, Vec::<String>::new());
-    let cut = within(50, 1)?;
-    assert_eq!(cut.total, 50);
+    commits(0..1_000, "")?;
+    let list = desk.list(FILE)?;
+    assert_eq!((list.total, list.notes.len()), (1_000, 0));
+    commits(1_000..1_001, "from refs/heads/main^0\n")?;
+    let cut = desk.list(FILE)?;
+    assert_eq!((cut.total, &*cut.rows[0].title), (1_000, "C"));
     let note = cut.notes.first().ok_or("a notice")?;
     assert!(
-        note.starts_with("[… 50 commits read") && note.contains("git log --follow"),
+        note.starts_with("[… 1000 commits read") && note.contains("git log --follow"),
         "{note}"
     );
-    drop(desk.chat("aaaa", &desk.root)?);
-    assert_eq!(within(51, 1)?.notes.len(), 0);
-    drop(desk.chat("bbbb", &desk.root)?);
-    let cut = within(51, 1)?.notes;
-    let note = cut.first().ok_or("a notice")?;
-    assert!(note.starts_with("[… 1 of 2 chats read"), "{note}");
     Ok(())
 }
 
@@ -524,9 +582,7 @@ fn an_uncommitted_line_names_the_change_that_wrote_it() -> TestResult {
     chat.step("c1", "edit", json!({"path": FILE}))?;
     chat.ends()?;
     desk.save(&chat, "zero\none\ntwo\n")?;
-    let wrote = |line| -> Result<Option<String>, String> {
-        Ok(desk.timeline(FILE)?.wrote(line).map(|row| row.wrote()))
-    };
+    let wrote = |line| desk.wrote(line);
     let edited = format!("edit {FILE} · Yi · Add two");
     assert_eq!(wrote(3)?, Some(edited.clone()));
     assert_eq!(
@@ -600,7 +656,7 @@ fn a_chat_in_its_own_copy_is_listed_and_said_to_be_elsewhere() -> TestResult {
     };
     assert_eq!((apart.elsewhere, &apart.kind), (true, &HistoryKind::Step));
     assert_eq!((commit.elsewhere, &commit.path), (false, &None));
-    assert_eq!(desk.timeline(FILE)?.wrote(1).map(|row| row.id), None);
+    assert_eq!(desk.wrote(1)?, None);
     Ok(())
 }
 
@@ -614,16 +670,7 @@ fn an_undo_is_the_persons_change() -> TestResult {
     desk.put("2\n")?;
     chat.step("c1", "edit", json!({"path": FILE}))?;
     chat.ends()?;
-    let replaced = chat.shots.capture()?;
-    desk.put("1\n")?;
-    lock_session(&chat.store).append_custom_record(&CheckpointData {
-        tree: replaced.as_str().to_owned(),
-        at: CheckpointAt::Undo,
-        after: Some(chat.shots.capture()?.as_str().to_owned()),
-        leaf: None,
-        root: Some(chat.root.clone()),
-        steps_off: None,
-    })?;
+    chat.puts_back(&desk, "1\n")?;
     let list = desk.list(FILE)?;
     let row = list.rows.first().ok_or("a row")?;
     assert_eq!((row.who(), &*row.title), ("You", "Put back by undo"));
@@ -633,6 +680,12 @@ fn an_undo_is_the_persons_change() -> TestResult {
             .is_some_and(|patch| patch.contains("+1"))
     );
     assert_eq!(list.rows.len(), 2);
+
+    // Undone, redone and undone again: the same two texts each time, and each is a change.
+    chat.puts_back(&desk, "2\n")?;
+    chat.puts_back(&desk, "1\n")?;
+    let undone = desk.list(FILE)?;
+    assert_eq!(undone.rows.len(), 4, "{:?}", told(&undone));
     Ok(())
 }
 
@@ -646,21 +699,482 @@ fn a_guarded_file_has_no_timeline_and_no_version() -> TestResult {
     for path in [".git/config", "../../etc/hosts"] {
         assert!(desk.list(path).is_err(), "{path}");
     }
-    // A saved text answers by its own name, so only the gate minds the path beside it.
+    std::fs::write(desk.root.join("beside.txt"), "beside\n")?;
+    desk.commit("Beside it")?;
+    // Content answers only by the path it was recorded under, so the path is the one to judge.
     desk.save(&desk.chat("one", &desk.root)?, "日本\n")?;
     let row = desk.list(FILE)?.rows.remove(0);
     let version = row.now.ok_or("an address")?;
+    let ask = |version: String| desk.ask(FILE, HistoryAsk::Text { version });
+    assert_eq!(ask(version.clone())?.text.as_deref(), Some("日本\n"));
     let (at, _) = version.rsplit_once("/src/").ok_or("a path")?;
-    let beside = format!("{at}/src/other.rs");
-    let text = desk.ask(FILE, HistoryAsk::Text { version: beside })?.text;
-    assert_eq!(text.as_deref(), Some("日本\n"));
+    let blob = yi_tools::command("git")
+        .args(["rev-parse", "HEAD:beside.txt"])
+        .current_dir(&desk.root)
+        .output()?;
+    let blob = String::from_utf8(blob.stdout)?;
     for bad in [
+        format!("{at}/src/other.rs"),
         format!("{at}/.git/config"),
+        format!("git://{}/no/such.rs", blob.trim()),
         "git://-x/a".into(),
         "https://a/b".into(),
     ] {
-        assert!(desk.ask(FILE, HistoryAsk::Text { version: bad }).is_err());
+        let told = ask(bad.clone()).map(|told| told.text);
+        assert!(told.is_err(), "{bad}: {told:?}");
     }
+    Ok(())
+}
+
+/// Dies with the model's own read reaching a walled file's saved content, asked for under a name
+/// no wall minds or from the folder below the walled one's.
+#[test]
+fn a_walled_files_saved_content_is_walled_from_the_read_tool() -> TestResult {
+    let desk = Desk::new(true)?;
+    let body = "KEY=1\n";
+    let sub = desk.root.join("src");
+    std::fs::write(sub.join("secret.env"), body)?;
+    let chat = desk.chat("aaaa", &sub)?;
+    record_save(
+        &desk.home,
+        &sub,
+        &chat.store,
+        "secret.env",
+        None,
+        body.as_bytes(),
+    )?;
+    let past = Timeline::new(&desk.home, &desk.sessions(), &sub, "secret.env")?;
+    let mut list = past.answer(HistoryAsk::List { after: None })?;
+    let own = list.rows.remove(0).now.ok_or("an address")?;
+    let (tree, _) = own.rsplit_once('/').ok_or("a path")?;
+    let show = yi_runtime::fetch::open_checkpoint_show(&desk.home, &desk.root)?;
+    let read = |deny: Vec<PathBuf>, url: &str| -> Result<String, Box<dyn Error>> {
+        let wall = yi_runtime::wall::Wall {
+            deny_read: deny,
+            ..Default::default()
+        };
+        let read = yi_runtime::fetch::Resolver::new(desk.root.clone(), wall);
+        let read = read.with_checkpoint_show(std::sync::Arc::clone(&show));
+        Ok(match read.fetch(&url.parse()?) {
+            Ok(told) => told.text,
+            Err(error) => error.to_string(),
+        })
+    };
+    assert_eq!(read(Vec::new(), &own)?, body, "with no wall it reads");
+    for url in [own.clone(), format!("{tree}/README.md")] {
+        let told = read(vec![sub.join("secret.env")], &url)?;
+        assert!(!told.contains("KEY"), "{url}: {told}");
+    }
+    Ok(())
+}
+
+/// Dies with a file whose name holds a `#` read as a fragment of another file's address.
+#[test]
+fn a_hash_in_a_name_is_part_of_its_address() -> TestResult {
+    let desk = Desk::new(true)?;
+    let name = "src/C#/a#L3.cs";
+    std::fs::create_dir_all(desk.root.join("src/C#"))?;
+    std::fs::write(desk.root.join(name), "1\n2\n")?;
+    desk.commit("Start")?;
+    let version = desk.list(name)?.rows[0].now.clone().ok_or("an address")?;
+    let wall = yi_runtime::wall::Wall::default();
+    let read = yi_runtime::fetch::Resolver::new(desk.root.clone(), wall);
+    assert_eq!(read.fetch(&version.parse()?)?.text, "1\n2\n");
+    let held = desk.ask(name, HistoryAsk::Text { version })?;
+    assert_eq!(held.text.as_deref(), Some("1\n2\n"));
+    Ok(())
+}
+
+/// Dies with a step that wrote another file named as the one that changed this one: a subagent's
+/// own log says it was its edit, and with nothing to say so only the turn is known.
+#[test]
+fn a_step_on_another_file_is_never_credited_with_this_one() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("Delegate, then test")?;
+    let file = lock_session(&chat.store).file_path().cloned();
+    let dir = file.ok_or("a session file")?.with_extension("");
+    let (dir, cwd) = (dir.join("children/sub-1"), desk.root.display().to_string());
+    let child = Chat {
+        store: yi_session::create_flat_session(dir, cwd, Some("aaaa".to_owned()))?,
+        shots: Checkpoints::open(&desk.home.join(".yi/checkpoints"), &desk.root)?,
+        root: desk.root.display().to_string(),
+    };
+    child.starts("Edit the file")?;
+    desk.put("1\n2\n")?;
+    child.step("k1", "edit", json!({"path": FILE}))?;
+    child.ends()?;
+    std::fs::write(desk.root.join("src/other.rs"), "x\n")?;
+    chat.step("c1", "write", json!({"path": "src/other.rs"}))?;
+    // From outside Yi, while the next step writes its own file.
+    desk.put("1\n2\n3\n")?;
+    std::fs::write(desk.root.join("src/other.rs"), "y\n")?;
+    chat.step("c2", "write", json!({"path": "src/other.rs"}))?;
+    chat.ends()?;
+    let list = desk.list(FILE)?;
+    assert_eq!(
+        told(&list),
+        [
+            (HistoryKind::Turn, "Delegate, then test"),
+            (HistoryKind::Step, &*format!("edit {FILE}")),
+        ]
+    );
+    let note = list.rows[0].note.as_deref().unwrap_or_default();
+    assert!(
+        note.starts_with("[… 0 steps of this turn name this file"),
+        "{note}"
+    );
+    let session = list.rows[1].session.as_deref();
+    assert_eq!(session, Some("aaaa"), "a subagent's work is its chat's");
+    Ok(())
+}
+
+/// Dies with one of two chats named for a change that either may have made.
+#[test]
+fn a_change_two_chats_may_have_made_names_neither() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    let (a, b) = (
+        desk.chat("aaaa", &desk.root)?,
+        desk.chat("bbbb", &desk.root)?,
+    );
+    a.starts("Work on other.rs")?;
+    b.starts("Think about the file")?;
+    std::fs::write(desk.root.join("src/other.rs"), "x\n")?;
+    desk.put("1\n2\n")?;
+    a.step("a1", "edit", json!({"path": "src/other.rs"}))?;
+    b.ends()?;
+    a.ends()?;
+    let list = desk.list(FILE)?;
+    assert_eq!(told(&list), [(HistoryKind::Turn, "A turn in this folder")]);
+    let row = &list.rows[0];
+    assert_eq!((&row.session, &row.chat, &row.turn), (&None, &None, &None));
+    let note = row.note.as_deref().unwrap_or_default();
+    assert!(note.starts_with("[… 0 of 2 chats named"), "{note}");
+    Ok(())
+}
+
+/// Dies with a turn's own work placed after the save that came on top of it, which leaves the
+/// person's line with nobody and the turn's with the person.
+#[test]
+fn a_save_during_a_turn_stands_after_what_the_turn_had_done() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("one\n")?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("A slow project")?;
+    desk.put("one\nby yi\n")?;
+    desk.save(&chat, "one\nby yi\nby me\n")?;
+    desk.put("one\nby yi\nby me\nand yi\n")?;
+    chat.mark(CheckpointAt::TurnEnd, Some(1_200))?;
+    let list = desk.list(FILE)?;
+    assert_eq!(
+        told(&list),
+        [
+            (HistoryKind::Turn, "A slow project"),
+            (HistoryKind::Save, "Saved in an editor"),
+            (HistoryKind::Turn, "A slow project"),
+            (HistoryKind::Commit, "Start"),
+        ]
+    );
+    let ids: std::collections::HashSet<&str> = list.rows.iter().map(|row| &*row.id).collect();
+    assert_eq!(ids.len(), 4, "each part is a row of its own");
+    let mine = "Saved in an editor · You · A slow project";
+    assert_eq!(desk.wrote(3)?.as_deref(), Some(mine));
+    for line in [2, 4] {
+        let wrote = desk.wrote(line)?.unwrap_or_default();
+        assert!(wrote.starts_with("A slow project"), "{line}: {wrote}");
+    }
+    Ok(())
+}
+
+/// Dies with a fork, whose log opens with a copy of its parent's, named for its parent's work.
+#[test]
+fn a_forks_copied_records_stay_its_parents() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    let chat = desk.chat("parent", &desk.root)?;
+    chat.starts("Write two")?;
+    desk.put("2\n")?;
+    chat.step("c1", "edit", json!({"path": FILE}))?;
+    chat.ends()?;
+    // A file is named for the millisecond it was made in.
+    std::thread::sleep(Duration::from_millis(2));
+    let fork = CreateOptions {
+        id: Some("forked".to_owned()),
+        ..CreateOptions::default()
+    };
+    let mut repo = JsonlRepo::new(desk.sessions(), desk.root.display().to_string());
+    let fork = repo.fork("parent", &yi_session::ForkScope::Tree, fork)?;
+    let said = UserContent::Text("go on".to_owned());
+    lock_session(&fork).append_message("main", AgentMessage::user_input(said, 0))?;
+    let list = desk.list(FILE)?;
+    assert_eq!(list.rows.len(), 1);
+    assert_eq!(list.rows[0].session.as_deref(), Some("parent"));
+    Ok(())
+}
+
+/// Dies with another file's changes listed as this one's, because it took the name this one had.
+#[test]
+fn a_new_file_at_an_old_name_is_not_this_file() -> TestResult {
+    let desk = Desk::new(true)?;
+    let body = "a long enough body\nto be told as a rename\nline three\nline four\n";
+    let old = desk.root.join("src/util.rs");
+    std::fs::write(&old, body)?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("Rename")?;
+    std::fs::rename(&old, desk.root.join(FILE))?;
+    chat.step("c1", "bash", json!({"command": "mv"}))?;
+    std::fs::write(&old, "unrelated\n")?;
+    chat.step("c2", "write", json!({"path": "src/util.rs"}))?;
+    let (was, now) = (Some(&b"unrelated\n"[..]), b"unrelated, saved\n");
+    std::fs::write(&old, now)?;
+    record_save(&desk.home, &desk.root, &chat.store, "src/util.rs", was, now)?;
+    assert_eq!(told(&desk.list(FILE)?), [], "its content never changed");
+    std::fs::remove_file(desk.root.join(FILE))?;
+    chat.step("c3", "bash", json!({"command": "rm it"}))?;
+    chat.ends()?;
+    let list = desk.list(FILE)?;
+    assert_eq!(told(&list), [(HistoryKind::Step, "$ rm it")]);
+    assert_eq!(
+        list.rows[0].now, None,
+        "it is gone, whatever the other file holds"
+    );
+    Ok(())
+}
+
+/// Dies with a line between two far edits credited to whoever made those, or counted as theirs.
+#[test]
+fn a_change_at_both_ends_does_not_take_the_lines_between() -> TestResult {
+    let desk = Desk::new(true)?;
+    let lines = |edits: &[(usize, &str)]| -> String {
+        let line = |n: usize| edits.iter().find(|(at, _)| *at == n);
+        (1..=2_600)
+            .map(|n| line(n).map_or_else(|| format!("line {n}\n"), |(_, text)| format!("{text}\n")))
+            .collect()
+    };
+    desk.put(&lines(&[]))?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    desk.save(&chat, &lines(&[(1_000, "typed by me")]))?;
+    chat.starts("Touch both ends")?;
+    desk.put(&lines(&[
+        (5, "yi"),
+        (1_000, "typed by me"),
+        (2_500, "yi too"),
+    ]))?;
+    chat.step("c1", "edit", json!({"path": FILE}))?;
+    chat.ends()?;
+    let wrote = desk.wrote(1_000)?.unwrap_or_default();
+    assert!(wrote.starts_with("Saved in an editor"), "{wrote}");
+    let row = desk.list(FILE)?.rows.remove(0);
+    assert_eq!((row.added, row.removed), (Some(2), Some(2)));
+    Ok(())
+}
+
+/// Dies with a step titled by a later turn's call, where the provider counts its ids from the
+/// start again each turn.
+#[test]
+fn a_call_id_used_again_names_the_call_just_before_it() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("One")?;
+    desk.put("2\n")?;
+    chat.step("write:0", "write", json!({"path": FILE}))?;
+    chat.ends()?;
+    chat.starts("Two")?;
+    std::fs::write(desk.root.join("src/other.rs"), "x\n")?;
+    chat.step("write:0", "write", json!({"path": "src/other.rs"}))?;
+    chat.ends()?;
+    let title = format!("write {FILE}");
+    assert_eq!(told(&desk.list(FILE)?), [(HistoryKind::Step, &*title)]);
+    Ok(())
+}
+
+/// Dies with a merge's own resolution missing, or a merge that only brought a commit in listed
+/// beside it as a second change.
+#[test]
+fn a_merge_is_listed_where_its_text_is_its_own() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("a\nb\nc\n")?;
+    desk.commit("Start")?;
+    git(&desk.root, &["checkout", "-q", "-b", "side"])?;
+    desk.put("a\nside\nc\n")?;
+    desk.commit("Side")?;
+    git(&desk.root, &["checkout", "-q", "main"])?;
+    desk.put("a\nmain\nc\n")?;
+    desk.commit("Main")?;
+    assert!(
+        git(&desk.root, &["merge", "-q", "side"]).is_err(),
+        "a conflict"
+    );
+    desk.put("a\nresolved by hand\nc\n")?;
+    desk.commit("Merge side, resolved")?;
+    git(&desk.root, &["checkout", "-q", "-b", "plain"])?;
+    desk.put("a\nresolved by hand\nc\nd\n")?;
+    desk.commit("Plain")?;
+    git(&desk.root, &["checkout", "-q", "main"])?;
+    git(
+        &desk.root,
+        &["merge", "-q", "--no-ff", "-m", "Merge plain", "plain"],
+    )?;
+    let list = desk.list(FILE)?;
+    let titles: Vec<&str> = list.rows.iter().map(|row| &*row.title).collect();
+    assert_eq!(titles.len(), 5, "{titles:?}");
+    assert!(!titles.contains(&"Merge plain"), "{titles:?}");
+    let merge = list
+        .rows
+        .iter()
+        .find(|row| row.title == "Merge side, resolved");
+    let merge = merge.ok_or_else(|| format!("{titles:?}"))?;
+    let patch = desk.compare(merge)?.patch.ok_or("a patch")?;
+    assert!(
+        patch.contains("-main") && patch.contains("+resolved"),
+        "{patch}"
+    );
+    Ok(())
+}
+
+/// Dies with a commit made between two pages, or two looks, missing from the second.
+#[test]
+fn a_commit_made_since_the_last_look_is_listed() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    desk.commit("One")?;
+    assert_eq!(desk.list(FILE)?.rows.len(), 1);
+    desk.put("2\n")?;
+    desk.commit("Two")?;
+    assert_eq!(desk.list(FILE)?.rows.len(), 2);
+    Ok(())
+}
+
+/// Dies with an accented name showing no change on a Mac, where a file answers to two spellings
+/// and git keeps one: the name is asked for as a file system may hand it back.
+#[test]
+fn a_name_with_its_accent_apart_has_the_same_timeline() -> TestResult {
+    let desk = Desk::new(true)?;
+    let name = "src/cafe\u{301}.rs";
+    let file = desk.root.join(name);
+    std::fs::write(&file, "1\n")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("One")?;
+    std::fs::write(&file, "2\n")?;
+    chat.step("c1", "edit", json!({"path": name}))?;
+    chat.ends()?;
+    record_save(
+        &desk.home,
+        &desk.root,
+        &chat.store,
+        name,
+        Some(b"2\n"),
+        b"3\n",
+    )?;
+    std::fs::write(&file, "3\n")?;
+    desk.commit("Commit it")?;
+    let list = desk.list(name)?;
+    let kinds: Vec<_> = list.rows.iter().map(|row| (&row.kind, &row.path)).collect();
+    let all = [HistoryKind::Commit, HistoryKind::Save, HistoryKind::Step];
+    assert_eq!(
+        kinds,
+        all.iter().map(|kind| (kind, &None)).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+/// Dies with a line past the look back's bound said to be nobody's, as if all had been read.
+#[test]
+fn a_line_past_the_look_back_is_not_known_and_says_which_bound() -> TestResult {
+    let desk = Desk::new(false)?;
+    desk.put("mine\n")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    desk.save(&chat, "mine\nfirst typed\n")?;
+    let keep = |text: &str| -> Result<String, Box<dyn Error>> {
+        Ok(chat.shots.keep(FILE, text.as_bytes())?.as_str().to_owned())
+    };
+    // One line comes and goes, all inside a few milliseconds, so the order recorded decides.
+    let texts = ["mine\nfirst typed\n", "0\nmine\nfirst typed\n"];
+    let kept = [keep(texts[0])?, keep(texts[1])?];
+    for n in 0..199 {
+        lock_session(&chat.store).append_custom_record(&FileSaved {
+            root: chat.root.clone(),
+            path: FILE.to_owned(),
+            was: Some(kept[n % 2].clone()),
+            now: kept[(n + 1) % 2].clone(),
+        })?;
+    }
+    desk.put(texts[1])?;
+    let first = desk.wrote(3)?.unwrap_or_default();
+    assert!(
+        first.starts_with("Saved in an editor"),
+        "at the bound: {first}"
+    );
+    desk.save(&chat, "last\nmine\nfirst typed\n")?;
+    assert_eq!(
+        desk.wrote(3),
+        Err("Not known: looked back 200 changes (WHY_ROWS 200)".to_owned())
+    );
+    assert!(desk.wrote(1)?.is_some(), "what was read is still known");
+    Ok(())
+}
+
+/// Dies with one person's save holding up another's typing: the record of a save runs git, and
+/// the drafts' one lock was held through it.
+#[test]
+fn typing_goes_on_while_a_save_is_recorded() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.put("1\n")?;
+    let beside = desk.root.join("src/b.rs");
+    std::fs::write(&beside, "1\n")?;
+    let edit = DraftAsk::Edit {
+        at: 0,
+        cut: 0,
+        put: "m".into(),
+        over: hash(b"1\n"),
+        hash: hash(b"m1\n"),
+        was: None,
+        base: None,
+    };
+    let mut typed = None;
+    let mut wrote = |_: Option<&[u8]>, _: &[u8]| {
+        let (home, root, edit) = (desk.home.clone(), desk.root.clone(), edit.clone());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _nobody_waits =
+                tell.send(yi_runtime::draft::answer(&home, &root, "src/b.rs", edit));
+        });
+        typed = Some(told.recv_timeout(Duration::from_secs(20)));
+    };
+    let mut ask =
+        |ask| yi_runtime::draft::answer_telling(&desk.home, &desk.root, FILE, ask, &mut wrote);
+    ask(edit.clone())?;
+    let hash = hash(b"m1\n");
+    ask(DraftAsk::Save { hash: hash.clone() })?;
+    let typed = typed.ok_or("the save was not told of")?;
+    assert_eq!(typed??.hash, hash, "typed before the save was recorded");
+    Ok(())
+}
+
+/// Dies with a snapshot store any other user of the machine can read: it holds the files a
+/// project keeps to its owner and out of git.
+#[test]
+fn the_snapshot_store_is_its_owners_alone() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let desk = Desk::new(true)?;
+    let store = desk.home.join(".yi/checkpoints");
+    let mode = |dir: &Path| -> Result<u32, Box<dyn Error>> {
+        Ok(std::fs::metadata(dir)?.permissions().mode() & 0o777)
+    };
+    drop(desk.chat("aaaa", &desk.root)?);
+    assert_eq!(mode(&store)?, 0o700, "made so");
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755))?;
+    drop(desk.chat("bbbb", &desk.root)?);
+    assert_eq!(
+        mode(&store)?,
+        0o700,
+        "and closed where an older Yi left it open"
+    );
     Ok(())
 }
 

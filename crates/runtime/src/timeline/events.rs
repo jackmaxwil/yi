@@ -1,7 +1,8 @@
 //! The changes Yi's own records hold: each chat's snapshots, turns, undos and a person's saves,
 //! turned into one row a change with each change credited once.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,9 +15,9 @@ use yi_types::checkpoint::{
 use yi_types::entry::Entry;
 use yi_types::history::{HistoryKind, HistoryRow};
 use yi_types::message::{AgentMessage, Content};
-use yi_types::wire::{JsonlV4Header, Mutation};
+use yi_types::wire::{Fact, JsonlV4Header, Mutation};
 
-use super::{Change, DAYS, RENAMES, Timeline, address, within};
+use super::{CHATS, Change, Cut, DAYS, Name, RENAMES, Recorded, Timeline, address, within};
 use crate::file_cache::Stamp;
 use crate::retention::SNAPSHOTS_KEPT;
 
@@ -26,6 +27,8 @@ const SLACK: u64 = 2_000;
 /// Sessions kept read; past it the memory starts over rather than grow.
 const SCANS: usize = 4_096;
 const TITLE: usize = 80;
+/// Who changed a file when two chats were at work and no step of either names it.
+const NOBODY: &str = "A turn in this folder";
 
 /// Records a person's save in the chat it was made through, its content beside the snapshots.
 /// A record that cannot be made never fails the save it is of.
@@ -41,16 +44,16 @@ pub fn record_save(
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let kept = Checkpoints::open(&crate::checkpoint::checkpoint_root(home), &root)
         .map_err(|error| error.to_string())?;
-    let keep = |bytes: &[u8]| {
-        let id = kept.keep(&path, bytes);
-        id.map(|id| id.as_str().to_owned())
-            .map_err(|error| error.to_string())
+    let path = kept.spelled(&path);
+    let keep = |bytes: &[u8]| match kept.keep(&path, bytes) {
+        Ok(id) => Ok(id.as_str().to_owned()),
+        Err(error) => Err(error.to_string()),
     };
     let saved = FileSaved {
         root: root.to_string_lossy().into_owned(),
         was: was.map(keep).transpose()?,
         now: keep(now)?,
-        path: path.clone(),
+        path,
     };
     yi_session::lock_session(store)
         .append_custom_record(&saved)
@@ -59,32 +62,43 @@ pub fn record_save(
 }
 
 enum Mark {
-    Start(String),
-    End {
-        tree: String,
-        steps_off: Option<u64>,
-    },
-    Step {
-        tree: String,
-        call: Option<String>,
-    },
-    Undo {
-        was: String,
-        now: String,
-    },
+    Turn(CheckpointData),
+    Step(TreeSnapshot),
     Saved(FileSaved),
+}
+
+impl Mark {
+    fn is(&self, at: &CheckpointAt) -> bool {
+        matches!(self, Self::Turn(data) if data.at == *at)
+    }
+
+    fn root(&self) -> Option<&str> {
+        match self {
+            Self::Turn(data) => data.root.as_deref(),
+            Self::Step(step) => step.root.as_deref(),
+            Self::Saved(saved) => Some(&saved.root),
+        }
+    }
 }
 
 struct Point {
     entry: String,
     at: u64,
     turn: Option<String>,
-    root: Option<String>,
     mark: Mark,
+    /// What a step was asked to do, where its snapshot is its own.
+    call: Option<Call>,
+}
+
+struct Call {
+    title: String,
+    targets: Vec<PathBuf>,
 }
 
 /// What one session file says about its project's files, whichever file is asked about.
 struct Scan {
+    id: String,
+    name: Option<String>,
     cwd: String,
     points: Vec<Point>,
 }
@@ -102,7 +116,8 @@ fn scanned(file: &Path) -> Option<Arc<Scan>> {
     if let Some(scan) = lock().as_ref().and_then(held) {
         return Some(scan);
     }
-    let scan = Arc::new(scan(&lossy(file)?)?);
+    let bytes = std::fs::read(file).ok()?;
+    let scan = Arc::new(scan(&String::from_utf8_lossy(&bytes))?);
     let mut scans = lock();
     let scans = scans.get_or_insert_default();
     if scans.len() >= SCANS {
@@ -112,15 +127,11 @@ fn scanned(file: &Path) -> Option<Arc<Scan>> {
     Some(scan)
 }
 
-fn lossy(file: &Path) -> Option<String> {
-    let bytes = std::fs::read(file).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 fn scan(text: &str) -> Option<Scan> {
-    let mut lines = text.lines();
-    let header: JsonlV4Header = serde_json::from_str(lines.next()?).ok()?;
+    let lines: Vec<&str> = text.lines().collect();
+    let header: JsonlV4Header = serde_json::from_str(lines.first()?).ok()?;
     let (mut points, mut turn, mut said) = (Vec::new(), None::<String>, None);
+    let (mut named, mut first) = (None, None);
     let mut open = false;
     let ours = [
         CHECKPOINT_ENTRY_TYPE,
@@ -128,21 +139,31 @@ fn scan(text: &str) -> Option<Scan> {
         FILE_SAVED_ENTRY_TYPE,
     ];
     let ours = ours.map(|name| format!(r#""customType":"{name}""#));
-    for line in lines {
+    for (at, line) in lines.iter().enumerate().skip(1) {
         // Invariant: only the lines that can matter are parsed; a session holds megabytes of others.
-        let user = line.contains(r#""role":"user""#);
-        if !user && !ours.iter().any(|name| line.contains(name)) {
+        let told = [r#""role":"user""#, r#""fact":"name""#];
+        let told = told.iter().any(|told| line.contains(told));
+        if !told && !ours.iter().any(|name| line.contains(name)) {
             continue;
         }
-        let Ok(Mutation::Entry { entry, .. }) = serde_json::from_str::<Mutation>(line) else {
-            continue;
+        let entry = match serde_json::from_str::<Mutation>(line) {
+            Ok(Mutation::Entry { entry, .. }) => entry,
+            Ok(Mutation::Fact {
+                fact: Fact::Name { name },
+                ..
+            }) => {
+                named = name;
+                continue;
+            }
+            _ => continue,
         };
-        let (entry, at, mark) = match entry {
+        let (entry, stamp, mark) = match entry {
             Entry::Message {
                 message: AgentMessage::User { content, .. },
                 ..
             } => {
                 let words = yi_session::session_title(&crate::rewind::user_text(&content));
+                first = first.or_else(|| words.clone());
                 if open && turn.is_none() {
                     turn = words;
                 } else {
@@ -162,72 +183,86 @@ fn scan(text: &str) -> Option<Scan> {
             },
             _ => continue,
         };
-        let (root, mark) = mark;
         // The prompt is recorded beside the turn's first snapshot, on either side of it.
-        if matches!(mark, Mark::Start(_)) {
+        if mark.is(&CheckpointAt::TurnStart) {
             (turn, open) = (said.take(), true);
         }
-        let ends = matches!(mark, Mark::End { .. });
-        let turn_now = turn.clone();
+        let ends = mark.is(&CheckpointAt::TurnEnd);
+        let call = match &mark {
+            Mark::Step(TreeSnapshot { call: Some(id), .. }) => {
+                let cwd = Path::new(mark.root().unwrap_or(&header.cwd));
+                call(lines.get(..at).unwrap_or_default(), id, cwd)
+            }
+            _ => None,
+        };
         points.push(Point {
             entry,
-            at,
-            turn: turn_now,
-            root,
+            at: stamp,
+            turn: turn.clone(),
             mark,
+            call,
         });
         if ends {
             (turn, said, open) = (None, None, false);
         }
     }
     Some(Scan {
+        id: header.id,
+        name: named.or(first),
         cwd: header.cwd,
         points,
     })
 }
 
-fn mark(name: &str, data: Value) -> Option<(Option<String>, Mark)> {
+/// The call a snapshot was taken after: the nearest one before it with that id, since a provider
+/// may count its ids from the start again each turn.
+fn call(before: &[&str], id: &str, cwd: &Path) -> Option<Call> {
+    let holds = |line: &&&str| line.contains(r#""type":"toolCall""#) && line.contains(id);
+    before.iter().rev().filter(holds).find_map(|line| {
+        let Ok(Mutation::Entry {
+            entry:
+                Entry::Message {
+                    message: AgentMessage::Assistant { content, .. },
+                    ..
+                },
+            ..
+        }) = serde_json::from_str::<Mutation>(line)
+        else {
+            return None;
+        };
+        content.into_iter().find_map(|block| match block {
+            Content::ToolCall {
+                id: own,
+                name,
+                arguments,
+                ..
+            } if own == id => Some(Call {
+                title: title(&name, &arguments, cwd),
+                targets: crate::permission::extract_targets(&name, &arguments, cwd),
+            }),
+            _ => None,
+        })
+    })
+}
+
+fn mark(name: &str, data: Value) -> Option<Mark> {
     match name {
-        TREE_SNAPSHOT_ENTRY_TYPE => {
-            let TreeSnapshot { tree, call, root } = serde_json::from_value(data).ok()?;
-            Some((root, Mark::Step { tree, call }))
-        }
-        FILE_SAVED_ENTRY_TYPE => {
-            let saved: FileSaved = serde_json::from_value(data).ok()?;
-            Some((Some(saved.root.clone()), Mark::Saved(saved)))
-        }
-        _ => {
-            let data: CheckpointData = serde_json::from_value(data).ok()?;
-            let mark = match data.at {
-                CheckpointAt::TurnStart => Mark::Start(data.tree),
-                CheckpointAt::TurnEnd => Mark::End {
-                    tree: data.tree,
-                    steps_off: data.steps_off,
-                },
-                CheckpointAt::Undo => Mark::Undo {
-                    was: data.tree,
-                    now: data.after?,
-                },
-                CheckpointAt::Other(_) => return None,
-            };
-            Some((data.root, mark))
-        }
+        TREE_SNAPSHOT_ENTRY_TYPE => serde_json::from_value(data).ok().map(Mark::Step),
+        FILE_SAVED_ENTRY_TYPE => serde_json::from_value(data).ok().map(Mark::Saved),
+        _ => serde_json::from_value(data).ok().map(Mark::Turn),
     }
 }
 
-enum Side {
-    Tree(String),
-    /// One file's content kept by itself; `None` is a file that was not there.
-    Kept(Option<String>),
-}
-
-/// One recorded change of the project, before this file is looked for in it.
+/// One recorded change of the project, before this file is looked for in it: the tree before,
+/// none where a save made the file, and the tree after.
+#[derive(Clone)]
 struct Event<'a> {
     point: &'a Point,
-    file: &'a Path,
+    /// The chat it was made in, a subagent's work being its chat's.
+    chat: &'a Scan,
     since: u64,
-    was: Side,
-    now: Side,
+    was: Option<&'a str>,
+    now: &'a str,
     folder: Folder,
 }
 
@@ -240,7 +275,7 @@ struct Folder {
 }
 
 /// How surely a record names who made the change: a save names itself, a step that names the
-/// file more than one that does not, and a whole turn least.
+/// file more than one that names none, and a whole turn least.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Sure {
     Turn,
@@ -249,28 +284,28 @@ enum Sure {
     Person,
 }
 
-/// A changed file, one event's worth, still open to a surer record taking part of it.
+/// The file in one tree: what it holds, its name there, and the address that reads it.
+#[derive(Clone)]
+struct Version {
+    object: Object,
+    name: String,
+    address: String,
+}
+
+/// A changed file, one event's worth, or the part of it no surer record has.
+#[derive(Clone)]
 struct Found<'a> {
     event: Event<'a>,
-    was: Option<Object>,
-    now: Option<Object>,
-    name: String,
-    call: Option<Call>,
+    was: Option<Version>,
+    now: Option<Version>,
+    at: u64,
+    /// Which part, where the change is split by others made inside it.
+    part: Option<usize>,
     sure: Sure,
+    shared: bool,
 }
 
-/// What a file is in one tree.
-enum State {
-    /// The tree itself is past its keeping.
-    Gone,
-    Absent,
-    Here(Object, String),
-}
-
-struct Call {
-    title: String,
-    targets: Vec<PathBuf>,
-}
+struct Gone;
 
 impl Timeline {
     fn folder(&self, root: &str) -> Option<Folder> {
@@ -297,21 +332,15 @@ impl Timeline {
     }
 
     /// Every change Yi recorded to this file, and the names it went by, newest first.
-    pub(super) fn recorded(
-        &self,
-        notes: &mut Vec<String>,
-    ) -> Result<(Vec<Change>, Vec<String>), String> {
+    pub(super) fn recorded(&self) -> Result<Recorded, String> {
         let store = self.store()?;
-        let mut old = false;
-        let files = self.chats(notes, &mut old);
-        let scans: Vec<(PathBuf, Arc<Scan>)> = files
-            .into_iter()
-            .filter_map(|file| Some((file.clone(), scanned(&file)?)))
-            .collect();
-        let events = self.events(&scans);
-        let mut names = vec![self.name.clone()];
+        let (mut cuts, mut old) = (Vec::new(), false);
+        let logs = self.logs(&mut cuts, &mut old);
+        let events = self.events(&logs);
+        let now = |name: &String| (name.clone(), u64::MAX);
+        let mut names: Vec<Name> = self.names.iter().map(now).collect();
         let mut tried = HashSet::new();
-        let (held, renames) = loop {
+        let held = loop {
             let held = store
                 .objects(&asked(&events, &names), false)
                 .map_err(|error| error.to_string())?;
@@ -320,414 +349,382 @@ impl Timeline {
                 if names.len() > RENAMES {
                     break;
                 }
-                let (Side::Tree(was), Side::Tree(now)) = (&event.was, &event.now) else {
+                let (Some(was), (Ok(None), Ok(Some(here)))) =
+                    (event.was, event.sides(&held, &names))
+                else {
                     continue;
                 };
-                let (State::Absent, State::Here(_, name)) = (
-                    state(&held, was, &event.folder, &names),
-                    state(&held, now, &event.folder, &names),
-                ) else {
-                    continue;
-                };
-                if !tried.insert((was.clone(), now.clone())) {
+                if !tried.insert((was, event.now)) {
                     continue;
                 }
-                let before = within(&event.folder.offset, &name).and_then(|at| {
-                    store.renamed_from(&TreeId::new(was.as_str()), &TreeId::new(now.as_str()), &at)
+                let before = within(&event.folder.offset, &here.name).and_then(|at| {
+                    store.renamed_from(&TreeId::new(was), &TreeId::new(event.now), &at)
                 });
-                let before = before.map(|at| event.folder.offset.join(at));
-                let before = before.map(|at| at.to_string_lossy().into_owned());
-                names.extend(before.filter(|name| !names.contains(name)));
+                let whole = |at| event.folder.offset.join(at).to_string_lossy().into_owned();
+                let before = before.map(whole);
+                let new = before.filter(|new| !names.iter().any(|(name, _)| name == new));
+                // Invariant: after the rename the old name is another file's, whoever makes one.
+                names.extend(new.map(|name| (name, event.point.at)));
             }
             if names.len() == known {
-                break (held, names);
+                break held;
             }
         };
-        let found = self.found(events, &held, &renames, &mut old);
+        let found = self.found(events, &held, &names, &mut old);
         if old {
-            notes.push(format!(
-                "[… what Yi changed more than {DAYS} days ago is listed as commits only: the content of older snapshots and saves is gone (SNAPSHOTS_KEPT); `git log --follow` on the host goes back further]"
-            ));
+            cuts.push(Cut {
+                limit: format!("SNAPSHOTS_KEPT {DAYS} days"),
+                note: format!(
+                    "[… what Yi changed more than {DAYS} days ago is listed as commits only: the content of older snapshots and saves is gone (SNAPSHOTS_KEPT); `git log --follow` on the host goes back further]"
+                ),
+            });
         }
-        let chats = chat_names(&found);
-        let changes = credited(found)
-            .into_iter()
-            .map(|found| self.change(found, &chats));
-        Ok((changes.collect(), renames))
+        let found = credited(found).into_iter().rev();
+        Ok((found.map(|one| self.change(one)).collect(), names, cuts))
     }
 
-    /// The project's session files young enough to have content left, newest first.
-    fn chats(&self, notes: &mut Vec<String>, old: &mut bool) -> Vec<PathBuf> {
-        let all = crate::history::repo_sessions(&self.sessions, &self.root).files;
-        let mut young: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        for file in all {
-            let Ok(at) = std::fs::metadata(&file).and_then(|meta| meta.modified()) else {
-                continue;
-            };
-            match at.elapsed() {
-                Ok(age) if age > SNAPSHOTS_KEPT => *old = true,
-                _ => young.push((at, file)),
+    /// The session files young enough to have content left, each chat's and its subagents', as
+    /// their chat and themselves. Invariant: oldest first, so a fork's copies come after.
+    fn logs(&self, cuts: &mut Vec<Cut>, old: &mut bool) -> Vec<(Arc<Scan>, Arc<Scan>)> {
+        let mut young: Vec<(std::time::SystemTime, PathBuf, PathBuf)> = Vec::new();
+        for chat in crate::history::repo_sessions(&self.sessions, &self.root).files {
+            let mut files = vec![chat.clone()];
+            let mut dirs = vec![chat.with_extension("")];
+            while let Some(dir) = dirs.pop() {
+                let below = std::fs::read_dir(dir.join("children"));
+                for child in below.into_iter().flatten().flatten() {
+                    let child = child.path();
+                    files.extend(crate::history::jsonl_files(&child));
+                    dirs.push(child);
+                }
+            }
+            for file in files {
+                let Ok(at) = std::fs::metadata(&file).and_then(|meta| meta.modified()) else {
+                    continue;
+                };
+                match at.elapsed() {
+                    Ok(age) if age > SNAPSHOTS_KEPT => *old = true,
+                    _ => young.push((at, chat.clone(), file)),
+                }
             }
         }
         young.sort_by(|a, b| b.cmp(a));
-        let (total, cap) = (young.len(), self.limits.chats);
-        if total > cap {
-            young.truncate(cap);
-            notes.push(format!(
-                "[… {cap} of {total} chats read, newest first (CHATS {cap}); what an older one changed shows only as a commit]"
-            ));
+        let total = young.len();
+        if total > CHATS {
+            young.truncate(CHATS);
+            cuts.push(Cut {
+                limit: format!("CHATS {CHATS}"),
+                note: format!(
+                    "[… {CHATS} of {total} chats read, each subagent's counted, newest first (CHATS {CHATS}); what an older one changed shows only as a commit]"
+                ),
+            });
         }
-        young.into_iter().map(|(_, file)| file).collect()
+        young.sort_by(|(_, _, a), (_, _, b)| a.file_name().cmp(&b.file_name()));
+        (young.into_iter())
+            .filter_map(|(_, chat, file)| Some((scanned(&chat)?, scanned(&file)?)))
+            .collect()
     }
 
-    fn events<'a>(&self, scans: &'a [(PathBuf, Arc<Scan>)]) -> Vec<Event<'a>> {
+    fn events<'a>(&self, logs: &'a [(Arc<Scan>, Arc<Scan>)]) -> Vec<Event<'a>> {
         let mut folders: HashMap<&str, Option<Folder>> = HashMap::new();
         let mut told = HashSet::new();
         let mut events = Vec::new();
-        for (file, scan) in scans {
+        for (chat, scan) in logs {
             let mut last: Option<(&str, u64, Folder)> = None;
             for point in &scan.points {
-                let root = point.root.as_deref().unwrap_or(&scan.cwd);
+                let root = point.mark.root().unwrap_or(&scan.cwd);
                 let folder = folders.entry(root).or_insert_with(|| self.folder(root));
                 let Some(folder) = folder.clone() else {
                     continue;
                 };
-                let before = last.as_ref().filter(|(_, _, held)| *held == folder);
                 let (was, now, since) = match &point.mark {
-                    Mark::Start(tree) => {
-                        last = Some((tree, point.at, folder));
-                        continue;
+                    Mark::Saved(saved) => (saved.was.as_deref(), &saved.now, point.at),
+                    Mark::Turn(data) if data.at == CheckpointAt::Undo => {
+                        let Some(after) = &data.after else { continue };
+                        last = Some((after, point.at, folder.clone()));
+                        (Some(&*data.tree), after, point.at.saturating_sub(1))
                     }
-                    Mark::End { tree, .. } | Mark::Step { tree, .. } => {
-                        let before = before.map(|(tree, at, _)| ((*tree).to_owned(), *at));
-                        last = Some((tree, point.at, folder.clone()));
-                        let Some((was, since)) = before.filter(|(was, _)| was != tree) else {
+                    Mark::Turn(CheckpointData { tree, .. })
+                    | Mark::Step(TreeSnapshot { tree, .. }) => {
+                        let before = last.replace((tree, point.at, folder.clone()));
+                        let before = before.filter(|(was, _, held)| *held == folder && was != tree);
+                        let starts = point.mark.is(&CheckpointAt::TurnStart);
+                        let Some((was, since, _)) = before.filter(|_| !starts) else {
                             continue;
                         };
-                        (Side::Tree(was), Side::Tree(tree.clone()), since)
+                        (Some(was), tree, since)
                     }
-                    Mark::Undo { was, now } => {
-                        last = Some((now, point.at, folder.clone()));
-                        let sides = (Side::Tree(was.clone()), Side::Tree(now.clone()));
-                        (sides.0, sides.1, point.at)
-                    }
-                    Mark::Saved(saved) => (
-                        Side::Kept(saved.was.clone()),
-                        Side::Kept(Some(saved.now.clone())),
-                        point.at,
-                    ),
                 };
-                // A forked chat starts with its parent's records, which are the parent's.
-                if let (Side::Tree(was), Side::Tree(now)) = (&was, &now) {
-                    let call = match &point.mark {
-                        Mark::Step { call, .. } => call.clone(),
-                        _ => None,
-                    };
-                    if !told.insert((was.clone(), now.clone(), call)) {
-                        continue;
-                    }
+                // Invariant: a fork copies its parent's records as they are, and the parent, the
+                // older of the two, keeps them.
+                if told.insert((point.entry.as_str(), point.at)) {
+                    events.push(Event {
+                        point,
+                        chat,
+                        since,
+                        was,
+                        now,
+                        folder,
+                    });
                 }
-                events.push(Event {
-                    point,
-                    file,
-                    since,
-                    was,
-                    now,
-                    folder,
-                });
             }
         }
         events
     }
 
-    /// The events that changed this file's content, each with who made it.
+    /// The events that changed this file's content, each with how surely it says who did.
     fn found<'a>(
         &self,
         events: Vec<Event<'a>>,
         held: &HashMap<String, Object>,
-        names: &[String],
+        names: &[Name],
         old: &mut bool,
     ) -> Vec<Found<'a>> {
         let mut found = Vec::new();
         for event in events {
-            let (was, now) = match (&event.was, &event.now) {
-                (Side::Tree(was), Side::Tree(now)) => (
-                    state(held, was, &event.folder, names),
-                    state(held, now, &event.folder, names),
-                ),
-                (Side::Kept(was), Side::Kept(now)) => {
-                    let Mark::Saved(saved) = &event.point.mark else {
-                        continue;
-                    };
-                    let name = event.folder.offset.join(&saved.path);
-                    let name = name.to_string_lossy().into_owned();
-                    if !names.contains(&name) {
-                        continue;
-                    }
-                    let kept = |id: &Option<String>| match id {
-                        None => State::Absent,
-                        Some(id) => match held.get(id) {
-                            None => State::Gone,
-                            Some(kept) => State::Here(kept.clone(), name.clone()),
-                        },
-                    };
-                    (kept(was), kept(now))
-                }
-                _ => continue,
+            let (Ok(was), Ok(now)) = event.sides(held, names) else {
+                *old = true;
+                continue;
             };
-            let (was, before) = match was {
-                State::Gone => {
-                    *old = true;
-                    continue;
-                }
-                State::Absent => (None, None),
-                State::Here(object, name) => (Some(object), Some(name)),
-            };
-            let (now, name) = match now {
-                State::Gone => {
-                    *old = true;
-                    continue;
-                }
-                State::Absent => (None, before),
-                State::Here(object, name) => (Some(object), Some(name)),
+            let Some(name) = now.as_ref().or(was.as_ref()).map(|side| &side.name) else {
+                continue;
             };
             if id(&was) == id(&now) {
                 continue;
             }
+            let this = event.folder.top.join(name);
             found.push(Found {
-                name: name.unwrap_or_default(),
-                sure: match &event.point.mark {
-                    Mark::Saved(_) | Mark::Undo { .. } => Sure::Person,
-                    Mark::Step { call: Some(_), .. } => Sure::Step,
-                    _ => Sure::Turn,
-                },
+                at: event.point.at,
+                sure: sure(event.point, &this),
+                part: None,
+                shared: false,
                 event,
                 was,
                 now,
-                call: None,
             });
         }
-        self.name_steps(&mut found);
         found
     }
 
-    /// Reads the steps that made these changes back out of their chats: what each was asked to
-    /// do, and whether it named this file.
-    fn name_steps(&self, found: &mut [Found<'_>]) {
-        let mut wanted: BTreeMap<PathBuf, HashSet<String>> = BTreeMap::new();
-        for step in found.iter() {
-            if let Mark::Step { call: Some(id), .. } = &step.event.point.mark {
-                let calls = wanted.entry(step.event.file.to_path_buf()).or_default();
-                calls.insert(id.clone());
-            }
-        }
-        let calls: HashMap<PathBuf, Given> = wanted
-            .into_iter()
-            .map(|(file, ids)| {
-                let read = lossy(&file).map(|text| calls(&text, &ids));
-                (file, read.unwrap_or_default())
-            })
-            .collect();
-        for step in found {
-            let Mark::Step { call: Some(id), .. } = &step.event.point.mark else {
-                continue;
-            };
-            let Some((name, args)) = calls.get(step.event.file).and_then(|calls| calls.get(id))
-            else {
-                continue;
-            };
-            let folder = &step.event.folder;
-            let cwd = folder.top.join(&folder.offset);
-            let call = Call {
-                title: title(name, args, &cwd),
-                targets: crate::permission::extract_targets(name, args, &cwd),
-            };
-            let this = folder.top.join(&step.name);
-            let same = |target: &PathBuf| {
-                *target == this || target.canonicalize().is_ok_and(|target| target == this)
-            };
-            if call.targets.iter().any(same) {
-                step.sure = Sure::Named;
-            }
-            step.call = Some(call);
-        }
-    }
-
-    fn change(&self, found: Found<'_>, chats: &HashMap<String, String>) -> Change {
-        let point = found.event.point;
-        let session = session_id(found.event.file);
+    fn change(&self, found: Found<'_>) -> Change {
+        let (point, chat) = (found.event.point, found.event.chat);
         let turn = point.turn.clone();
         let a_turn = || turn.clone().unwrap_or_else(|| "a turn".to_owned());
         let (kind, title, note) = match &point.mark {
+            _ if found.shared => (
+                HistoryKind::Turn,
+                NOBODY.to_owned(),
+                Some(SHARED.to_owned()),
+            ),
             Mark::Saved(_) => (HistoryKind::Save, "Saved in an editor".to_owned(), None),
-            Mark::Undo { .. } => (HistoryKind::Undo, "Put back by undo".to_owned(), None),
-            Mark::Step { .. } => match &found.call {
-                Some(call) => (HistoryKind::Step, call.title.clone(), None),
-                None => (HistoryKind::Turn, a_turn(), Some(together(point))),
+            Mark::Turn(data) if data.at == CheckpointAt::Undo => {
+                (HistoryKind::Undo, "Put back by undo".to_owned(), None)
+            }
+            Mark::Turn(data) => (HistoryKind::Turn, a_turn(), data.steps_off.map(steps_row)),
+            Mark::Step(step) => match &point.call {
+                Some(call) if found.sure > Sure::Turn => {
+                    (HistoryKind::Step, call.title.clone(), None)
+                }
+                Some(call) => (HistoryKind::Turn, a_turn(), Some(unnamed_row(&call.title))),
+                None => (
+                    HistoryKind::Turn,
+                    a_turn(),
+                    step.call.is_none().then(|| TOGETHER.to_owned()),
+                ),
             },
-            Mark::End { steps_off, .. } => (HistoryKind::Turn, a_turn(), steps_off.map(steps_row)),
-            Mark::Start(_) => (HistoryKind::Turn, a_turn(), None),
         };
-        let of = |object: &Option<Object>| {
-            let id = &object.as_ref()?.id;
-            Some(address("checkpoint", id, &found.name))
-        };
+        let part = found.part.map(|part| format!("~{part}"));
+        let address = |side: &Option<Version>| Some(side.as_ref()?.address.clone());
+        let side = found.now.as_ref().or(found.was.as_ref());
+        let name = side.map(|side| &side.name);
         let row = HistoryRow {
-            id: format!("{session}:{}", point.entry),
-            at: point.at,
-            was: of(&found.was),
-            now: of(&found.now),
-            path: (found.name != self.name).then(|| found.name.clone()),
-            chat: chats.get(&session).cloned(),
-            turn: turn.filter(|turn| *turn != title),
+            id: format!("{}:{}{}", chat.id, point.entry, part.unwrap_or_default()),
+            at: found.at,
+            was: address(&found.was),
+            now: address(&found.now),
+            path: name.filter(|name| !self.names.contains(name)).cloned(),
+            chat: chat.name.clone().filter(|_| !found.shared),
+            turn: turn.filter(|turn| *turn != title && !found.shared),
             elsewhere: found.event.folder.top != self.top,
-            session: Some(session),
+            session: (!found.shared).then(|| chat.id.clone()),
             kind,
             title,
-            note: note.flatten(),
+            note,
             ..HistoryRow::default()
         };
         Change {
             row,
-            was: found.was,
-            now: found.now,
+            was: found.was.map(|side| side.object),
+            now: found.now.map(|side| side.object),
         }
     }
 }
 
+/// Whether a record names who changed the file `this`. A step whose tool names its files, none
+/// of them this one, did not: only its turn is known.
+fn sure(point: &Point, this: &Path) -> Sure {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if matches!(point.mark, Mark::Saved(_)) || point.mark.is(&CheckpointAt::Undo) {
+        return Sure::Person;
+    }
+    let Some(call) = &point.call else {
+        return Sure::Turn;
+    };
+    let (this, targets) = (real(this), call.targets.iter().map(|target| real(target)));
+    let targets: Vec<PathBuf> = targets.collect();
+    if targets.contains(&this) {
+        Sure::Named
+    } else if targets.is_empty() || targets.iter().any(|target| this.starts_with(target)) {
+        Sure::Step
+    } else {
+        Sure::Turn
+    }
+}
+
 /// Steps that ran while one snapshot was taken share the next one, which can name none of them.
-fn together(point: &Point) -> Option<String> {
-    matches!(point.mark, Mark::Step { call: None, .. }).then(|| {
-        "[… several steps ran together and share this row, so it names their turn (one snapshot at a time)]".to_owned()
-    })
+const TOGETHER: &str = "[… several steps ran together and share this row, so it names their turn (one snapshot at a time)]";
+
+fn unnamed_row(step: &str) -> String {
+    format!(
+        "[… 0 steps of this turn name this file: it changed while `{step}` ran, by a command left running or an edit from outside Yi]"
+    )
 }
 
-fn steps_row(took: u64) -> Option<String> {
+const SHARED: &str = "[… 0 of 2 chats named: both were at work here when this file changed, and no step of either names it]";
+
+fn steps_row(took: u64) -> String {
     let budget = crate::checkpoint::SNAPSHOT_BUDGET.as_millis();
-    Some(format!(
+    format!(
         "[… the last steps of this turn are not told apart: one snapshot of the project took {took} ms, past {budget} ms (snapshot.budget_ms), so they share this row]"
-    ))
+    )
 }
 
-fn id(object: &Option<Object>) -> Option<&str> {
-    object.as_ref().map(|object| object.id.as_str())
+fn id(side: &Option<Version>) -> Option<&str> {
+    side.as_ref().map(|side| side.object.id.as_str())
 }
 
 /// Every name git is asked for: each tree, and this file under each of its names in it.
-fn asked(events: &[Event<'_>], names: &[String]) -> Vec<String> {
+fn asked(events: &[Event<'_>], names: &[Name]) -> Vec<String> {
     let mut asked = HashSet::new();
     for event in events {
-        for side in [&event.was, &event.now] {
-            match side {
-                Side::Kept(kept) => asked.extend(kept.clone()),
-                Side::Tree(tree) => {
-                    let at = |name: &String| within(&event.folder.offset, name);
-                    let files = names.iter().filter_map(at);
-                    asked.extend(files.map(|at| format!("{tree}:{at}")));
-                    asked.insert(tree.clone());
-                }
-            }
+        for tree in event.was.into_iter().chain([event.now]) {
+            let at = |(name, _): &Name| within(&event.folder.offset, name);
+            let files = names.iter().filter_map(at);
+            asked.extend(files.map(|at| format!("{tree}:{at}")));
+            asked.insert(tree.to_owned());
         }
     }
     asked.into_iter().collect()
 }
 
-/// The file in `tree` under the newest of its names there.
-fn state(held: &HashMap<String, Object>, tree: &str, folder: &Folder, names: &[String]) -> State {
-    if !held.contains_key(tree) {
-        return State::Gone;
+type Side = Result<Option<Version>, Gone>;
+
+impl Event<'_> {
+    fn sides(&self, held: &HashMap<String, Object>, names: &[Name]) -> (Side, Side) {
+        let side = |tree, then| state(held, tree, then, &self.folder, names);
+        (
+            side(self.was, self.since),
+            side(Some(self.now), self.point.at),
+        )
     }
-    let here = names.iter().find_map(|name| {
-        let at = within(&folder.offset, name)?;
-        let object = held.get(&format!("{tree}:{at}"))?;
-        (!object.folder).then(|| State::Here(object.clone(), name.clone()))
-    });
-    here.unwrap_or(State::Absent)
 }
 
-/// Each change credited once, surest record first, a window that spans it keeping what is left:
-/// two chats in one folder each saw the other's edits, and a save during a turn read as its own.
+/// The file in `tree` under the newest of the names it had `then`.
+fn state(
+    held: &HashMap<String, Object>,
+    tree: Option<&str>,
+    then: u64,
+    folder: &Folder,
+    names: &[Name],
+) -> Side {
+    let Some(tree) = tree else {
+        return Ok(None);
+    };
+    if !held.contains_key(tree) {
+        return Err(Gone);
+    }
+    let here = |(name, _): &Name| {
+        let at = within(&folder.offset, name)?;
+        let object = held.get(&format!("{tree}:{at}"))?;
+        (!object.folder).then(|| Version {
+            object: object.clone(),
+            name: name.clone(),
+            address: address("checkpoint", tree, &at),
+        })
+    };
+    let mut then = names.iter().filter(|(_, until)| *until > then);
+    Ok(then.find_map(here))
+}
+
+/// Each change credited once, surest record first: two chats in one folder each saw the other's
+/// edits, and a save during a turn read as its own. A person's record is exact and kept whole.
 fn credited(mut found: Vec<Found<'_>>) -> Vec<Found<'_>> {
-    let window = |found: &Found<'_>| found.event.point.at.saturating_sub(found.event.since);
-    found.sort_by_key(|found| (std::cmp::Reverse(found.sure), window(found)));
+    found.sort_by_key(|found| {
+        (
+            Reverse(found.sure),
+            found.at.saturating_sub(found.event.since),
+        )
+    });
     let mut kept: Vec<Found<'_>> = Vec::new();
-    for mut one in found {
-        let from = one.event.since.saturating_sub(SLACK);
-        let to = one.event.point.at.saturating_add(SLACK);
-        let mut inside: Vec<&Found<'_>> = kept
-            .iter()
-            .filter(|other| other.event.folder.top == one.event.folder.top)
-            .filter(|other| (from..=to).contains(&other.event.point.at))
-            .collect();
-        inside.sort_by_key(|other| other.event.point.at);
-        for other in &inside {
-            if id(&other.was) == id(&one.was) && id(&one.was) != id(&one.now) {
-                one.was.clone_from(&other.now);
-            }
-        }
-        for other in inside.iter().rev() {
-            if id(&other.now) == id(&one.now) && id(&one.was) != id(&one.now) {
-                one.now.clone_from(&other.was);
-            }
-        }
-        if id(&one.was) != id(&one.now) {
-            kept.push(one);
-        }
+    for one in found {
+        let left = match one.sure {
+            Sure::Person => vec![one],
+            _ => left(one, &mut kept),
+        };
+        kept.extend(left);
     }
     kept
 }
 
-/// `<created>_<id>.jsonl`.
-fn session_id(file: &Path) -> String {
-    let stem = file.file_stem().and_then(|stem| stem.to_str());
-    let id = stem.map(|stem| stem.split_once('_').map_or(stem, |(_, id)| id));
-    id.unwrap_or_default().to_owned()
-}
-
-fn chat_names(found: &[Found<'_>]) -> HashMap<String, String> {
-    let dirs: HashSet<&Path> = (found.iter())
-        .filter_map(|found| found.event.file.parent())
+/// What is left of a change seen over a stretch of time once the surer ones made in that stretch
+/// have theirs, each part standing before the change it came before.
+fn left<'a>(one: Found<'a>, kept: &mut [Found<'a>]) -> Vec<Found<'a>> {
+    let (since, until) = (one.event.since, one.at);
+    let mut inside: Vec<&mut Found<'a>> = (kept.iter_mut())
+        .filter(|other| other.event.folder.top == one.event.folder.top)
+        .filter(|other| other.event.since < until.saturating_add(SLACK))
+        .filter(|other| other.at.saturating_add(SLACK) > since)
         .collect();
-    dirs.into_iter()
-        .flat_map(|dir| yi_session::list_dir(dir).unwrap_or_default())
-        .filter_map(|session| Some((session.id, session.name?)))
-        .collect()
-}
-
-/// Each call's tool and what it was given, by the call's id.
-type Given = HashMap<String, (String, serde_json::Map<String, Value>)>;
-
-fn calls(text: &str, ids: &HashSet<String>) -> Given {
-    let mut found = HashMap::new();
-    let holds = |line: &&str| {
-        line.contains(r#""type":"toolCall""#) && ids.iter().any(|id| line.contains(id.as_str()))
-    };
-    for line in text.lines().filter(holds) {
-        let Ok(Mutation::Entry {
-            entry:
-                Entry::Message {
-                    message: AgentMessage::Assistant { content, .. },
-                    ..
-                },
-            ..
-        }) = serde_json::from_str::<Mutation>(line)
-        else {
-            continue;
-        };
-        for block in content {
-            if let Content::ToolCall {
-                id,
-                name,
-                arguments,
-                ..
-            } = block
-                && ids.contains(&id)
-            {
-                found.insert(id, (name, arguments));
-            }
+    inside.sort_by_key(|other| other.at);
+    // One stamped just outside the stretch is part of it only where the two contents meet.
+    let (was, now) = (id(&one.was), id(&one.now));
+    let ends = inside.partition_point(|other| other.at <= until);
+    let after = inside.get(ends..).unwrap_or_default();
+    let later = after.first().is_some_and(|other| id(&other.was) == now);
+    let late = after.iter().position(|it| !later && id(&it.now) == now);
+    inside.truncate(late.map_or(ends, |late| ends.saturating_add(late).saturating_add(1)));
+    let starts = inside.partition_point(|other| other.at <= since);
+    let before = inside.get(..starts).unwrap_or_default();
+    let sooner = before.last().is_some_and(|other| id(&other.now) == was);
+    let early = before.iter().position(|it| !sooner && id(&it.was) == was);
+    let early = early.unwrap_or(starts);
+    let mut parts: Vec<Found<'a>> = Vec::new();
+    let mut part = |was: &Option<Version>, now: &Option<Version>, before: Option<u64>| {
+        if id(was) != id(now) {
+            parts.push(Found {
+                was: was.clone(),
+                now: now.clone(),
+                at: before.map_or(until, |at| at.saturating_sub(1).min(until)),
+                part: before.map(|_| parts.len()),
+                ..one.clone()
+            });
         }
+    };
+    let mut on = one.was.clone();
+    for other in inside.into_iter().skip(early) {
+        // The stretch began with it already made.
+        if id(&other.now) == id(&on) && other.event.since <= since.saturating_add(SLACK) {
+            continue;
+        }
+        if other.event.since >= since {
+            part(&on, &other.was, Some(other.at));
+        }
+        let as_sure = other.sure == one.sure && one.sure < Sure::Named;
+        other.shared |= as_sure && other.event.chat.id != one.event.chat.id;
+        on.clone_from(&other.now);
     }
-    found
+    part(&on, &one.now, None);
+    parts
 }
 
 /// One step as a row names it: a command as it was typed, another tool by what it was given.

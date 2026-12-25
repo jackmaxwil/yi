@@ -59,8 +59,8 @@ impl crate::entry::CustomRecord for TreeSnapshot {
     const TYPE: &'static str = TREE_SNAPSHOT_ENTRY_TYPE;
 }
 
-/// The `custom{file_saved}` entry payload: a person's save of one file. `was` and `now` name its
-/// content before and after in the checkpoint store, which lets it go as it does a snapshot's.
+/// The `custom{file_saved}` entry payload: a person's save of one file. `was` and `now` are trees
+/// of the checkpoint store holding that file alone, before and after, kept as snapshots are.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileSaved {

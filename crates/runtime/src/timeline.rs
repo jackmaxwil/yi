@@ -2,13 +2,14 @@
 //! turns of every chat of the project, a person's saves, and git's commits.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_tools::{Checkpoints, Object};
-use yi_types::draft::MAX_DRAFT;
+use yi_types::draft::{MAX_DRAFT, changed_text_lines};
 use yi_types::history::{HISTORY_PAGE, HistoryAsk, HistoryResult, HistoryRow};
+use yi_types::past::line_before;
 use yi_types::url::{GIT, version_path, version_text};
 
 use crate::retention::SNAPSHOTS_KEPT;
@@ -33,21 +34,16 @@ const WHY_BYTES: u64 = 32 << 20;
 
 const DAYS: u64 = SNAPSHOTS_KEPT.as_secs() / (24 * 3600);
 
-/// What one list may read, so a test can meet a bound without a repository of its size.
-#[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    pub commits: usize,
-    pub chats: usize,
+/// A name of the file, and the moment it stopped being its name.
+type Name = (String, u64);
+
+/// A bound that ended a look back early, by its name, and the `[…]` row that says so.
+struct Cut {
+    limit: String,
+    note: String,
 }
 
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            commits: COMMITS,
-            chats: CHATS,
-        }
-    }
-}
+type Recorded = (Vec<Change>, Vec<Name>, Vec<Cut>);
 
 /// One change with the two contents it sits between; `None` is a file that was not there.
 struct Change {
@@ -65,12 +61,11 @@ pub struct Timeline {
     /// The folder the file was asked about under.
     root: PathBuf,
     file: PathBuf,
-    /// `file` under `top`, and under `root`.
-    name: String,
+    /// `file` under `top`, as git spells it first.
+    names: Vec<String>,
     path: String,
     in_git: bool,
     gate: ReadGate,
-    limits: Limits,
 }
 
 impl Timeline {
@@ -84,23 +79,26 @@ impl Timeline {
         let git = yi_tools::git_root(&root);
         let top = git.as_ref().unwrap_or(&root).clone();
         let name = file.strip_prefix(&top).ok().and_then(Path::to_str);
-        Ok(Self {
+        let name = name.ok_or("the path is not UTF-8")?.to_owned();
+        let mut timeline = Self {
             home: home.to_path_buf(),
             sessions: sessions.to_path_buf(),
-            name: name.ok_or("the path is not UTF-8")?.to_owned(),
+            names: Vec::new(),
             in_git: git.is_some(),
-            limits: Limits::default(),
             top,
             root,
             file,
             path,
             gate,
-        })
-    }
-
-    #[must_use]
-    pub fn within(self, limits: Limits) -> Self {
-        Self { limits, ..self }
+        };
+        if !name.is_ascii() {
+            let composed = timeline.store()?.spelled(&name);
+            timeline
+                .names
+                .extend((composed != name).then_some(composed));
+        }
+        timeline.names.push(name);
+        Ok(timeline)
     }
 
     pub fn answer(&self, ask: HistoryAsk) -> Result<HistoryResult, String> {
@@ -124,8 +122,8 @@ impl Timeline {
     }
 
     fn list(&self, after: Option<&str>) -> Result<HistoryResult, String> {
-        let mut notes = Vec::new();
-        let (mut changes, names) = self.recorded(&mut notes)?;
+        let (mut changes, names, cuts) = self.recorded()?;
+        let mut notes: Vec<String> = cuts.into_iter().map(|cut| cut.note).collect();
         let recorded = !changes.is_empty();
         let committed = if self.in_git {
             self.commits(&names, &mut notes)
@@ -142,7 +140,7 @@ impl Timeline {
             commit.row.at = committed_at(&commit, &changes);
             changes.push(commit);
         }
-        // Invariant: stable, so changes of one moment keep the order they were recorded in.
+        // Invariant: stable, and the changes come last recorded first, so those of one moment do.
         changes.sort_by_key(|change| std::cmp::Reverse(change.row.at));
         let total = changes.len();
         let from = match after {
@@ -190,8 +188,10 @@ impl Timeline {
                 if change.row.added.is_none()
                     && let (Some(was), Some(now)) = (text(&change.was), text(&change.now))
                 {
-                    let (added, removed) = yi_tools::patch(&was, &now, &self.file).stats();
-                    (change.row.added, change.row.removed) = (Some(added), Some(removed));
+                    let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+                    let (was, now) = (lines(&was), lines(&now));
+                    change.row.added = Some(fresh(&was, &now));
+                    change.row.removed = Some(fresh(&now, &was));
                 }
                 change.row.clone()
             })
@@ -199,8 +199,8 @@ impl Timeline {
     }
 
     fn ignored(&self) -> bool {
-        let args = ["check-ignore", "-q", "--", &self.name];
-        self.in_git && crate::lane::capture(&self.top, "git", &args, LOG_WAIT).is_ok()
+        let args = ["check-ignore", "-q", "--", &self.path];
+        self.in_git && crate::lane::capture(&self.root, "git", &args, LOG_WAIT).is_ok()
     }
 
     /// The bytes one address names, and the size alone of one too large to show.
@@ -213,38 +213,46 @@ impl Timeline {
         let (id, path) = rest.split_once('/').ok_or_else(unknown)?;
         let hex = id.len() >= 40 && id.chars().all(|c| c.is_ascii_hexdigit());
         let path = version_path(path);
-        if !hex || self.gate.denies(&self.top.join(&path)) {
+        // Invariant: git reads `./` and `../` in a name as steps, which would pass the gate.
+        let mut parts = Path::new(&path).components();
+        let plain = parts.all(|part| matches!(part, Component::Normal(_)));
+        if !hex || !plain || self.keeps(scheme, &path) {
             return Err(unknown());
         }
-        let names = [format!("{id}:{path}"), id.to_owned()];
-        let find = |whole: bool, names: &[String]| {
-            match scheme {
+        let name = format!("{id}:{path}");
+        let find = |whole: bool| {
+            let names = std::slice::from_ref(&name);
+            let found = match scheme {
                 "checkpoint" => self.store()?.objects(names, whole),
                 GIT => yi_tools::repo_objects(&self.top, names, whole),
                 _ => return Err(unknown()),
-            }
-            .map_err(|error| error.to_string())
+            };
+            found
+                .map(|mut found| found.remove(&name).filter(|object| !object.folder))
+                .map_err(|error| error.to_string())
         };
-        let found = find(false, &names)?;
-        // The path in that tree, else content kept by itself, whose id is all there is to ask.
-        let object = names.iter().find_map(|name| found.get(name));
-        let object = object.filter(|object| !object.folder);
         let gone = || match scheme {
             GIT => "git holds no such version of this file".to_owned(),
             _ => format!(
                 "this version is gone: Yi keeps a file's old content {DAYS} days (SNAPSHOTS_KEPT)"
             ),
         };
-        let object = object.ok_or_else(gone)?;
-        if usize::try_from(object.size).map_or(true, |size| size > MAX_DRAFT) {
-            let size = object.size;
+        let size = find(false)?.ok_or_else(gone)?.size;
+        if usize::try_from(size).map_or(true, |size| size > MAX_DRAFT) {
             return Err(format!(
                 "this version is {size} bytes; one past {MAX_DRAFT} bytes (MAX_DRAFT) is not shown"
             ));
         }
-        let whole = find(true, std::slice::from_ref(&object.id))?;
-        let object = whole.into_values().next().ok_or_else(gone)?;
-        Ok(object.bytes)
+        Ok(find(true)?.ok_or_else(gone)?.bytes)
+    }
+
+    /// Whether the file `path` of a version is kept from readers. A commit's paths are from the
+    /// repository's top; a snapshot's from the folder it was taken in, this one or one above.
+    fn keeps(&self, scheme: &str, path: &str) -> bool {
+        let folders = self.root.ancestors().filter(|at| at.starts_with(&self.top));
+        folders
+            .filter(|at| scheme != GIT || *at == self.top)
+            .any(|at| self.gate.denies(&at.join(path)))
     }
 
     fn on_disk(&self) -> Result<Option<Vec<u8>>, String> {
@@ -285,47 +293,90 @@ impl Timeline {
         String::from_utf8(bytes).map_err(|error| error.to_string())
     }
 
-    /// Whichever change recorded here wrote line `line` of the file as it is on disk: the line is
-    /// carried back change by change to the one that added it. None where none did.
-    #[must_use]
-    pub fn wrote(&self, line: u32) -> Option<HistoryRow> {
-        let (mut changes, _) = self.recorded(&mut Vec::new()).ok()?;
+    pub fn written(&self) -> Result<Written, String> {
+        let (mut changes, _, cuts) = self.recorded()?;
         changes.retain(|change| !change.row.elsewhere);
         changes.sort_by_key(|change| std::cmp::Reverse(change.row.at));
-        let mut left = WHY_BYTES;
-        changes.truncate(WHY_ROWS);
-        let size = |side: &Option<Object>| side.as_ref().map_or(0, |side| side.size);
+        let mut cut = cuts.into_iter().next().map(|cut| cut.limit);
+        if changes.len() > WHY_ROWS {
+            changes.truncate(WHY_ROWS);
+            cut = Some(format!("WHY_ROWS {WHY_ROWS}"));
+        }
+        let mut read = 0_u64;
+        let sides = |change: &Change| {
+            [change.was.clone(), change.now.clone()]
+                .into_iter()
+                .flatten()
+        };
         let fits = changes.iter().take_while(|change| {
-            let both = size(&change.was).saturating_add(size(&change.now));
-            let fits = both <= left;
-            left = left.saturating_sub(both);
-            fits
+            read = sides(change).fold(read, |read, side| read.saturating_add(side.size));
+            read <= WHY_BYTES
         });
-        let read: Vec<&Change> = fits.collect();
-        let sides = |change: &&Change| [change.was.clone(), change.now.clone()];
-        let ids = read.iter().flat_map(sides).flatten().map(|side| side.id);
-        let ids: HashSet<String> = ids.collect();
+        let fits = fits.count();
+        if fits < changes.len() {
+            changes.truncate(fits);
+            cut = Some(format!("WHY_BYTES {} MiB", WHY_BYTES >> 20));
+        }
+        let ids: HashSet<String> = changes.iter().flat_map(sides).map(|side| side.id).collect();
         let ids: Vec<String> = ids.into_iter().collect();
-        let held = self.store().ok()?.objects(&ids, true).ok()?;
+        let held = self.store()?.objects(&ids, true);
+        let held = held.map_err(|error| error.to_string())?;
         let text = |side: &Option<Object>| match side {
-            None => Some(String::new()),
+            None => Ok(String::new()),
             Some(side) => {
-                let bytes = held.get(&side.id)?.bytes.clone();
-                crate::draft::disk(bytes).ok().map(|disk| disk.text)
+                let bytes = held.get(&side.id).map(|held| held.bytes.clone());
+                crate::draft::disk(bytes.unwrap_or_default()).map(|disk| disk.text)
             }
         };
-        let mut line = u64::from(line);
-        let mut seen = crate::draft::disk(self.on_disk().ok()??).ok()?.text;
-        for change in read {
-            let (was, now) = (text(&change.was)?, text(&change.now)?);
+        let read = |change: Change| Ok((text(&change.was)?, text(&change.now)?, change.row));
+        let changes = changes
+            .into_iter()
+            .map(read)
+            .collect::<Result<_, String>>()?;
+        let disk = crate::draft::disk(self.on_disk()?.unwrap_or_default())?;
+        Ok(Written {
+            changes,
+            cut,
+            disk: disk.text,
+        })
+    }
+}
+
+/// What every recorded change of one file wrote, read once for all the lines asked about.
+pub struct Written {
+    /// Each change's text before and after it, newest first.
+    changes: Vec<(String, String, HistoryRow)>,
+    /// The bound that ended the look back before the first change, if one did.
+    cut: Option<String>,
+    disk: String,
+}
+
+impl Written {
+    /// Whichever change wrote line `line`, from 1, of the file on disk: the line is carried back
+    /// change by change to the one that added it. None where none did, and why that is not known.
+    pub fn by(&self, line: u32) -> Result<Option<&HistoryRow>, String> {
+        let Some(mut line) = usize::try_from(line)
+            .ok()
+            .and_then(|line| line.checked_sub(1))
+        else {
+            return Ok(None);
+        };
+        let mut seen = &self.disk;
+        for (was, now, row) in &self.changes {
             // A line written between two of these changes is nobody's here.
-            line = carried(&now, &seen, line)?;
-            match carried(&was, &now, line) {
+            let Some(here) = line_before(now, seen, line) else {
+                return Ok(None);
+            };
+            match line_before(was, now, here) {
                 Some(back) => (line, seen) = (back, was),
-                None => return Some(change.row.clone()),
+                None => return Ok(Some(row)),
             }
         }
-        None
+        let read = self.changes.len();
+        match &self.cut {
+            Some(cut) => Err(format!("Not known: looked back {read} changes ({cut})")),
+            None => Ok(None),
+        }
     }
 }
 
@@ -342,14 +393,10 @@ fn committed_at(commit: &Change, changes: &[Change]) -> u64 {
     last.map_or(from, |last| last.saturating_add(1))
 }
 
-/// Where line `line` of `now` was in `was`, if it was there.
-fn carried(was: &str, now: &str, line: u64) -> Option<u64> {
-    if was == now {
-        return Some(line);
-    }
-    let (places, _) = yi_tools::line_map(was, now);
-    let at = places.iter().position(|place| *place == Some(line))?;
-    u64::try_from(at).ok()?.checked_add(1)
+fn fresh(was: &[String], now: &[String]) -> u64 {
+    let runs = changed_text_lines(was, now).1;
+    let lines = runs.iter().map(ExactSizeIterator::len).sum::<usize>();
+    u64::try_from(lines).unwrap_or(u64::MAX)
 }
 
 fn address(scheme: &str, id: &str, path: &str) -> String {

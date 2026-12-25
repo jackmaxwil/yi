@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 pub use builtins::{BashTool, WriteTool, command_segments, list_files, wall_refusal, walled};
 pub use checkpoint::{Change, ChangeKind, CheckpointError, Checkpoints, TreeId};
-pub use diff::{GitPatch, line_map, patch};
+pub use diff::{GitPatch, patch};
 pub use document::{Converter, DEFAULT_TIMEOUT, Documents, INPUT_CEILING};
 pub use exec::{SkippedExecTool, discover_exec_tools};
 pub use grep::{GrepTool, line_matcher};
