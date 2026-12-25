@@ -201,7 +201,7 @@ impl Debugger {
         self.threads();
     }
 
-    /// Lists every connection's threads; of more than a page, the shown one comes first.
+    /// Lists every connection's threads.
     pub(super) fn threads(&mut self) {
         let listed = self.sessions.iter().flat_map(|(conn, session)| {
             session.threads.iter().map(move |thread| DebugThread {
@@ -210,14 +210,8 @@ impl Debugger {
                 paused: session.paused.is_some(),
             })
         });
-        let mut listed: Vec<DebugThread> = listed.collect();
-        let state = self.change();
-        state.threads_total = (listed.len() > PAGE).then_some(listed.len() as u64);
-        if state.threads_total.is_some() {
-            listed.sort_by_key(|thread| Some(&thread.id) != state.thread.as_ref());
-            listed.truncate(PAGE);
-        }
-        state.threads = listed;
+        let listed: Vec<DebugThread> = listed.collect();
+        self.change().threads = listed;
     }
 
     pub(super) fn stack_of(&mut self, thread: u64) {
@@ -232,7 +226,8 @@ impl Debugger {
         self.send(self.focus, "stackTrace", args, Pending::Stack(thread));
     }
 
-    /// A thread with no stack to read has ended: it leaves the list, and the next one is shown.
+    /// A thread with no stack to read has ended: it leaves the list, and the one that stopped is
+    /// shown, or the next one when that is the one that ended.
     pub(super) fn no_stack(&mut self, conn: u32, thread: u64, why: &str) {
         if conn != self.focus || self.thread_shown() != Some(thread) {
             return;
@@ -242,7 +237,9 @@ impl Debugger {
             return;
         };
         session.threads.retain(|held| held.id != thread);
-        let next = session.threads.first().map(|held| held.id);
+        let stopped = |held: &&dap::Thread| Some(held.id) == session.paused;
+        let next = session.threads.iter().find(stopped);
+        let next = next.or(session.threads.first()).map(|held| held.id);
         self.wrong(why);
         match next {
             Some(next) => self.stack_of(next),

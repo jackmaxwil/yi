@@ -619,13 +619,39 @@ fn on_a_phone_the_values_follow_the_source_and_the_threads_come_last() -> Check 
     Ok(())
 }
 
-/// Dies with a breakpoint no program can stop at saying only "not set" until its row is opened,
-/// or with more threads than are sent looking like all of them.
+/// Dies with a large empty space under an opened row, or its detail cut.
 #[test]
-fn a_row_says_why_a_breakpoint_is_not_set_and_that_there_are_more_threads() -> Check {
+fn a_list_is_as_tall_as_its_rows_and_what_is_open_under_one() -> Check {
+    for (name, size, next) in [
+        ("debugger/mockup", (1_400.0, 1_400.0), "watch"),
+        ("debugger/mockup-phone", (402.0, 874.0), "stack"),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        // The list springs to its height.
+        settle(&mut rt, 60, 1.0 / 60.0);
+        let rows = find(&rt, &format!("{PANE}.variables.stack"))?.rect;
+        let [_, y, _, h] = find(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?.rect;
+        let under = find(&rt, &format!("{PANE}.{next}.section"))?.rect[1];
+        assert!(
+            h > 40.0 && y + h <= under,
+            "{name}: {h} at {y}, {next} at {under}"
+        );
+        let empty = under - (rows[1] + rows[3]);
+        assert!(
+            (0.0..12.0).contains(&empty),
+            "{name}: {empty} empty over {next}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a breakpoint no program can stop at saying nothing until its row is opened, or
+/// nothing at all while no program runs.
+#[test]
+fn a_row_says_why_a_breakpoint_is_not_set() -> Check {
     let (mut rt, _) = sized("debugger/mockup", (1_400.0, 1_400.0))?;
     tell(&mut rt, |state| {
-        state.threads_total = Some(250);
+        state.status = DebugStatus::Exited;
         if let Some(mark) = state.breakpoints.iter_mut().find(|mark| mark.line == 14) {
             (mark.hits, mark.condition) = (0, Some("n > 3".to_owned()));
             mark.unbound = Some("no code on line 14".to_owned());
@@ -638,11 +664,6 @@ fn a_row_says_why_a_breakpoint_is_not_set_and_that_there_are_more_threads() -> C
     let row = marks.find(&yd_core::ids::RowId::new(id));
     let says = row.and_then(|row| row.words("says"));
     assert_eq!(says, Some("when n > 3 · no code on line 14"));
-    drop(shown);
-    assert_eq!(
-        words(&rt, &format!("{PANE}.threads.cut.0"))?,
-        "[… 5 of 250 threads (100 at a time); evaluate asks the debugger of any other]"
-    );
     Ok(())
 }
 

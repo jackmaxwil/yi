@@ -1,7 +1,9 @@
 //! The debugger, end to end over recorded adapters: each exchange under `fixtures/dap` is what the
 //! real `lldb-dap`, `debugpy` or `js-debug` said, written down by the ignored tests at the end.
 use std::error::Error;
+use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -12,7 +14,7 @@ use yi_runtime::draft::answer;
 use yi_tools::jobs::JobOwner;
 use yi_types::debug::{
     Breakpoint, DebugAsk, DebugLaunch, DebugRole, DebugStatus, DebugVariable, DebugView, MAX_LINES,
-    PAGE,
+    PAGE, StoredBreakpoints, breakpoints_file,
 };
 use yi_types::draft::{DraftAsk, hash};
 
@@ -454,8 +456,8 @@ fn fake_python(rig: &Rig) -> TestResult {
 
 /// A `node` in the project's folder that is the recording of `js-debug`'s server, and an empty
 /// file where the real server would be.
-fn fake_node(rig: &Rig) -> TestResult {
-    let (adapter, log) = (fixture("adapter.py"), fixture("js-debug-take.jsonl"));
+fn fake_node(rig: &Rig, name: &str) -> TestResult {
+    let (adapter, log) = (fixture("adapter.py"), fixture(name));
     let own = format!("#!/bin/sh\nexec python3 '{adapter}' serve '{log}' \"$2\"\n");
     script(&rig.place.root.join("node"), &own)?;
     let server = ".yi/debug/js-debug/src/dapDebugServer.js";
@@ -483,7 +485,7 @@ fn python_runs_under_debugpy_from_the_projects_own_environment() -> TestResult {
 #[test]
 fn javascript_runs_in_the_session_js_debug_asks_for() -> TestResult {
     let rig = Rig::new(BARE)?;
-    fake_node(&rig)?;
+    fake_node(&rig, "js-debug-take.jsonl")?;
     let view = take(
         &rig,
         ("take.js", JS_LINE),
@@ -524,6 +526,13 @@ fn a_debugger_that_is_not_installed_shows_the_command_that_installs_it() -> Test
     assert_eq!(
         missing("take.py")?,
         format!("debugpy is not in {python}. To install it, run: {python} -m pip install debugpy")
+    );
+    std::fs::write(env.join("pyvenv.cfg"), "home = /usr/bin\nuv = 0.9.1\n")?;
+    assert_eq!(
+        missing("take.py")?,
+        format!(
+            "debugpy is not in {python}. To install it, run: uv pip install --python {python} debugpy"
+        )
     );
     script(&rig.place.root.join("node"), "#!/bin/sh\n")?;
     let why = missing("node")?;
@@ -815,16 +824,6 @@ fn full(over: usize) -> Result<Rig, Box<dyn Error>> {
             body["stackFrames"] = vec![frame; PAGE].into();
             body["totalFrames"] = (PAGE + over).into();
         }
-        if from == "recv" && named == "threads" {
-            let thread = body["threads"][0].clone();
-            let id = thread["id"].as_u64().ok_or("no thread")?;
-            let more = (0..PAGE + over).map(|n| {
-                let mut thread = thread.clone();
-                thread["id"] = (id + n as u64).into();
-                thread
-            });
-            body["threads"] = more.collect();
-        }
         if from == "recv" && named == "variables" {
             let held = |n: usize| {
                 let value = "日".repeat(if n == 0 { 2000 + over } else { 1 });
@@ -863,7 +862,6 @@ fn every_limit_says_what_it_cut_and_nothing_at_the_limit() -> TestResult {
     let page = rig.debug.page("")?;
     let more = "(100 at a time); the user can bring more in the debugger of their app]";
     for row in [
-        &format!("[… 100 of 101 threads {more}"),
         &format!("[… 100 of 101 frames {more}"),
         &format!("[… 100 of 101 variables {more}"),
         "[… newest 500 of 501 lines (MAX_LINES 500); older ones are not kept]",
@@ -891,6 +889,15 @@ fn gone(pid: &str) -> bool {
     })
 }
 
+/// A killed program is still there for the moment the system takes to end it.
+fn ends(pid: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !gone(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    gone(pid)
+}
+
 /// Dies with a program left behind: this one, and the adapter that started it, read nothing and
 /// so never learn that Yi went.
 #[test]
@@ -910,7 +917,7 @@ fn the_adapter_and_its_program_end_with_the_session() -> TestResult {
     let program = std::fs::read_to_string(&pid)?.trim().to_owned();
     assert!(!gone(&program));
     drop(rig);
-    assert!(gone(&program), "{program} outlived its session");
+    assert!(ends(&program), "{program} outlived its session");
     Ok(())
 }
 
@@ -965,28 +972,41 @@ fn above(place: &Place, name: &str, put: &str) -> TestResult {
 fn a_launched_program_ends_with_its_run_and_an_attached_one_does_not() -> TestResult {
     let (rig, view) = acting(C_LINE)?;
     let first = view.state.pid.ok_or("no pid")?;
+    let child = value(&view, "child").ok_or("no child")?.to_owned();
     rig.ask(DebugAsk::Restart)?;
     let view = rig.until("the next run", |view| {
         view.state.pid.is_some_and(|pid| pid != first)
     })?;
-    assert!(gone(&first.to_string()), "{first} outlived a restart");
+    for pid in [first.to_string(), child] {
+        assert!(ends(&pid), "{pid} outlived a restart");
+    }
     let asked = std::fs::read_to_string(rig.place.root.join("left"))?;
     assert_eq!(asked, r#"{"terminateDebuggee": true}"#);
     let second = view.state.pid.ok_or("no pid")?.to_string();
-    let mut theirs = yi_tools::command("sleep").arg("600").spawn()?;
-    let pid = theirs.id();
+    let last = rig.until("a whole stop", stands)?;
+    let child = value(&last, "child").ok_or("no child")?.to_owned();
+    // A person's own program leads a group too, as one a shell started does.
+    let mut theirs = yi_tools::command("sh");
+    theirs.args(["-c", "sleep 600 & echo $!; wait"]);
+    let mut theirs = theirs.process_group(0).stdout(Stdio::piped()).spawn()?;
+    let mut kept = String::new();
+    BufReader::new(theirs.stdout.take().ok_or("no output")?).read_line(&mut kept)?;
+    let (pid, kept) = (theirs.id(), kept.trim().to_owned());
     rig.ask(DebugAsk::Attach { pid })?;
     rig.until("their program", |view| {
         view.state.pid == Some(u64::from(pid)) && stands(view)
     })?;
     drop(rig);
-    let left = !gone(&pid.to_string());
+    let left = !gone(&pid.to_string()) && !gone(&kept);
+    yi_tools::command("kill").arg(&kept).status()?;
     theirs.kill()?;
     theirs.wait()?;
-    assert!(gone(&second), "{second} outlived its session");
+    for pid in [second, child] {
+        assert!(ends(&pid), "{pid} outlived its session");
+    }
     assert!(
         left,
-        "a program somebody attached to ended with its debugger"
+        "a program somebody attached to, or its child, ended with its debugger"
     );
     Ok(())
 }
@@ -1002,6 +1022,22 @@ fn stop_pressed_again_and_again_still_ends_an_adapter_that_does_not_leave() -> T
         rig.ask(DebugAsk::Stop)?;
         std::thread::sleep(Duration::from_millis(20));
     }
+    Ok(())
+}
+
+/// Dies with a thread nobody chose shown when the one a person picked has ended.
+#[test]
+fn a_picked_thread_that_ended_gives_way_to_the_one_that_stopped() -> TestResult {
+    let (rig, view) = acting(C_LINE)?;
+    let stopped = view.state.thread.clone();
+    let picked = view.state.threads.iter().find(|held| held.name == "ended");
+    let id = picked.ok_or("no such thread")?.id.clone();
+    rig.ask(DebugAsk::Thread { id })?;
+    let view = rig.until("the refusal", |view| {
+        said(view, "no such thread") && stands(view)
+    })?;
+    assert_eq!(view.state.thread, stopped);
+    assert_eq!(view.state.threads.len(), 2, "{:?}", view.state.threads);
     Ok(())
 }
 
@@ -1095,6 +1131,71 @@ fn the_model_reads_only_what_a_person_opened() -> TestResult {
     Ok(())
 }
 
+const TOKEN: &str = "tok1tok1tok1tok1tok1tok";
+const KEY_C: &str = r#"#include <stdio.h>
+struct token { int kind; };
+int main(void) {
+    struct token t = {4}, *token = &t;
+    const char *api_token = "tok1tok1tok1tok1tok1tok";
+    printf("using %s\n", api_token);
+    return token->kind - 4;
+}
+"#;
+const KEY_JS: &str = "const api_token = 'tok1tok1tok1tok1tok1tok';
+const token = 12345678901234567;
+console.log('using', api_token);
+const last = 1;
+";
+
+/// What the model reads where `text`, the program `file`, stands on `line`.
+fn page_of(
+    rig: &Rig,
+    (file, text): (&str, &str),
+    argv: &[&str],
+    line: u64,
+) -> Result<String, Box<dyn Error>> {
+    std::fs::write(rig.file(file), text)?;
+    rig.mark(file, line)?;
+    rig.launch(argv[0], &argv[1..])?;
+    rig.stop(line)?;
+    rig.until("its output", |view| said(view, "using"))?;
+    let page = rig.debug.page("")?;
+    assert!(!page.contains(TOKEN), "{page}");
+    assert!(page.contains("using [redacted]"), "{page}");
+    Ok(page)
+}
+
+fn key_c(rig: &Rig) -> TestResult {
+    let page = page_of(rig, ("key.c", KEY_C), &["probe"], 7)?;
+    let row = page.lines().find(|row| row.starts_with("token = "));
+    let row = row.ok_or("no token")?;
+    assert!(
+        row.starts_with("token = 0x") && row.ends_with("(token *) …"),
+        "{row}"
+    );
+    Ok(())
+}
+
+fn key_js(rig: &Rig, node: &str) -> TestResult {
+    let page = page_of(rig, ("key.js", KEY_JS), &[node, "key.js"], 4)?;
+    let mut rows = page.lines();
+    assert!(
+        rows.any(|row| row.starts_with("token = 12345678901234568")),
+        "{page}"
+    );
+    Ok(())
+}
+
+/// Dies with a secret hidden beside its name and printed in the output, as when the search for it
+/// took a C string's pointer or its quotes along, or with a pointer hidden for its name's sake.
+#[test]
+fn the_model_reads_a_pointer_named_token_and_no_token() -> TestResult {
+    key_c(&Rig::new(fake("lldb-key"))?)?;
+    let rig = Rig::new(BARE)?;
+    fake_node(&rig, "js-debug-key.jsonl")?;
+    key_js(&rig, "./node")
+}
+
 /// Dies with a console's assignment not shown, a value told as changed from another frame's, or a
 /// list's item watched by a name that means nothing to the debugger.
 #[test]
@@ -1166,6 +1267,87 @@ fn lines_are_found_in_the_file_as_it_is_and_sent_as_it_was_launched() -> TestRes
     rig.ask(DebugAsk::Continue)?;
     let view = rig.stop(5)?;
     assert_eq!(view.state.breakpoints[0].line, 5);
+    Ok(())
+}
+
+/// A breakpoint's line, and why it is not set.
+type Stand = (u64, Option<String>);
+
+/// The breakpoints as they stand now.
+fn marks(rig: &Rig) -> Result<Vec<Stand>, Box<dyn Error>> {
+    let state = rig.debug.ask(DebugAsk::Look)?.state.ok_or("no state")?;
+    let marks = state.breakpoints.into_iter();
+    Ok(marks.map(|mark| (mark.line, mark.unbound)).collect())
+}
+
+const GONE: &str = "its line is not found in this file as it is now";
+
+/// Dies with a breakpoint moved to another line and no word of it: in a file too long to compare
+/// whole, on a branch that does not have its line, and in one saved since the run began.
+#[test]
+fn a_breakpoint_that_cannot_be_set_says_why_and_is_not_sent() -> TestResult {
+    let (rig, _) = acting(C_LINE)?;
+    let long: String = (0..2_500).map(|n| format!("é{n} = {n}\n")).collect();
+    std::fs::write(rig.file("long.py"), &long)?;
+    // The debugger has nothing for a line of this file, whatever is asked of it.
+    rig.mark("long.py", 1_200)?;
+    let newer = "saved after this run began; restart".to_owned();
+    assert_eq!(marks(&rig)?[1], (1_200, Some(newer.clone())));
+    assert_eq!(eval(&rig, "lines")?.0, "[]", "it was sent all the same");
+    rig.ask(DebugAsk::Stop)?;
+    rig.until("the end", |_| !rig.debug.live())?;
+    assert_eq!(marks(&rig)?[1], (1_200, None));
+    let edited = format!("a\nb\nc\n{}", long.replace("é2499 = 2499", "é = 0"));
+    std::fs::write(rig.file("long.py"), edited)?;
+    let line = |to: Stand| {
+        move |view: &DebugView| {
+            let held = view.state.breakpoints.get(1);
+            held.is_some_and(|mark| (mark.line, &mark.unbound) == (to.0, &to.1))
+        }
+    };
+    rig.until("three lines down", line((1_203, None)))?;
+    // Another branch: this line and those beside it are not in it.
+    std::fs::write(rig.file("long.py"), "é0 = 0\né2498 = 2498\n")?;
+    rig.until("no line", line((2, Some(GONE.to_owned()))))?;
+    rig.launch("probe", &[])?;
+    let view = rig.until("a whole stop", stands)?;
+    assert_eq!(view.state.breakpoints[1].unbound.as_deref(), Some(GONE));
+    std::fs::write(rig.file("long.py"), &long)?;
+    rig.until("its line again", line((1_200, Some(newer))))?;
+    Ok(())
+}
+
+/// Dies with a copy of the file kept for each breakpoint, or with what a breakpoint was hit
+/// forgotten when the next one is set.
+#[test]
+fn a_file_keeps_one_text_for_its_breakpoints_and_one_more_for_a_line_that_left() -> TestResult {
+    let (rig, _) = acting(C_LINE)?;
+    let text = std::fs::read_to_string(rig.file("probe.c"))?;
+    let store = breakpoints_file(&rig.place.home, &rig.place.project);
+    let kept = || -> Result<StoredBreakpoints, Box<dyn Error>> {
+        Ok(serde_json::from_slice(&std::fs::read(&store)?)?)
+    };
+    for n in 1..=5 {
+        std::fs::write(rig.file("probe.c"), format!("{}{text}", "//\n".repeat(n)))?;
+        rig.until("the lines moved", |view| {
+            view.state.breakpoints[0].line == C_LINE + n as u64
+        })?;
+        rig.mark("probe.c", 20)?;
+    }
+    let held = kept()?;
+    assert_eq!((held.texts.len(), held.breakpoints.len()), (1, 6));
+    assert_eq!(held.breakpoints[0].line, C_LINE + 5);
+    let view = rig.until("a whole stop", stands)?;
+    let hit = view.state.breakpoints.iter().find(|mark| mark.hits == 1);
+    assert_eq!(hit.map(|mark| mark.line), Some(C_LINE + 5));
+    std::fs::write(rig.file("probe.c"), "// 日本\n// é\n")?;
+    // Not while it is half written: a press takes off what is shown on its line.
+    rig.until("all on the last line", |view| {
+        let shown = view.state.breakpoints.iter().map(|mark| mark.line);
+        shown.eq([2])
+    })?;
+    rig.mark("probe.c", 1)?;
+    assert_eq!((kept()?.texts.len(), kept()?.breakpoints.len()), (2, 7));
     Ok(())
 }
 
@@ -1378,9 +1560,10 @@ fn a_flood_of_output_is_told_in_notices_further_apart_the_larger_they_are() -> T
     for pair in told.windows(2) {
         let ((at, _, bytes), (next, only_output, _)) = (pair[0], pair[1]);
         largest = largest.max(bytes);
-        let rest = Duration::from_millis(u64::try_from(bytes / 100)?);
+        let rest = Duration::from_millis(u64::try_from(bytes / 100)?.min(1000));
+        // This app sees a notice a moment after it was timed.
         assert!(
-            !only_output || next.duration_since(at) >= rest,
+            !only_output || next.duration_since(at) >= rest * 9 / 10,
             "{bytes} bytes, and more after {:?}",
             next.duration_since(at)
         );
@@ -1414,8 +1597,22 @@ fn log(name: &str) -> Result<PathBuf, Box<dyn Error>> {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_real_lldb_debugs_the_probe() -> TestResult {
+    for (name, text) in [("lldb-probe", None), ("lldb-key", Some(KEY_C))] {
+        let Some(rig) = lldb(name, text)? else {
+            return Ok(());
+        };
+        match text {
+            None => probe(&rig).map(drop)?,
+            Some(_) => key_c(&rig)?,
+        }
+    }
+    Ok(())
+}
+
+/// A rig whose `probe` is `text` built, under the real `lldb-dap` written down as `name`.
+fn lldb(name: &str, text: Option<&str>) -> Result<Option<Rig>, Box<dyn Error>> {
     if !has("xcrun", &["-f", "lldb-dap"]) || !has("cc", &["--version"]) {
-        return Ok(());
+        return Ok(None);
     }
     let xcrun = yi_tools::run_captured_until(
         {
@@ -1428,15 +1625,18 @@ fn the_real_lldb_debugs_the_probe() -> TestResult {
         Duration::from_secs(20),
         4096,
     )?;
-    let log = log("lldb-probe")?.display().to_string();
+    let log = log(name)?.display().to_string();
     let (adapter, real) = (fixture("adapter.py"), xcrun.stdout.trim());
     let rig = Rig::new(leaked(&["python3", &adapter, "record", &log, real]))?;
+    let file = if text.is_some() { "key.c" } else { "probe.c" };
+    if let Some(text) = text {
+        std::fs::write(rig.file(file), text)?;
+    }
     let mut cc = yi_tools::command("cc");
-    cc.args(["-g", "-O0", "-o", "probe", "probe.c"])
+    cc.args(["-g", "-O0", "-o", "probe", file])
         .current_dir(&rig.place.root);
     assert!(cc.status()?.success());
-    probe(&rig)?;
-    Ok(())
+    Ok(Some(rig))
 }
 
 /// Dies with a person's own running program ended because they stopped looking at it.
@@ -1498,16 +1698,24 @@ fn the_real_debugpy_debugs_a_python_file() -> TestResult {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_real_js_debug_debugs_a_node_program() -> TestResult {
+    if let Some(rig) = js_debug("js-debug-take")? {
+        take(&rig, ("take.js", JS_LINE), &["take.js", "--é"], JS)?;
+    }
+    js_debug("js-debug-key")?.map_or(Ok(()), |rig| key_js(&rig, "node"))
+}
+
+/// A rig under the real `js-debug`, written down as `name`.
+fn js_debug(name: &str) -> Result<Option<Rig>, Box<dyn Error>> {
     let rig = Rig::new(BARE)?;
     let server = ".yi/debug/js-debug/src/dapDebugServer.js";
     let real = PathBuf::from(std::env::var("HOME")?).join(server);
     if !has("node", &["--version"]) || !has("test", &["-f", &real.display().to_string()]) {
-        return Ok(());
+        return Ok(None);
     }
     let argv = [
         fixture("adapter.py"),
         "record-server".to_owned(),
-        log("js-debug-take")?.display().to_string(),
+        log(name)?.display().to_string(),
         "node".to_owned(),
         real.display().to_string(),
     ];
@@ -1515,6 +1723,5 @@ fn the_real_js_debug_debugs_a_node_program() -> TestResult {
         "require('child_process').spawn('python3', [...{argv:?}, process.argv[2]], {{stdio: 'inherit'}});\n"
     );
     script(&rig.place.home.join(server), &shim)?;
-    take(&rig, ("take.js", JS_LINE), &["take.js", "--é"], JS)?;
-    Ok(())
+    Ok(Some(rig))
 }

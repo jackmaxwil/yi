@@ -3,15 +3,16 @@
 
 use rune::{Cursor, El, TextCase, TextStyle, Tx, col, el, row, text};
 use yd_core::feed::Table;
+use yd_core::ids::RowId;
 use yd_core::list::ListDesc;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{DebugAsk, DebugField, DebugView, more, more_threads};
+use yd_core::reduce::debug::{DebugAsk, DebugField, DebugView, more};
 use yd_core::row::Rows;
 use yd_ui::list::state::Lists;
 use yd_ui::list::view::part;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{LABEL, META, colour, white};
-use yd_ui::theme::scale::{HIT, touch};
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::Win;
 
 use crate::debugger::desc::{
@@ -22,9 +23,9 @@ use crate::debugger::fields::{self, MARK, Typing, WATCH, input};
 use crate::debugger::rows;
 
 pub const WIDTH: f32 = 252.0;
-/// A heading's height, and what an open row's detail adds under it.
 const HEADING_H: f32 = 24.0;
-const DETAIL_H: f32 = 150.0;
+/// Three facts and the space round them, which stand under an open row until it is measured.
+const FACTS_H: f32 = 64.0;
 /// The rule the pane states (record 6.2): said in the foot of the side panel.
 pub const RULE: &str = "The agent can read this state. It cannot step.";
 /// What brings the next rows of a list that is cut.
@@ -130,11 +131,11 @@ fn field(pane: &PaneCx<'_>, name: &str) -> Option<El> {
 }
 
 /// The `[…]` rows of the list `name`, each with what a press on it asks, when more can come.
-fn cuts(view: &DebugView, name: &str) -> Vec<(String, Option<DebugAsk>)> {
+fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
     let state = &view.state;
     match name {
         STACK_PART => more(state.frames.len(), state.frames_total, "frames", NEXT)
-            .map(|said| (said, Some(DebugAsk::Frames)))
+            .map(|said| (said, DebugAsk::Frames))
             .into_iter()
             .collect(),
         VARIABLES_PART => rows::cuts(state)
@@ -145,29 +146,24 @@ fn cuts(view: &DebugView, name: &str) -> Vec<(String, Option<DebugAsk>)> {
                     of => format!("values of {of}"),
                 };
                 let said = more(shown, total, &noun, NEXT)?;
-                Some((said, Some(DebugAsk::Expand { id })))
+                Some((said, DebugAsk::Expand { id }))
             })
-            .collect(),
-        THREADS_PART => more_threads(state)
-            .map(|said| (said, None))
-            .into_iter()
             .collect(),
         _ => Vec::new(),
     }
 }
 
-fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, Option<DebugAsk>)) -> El {
+fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, DebugAsk)) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let said = text(said).font(LABEL).color(colour(tokens.need)).wrap();
-    let line = row()
+    row()
         .key(format!("{key}.cut.{n}"))
         .w_full()
         .min_h(HIT.of(tokens).max(tokens.row))
         .px(tokens.gutter)
         .center_y()
-        .child(said.grow(1.0).min_w(0.0));
-    let Some(ask) = ask else { return line };
-    line.cursor(Cursor::Pointer)
+        .child(said.grow(1.0).min_w(0.0))
+        .cursor(Cursor::Pointer)
         .on_press(move |win: &mut Win, _: &mut Tx| fields::ask(win, id, ask.clone()))
 }
 
@@ -186,18 +182,16 @@ fn section(
     if (rows == 0 && !always) || (at.name == THREADS_PART && rows < 2) {
         return None;
     }
-    let open = pane
-        .state::<Lists>()
-        .and_then(|lists| lists.list(at.name))
-        .and_then(|list| list.open())
-        .is_some_and(|open| drawn.find(open).is_some());
-    let detail = match (open, touch(tokens)) {
-        (false, _) => 0.0,
-        (true, false) => DETAIL_H,
-        (true, true) => DETAIL_H * 1.6,
+    let tall = HIT.of(tokens).max(tokens.row);
+    let state = pane.state::<Lists>();
+    let state = state.and_then(|lists| lists.list(at.name));
+    let open = |row: &RowId| drawn.find(row).is_some();
+    let detail = match state.filter(|state| state.open().is_some_and(open)) {
+        Some(state) => state.detail().unwrap_or(FACTS_H + tall),
+        None => 0.0,
     };
     // The room the rows want, so spare height stays at the foot of the panel as the mockup has it.
-    let wants = f32::from(rows) * tokens.row + detail;
+    let wants = f32::from(rows) * tall + detail;
     let none = (rows == 0 && at.name == BREAKPOINTS_PART).then(|| {
         let said = text("Press beside a line number to set one.").font(LABEL);
         let said = said.color(colour(tokens.faint)).wrap();
@@ -217,7 +211,7 @@ fn section(
     let under = usize::from(none.is_some() || field.is_some());
     let lines = cuts.len().saturating_mul(2).saturating_add(under);
     let lines = f32::from(u16::try_from(lines).unwrap_or(u16::MAX));
-    let extra = HEADING_H + lines * HIT.of(tokens).max(tokens.row);
+    let extra = HEADING_H + lines * tall;
     let section = col()
         .key(format!("{key}.section"))
         .w_full()

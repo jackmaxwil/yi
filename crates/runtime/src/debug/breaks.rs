@@ -9,8 +9,12 @@ use serde_json::{Value, json};
 use yi_types::dap::{self, body};
 use yi_types::debug::Breakpoint;
 
-use super::marks::{moved, same, saved};
+use super::marks::{same, saved, written_since};
 use super::session::{Debugger, Goal, Once, Pending, clip};
+
+/// Why a breakpoint is not set, when the text says so before any debugger does.
+const GONE: &str = "its line is not found in this file as it is now";
+const NEWER: &str = "saved after this run began; restart";
 
 #[derive(Debug, Clone)]
 pub(super) struct Mark {
@@ -29,6 +33,7 @@ pub(super) struct Mark {
 impl Debugger {
     pub(super) fn set_mark(&mut self, mark: Breakpoint) {
         let path = self.marks.whole(&mark.path);
+        self.texts.look(&self.place.home);
         let text = self.texts.now(&self.place.home, &path);
         let line = mark.line.max(1);
         let gone = self.marks_at(&path, line);
@@ -60,6 +65,7 @@ impl Debugger {
     /// The breakpoint of one run, on the line `line` of what the file says now.
     pub(super) fn once(&mut self, (path, line): (String, u64)) -> Once {
         let path = self.marks.whole(&path);
+        self.texts.look(&self.place.home);
         let text = self.texts.now(&self.place.home, &path);
         let mark = Breakpoint {
             path,
@@ -72,6 +78,7 @@ impl Debugger {
     /// Reads the project's breakpoints and sends the adapter each file whose set changed.
     pub(super) fn look_at_marks(&mut self) {
         self.marks_seen = self.marks.stamp();
+        self.texts.look(&self.place.home);
         let stored = match self.marks.load() {
             Ok(stored) => stored,
             Err(why) => return self.wrong(&why),
@@ -91,14 +98,22 @@ impl Debugger {
         }
         let was = mem::take(&mut self.held);
         for (text, mark) in now {
-            let mut held = match was.iter().find(|held| same(&held.kept, &mark)) {
+            // A breakpoint set since moved this one's line into the text of its own.
+            let mut there = |held: &Mark| match (&held.text, &text) {
+                (Some(was), Some(now)) if held.kept.path == mark.path => {
+                    let line = held.kept.line;
+                    self.maps.moved(&mark.path, was, now, line) == (mark.line, true)
+                }
+                _ => same(&held.kept, &mark),
+            };
+            let mut held = match was.iter().find(|held| there(held)) {
                 Some(held) => held.clone(),
                 None => {
                     self.next_mark = self.next_mark.saturating_add(1);
                     Mark {
                         n: self.next_mark,
                         kept: Breakpoint::default(),
-                        text,
+                        text: None,
                         ids: Vec::new(),
                         at: None,
                         shown: mark.line,
@@ -111,6 +126,7 @@ impl Debugger {
                 unbound: run.unbound,
                 ..mark
             };
+            held.text = text;
             self.held.push(held);
         }
         let sent = |held: &[Mark], path: &str| -> Vec<(u64, [Option<String>; 2])> {
@@ -141,17 +157,19 @@ impl Debugger {
         let mut held = mem::take(&mut self.held);
         let mut shown: Vec<Breakpoint> = Vec::new();
         for mark in &mut held {
-            let path = &mark.kept.path;
-            mark.shown = match (mark.at, self.texts.now(&self.place.home, path), &mark.text) {
-                (Some(at), ..) => self.shown_line(path, at),
-                (None, Some(now), Some(was)) => moved(was, &now, mark.kept.line),
-                _ => mark.kept.line,
+            let (path, line) = (&mark.kept.path, mark.kept.line);
+            let (now, found) = match (self.texts.now(&self.place.home, path), &mark.text) {
+                (Some(now), Some(was)) => self.maps.moved(path, was, &now, line),
+                _ => (line, true),
             };
+            mark.shown = (mark.at).map_or(now, |at| self.shown_line(path, at));
             let there = |one: &Breakpoint| (&one.path, one.line) == (path, mark.shown);
             if !shown.iter().any(there) {
+                let run = mark.kept.unbound.clone().filter(|_| self.live());
                 shown.push(Breakpoint {
                     line: mark.shown,
                     text: None,
+                    unbound: if found { run } else { Some(GONE.to_owned()) },
                     ..mark.kept.clone()
                 });
             }
@@ -167,36 +185,52 @@ impl Debugger {
         }
     }
 
-    /// The text this run was launched from. A file nobody had marked is read when it is first met.
-    // ponytail: an edit saved between the launch and then is taken for what runs.
+    /// The text this run was launched from. A file nobody had marked is read when it is first met,
+    /// and nobody can say what one written since had in it.
     pub(super) fn launched(&mut self, path: &str) -> Option<Arc<str>> {
         let text = self.launched.entry(path.to_owned());
-        text.or_insert_with(|| saved(path)).clone()
+        let read = || saved(path).filter(|_| !written_since(path, self.launched_at));
+        text.or_insert_with(read).clone()
+    }
+
+    /// The line of what runs that `mark` is on, or why there is none.
+    fn runs_at(&mut self, mark: &Mark) -> Result<u64, &'static str> {
+        let (path, line) = (&mark.kept.path, mark.kept.line);
+        match (self.launched(path), &mark.text) {
+            (Some(ran), Some(was)) => match self.maps.moved(path, was, &ran, line) {
+                (line, true) => Ok(line),
+                _ => Err(NEWER),
+            },
+            (None, _) if written_since(path, self.launched_at) => Err(NEWER),
+            _ => Ok(line),
+        }
     }
 
     fn shown_line(&mut self, path: &str, ran: u64) -> u64 {
         let now = self.texts.now(&self.place.home, path);
         match (self.launched(path), now) {
-            (Some(was), Some(now)) => moved(&was, &now, ran),
+            (Some(was), Some(now)) => self.maps.moved(path, &was, &now, ran).0,
             _ => ran,
         }
     }
 
     pub(super) fn set_breakpoints(&mut self, conn: u32, path: &str) {
-        let marks = self.held.iter();
-        let marks = marks.filter(|mark| mark.kept.path == path && !mark.kept.off);
-        let marks: Vec<Mark> = marks.cloned().collect();
+        let mut held = mem::take(&mut self.held);
+        let mut marks: Vec<(u64, Mark)> = Vec::new();
+        for mark in (held.iter_mut()).filter(|mark| mark.kept.path == path && !mark.kept.off) {
+            match self.runs_at(mark) {
+                Ok(line) => marks.push((line, mark.clone())),
+                Err(why) => mark.kept.unbound = Some(why.to_owned()),
+            }
+        }
+        self.held = held;
+        self.show_lines();
         let can = self.sessions.get(&conn);
         let logs = can.is_some_and(|session| session.can.supports_log_points);
-        if !logs && marks.iter().any(|mark| mark.kept.log.is_some()) {
+        if !logs && marks.iter().any(|(_, mark)| mark.kept.log.is_some()) {
             self.wrong("this debugger has no log points; the program stops at them instead");
         }
-        let ran = self.launched(path);
-        let lines = marks.iter().map(|mark| {
-            let line = match (&mark.text, &ran) {
-                (Some(was), Some(ran)) => moved(was, ran, mark.kept.line),
-                _ => mark.kept.line,
-            };
+        let lines = marks.iter().map(|(line, mark)| {
             let mut line = json!({"line": line});
             for (key, value) in [
                 ("condition", &mark.kept.condition),
@@ -210,7 +244,7 @@ impl Debugger {
         });
         let lines: Vec<Value> = lines.collect();
         let args = json!({"source": {"path": path}, "breakpoints": lines});
-        let sent = marks.iter().map(|mark| mark.n).collect();
+        let sent = marks.iter().map(|(_, mark)| mark.n).collect();
         self.send(conn, "setBreakpoints", args, Pending::Breakpoints(sent));
     }
 

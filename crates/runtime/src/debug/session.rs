@@ -18,7 +18,7 @@ use yi_types::debug::{
 use super::breaks::Mark;
 use super::launch::{self, Plan, Refused, Site, Speaks, Tools};
 use super::link::{Conn, Input, Process, Program};
-use super::marks::{Marks, Texts};
+use super::marks::{Maps, Marks, Texts};
 use super::protocol::{frame, request, response};
 use super::variables::{Asks, Variables};
 use super::{Place, Tell};
@@ -37,6 +37,14 @@ const WHOLE: Duration = Duration::from_millis(250);
 /// Bytes of output told in a millisecond: a program that never stops talking is told of in larger
 /// notices further apart, which lose no line that is kept.
 const TOLD: u64 = 100;
+/// The longest a notice of output waits after the one before it, however large that was.
+const REST: Duration = Duration::from_secs(1);
+
+/// How long more output waits after a notice of `bytes`.
+fn rest(bytes: usize) -> Duration {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    Duration::from_millis(bytes / TOLD).clamp(PACE, REST)
+}
 
 /// `text` as shown: what is over [`MAX_CELL`] is cut, and the cut says so.
 pub(super) fn clip(text: &str) -> String {
@@ -144,7 +152,9 @@ pub(super) struct Debugger {
     pub(super) held: Vec<Mark>,
     pub(super) next_mark: u64,
     pub(super) texts: Texts,
-    /// The text of each file this run was started from.
+    pub(super) maps: Maps,
+    /// When this run was asked for, and the text of each file it was started from.
+    pub(super) launched_at: u64,
     pub(super) launched: HashMap<String, Option<Arc<str>>>,
     /// The adapter's number for each frame, and its line in the launched text.
     pub(super) frame_ids: Vec<(u64, u64)>,
@@ -198,6 +208,8 @@ impl Debugger {
             held: Vec::new(),
             next_mark: 0,
             texts: Texts::default(),
+            maps: Maps::default(),
+            launched_at: yi_session::now_ms(),
             launched: HashMap::new(),
             frame_ids: Vec::new(),
             variables: Variables::default(),
@@ -322,9 +334,7 @@ impl Debugger {
         }
         self.told = (self.state.rev, self.next_line);
         self.told_at = Some(Instant::now());
-        let bytes: usize = changed.lines.iter().map(|line| line.text.len()).sum();
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        self.rests = PACE.max(Duration::from_millis(bytes / TOLD));
+        self.rests = rest(changed.lines.iter().map(|line| line.text.len()).sum());
         (self.tell)(changed);
     }
 
@@ -392,6 +402,7 @@ impl Debugger {
         self.cancel = Arc::default();
         self.variables = Variables::default();
         self.held.clear();
+        (self.launched_at, self.maps) = (yi_session::now_ms(), Maps::default());
         self.launched.clear();
         let launch = match &goal {
             Goal::Launch(launch, _) => Some(launch.clone()),
@@ -574,7 +585,7 @@ impl Debugger {
         reason.clone_into(&mut state.reason);
         state.pid = None;
         state.threads.clear();
-        (state.threads_total, state.thread) = (None, None);
+        state.thread = None;
         state.frames.clear();
         state.frames_total = None;
         state.frame = 0;
@@ -646,7 +657,7 @@ impl Debugger {
         let now = Instant::now();
         if self.marks.stamp() != self.marks_seen {
             self.look_at_marks();
-        } else if self.texts.moved(&self.place.home) {
+        } else if self.texts.look(&self.place.home) {
             self.show_lines();
         }
         if self.stopping.is_some_and(|at| now >= at) {
@@ -761,6 +772,10 @@ impl Debugger {
     }
 
     fn answered(&mut self, conn: u32, what: Pending, reply: Result<Value, String>) {
+        if what == Pending::Eval {
+            // What a person waits for is not held behind what the program prints.
+            self.rests = PACE;
+        }
         match (what, reply) {
             (Pending::Initialize, Err(why)) => {
                 self.fail(&format!("the debugger did not start: {why}"))
@@ -914,7 +929,6 @@ impl Debugger {
             status: DebugStatus::Exited,
             reason: reason.to_owned(),
             threads: Vec::new(),
-            threads_total: None,
             thread: None,
             frames: Vec::new(),
             frames_total: None,
@@ -979,5 +993,40 @@ pub(super) fn whole(place: Place) -> Place {
         home: place.home,
         root: real(place.root),
         project: real(place.project),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with output that comes as fast as it can told seconds late, or with an answer to what
+    /// a person typed held behind it.
+    #[test]
+    fn output_waits_a_second_at_the_most_and_an_answer_does_not_wait_for_it() {
+        let millis = |bytes| rest(bytes).as_millis();
+        assert_eq!(
+            [0, 5_000, 5_100, 99_900, 100_000, 100_100, 900_000].map(millis),
+            [50, 50, 51, 999, 1000, 1000, 1000]
+        );
+        let nowhere = || PathBuf::from("/nonexistent/é");
+        let place = Place {
+            home: nowhere(),
+            root: nowhere(),
+            project: nowhere(),
+        };
+        let (inputs, _inbox) = std::sync::mpsc::sync_channel(1);
+        let mut debugger = Debugger::new(place, launch::TOOLS, Arc::new(|_| {}), inputs);
+        debugger.output(
+            &DebugRole::Output,
+            &format!("{}\n", "é".repeat(1000)).repeat(450),
+        );
+        debugger.publish();
+        let told = debugger.told_at;
+        debugger.output(&DebugRole::Output, "READY\n");
+        let after = |wait| told.and_then(|at| at.checked_add(wait));
+        assert_eq!(debugger.due(), after(REST));
+        debugger.answered(0, Pending::Eval, Ok(json!({"result": "42"})));
+        assert_eq!(debugger.due(), after(PACE));
     }
 }

@@ -1,7 +1,8 @@
 //! A project's breakpoints under `~/.yi/breakpoints`, one set for every session and checkout of it.
 //! Each line is kept with the text it was set in, and found again in what a checkout's file says.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,8 +62,8 @@ impl Marks {
         Ok(stored)
     }
 
-    /// Takes `gone` out of the set and puts `mark`, whose line counts in `text`, where the first
-    /// of them stood. Under the set's lock, so two apps setting two breakpoints at once keep both.
+    /// Puts `mark`, whose line counts in `text`, where the first of `gone` stood, under the set's
+    /// lock. The file's others then count in `text` too, so a file has one text, not one for each.
     pub(super) fn put(
         &self,
         gone: &[Breakpoint],
@@ -95,6 +96,21 @@ impl Marks {
         let held = &mut stored.breakpoints;
         let at = held.iter().position(goes).unwrap_or(held.len());
         held.retain(|held| !goes(held));
+        if let Some(Breakpoint { path, text, .. }) = &mark
+            && let Some(now) = text.as_ref().and_then(|name| stored.texts.get(name))
+        {
+            let (now, mut maps) = (Arc::from(now.as_str()), Maps::default());
+            for held in held.iter_mut().filter(|held| held.path == *path) {
+                let was = held.text.as_ref().and_then(|name| stored.texts.get(name));
+                let Some(was) = was.map(|was| Arc::from(was.as_str())) else {
+                    continue;
+                };
+                // A line that is not in this text stays with its own, for the branch that has it.
+                if let (line, true) = maps.moved(path, &was, &now, held.line) {
+                    (held.line, held.text) = (line, text.clone());
+                }
+            }
+        }
         held.splice(at..at, mark);
         let used: BTreeSet<&String> = held.iter().filter_map(|held| held.text.as_ref()).collect();
         stored.texts.retain(|name, _| used.contains(name));
@@ -109,27 +125,28 @@ pub(super) fn same(a: &Breakpoint, b: &Breakpoint) -> bool {
     (&a.path, &a.text, a.line) == (&b.path, &b.text, b.line)
 }
 
-/// What files say now, words not saved among them, each read again when it moved.
+/// What files say now, words not saved among them. A file has one text from one look to the next,
+/// so every line of it that is shown counts in the same one.
 #[derive(Default)]
 pub(super) struct Texts(HashMap<String, (Stamps, Option<Arc<str>>)>);
 
 impl Texts {
     pub(super) fn now(&mut self, home: &Path, path: &str) -> Option<Arc<str>> {
-        let seen = stamps(home, Path::new(path));
-        if let Some((held, text)) = self.0.get(path)
-            && *held == seen
-        {
-            return text.clone();
-        }
-        let draft = kept(home, Path::new(path)).map(|draft| Arc::from(draft.text));
-        let text = draft.or_else(|| saved(path));
-        self.0.insert(path.to_owned(), (seen, text.clone()));
-        text
+        let read = || {
+            let seen = stamps(home, Path::new(path));
+            let draft = kept(home, Path::new(path)).map(|draft| Arc::from(draft.text));
+            (seen, draft.or_else(|| saved(path)))
+        };
+        let (_, text) = self.0.entry(path.to_owned()).or_insert_with(read);
+        text.clone()
     }
 
-    pub(super) fn moved(&self, home: &Path) -> bool {
-        let mut held = self.0.iter();
-        held.any(|(path, (seen, _))| stamps(home, Path::new(path)) != *seen)
+    /// Lets go of each file that changed, and says whether one did.
+    pub(super) fn look(&mut self, home: &Path) -> bool {
+        let held = self.0.len();
+        self.0
+            .retain(|path, (seen, _)| stamps(home, Path::new(path)) == *seen);
+        self.0.len() < held
     }
 }
 
@@ -141,48 +158,141 @@ pub(super) fn saved(path: &str) -> Option<Arc<str>> {
     Some(text.replace("\r\n", "\n").into())
 }
 
-/// Where `line` of the text `was`, counted from 1, is in `now`: on its own words, and when those
-/// were changed, as far under the last line kept above it as the new text allows.
-pub(super) fn moved(was: &str, now: &str, line: u64) -> u64 {
-    if was == now {
-        return line;
+/// Whether the file at `path` was written after `ms`, by the time only the system sets.
+pub(super) fn written_since(path: &str, ms: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| {
+        let part = meta.ctime_nsec().div_euclid(1_000_000);
+        let written = meta.ctime().saturating_mul(1000).saturating_add(part);
+        u64::try_from(written).is_ok_and(|written| written > ms)
+    })
+}
+
+/// The newest maps kept of one file, which has a few texts at a time: a breakpoint's, the one that
+/// runs and the one shown.
+const MAPS: usize = 8;
+/// Lines rewritten one for one that are still taken for the lines they were.
+const REWRITTEN: u64 = 50;
+
+/// Where the lines of each file's text went in another, worked out once for the two.
+#[derive(Default)]
+pub(super) struct Maps(HashMap<String, VecDeque<Map>>);
+
+struct Map {
+    was: Arc<str>,
+    now: Arc<str>,
+    lines: Vec<Option<u64>>,
+}
+
+impl Maps {
+    /// Where `line` of the text `was`, counted from 1, is in `now`, and whether that is certain:
+    /// a line that is gone is given the place under the last line kept above it.
+    pub(super) fn moved(
+        &mut self,
+        path: &str,
+        was: &Arc<str>,
+        now: &Arc<str>,
+        line: u64,
+    ) -> (u64, bool) {
+        let same = |a: &Arc<str>, b: &Arc<str>| Arc::ptr_eq(a, b) || a == b;
+        if same(was, now) {
+            return (line, true);
+        }
+        let held = self.0.entry(path.to_owned()).or_default();
+        if !held.iter().any(|m| same(&m.was, was) && same(&m.now, now)) {
+            let (lines, _) = yi_tools::diff::line_map(was, now);
+            let (was, now) = (Arc::clone(was), Arc::clone(now));
+            held.push_front(Map { was, now, lines });
+            held.truncate(MAPS);
+        }
+        let map = held.iter().find(|m| same(&m.was, was) && same(&m.now, now));
+        map.and_then(|map| map.moved(line)).unwrap_or((line, true))
     }
-    let (map, _) = yi_tools::diff::line_map(was, now);
-    let Some(at) = usize::try_from(line).ok().and_then(|n| n.checked_sub(1)) else {
-        return line;
-    };
-    let Some((above, rest)) = map.split_at_checked(at) else {
-        return line;
-    };
-    if let Some(Some(to)) = rest.first() {
-        return *to;
+}
+
+impl Map {
+    fn moved(&self, line: u64) -> Option<(u64, bool)> {
+        let at = usize::try_from(line).ok()?.checked_sub(1)?;
+        let (above, rest) = self.lines.split_at_checked(at)?;
+        if let Some(to) = rest.first()? {
+            return Some((*to, true));
+        }
+        let gone = |lines: usize| u64::try_from(lines).unwrap_or(u64::MAX);
+        let over = gone(above.iter().rev().take_while(|to| to.is_none()).count());
+        let under = gone(rest.iter().take_while(|to| to.is_none()).count());
+        let from = above.iter().rev().flatten().next().copied().unwrap_or(0);
+        let last = gone(self.now.lines().count());
+        let next = rest.iter().flatten().next().copied();
+        let next = next.unwrap_or(last.saturating_add(1));
+        let new = next.saturating_sub(from).saturating_sub(1);
+        let old = over.saturating_add(under);
+        let rewritten = old == new && old <= REWRITTEN || old == 1 && new > 0;
+        let to = from.saturating_add(over).saturating_add(1);
+        Some((to.min(next).min(last).max(1), rewritten))
     }
-    let mut kept = above.iter().rev().zip(1_u64..);
-    let under = kept.find_map(|(to, down)| Some(to.as_ref()?.saturating_add(down)));
-    let last = u64::try_from(now.lines().count()).unwrap_or(u64::MAX);
-    let bound = rest.iter().flatten().next().copied().unwrap_or(last);
-    under.unwrap_or(line).min(bound).max(1)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::moved;
+    use std::sync::Arc;
 
-    /// Dies with a breakpoint left on its number, or sent to the wrong line by a second edit of
-    /// the file below it.
+    use super::{MAPS, Maps, Texts};
+
+    /// Dies with a breakpoint left on its number, sent to the wrong line by a second edit of the
+    /// file below it, or put on another line with no word of it when its own is gone.
     #[test]
     fn a_line_is_found_again_by_its_text() {
         let was = "a\né\nb\nb\nc";
         for (now, from, to) in [
-            ("new\na\né\nb\nb\nc", 2, 3),
-            ("é\nb\nb\nc", 2, 1),
-            ("new\na\né\nb\nb\nchanged\nd", 2, 3),
-            ("new\na\né changed\nb\nb\nc", 2, 3),
-            ("a\nc", 3, 2),
-            ("", 4, 1),
-            (was, 9, 9),
+            ("new\na\né\nb\nb\nc", 2, (3, true)),
+            ("é\nb\nb\nc", 2, (1, true)),
+            ("new\na\né\nb\nb\nchanged\nd", 2, (3, true)),
+            ("new\na\né changed\nb\nb\nc", 2, (3, true)),
+            ("a\nc", 3, (2, false)),
+            ("a\nboth\nb\nb\nc", 1, (1, true)),
+            ("a\né\none\nc", 3, (3, false)),
+            ("a\né\none\ntwo\nc", 4, (4, true)),
+            ("a\né\none\ntwo\nthree\nc", 4, (4, false)),
+            ("", 4, (1, false)),
+            (was, 9, (9, true)),
         ] {
-            assert_eq!(moved(was, now, from), to, "{now:?} from {from}");
+            let mut maps = Maps::default();
+            let moved = maps.moved("f", &Arc::from(was), &Arc::from(now), from);
+            assert_eq!(moved, to, "{now:?} from {from}");
         }
+    }
+
+    /// Dies with some breakpoints left where they were for good: a file saved while its lines were
+    /// being looked up gave two texts to one look, and the next saw no change.
+    #[test]
+    fn a_file_has_one_text_from_one_look_to_the_next() -> std::io::Result<()> {
+        let dir = crate::scratch::Scratch::new("yi-debug-texts")?;
+        let file = dir.join("é.py");
+        let path = file.display().to_string();
+        let mut texts = Texts::default();
+        std::fs::write(&file, "one")?;
+        assert_eq!(texts.now(&dir, &path).as_deref(), Some("one"));
+        std::fs::write(&file, "three")?;
+        assert_eq!(texts.now(&dir, &path).as_deref(), Some("one"));
+        assert!(texts.look(&dir));
+        assert_eq!(texts.now(&dir, &path).as_deref(), Some("three"));
+        assert!(!texts.look(&dir));
+        Ok(())
+    }
+
+    /// Dies with a map worked out for every frame and breakpoint of a stop: a deep stack in an
+    /// edited file held everything for half a minute.
+    #[test]
+    fn two_texts_of_a_file_are_compared_once() {
+        let mut maps = Maps::default();
+        let now = |n: usize| Arc::from(format!("new\n{n}\na\né\nb").as_str());
+        for line in 1..=120_u64 {
+            // Read again from the disk each time, so only the words are the same.
+            maps.moved("f", &Arc::from("a\né\nb"), &now(0), line % 3 + 1);
+            assert_eq!(maps.0["f"].len(), 1, "line {line}");
+        }
+        for n in 1..=MAPS {
+            maps.moved("f", &Arc::from("a\né\nb"), &now(n), 1);
+        }
+        assert_eq!(maps.0["f"].len(), MAPS, "a text typed over is let go");
     }
 }

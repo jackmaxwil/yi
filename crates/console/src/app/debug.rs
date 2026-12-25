@@ -645,25 +645,4 @@ mod tests {
         assert_eq!(asked(&sent), ["attach"]);
         Ok(())
     }
-
-    /// Dies with the threads that are sent looking like all there are.
-    #[test]
-    fn threads_that_are_not_sent_are_told_of() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut app, _, _) = beside("threads")?;
-        app.open_debugger();
-        let threads = [
-            json!({"id": "0.1", "name": "one"}),
-            json!({"id": "0.2", "name": "two"}),
-        ];
-        let state = json!({"began": 1, "rev": 1, "status": "paused", "threads": threads, "threadsTotal": 250});
-        let session = SessionId("s-1".to_owned());
-        app.debug_changed(&session, serde_json::from_value(json!({"state": state}))?);
-        let drawn = drawn(&mut app)?
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let row = "[… 2 of 250 threads (100 at a time); evaluate asks the debugger of any other]";
-        assert!(drawn.contains(row), "{drawn}");
-        Ok(())
-    }
 }

@@ -49,8 +49,7 @@ pub fn headline(state: &DebugState) -> (String, String) {
 /// The pane's facts on the tab bar: `pid 48213 · 5 threads`.
 pub fn meta(state: &DebugState) -> String {
     let pid = state.pid.map(|pid| format!("pid {pid}"));
-    let shown = u64::try_from(state.threads.len()).unwrap_or(u64::MAX);
-    let threads = match state.threads_total.unwrap_or(shown) {
+    let threads = match state.threads.len() {
         0 => None,
         1 => Some("1 thread".to_owned()),
         many => Some(format!("{many} threads")),

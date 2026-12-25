@@ -272,9 +272,6 @@ pub struct DebugState {
     pub reason: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<DebugThread>,
-    /// Threads in all, when more than `threads`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub threads_total: Option<u64>,
     /// The thread whose frames these are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
@@ -628,13 +625,6 @@ pub fn started(line: &str) -> Result<DebugAsk, String> {
         }
         _ => Ok(DebugAsk::Launch(launch)),
     }
-}
-
-/// The `[…]` row of threads, whose rest no app lists.
-#[must_use]
-pub fn more_threads(state: &DebugState) -> Option<String> {
-    let next = "evaluate asks the debugger of any other";
-    more(state.threads.len(), state.threads_total, "threads", next)
 }
 
 /// The `[…]` row for a list cut at [`PAGE`]: what shows, what there is, and what brings more.

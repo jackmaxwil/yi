@@ -1,7 +1,11 @@
 //! What the model reads at `debug://`: what a person's debugger shows, as text. It asks the program
 //! for nothing: a variable nobody opened is not opened here, since reading one can run its code.
 
-use yi_types::debug::{DebugAsk, DebugState, DebugStatus, DebugVariable, DebugView, more};
+use std::collections::HashSet;
+
+use yi_types::debug::{
+    DebugAsk, DebugState, DebugStatus, DebugVariable, DebugView, DebugWatch, more,
+};
 
 use super::Debug;
 
@@ -31,22 +35,70 @@ impl Debug {
         };
         let mut redactor =
             yi_tools::Redactor::new().ok_or("not shown: what hides its secrets could not build")?;
+        // A value hidden for its name's sake may stand alone in the output, where it has none.
+        let named = view.state.variables.iter();
+        let named = named.map(|v| (row(v), &v.id, &v.value));
+        let watches = view.state.watches.iter();
+        let watches = watches.map(|w| (watched(w), &w.expression, &w.value));
+        let (mut text, mut open) = (text, HashSet::new());
+        for (row, name, value) in named.chain(watches) {
+            let secrets = secrets(name, value);
+            if secrets.is_empty() {
+                open.insert(row);
+            }
+            for secret in secrets {
+                text = text.replace(&secret, "[redacted]");
+            }
+        }
         let mut clean = Vec::new();
         redactor.push(text.as_bytes(), &mut clean);
         redactor.finish(&mut clean);
-        let clean = String::from_utf8_lossy(&clean).into_owned();
-        // A value hidden for its name's sake may stand alone in the output, where it has none.
-        let named = view.state.variables.iter().map(|v| (&v.id, &v.value));
-        let named = named.chain(view.state.watches.iter().map(|w| (&w.expression, &w.value)));
-        Ok(named.fold(clean, |clean, (name, value)| {
-            let hidden = text.contains(&format!("{name} = {value}"))
-                && !clean.contains(&format!("{name} = {value}"));
-            match hidden {
-                true => clean.replace(value.as_str(), "[redacted]"),
-                false => clean,
-            }
-        }))
+        let clean = String::from_utf8_lossy(&clean);
+        // A pointer and a number are no secret, whatever the variable that holds one is called.
+        let rows = text.lines().zip(clean.lines()).map(|(was, clean)| {
+            let known = open.contains(was.strip_suffix(CLOSED).unwrap_or(was));
+            if known { was } else { clean }
+        });
+        Ok(rows.collect::<Vec<_>>().join("\n"))
     }
+}
+
+/// What stands after the row of a variable nobody opened.
+const CLOSED: &str = " …";
+
+/// The secrets in `value` once `name` is before it: not the pointer a string of C comes with, and
+/// not a number.
+fn secrets(name: &str, value: &str) -> Vec<String> {
+    let pointer = value.strip_prefix("0x");
+    let value = pointer.map_or(value, |at| at.split_once(' ').map_or("", |(_, past)| past));
+    // A string of bytes has a letter before its quote.
+    let quote = value.find(['"', '\'']).filter(|at| *at == 1);
+    let value = value.get(quote.unwrap_or(0)..).unwrap_or_default();
+    if value.parse::<f64>().is_ok() {
+        return Vec::new();
+    }
+    let said = format!("{name} = {value}");
+    let secret = |hit: yi_tools::SecretHit| {
+        let held = said.get(hit.start..hit.end)?;
+        // As the redactor has it: a word with no digit is a name more often than a secret.
+        let word = hit.kind == "assigned-secret" && !held.bytes().any(|b| b.is_ascii_digit());
+        (!word).then(|| held.to_owned())
+    };
+    let hits = yi_tools::find_secrets(&said);
+    hits.into_iter().filter_map(secret).collect()
+}
+
+/// The value right after the name, which is how a secret is known by its name.
+fn row(v: &DebugVariable) -> String {
+    let kind = match v.kind.as_str() {
+        "" => String::new(),
+        kind => format!(" ({kind})"),
+    };
+    format!("{} = {}{kind}", v.id, v.value)
+}
+
+fn watched(watch: &DebugWatch) -> String {
+    format!("{} = {}", watch.expression, watch.value)
 }
 
 /// A row for each variable, and one for what nobody has read of them yet.
@@ -57,15 +109,9 @@ fn variables(held: &[DebugVariable]) -> Vec<String> {
     };
     let (mut rows, mut cut, mut closed) = (Vec::new(), Vec::new(), 0_usize);
     for v in held {
-        let kind = match v.kind.as_str() {
-            "" => String::new(),
-            kind => format!(" ({kind})"),
-        };
         let shut = v.expandable && shown(&v.id) == 0;
         closed = closed.saturating_add(usize::from(shut));
-        let opens = if shut { " …" } else { "" };
-        // The value right after the name, which is how a secret is known by its name.
-        rows.push(format!("{} = {}{kind}{opens}", v.id, v.value));
+        rows.push(format!("{}{}", row(v), if shut { CLOSED } else { "" }));
         let children = format!("children of {}", v.id);
         cut.extend(more(shown(&v.id), v.total, &children, NEXT));
     }
@@ -106,8 +152,6 @@ fn whole(view: &DebugView) -> String {
             };
             format!("{}{shown}", thread.name)
         }));
-        let total = state.threads_total;
-        rows.extend(more(state.threads.len(), total, "threads", NEXT));
     }
     if state.status == DebugStatus::Paused {
         rows.push("\nframes".to_owned());
@@ -131,9 +175,7 @@ fn whole(view: &DebugView) -> String {
     }
     if !state.watches.is_empty() {
         rows.push("\nwatches".to_owned());
-        rows.extend(
-            (state.watches.iter()).map(|watch| format!("{} = {}", watch.expression, watch.value)),
-        );
+        rows.extend(state.watches.iter().map(watched));
     }
     if !state.breakpoints.is_empty() {
         rows.push("\nbreakpoints".to_owned());

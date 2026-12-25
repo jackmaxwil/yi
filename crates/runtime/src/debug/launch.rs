@@ -401,9 +401,17 @@ fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Pl
     let at = text(&python);
     // One that is slow to answer may have it: its adapter is started, and says so if it does not.
     if asked(site, &[&at, "-c", "import debugpy.adapter"]) == Ok(None) {
+        // uv makes an environment with no pip in it, and names itself in the environment's settings.
+        let settings = python.ancestors().nth(2).map(|at| at.join("pyvenv.cfg"));
+        let settings = settings.and_then(|at| std::fs::read_to_string(at).ok());
+        let uv = settings.is_some_and(|held| held.lines().any(|line| line.starts_with("uv = ")));
+        let python = quoted(&at);
+        let install = match uv {
+            true => format!("uv pip install --python {python} debugpy"),
+            false => format!("{python} -m pip install debugpy"),
+        };
         return Err(missing(format!(
-            "debugpy is not in {at}. To install it, run: {} -m pip install debugpy",
-            quoted(&at)
+            "debugpy is not in {at}. To install it, run: {install}"
         )));
     }
     let mut arguments = json!({

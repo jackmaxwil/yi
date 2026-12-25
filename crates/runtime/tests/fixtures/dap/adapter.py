@@ -102,7 +102,7 @@ class Act:
 
     def __init__(self):
         self.seq, self.held, self.n, self.runs, self.deaf = 0, [], 0, 0, False
-        self.lines, self.path, self.asked, self.words = [], "probe.c", {}, {}
+        self.lines, self.path, self.asked, self.words, self.program = [], "probe.c", {}, {}, None
         self.vars = {"left": 0, "box": "{…}", "xs": "Array(200)"}
 
     def send(self, **msg):
@@ -142,16 +142,20 @@ class Act:
         self.answer(to)
         self.answer(self.asked)
         pid = self.asked["arguments"].get("pid")
-        # Its own group, as `debugpy`'s launcher and a shell's jobs have.
-        far = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "start_new_session": True}
-        pid = pid or subprocess.Popen(["sleep", "600"], **far).pid
+        if not pid:
+            # Its own group, as `lldb` and `debugpy` give one, with a child of its own in it.
+            far = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "start_new_session": True}
+            self.program = subprocess.Popen(["sh", "-c", "sleep 600 & echo $!; wait"], **far)
+            self.vars["child"], pid = int(self.program.stdout.readline()), self.program.pid
         self.event("process", name="probe", systemProcessId=pid)
         self.stopped("breakpoint")
 
     def threads(self, to):
-        self.answer(to, threads=[{"id": 1, "name": "one"}])
+        self.answer(to, threads=[{"id": 2, "name": "idle"}, {"id": 1, "name": "one"}, {"id": 3, "name": "ended"}])
 
     def stackTrace(self, to):
+        if to["arguments"]["threadId"] == 3:
+            return self.answer(to, "no such thread")
         line = self.lines[0] if self.lines else 9
         at = [("take", line), ("main", 3)]
         source = {"path": self.path}
@@ -222,6 +226,9 @@ class Act:
             with open(self.asked["arguments"]["cwd"] + "/left", "w") as f:
                 json.dump(to["arguments"], f)
         if "deaf" not in self.words:
+            if self.program:
+                self.program.kill()
+                self.program.wait()
             self.answer(to)
             sys.exit()
 

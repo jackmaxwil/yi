@@ -226,10 +226,15 @@ impl Program {
         (!began.trim().is_empty()).then_some(Self { pid, began })
     }
 
+    /// Ends the program and what it started in its group. What it left there keeps the group's
+    /// number from every other program, so one that is gone has a group of its own or none.
     pub(super) fn end(&self) {
         let pid = u64::try_from(self.pid.as_raw_nonzero().get());
-        if pid.ok().and_then(Self::of).as_ref() == Some(self) {
+        let now = pid.ok().and_then(Self::of);
+        if now.as_ref().is_none_or(|now| now == self) {
             let _not_a_leader = kill_process_group(self.pid, Signal::Kill);
+        }
+        if now.as_ref() == Some(self) {
             let _already_gone = kill_process(self.pid, Signal::Kill);
         }
     }

@@ -7,7 +7,7 @@ use serde_json::Value;
 pub use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DebugAsk, DebugField, DebugFrame, DebugHeld, DebugLaunch,
     DebugLine, DebugRole, DebugState, DebugStatus, DebugThread, DebugVariable, DebugView,
-    DebugWatch, more, more_threads, quoted, toggled,
+    DebugWatch, more, quoted, toggled,
 };
 use yi_types::debug::{DEBUG_METHOD, DebugParams};
 

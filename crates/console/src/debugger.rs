@@ -9,7 +9,7 @@ use yi_tui::colors::Theme;
 use yi_tui::wrap::{fit, wrap_line};
 use yi_types::debug::{
     Breakpoint, DebugAsk, DebugField, DebugHeld, DebugRole, DebugState, DebugStatus, DebugView,
-    more, more_threads,
+    more,
 };
 
 use crate::model::{PaneContent, SessionId};
@@ -211,7 +211,7 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
                 held.log.as_ref().map(|log| format!("prints {log}")),
                 held.off.then(|| "off".to_owned()),
                 (held.hits > 0).then(|| format!("hit {}", held.hits)),
-                held.unbound.clone().filter(|_| state.status.live()),
+                held.unbound.clone(),
             ];
             for fact in facts.into_iter().flatten() {
                 spans.push(Span::styled(format!("  {fact}"), muted));
@@ -230,13 +230,6 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
                 Span::styled(stands, dim),
             ];
             out.row(At::Thread(thread.id.clone()), spans);
-        }
-        if let Some(cut) = more_threads(state) {
-            out.rows.push(Row {
-                line: Line::styled(format!("  {cut}"), warned(theme)),
-                at: None,
-                whole: None,
-            });
         }
     }
     out.rows

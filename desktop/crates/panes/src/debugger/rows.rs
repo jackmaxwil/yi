@@ -128,7 +128,7 @@ fn id_of(view: &DebugView, held: &Breakpoint) -> String {
 
 pub fn breakpoints(view: &DebugView) -> Table {
     let row = |held: &Breakpoint| {
-        let unbound = held.unbound.as_deref().filter(|_| view.state.status.live());
+        let unbound = held.unbound.as_deref();
         let when = held.condition.as_ref().map(|when| format!("when {when}"));
         let prints = held.log.as_ref().map(|log| format!("prints {log}"));
         let says = [when, prints, unbound.map(str::to_owned)];
