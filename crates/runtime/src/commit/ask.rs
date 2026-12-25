@@ -5,6 +5,9 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
+use std::process::Command;
+
+use yi_tools::HostRefused;
 
 /// Every git reading a person's patch is asked for the same bytes, whatever their config says.
 const PLAIN: [&str; 14] = [
@@ -38,18 +41,15 @@ pub(super) fn steady<T>(read: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 pub(super) fn asked(root: &Path, args: &[&str]) -> Option<String> {
-    let before = REFUSED.get();
-    let out = match git(root, None, args, None) {
-        // The seal refuses one git, not an answer: only a second refusal leaves it unread.
-        Err(why) if why.contains("this git did not run") => {
-            REFUSED.set(before);
-            git(root, None, args, None)
-        }
-        out => out,
-    };
-    let text = String::from_utf8(out.ok()?).ok()?;
+    let text = String::from_utf8(git(root, None, args, None).ok()?).ok()?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// A git of the host's, asked for again when it was refused: what had changed is put back by then,
+/// and it may have been another person's folder.
+pub(super) fn let_run(git: impl Fn() -> Result<Command, HostRefused>) -> Result<Command, String> {
+    git().or_else(|_| git()).map_err(|error| error.to_string())
 }
 
 /// One git over `index` (the folder's own when none), `input` a file it reads; its bytes, or what
@@ -72,15 +72,13 @@ pub(super) fn git(
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
-fn asking(
+pub(super) fn asking(
     cwd: &Path,
     index: Option<&Path>,
     args: &[impl AsRef<OsStr>],
-) -> Result<std::process::Command, String> {
-    let mut command = yi_tools::host_command("git", cwd).map_err(|error| {
-        REFUSED.set(REFUSED.get().saturating_add(1));
-        error.to_string()
-    })?;
+) -> Result<Command, String> {
+    let mut command = let_run(|| yi_tools::host_command("git", cwd))
+        .inspect_err(|_| REFUSED.set(REFUSED.get().saturating_add(1)))?;
     command.current_dir(cwd).args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.
     command.env("LC_ALL", "C");

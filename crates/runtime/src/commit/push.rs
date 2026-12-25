@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
-use super::make::{Run, refused, told};
-use super::{Repo, asked, steady};
+use super::make::{Run, common, refused, told};
+use super::{Repo, asked, asking, steady};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
 pub(super) fn hidden(text: &str, address: &str) -> String {
@@ -127,7 +127,10 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
             // Its own git, so that the config it writes is told from one a hook wrote.
             let upstream = format!("--set-upstream-to={name}/{on}");
             let follow = ["branch", &upstream, &on];
-            let _the_push_stands = crate::lane::hostgit::git(&repo.top, &follow);
+            let own = common(&repo.top);
+            if let Ok(mut git) = asking(&repo.top, None, &follow) {
+                let _the_push_stands = yi_tools::host_writes(Some(&own), || git.output());
+            }
         }
         return Ok(CommitResult {
             pushed: Some(there),

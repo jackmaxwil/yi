@@ -299,15 +299,27 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
 /// After a host git that writes these itself. Invariant: what a contained process wrote in the moment
 /// since [`verify`] is blessed with it, a window one command long.
 pub fn reseal() {
+    host_writes(None, || ());
+}
+
+/// Incident: a look between a host's `write` under `at` and its seal undid what a branch now follows.
+/// Invariant: `write` is short and starts no git through the door, which waits for this to end.
+pub fn host_writes<T>(at: Option<&Path>, write: impl FnOnce() -> T) -> T {
     let Ok(mut held) = roots().lock() else {
-        return;
+        return write();
     };
-    for (path, root) in held.iter_mut() {
+    let wrote = write();
+    // Another folder's file that changed meanwhile was no write of the host's.
+    let its = |root: &Root| {
+        at.is_none_or(|at| (root.parent_real.as_deref()).is_some_and(|dir| dir.starts_with(at)))
+    };
+    for (path, root) in held.iter_mut().filter(|(_, root)| its(root)) {
         root.saved = match root.saved {
             Saved::Names(_) => Saved::Names(names(path)),
             _ => save(path, &mut Budget::default(), 0),
         };
     }
+    wrote
 }
 
 /// `git <verb>` that writes a sealed file when the host itself runs it.

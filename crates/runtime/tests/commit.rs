@@ -1079,7 +1079,43 @@ fn seal(root: &Path, at: &Path) {
     sandbox.seal_git_files();
 }
 
-const UNREAD: &str = "COMMIT_UNREAD_PROBE";
+const AGAIN: &str = "COMMIT_AGAIN_PROBE";
+
+/// Runs `test` of this file again as `what`, every git of it doing the shell words `first` before;
+/// `$real` is git itself.
+fn again_with_git(
+    test: &str,
+    first: &str,
+    here: &Path,
+    what: &str,
+) -> Result<std::process::Output, Box<dyn Error>> {
+    let path = std::env::var_os("PATH").ok_or("no PATH")?;
+    let git = std::env::split_paths(&path)
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .ok_or("no git")?;
+    std::fs::create_dir_all(here.join("bin"))?;
+    let shim = here.join("bin/git");
+    let script = format!(
+        "#!/bin/sh\nreal='{}'\n{first}\nexec \"$real\" \"$@\"\n",
+        git.display()
+    );
+    std::fs::write(&shim, script)?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+    let path = [here.join("bin")]
+        .into_iter()
+        .chain(std::env::split_paths(&path));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "another `git` is put in front for this test binary, run again"
+    )]
+    let ran = Command::new(std::env::current_exe()?)
+        .args([&format!("commit::{test}"), "--exact"])
+        .env(AGAIN, format!("{what}:{}", here.display()))
+        .env("PATH", std::env::join_paths(path)?)
+        .output()?;
+    Ok(ran)
+}
 
 /// Dies when a setting git was not let read is taken as "not set": a push meant for a fork shown
 /// or sent to `origin`, or a commit whose Yi died left half made. It runs itself with a `git` in
@@ -1087,7 +1123,7 @@ const UNREAD: &str = "COMMIT_UNREAD_PROBE";
 #[test]
 fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
     let why = "Git's settings changed just now; try again.";
-    if let Ok(asked) = std::env::var(UNREAD) {
+    if let Ok(asked) = std::env::var(AGAIN) {
         let (what, here) = asked.split_once(':').ok_or("no folder")?;
         let here = PathBuf::from(here);
         let root = here.join("repo");
@@ -1114,10 +1150,6 @@ fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
         }
         return Ok(());
     }
-    let git = std::env::split_paths(&std::env::var_os("PATH").ok_or("no PATH")?)
-        .map(|dir| dir.join("git"))
-        .find(|git| git.is_file())
-        .ok_or("no git")?;
     for (what, question) in [
         ("look", " remote "),
         ("push", " remote "),
@@ -1155,31 +1187,12 @@ fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
         }
         std::fs::create_dir_all(here.join("other"))?;
         std::fs::write(here.join("other/config"), "[core]\n")?;
-        std::fs::create_dir_all(here.join("bin"))?;
-        let shim = here.join("bin/git");
-        let script = format!(
-            "#!/bin/sh\ncase \" $* \" in *\"{question}\"*) [ ! -e '{0}/armed' ] || [ -L '{0}/other' ] || {{ mv '{0}/other' '{0}/moved'; ln -s moved '{0}/other'; echo x >> '{0}/moved/config'; }};; esac\nexec '{1}' \"$@\"\n",
-            here.display(),
-            git.display()
+        let first = format!(
+            "case \" $* \" in *\"{question}\"*) [ ! -e '{0}/armed' ] || [ -L '{0}/other' ] || {{ mv '{0}/other' '{0}/moved'; ln -s moved '{0}/other'; echo x >> '{0}/moved/config'; }};; esac",
+            here.display()
         );
-        std::fs::write(&shim, script)?;
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
-        let path = std::env::var_os("PATH").ok_or("no PATH")?;
-        let path = [here.join("bin")]
-            .into_iter()
-            .chain(std::env::split_paths(&path));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "another `git` is put in front for this test binary, run again"
-        )]
-        let ran = Command::new(std::env::current_exe()?)
-            .args([
-                "commit::a_setting_that_could_not_be_read_is_not_taken_as_unset",
-                "--exact",
-            ])
-            .env(UNREAD, format!("{what}:{}", here.display()))
-            .env("PATH", std::env::join_paths(path)?)
-            .output()?;
+        let test = "a_setting_that_could_not_be_read_is_not_taken_as_unset";
+        let ran = again_with_git(test, &first, &here, what)?;
         let said = String::from_utf8_lossy(&ran.stdout).into_owned();
         assert!(
             here.join("moved").exists(),
@@ -1194,6 +1207,118 @@ fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
         }
     }
     Ok(())
+}
+
+/// Dies when what a process does to one person's git settings refuses, or is told as part of, the
+/// commit another person makes in another folder of the same host. Every git here finds them changed.
+#[test]
+fn settings_changed_in_one_folder_leave_a_commit_in_another_alone() -> TestResult {
+    if let Ok(asked) = std::env::var(AGAIN) {
+        let (_, here) = asked.split_once(':').ok_or("no folder")?;
+        let (here, root) = (Path::new(here), Path::new(here).join("repo"));
+        seal(here, &here.join("läne/config"));
+        std::fs::write(here.join("armed"), "")?;
+        let look = changes(here, &root, &[], None);
+        assert_eq!((look.refused, look.note), (None, None));
+        let asked = CommitParams {
+            message: "two".to_owned(),
+            pieces: look.files.iter().map(whole).collect(),
+            ..CommitParams::default()
+        };
+        let held = begin(&root, Doing::Commit)?;
+        let made = commit(&root, &asked, &held.run);
+        assert!(made.sha.is_some(), "{made:?}");
+        assert_eq!((made.refused, made.note), (None, None));
+        drop(held);
+        let held = begin(&root, Doing::Push)?;
+        let asked = PushParams {
+            confirm: Some("work".to_owned()),
+            ..PushParams::default()
+        };
+        let pushed = push(&root, &asked, &held.run);
+        assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+        assert_eq!((pushed.refused, pushed.note), (None, None));
+        return Ok(());
+    }
+    let repo = Repo::with(
+        "yi-commit-two-folders",
+        &[("a.txt", "a\n"), ("b.txt", "b\n")],
+    )?;
+    let here = repo.root.parent().ok_or("no parent")?.to_path_buf();
+    repo.git(&["init", "-q", "--bare", "../far"])?;
+    repo.git(&["remote", "add", "origin", "../far"])?;
+    repo.put("a.txt", "2\n")?;
+    repo.put("neu.txt", "ä\n")?;
+    std::fs::remove_file(repo.root.join("b.txt"))?;
+    std::fs::create_dir_all(here.join("läne"))?;
+    std::fs::write(here.join("läne/config"), "[core]\n")?;
+    let first = format!(
+        "[ ! -e '{0}/armed' ] || echo x > '{0}/läne/config'",
+        here.display()
+    );
+    let test = "settings_changed_in_one_folder_leave_a_commit_in_another_alone";
+    let ran = again_with_git(test, &first, &here, "both")?;
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(ran.status.success(), "{said}");
+    assert!(
+        here.join("läne/config.yi-changed-1").exists(),
+        "nothing changed: {said}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+    Ok(())
+}
+
+/// Dies when what a first push makes the branch follow is undone, and told as a stranger's change,
+/// by another folder's git that looks between the write and Yi sealing it; or when that sealing
+/// takes in what a process wrote to a third folder's settings meanwhile, for the host's git to run.
+#[test]
+fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestResult {
+    let here = std::env::var(AGAIN).ok();
+    let Some(here) = here
+        .as_deref()
+        .and_then(|asked| asked.strip_prefix("push:"))
+    else {
+        let repo = Repo::with("yi-commit-follows", &[("a.txt", "a\n")])?;
+        let here = repo.root.parent().ok_or("no parent")?.to_path_buf();
+        repo.git(&["init", "-q", "--bare", "../far"])?;
+        repo.git(&["remote", "add", "origin", "../far"])?;
+        std::fs::create_dir_all(here.join("other"))?;
+        std::fs::write(here.join("other/config"), "[core]\n")?;
+        let first = format!(
+            "case \" $* \" in *\" --set-upstream-to=\"*) \"$real\" \"$@\"; echo x >> '{0}/other/config'; touch '{0}/wrote'; n=0; until [ -e '{0}/looked' ] || [ $n -ge 20 ]; do sleep 0.05; n=$((n+1)); done; exit 0;; esac",
+            here.display()
+        );
+        let test = "what_a_pushed_branch_follows_outlives_a_look_from_another_folder";
+        let ran = again_with_git(test, &first, &here, "push")?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{said}");
+        assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
+        assert!(!repo.root.join(".git/config.yi-changed-1").exists());
+        return Ok(());
+    };
+    let (here, root) = (Path::new(here), Path::new(here).join("repo"));
+    let other = here.join("other/config");
+    seal(&root, &root.join(".git/config"));
+    seal(here, &other);
+    let held = begin(&root, Doing::Push)?;
+    let asked = PushParams {
+        confirm: Some("work".to_owned()),
+        ..PushParams::default()
+    };
+    std::thread::scope(|scope| -> TestResult {
+        let ours = scope.spawn(|| push(&root, &asked, &held.run));
+        while !here.join("wrote").exists() && !ours.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // As the next git of any folder does first.
+        yi_tools::restore_sealed()?;
+        std::fs::write(here.join("looked"), "")?;
+        let pushed = ours.join().map_err(|_| "the push panicked")?;
+        assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+        yi_tools::restore_sealed()?;
+        assert_eq!(std::fs::read_to_string(&other)?, "[core]\n");
+        Ok(())
+    })
 }
 
 /// Dies when a key in the remote's address is in what git printed of a push that failed.

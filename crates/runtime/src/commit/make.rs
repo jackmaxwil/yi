@@ -15,8 +15,8 @@ use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing
 
 use super::push::hidden;
 use super::{
-    Found, Look, Repo, SCRATCH, Scratch, asked, both, forget, git, hold, list, lossy, names, os,
-    stamp, steady, write,
+    Found, Look, Repo, SCRATCH, Scratch, asked, both, forget, git, hold, let_run, list, lossy,
+    names, os, stamp, steady, write,
 };
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
@@ -150,7 +150,7 @@ pub(super) fn real(path: &Path) -> PathBuf {
 }
 
 /// The folder every worktree of the repository at `top` keeps its settings in.
-fn common(top: &Path) -> PathBuf {
+pub(super) fn common(top: &Path) -> PathBuf {
     let own = asked(top, &["rev-parse", "--git-common-dir"]);
     real(&top.join(own.unwrap_or_default()))
 }
@@ -194,7 +194,7 @@ pub(super) fn told(
     envs: &[(&str, &OsStr)],
     args: &[&str],
 ) -> Result<Ran, String> {
-    let mut command = yi_tools::person_git(top).map_err(|error| error.to_string())?;
+    let mut command = let_run(|| yi_tools::person_git(top))?;
     command
         .current_dir(top)
         .args(args)
@@ -205,13 +205,10 @@ pub(super) fn told(
     let before = yi_tools::restored_since(0).len();
     let ran = yi_tools::run_told(command, &cancelled, &run.live);
     // Neither a commit nor a push writes these itself, so whatever did was another process.
-    let (mine, failed) = match yi_tools::restore_sealed() {
-        Ok(mine) => (mine, None),
-        Err(why) => (Vec::new(), Some(why.to_string())),
-    };
-    // An app's look puts them back too, while a hook still runs.
+    let failed = yi_tools::restore_sealed().err().map(|why| why.to_string());
+    // An app's look puts them back too, while a hook still runs, and so does one of another folder.
     let mut changed = yi_tools::restored_since(before);
-    changed.retain(|one| mine.contains(one) || real(&one.path).starts_with(&own));
+    changed.retain(|one| (one.path.parent()).is_some_and(|at| real(at).starts_with(&own)));
     let changed = (!changed.is_empty()).then(|| {
         format!(
             "While this ran, a hook or another program changed {}. What was there before was put back.",

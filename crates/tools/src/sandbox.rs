@@ -11,7 +11,7 @@ use git::{HOST_RUN_BY_GIT, lane_writes, sealed};
 pub use hint::{denial_hint, kernel_cell_note, read_walk_row, refusal_rows, walk_row};
 pub use scope::Scope;
 pub use seal::{
-    PutBack, SealBroken, listed as put_back_words, reseal, restore as restore_sealed,
+    PutBack, SealBroken, host_writes, listed as put_back_words, reseal, restore as restore_sealed,
     restored_since, verify as verify_seal, writes_sealed,
 };
 
