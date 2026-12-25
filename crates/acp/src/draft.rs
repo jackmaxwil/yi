@@ -111,8 +111,11 @@ impl AcpState {
                 if project {
                     result.path = asked.path;
                 }
-                let before = before.filter(|(_, named)| reads && *named == file);
-                let seen = before.map_or_else(|| stamps(&at, &file), |(seen, _)| seen);
+                let seen = match before.filter(|(_, named)| *named == file) {
+                    Some((before, _)) if reads => before,
+                    Some((before, _)) => stamps(&at, &file).since(before),
+                    None => stamps(&at, &file),
+                };
                 Ok::<_, String>((result, file, seen))
             })
             .await;
