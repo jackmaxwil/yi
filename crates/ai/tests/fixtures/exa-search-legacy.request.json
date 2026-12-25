@@ -1,0 +1,17 @@
+{
+  "query": "legacy parse",
+  "numResults": 3,
+  "type": "auto",
+  "livecrawl": "always",
+  "useAutoprompt": true,
+  "category": "news",
+  "includeText": ["must"],
+  "excludeText": ["never"],
+  "startCrawlDate": "2020-01-01",
+  "endCrawlDate": "2020-12-31",
+  "contents": {
+    "highlights": true,
+    "livecrawl": "fallback",
+    "context": true
+  }
+}
