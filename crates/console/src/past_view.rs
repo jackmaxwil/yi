@@ -254,6 +254,11 @@ fn change(pane: &mut PastPane, area: Rect, theme: &Theme) -> Drew {
             return Vec::new();
         };
         let mut out = wrap_line(&Line::styled(row.title.clone(), strong), width, "");
+        // The list cuts a long name short.
+        if let Some(from) = row.renamed_from() {
+            let from = Line::styled(format!("Renamed from {from}"), theme.muted_style());
+            out.extend(wrap_line(&from, width, ""));
+        }
         let what = match against {
             Against::Before => "What this change did",
             Against::Now => "− is that version, + is the file now",

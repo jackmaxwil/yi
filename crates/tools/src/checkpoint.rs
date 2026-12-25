@@ -436,20 +436,39 @@ impl Checkpoints {
         crate::objects::objects(git, names, whole)
     }
 
-    /// The name `path` of `to` had in `from`, where the change between them renamed it.
-    pub fn renamed_from(&self, from: &TreeId, to: &TreeId, path: &str) -> Option<String> {
-        let renames = ["diff-tree", "-r", "-M", "--diff-filter=R", "--name-status"];
-        let args = [&renames[..], &["-z", from.as_str(), to.as_str()]].concat();
+    /// What the change from `from` to `to` renamed and took away.
+    pub fn renames(&self, from: &TreeId, to: &TreeId) -> Option<crate::Renames> {
+        let trees = [from.as_str(), to.as_str()];
+        let args = [&["diff-tree"], &crate::RENAMES_RAW[..], &trees].concat();
         let listed = self.git(&args).ok()?;
-        let mut fields = listed.split('\0');
-        while let (Some(_status), Some(old), Some(new)) =
-            (fields.next(), fields.next(), fields.next())
-        {
-            if new == path {
-                return Some(old.to_owned());
+        Some(crate::Renames::from_text(&listed))
+    }
+
+    /// The same from the project's own commit to its files as they are, `path` among them though
+    /// git may not hold it yet. The project's index is read from a copy and left as it was.
+    pub fn renames_here(&self, path: &str) -> Option<crate::Renames> {
+        let asked = |index: Option<&Path>, args: &[&str]| {
+            let mut git = host_git(&self.work_tree)?;
+            git.args(args).current_dir(&self.work_tree);
+            if let Some(index) = index {
+                git.env("GIT_INDEX_FILE", index);
             }
-        }
-        None
+            let done = git.output().ok().filter(|done| done.status.success());
+            let done = done.ok_or_else(|| CheckpointError::GitMissing(args.join(" ")))?;
+            Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+        };
+        let listed = self.scratch(|_, copy| {
+            let index = asked(None, &["rev-parse", "--git-path", "index"])?;
+            std::fs::copy(self.work_tree.join(index.trim_end()), copy)
+                .map_err(|error| CheckpointError::GitMissing(error.to_string()))?;
+            asked(
+                Some(copy),
+                &["add", "-N", "--", &format!(":(literal){path}")],
+            )?;
+            let args = [&["diff-index"], &crate::RENAMES_RAW[..], &["HEAD"]].concat();
+            asked(Some(copy), &args)
+        });
+        Some(crate::Renames::from_text(&listed.ok()?))
     }
 
     /// Writes the tree into `into` as a work tree of its own, through a private index, so the

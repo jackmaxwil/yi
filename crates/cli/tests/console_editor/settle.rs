@@ -291,11 +291,8 @@ fn a_file_deleted_under_the_typing_is_settled_whole() -> TestResult {
     Ok(())
 }
 
-/// Dies with a clash answered in one app still asked about in the other, or the second app's
-/// answer over the first's.
-#[test]
-fn a_second_app_sees_what_the_first_settled() -> TestResult {
-    let mut desk = clashing()?;
+/// Another app answers the first clash.
+fn pick_elsewhere(desk: &Desk, side: yi_types::settle::Side) -> TestResult {
     let id = {
         let ask = yi_types::settle::SettleAsk::Start { again: false };
         let (now, _) = yi_runtime::draft::settle(&desk.dir.join("home"), &desk.root(), FILE, ask)?;
@@ -304,11 +301,20 @@ fn a_second_app_sees_what_the_first_settled() -> TestResult {
     };
     let pick = yi_types::settle::SettleAsk::Pick {
         id,
-        side: yi_types::settle::Side::Theirs,
+        side,
         text: None,
         saw: None,
     };
     yi_runtime::draft::settle(&desk.dir.join("home"), &desk.root(), FILE, pick)?;
+    Ok(())
+}
+
+/// Dies with a clash answered in one app still asked about in the other, or the second app's
+/// answer over the first's.
+#[test]
+fn a_second_app_sees_what_the_first_settled() -> TestResult {
+    let mut desk = clashing()?;
+    pick_elsewhere(&desk, yi_types::settle::Side::Theirs)?;
     desk.stir()?;
     let rows = desk.rows()?;
     assert!(rows[0].ends_with("1 settled"), "{}", rows[0]);
@@ -650,5 +656,45 @@ fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
     row(&rows, "main is settled · b finish · B stop")?;
     let one = |text: &str| text.split_whitespace().collect::<String>();
     assert!(one(&rows.concat()).contains(&one(back)), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with an undo that takes back what a clash's answer put there, given here or in another
+/// app, or that loses a word typed before the clash came or into its answer.
+#[test]
+fn undo_after_clashes_takes_back_only_typed_words() -> TestResult {
+    for here in [true, false] {
+        let mut desk = clashing()?;
+        if here {
+            desk.play("type 2")?;
+        } else {
+            pick_elsewhere(&desk, yi_types::settle::Side::Theirs)?;
+            desk.stir()?;
+            desk.play("type n")?;
+        }
+        desk.rest()?;
+        desk.play("type e")?;
+        desk.rest()?;
+        let answered = desk.text()?;
+        assert!(answered.contains("\nconst LIMIT: u32 = 25;"), "{answered}");
+        desk.play("type own")?;
+        desk.rest()?;
+        desk.play("key esc")?;
+        desk.rest()?;
+        desk.play("cmd-s")?;
+        desk.rest()?;
+        desk.rest()?;
+        let saved = desk.text()?;
+        assert_eq!(desk.file()?, saved, "{here}");
+        assert!(saved.contains("\nown/*é*/let at = 1;"), "{saved}");
+        while desk.says() != "nothing to undo" {
+            desk.play("cmd-u")?;
+        }
+        // The word typed on the line taken from the file went with that answer.
+        let left = FAR.replace("time", "io").replace("= 20", "= 25");
+        assert_eq!(desk.text()?, left, "{here}");
+        desk.play(&"cmd-shift-u\n".repeat(20))?;
+        assert_eq!(desk.text()?, saved, "{here}");
+    }
     Ok(())
 }

@@ -125,6 +125,7 @@ fn a_recorded_timeline_is_read_and_its_oldest_version_goes_back_unsaved() -> Che
     assert!(app.open().is_err(), "the text shows again");
     let draft = app.0.wire.drafts.get(&id()).ok_or("no draft")?;
     assert!(draft.dirty(), "a restore saves nothing");
+    assert!(draft.own, "it is the person's to undo");
     let asks = app.step(Msg::Draft(DraftMsg::Now(Millis(1_200))))?;
     let asks = [asks, app.step(Msg::Draft(DraftMsg::Now(Millis(1_400))))?].concat();
     assert_eq!(asks.first().ok_or("never kept")?["params"]["do"], "edit");
