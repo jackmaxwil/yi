@@ -27,6 +27,7 @@ const LOCK_TRIES: u32 = 50;
 /// One commit or push on its way, for as long as a [`Guard`] holds it.
 pub struct Run {
     doing: Doing,
+    top: PathBuf,
     /// Where Yi keeps its own files.
     pub(super) home: PathBuf,
     stop: AtomicBool,
@@ -35,6 +36,8 @@ pub struct Run {
     pub(super) addresses: OnceLock<Vec<String>>,
     /// How many put-back settings this process had logged before this run's first git.
     before: usize,
+    /// What has the folder that this waits to be let into.
+    waits: Mutex<Option<By>>,
     /// Whether git itself was started for it: until then nothing can have been made or sent.
     started: AtomicBool,
 }
@@ -45,9 +48,17 @@ impl Run {
         CommitRun {
             doing: self.doing.clone(),
             running: true,
-            output: self.printed(),
+            output: self.waiting().unwrap_or_else(|| self.printed()),
             ..CommitRun::default()
         }
+    }
+
+    fn waiting(&self) -> Option<String> {
+        let by = *self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = by?.runs_in(&self.top);
+        let mut said = said.chars();
+        let first = said.next()?.to_lowercase();
+        Some(format!("Waiting: {first}{}", said.as_str()))
     }
 
     /// All of what was printed that is still held, behind a `[…]` row once the front is gone.
@@ -120,7 +131,6 @@ pub fn stop(root: &Path) -> bool {
 }
 
 pub struct Guard {
-    top: PathBuf,
     pub run: Arc<Run>,
     /// The folder's one lock, which a merge that brings main in takes too; none until it is let in.
     folder: Option<writes::Held>,
@@ -128,13 +138,18 @@ pub struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        runs().remove(&self.top);
+        runs().remove(&self.run.top);
     }
 }
 
-/// Takes `root`'s repository for one commit or push, refused while anything else writes it: a
-/// second of these, a replace or a merge, whichever app or host began it. `home` keeps the lock.
-pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
+/// Takes `root`'s repository for one commit or push, once what else writes it lets go; the lock is
+/// in `home`. `began` is given the run as it is listed, before that wait.
+pub fn begin(
+    home: &Path,
+    root: &Path,
+    doing: Doing,
+    began: impl FnOnce(Arc<Run>),
+) -> Result<Guard, String> {
     let before = yi_tools::restored_since(0).len();
     let repo = repo_of(root);
     changed_since(root, before).map_or(Ok(()), |why| Err(nothing(&doing, &why)))?;
@@ -153,23 +168,30 @@ pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
     };
     let run = Arc::new(Run {
         doing: doing.clone(),
+        top: top.clone(),
         home: home.to_path_buf(),
         stop: AtomicBool::new(false),
         live: Arc::default(),
         addresses: OnceLock::new(),
         before,
+        waits: Mutex::new(None),
         started: AtomicBool::new(false),
     });
     runs.insert(top.clone(), Arc::clone(&run));
     // Every other folder's look asks for the list, so it is let go before the folder is asked for.
     drop(runs);
-    let mut guard = Guard {
-        top,
-        run,
-        folder: None,
+    let mut guard = Guard { run, folder: None };
+    let run = Arc::clone(&guard.run);
+    began(Arc::clone(&run));
+    let waits = |by: Option<By>| {
+        *run.waits.lock().unwrap_or_else(PoisonError::into_inner) = by;
+        !run.stop.load(Ordering::SeqCst)
     };
-    let folder = writes::hold(home, &guard.top, by)?;
-    guard.folder = Some(folder.map_err(|by| nothing(&doing, &by.runs_in(&guard.top)))?);
+    let folder = writes::hold_while(home, &top, by, |by| waits(Some(by)))?;
+    if !waits(None) {
+        return Err(format!("Stopped. Nothing was {}.", word(&doing)));
+    }
+    guard.folder = Some(folder.map_err(|by| nothing(&doing, &by.runs_in(&top)))?);
     Ok(guard)
 }
 
@@ -261,13 +283,16 @@ pub(crate) fn changed_since(root: &Path, before: usize) -> Option<String> {
     own_words(root, &yi_tools::restored_since(before))
 }
 
-/// `why`, and that nothing came of what was pressed.
-fn nothing(doing: &Doing, why: &str) -> String {
-    let what = match doing {
+fn word(doing: &Doing) -> &'static str {
+    match doing {
         Doing::Push => "pushed",
         Doing::Commit | Doing::Other(_) => "committed",
-    };
-    format!("{why} Nothing was {what}; try again.")
+    }
+}
+
+/// `why`, and that nothing came of what was pressed.
+fn nothing(doing: &Doing, why: &str) -> String {
+    format!("{why} Nothing was {}; try again.", word(doing))
 }
 
 /// `result`, and what of the git settings of `root`'s repository was put back since the press: a

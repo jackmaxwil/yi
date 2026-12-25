@@ -180,6 +180,27 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
     );
     phone.told(|update| update["running"] == false)?;
 
+    // As another app's replace has the folder: the wait is in sight, and can be stopped.
+    let at = here.canonicalize()?;
+    let lock = yi_types::draft::hash(at.as_os_str().as_encoded_bytes());
+    let lock = dir
+        .join("home/.yi/merges")
+        .join(lock)
+        .with_extension("lock");
+    std::fs::write(&lock, "replace")?;
+    let replace = std::fs::File::open(&lock)?;
+    replace.lock()?;
+    let params = mac.params(&commit)?;
+    mac.client.send("waits", "_yi/commit", params)?;
+    let told = phone.told(running)?;
+    let waits = format!("Waiting: a replace is running in {}.", at.display());
+    assert_eq!(told["output"], waits);
+    phone.ask("give up", "_yi/commit_stop", &json!({}))?;
+    let stopped = mac.answer("waits")?;
+    assert_eq!(stopped["refused"], "Stopped. Nothing was committed.");
+    phone.told(|update| update["running"] == false)?;
+    drop(replace);
+
     std::fs::write(dir.join("go"), "")?;
     let done = phone.ask("commit", "_yi/commit", &commit)?;
     let sha = done["sha"].as_str().ok_or_else(|| format!("{done}"))?;

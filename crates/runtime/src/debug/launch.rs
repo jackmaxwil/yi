@@ -86,12 +86,18 @@ const NATIVES: &[Native] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tools {
     pub natives: &'static [Native],
+    /// Says where Xcode keeps a tool, or runs it.
+    pub xcrun: &'static str,
+    /// Says which Python a project that uses it runs with.
+    pub poetry: &'static str,
     pub start: Duration,
     pub answer: Duration,
 }
 
 pub const TOOLS: Tools = Tools {
     natives: NATIVES,
+    xcrun: "xcrun",
+    poetry: "poetry",
     start: Duration::from_secs(30),
     answer: Duration::from_secs(10),
 };
@@ -234,8 +240,8 @@ fn runnable(file: &Path) -> bool {
     (file.metadata()).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// `argv`'s output when it exits well, asked where no project file stands in for a library's; an
-/// error when it did not answer in time.
+/// `argv`'s output when it exits well and none when it says no, asked where no project file stands
+/// in for a library's; an error when it gave no answer: too slow, killed, or never run.
 fn asked(site: &Site<'_>, argv: &[&str]) -> Result<Option<String>, ()> {
     let Some((program, args)) = argv.split_first() else {
         return Ok(None);
@@ -253,17 +259,22 @@ fn asked(site: &Site<'_>, argv: &[&str]) -> Result<Option<String>, ()> {
     match done {
         Ok(done) if done.cancelled => Err(()),
         Ok(done) if done.exit_code == Some(0) => Ok(Some(done.stdout.trim().to_owned())),
-        _ => Ok(None),
+        Ok(done) if done.exit_code.is_some() => Ok(None),
+        _ => Err(()),
     }
 }
 
-/// Xcode's tools are on no `PATH`, so `xcrun` is asked for one that is not.
-fn located(site: &Site<'_>, name: &str) -> Option<PathBuf> {
-    on_path(name).or_else(|| {
-        let xcrun = on_path("xcrun")?;
-        let found = asked(site, &[&text(&xcrun), "-f", name]);
-        Some(PathBuf::from(found.ok()??)).filter(|path| runnable(path))
-    })
+/// What starts the tool `name`. Xcode's are on no `PATH`, so `xcrun` is asked for one that is not.
+fn located(site: &Site<'_>, name: &str) -> Option<Vec<String>> {
+    if let Some(path) = on_path(name) {
+        return Some(vec![text(&path)]);
+    }
+    let xcrun = text(&on_path(site.tools.xcrun)?);
+    match asked(site, &[&xcrun, "-f", name]) {
+        Ok(found) => Some(vec![found.filter(|path| runnable(Path::new(path)))?]),
+        // It may be there: `xcrun` runs the tool itself, and says so when there is none.
+        Err(()) => Some(vec![xcrun, name.to_owned()]),
+    }
 }
 
 fn native(site: &Site<'_>) -> Result<Adapter, Refused> {
@@ -271,7 +282,7 @@ fn native(site: &Site<'_>) -> Result<Adapter, Refused> {
         let (name, args) = native.argv.split_first()?;
         Some((native, located(site, name)?, args))
     });
-    let Some((native, path, args)) = found else {
+    let Some((native, starts, args)) = found else {
         let install = match cfg!(target_os = "macos") {
             true => "xcode-select --install",
             false => "sudo apt install gdb",
@@ -291,7 +302,7 @@ fn native(site: &Site<'_>) -> Result<Adapter, Refused> {
     Ok(Adapter {
         name: native.name,
         id: native.id,
-        argv: std::iter::once(text(&path)).chain(args).collect(),
+        argv: starts.into_iter().chain(args).collect(),
         speaks: Speaks::Stdio,
     })
 }
@@ -392,7 +403,7 @@ fn compiled(site: &Site<'_>, file: &Path, compiler: &str) -> Result<PathBuf, Ref
 }
 
 /// The project's own Python: the nearest environment above the file, poetry's, else the system's.
-fn environment(site: &Site<'_>, line: &Line<'_>) -> Option<PathBuf> {
+fn environment(site: &Site<'_>, line: &Line<'_>) -> Result<Option<PathBuf>, String> {
     let from = [line.program.parent(), Some(line.cwd)];
     let near = from.into_iter().flatten().flat_map(Path::ancestors);
     let inside = near.filter(|folder| folder.starts_with(site.root));
@@ -400,22 +411,30 @@ fn environment(site: &Site<'_>, line: &Line<'_>) -> Option<PathBuf> {
     let kept = inside
         .iter()
         .flat_map(|folder| [".venv", "venv"].map(|name| folder.join(name).join("bin/python")));
-    kept.into_iter()
-        .find(|python| runnable(python))
-        .or_else(|| {
-            let poetry = inside.iter().find(|at| at.join("poetry.lock").is_file())?;
-            let argv = ["poetry", "-C", &text(poetry), "env", "info", "--executable"];
-            asked(site, &argv).ok()?.map(PathBuf::from)
-        })
-        .or_else(|| on_path("python3"))
-        .or_else(|| on_path("python"))
+    if let Some(python) = kept.into_iter().find(|python| runnable(python)) {
+        return Ok(Some(python));
+    }
+    let locked = inside.iter().find(|at| at.join("poetry.lock").is_file());
+    if let Some((folder, poetry)) = locked.zip(on_path(site.tools.poetry)) {
+        let (poetry, folder) = (text(&poetry), text(folder));
+        let argv = [&poetry, "-C", &folder, "env", "info", "--executable"];
+        // Another Python would lack what the project installed, so none is guessed.
+        let python = asked(site, &argv).map_err(|()| {
+            let took = site.tools.answer.as_secs_f32();
+            format!("poetry did not say within {took} s which Python this project runs with; start it again")
+        })?;
+        if let Some(python) = python {
+            return Ok(Some(PathBuf::from(python)));
+        }
+    }
+    Ok(on_path("python3").or_else(|| on_path("python")))
 }
 
 /// Under `debugpy`, `runtime` being the Python the command line names itself.
 fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan, Refused> {
     let python = match runtime {
         Some(python) => Some(python.to_path_buf()),
-        None => environment(site, line),
+        None => environment(site, line)?,
     };
     let python = python.ok_or_else(|| {
         missing("Python is not installed here, and this project has no environment".to_owned())

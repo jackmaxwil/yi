@@ -134,8 +134,9 @@ impl Texts {
     pub(super) fn now(&mut self, home: &Path, path: &str) -> Option<Arc<str>> {
         let read = || {
             let seen = stamps(home, Path::new(path));
-            let draft = kept(home, Path::new(path)).map(|draft| Arc::from(draft.text));
-            (seen, draft.or_else(|| saved(path)))
+            // A draft of a file with both kinds of line end holds them as they are; see `saved`.
+            let draft = kept(home, Path::new(path)).map(|draft| draft.text.replace("\r\n", "\n"));
+            (seen, draft.map(Arc::from).or_else(|| saved(path)))
         };
         let (_, text) = self.0.entry(path.to_owned()).or_insert_with(read);
         text.clone()

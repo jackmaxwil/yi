@@ -371,7 +371,7 @@ fn a_commit_and_a_put_back_in_yi_are_the_persons() -> TestResult {
         ..Default::default()
     };
     let doing = yi_types::commit::Doing::Commit;
-    let held = yi_runtime::commit::begin(&desk.home, &desk.root, doing)?;
+    let held = yi_runtime::commit::begin(&desk.home, &desk.root, doing, drop)?;
     let made = yi_runtime::commit::commit(&desk.root, &asked, &held.run);
     assert!(made.sha.is_some(), "{made:?}");
     drop(held);

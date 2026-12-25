@@ -9,6 +9,7 @@ use yi_types::acp_method::AcpWhyResult;
 use yi_types::draft::AcpDraftChanged;
 use yi_types::history::{HISTORY_METHOD, HistoryAsk, HistoryParams, HistoryResult};
 use yi_types::past::{Against, line_before, who_wrote};
+use yi_types::search::BUSY;
 
 use crate::client::Outbound;
 use crate::layout::PaneId;
@@ -20,8 +21,7 @@ use super::{App, RequestKind};
 const OLDER: &str = "this Yi server is older and keeps no timeline to show; restart it";
 /// JSON-RPC's "method not found", from a server that predates timelines.
 const UNKNOWN: i64 = -32601;
-/// The host's code for a worker being swapped, and how long an ask it turned away waits.
-const BUSY: i64 = -32000;
+/// How long an ask that met [`BUSY`] waits.
 const AGAIN: Duration = Duration::from_secs(2);
 
 fn code(reply: &Value) -> Option<i64> {

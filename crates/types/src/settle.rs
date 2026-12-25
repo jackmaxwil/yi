@@ -134,6 +134,30 @@ pub fn settle(pieces: &mut [Piece], at: usize, side: Side, own: Option<String>) 
     piece.answer = Some(side);
 }
 
+/// [`settle`]s the clash `id`; false, and nothing done, where it is gone or holds other words than
+/// were seen. An app that does not say what it saw is told so of any words typed there.
+pub fn pick(
+    pieces: &mut [Piece],
+    id: &str,
+    side: Side,
+    text: Option<String>,
+    saw: Option<&str>,
+) -> bool {
+    let Some((at, piece)) = place(pieces, id).and_then(|at| Some((at, pieces.get(at)?))) else {
+        return false;
+    };
+    let sides = piece.sides();
+    let typed = piece.answer == Some(Side::Own)
+        && ![String::new(), sides.yours, sides.theirs].contains(&piece.now);
+    let other = saw.map_or(typed, |saw| hash(piece.now.as_bytes()) != saw);
+    // To write one's own words next takes none away.
+    if other && (side != Side::Own || text.is_some()) {
+        return false;
+    }
+    settle(pieces, at, side, text);
+    true
+}
+
 #[must_use]
 pub fn text_of(pieces: &[Piece]) -> String {
     pieces.iter().map(|piece| piece.now.as_str()).collect()
@@ -561,6 +585,9 @@ pub enum SettleAsk {
         side: Side,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        /// The hash of the words this answer is given over: the clash's, or all of the draft.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saw: Option<String>,
     },
 }
 
@@ -603,7 +630,7 @@ pub struct SettleResult {
     /// The file moved again since the last answer; the answers that still hold were kept.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub moved: bool,
-    /// The ask named a clash that is not there now; nothing was done.
+    /// The ask named a clash that is not there now, or holds other words; nothing was done.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
     /// The branch being brought in, when that is where their text comes from.

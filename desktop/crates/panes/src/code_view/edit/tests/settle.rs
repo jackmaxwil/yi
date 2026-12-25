@@ -208,6 +208,34 @@ fn a_phone_settles_one_clash_at_a_time() -> Check {
     Ok(())
 }
 
+/// Dies with words another app typed into an answer taken away by a press on the Mac or the phone
+/// before they were on screen, or with the press said to be taken.
+#[test]
+fn a_press_over_words_not_yet_seen_shows_them_and_takes_none() -> Check {
+    let k = zoom(&phone(yd_core::tokens::Tokens::default(), 1.0));
+    for (size, touch) in [((700.0, 800.0), false), ((375.0 / k, 700.0 / k), true)] {
+        let mut desk = clashing(size, touch)?;
+        desk.tap("code-0.compare")?;
+        desk.tap("code-0.settle.yours-0.use")?;
+        desk.pass(500)?;
+        if touch {
+            desk.tap("code-0.settle.before")?;
+            desk.pass(500)?;
+        }
+        let typed = desk.host.text.replace("// 日本", "// PRECIOUS");
+        desk.host.types(&typed);
+        desk.tap("code-0.settle.theirs-0.use")?;
+        desk.pass(500)?;
+        assert_eq!(desk.host.text, typed, "touch: {touch}");
+        let shown = words(&desk).concat();
+        assert!(shown.contains("changed since"), "{shown}");
+        assert!(shown.contains("PRECIOUS"), "{shown}");
+        desk.tap("code-0.settle.theirs-0.use")?;
+        assert!(!desk.host.text.contains("PRECIOUS"), "once it is seen");
+    }
+    Ok(())
+}
+
 /// Dies with an older server's file that can no longer be saved, or a screen that never fills.
 #[test]
 fn an_older_server_still_gives_the_two_answers() -> Check {

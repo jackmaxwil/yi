@@ -29,7 +29,7 @@ fn commit_all(repo: &Repo, at: &Path) -> Result<CommitResult, String> {
         pieces: pieces.collect(),
         ..CommitParams::default()
     };
-    let held = begin(&repo.home, at, Doing::Commit)?;
+    let held = begin(&repo.home, at, Doing::Commit, drop)?;
     Ok(commit(at, &asked, &held.run))
 }
 
@@ -54,7 +54,8 @@ fn nothing_is_committed_while_a_merge_writes_the_folder() -> TestResult {
     std::thread::scope(|scope| -> TestResult {
         let finish = scope.spawn(|| repo.bring(BringAsk::Finish));
         let ran = until(|| writes(&repo));
-        let told = [Doing::Commit, Doing::Push].map(|doing| begin(&repo.home, &repo.lane, doing));
+        let told =
+            [Doing::Commit, Doing::Push].map(|doing| begin(&repo.home, &repo.lane, doing, drop));
         let back = put_back(&repo.home, &repo.lane, "f", &piece);
         let stopped = repo.bring(BringAsk::Stop);
         finish.join().map_err(|_| "a thread died")??;
@@ -82,7 +83,7 @@ fn nothing_else_writes_the_folder_while_a_commit_or_push_runs() -> TestResult {
     let repo = bringing("cat")?;
     let (lane, project) = (repo.lane.canonicalize()?, repo.project.canonicalize()?);
     for (doing, name) in [(Doing::Commit, "commit"), (Doing::Push, "push")] {
-        let held = begin(&repo.home, &repo.lane, doing.clone())?;
+        let held = begin(&repo.home, &repo.lane, doing.clone(), drop)?;
         let runs = format!("A {name} is running in {}.", lane.display());
         let nothing = format!("{runs} Nothing was changed; try again once it is done.");
         assert_eq!(refused(repo.bring(BringAsk::Finish))?, nothing);
@@ -109,7 +110,7 @@ fn nothing_else_writes_the_folder_while_a_commit_or_push_runs() -> TestResult {
         assert_eq!(std::fs::read_to_string(repo.lane.join("f"))?, five("mine"));
         drop(held);
 
-        let held = begin(&repo.home, &repo.project, doing)?;
+        let held = begin(&repo.home, &repo.project, doing, drop)?;
         let merged = merge(&repo, "merge");
         let why = format!(
             "A {name} is running in {}. Nothing was merged; try again once it is done.",

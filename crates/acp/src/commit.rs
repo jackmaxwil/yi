@@ -41,19 +41,24 @@ async fn told(
     work: impl FnOnce(&Path, &work::Guard) -> CommitResult + Send + 'static,
 ) -> Answer {
     let failed = |error: tokio::task::JoinError| (INTERNAL_ERROR, format!("it failed: {error}"));
-    let (at, what) = (root.clone(), doing.clone());
-    let begun = tokio::task::spawn_blocking(move || work::begin(&home, &at, what)).await;
-    let held = match begun.map_err(failed)? {
-        Ok(held) => held,
-        Err(why) => {
-            return answered(serde_json::to_value(CommitResult {
+    let (begun, began) = tokio::sync::oneshot::channel();
+    let what = doing.clone();
+    let mut task = tokio::task::spawn_blocking(move || {
+        let began = |run| {
+            let _nobody_asks_now = begun.send(run);
+        };
+        match work::begin(&home, &root, what, began) {
+            Ok(held) => work(&root, &held),
+            Err(why) => CommitResult {
                 refused: Some(why),
                 ..CommitResult::default()
-            }));
+            },
         }
+    });
+    // Refused before it was one, so no app was told that it runs.
+    let Ok(run) = began.await else {
+        return answered(serde_json::to_value(task.await.map_err(failed)?));
     };
-    let run = Arc::clone(&held.run);
-    let mut task = tokio::task::spawn_blocking(move || work(&root, &held));
     let mut every = tokio::time::interval(work::TOLD_EVERY);
     let mut last = None;
     let done = loop {

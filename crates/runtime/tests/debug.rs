@@ -1578,7 +1578,7 @@ fn own_python(rig: &Rig, asked: &str, adapter: &str) -> TestResult {
 }
 
 /// Dies with a project's own `token.py` read for the library's, a flag's value run as the program,
-/// or a Python that is slow to answer told as one with no debugger.
+/// or a Python that gave no answer, slow or killed, told as one with no debugger.
 #[test]
 fn python_starts_beside_any_file_with_any_flag_and_however_slow() -> TestResult {
     let tools = Tools {
@@ -1586,7 +1586,7 @@ fn python_starts_beside_any_file_with_any_flag_and_however_slow() -> TestResult 
         ..BARE
     };
     let act = format!("exec python3 '{}' act", fixture("adapter.py"));
-    for asked in ["[ ! -e token.py ]; exit", "sleep 600"] {
+    for asked in ["[ ! -e token.py ]; exit", "sleep 600", "kill -9 $$"] {
         let rig = Rig::new(tools)?;
         std::fs::write(rig.place.root.join("token.py"), "KEY = 1\n")?;
         own_python(&rig, asked, &act)?;
@@ -1598,6 +1598,63 @@ fn python_starts_beside_any_file_with_any_flag_and_however_slow() -> TestResult 
         assert_eq!(ran["program"], rig.file("take.py"));
         assert_eq!(ran["python"][2], "ignore");
     }
+    Ok(())
+}
+
+/// Dies with a Mac's slow `xcrun` told as no LLDB, or a slow poetry leaving the project to the
+/// system's Python, which lacks what it installed.
+#[test]
+fn a_helper_that_gave_no_answer_is_never_a_missing_debugger() -> TestResult {
+    let act = format!("exec python3 '{}' act", fixture("adapter.py"));
+    let run = |file: &str, xcrun: &str, poetry: &str| -> Result<DebugView, Box<dyn Error>> {
+        let rig = Rig::new(BARE)?;
+        let path = |name: &str| -> &'static str { rig.file(name).leak() };
+        let (xcrun_at, poetry_at) = (path("bin/xcrun"), path("bin/poetry"));
+        script(Path::new(xcrun_at), &format!("#!/bin/sh\n{xcrun}\n{act}\n"))?;
+        script(Path::new(poetry_at), &format!("#!/bin/sh\n{poetry}\n"))?;
+        let own = format!("#!/bin/sh\n[ \"$1\" = -m ] || exit 0\n{act}\n");
+        script(&rig.place.root.join("bin/own"), &own)?;
+        std::fs::write(rig.place.root.join("poetry.lock"), "")?;
+        let tools = Tools {
+            xcrun: xcrun_at,
+            poetry: poetry_at,
+            answer: match [xcrun, poetry].iter().any(|says| says.contains("sleep")) {
+                true => Duration::from_millis(500),
+                false => TOOLS.answer,
+            },
+            ..leaked(&["no-such-dap"])
+        };
+        let rig = Rig::at(rig.place.clone(), Arc::clone(&rig._dir), tools);
+        rig.launch(file, &[])?;
+        rig.until("an end to the start", |view| {
+            stands(view)
+                || matches!(
+                    view.state.status,
+                    DebugStatus::Missing | DebugStatus::Failed
+                )
+        })
+    };
+    let view = run("probe", "[ \"$1\" = -f ] && sleep 600", "")?;
+    assert_eq!(
+        view.state.status,
+        DebugStatus::Paused,
+        "{}",
+        view.state.reason
+    );
+    let view = run("probe", "exit 1", "")?;
+    assert_eq!(view.state.status, DebugStatus::Missing);
+
+    let view = run("take.py", "", "echo \"$2/bin/own\"")?;
+    assert_eq!(
+        view.state.status,
+        DebugStatus::Paused,
+        "{}",
+        view.state.reason
+    );
+    let view = run("take.py", "", "sleep 600")?;
+    assert_eq!(view.state.status, DebugStatus::Failed);
+    let why = "poetry did not say within 0.5 s which Python this project runs with; start it again";
+    assert_eq!(view.state.reason, why);
     Ok(())
 }
 

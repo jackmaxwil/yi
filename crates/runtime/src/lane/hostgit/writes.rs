@@ -14,8 +14,11 @@ use crate::commit::{changed_since, let_write, put_right, surely};
 /// How long a git asked to stop has to take its lock file away before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// How often the word of who holds a folder is read again, two milliseconds apart, while empty.
-const WORD_TRIES: usize = 50;
+/// How long a press waits for a folder another writes. Incident: of thirty replaces made two at a
+/// time in one folder, fifteen were refused for a merge that was not there.
+const WAIT: Duration = Duration::from_secs(3);
+
+const PAUSE: Duration = Duration::from_millis(20);
 
 /// Files named where a git stopped part way; the list on disk has them all.
 const NAMED: usize = 10;
@@ -60,10 +63,12 @@ pub(crate) enum By {
     Push,
     Replace,
     PutBack,
+    /// A Yi that writes no word there, or one this one does not know.
+    Other,
 }
 
 impl By {
-    const ALL: [Self; 5] = [
+    const NAMED: [Self; 5] = [
         Self::Merge,
         Self::Commit,
         Self::Push,
@@ -78,11 +83,22 @@ impl By {
             Self::Push => "push",
             Self::Replace => "replace",
             Self::PutBack => "put back",
+            Self::Other => "",
         }
     }
 
+    fn read(kept: &str) -> Self {
+        let git = Incoming::read(kept).map(|_| Self::Merge);
+        let mut named = Self::NAMED.into_iter();
+        git.or_else(|| named.find(|by| by.word() == kept))
+            .unwrap_or(Self::Other)
+    }
+
     pub(crate) fn runs_in(self, at: &Path) -> String {
-        format!("A {} is running in {}.", self.word(), at.display())
+        match self {
+            Self::Other => format!("Another Yi is at work in {}.", at.display()),
+            by => format!("A {} is running in {}.", by.word(), at.display()),
+        }
     }
 }
 
@@ -91,15 +107,13 @@ pub(crate) struct Held {
     at: PathBuf,
     file: PathBuf,
     lock: File,
-    /// How many put-back settings this process had logged as the folder was taken.
+    /// How many put-back settings this process had logged before the folder was asked for.
     before: usize,
 }
 
 impl Drop for Held {
     /// Incident: a daemon that a merge driver left had git's stdin, and with it the folder's lock.
     fn drop(&mut self) {
-        // The next holder's file is empty until its word is in, never this one's.
-        let _the_next_word_goes_over_it = self.lock.set_len(0);
         let _goes_with_the_file_then = self.lock.unlock();
     }
 }
@@ -111,68 +125,93 @@ fn lock_of(home: &Path, at: &Path) -> (PathBuf, PathBuf) {
     (dir.join(name).with_extension("lock"), at)
 }
 
-/// The folder, or what holds it. Incident: a second press of Merge ran beside the first, and its
-/// index said that the 400 files the first had just brought in were deleted.
+/// The folder once it is let go, or what still holds it. Incident: a second press of Merge ran
+/// beside the first, and its index said that the 400 files just brought in were deleted.
 pub(crate) fn hold(home: &Path, at: &Path, by: By) -> Result<Result<Held, By>, String> {
+    hold_while(home, at, by, |_| true)
+}
+
+/// [`hold`], telling `waits` what has the folder at each try; it gives up once that says no.
+pub(crate) fn hold_while(
+    home: &Path,
+    at: &Path,
+    by: By,
+    mut waits: impl FnMut(By) -> bool,
+) -> Result<Result<Held, By>, String> {
+    let (begun, before) = (Instant::now(), yi_tools::restored_since(0).len());
+    loop {
+        if let Some(held) = take(home, at, by, before)? {
+            return Ok(Ok(held));
+        }
+        let kept = std::fs::read_to_string(lock_of(home, at).0).unwrap_or_default();
+        // A git writes for as long as it needs, so a second merge that meets one is told at once.
+        let twice = by == By::Merge && Incoming::read(&kept).is_some();
+        let has = By::read(&kept);
+        if twice || begun.elapsed() > WAIT || !waits(has) {
+            return Ok(Err(has));
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+fn locked(file: &Path) -> Result<Option<File>, String> {
+    let lock = yi_session::try_lock_file(file);
+    let lock = lock.map_err(|error| format!("{} is not reachable: {error}", file.display()))?;
+    Ok(lock.ok())
+}
+
+/// None while another holds the folder.
+fn take(home: &Path, at: &Path, by: By, before: usize) -> Result<Option<Held>, String> {
     let (file, at) = lock_of(home, at);
-    let failed = |error: std::io::Error| format!("{} is not reachable: {error}", file.display());
-    let lock = yi_session::try_lock_file(&file).map_err(failed)?;
-    let Ok(lock) = lock else {
-        return Ok(Err(holder_in(&file)));
+    let Some(lock) = locked(&file)? else {
+        return Ok(None);
     };
     let held = Held {
-        before: yi_tools::restored_since(0).len(),
         at,
         file,
         lock,
+        before,
     };
     held.says(by).map_err(|error| error.to_string())?;
     if by == By::Merge {
         put_right(&held.at);
     }
-    Ok(Ok(held))
+    Ok(Some(held))
 }
 
-/// Who holds the lock file `file`. A merge's names its git, or nothing where an older Yi holds it.
-fn holder_in(file: &Path) -> By {
-    let read = || std::fs::read_to_string(file).unwrap_or_default();
-    let mut kept = read();
-    for _ in 0..WORD_TRIES {
-        if !kept.is_empty() {
-            break;
-        }
-        // Incident: a word not written yet read as a merge where none ran.
-        std::thread::sleep(Duration::from_millis(2));
-        kept = read();
-    }
-    let named = By::ALL.into_iter().find(|by| by.word() == kept);
-    named.unwrap_or(By::Merge)
-}
-
-/// What holds the folder, for a mere look at it. Incident: a look that took the folder to find out
-/// refused 11 of 750 commits. An empty file is nobody's, so the lock is tried only past a word.
+/// What holds the folder now, for a mere look at it. Incident: a look that took the folder to find
+/// out refused 11 of 750 commits.
 pub(crate) fn holder(home: &Path, at: &Path) -> Result<Option<By>, String> {
     let (file, _) = lock_of(home, at);
-    if std::fs::read(&file).map_or(true, |kept| kept.is_empty()) {
+    if locked(&file)?.is_some() {
         return Ok(None);
     }
-    Ok(hold(home, at, By::Merge)?.err())
+    let read = || std::fs::read_to_string(&file).unwrap_or_default();
+    let mut kept = read();
+    if kept.is_empty() {
+        // Its holder may not have said yet what it does.
+        std::thread::sleep(PAUSE);
+        kept = read();
+    }
+    Ok(Some(By::read(&kept)))
 }
 
 /// Ends the git that writes `at`, whoever began it, and takes the folder; with what that git was
 /// at when there was one.
 pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), String> {
     let (file, _) = lock_of(home, at);
+    let before = yi_tools::restored_since(0).len();
     let mut asked: Option<(Instant, Incoming)> = None;
     loop {
-        match hold(home, at, By::Merge)? {
-            Ok(held) => return Ok((held, asked.map(|(_, was)| was))),
-            Err(By::Merge) => {}
-            // Its own Stop ends it, and puts the folder in order as it goes.
-            Err(by) => return Err(by.runs_in(at)),
+        if let Some(held) = take(home, at, By::Merge, before)? {
+            return Ok((held, asked.map(|(_, was)| was)));
         }
         // Invariant: a pid in the file is that of the git that holds the lock.
         let kept = std::fs::read_to_string(&file).unwrap_or_default();
+        // Its own Stop ends it, and puts the folder in order as it goes.
+        if let by @ (By::Commit | By::Push) = By::read(&kept) {
+            return Err(by.runs_in(at));
+        }
         if let Some((pid, was)) = Incoming::read(&kept) {
             let signal = match &asked {
                 None => Some("TERM"),
@@ -183,7 +222,7 @@ pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), S
                 asked = Some((Instant::now(), was));
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(PAUSE);
     }
 }
 

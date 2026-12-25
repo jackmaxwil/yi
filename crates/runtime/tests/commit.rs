@@ -24,7 +24,7 @@ fn numbered() -> String {
 
 /// Its lock is kept beside the folder, as each test's own home is.
 fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
-    yi_runtime::commit::begin(&root.with_file_name("home"), root, doing)
+    yi_runtime::commit::begin(&root.with_file_name("home"), root, doing, drop)
 }
 
 struct Repo {

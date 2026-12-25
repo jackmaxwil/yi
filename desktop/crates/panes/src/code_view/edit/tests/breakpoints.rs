@@ -157,10 +157,10 @@ fn f9(desk: &mut Desk, at: Target) -> Result<Vec<DebugAsk>, Box<dyn Error>> {
     Ok(std::mem::take(&mut desk.debug))
 }
 
-/// Dies with a breakpoint set on a line nobody sees: the file's timeline or its clashes stand
-/// where its text was, and a line of an older change has the number it had then.
+/// Dies with a breakpoint set on a line nobody sees, or with F9 doing nothing there and saying
+/// nothing: the file's timeline or its clashes stand where its text was.
 #[test]
-fn a_covered_file_takes_no_breakpoint() -> Check {
+fn a_covered_file_takes_no_breakpoint_and_says_why() -> Check {
     let mut desk = Desk::sized((900.0, 700.0), |_, _| {})?;
     desk.press_line(1)?;
     assert_eq!(f9(&mut desk, Target::App)?, [set(1)]);
@@ -176,12 +176,23 @@ fn a_covered_file_takes_no_breakpoint() -> Check {
     desk.pass(500)?;
     desk.tap("code-0.compare")?;
     assert!(desk.rect("code-0.settle").is_some());
+    let why = "Settle this file first, then set a breakpoint";
+    assert!(!desk.says(why));
     assert_eq!(f9(&mut desk, Target::App)?, []);
+    assert!(desk.says(why));
     let mut desk = Desk::sized((900.0, 700.0), |_, _| {})?;
     desk.press_line(1)?;
     desk.tap("code-0.timeline")?;
     assert!(desk.rect("code-0.past.rows").is_some());
+    let why = "Close the timeline to set a breakpoint";
     assert_eq!(f9(&mut desk, Target::App)?, []);
+    assert!(desk.says(why));
+    // It goes with the timeline, and one opened again says nothing by itself.
+    for _ in 0..2 {
+        desk.tap("code-0.timeline")?;
+        desk.pass(100)?;
+        assert!(!desk.says(why));
+    }
     let all = desk.rt.elements();
     let line = all.iter().filter_map(|e| e.key.clone());
     let line = { line }.find(|key| key.contains(".patch.row.") && key.contains(".L"));

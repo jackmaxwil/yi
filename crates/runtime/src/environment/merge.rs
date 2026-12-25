@@ -41,13 +41,15 @@ fn project(root: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "the project folder of this checkout was not found".to_owned())
 }
 
-/// What merging the checkout at `root` into `home` would take, or why `home` must not take it.
-fn plan(root: &Path, home: &Path) -> Result<MergePlan, Refused> {
+/// What merging the checkout at `root` into `home` would take, and its one commit; or why not.
+/// Incident: one made meanwhile came in by the branch's name and wrote over a file git ignores.
+fn plan(root: &Path, home: &Path) -> Result<(MergePlan, String), Refused> {
     let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let branch = branch.trim();
     if !branch.starts_with("yi/") {
         return Err(format!("{branch} is not a Yi checkout's branch: nothing to merge.").into());
     }
+    let goal = git(root, &["rev-parse", "HEAD"])?.trim().to_owned();
     let base = crate::lane::hostgit::trunk(root).to_string();
     let on = git(home, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if on.trim() != base {
@@ -75,21 +77,22 @@ fn plan(root: &Path, home: &Path) -> Result<MergePlan, Refused> {
             ..MergeResult::default()
         })));
     }
-    let range = format!("{base}..{branch}");
+    let range = format!("{base}..{goal}");
     let commits = git(root, &["rev-list", "--count", &range])?;
     let commits = commits.trim().parse::<u64>().unwrap_or(0);
     if commits == 0 {
         return Err(format!("{branch} has no commit that {base} lacks: nothing to merge.").into());
     }
-    let range = format!("{base}...{branch}");
+    let range = format!("{base}...{goal}");
     let files = git(root, &["diff", "--name-only", &range])?;
-    Ok(MergePlan {
+    let plan = MergePlan {
         branch: branch.to_owned(),
         base,
         home: home.to_string_lossy().into_owned(),
         commits,
         files: files.lines().count() as u64,
-    })
+    };
+    Ok((plan, goal))
 }
 
 fn clashed(plan: MergePlan, mut clashes: Vec<String>) -> Refused {
@@ -148,13 +151,9 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         true => holder(yi, &home)?.map_or(Ok(None), |by| Err(runs(by)))?,
         false => Some(hold(yi, &home, By::Merge)?.map_err(runs)?),
     };
-    let plan = steady(|| plan(root, &home)).map_err(nothing)??;
-    // Incident: a commit made as this ran was merged by the branch's name, unsaid, and wrote over a
-    // file git ignores. What is checked, told and merged is this one commit.
-    let goal = git(&home, &["rev-parse", &plan.branch])?;
-    let goal = goal.trim();
+    let (plan, goal) = steady(|| plan(root, &home)).map_err(nothing)??;
     // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
-    let found = merge_commits(&home, &plan.base, goal).ok();
+    let found = merge_commits(&home, &plan.base, &goal).ok();
     let stages = found.iter().flat_map(|found| &found.stages);
     let names: Vec<String> = stages.map(|row| row.path.clone()).collect();
     if !names.is_empty() {
@@ -171,7 +170,7 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         Some(found) => vec!["HEAD", &found.tree],
         None => vec![&*range],
     };
-    let incoming = held.incoming(goal, &diff);
+    let incoming = held.incoming(&goal, &diff);
     let incoming = incoming.map_err(|why| format!("Nothing was merged: {why}"))?;
     let words = format!("Merge branch '{}'", plan.branch);
     // Each names what `branch.<name>.mergeOptions` or `merge.autostash` could have turned around.
@@ -183,7 +182,7 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         "--no-autostash",
         "-m",
         &words,
-        goal,
+        &goal,
     ];
     let args = [&identity(&home)[..], &merge[..]].concat();
     let (branch, base) = (&plan.branch, &plan.base);

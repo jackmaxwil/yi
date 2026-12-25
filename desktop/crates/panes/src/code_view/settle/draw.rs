@@ -284,6 +284,9 @@ impl Draw {
                 live,
             ),
         ];
+        // Beside both sides a narrow pane shows no result, where these would be read.
+        let own = answer == Some(&Side::Own) && !spot.piece.now.is_empty() && self.narrow;
+        let own = own.then(|| self.card(&name, &spot.piece.now, Side::Own, Some(true), live));
         let head = match self.narrow {
             true => self.one_of(n, spot, all),
             false => self.head(n, spot, here && all > 1),
@@ -293,6 +296,7 @@ impl Draw {
             .pt(10.0)
             .gap(8.0)
             .child(head)
+            .children(own)
             .child(self.beside(cards))
     }
 
@@ -399,6 +403,7 @@ impl Draw {
         let result = self.screen.result();
         let (part, name, at, hint) = match side {
             Side::Yours => ("yours", "Yours".to_owned(), result.yours_at, "1"),
+            Side::Own => ("words", "Your own words".to_owned(), None, ""),
             _ => ("theirs", self.screen.whose().name(), result.theirs_at, "2"),
         };
         let key = format!("{}.settle.{part}-{clash}", self.key);
