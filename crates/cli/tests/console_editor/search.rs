@@ -221,8 +221,7 @@ fn a_replace_is_a_step_of_the_undo_in_the_app_that_made_it() -> TestResult {
             .find_map(|(id, pane)| matches!(pane.content, PaneContent::Editor(_)).then_some(*id));
         let tab = desk.app.state.tab_mut().ok_or("no tab")?;
         tab.layout.focus_pane(file.ok_or("no file")?);
-        // One press takes the new words out, the next puts the old ones back.
-        desk.play("cmd-u\ncmd-u")?;
+        desk.play("cmd-u")?;
         desk.rest()?;
         desk.text()
     };

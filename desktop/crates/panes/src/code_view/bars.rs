@@ -150,7 +150,7 @@ pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let editor = pane.state::<Editor>()?;
     let said = if editor.skips > 0 {
-        "Undo skips some of your edits: the same words were changed elsewhere.".to_owned()
+        "Undo skips some of your edits.".to_owned()
     } else {
         let draft = draft_of(pane.hub, pane.pane).filter(|_| editor.asked)?;
         let why = draft.read_only().or(draft.refused.as_deref())?;

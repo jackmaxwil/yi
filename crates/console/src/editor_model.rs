@@ -19,6 +19,7 @@ pub struct Editor {
     pub path: String,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
+    pub(crate) steps: crate::steps::Steps,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
     /// Where the last draw put the text, under the tabs and any bar.
@@ -44,6 +45,7 @@ impl Editor {
             path: path.to_owned(),
             text: Box::new(crate::steps::area(source)),
             draft: Draft::new(),
+            steps: crate::steps::Steps::default(),
             found: None,
             room: ratatui::layout::Rect::default(),
             scroll_top: 0,

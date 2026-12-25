@@ -3,8 +3,8 @@
 
 use crate::draft::{Splice, changed_lines};
 
-/// Changes told apart in one text; past it they are one, as each costs a copy of every step.
-const MOST: usize = 64;
+/// Changes told apart in one text; past it they are one, as each is held against every step.
+const MOST: usize = 512;
 
 /// `here`, found at byte `at` of the text at hand, becomes `there`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,16 +32,35 @@ impl Splice {
     /// text the ones before it leave.
     #[must_use]
     pub fn all_between(old: &str, new: &str) -> Vec<Self> {
+        let all = Self::each_between(old, new);
+        match all.len() {
+            0..=MOST => all,
+            _ => vec![Self::between(old, new)],
+        }
+    }
+
+    fn each_between(old: &str, new: &str) -> Vec<Self> {
         let runs = changed_lines(old, new);
+        let past = |at: usize, line: &str| at.saturating_add(line.len());
         let mut lines = old.split('\n');
         let mut all = Vec::new();
         let mut part = |from: (usize, usize), to: (usize, usize)| {
             let was = old.get(from.0..to.0).unwrap_or_default();
-            let mut found = Self::between(was, new.get(from.1..to.1).unwrap_or_default());
-            found.at = found.at.saturating_add(from.0);
-            all.extend(Some(found).filter(|one| one.cut > 0 || !one.put.is_empty()));
+            let is = new.get(from.1..to.1).unwrap_or_default();
+            // As many lines as before are the same lines, each with its own change.
+            let lined = was.matches('\n').count() == is.matches('\n').count();
+            let pairs: Vec<_> = match lined {
+                true => was.split('\n').zip(is.split('\n')).collect(),
+                false => vec![(was, is)],
+            };
+            let mut start = from.0;
+            for (was, is) in pairs {
+                let mut found = Self::between(was, is);
+                found.at = found.at.saturating_add(start);
+                start = past(start, was).saturating_add(1);
+                all.extend(Some(found).filter(|one| one.cut > 0 || !one.put.is_empty()));
+            }
         };
-        let past = |at: usize, line: &str| at.saturating_add(line.len());
         // Where the last line both have ended, and where the next begins, in either text.
         let (mut from, mut at) = ((0, 0), (0_usize, 0_usize));
         let mut runs = runs.iter().peekable();
@@ -59,10 +78,7 @@ impl Splice {
         }
         part(from, (old.len(), new.len()));
         all.reverse();
-        match all.len() {
-            0..=MOST => all,
-            _ => vec![Self::between(old, new)],
-        }
+        all
     }
 }
 
@@ -87,49 +103,89 @@ impl Step {
         Self(swaps.collect())
     }
 
-    /// The step as changes, the last in the text first.
-    fn splices(&self) -> impl Iterator<Item = Splice> {
-        self.0.iter().rev().map(|swap| Splice {
-            at: swap.at,
-            cut: swap.here.len(),
-            put: swap.there.clone(),
-        })
-    }
-
     /// None when the step is not one of `text`.
     #[must_use]
     pub fn apply(&self, text: &str) -> Option<String> {
-        let text = text.to_owned();
-        self.splices().try_fold(text, |text, one| one.apply(&text))
+        let (mut out, mut from) = (String::with_capacity(text.len()), 0);
+        for Swap { at, here, there } in &self.0 {
+            out.push_str(text.get(from..*at)?);
+            text.get(*at..)?.strip_prefix(here.as_str())?;
+            out.push_str(there);
+            from = at.saturating_add(here.len());
+        }
+        out.push_str(text.get(from..)?);
+        Some(out)
     }
 
-    /// This step in the text `out` leaves, less what `out` took or put in, and `out` in the text
-    /// this step leaves; none when `out` took the place this step puts words back in.
-    fn past(&self, out: &Splice) -> Option<(Self, Splice)> {
+    /// The same step, holding only the words it changes: one press may change many lines, and the
+    /// ones between them are not the person's.
+    fn parted(self) -> Self {
+        let parts = self.0.into_iter().flat_map(|Swap { at, here, there }| {
+            let all = Splice::each_between(&here, &there).into_iter().rev();
+            let all = all.map(move |one| Swap {
+                at: at.saturating_add(one.at),
+                here: here
+                    .get(one.at..)
+                    .and_then(|rest| rest.get(..one.cut))
+                    .unwrap_or_default()
+                    .to_owned(),
+                there: one.put,
+            });
+            all.collect::<Vec<_>>()
+        });
+        Self(parts.collect())
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().fold(0, |len, swap| {
+            len.saturating_add(swap.here.len())
+                .saturating_add(swap.there.len())
+        })
+    }
+
+    /// This step in the text `out` leaves, less the words `out` changed, and `out` in the text
+    /// this step leaves.
+    fn past(self, out: Splice) -> (Self, Splice) {
         let end = out.at.saturating_add(out.cut);
         let mut past = out.clone();
-        let mut swaps: Vec<Swap> = Vec::new();
-        for Swap { at, here, there } in &self.0 {
+        let mut swaps: Vec<Swap> = Vec::with_capacity(self.0.len());
+        for mut swap in self.0 {
+            let Swap { at, here, there } = &swap;
             let to = at.saturating_add(here.len());
             if end <= *at {
-                swaps.extend(Self::one(out.moved(*at), here, there).0);
+                swap.at = out.moved(*at);
+                swaps.push(swap);
                 continue;
             }
-            let (left, right) = if out.at >= to {
-                (here.as_str(), "")
-            } else if out.at > *at || there.is_empty() {
-                let right = end.min(to).saturating_sub(*at);
-                (here.get(..out.at.saturating_sub(*at))?, here.get(right..)?)
-            } else {
-                return None;
-            };
-            swaps.extend(Self::one(out.at.min(*at), left, there).0);
-            if !right.is_empty() {
-                swaps.extend(Self::one(out.at.saturating_add(out.put.len()), right, "").0);
+            if out.at >= to {
+                past.at = past
+                    .at
+                    .saturating_add(there.len())
+                    .saturating_sub(here.len());
+                swaps.push(swap);
+                continue;
             }
-            let kept = left.len().saturating_add(right.len());
-            past.cut = past.cut.saturating_sub(here.len().saturating_sub(kept));
-            past.at = (past.at.saturating_add(there.len())).saturating_sub(left.len());
+            let left = here.get(..out.at.saturating_sub(*at)).unwrap_or_default();
+            let right = here
+                .get(end.min(to).saturating_sub(*at)..)
+                .unwrap_or_default();
+            let gone = here
+                .len()
+                .saturating_sub(left.len())
+                .saturating_sub(right.len());
+            past.cut = past.cut.saturating_sub(gone);
+            past.at = past.at.saturating_sub(left.len());
+            if there.is_empty() {
+                let right_at = out.at.saturating_add(out.put.len());
+                for (at, here) in [(*at, left), (right_at, right)] {
+                    let here = Some(here).filter(|here| !here.is_empty());
+                    swaps.extend(here.into_iter().flat_map(|here| Self::one(at, here, "").0));
+                }
+            } else {
+                // Which of its words the new ones stand for is not known: this one stays as it is.
+                past.cut = past.cut.saturating_add(there.len());
+                past.put = [left, &past.put, right].concat();
+            }
         }
         swaps.dedup_by(|next, last| {
             let touch = last.at.saturating_add(last.here.len()) == next.at;
@@ -140,7 +196,7 @@ impl Step {
             touch
         });
         swaps.retain(|swap| swap.here != swap.there);
-        Some((Self(swaps), past))
+        (Self(swaps), past)
     }
 }
 
@@ -171,23 +227,18 @@ pub fn row_after(all: &[Splice], old: &str, new: &str, row: usize) -> usize {
 }
 
 /// Moves `steps`, each leading on from the one before and the first from `old`, to lead on from
-/// `new`, which came from elsewhere. Says how many are left out: gone, or not to be moved.
+/// `new`, which came from elsewhere. Says how many no longer take back all they did.
 pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
-    let made = steps.len();
     let mut outs = Splice::all_between(old, new);
+    let mut less = 0_usize;
     for step in std::mem::take(steps) {
-        let start = (step.clone(), Vec::new());
-        let moved = outs.iter().try_fold(start, |(step, mut pasts), out| {
-            let (step, past) = step.past(out)?;
-            pasts.push(past);
-            Some((step, pasts))
-        });
-        let Some((step, pasts)) = moved else {
-            outs.splice(..0, step.back().splices());
-            continue;
-        };
-        outs = pasts;
+        let mut step = step.parted();
+        let len = step.len();
+        for out in &mut outs {
+            (step, *out) = step.past(out.clone());
+        }
+        less = less.saturating_add(usize::from(step.len() < len));
         steps.extend(Some(step).filter(|step| !step.0.is_empty()));
     }
-    made.saturating_sub(steps.len())
+    less
 }

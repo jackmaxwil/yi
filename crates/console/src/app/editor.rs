@@ -84,7 +84,17 @@ impl Editor {
         {
             self.text.move_cursor(CursorMove::Back);
         }
-        if yi_tui::composer::edit_key(&mut self.text, key) && !moves(key.code) {
+        let redo = key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL;
+        let step = if redo {
+            Some(false)
+        } else {
+            yi_tui::composer::history_key(&key)
+        };
+        let edited = match step {
+            Some(undo) => self.step_history(undo),
+            None => yi_tui::composer::edit_key(&mut self.text, key),
+        };
+        if edited && !moves(key.code) {
             // An undo by its key may change rows above where it leaves the cursor.
             let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
             let row = if plain {
@@ -354,8 +364,8 @@ impl App {
                 return true;
             }
             Action::Undo | Action::Redo if !editor.draft.typable() => return true,
-            Action::Undo => editor.text.undo(),
-            Action::Redo => editor.text.redo(),
+            Action::Undo => editor.step_history(true),
+            Action::Redo => editor.step_history(false),
             _ => return false,
         };
         let note = (!moved).then_some(match action {

@@ -1,8 +1,8 @@
 //! The editor's undo steps, moved through a change that was made elsewhere.
 
-use rune::TextEdit;
 use rune::edit::Caret;
 use rune::rune_json::{Value, json};
+use rune::{Ime, TextEdit};
 use yd_core::reduce::drafts::{Splice, Step, Swap, carry, follow};
 
 /// The steps `named` in the history an editor writes out, the next one first, each as it was made;
@@ -57,8 +57,8 @@ fn write(steps: &[Step], undo: bool, mut len: usize) -> Vec<Value> {
     steps
 }
 
-/// Makes `edit` hold `text`, which came from elsewhere, as no step of its own; the steps it has are
-/// moved through the change, and a word being composed goes on. Says how many steps are lost.
+/// Makes `edit` hold `text`, which came from elsewhere, as no step of its own; a word being
+/// composed goes on. Says how many of its steps no longer take back all they did.
 pub(super) fn take_in(edit: &mut TextEdit, text: &str) -> usize {
     if edit.text == text {
         return 0;
@@ -74,8 +74,7 @@ fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) -> usize {
     let read = |named| history.map(|all| read(all, named)).unwrap_or_default();
     let mut back: Vec<_> = read("undo").iter().map(Step::back).collect();
     let mut again = read("redo");
-    carry(&mut back, &edit.text, text);
-    carry(&mut again, &edit.text, text);
+    let less = carry(&mut back, &edit.text, text) + carry(&mut again, &edit.text, text);
 
     let all = Splice::all_between(&edit.text, text);
     let carets = edit.carets().into_iter().map(|caret| {
@@ -91,19 +90,27 @@ fn settle(edit: &mut TextEdit, text: &str, history: Option<&Value>) -> usize {
     let undo = write(&back, true, text.len());
     let redo = write(&again, false, text.len());
     let moved = json!({"v": 2, "d": text, "undo": undo, "redo": redo});
+    let mut composed = None;
     if had > 0 && !edit.restore_history_json(&moved) {
         // The one way to be rid of steps that are none of this text's.
+        let composing = edit.preedit().map(|(word, at)| (word.to_owned(), at));
+        let clauses = edit.preedit_clauses();
         edit.replace_text(text);
+        composed = composing.map(|(word, at)| Ime::Preedit(word, at, clauses));
     }
     let rest = carets.split_off(1.min(carets.len()));
     if let Some(first) = carets.pop() {
         edit.set_carets(first, rest);
     }
-    had.saturating_sub(count(edit))
+    if let Some(word) = composed {
+        edit.ime(&word);
+    }
+    less.max(had.saturating_sub(count(edit)))
 }
 
 #[cfg(test)]
 mod tests {
+    use rune::edit::Clause;
     use rune::{Key, KeyEvent};
 
     use super::*;
@@ -113,6 +120,36 @@ mod tests {
             let key = Key::Text(c.to_string());
             edit.key(&KeyEvent::from(key), None);
         }
+    }
+
+    /// Dies with a block pasted over another holding the lines it left alone, or with a word being
+    /// composed lost as the last step goes.
+    #[test]
+    fn a_pasted_block_is_what_it_changed_and_a_word_being_composed_goes_on() {
+        let mut edit = TextEdit::new("fn a() {\n  x = 1\n  y = 2\n  z = 3\n}\n");
+        edit.set_selection(9, 33);
+        edit.paste("  x = 10\n  y = 2\n  z = 30\n");
+        let theirs = "fn a() {\n  x = 10\n  y = 200\n  // 漢\n  z = 30\n}\n";
+        assert_eq!(take_in(&mut edit, theirs), 0);
+        edit.undo();
+        let undone = "fn a() {\n  x = 1\n  y = 200\n  // 漢\n  z = 3\n}\n";
+        assert_eq!(edit.text, undone);
+
+        let mut edit = TextEdit::new("one\n");
+        edit.set_caret(3);
+        typed(&mut edit, "Q");
+        let clause = Clause::new(0..6);
+        edit.ime(&Ime::Preedit(
+            "にほ".to_owned(),
+            Some((3, 6)),
+            vec![clause.clone()],
+        ));
+        assert_eq!(take_in(&mut edit, "new\none\n"), 1);
+        assert_eq!(edit.history_len(), (0, 0));
+        assert_eq!(edit.preedit(), Some(("にほ", Some((3, 6)))));
+        assert_eq!(edit.preedit_clauses(), [clause]);
+        edit.ime(&Ime::Commit("日本".to_owned()));
+        assert_eq!(edit.text, "new\none日本\n");
     }
 
     /// Dies with a history of a shape this does not know costing text, a caret or a selection, or
