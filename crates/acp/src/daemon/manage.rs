@@ -1,8 +1,10 @@
-//! Daemon-handled Plugins and MCP tab requests (`_yi/ext_list`, `_yi/ext_act`).
+//! Daemon-handled Plugins, MCP, and Providers requests (`_yi/ext_list`, `_yi/ext_act`, `_yi/login`).
 use serde_json::{Value, json};
 use yi_types::manage::{ManageAction, ManageKind};
 
 use super::{ClientId, Input, Supervisor, error_frame, result_frame};
+
+pub(super) const VERBS: [&str; 3] = ["_yi/ext_list", "_yi/ext_act", "_yi/login"];
 
 impl Supervisor {
     /// Runs off the routing loop: a plugin download or an MCP login takes seconds to minutes,
@@ -17,10 +19,13 @@ impl Supervisor {
         let Some(id) = id else { return };
         let home = self.options.home.clone();
         let act = method == "_yi/ext_act";
+        let login = method == "_yi/login";
         let params = frame.pointer("/params").cloned().unwrap_or(Value::Null);
         let input = self.input.clone();
         tokio::task::spawn_blocking(move || {
-            let answer = if act {
+            let answer = if login {
+                login_of(&params).and_then(|(id, key)| yi_runtime::manage::paste(&home, &id, &key))
+            } else if act {
                 act_of(&params).and_then(|(kind, name, action, target)| {
                     yi_runtime::manage::act(&home, &kind, &name, &action, target.as_deref())
                 })
@@ -37,6 +42,17 @@ impl Supervisor {
 }
 
 type Act = (ManageKind, String, ManageAction, Option<String>);
+
+fn login_of(params: &Value) -> Result<(String, String), String> {
+    let asked: yi_types::acp_method::AcpLoginParams = yi_types::acp_method::parse_params(params);
+    if asked.id.is_empty() {
+        return Err("a login names id".to_owned());
+    }
+    if asked.key.is_empty() {
+        return Err("a login names key".to_owned());
+    }
+    Ok((asked.id, asked.key))
+}
 
 fn act_of(params: &Value) -> Result<Act, String> {
     let field = |name: &str| {

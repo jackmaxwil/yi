@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub enum ManageKind {
     Plugin,
     Mcp,
+    Provider,
     #[serde(untagged)]
     Other(String),
 }

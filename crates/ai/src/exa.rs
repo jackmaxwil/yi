@@ -13,7 +13,7 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 pub const DEFAULT_BASE: &str = "https://api.exa.ai";
 
 pub struct ExaSearch {
-    credential: Secret,
+    credential: Option<Secret>,
     proxy: Option<ProxyConfig>,
     base: String,
 }
@@ -21,10 +21,27 @@ pub struct ExaSearch {
 impl ExaSearch {
     pub fn new(credential: Secret, proxy: Option<ProxyConfig>) -> Self {
         Self {
-            credential,
+            credential: Some(credential),
             proxy,
             base: DEFAULT_BASE.to_owned(),
         }
+    }
+
+    pub fn live(proxy: Option<ProxyConfig>) -> Self {
+        Self {
+            credential: None,
+            proxy,
+            base: DEFAULT_BASE.to_owned(),
+        }
+    }
+
+    fn key(&self) -> Result<Secret, SearchError> {
+        if let Some(seed) = &self.credential {
+            return Ok(Secret::new(seed.expose().to_owned()));
+        }
+        crate::auth::resolve_with_proxy("exa", self.proxy.as_ref())
+            .map(|resolved| resolved.secret)
+            .ok_or(SearchError::MissingCredential)
     }
 
     pub fn with_base(mut self, base: impl Into<String>) -> Self {
@@ -185,11 +202,12 @@ fn http_error(status: u16) -> SearchError {
 
 impl SearchProvider for ExaSearch {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
+        let credential = self.key()?;
         let wire = wire_body(request)?;
         let encoded =
             serde_json::to_string(&wire).map_err(|error| SearchError::Other(error.to_string()))?;
         let url = format!("{}/search", self.base.trim_end_matches('/'));
-        let headers = [("x-api-key", self.credential.expose().to_owned())];
+        let headers = [("x-api-key", credential.expose().to_owned())];
         let response = crate::request::post_json(
             &url,
             &headers,
@@ -200,16 +218,14 @@ impl SearchProvider for ExaSearch {
         )
         .map_err(|error| match error {
             PostJsonError::Transport(message) => {
-                SearchError::Transport(redact(&self.credential, message))
+                SearchError::Transport(redact(&credential, message))
             }
             PostJsonError::Http { status } => http_error(status),
-            PostJsonError::Protocol(message) => {
-                SearchError::Protocol(redact(&self.credential, message))
-            }
+            PostJsonError::Protocol(message) => SearchError::Protocol(redact(&credential, message)),
         })?;
         let parsed: ExaSearchResponse = serde_json::from_value(response).map_err(|error| {
             SearchError::Protocol(redact(
-                &self.credential,
+                &credential,
                 format!("malformed web search response: {error}"),
             ))
         })?;

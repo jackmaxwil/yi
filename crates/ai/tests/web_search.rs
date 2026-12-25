@@ -374,10 +374,24 @@ fn missing_credentials_are_refused() -> TestResult {
         "http://127.0.0.1:1/api/v1",
         None,
     );
-    assert!(matches!(
-        SideSearch::new(model, None, SearchEngine::new("exa")?, None, None),
-        Err(SearchError::MissingCredential)
-    ));
+    let previous_home = std::env::var_os("HOME");
+    let previous_key = std::env::var_os("OPENROUTER_API_KEY");
+    let scratch = crate::scratch::Scratch::new("search-no-key")?;
+    unsafe {
+        std::env::set_var("HOME", &*scratch);
+        std::env::remove_var("OPENROUTER_API_KEY");
+    }
+    let search = SideSearch::new(model, None, SearchEngine::new("exa")?, None, None)?;
+    let refused = search.search(&request(1)?);
+    match previous_home {
+        Some(value) => unsafe { std::env::set_var("HOME", value) },
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+    match previous_key {
+        Some(value) => unsafe { std::env::set_var("OPENROUTER_API_KEY", value) },
+        None => unsafe { std::env::remove_var("OPENROUTER_API_KEY") },
+    }
+    assert!(matches!(refused, Err(SearchError::MissingCredential)));
     Ok(())
 }
 
