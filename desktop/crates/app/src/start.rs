@@ -587,7 +587,7 @@ mod tests {
     use std::error::Error;
     use std::time::Instant;
 
-    use yd_core::feed::{FILES, LSP, REPORT};
+    use yd_core::feed::{DEBUGGER, FILES, REPORT};
     use yd_core::ids::Millis;
 
     use super::*;
@@ -868,7 +868,7 @@ mod tests {
 
     /// The main window puts a shared feed's rows on the daemon when its table changes.
     #[test]
-    fn a_changed_lsp_table_is_put_on_the_daemon_by_the_main_windows_poll()
+    fn a_changed_debugger_table_is_put_on_the_daemon_by_the_main_windows_poll()
     -> Result<(), Box<dyn Error>> {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
@@ -928,20 +928,20 @@ mod tests {
             (1200.0, 750.0),
             rune::Env::new(true, 1.0),
         );
-        let row = Row::new("lsp-1").text("name", "rust-analyzer");
+        let row = Row::new("frame-1").text("name", "step");
         runtime.update(|win, tx| {
-            dispatch(win, Msg::Feed(LSP, FeedEvent::Reset(vec![row])));
+            dispatch(win, Msg::Feed(DEBUGGER, FeedEvent::Reset(vec![row])));
             crate::root::poll(win, 0.0, tx);
         });
         let first = heard.recv_timeout(Duration::from_secs(10))?;
         assert!(
-            first.contains("\"lsp\"") && first.contains("rust-analyzer"),
+            first.contains("\"debugger\"") && first.contains("step"),
             "the rows reached the daemon: {first}"
         );
 
-        let changed = Row::new("lsp-1").text("name", "rust-analyzer (changed)");
+        let changed = Row::new("frame-1").text("name", "step (changed)");
         runtime.update(|win, _| {
-            dispatch(win, Msg::Feed(LSP, FeedEvent::Upsert(changed)));
+            dispatch(win, Msg::Feed(DEBUGGER, FeedEvent::Upsert(changed)));
         });
         std::thread::sleep(Duration::from_millis(FEED_PUT_EVERY_MS.saturating_add(100)));
         runtime.update(|win, tx| {
@@ -949,7 +949,7 @@ mod tests {
         });
         let second = heard.recv_timeout(Duration::from_secs(10))?;
         assert!(
-            second.contains("rust-analyzer (changed)"),
+            second.contains("step (changed)"),
             "the changed row reached the daemon: {second}"
         );
         drop(runtime);

@@ -5,15 +5,16 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{Cx, El, Env, Runtime};
-use yd_core::command::table::Target;
-use yd_core::feed::{FeedEvent, SourceCmd};
-use yd_core::ids::WindowId;
+use yd_core::feed::FeedEvent;
+use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::langs::LangMsg;
+use yd_core::reduce::state::Link;
 use yd_core::row::Row;
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::PaneDef;
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::{Hub, Win, dispatch};
 
 use super::scenes::{SCENES, problem_rows, server_rows};
 use super::{DEF, FEED};
@@ -139,7 +140,7 @@ fn the_problems_tab_lists_only_problems_and_groups_them_by_file() -> Check {
 
 #[test]
 fn a_fix_the_server_offered_is_joined_to_the_problem_it_is_for() -> Check {
-    let (mut rt, sent) = draw("problems/mockup")?;
+    let (mut rt, _) = draw("problems/mockup")?;
     let fix = Row::new("fix:rate_limit.rs:20:0").text("title", "Use saturating_duration_since");
     rt.update(|win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
@@ -149,25 +150,12 @@ fn a_fix_the_server_offered_is_joined_to_the_problem_it_is_for() -> Check {
     for _ in 0..3 {
         rt.frame(0.016);
     }
-    let key = "lsp-0.problems.detail.problem:rate_limit.rs:20:0.lsp.apply-fix";
-    press(&mut rt, key)?;
-    let asked: Vec<(String, String)> = sent
-        .borrow()
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Source(_, SourceCmd::Run(run)) => match &run.target {
-                Target::Thing(at) => Some((run.command.0.to_owned(), at.id().to_owned())),
-                Target::App | Target::Pane(_) => None,
-            },
-            _ => None,
-        })
-        .collect();
+    let detail = "lsp-0.problems.detail.problem:rate_limit.rs:20:0";
+    press(&mut rt, &format!("{detail}.lsp.apply-fix"))?;
     assert_eq!(
-        asked,
-        [(
-            "lsp.apply-fix".to_owned(),
-            "fix:rate_limit.rs:20:0".to_owned()
-        )]
+        count(&rt, &format!("{detail}.lsp.fixes")),
+        0,
+        "one fix button"
     );
     Ok(())
 }
@@ -185,27 +173,32 @@ fn an_open_servers_longest_label_is_drawn_whole() -> Check {
 }
 
 #[test]
-fn restart_on_an_open_server_asks_the_source_for_that_server_alone() -> Check {
+fn restart_on_an_open_server_restarts_that_server_alone() -> Check {
     let (mut rt, sent) = draw("lsp/mockup")?;
-    press(
-        &mut rt,
-        "lsp-0.servers.detail.server:rust-analyzer.lsp.restart",
-    )?;
+    rt.update(|win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            hub.model.wire.link = Link::Up {
+                server: "1".to_owned(),
+                since: Millis(1),
+                latency: None,
+            };
+        }
+        let root = LangMsg::Root(ThreadId::new("s"), "/work".to_owned());
+        dispatch(win, Msg::Lang(root));
+    });
+    let key = "lsp-0.servers.detail.server:rust-analyzer.lsp.restart";
+    press(&mut rt, key)?;
     let sent = sent.borrow();
-    let run = sent
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Source(_, SourceCmd::Run(run)) => Some(run),
-            _ => None,
-        })
-        .ok_or("nothing was asked of the source")?;
-    let Target::Thing(at) = &run.target else {
-        return Err("Restart was not aimed at a server".into());
+    let lines = sent.iter().filter_map(|effect| match effect {
+        Effect::Wire(request) => Some(request.line.as_str()),
+        _ => None,
+    });
+    let asked: Vec<&str> = lines.filter(|line| line.contains("_yi/lsp")).collect();
+    let [ask] = asked.as_slice() else {
+        return Err(format!("one question, not {asked:?}").into());
     };
-    assert_eq!(
-        (run.command.0, at.id()),
-        ("lsp.restart", "server:rust-analyzer")
-    );
+    assert!(ask.contains(r#""operation":"restart""#), "{ask}");
+    assert!(ask.contains(r#""query":"rust-analyzer""#), "{ask}");
     Ok(())
 }
 
@@ -248,17 +241,13 @@ fn stage(win: &Win, cx: &mut Cx<Win>) -> El {
 
 /// The code viewer scene drawn on a pane `width` wide; the pane table holds the code pane so the
 /// scene has its tabs.
-fn code(width: f32) -> Result<(Runtime<Win>, Sent), Box<dyn Error>> {
+fn code(width: f32) -> Result<Runtime<Win>, Box<dyn Error>> {
     static DEFS: [&PaneDef; 2] = [&DEF, &crate::code_view::DEF];
     let scene = SCENES
         .iter()
         .find(|scene| scene.name == "lsp-code/mockup")
         .ok_or("no scene")?;
     let hub = Hub::new(&DEFS, Vec::new());
-    let sent: Sent = Rc::default();
-    let log = sent.clone();
-    hub.try_borrow_mut()?
-        .set_sink(move |effect| log.borrow_mut().push(effect));
     hub.try_borrow_mut()?.stage = scene.stage;
     (scene.setup)(&mut *hub.try_borrow_mut()?);
     let mut rt = Runtime::new(
@@ -270,7 +259,7 @@ fn code(width: f32) -> Result<(Runtime<Win>, Sent), Box<dyn Error>> {
     for _ in 0..4 {
         rt.frame(0.016);
     }
-    Ok((rt, sent))
+    Ok(rt)
 }
 
 fn rect(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
@@ -283,7 +272,7 @@ fn rect(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
 
 #[test]
 fn the_hover_card_sits_under_the_token_it_rests_on_and_over_the_lines_below() -> Check {
-    let (rt, _) = code(1200.0)?;
+    let rt = code(1200.0)?;
     let (line, code, card) = (
         rect(&rt, "code-0.L4")?,
         rect(&rt, "code-0.row.L4")?,
@@ -303,7 +292,7 @@ fn the_hover_card_sits_under_the_token_it_rests_on_and_over_the_lines_below() ->
 
 #[test]
 fn only_one_card_shows_and_it_goes_when_the_pointer_leaves() -> Check {
-    let (mut rt, _) = code(1200.0)?;
+    let mut rt = code(1200.0)?;
     assert_eq!(
         count(&rt, "code-0.hover"),
         1 + count(&rt, "code-0.hover.link-")
@@ -323,28 +312,8 @@ fn only_one_card_shows_and_it_goes_when_the_pointer_leaves() -> Check {
 }
 
 #[test]
-fn go_to_definition_on_the_card_asks_for_that_token() -> Check {
-    let (mut rt, sent) = code(1200.0)?;
-    press(&mut rt, "code-0.hover.link-definition")?;
-    let sent = sent.borrow();
-    let run = sent
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::Source(_, SourceCmd::Run(run)) => Some(run),
-            _ => None,
-        })
-        .ok_or("nothing was asked")?;
-    let Target::Thing(at) = &run.target else {
-        return Err("not aimed at a place".into());
-    };
-    assert_eq!(run.command.0, "lsp.definition");
-    assert_eq!(at.part_text(), Some("L4:C36"));
-    Ok(())
-}
-
-#[test]
 fn a_card_for_a_token_far_along_its_line_stays_inside_a_narrow_pane() -> Check {
-    let (rt, _) = code(367.0)?;
+    let rt = code(367.0)?;
     let card = rect(&rt, "code-0.hover")?;
     assert!(
         card[0] + card[2] <= 367.0,

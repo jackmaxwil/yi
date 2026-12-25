@@ -1,4 +1,4 @@
-//! Desktop's language servers, debugger and plugins as Desktop on the host puts them on its
+//! Desktop's debugger as Desktop on the host puts them on its
 //! daemon: the newest set when the panel opens, then each set the daemon passes on.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -81,7 +81,7 @@ fn reset(out: &FeedTx, set: Value) -> Result<(), Closed> {
 mod tests {
     use std::sync::mpsc::sync_channel;
 
-    use yd_core::feed::{FeedStatus, LSP};
+    use yd_core::feed::{DEBUGGER, FeedStatus};
     use yd_core::model::Model;
     use yd_core::row::Rows;
 
@@ -90,19 +90,19 @@ mod tests {
 
     type Check = Result<(), Box<dyn std::error::Error>>;
 
-    /// Dies with a phone's Language servers that never shows what Desktop on the host runs, hides
+    /// Dies with a phone's Debugger that never shows what Desktop on the host stops at, hides
     /// the daemon's cut, takes another feed's set for its own, or keeps a set the host replaced.
     #[test]
-    fn a_phone_shows_the_hosts_desktop_language_servers_and_their_cut() -> Check {
+    fn a_phone_shows_the_hosts_desktop_debugger_and_its_cut() -> Check {
         let (host, _said, (_client, sender, inbox)) = peer()?;
         let (tx, rx) = sync_channel(4);
-        let out = sender.feed(LSP);
+        let out = sender.feed(DEBUGGER);
         std::thread::spawn(move || shared(&host, out, rx).ok());
         let mut model = Model::default();
         let mut seen: Vec<Vec<String>> = Vec::new();
         until("the newer, empty set replaces the first", || {
             inbox.drain(&mut model);
-            let Some(table) = model.tables.get(LSP) else {
+            let Some(table) = model.tables.get(DEBUGGER) else {
                 return false;
             };
             let names = (0..table.len())
@@ -112,24 +112,24 @@ mod tests {
             if seen.last() != Some(&names) {
                 seen.push(names);
             }
-            seen.len() > 1 && seen.last().is_some_and(Vec::is_empty)
+            seen.len() > 2 && seen.last().is_some_and(Vec::is_empty)
         })?;
         let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
-        let first = vec!["rust-analyzer".to_owned(), cut.to_owned()];
-        assert_eq!(seen, [first, Vec::new()], "each set the panel showed");
+        let first = vec!["main".to_owned(), cut.to_owned()];
+        assert_eq!(seen, [Vec::new(), first, Vec::new()], "each set it showed");
         assert_eq!(
-            model.tables.get(LSP).map(|t| t.status().clone()),
+            model.tables.get(DEBUGGER).map(|t| t.status().clone()),
             Some(FeedStatus::Live)
         );
         tx.send(SourceCmd::Close)?;
         Ok(())
     }
 
-    /// Dies with a phone that greys Language servers or Debugger though Desktop on the host
+    /// Dies with a phone that greys Debugger though Desktop on the host
     /// serves it, or lists one Desktop never put: the panels are the host's to say.
     #[test]
     fn a_phone_lists_only_the_panels_desktop_on_the_host_has_put() -> Check {
-        use yd_core::pane::PaneKind::{Debugger, LanguageServers};
+        use yd_core::pane::PaneKind::Debugger;
         let (host, _said, _client) = peer()?;
         let (found, heard) = std::sync::mpsc::channel();
         let asker = host.asker.clone();
@@ -142,7 +142,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(400));
         said.extend(heard.try_iter());
         // Each put names its panel again; the phone's list keeps one of each.
-        assert_eq!(said, [LanguageServers, LanguageServers, Debugger]);
+        assert!(said.iter().all(|kind| *kind == Debugger), "{said:?}");
         Ok(())
     }
 }

@@ -152,7 +152,7 @@ Every colour a view draws is a theme value; `just colours` fails on a colour lit
 - A source that reads on a timer does so only while `SourceCmd::Seen(true)` holds; `seen::POLLED` in the app lists its feed beside the pane kind that shows it. It still reads on `Refresh` and after a command.
 - A pane that lists only some rows of its feed, or folds some into others, builds its table with `Table::kept` each view run (small feeds only; it leaves the list's fast path).
 - A slot of the code surface is laid out as wide as the file's longest line, not the pane: hold its content to `cx.layout_size("<pane key>.code")`.
-- A view cannot send. What it must ask once (a file's text, a language server told of an open file) is a zero-size keyed element with `on_layout_tx`: it fires when the element is first laid out and not again while it stays, so key it by what the ask is about (`debugger::source::ask`, the code viewer's `told`).
+- A view cannot send. What it must ask once (a file's text) is a zero-size keyed element with `on_layout_tx`: it fires when the element is first laid out and not again while it stays, so key it by what the ask is about (`debugger::source::ask`).
 - A comment is at most two lines and names an incident or an invariant the types cannot hold. Every file starts with a one-line `//!` saying what it owns.
 
 ## Addresses

@@ -17,6 +17,7 @@ use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftId};
+use yd_core::reduce::langs::Help;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
@@ -101,6 +102,11 @@ impl Drop for Scratch {
 
 impl Host {
     fn start() -> Result<Self, Box<dyn Error>> {
+        Self::with("{}")
+    }
+
+    /// A host whose settings also hold `lsp`, its language servers.
+    fn with(lsp: &str) -> Result<Self, Box<dyn Error>> {
         // Short: the daemon's socket path has 104 bytes.
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(format!("/tmp/yp{}-{n}", std::process::id()));
@@ -111,7 +117,7 @@ impl Host {
         std::fs::create_dir_all(dir.join("project"))?;
         let port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
         let relay = format!("127.0.0.1:{port}");
-        let config = format!(r#"{{"relay": {{"url": "{relay}"}}}}"#);
+        let config = format!(r#"{{"relay": {{"url": "{relay}"}}, "lsp": {lsp}}}"#);
         std::fs::write(home.join(".yi/config.json"), config)?;
         let quiet = |command: &mut Command| {
             command
@@ -277,8 +283,16 @@ impl Hop {
 const FILE: &str = "limit.rs";
 
 fn draft(model: &Model) -> Option<&Draft> {
+    model.wire.drafts.get(&file_id(model)?)
+}
+
+fn help(model: &Model) -> Option<&Help> {
+    model.wire.langs.get(&file_id(model)?)
+}
+
+fn file_id(model: &Model) -> Option<DraftId> {
     let thread = model.wire.threads.values().next()?;
-    model.wire.drafts.get(&DraftId {
+    Some(DraftId {
         thread: thread.id.clone(),
         path: format!("{}/{FILE}", thread.cwd),
     })
@@ -664,5 +678,59 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| !draft.dirty())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
+    Ok(())
+}
+
+/// Dies with a phone that has no language help over the relay, puts a completion in the wrong place
+/// after a letter of two bytes, or never offers one above its keyboard.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_completion_is_taken_from_the_row_above_the_phones_keyboard() -> Check {
+    let fake = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../crates/lsp/tests/fixtures/fake/"
+    );
+    let script = std::env::temp_dir().join(format!("yp-lsp-{}.json", std::process::id()));
+    let says = r#"{"initialize": [{"result": {"capabilities": {"textDocumentSync": 1,
+        "completionProvider": {"triggerCharacters": ["."]}}}}],
+        "textDocument/completion": [{"result": [{"label": "último"}, {"label": "take"}]}]}"#;
+    std::fs::write(&script, says)?;
+    let servers = format!(
+        r#"{{"servers": [{{"name": "fake", "language": "Rust", "id": "rust", "extensions": ["rs"],
+            "program": "python3", "args": ["{fake}server.py", "{}"]}}]}}"#,
+        script.display()
+    );
+    let host = Host::with(&servers)?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    std::fs::write(&file, "\n// 日本\n")?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.until("the server is found", |_, model| {
+        help(model).is_some_and(|help| !help.state().is_empty())
+    })?;
+    for key in ["é", "."] {
+        phone.runtime.key(KeyEvent::from(Key::Text(key.into())));
+        phone.frame();
+    }
+    phone.until("the completions come", |_, model| {
+        help(model).is_some_and(|help| help.offer().is_some())
+    })?;
+    phone.press(".keys.offer-1")?;
+    phone.until("the word is put in", |_, model| {
+        draft(model).is_some_and(|draft| draft.text.starts_with("é.último"))
+    })?;
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, "é.último\n// 日本\n");
+    std::fs::remove_file(&script)?;
     Ok(())
 }

@@ -1,0 +1,386 @@
+//! What a person reading and typing would notice if language help broke, over the real reducer.
+
+use std::error::Error;
+
+use serde_json::{Value as Json, json};
+
+use super::*;
+use crate::address::uri::Address;
+use crate::command::table::Route;
+use crate::kind::Kind;
+use crate::msg::{Effect, Msg, step};
+use crate::reduce::drafts::stand_in::Host;
+use crate::wire::event::WireEvent;
+
+type Check = Result<(), Box<dyn Error>>;
+
+const PATH: &str = "src/café.rs";
+/// `é` is two bytes and one UTF-16 unit, `🦀` four and two: a column that counts either is off.
+const TEXT: &str = "let é = \"🦀\"; let b = c;\nb.\n";
+
+struct Desk {
+    model: Model,
+    host: Host,
+    id: DraftId,
+    now: u64,
+    /// The methods sent, in order.
+    sent: Vec<String>,
+}
+
+impl Desk {
+    fn open(finds: impl FnOnce(&mut Host)) -> Desk {
+        let mut model = Model::default();
+        model.wire.link = Link::Up {
+            server: "1".to_owned(),
+            since: Millis(1),
+            latency: None,
+        };
+        let id = DraftId {
+            thread: ThreadId::new("s"),
+            path: format!("/work/{PATH}"),
+        };
+        let mut host = Host::on(&id, PATH, TEXT);
+        host.finds.insert("diagnostics", json!([]));
+        host.finds.insert("hints", json!([]));
+        host.finds.insert("servers", json!([]));
+        finds(&mut host);
+        let mut desk = Desk {
+            model,
+            host,
+            id,
+            now: 1_000,
+            sent: Vec::new(),
+        };
+        let root = LangMsg::Root(ThreadId::new("s"), "/work".to_owned());
+        desk.tell(Msg::Lang(root));
+        desk.tell(Msg::Draft(DraftMsg::Act(desk.id.clone(), DraftAct::Open)));
+        desk.pass(100);
+        desk.act(LangAct::Look(TEXT.to_owned()));
+        desk.pass(100);
+        desk
+    }
+
+    fn tell(&mut self, msg: Msg) {
+        let mut effects = step(&mut self.model, msg);
+        for effect in &effects {
+            if let Effect::Wire(request) = effect {
+                let line: Json = serde_json::from_str(&request.line).unwrap_or_default();
+                self.sent
+                    .push(line["method"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        effects.retain(|effect| matches!(effect, Effect::Wire(_)));
+        self.host.answer(&mut self.model, effects);
+    }
+
+    fn act(&mut self, act: LangAct) {
+        self.tell(Msg::Lang(LangMsg::Act(self.id.clone(), act)));
+    }
+
+    /// Lets time go by, as a window's poll tells it.
+    fn pass(&mut self, ms: u64) {
+        for _ in 0..ms.div_ceil(50) {
+            self.now += 50;
+            let now = Millis(self.now);
+            if self.model.wire.langs_due(now) == Some(Millis(0)) {
+                self.tell(Msg::Lang(LangMsg::Now(now)));
+            }
+            if self.model.wire.drafts_due(now) == Some(Millis(0)) {
+                self.tell(Msg::Draft(DraftMsg::Now(now)));
+            }
+        }
+    }
+
+    /// A key: the draft and language help are both told of the text, as the editor does.
+    fn types(&mut self, text: &str, caret: usize) {
+        let typed = DraftAct::Type(text.to_owned());
+        self.tell(Msg::Draft(DraftMsg::Act(self.id.clone(), typed)));
+        self.act(LangAct::Typed(text.to_owned(), caret));
+    }
+
+    fn run(&mut self, command: crate::ids::CommandId, at: Address) {
+        let run = Run::new(command).on(Target::Thing(at));
+        self.tell(Msg::Command(Route::Wire, run));
+        self.pass(50);
+    }
+
+    fn row(&self, id: &str) -> Option<&Row> {
+        self.model.tables.get(LSP)?.find(&RowId::new(id))
+    }
+
+    fn draft(&self) -> &str {
+        self.model
+            .wire
+            .drafts
+            .get(&self.id)
+            .map_or("", |draft| &draft.text)
+    }
+}
+
+fn span(line: u32, col: u32, end: u32) -> Json {
+    json!({"line": line, "col": col, "endLine": line, "endCol": end})
+}
+
+fn at(line: u32, col: u32) -> Result<Address, Box<dyn Error>> {
+    Ok(Address::new(Kind::Lines, PATH)?.part(format!("L{line}:C{col}")))
+}
+
+#[test]
+fn a_problem_keeps_its_place_as_the_line_before_it_is_typed_into() -> Check {
+    let mut desk = Desk::open(|host| {
+        let problem = json!({"at": span(1, 22, 23), "text": "no c", "kind": "error"});
+        host.finds.insert("diagnostics", json!([problem]));
+        let server = json!({"text": "rust-analyzer", "kind": "ready", "detail": "Rust"});
+        host.finds.insert("servers", json!([server]));
+    });
+    let row = desk
+        .row(&format!("problem:{PATH}:1:0"))
+        .ok_or("no problem")?;
+    assert_eq!(
+        (row.words("col"), row.words("message")),
+        (Some("22"), Some("no c"))
+    );
+    assert!(
+        desk.row("server:rust-analyzer").is_some(),
+        "its server is listed"
+    );
+    // Before the server has said anything about the new text.
+    desk.host.finds.remove("diagnostics");
+    desk.types(&format!("// ü\n{TEXT}"), 5);
+    assert!(desk.row(&format!("problem:{PATH}:1:0")).is_none());
+    let row = desk.row(&format!("problem:{PATH}:2:0")).ok_or("lost")?;
+    assert_eq!(row.words("col"), Some("22"));
+    Ok(())
+}
+
+#[test]
+fn the_words_typed_are_sent_before_the_question_about_them() -> Check {
+    let mut desk = Desk::open(|host| {
+        host.finds
+            .insert("completion", json!([{"text": "clone"}, {"text": "cmp"}]));
+    });
+    desk.sent.clear();
+    let text = TEXT.replace("b.", "b.c");
+    let caret = text.len() - 1;
+    desk.types(&text, caret);
+    desk.pass(50);
+    assert_eq!(
+        desk.sent,
+        ["_yi/draft", "_yi/lsp"],
+        "in this order, at once"
+    );
+    let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
+    let rows: Vec<&str> = help
+        .offer()
+        .ok_or("no list")?
+        .rows()
+        .map(|row| &*row.text)
+        .collect();
+    assert_eq!(rows, ["clone", "cmp"]);
+    Ok(())
+}
+
+#[test]
+fn taking_a_completion_hands_the_editor_its_text_and_caret_once() -> Check {
+    let mut desk = Desk::open(|host| {
+        let edit = json!({"path": PATH, "at": span(2, 3, 4), "put": "clone()"});
+        host.finds
+            .insert("completion", json!([{"text": "clone", "edits": [edit]}]));
+    });
+    let text = TEXT.replace("b.", "b.c");
+    desk.types(&text, text.len() - 1);
+    desk.pass(50);
+    desk.act(LangAct::Take(None));
+    assert_eq!(
+        desk.model.wire.langs.put(&desk.id),
+        None,
+        "nothing was chosen"
+    );
+    desk.types(&TEXT.replace("b.", "b."), TEXT.len() - 1);
+    desk.types(&text, text.len() - 1);
+    desk.pass(50);
+    desk.act(LangAct::Take(Some(0)));
+    let want = TEXT.replace("b.", "b.clone()");
+    let caret = want.len() - 1;
+    assert_eq!(desk.model.wire.langs.put(&desk.id), Some((want, caret)));
+    assert_eq!(desk.model.wire.langs.put(&desk.id), None);
+    Ok(())
+}
+
+#[test]
+fn a_fix_in_a_row_changes_the_draft_and_nothing_on_disk() -> Check {
+    let mut desk = Desk::open(|host| {
+        let edit = json!({"path": PATH, "at": span(1, 22, 23), "put": "é"});
+        host.finds
+            .insert("codeActions", json!([{"text": "Use é", "edits": [edit]}]));
+    });
+    desk.run(lsp::FIXES, at(1, 22)?);
+    let fix = format!("fix:{PATH}:1:0");
+    assert_eq!(
+        desk.row(&fix).and_then(|row| row.words("title")),
+        Some("Use é")
+    );
+    desk.run(lsp::APPLY_FIX, Address::new(Kind::Problem, fix.as_str())?);
+    let want = TEXT.replace("= c;", "= é;");
+    assert_eq!(desk.draft(), want);
+    assert_eq!(desk.host.disk, TEXT, "it is saved by the person");
+    assert!(desk.row(&fix).is_none(), "the fix is spent");
+    assert_eq!(
+        desk.model.wire.langs.put(&desk.id).map(|(text, _)| text),
+        Some(want)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rename_past_this_file_waits_to_be_looked_at() -> Check {
+    let mut desk = Desk::open(|host| {
+        let here = json!({"path": PATH, "at": span(1, 18, 19), "put": "z"});
+        let there = json!({"path": "src/other.rs", "at": span(4, 1, 2), "put": "z"});
+        host.finds
+            .insert("rename", json!([{"text": "z", "edits": [here, there]}]));
+    });
+    desk.act(LangAct::Ask(Ask::Rename("z".to_owned()), 0));
+    desk.pass(50);
+    assert_eq!(desk.draft(), TEXT, "no file is changed by halves");
+    let found = desk
+        .model
+        .wire
+        .langs
+        .found(&desk.id)
+        .ok_or("nothing to look at")?;
+    assert_eq!(
+        found
+            .items
+            .iter()
+            .map(|item| item.edits.len())
+            .sum::<usize>(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn references_and_the_definition_come_as_rows_for_the_place_asked_about() -> Check {
+    let mut desk = Desk::open(|host| {
+        let place = json!({"path": "src/other.rs", "at": span(7, 5, 6), "text": "let b = 1;"});
+        host.finds.insert("references", json!([place]));
+        host.finds.insert("definition", json!([place]));
+        host.finds.insert("hover", json!([{"text": "let b: i32"}]));
+    });
+    for (command, id) in [
+        (lsp::REFERENCES, format!("ref:{PATH}:1:18:0")),
+        (lsp::DEFINITION, format!("def:{PATH}:1:18")),
+        (lsp::HOVER, format!("hover:{PATH}:1:18")),
+    ] {
+        desk.run(command, at(1, 18)?);
+        assert!(desk.row(&id).is_some(), "{command:?} made no row {id}");
+    }
+    assert_eq!(
+        desk.host.code_asks.last().map(String::as_str),
+        Some("hover 1:18 src/café.rs")
+    );
+    let row = desk.row(&format!("def:{PATH}:1:18")).ok_or("gone")?;
+    assert_eq!(
+        (row.words("path"), row.words("line")),
+        (Some("src/other.rs"), Some("7"))
+    );
+    Ok(())
+}
+
+/// Dies with references that never come because the pointer crossed a warning on its way.
+#[test]
+fn looking_at_a_warning_does_not_lose_the_references_waited_for() -> Check {
+    let mut desk = Desk::open(|_| {});
+    desk.run(lsp::REFERENCES, at(1, 18)?);
+    desk.run(lsp::HOVER, at(1, 5)?);
+    desk.run(lsp::FIXES, at(1, 5)?);
+    assert_eq!(
+        desk.host
+            .code_asks
+            .iter()
+            .filter(|ask| ask.starts_with("codeActions"))
+            .count(),
+        0
+    );
+    let cancels = desk.sent.iter().filter(|sent| *sent == "_yi/lsp_cancel");
+    assert_eq!(cancels.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn references_say_when_there_are_none_and_how_many_were_left_out() -> Check {
+    let mut desk = Desk::open(|host| {
+        host.finds.insert("references", json!([]));
+    });
+    let said = format!("ref:{PATH}:1:18:said");
+    desk.run(lsp::REFERENCES, at(1, 18)?);
+    let words = desk.row(&said).and_then(|row| row.words("said"));
+    assert_eq!(words, Some("No references found."));
+    let place = json!({"path": "src/other.rs", "at": span(7, 5, 6), "text": "b"});
+    let many = json!({"items": [place], "total": 731});
+    desk.host.finds.insert("references", many);
+    desk.run(lsp::REFERENCES, at(1, 18)?);
+    let words = desk.row(&said).and_then(|row| row.words("said"));
+    assert_eq!(words, Some("[…] 1 of 731 references shown (limit 1)"));
+    Ok(())
+}
+
+#[test]
+fn a_server_of_the_list_is_restarted_by_name_and_the_list_asked_again() -> Check {
+    let mut desk = Desk::open(|host| {
+        host.finds.insert("restart", json!([]));
+    });
+    let server = Address::new(Kind::LanguageServer, "server:rust-analyzer")?;
+    desk.host.code_asks.clear();
+    desk.run(lsp::RESTART, server);
+    assert_eq!(desk.host.code_asks, ["restart", "servers"]);
+    Ok(())
+}
+
+/// Dies with an app that asks an older Yi the same thing once a second for ever.
+#[test]
+fn a_host_without_the_verb_is_told_of_once_and_left_alone() -> Check {
+    let mut desk = Desk::open(|host| host.finds.clear());
+    assert!(!desk.host.code_asks.is_empty(), "it is asked at first");
+    let refused = |id: u64| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}});
+    for id in 1..20 {
+        desk.tell(Msg::Wire(WireEvent::Line(refused(id).to_string())));
+    }
+    desk.host.code_asks.clear();
+    desk.pass(5_000);
+    assert_eq!(desk.host.code_asks, [""; 0], "it is not asked again");
+    let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
+    let note = "Yi on this computer is older than this app: update it there for code help";
+    assert_eq!(help.note(), Some(note));
+    let status = desk
+        .model
+        .tables
+        .get(LSP)
+        .map(crate::feed::Table::status)
+        .cloned();
+    assert_eq!(status, Some(FeedStatus::Error(note.to_owned())));
+    Ok(())
+}
+
+#[test]
+fn the_most_files_kept_forget_the_one_looked_at_longest_ago() {
+    let mut desk = Desk::open(|_| {});
+    for nth in 1..KEPT {
+        let id = DraftId {
+            path: format!("/work/{nth}.rs"),
+            ..desk.id.clone()
+        };
+        desk.tell(Msg::Lang(LangMsg::Act(id, LangAct::Look(String::new()))));
+    }
+    assert!(
+        desk.model.wire.langs.get(&desk.id).is_some(),
+        "sixteen are kept"
+    );
+    let id = DraftId {
+        path: "/work/one-more.rs".to_owned(),
+        ..desk.id.clone()
+    };
+    desk.tell(Msg::Lang(LangMsg::Act(id, LangAct::Look(String::new()))));
+    assert!(desk.model.wire.langs.get(&desk.id).is_none());
+}

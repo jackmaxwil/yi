@@ -6,7 +6,6 @@ use serde_json::Value;
 use crate::address::uri::Address;
 use crate::command::table::{Command, Route};
 use crate::command::tools::{container, lsp, plugin};
-use crate::feed::LSP;
 use crate::grid::windows::Windows;
 use crate::ids::{CommandId, PaneId};
 use crate::kind::Kind;
@@ -197,6 +196,14 @@ pub const TOP: &[Item] = &[
 pub const SELECTION: &[Item] = &[
     plain(COPY_SELECTION, "Copy", Icon::File),
     plain(PASTE, "Paste", Icon::File),
+];
+
+/// What language help adds to a line's own rows, where a server helps with its file.
+pub const HELP: &[Item] = &[
+    plain(lsp::EXPLAIN, "Show what it is", Icon::Eye),
+    plain(lsp::DEFINITION, "Go to definition", Icon::File),
+    plain(lsp::RENAME, "Rename…", Icon::Edit),
+    plain(lsp::QUICK_FIX, "Quick fix…", Icon::Check),
 ];
 
 pub const ENDS: &[&[Item]] = &[
@@ -516,7 +523,7 @@ pub const COMMANDS: &[Command] = &[
     aimed(PROBLEM_OPEN, "Open the Problem's Line", &[Kind::Problem]),
     aimed(PROBLEM_FIX, "Quick Fix", &[Kind::Problem]),
     Command {
-        route: Route::Source(LSP),
+        route: Route::Wire,
         ..aimed(
             lsp::RESTART,
             "Restart Language Server",

@@ -37,19 +37,19 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
 }
 
 /// A window on the file, the server that answers it, and the clock its poll reads.
-struct Desk {
-    rt: Runtime<Win>,
-    host: Host,
+pub(in crate::code_view) struct Desk {
+    pub rt: Runtime<Win>,
+    pub host: Host,
     asks: Rc<RefCell<Vec<Effect>>>,
     now: u64,
 }
 
 impl Desk {
-    fn open(change: impl FnOnce(&mut Hub, &mut Host)) -> Result<Desk, Box<dyn Error>> {
+    pub fn open(change: impl FnOnce(&mut Hub, &mut Host)) -> Result<Desk, Box<dyn Error>> {
         Self::sized((700.0, 460.0), change)
     }
 
-    fn sized(
+    pub fn sized(
         size: (f32, f32),
         change: impl FnOnce(&mut Hub, &mut Host),
     ) -> Result<Desk, Box<dyn Error>> {
@@ -77,11 +77,15 @@ impl Desk {
     }
 
     /// Lets `ms` go by, polling and answering as the app and its server do.
-    fn pass(&mut self, ms: u64) -> Check {
+    pub fn pass(&mut self, ms: u64) -> Check {
         for _ in 0..ms.div_ceil(16) {
             self.now += 16;
             let now = Millis(self.now);
-            self.rt.update(move |win, tx| _ = follow(win, tx, now));
+            self.rt.update(move |win, tx| {
+                yd_ui::code::state::tick(win, tx);
+                crate::lsp::marks::follow(win, tx);
+                follow(win, tx, now);
+            });
             self.rt.frame(0.016);
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
             if !asked.is_empty() {
@@ -92,48 +96,48 @@ impl Desk {
         Ok(())
     }
 
-    fn tap(&mut self, key: &str) -> Check {
+    pub fn tap(&mut self, key: &str) -> Check {
         tap(&mut self.rt, key, |rt| _ = rt.frame(0.016))?;
         self.pass(100)
     }
 
-    fn press_at(&mut self, x: f32, y: f32) -> Check {
+    pub fn press_at(&mut self, x: f32, y: f32) -> Check {
         self.rt.pointer_move(x, y);
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.pass(100)
     }
 
-    fn typed(&mut self, words: &str) {
+    pub fn typed(&mut self, words: &str) {
         for c in words.chars() {
             press(&mut self.rt, Key::Text(c.to_string()), false);
         }
     }
 
-    fn rect(&self, key: &str) -> Option<[f32; 4]> {
+    pub fn rect(&self, key: &str) -> Option<[f32; 4]> {
         let all = self.rt.elements();
         let mut live = all.iter().filter(|e| !e.exiting);
         Some(live.find(|e| e.key.as_deref() == Some(key))?.rect)
     }
 
-    fn says(&self, words: &str) -> bool {
+    pub fn says(&self, words: &str) -> bool {
         let all = self.rt.elements();
         let mut live = all.iter().filter(|e| !e.exiting);
         live.any(|e| e.text.as_deref().is_some_and(|text| text.contains(words)))
     }
 
-    fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         let edit = self.rt.state.edits.get(&text_of(SCENE_PANE));
         edit.map_or("", |edit| &edit.text)
     }
 
     /// Presses the end of line `n` and waits for the editor.
-    fn press_line(&mut self, n: u32) -> Check {
+    pub fn press_line(&mut self, n: u32) -> Check {
         let [x, y, w, h] = self.rect(&format!("code-0.L{n}")).ok_or("no line")?;
         self.press_at(x + w.min(600.0) - 5.0, y + h / 2.0)
     }
 
-    fn yi_writes(&mut self, text: &str) -> Check {
+    pub fn yi_writes(&mut self, text: &str) -> Check {
         let hub = self.rt.state.hub.clone();
         self.host.yi_writes(&mut hub.try_borrow_mut()?.model, text);
         self.pass(100)

@@ -1,0 +1,124 @@
+//! Language help over the file being typed into, from the answers of a stand-in server.
+
+use yd_core::feed::{FILES, FeedEvent};
+use yd_core::ids::Millis;
+use yd_core::msg::{Msg, step};
+use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::DraftMsg;
+use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::reduce::langs::{Ask, LangAct, LangMsg};
+use yd_core::row::Row;
+use yd_ui::pane::{SCENE_PANE, Scene, Stage};
+use yd_ui::theme::scale::phone;
+use yd_ui::win::Hub;
+
+use super::super::edit::scenes::{opened, shown_file};
+use super::super::pane::scenes::FILE;
+use super::{Fill, Shows};
+
+/// The file: `é` is two bytes, and the crab two of the units a server counts in.
+const TEXT: &str = "// Pago único 🦀 café\npub struct Bucket { left: u32 }\n\nimpl Bucket {\n    \
+    pub fn take(&mut self, n: u32) -> bool {\n        self.left = self.left.saturating_sub(n);\n        \
+    self.left > 0\n    }\n}\n\nfn upload(bucket: &mut Bucket) -> bool {\n    let néw = 3;\n    bucket.take(néw)\n}\n";
+
+pub(in crate::code_view) const SCENES: &[Scene; 6] = &[
+    scene("code/carded", |hub| {
+        warned(hub);
+        shows(hub, |shows| shows.card = at("saturating_sub"));
+    }),
+    scene("code/renaming", |hub| {
+        warned(hub);
+        shows(hub, |shows| shows.fill = at("néw)").map(Fill::Rename));
+    }),
+    scene("code/outlined", outlined),
+    scene("code/trust", trust),
+    scene("code/outlined-phone", |hub| on_phone(hub, outlined)),
+    scene("code/trust-phone", |hub| on_phone(hub, trust)),
+];
+
+const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
+    Scene {
+        name,
+        stage: Stage::Pane(PaneKind::Code),
+        setup,
+    }
+}
+
+fn on_phone(hub: &mut Hub, setup: fn(&mut Hub)) {
+    setup(hub);
+    hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// The first byte of the last `word` in [`TEXT`].
+fn at(word: &str) -> Option<usize> {
+    TEXT.rfind(word)
+}
+
+fn shows(hub: &mut Hub, change: impl FnOnce(&mut Shows)) {
+    if let Some(shows) = hub.panes.get_mut::<Shows>(Some(SCENE_PANE)) {
+        change(shows);
+    }
+}
+
+fn acts(hub: &mut Hub, act: LangAct) {
+    step(&mut hub.model, Msg::Lang(LangMsg::Act(shown_file(), act)));
+}
+
+/// Lets a second go by, the server answering what is asked meanwhile.
+fn answered(hub: &mut Hub, host: &mut Host) {
+    let began = hub.model.wire.langs.now.max(hub.model.now).0;
+    for later in [200, 400, 600, 800, 1_000] {
+        let now = Millis(began.saturating_add(later));
+        let mut effects = step(&mut hub.model, Msg::Draft(DraftMsg::Now(now)));
+        effects.extend(step(&mut hub.model, Msg::Lang(LangMsg::Now(now))));
+        host.answer(&mut hub.model, effects);
+    }
+}
+
+fn shown(hub: &mut Hub, says: &str) -> Host {
+    let mut host = opened(hub, TEXT);
+    let row = Row::new(format!("file:{FILE}")).text("text", TEXT);
+    step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
+    host.find("diagnostics", says);
+    host.find("hints", says);
+    acts(hub, LangAct::Look(TEXT.to_owned()));
+    answered(hub, &mut host);
+    host
+}
+
+fn warned(hub: &mut Hub) {
+    let mut host = shown(hub, "[]");
+    let row = r#"{"at":{"line":6,"col":31,"endLine":6,"endCol":45},"text":"the count can go no lower than zero","kind":"warning"}"#;
+    host.find("diagnostics", &format!("[{row}]"));
+    host.find(
+        "hover",
+        r#"[{"text":"```rust\ncore::num\n```\n```rust\npub const fn saturating_sub(self, rhs: u32) -> u32\n```\nSubtracts, and stops at zero."}]"#,
+    );
+    acts(hub, LangAct::Look(TEXT.to_owned()));
+    let ask = at("saturating_sub").unwrap_or_default();
+    acts(hub, LangAct::Ask(Ask::Hover, ask));
+    answered(hub, &mut host);
+}
+
+fn outlined(hub: &mut Hub) {
+    let mut host = shown(hub, "[]");
+    let rows = [
+        ("Bucket", "struct", 2, 0),
+        ("impl Bucket", "object", 4, 0),
+        ("take", "method", 5, 1),
+        ("upload", "function", 11, 0),
+    ];
+    let rows = rows.map(|(name, kind, line, deep)| {
+        let place = format!(r#"{{"line":{line},"col":1,"endLine":{line},"endCol":2}}"#);
+        format!(
+            r#"{{"text":"{name}","kind":"{kind}","path":"{FILE}","at":{place},"depth":{deep}}}"#
+        )
+    });
+    host.find("outline", &format!("[{}]", rows.join(",")));
+    acts(hub, LangAct::Ask(Ask::Outline, 0));
+    answered(hub, &mut host);
+}
+
+fn trust(hub: &mut Hub) {
+    shown(hub, r#"{"items":[],"trust":"unasked"}"#);
+}

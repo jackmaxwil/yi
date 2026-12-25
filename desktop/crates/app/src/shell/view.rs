@@ -141,6 +141,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::settings::pane::pane_word(win, tx, command, target)
         || yd_panes::starts::carry(win, tx, command, show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
+        || yd_panes::code_view::help::carry(win, tx, command, target)
         || yd_panes::agents::pane::carry(win, tx, command, target)
         || yd_panes::chat::pane::child::carry(win, tx, command, target)
         || yd_panes::chat::pane::moves::carry(win, tx, command, target)

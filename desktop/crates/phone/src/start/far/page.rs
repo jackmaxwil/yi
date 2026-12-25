@@ -11,8 +11,9 @@ use yd_core::ids::ThreadId;
 use yd_core::inbox::{Closed, FeedTx};
 use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::{MAX_HTML, PAGE, PAGE_CLOSE, PAGE_INPUT, PAGE_OPEN};
-use yd_sources::browser::{KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, serve};
-use yd_sources::lsp::protocol::path_of;
+use yd_sources::browser::{
+    KeyInput, KeyKind, Missing, MouseInput, MouseKind, Page, Update, path_of, serve,
+};
 use yd_ui::screen::surface::Screen;
 use yi_types::acp_page::PageAnswer;
 
@@ -355,25 +356,21 @@ pub(super) mod tests {
                         let hello = json!({"protocolVersion": 2, "info": {"version": "test"}});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": hello})]
                     }
-                    // Desktop has put no debugger set yet, then puts one.
-                    Some(FEED_GET) if params["feed"] == "debugger" => {
-                        let put = json!({"feed": "debugger", "rows": []});
+                    // Desktop has put no debugger set yet; then it puts one, cut; then a newer,
+                    // empty one.
+                    Some(FEED_GET) => {
+                        let frame = Row::new("frame:0").text("name", "main");
+                        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
+                        let set = json!({"feed": params["feed"], "rows": [frame], "cut": cut});
+                        let other = json!({"feed": "plugins", "rows": [frame]});
+                        let newer = json!({"feed": params["feed"], "rows": []});
+                        let put =
+                            |set: Value| json!({"jsonrpc": "2.0", "method": FEED, "params": set});
                         vec![
                             json!({"jsonrpc": "2.0", "id": id, "result": null}),
-                            json!({"jsonrpc": "2.0", "method": FEED, "params": put}),
-                        ]
-                    }
-                    // Desktop's language servers, the set cut; then a newer, empty set.
-                    Some(FEED_GET) => {
-                        let server = Row::new("server:rust").text("name", "rust-analyzer");
-                        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
-                        let set = json!({"feed": params["feed"], "rows": [server], "cut": cut});
-                        let other = json!({"feed": "plugins", "rows": [server]});
-                        let newer = json!({"feed": params["feed"], "rows": []});
-                        vec![
-                            json!({"jsonrpc": "2.0", "id": id, "result": set}),
-                            json!({"jsonrpc": "2.0", "method": FEED, "params": other}),
-                            json!({"jsonrpc": "2.0", "method": FEED, "params": newer}),
+                            put(set),
+                            put(other),
+                            put(newer),
                         ]
                     }
                     Some(PAGE_OPEN) if params["url"] == "https://old.example/" => {

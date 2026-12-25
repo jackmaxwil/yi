@@ -107,13 +107,12 @@ fn every_scene_has_a_slot_and_draws_something() -> Check {
 /// A pane and its source never name each other: they meet at the feed's name.
 #[test]
 fn every_list_pane_has_a_source_for_its_feed() {
-    use yd_panes::{assets, containers, daemons, lsp, vms};
+    use yd_panes::{assets, containers, daemons, vms};
     let feeds = [
         assets::pane::FEED,
         containers::pane::FEED,
         vms::pane::FEED,
         daemons::pane::FEED,
-        lsp::pane::FEED,
     ];
     for feed in feeds {
         let found = yd_sources::registry::find(feed).map(|def| def.id);

@@ -6,6 +6,7 @@ pub mod approvals;
 pub mod cells;
 pub mod drafts;
 pub mod jobs;
+pub mod langs;
 pub mod orb;
 pub mod pointed;
 pub mod said;

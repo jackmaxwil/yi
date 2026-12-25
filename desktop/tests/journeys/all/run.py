@@ -2,9 +2,9 @@
 """The wider journeys: every pane, a watched turn, code tools, a server that goes and returns.
 
 Usage: run.py [NAME ...] (default: every tests/journeys/all/fixtures/*.json). Built on the daily runner:
-a journey is its `seed`, `worker`, `empty`, `serve` and `runs`, and a run adds `size` (the
-window, "WxH"), `shims` (programs written into a folder put first on the app's PATH, each a
-shell body), `toolchain` (true: the real Rust toolchain is read, `RUSTUP_HOME` passed through), `nudge` (where
+a journey is its `seed`, `worker`, `empty`, `serve`, `shims` (programs written into a folder put
+first on the server's PATH, each a shell body), `toolchain` (true: the server reads the real Rust
+toolchain, `RUSTUP_HOME` passed through) and `runs`, and a run adds `size` (the window, "WxH"), `nudge` (where
 the pointer goes just before the end, [5, 745] unless set: a
 rest it must not end, such as a hover card's) and `server` (what the runner does to the server while the app runs: a list of
 {"after": <state>, "do": "stop" | "start"}, the state one of "connected" or "stopped" or
@@ -91,8 +91,9 @@ def until(what, test, timeout=STATE_WAIT):
 class Rig:
     """The server of one journey, which the journey may stop and start again."""
 
-    def __init__(self, work, home, sock, flags, started):
+    def __init__(self, work, home, sock, flags, started, env):
         self.work, self.home, self.sock, self.flags, self.started = work, home, sock, flags, started
+        self.env = env
         self.server = None
 
     def start(self):
@@ -103,7 +104,7 @@ class Rig:
         yi = shutil.which("yi")
         self.server = self.started.popen(
             [yi, "serve", "--socket", str(self.sock), "--model", "faux/faux-1"] + self.flags,
-            env=harness.environment(self.home), stdout=log, stderr=subprocess.STDOUT, cwd=self.work)
+            env=self.env, stdout=log, stderr=subprocess.STDOUT, cwd=self.work)
         until("the socket", lambda: self.sock.exists() or self.server.poll() is not None)
         if self.server.poll() is not None:
             raise RuntimeError(f"yi serve gave no socket; see {self.work / 'serve.log'}")
@@ -120,7 +121,7 @@ class Rig:
 
 def shim_env(work, home, shims, toolchain=False):
     env = harness.environment(home)
-    # A run that uses the real Rust toolchain reads it where it is installed; it writes nothing.
+    # A journey that uses the real Rust toolchain reads it where it is installed; it writes nothing.
     if toolchain:
         real = Path(os.path.expanduser("~"))
         env["RUSTUP_HOME"] = os.environ.get("RUSTUP_HOME", str(real / ".rustup"))
@@ -129,7 +130,7 @@ def shim_env(work, home, shims, toolchain=False):
         folder.mkdir(exist_ok=True)
         for name, body in shims.items():
             path = folder / name
-            path.write_text("#!/bin/sh\n" + body.replace("{ROOT}", str(ROOT)) + "\n")
+            path.write_text("#!/bin/sh\n" + body.replace("{ROOT}", str(ROOT.parent)) + "\n")
             path.chmod(0o755)
         env["PATH"] = f"{folder}:{env['PATH']}"
     return env
@@ -196,7 +197,7 @@ def launch(work, home, rig, run, n, started, folder):
     if run.get("size"):
         argv += ["--size", run["size"]]
     log = open(work / f"app{n}.log", "w")
-    app = started.popen(argv, env=shim_env(work, home, run.get("shims"), run.get("toolchain", False)), cwd=work,
+    app = started.popen(argv, env=harness.environment(home), cwd=work,
                         stdout=log, stderr=subprocess.STDOUT)
     problems = []
     try:
@@ -231,7 +232,8 @@ def run(name):
         subprocess.run(git + ["add", path], check=True)
         subprocess.run(git + ["commit", "-qm", f"Add {path}"], check=True)
     started = Started()
-    rig = Rig(work, home, home / "yi.sock", journey.get("serve", ["--confirm"]), started)
+    env = shim_env(work, home, journey.get("shims"), journey.get("toolchain", False))
+    rig = Rig(work, home, home / "yi.sock", journey.get("serve", ["--confirm"]), started, env)
     problems = []
     try:
         rig.start()

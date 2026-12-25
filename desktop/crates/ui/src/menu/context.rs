@@ -14,7 +14,7 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, ASK, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
+    self, ASK, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, HELP, Hint, Icon as Named, Item, PASTE,
     SELECTION, TOP, items, turn_of,
 };
 use yd_core::command::table::keycap;
@@ -291,12 +291,15 @@ fn edits(hub: &Hub, open: &Open) -> Vec<&'static Item> {
 fn middle(hub: &Hub, open: &Open) -> Vec<&'static Item> {
     let address = &open.thing.address;
     let offered = |item: &&Item| aimed::offered(hub, item.command, address);
-    items(open.thing.kind()).iter().filter(offered).collect()
+    let help = open.thing.kind() == Kind::Lines && hub.model.wire.langs.helps(address.id());
+    let help = HELP.iter().filter(|_| help);
+    let own = items(open.thing.kind()).iter().chain(help);
+    own.filter(offered).collect()
 }
 
 /// The words of the item that runs `command`, on any kind's menu.
 fn items_titled(command: CommandId) -> Option<&'static str> {
-    let all = TOP.iter().chain(ENDS.iter().copied().flatten());
+    let all = TOP.iter().chain(HELP).chain(ENDS.iter().copied().flatten());
     let kinds = Kind::ALL.iter().flat_map(|kind| items(*kind).iter());
     let item = all.chain(kinds).find(|item| item.command == command)?;
     Some(item.label)

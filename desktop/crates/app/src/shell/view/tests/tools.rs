@@ -15,6 +15,7 @@ use yd_core::findings::view::{Scope, findings};
 use yd_core::ids::ThreadId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::stand_in::code_ask;
 use yd_core::row::{Dot, Row, Rows, Value};
 use yd_panes::code_view::refs;
 use yd_panes::debugger::desc::WATCH_VARIABLE;
@@ -30,13 +31,28 @@ use crate::start::{self, Files};
 const FILE: &str = "src/middleware/rate_limit.rs";
 const UNLIMITED: &str = "Limit is keyed by user id only, anonymous uploads are unlimited";
 
-/// What a window asked of its sources, as `<feed> <command> <target> <text>`.
+/// Connects the window's threads, each in a folder of its own, so their files can be asked about.
+pub(super) fn linked(model: &mut yd_core::model::Model) {
+    for thread in model.wire.threads.values_mut() {
+        (thread.cwd, thread.workdir) = ("/repo".to_owned(), None);
+    }
+    model.wire.link = yd_core::reduce::state::Link::Up {
+        server: "1".to_owned(),
+        since: yd_core::ids::Millis(1),
+        latency: None,
+    };
+}
+
+/// What a window asked of its sources, as `<feed> <command> <target> <text>`, and of its files'
+/// language servers, as [`code_ask`] writes them.
 type Asked = Rc<RefCell<Vec<String>>>;
 
 fn asked(runtime: &Runtime<Win>) -> Result<Asked, Box<dyn Error>> {
     let asks = Asked::default();
     let log = Rc::clone(&asks);
-    runtime.state.hub.try_borrow_mut()?.set_sink(move |effect| {
+    let mut hub = runtime.state.hub.try_borrow_mut()?;
+    hub.set_sink(move |effect| {
+        log.borrow_mut().extend(code_ask(&effect));
         if let Effect::Source(feed, SourceCmd::Run(run)) = effect {
             let at = match &run.target {
                 Target::Thing(at) => at.to_string(),
@@ -47,14 +63,18 @@ fn asked(runtime: &Runtime<Win>) -> Result<Asked, Box<dyn Error>> {
             log.borrow_mut().push(said.trim_end().to_owned());
         }
     });
+    drop(hub);
     Ok(asks)
 }
 
 /// The scene `name` at rest, with every ask of a source the window makes from here on.
 fn tooled(name: &str) -> Result<(Runtime<Win>, Asked), Box<dyn Error>> {
     let mut runtime = unframed(name)?;
+    linked(&mut runtime.state.hub.try_borrow_mut()?.model);
     rest(&mut runtime);
     let asks = asked(&runtime)?;
+    // The poll tells language help the text of the files on screen.
+    rest(&mut runtime);
     Ok((runtime, asks))
 }
 
@@ -189,12 +209,23 @@ fn the_hub_is_reached_from_the_list_and_a_suggestion_accepted_there_is_kept_on_d
 
 #[test]
 fn a_problem_is_a_squiggle_and_resting_on_its_name_asks_for_and_shows_the_card() -> Check {
-    let (mut runtime, asks) = tooled("code/mockup")?;
-    assert_eq!(painted(&runtime, KIND_SEGMENT, "code-0.L20")?.len(), 0);
+    let (mut runtime, asks) = tooled("shell/everything")?;
+    // The pane under the file's would lie over a card's links.
+    let shown = runtime.elements();
+    let mut keys = shown.iter().filter_map(|e| e.key.as_deref());
+    let under = keys.find(|key| key.starts_with("chat-") && key.ends_with(".pane-close"));
+    let under = under.ok_or("no chat pane")?.to_owned();
+    tap(&mut runtime, &under)?;
+    let pane = code(&runtime);
+    let (surface, line) = (pane.clone(), LineNo::try_from(20)?);
+    runtime.update(move |_, tx| reveal(tx, &surface, line));
+    rest(&mut runtime);
+    let line = format!("{pane}.L20");
+    assert_eq!(painted(&runtime, KIND_SEGMENT, &line)?.len(), 0);
     fed(&mut runtime, LSP, warned());
-    let wave = painted(&runtime, KIND_SEGMENT, "code-0.L20")?;
+    let wave = painted(&runtime, KIND_SEGMENT, &line)?;
     assert!(!wave.is_empty(), "the warning is drawn under line 20");
-    let head = row_text(&runtime.elements(), "code-0.breadcrumb")?;
+    let head = row_text(&runtime.elements(), &format!("{pane}.breadcrumb"))?;
     assert!(head.ends_with("rust-analyzer"), "the file's server: {head}");
 
     let on_name = glyph(&runtime, 20, 17)?;
@@ -202,29 +233,39 @@ fn a_problem_is_a_squiggle_and_resting_on_its_name_asks_for_and_shows_the_card()
     for _ in 0..40 {
         runtime.frame(1.0 / 60.0);
     }
-    let hover = format!("lsp lsp.hover yi://lines/{FILE}#L20:C30");
+    let hover = format!("hover 20:30 {FILE}");
     assert!(asks.borrow().contains(&hover), "{:?}", asks.borrow());
     let said = "The instant the bucket fills again.";
     let told = Row::new(format!("hover:{FILE}:20:30")).text("text", said);
     fed(&mut runtime, LSP, vec![told]);
-    let card = row_text(&runtime.elements(), "code-0.hover")?;
+    let card = row_text(&runtime.elements(), &format!("{pane}.hover"))?;
     assert!(card.contains(said), "{card}");
     assert!(card.contains("can panic if the clock steps back"), "{card}");
 
-    assert!(!live(&runtime, "code-0.fix-bar"), "no fix is on offer yet");
+    let lines = super::sent(&runtime)?;
+    tap(&mut runtime, &format!("{pane}.hover.link-definition"))?;
+    rest(&mut runtime);
+
+    assert!(
+        !live(&runtime, &format!("{pane}.fix-bar")),
+        "no fix is on offer yet"
+    );
     let fix = Row::new(format!("fix:{FILE}:20:0")).text("title", "Use saturating_duration_since");
     fed(&mut runtime, LSP, vec![fix]);
-    tap(&mut runtime, "code-0.fix-bar.apply")?;
-    let apply = format!("lsp lsp.apply-fix yi://problem/fix:{FILE}:20:0");
-    assert!(asks.borrow().contains(&apply), "{:?}", asks.borrow());
+    let fix = format!("{pane}.fix-bar.apply");
+    assert!(live(&runtime, &fix), "it is offered once it is known");
 
-    runtime.pointer_move(on_name.0, on_name.1);
+    let lines = lines.borrow().clone();
+    let ask = lines.iter().find(|line| line.contains("\"definition\""));
+    let ask = ask.ok_or_else(|| format!("the link asked nothing: {lines:?}"))?;
+    let (_, id) = ask.split_once(r#""id":"#).ok_or("an ask with no id")?;
+    let id = id.split([',', '}']).next().unwrap_or_default();
+    let place = r#"{"path":"src/routes/upload.rs","at":{"line":9,"col":1,"endLine":9,"endCol":4}}"#;
+    let answer = format!(
+        r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":{id},"result":{{"operation":"definition","state":"ready","items":[{place}]}}}}}}"#
+    );
+    feed(&mut runtime, &answer, 0, 1);
     rest(&mut runtime);
-    tap(&mut runtime, "code-0.hover.link-definition")?;
-    let place = Row::new(format!("def:{FILE}:20:30"))
-        .text("path", "src/routes/upload.rs")
-        .text("line", "9");
-    fed(&mut runtime, LSP, vec![place]);
     let hub = runtime.state.hub.try_borrow()?;
     let open = hub.model.tables.get(OPEN_FILES).ok_or("no open files")?;
     let front = (0..open.len()).filter_map(|at| open.get(at));
@@ -250,7 +291,7 @@ fn a_command_press_on_a_name_lists_its_references_and_attach_all_fills_the_tray(
     held(&mut runtime, true);
     press_at(&mut runtime, on_take);
     held(&mut runtime, false);
-    let ask = format!("lsp lsp.references yi://lines/{FILE}#L13:C12");
+    let ask = format!("references 13:12 {FILE}");
     assert!(asks.borrow().contains(&ask), "{:?}", asks.borrow());
     assert!(
         live(&runtime, &format!("{pane}.refs.head")),
@@ -274,7 +315,7 @@ fn a_command_press_on_a_name_lists_its_references_and_attach_all_fills_the_tray(
         let find = Run::new(REFERENCES).on(Target::Thing(line.clone()));
         command_box::run(win, tx, find);
     });
-    let ask = format!("lsp lsp.references yi://lines/{FILE}#L12:C6");
+    let ask = format!("references 12:6 {FILE}");
     assert!(asks.borrow().contains(&ask), "{:?}", asks.borrow());
     Ok(())
 }
@@ -370,7 +411,7 @@ fn a_problems_rows_ask_for_its_fix_open_its_line_and_show_its_finding() -> Check
         command_box::run(win, tx, settings);
     });
     rest(&mut runtime);
-    let fixes = format!("lsp lsp.fixes yi://lines/{FILE}#L20:C25");
+    let fixes = format!("codeActions 20:25 {FILE}");
     assert!(asks.borrow().contains(&fixes), "{:?}", asks.borrow());
     assert!(docked(&runtime, PaneKind::Findings)?, "its finding's pane");
     assert!(docked(&runtime, PaneKind::Settings)?, "the settings");

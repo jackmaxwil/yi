@@ -9,7 +9,7 @@ use rune::{
 };
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::feed::{CHANGES, FILES, LSP, SourceCmd};
+use yd_core::feed::{CHANGES, FILES, SourceCmd};
 use yd_core::grid::step::GridMsg;
 use yd_core::grid::windows::{Frame, Window, Windows};
 use yd_core::ids::{PaneId, ThreadId, WindowId};
@@ -679,11 +679,16 @@ pub fn front(win: &mut Win, focused: bool, _: &mut Tx) {
     }
     returned(win);
     let folder = win.hub.try_borrow().ok().and_then(|hub| {
-        let folder = shown::works_in(&hub, shown::thread(&hub, win.window)?);
-        (!folder.is_empty()).then(|| PathBuf::from(folder))
+        let thread = shown::thread(&hub, win.window)?;
+        let helped = (thread.id.clone(), shown::panes_in(&hub, thread).to_owned());
+        let folder = shown::works_in(&hub, thread);
+        (!folder.is_empty()).then(|| (PathBuf::from(folder), helped))
     });
-    let Some(folder) = folder else { return };
-    for feed in [FILES, CHANGES, LSP] {
+    let Some((folder, (thread, files))) = folder else {
+        return;
+    };
+    shown::help_in(win, thread, &files);
+    for feed in [FILES, CHANGES] {
         dispatch(win, Msg::Source(feed, SourceCmd::Root(folder.clone())));
     }
 }

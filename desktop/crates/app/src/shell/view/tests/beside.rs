@@ -2,12 +2,12 @@
 //! ⌥⌘-click a window of its own, and each code pane goes on showing its own file.
 
 use rune::PhysicalInput;
-use yd_core::command::tools::lsp::REFERENCES;
-use yd_core::feed::{FILES, FeedEvent, LSP, OPEN_FILES, SourceCmd};
+use yd_core::feed::{FILES, FeedEvent, OPEN_FILES, SourceCmd};
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::stand_in::code_ask;
 use yd_core::row::{Row, Rows};
 use yd_panes::code_view::pane::thing_at;
 use yd_panes::code_view::refs;
@@ -125,7 +125,9 @@ fn picked(runtime: &Runtime<Win>, pane: PaneId) -> Result<Option<String>, Box<dy
     ignore = "a ⌘ click reads ⌘ as Ctrl off the Mac, where the shortcut table reads it as the logo key"
 )]
 fn a_command_click_opens_the_file_beside_and_each_pane_shows_its_own() -> Check {
-    let mut runtime = settled("shell/everything")?;
+    let mut runtime = unframed("shell/everything")?;
+    super::tools::linked(&mut runtime.state.hub.try_borrow_mut()?.model);
+    rest(&mut runtime);
     let asked = effects(&runtime)?;
     let viewer = one(&runtime, PaneKind::Code)?;
     let (was, open) = (crumb(&runtime, viewer)?, tabs(&runtime)?);
@@ -166,21 +168,9 @@ fn a_command_click_opens_the_file_beside_and_each_pane_shows_its_own() -> Check 
             }),
         );
     });
-    let of_file = |effect: &Effect| match effect {
-        Effect::Source(LSP, SourceCmd::Run(run)) if run.command == REFERENCES => {
-            match &run.target {
-                Target::Thing(address) => Some(address.id().to_owned()),
-                Target::App | Target::Pane(_) => None,
-            }
-        }
-        _ => None,
-    };
-    let about_file: Vec<String> = asked.borrow().iter().filter_map(of_file).collect();
-    assert_eq!(
-        about_file,
-        ["src/main.rs"],
-        "the references of its own file"
-    );
+    let own: Vec<String> = asked.borrow().iter().filter_map(code_ask).collect();
+    let want = "references 1:4 src/main.rs".to_owned();
+    assert!(own.contains(&want), "its own file's: {own:?}");
     tap(&mut runtime, SESSIONS)?;
     assert_eq!(crumb(&runtime, viewer)?, "src/routes/sessions.rs");
     assert_eq!(crumb(&runtime, pinned)?, "src/main.rs", "its own file");

@@ -22,6 +22,10 @@ fn root(win: &Win, _: &mut Cx<Win>) -> El {
         pane: PaneId(0),
         typed: |_, _, _| {},
         keys: |_, _, _, _| false,
+        point: |_, _, _, _| {},
+        follow: |_, _, _, _| false,
+        menu: |_, _| Vec::new(),
+        pick: |_, _, _, _, _| {},
     };
     editor(tokens, "e", FIELD, edit, Lang::RUST, Over::default(), hears)
 }

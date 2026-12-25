@@ -10,7 +10,7 @@ use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::{thing::Thing, uri::Address};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::command::{by_kind, run::shown_path, tools::lsp};
-use yd_core::feed::{FILES, FeedEvent, FeedStatus, LSP, Table};
+use yd_core::feed::{FILES, FeedEvent, LSP, Table};
 use yd_core::ids::{CommandId, PaneId, RowId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
@@ -34,7 +34,6 @@ const PANEL: &str = "references";
 /// The list scrolls inside itself past this height: the record's 176 less header and padding.
 const LIST_MAX: f32 = 153.0;
 const WAITING: &str = "Looking for references…";
-const NOTHING: &str = "No references came back for this name.";
 const BOLD: TextStyle = TextStyle {
     weight: SEMIBOLD,
     ..CODE_LINE
@@ -55,10 +54,6 @@ struct Asked {
     col: usize,
     name: String,
     cursor: Option<usize>,
-    /// How many questions the servers had answered when this one went out, and the feed's
-    /// version then: a status it already had is an older question's.
-    served: u64,
-    stamp: u64,
     note: Option<String>,
 }
 
@@ -91,33 +86,14 @@ fn reference(row: &Row) -> Option<Reference> {
     })
 }
 
-fn servers(table: &Table) -> impl Iterator<Item = &str> {
-    let rows = rows_of(table).filter(|row| row.id.as_str().starts_with("server:"));
-    rows.filter_map(|row| row.words("status"))
-}
-
-/// Questions the servers say they answered, `answered 3 requests`: an empty answer counts.
-fn served(table: &Table) -> u64 {
-    let count = |said: &str| {
-        let (_, after) = said.split_once("answered ")?;
-        after.split(' ').next()?.parse::<u64>().ok()
-    };
-    servers(table)
-        .filter_map(count)
-        .fold(0, u64::saturating_add)
-}
-
-/// The cut a server names for its last references answer, `[…] last answer kept 500 of N`.
-fn cut(table: &Table) -> Option<&str> {
-    fn named(said: &str) -> Option<&str> {
-        said.get(said.find("[…]")?..)
-    }
-    let mut cuts = servers(table).filter_map(named);
-    cuts.find(|cut| cut.contains("references"))
+/// What the server said beside the places: that there are none, or how many it left out.
+fn said<'a>(table: &'a Table, asked: &Asked) -> Option<&'a str> {
+    let id = format!("ref:{}:{}:{}:said", asked.path, asked.line.get(), asked.col);
+    table.find(&RowId::new(id))?.words("said")
 }
 
 /// What the server said to the open question: its references, else the sentence to show:
-/// what the source said since it was asked, nothing found, every server down, or waiting.
+/// nothing found, every server down, or waiting.
 fn answer(hub: &Hub, asked: &Asked) -> Result<Vec<Reference>, String> {
     let table = hub.model.tables.get(LSP).ok_or(WAITING)?;
     let prefix = format!("ref:{}:{}:{}:", asked.path, asked.line.get(), asked.col);
@@ -137,19 +113,20 @@ fn answer(hub: &Hub, asked: &Asked) -> Result<Vec<Reference>, String> {
         )
     };
     found.sort_by_key(order);
+    if !found.is_empty() {
+        return Ok(found);
+    }
+    if let Some(said) = said(table, asked) {
+        return Err(said.to_owned());
+    }
     let down = |r: &Row| matches!(r.get("state"), Some(Value::Dot(Dot::Stop | Dot::Fail)));
     let mut servers = rows_of(table).filter(|r| r.id.as_str().starts_with("server:"));
     let first = servers.next().filter(|first| down(first));
-    Err(match table.status() {
-        _ if !found.is_empty() => return Ok(found),
-        FeedStatus::Error(why) if table.version() != asked.stamp => why,
-        _ if served(table) > asked.served => NOTHING,
-        _ => match first.and_then(|first| first.words("status")) {
-            Some(why) if servers.all(down) => why,
-            _ => WAITING,
-        },
-    }
-    .to_owned())
+    let why = first.and_then(|first| first.words("status"));
+    Err(why
+        .filter(|_| servers.all(down))
+        .unwrap_or(WAITING)
+        .to_owned())
 }
 
 /// The path of the file `pane` shows, and its text once read.
@@ -194,15 +171,12 @@ fn begin(hub: &mut Hub, pane: PaneId, line: LineNo, cols: Cols) -> Option<Run> {
     let at = Address::new(Kind::Lines, path)
         .ok()?
         .part(format!("L{}:C{col}", line.get()));
-    let table = hub.model.tables.get(LSP);
     let asked = Asked {
         path: path.to_owned(),
         line,
         col,
         name,
         cursor: None,
-        served: table.map_or(0, served),
-        stamp: table.map_or(0, Rows::version),
         note: None,
     };
     hub.panes.get_mut::<Refs>(Some(pane))?.asked = Some(asked);
@@ -230,7 +204,7 @@ fn close(win: &mut Win, pane: PaneId) {
 
 fn ask(win: &mut Win, tx: &mut Tx, pane: PaneId, line: LineNo, cols: Cols) {
     if let Some(run) = with(win, |hub| begin(hub, pane, line, cols)) {
-        dispatch(win, Msg::Command(Route::Source(LSP), run));
+        dispatch(win, Msg::Command(Route::Wire, run));
         tx.focus_when_shown(format!("{}.refs", surface(pane)), false);
     }
 }
@@ -274,10 +248,15 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     let Some((line, pane)) = line.zip(code_pane(win)) else {
         return false;
     };
-    let pressed = with(win, |hub| hub.panes.get::<Refs>(Some(pane))?.pressed);
+    let pressed = with(win, |hub| pressed(hub, pane));
     let cols = pressed.filter(|(at, _)| *at == line).map(|(_, cols)| cols);
     cols.inspect(|cols| ask(win, tx, pane, line, *cols))
         .is_some()
+}
+
+/// The name last right-clicked in `pane`.
+pub(super) fn pressed(hub: &Hub, pane: PaneId) -> Option<(LineNo, Cols)> {
+    hub.panes.get::<Refs>(Some(pane))?.pressed
 }
 
 fn thing_of(found: &Reference) -> Option<Thing> {
@@ -559,15 +538,16 @@ fn peek(hub: &Hub, pane: PaneId) -> El {
             stick_bottom: false,
         })
         .child(col().w_full().children(body));
-    let said = |note: &str, ink| {
+    let line = |note: &str, ink| {
         let note = text(note).font(META).color(colour(ink)).wrap();
         row().w_full().px(tokens.gutter).py(2.0).child(note)
     };
-    let note = asked.note.as_deref().map(|note| said(note, tokens.warn));
-    let cut = hub.model.tables.get(LSP).and_then(cut);
+    let note = asked.note.as_deref().map(|note| line(note, tokens.warn));
+    let table = hub.model.tables.get(LSP);
+    let cut = table.and_then(|table| said(table, asked));
     let cut = cut.filter(|_| found).map(|cut| {
         let key = format!("{}.refs.cut", surface(pane));
-        said(cut, tokens.faint).key(key)
+        line(cut, tokens.faint).key(key)
     });
     col()
         .key(format!("{key}.refs"))

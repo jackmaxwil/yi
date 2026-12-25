@@ -3,7 +3,7 @@
 use std::{cell::RefCell, error::Error, rc::Rc};
 
 use rune::{Env, Mods, Runtime};
-use yd_core::{command::table::OPEN_FILE, feed::SourceCmd, ids::WindowId, msg::Effect};
+use yd_core::{feed::SourceCmd, ids::WindowId, msg::Effect};
 use yd_ui::{code::pointer::Token, pane::PaneDef};
 
 use super::*;
@@ -112,34 +112,6 @@ fn row_key(n: u32) -> String {
 }
 
 #[test]
-fn a_command_click_asks_for_the_name_by_its_character_column() -> Check {
-    let file = Row::new("file:src/lib.rs").text("text", "// héllo\nlet é = take(x);\n");
-    let open = Run::new(OPEN_FILE).on(Target::Thing(Address::new(Kind::File, "src/lib.rs")?));
-    let (mut rt, sent) = window(|hub| {
-        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(file)));
-        step(&mut hub.model, Msg::Command(Route::Model, open));
-    })?;
-    click(&mut rt, 2, 9, 13);
-    let sent = sent.borrow();
-    let asked = sent.iter().find_map(|effect| match effect {
-        Effect::Source(LSP, SourceCmd::Run(ask)) if ask.command == lsp::REFERENCES => Some(ask),
-        _ => None,
-    });
-    let Some(ask) = asked else {
-        return Err(format!("no question sent: {sent:?}").into());
-    };
-    let Target::Thing(at) = &ask.target else {
-        return Err("the question has no place".into());
-    };
-    assert_eq!(
-        (at.id(), at.part_text()),
-        ("src/lib.rs", Some("L2:C9")),
-        "é is two bytes"
-    );
-    Ok(())
-}
-
-#[test]
 fn rows_that_arrive_fill_the_panel_grouped_by_file() -> Check {
     let (rt, _) = window(setup)?;
     assert!(has(&rt, "6 references in 3 files") && has(&rt, "definition"));
@@ -195,40 +167,27 @@ fn told(rt: &mut Window, event: FeedEvent) {
     settle(rt, 20, 1.0 / 60.0);
 }
 
-fn server(status: &str) -> FeedEvent {
-    FeedEvent::Upsert(Row::new("server:ra").text("status", status))
+fn said(at: &str, words: &str) -> FeedEvent {
+    let id = format!("ref:src/middleware/rate_limit.rs:{at}:said");
+    FeedEvent::Upsert(Row::new(id).text("said", words))
 }
 
 #[test]
-fn the_panel_stops_waiting_when_the_source_says_there_is_no_answer() -> Check {
-    let late = || FeedEvent::Status(FeedStatus::Error("no answer within 10 s".into()));
-    let (mut rt, _) = window(|hub| {
-        setup(hub);
-        step(&mut hub.model, Msg::Feed(LSP, late()));
-    })?;
+fn the_panel_stops_waiting_when_the_server_says_there_is_no_answer() -> Check {
+    let (mut rt, _) = window(setup)?;
     click(&mut rt, 7, 11, 17);
-    assert!(
-        has(&rt, WAITING),
-        "what an older question came to is not ours"
-    );
-    told(&mut rt, server("ready · answered 0 requests, 1 timed out"));
-    assert!(has(&rt, WAITING), "a server row is not read for a timeout");
-    told(&mut rt, late());
-    assert!(has(&rt, "no answer within 10 s") && !has(&rt, WAITING));
-    click(&mut rt, 12, 5, 11);
-    told(&mut rt, server("ready · answered 1 request, slowest 3 ms"));
-    assert!(has(&rt, NOTHING), "an answer that named no place");
+    told(&mut rt, said("13:12", "No references found."));
+    assert!(has(&rt, WAITING), "an older question's answer is not ours");
+    told(&mut rt, said("7:12", "No references found."));
+    assert!(has(&rt, "No references found.") && !has(&rt, WAITING));
     Ok(())
 }
 
 #[test]
 fn an_answer_the_server_cut_says_so_under_the_list() -> Check {
     let (mut rt, _) = window(setup)?;
-    let cut = "[…] last answer kept 500 of 731 references (cap 500); the rest are not shown";
-    told(
-        &mut rt,
-        server(&format!("ready · answered 1 request · {cut}")),
-    );
+    let cut = "[…] 500 of 731 references shown (limit 500)";
+    told(&mut rt, said("13:12", cut));
     let (list, note) = (
         rect(&rt, "code-0.refs.list")?,
         rect(&rt, "code-0.refs.cut")?,

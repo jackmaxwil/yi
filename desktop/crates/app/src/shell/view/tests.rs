@@ -761,7 +761,7 @@ fn the_server_item_stays_whole_in_a_narrow_window() -> Check {
 fn the_window_shows_the_thread_the_list_puts_first_and_points_the_sources_at_it() -> Check {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use yd_core::feed::{CHANGES, FILES, LSP, SourceCmd};
+    use yd_core::feed::{CHANGES, FILES, SourceCmd};
     use yd_core::msg::Effect;
 
     let mut win = root::init();
@@ -789,7 +789,6 @@ fn the_window_shows_the_thread_the_list_puts_first_and_points_the_sources_at_it(
         [
             Effect::Source(FILES, folder()),
             Effect::Source(CHANGES, folder()),
-            Effect::Source(LSP, folder()),
         ],
         "nobody pressed a thread: the one shown is still opened"
     );

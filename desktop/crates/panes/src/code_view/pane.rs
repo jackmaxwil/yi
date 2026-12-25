@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, el, row, text};
+use rune::{Cx, El, Tx, col, row, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, OPEN_FILE, Route, Run, Target};
 use yd_core::command::tools::lsp::REFERENCES;
-use yd_core::feed::{FILES, FeedEvent, FeedStatus, LSP, OPEN_FILES, SourceCmd, Table};
+use yd_core::feed::{FILES, FeedEvent, FeedStatus, OPEN_FILES, SourceCmd, Table};
 use yd_core::ids::{PaneId, RowId, TabId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
@@ -31,7 +31,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, refs};
+use super::{bars, edit, help, refs};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
 
@@ -49,6 +49,14 @@ pub const DEF: PaneDef = PaneDef {
         crate::starts::PICK_FILE_COMMAND,
         edit::SAVE_COMMAND,
         edit::FIND_COMMAND,
+        help::COMMANDS[0],
+        help::COMMANDS[1],
+        help::COMMANDS[2],
+        help::COMMANDS[3],
+        help::COMMANDS[4],
+        help::COMMANDS[5],
+        help::COMMANDS[6],
+        help::COMMANDS[7],
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",
@@ -63,7 +71,7 @@ pub const DEF: PaneDef = PaneDef {
             key: None,
             menu: None,
             kinds: &[Kind::Lines],
-            route: Route::Source(LSP),
+            route: Route::Wire,
         },
     ],
     settings: &[],
@@ -365,15 +373,6 @@ fn right_part(right: Vec<El>) -> El {
     part.justify_end().children(right)
 }
 
-/// Tells the language server of the open file: asked when the file first shows and when its
-/// text changes on disk, since a server reads an open file from what it was told.
-fn told(key: &str, path: &str, rev: u64) -> El {
-    let file = path.to_owned();
-    el().key(format!("{key}.opened.{path}.{rev}.ask"))
-        .size(0.0, 0.0)
-        .on_layout_tx(move |win: &mut Win, _, _: &mut Tx| marks::open(win, &file, rev))
-}
-
 /// The open file on the code surface, with what the pane's state and the language server
 /// put on it: the references panel under its line, the quick-fix bar under its own.
 fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -> Option<El> {
@@ -454,6 +453,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let mut right = bars::standing_part(pane, &key);
         let typed = !right.is_empty();
         right.extend(marks::server(pane.hub, &key, file));
+        right.extend(help::view::note(pane, &key));
         let draft = edit::draft_of(pane.hub, pane.pane);
         let editable = draft.is_some_and(Draft::writable);
         breadcrumb(tokens, &key, file, right, (editable, typed))
@@ -477,12 +477,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let cut = read
         .filter(|row| row.get("truncated") == Some(&Value::Flag(true)))
         .map(|row| cut_row(tokens, &key, row));
-    let typed = || {
-        let loaded = shown.as_ref()?.loaded.as_ref();
-        edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc))
-    };
     let body = bars::compare(pane, &key, whole)
-        .or_else(typed)
+        .or_else(|| edit::surface(pane, &key))
         .or_else(|| surface(pane, &key, shown.as_ref()?, wide))
         .unwrap_or_else(|| {
             // No file open is empty; an open file whose text has not come is the files source's.
@@ -507,15 +503,13 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(crumb)
         .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
         .children(found)
+        .children(help::view::bars(pane, &key))
         .children(cut)
         .child(body)
         .children(bars::keys(pane, &key))
         .children(edit::opened(pane.hub, pane.pane, &key))
-        .children(shown.as_ref().and_then(|shown| {
-            let rev = shown.loaded.as_ref()?.doc.rev();
-            Some(told(&key, shown.path, rev))
-        }))
         .children(asked)
-        .children(marks::card(pane.hub, cx, &key));
+        .children(marks::card(pane.hub, cx, &key))
+        .children(help::view::hanging(pane, cx, &key));
     crate::files::pane::copy::under(pane, &key, pane_col)
 }

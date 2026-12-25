@@ -28,7 +28,7 @@ use super::{
 /// Where the bar starts along its row, clear of the gutter.
 const BAR_AT: f32 = 40.0;
 
-/// Asks for the fixes of the problem on `line` the first time it is looked at.
+/// Asks for the fixes of the problem on `line`, while none are known.
 pub(super) fn fixes(win: &mut Win, file: &File<'_>, line: usize) {
     let found = win.hub.try_borrow().ok().and_then(|hub| {
         let table = hub.model.tables.get(LSP)?;
@@ -38,13 +38,10 @@ pub(super) fn fixes(win: &mut Win, file: &File<'_>, line: usize) {
         let problem = problems(table, file.path).find(|problem| problem.line == line)?;
         (!has).then_some(problem.col)
     });
-    let id = format!("fixes:{}:{line}", file.path);
     let Some(at) = found.and_then(|col| lines_at(file.path, line, col)) else {
         return;
     };
-    if kept(win, |kept, epoch| kept.asked.once(&id, epoch)) == Some(true) {
-        ask(win, FIXES, at);
-    }
+    ask(win, FIXES, at);
 }
 
 /// Asks where the name at `line` and `col` is defined, and waits for the answer's row.
@@ -53,7 +50,7 @@ pub(super) fn go_to(win: &mut Win, path: &str, line: usize, col: usize) {
         return;
     };
     let id = RowId::new(format!("def:{path}:{line}:{col}"));
-    kept(win, |kept, _| kept.pending = Some(id));
+    kept(win, |kept| kept.pending = Some(id));
     ask(win, DEFINITION, at);
 }
 
@@ -75,7 +72,7 @@ pub(super) fn arrived(win: &mut Win, tx: &mut Tx) -> bool {
     let Some(place) = place else {
         return false;
     };
-    kept(win, |kept, _| kept.pending = None);
+    kept(win, |kept| kept.pending = None);
     open_here(win, tx, place);
     true
 }
@@ -157,7 +154,7 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
 
 /// A server names where an item comes from in a first block of its own (`core::time`): that
 /// block becomes the card's origin, its first part, and the rest is the Markdown.
-fn origin_of(said: &str) -> (Option<String>, String) {
+pub fn origin_of(said: &str) -> (Option<String>, String) {
     let mut parts = said.splitn(2, "```\n");
     let first = parts.next().unwrap_or_default();
     let path = first.split_once('\n').map(|(_, path)| path.trim());

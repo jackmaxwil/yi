@@ -32,7 +32,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-/// The feed this pane lists; its source declares the same name.
+/// The feed this pane lists; language help fills it.
 pub const FEED: FeedId = LSP;
 
 const SERVERS_TAB: TabId = TabId(1);
@@ -164,7 +164,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
                 (PROBLEM_OPEN, Some((Some(line), _))) => open_file(win, tx, line),
                 (PROBLEM_FIX, Some((_, (fix, Some(aim))))) => {
                     let run = Run::new(fix).on(Target::Thing(aim));
-                    dispatch(win, Msg::Command(Route::Source(LSP), run));
+                    dispatch(win, Msg::Command(Route::Wire, run));
                 }
                 _ => return false,
             }

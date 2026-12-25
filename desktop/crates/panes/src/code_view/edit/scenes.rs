@@ -7,6 +7,7 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+use yd_core::reduce::langs::LangMsg;
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
@@ -87,6 +88,8 @@ pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
         &sessions,
     ];
     let _ = play(&mut hub.model, &listed.join("\n"));
+    let root = LangMsg::Root(ThreadId::new(THREAD), "/work/atlas-api".to_owned());
+    step(&mut hub.model, Msg::Lang(root));
     let text = super::read(hub, FILE).and_then(|row| row.words("text"));
     let mut host = Host::on(&shown_file(), FILE, text.unwrap_or_default());
     told(hub, &mut host, DraftAct::Open);

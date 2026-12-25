@@ -5,6 +5,7 @@
   "Cargo.toml": "[package]\nname = \"journey\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n# Its own workspace: the journey's folder sits under this repository's.\n[workspace]\n",
   "src/lib.rs": "// the library\npub fn add(first: i32,   x: i32) -> i32 {\n    first + x\n}\n"
  },
+ "toolchain": true,
  "runs": [
   {
    "size": "1800x1100",
@@ -12,7 +13,6 @@
     398,
     91
    ],
-   "toolchain": true,
    "steps": [
     {
      "t": 6,

@@ -1,7 +1,6 @@
 //! Code marks from a language server: squiggles, hints, the hover card, the fix bar.
 
 use std::collections::BTreeSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::Tx;
 use yd_core::address::uri::Address;
@@ -13,16 +12,13 @@ use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::row::{Row, Rows, Tone, Value};
 use yd_ui::code::doc::{Cols, Doc, LineNo};
-use yd_ui::code::hover::Asked;
 use yd_ui::code::marks::{Glyph, Marks};
 use yd_ui::code::pointer::{CodeEvent, Token};
 use yd_ui::theme::look::CODE_LINE;
 use yd_ui::win::{Win, dispatch};
 
-pub use surface::{bar, bar_line, card, server};
-pub use yd_core::command::tools::lsp::{
-    APPLY_FIX, DEFINITION, FIXES, HINTS, HOVER, OPEN, REFERENCES,
-};
+pub use surface::{bar, bar_line, card, origin_of, server};
+pub use yd_core::command::tools::lsp::{APPLY_FIX, DEFINITION, FIXES, HOVER, REFERENCES};
 
 mod surface;
 #[cfg(test)]
@@ -51,7 +47,6 @@ pub struct Resting {
 #[derive(Debug, Default)]
 pub struct Kept {
     pub resting: Option<Resting>,
-    asked: Asked,
     /// The `def:` row of a go-to-definition still waited for.
     pub(super) pending: Option<RowId>,
 }
@@ -177,29 +172,13 @@ fn squiggle(text: &str, problem: &Problem<'_>) -> Option<Cols> {
     ))
 }
 
-/// The colour of a problem's wavy line.
-fn wavy(problem: &Problem<'_>) -> Tone {
-    match problem.tone() {
+/// The colour of the wavy line under a problem of `tone`.
+pub fn wavy(tone: Tone) -> Tone {
+    match tone {
         Tone::Bad => Tone::Bad,
         Tone::Warn => Tone::Need,
         _ => Tone::Dim,
     }
-}
-
-/// The problems of `path` as bytes of the whole text of `doc`, for an editor to draw.
-pub fn waves(model: &Model, path: &str, doc: &Doc) -> Vec<(std::ops::Range<usize>, Tone)> {
-    let Some(table) = model.tables.get(LSP) else {
-        return Vec::new();
-    };
-    let start = doc.text().as_ptr().addr();
-    let found = problems(table, path).filter_map(|problem| {
-        let line = doc.line(LineNo::from_index(problem.line.saturating_sub(1)))?;
-        let at = line.as_ptr().addr().checked_sub(start)?;
-        let bytes = squiggle(line, &problem)?.within(line)?;
-        let bytes = at.saturating_add(bytes.start)..at.saturating_add(bytes.end);
-        Some((bytes, wavy(&problem)))
-    });
-    found.collect()
 }
 
 /// What the `lsp` feed puts on the file at `path`: a wavy line under each problem by its
@@ -220,7 +199,7 @@ pub fn onto(mut marks: Marks, model: &Model, path: &str, doc: &Doc) -> Marks {
         let Some(cols) = doc.line(line).and_then(|text| squiggle(text, &problem)) else {
             continue;
         };
-        marks = marks.squiggle(line, cols, wavy(&problem));
+        marks = marks.squiggle(line, cols, wavy(problem.tone()));
         if fixes.contains(&problem.line) {
             marks = marks.glyph(line, Glyph::Fix);
         }
@@ -239,48 +218,14 @@ pub fn onto(mut marks: Marks, model: &Model, path: &str, doc: &Doc) -> Marks {
     marks
 }
 
-/// Moves when a server starts, stops or fails: a hover asked before is asked again then.
-fn epoch(model: &Model) -> u64 {
-    let mut state = DefaultHasher::new();
-    for row in model.tables.get(LSP).into_iter().flat_map(rows) {
-        if row.id.as_str().starts_with("server:") {
-            (&row.id, row.get("state").and_then(dot)).hash(&mut state);
-        }
-    }
-    state.finish()
-}
-
-fn dot(value: &Value) -> Option<yd_core::row::Dot> {
-    match value {
-        Value::Dot(dot) => Some(*dot),
-        _ => None,
-    }
-}
-
-fn kept<R>(win: &Win, change: impl FnOnce(&mut Kept, u64) -> R) -> Option<R> {
+fn kept<R>(win: &Win, change: impl FnOnce(&mut Kept) -> R) -> Option<R> {
     let mut hub = win.hub.try_borrow_mut().ok()?;
-    let epoch = epoch(&hub.model);
-    Some(change(hub.panes.get_mut::<Kept>(None)?, epoch))
+    hub.panes.get_mut::<Kept>(None).map(change)
 }
 
 pub(super) fn ask(win: &mut Win, command: CommandId, at: Address) {
     let run = Run::new(command).on(Target::Thing(at));
-    dispatch(win, Msg::Command(Route::Source(LSP), run));
-}
-
-/// Runs `lsp.open` and `lsp.hints` for a file that has just opened, once for as long as the
-/// servers and its text (`rev`) stay as they are.
-pub fn open(win: &mut Win, path: &str, rev: u64) {
-    let Some(at) = lines_at(path, 1, 1) else {
-        return;
-    };
-    let first = kept(win, |kept, epoch| {
-        kept.asked.once(&format!("open:{path}"), epoch ^ rev)
-    });
-    if first == Some(true) {
-        ask(win, OPEN, at.clone());
-        ask(win, HINTS, at);
-    }
+    dispatch(win, Msg::Command(Route::Wire, run));
 }
 
 /// The token's first character as the server counts it.
@@ -310,11 +255,7 @@ fn hover(win: &mut Win, file: &File<'_>, token: &Token) {
     let Some((line, col)) = spot(file, token) else {
         return;
     };
-    let Some(at) = lines_at(file.path, line, col) else {
-        return;
-    };
-    let id = format!("hover:{}:{line}:{col}", file.path);
-    if kept(win, |kept, epoch| kept.asked.once(&id, epoch)) == Some(true) {
+    if let Some(at) = lines_at(file.path, line, col) {
         ask(win, HOVER, at);
     }
     surface::fixes(win, file, line);
@@ -326,11 +267,11 @@ pub fn heard(win: &mut Win, file: &File<'_>, event: CodeEvent, tx: &mut Tx) -> b
     match event {
         CodeEvent::HoverStart(token) => {
             let resting = resting(file, &token);
-            kept(win, |kept, _| kept.resting = resting);
+            kept(win, |kept| kept.resting = resting);
             hover(win, file, &token);
         }
         CodeEvent::HoverEnd(_) => {
-            kept(win, |kept, _| kept.resting = None);
+            kept(win, |kept| kept.resting = None);
         }
         CodeEvent::CommandPress(token) if !token.follows => {
             if let Some((line, col)) = spot(file, &token) {

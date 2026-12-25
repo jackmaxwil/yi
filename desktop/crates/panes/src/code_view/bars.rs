@@ -9,6 +9,7 @@ use yd_core::command::run::shown_path;
 use yd_core::ids::Millis;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Clash, Draft, DraftAct, changed_lines};
+use yd_core::reduce::langs::{Help, LangAct};
 use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
@@ -28,6 +29,7 @@ use yd_ui::win::{Field, Win};
 
 use super::edit::{Editor, act, begin, draft_of, editing, insert, typing, undo, with};
 use super::find::{self, Find, MOST, query_of, swap_of};
+use super::help::{self, help_of};
 use yd_ui::chrome::tabs::X;
 
 static BACK: Icon = line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
@@ -131,7 +133,7 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
     part
 }
 
-fn bar(tokens: &Tokens, key: String) -> El {
+pub(super) fn bar(tokens: &Tokens, key: String) -> El {
     row()
         .key(key)
         .w_full()
@@ -318,7 +320,7 @@ fn press(tokens: &Tokens, key: String, name: &'static str, on: bool, shown: El) 
     finger(shown, tokens)
 }
 
-fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'static str) -> El {
+pub(super) fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'static str) -> El {
     let tokens = pane.tokens();
     let blank = TextEdit::new("");
     let edit = pane
@@ -492,6 +494,29 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .color(colour(tokens.fg));
         press(tokens, format!("{key}.keys.{part}"), name, false, shown).fill(colour(tokens.raised))
     };
+    // What fits the word being typed takes the place of the keys: a touch takes it.
+    let offer = help_of(pane.hub, id).and_then(Help::offer);
+    let fits = offer.map(|offer| {
+        let rows = offer.rows().take(help::view::CHIPS).enumerate();
+        let caps = rows.map(|(row, item)| {
+            let key = format!("{key}.keys.offer-{row}");
+            let shown = text(item.text.clone()).font(CODE_LINE);
+            press(
+                tokens,
+                key,
+                "Put this in",
+                false,
+                shown.color(colour(tokens.fg)),
+            )
+            .fill(colour(tokens.accent.alpha(0.18)))
+            .on_press(move |win: &mut Win, tx: &mut Tx| {
+                help::tell(win, id, LangAct::Take(Some(row)), tx);
+            })
+        });
+        let left = help::view::cut(offer.count(), help::view::CHIPS, offer.part());
+        let left = left.map(|left| text(left).font(META).color(colour(tokens.faint)));
+        caps.chain(left).collect::<Vec<El>>()
+    });
     let typed = KEYS.iter().map(|(part, words)| {
         let shown = if *words == "\t" { "Tab" } else { words };
         cap(part, shown, shown)
@@ -507,9 +532,15 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .gap(6.0)
         .preserve_focus_on_press(true)
         .scroll_x()
-        .children(typed)
-        .child(step("undo", "Undo", "↶", false))
-        .child(step("redo", "Redo", "↷", true));
+        .children(match fits {
+            Some(fits) => fits,
+            None => typed
+                .chain([
+                    step("undo", "Undo", "↶", false),
+                    step("redo", "Redo", "↷", true),
+                ])
+                .collect(),
+        });
     // Outside the row that scrolls, so it is always in reach.
     let hide = hides_keyboard(cap("hide", "Hide the keyboard", "⌄"));
     Some(

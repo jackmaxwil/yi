@@ -103,7 +103,10 @@ pub fn request(model: &mut Model, run: &Command) -> Vec<Effect> {
         return Vec::new();
     }
     let at = model.wire.clock(model.now);
-    model.wire.run(run, &model.attached.things, at, &mut out);
+    match run.command.0.starts_with("lsp.") {
+        true => model.wire.lang_run(run, at, &mut out),
+        false => model.wire.run(run, &model.attached.things, at, &mut out),
+    }
     out.into_iter().map(Effect::Wire).collect()
 }
 
@@ -190,9 +193,11 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Lang(notice) => self.lang_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.look_drafts(Some(&id), at, out);
+                    self.look_langs(Some(&id), at, out);
                 }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
@@ -268,6 +273,7 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.look_langs(None, at, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -305,6 +311,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.send_drafts(at, out);
+        self.send_langs(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -479,6 +486,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Lang(ticket) => self.lang_said(&ticket, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +511,7 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Lang(ticket), _) => return self.lang_said(ticket, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -628,6 +637,7 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Lang(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

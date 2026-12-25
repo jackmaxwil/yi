@@ -3,7 +3,11 @@
 
 use std::ops::Range;
 
-use rune::{El, KeyEvent, ScrollSpec, TextDecoration, TextEdit, TextHighlight, Tx, col};
+use rune::el::{InputPress, PointerEvent};
+use rune::{
+    El, FieldMenuContext, KeyEvent, MultiCaretClick, PopupItem, PopupMenu, ScrollSpec,
+    TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col,
+};
 use rune_kit::{CodeEditor, GutterLineFill, IndentStyle};
 use yd_core::ids::PaneId;
 use yd_core::row::Tone;
@@ -17,6 +21,8 @@ use crate::win::{Field, Win};
 
 /// How wide the bar beside a changed line is.
 const BAR: f32 = 2.0;
+/// The kit names the text of its editor so, beside its line numbers.
+pub const TEXT: &str = "input";
 
 /// What is drawn over the text being typed.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -28,6 +34,8 @@ pub struct Over {
     pub at: usize,
     /// Bytes with a wavy line under them, each in the colour of its tone.
     pub waves: Vec<(Range<usize>, Tone)>,
+    /// The byte what hangs beside the text hangs from: [`mark`] names it.
+    pub mark: Option<usize>,
     /// The text is only read: it has a caret and takes no keys.
     pub read_only: bool,
 }
@@ -35,11 +43,26 @@ pub struct Over {
 /// The key of the match shown, which [`reveal`] scrolls to.
 const FOUND: &str = "found";
 
-/// Who hears `pane`'s editor: `typed` after each change, `keys` before the editor's own keys.
+/// The key of the byte [`Over::mark`] names in the editor keyed `key`.
+pub fn mark(key: &str) -> String {
+    format!("{key}.mark")
+}
+
+/// Who hears `pane`'s editor.
+#[derive(Clone, Copy)]
 pub struct Hears {
     pub pane: PaneId,
+    /// After each change.
     pub typed: fn(&mut Win, PaneId, &mut Tx),
+    /// Before the editor's own keys; true when it took the key.
     pub keys: fn(&mut Win, PaneId, &KeyEvent, &mut Tx) -> bool,
+    /// The pointer is over this byte, or over none.
+    pub point: fn(&mut Win, PaneId, Option<usize>, &mut Tx),
+    /// A press with Command held on this byte; true when it was taken.
+    pub follow: fn(&mut Win, PaneId, usize, &mut Tx) -> bool,
+    /// The rows the text's own menu has besides Copy and Paste, by the names `pick` hears.
+    pub menu: fn(&Win, PaneId) -> Vec<(&'static str, &'static str)>,
+    pub pick: fn(&mut Win, PaneId, &str, usize, &mut Tx),
 }
 
 /// What one step in is in `text`: a tab where its lines begin with one, else its smallest step of
@@ -88,7 +111,12 @@ pub fn editor(
             .wavy()
             .color(look.tone(tone))
     };
-    let Hears { pane, typed, keys } = hears;
+    let Hears { pane, typed, .. } = hears;
+    let marked = over.mark.map(|at| {
+        let unseen = colour(NONE);
+        TextHighlight::caret(at, unseen).key(mark(key))
+    });
+    let named = format!("{key}.edit");
     // The numbers stand on the pane as the viewer's do, so a press does not redraw the file.
     let mut kit = kit(tokens);
     (kit.c.layer_01, kit.c.border_muted) = (colour(NONE), colour(NONE));
@@ -110,12 +138,48 @@ pub fn editor(
         .gutter_line_fills(over.changed.iter().map(bar))
         .read_only(over.read_only)
         .text_decorations(over.waves.into_iter().map(wave))
-        .text_highlights(over.found.into_iter().enumerate().map(shown))
+        .text_highlights(over.found.into_iter().enumerate().map(shown).chain(marked))
         // Never a blank in its place: its first change would be told as the whole file.
         .on_edit_opt(move |win: &mut Win| win.edits.get_mut(&field))
         .on_change(move |win: &mut Win, tx| typed(win, pane, tx))
-        .on_key(move |win: &mut Win, event, tx| keys(win, pane, event, tx))
+        .on_key(move |win: &mut Win, event, tx| (hears.keys)(win, pane, event, tx))
+        // ⌘ follows a name, as it does where the file is only read; ⌥ adds a caret.
+        .multi_caret_click(MultiCaretClick::Alt)
+        .on_input_press(move |win: &mut Win, press: &InputPress, tx: &mut Tx| {
+            let at = press.glyph_offset().filter(|_| press.mods().cmd);
+            at.is_some_and(|at| (hears.follow)(win, pane, at, tx))
+        })
+        .field_menu(
+            move |win: &mut Win, _: &FieldMenuContext, menu: PopupMenu| {
+                let ours = (hears.menu)(win, pane);
+                let ours = ours
+                    .into_iter()
+                    .map(|(id, words)| PopupItem::new(id, words));
+                menu.separator().items(ours)
+            },
+            move |win: &mut Win, id: &str, at: &FieldMenuContext, tx: &mut Tx| {
+                let at = at.hit_offset().unwrap_or_else(|| at.caret());
+                (hears.pick)(win, pane, id, at, tx);
+            },
+        )
         .build(&kit);
+    // The text's own handler would have to know where it is scrolled to.
+    let over = move |_: &mut Win, at: PointerEvent, tx: &mut Tx| {
+        tx.live_only();
+        let find = move |win: &mut Win, at: Option<TextHit>, tx: &mut Tx| {
+            tx.live_only();
+            // The line numbers are text of the editor too.
+            let at = at.filter(|at| at.key() == Some(TEXT));
+            (hears.point)(win, pane, at.map(|at| at.offset()), tx);
+        };
+        tx.text_at_in(named.clone(), at.window_x, at.window_y, false, find);
+    };
+    let gone = move |win: &mut Win, over: bool, tx: &mut Tx| {
+        tx.live_only();
+        if !over {
+            (hears.point)(win, pane, None, tx);
+        }
+    };
     col()
         .key(format!("{key}.code"))
         .w_full()
@@ -125,12 +189,19 @@ pub fn editor(
             stick_bottom: false,
         })
         .scroll_xy()
+        .on_pointer_move_local(over)
+        .on_hover_change(gone)
         .child(text)
 }
 
 /// Brings the match shown into the middle of the viewport of the editor keyed `key`.
 pub fn reveal(tx: &mut Tx, key: &str) {
     tx.scroll_center_in(format!("{key}.code"), FOUND);
+}
+
+/// Brings [`Over::mark`] into the middle of the viewport of the editor keyed `key`.
+pub fn reveal_mark(tx: &mut Tx, key: &str) {
+    tx.scroll_center_in(format!("{key}.code"), mark(key));
 }
 
 /// Gives the editor keyed `key` the keyboard, once it is drawn.

@@ -1,0 +1,135 @@
+{
+ "about": "The fake rust-analyzer of the code journey, with completions: a dot typed in src/lib.rs brings the list under the line and leaves the file alone; in the next start ↓ and Enter put a word in and ⌘S writes it.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "project": {
+  "src/lib.rs": "// 日本\npub fn add(first: i32, x: i32) -> i32 {\n    first + x\n}\n"
+ },
+ "shims": {
+  "rust-analyzer": "exec python3 {ROOT}/crates/lsp/tests/fixtures/fake/server.py {ROOT}/crates/lsp/tests/fixtures/fake/typing.json"
+ },
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.src"
+    },
+    {
+     "t": 8,
+     "type": "tap",
+     "key": "files-1.row.src/lib.rs"
+    },
+    {
+     "t": 11,
+     "type": "tap",
+     "key": "code-7.L3"
+    },
+    {
+     "t": 12,
+     "type": "type",
+     "text": "."
+    },
+    {
+     "t": 14,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 16,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "keys": [
+     "code-7.offer"
+    ],
+    "contains": [
+     "count_ones",
+     "fn(self) -> i32"
+    ],
+    "holds": {
+     "src/lib.rs": "// 日本\npub fn add(first: i32, x: i32) -> i32 {\n    first + x\n}\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.src"
+    },
+    {
+     "t": 8,
+     "type": "tap",
+     "key": "files-1.row.src/lib.rs"
+    },
+    {
+     "t": 11,
+     "type": "tap",
+     "key": "code-7.L3"
+    },
+    {
+     "t": 12,
+     "type": "key",
+     "name": "Backspace"
+    },
+    {
+     "t": 12.6,
+     "type": "type",
+     "text": "."
+    },
+    {
+     "t": 14.6,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 15,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 15.4,
+     "type": "key",
+     "name": "Enter"
+    },
+    {
+     "t": 16.4,
+     "type": "key",
+     "name": "s",
+     "cmd": true
+    },
+    {
+     "t": 18.4,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "holds": {
+     "src/lib.rs": "// 日本\npub fn add(first: i32, x: i32) -> i32 {\n    first + x.count_ones\n}\n"
+    }
+   }
+  }
+ ]
+}

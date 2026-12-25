@@ -2644,6 +2644,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "thiserror",
+ "yi-types",
 ]
 
 [[package]]

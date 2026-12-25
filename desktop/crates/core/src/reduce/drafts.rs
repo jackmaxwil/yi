@@ -234,6 +234,16 @@ impl Wire {
         draft.when = When::Now;
     }
 
+    /// Sends the words typed in `id` with the next ask, whatever is left of their pause.
+    pub(crate) fn hurry(&mut self, id: &DraftId) {
+        if let Some(draft) = self.drafts.files.get_mut(id)
+            && matches!(draft.when, When::Typed | When::At(_))
+            && draft.refused.is_none()
+        {
+            draft.when = When::Now;
+        }
+    }
+
     /// How long until [`DraftMsg::Now`] would send something: zero when it is due, none when
     /// nothing is or the server is not there.
     pub fn drafts_due(&self, now: Millis) -> Option<Millis> {

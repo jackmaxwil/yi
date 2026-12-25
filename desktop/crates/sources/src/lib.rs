@@ -13,7 +13,6 @@ pub mod git;
 pub mod hosts;
 pub mod launchd;
 pub mod logs;
-pub mod lsp;
 pub mod machines;
 pub mod pty;
 pub mod registry;

@@ -15,7 +15,7 @@ use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
 use yd_core::row::{Row, Rows};
-use yd_ui::code::doc::{Doc, Lang, LineNo};
+use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::grid_view::view::focused;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
@@ -25,10 +25,11 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::help;
 
 pub(super) mod scenes;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub const SAVE: CommandId = CommandId("code.save");
 pub const FIND: CommandId = CommandId("code.find");
@@ -61,11 +62,11 @@ pub(super) const fn text_of(pane: PaneId) -> Field {
 
 /// The file the editor holds, and the last change of its draft the editor made or took in.
 #[derive(Debug, Clone, PartialEq)]
-struct On {
+pub(super) struct On {
     /// The window whose editor it is: a pane that moves to another leaves its editor behind.
     window: WindowId,
     path: String,
-    draft: Option<DraftId>,
+    pub(super) draft: Option<DraftId>,
     stamp: u64,
 }
 
@@ -116,7 +117,7 @@ pub fn draft_of(hub: &Hub, pane: PaneId) -> Option<&Draft> {
 }
 
 /// The files source's row for the file at `path`.
-fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
+pub(super) fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
     let id = RowId::new(format!("file:{path}"));
     hub.model.tables.get(FILES)?.find(&id)
 }
@@ -202,6 +203,10 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
         draft: id_of(&hub, pane).filter(|_| writable),
         stamp,
     };
+    // A fix made while the file was only read: the editor begins before it, so undo finds it.
+    let helped = on.draft.as_ref().filter(|id| hub.model.wire.langs.puts(id));
+    let before = helped.and_then(|id| hub.model.wire.drafts.get(id));
+    let before = before.map(|draft| draft.was().to_owned());
     let Some(state) = hub.panes.get_mut::<Editor>(Some(pane)) else {
         return false;
     };
@@ -230,7 +235,7 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
                 left.remove(0);
             }
         }
-        let mut edit = kept.unwrap_or_else(|| fresh(&text));
+        let mut edit = kept.unwrap_or_else(|| fresh(before.as_deref().unwrap_or(&text)));
         edit.focused = false;
         win.edits.insert(text_of(pane), edit);
     }
@@ -271,6 +276,7 @@ pub(super) fn typed(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     let text = win.edits.get(&text_of(pane)).map(|edit| edit.text.clone());
     if let Some(text) = text.filter(|_| own == Some(true)) {
         act(win, pane, DraftAct::Type(text), tx);
+        help::look(win, pane, tx);
         keep_tab(win, pane);
         // Any other pane on the file is behind now, and the next poll brings it up.
         let hub = win.hub.try_borrow().ok();
@@ -326,6 +332,9 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if behind(win, pane) {
         start(win, pane, None, true);
     }
+    if help::keys(win, pane, event, tx) {
+        return true;
+    }
     if event.key != Key::Escape {
         return false;
     }
@@ -336,7 +345,7 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The code panes of this window, the one the person is in first.
-fn panes(win: &Win) -> Vec<PaneId> {
+pub(super) fn panes(win: &Win) -> Vec<PaneId> {
     let Ok(hub) = win.hub.try_borrow() else {
         return Vec::new();
     };
@@ -390,7 +399,7 @@ fn behind(win: &Win, pane: PaneId) -> bool {
 
 /// What the pane's editor holds, when it is the file the pane shows. Invariant: one path under
 /// two folders is two files, so a thread or a checkout that changed is told from the one typed in.
-fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
+pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     let on = hub.panes.get::<Editor>(Some(pane))?.on.as_ref()?;
     let same = on.draft.is_none() || on.draft == id_of(hub, pane);
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
@@ -428,6 +437,10 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             changed |= start(win, pane, None, true);
         }
     }
+    for pane in panes(win) {
+        changed |= help::follow(win, pane, tx);
+    }
+    changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();
     let due = due.and_then(|hub| hub.model.wire.drafts_due(now));
     match due {
@@ -487,8 +500,8 @@ pub(super) fn editing(pane: &PaneCx<'_>) -> bool {
 }
 
 /// The file as an editor, when the person types into it, looks something up in it, or has words
-/// in it that are not saved. `disk` is the file the language server read.
-pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Option<El> {
+/// in it that are not saved.
+pub(super) fn surface(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let id = pane.pane;
     let path = shown_path(pane.model(), id)?;
     let draft = draft_of(pane.hub, id);
@@ -507,15 +520,18 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
             .unwrap_or_default(),
         at: editor_state.find.as_ref().map_or(0, |find| find.at),
         found: found.to_vec(),
-        waves: disk
-            .map(|disk| waves(pane, path, disk, edit))
-            .unwrap_or_default(),
+        waves: help::view::waves(pane, edit),
+        mark: help::view::mark(pane, edit),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
     };
     let hears = Hears {
         pane: id,
         typed,
         keys,
+        point: help::point,
+        follow: help::press,
+        menu: help::menu,
+        pick: help::pick,
     };
     Some(editor(
         pane.tokens(),
@@ -526,29 +542,6 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         over,
         hears,
     ))
-}
-
-/// The language server's problems, which are about the file on disk, where their bytes are in
-/// the text now; one inside what was typed is dropped until the file is saved.
-fn waves(
-    pane: &PaneCx<'_>,
-    path: &str,
-    disk: &Doc,
-    edit: &TextEdit,
-) -> Vec<(Range<usize>, yd_core::row::Tone)> {
-    let found = crate::lsp::marks::waves(pane.model(), path, disk);
-    if found.is_empty() {
-        return found;
-    }
-    let Splice { at, cut, put } = Splice::between(disk.text(), &edit.text);
-    let end = at.saturating_add(cut);
-    let moved = |byte: usize| byte.saturating_sub(cut).saturating_add(put.len());
-    let kept = found.into_iter().filter_map(|(bytes, tone)| match bytes {
-        bytes if bytes.end <= at => Some((bytes, tone)),
-        bytes if bytes.start >= end => Some((moved(bytes.start)..moved(bytes.end), tone)),
-        _ => None,
-    });
-    kept.collect()
 }
 
 /// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so
