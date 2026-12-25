@@ -1,3 +1,5 @@
+use yi_types::settle::BringAsk;
+
 use crate::layout::PaneId;
 use crate::model::SessionId;
 
@@ -43,5 +45,5 @@ pub enum RequestKind {
 pub enum DraftKind {
     Text(u64),
     Clashes(u64),
-    Bring(SessionId),
+    Bring(SessionId, BringAsk),
 }

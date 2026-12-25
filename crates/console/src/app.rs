@@ -42,7 +42,7 @@ pub use kind::RequestKind;
 
 pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -184,7 +184,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|after| Instant::now() + after);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -236,7 +236,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {

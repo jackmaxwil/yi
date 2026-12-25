@@ -334,6 +334,7 @@ impl App {
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
             Decoded::Replaced => {
                 self.look_session(id);
+                self.swap_bring(id);
                 let pane = self
                     .state
                     .panes

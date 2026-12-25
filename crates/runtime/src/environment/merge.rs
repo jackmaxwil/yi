@@ -118,7 +118,7 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
     if asked.stop {
         let (held, was) = stop(yi, &home)?;
         let said = match was {
-            Some(was) if held.has(was.goal()) => "It was done before it could be stopped.".into(),
+            Some(was) if held.done(was.goal()) => "It was done before it could be stopped.".into(),
             Some(was) => format!("Stopped. {}", held.left(&was, "")),
             None => "No merge is running in the project folder.".to_owned(),
         };

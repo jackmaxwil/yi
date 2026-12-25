@@ -434,10 +434,10 @@ fn a_merge_asked_for_as_the_connection_drops_is_looked_at_again() -> TestResult 
     Ok(())
 }
 
-/// Dies with no way out while git writes the session's copy, a stop that takes the answers, or
-/// the command that puts back what git left cut off, or gone at the next look.
-#[test]
-fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
+const COMING: &str = "main is coming in · B stop, answers kept";
+
+/// The review of a settled merge whose finish the server has not answered.
+fn finishing() -> Result<Desk, Box<dyn Error>> {
     let mut desk = parted(&[FILE.to_owned()])?;
     desk.play("type b")?;
     desk.rest()?;
@@ -450,10 +450,36 @@ fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
     desk.held = true;
     desk.play("type b")?;
     desk.rest()?;
-    row(
-        &review(&mut desk)?,
-        "main is coming in · B stop, answers kept",
-    )?;
+    row(&review(&mut desk)?, COMING)?;
+    Ok(desk)
+}
+
+/// Dies with a finish that takes longer than any other ask given up on, so that `B` asks about
+/// answers instead of ending git; or waited for though the worker that was asked is gone.
+#[test]
+fn a_finish_is_waited_for_until_its_worker_goes() -> TestResult {
+    let mut desk = finishing()?;
+    std::thread::sleep(Duration::from_millis(10_200));
+    desk.rest()?;
+    row(&review(&mut desk)?, COMING)?;
+    assert_eq!(desk.asks.len(), 1, "looked at as if it were lost");
+    let asked = desk.asks.pop_front().ok_or("no finish")?;
+    desk.held = false;
+    let update = json!({"sessionUpdate": "_yi/worker_replaced", "binary": "yi", "generation": 2});
+    let params = json!({"sessionId": asked["params"]["sessionId"], "update": update});
+    desk.event(ClientEvent::Frame(
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": params}),
+    ));
+    desk.rest()?;
+    row(&review(&mut desk)?, "main is settled · b finish · B stop")?;
+    Ok(())
+}
+
+/// Dies with no way out while git writes the session's copy, a stop that takes the answers, or
+/// the command that puts back what git left cut off, or gone at the next look.
+#[test]
+fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
+    let mut desk = finishing()?;
     desk.play("type B")?;
     desk.rest()?;
     let asks: Vec<Value> = desk.asks.drain(..).collect();
@@ -472,6 +498,7 @@ fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
     stands["said"] = json!(back);
     for ask in asks.iter().rev() {
         desk.reply(ask, json!({"result": stands}));
+        desk.rest()?;
     }
     desk.held = false;
     desk.stir()?;

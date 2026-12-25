@@ -55,6 +55,13 @@ pub(crate) struct Held {
     lock: File,
 }
 
+impl Drop for Held {
+    /// Incident: a daemon that a merge driver left had git's stdin, and with it the folder's lock.
+    fn drop(&mut self) {
+        let _goes_with_the_file_then = self.lock.unlock();
+    }
+}
+
 fn lock_of(home: &Path, at: &Path) -> (PathBuf, PathBuf) {
     let at = at.canonicalize().unwrap_or_else(|_| at.to_path_buf());
     let name = yi_types::draft::hash(at.as_os_str().as_encoded_bytes());
@@ -160,10 +167,20 @@ impl Held {
         Ok(listed(&names).map(str::to_owned).collect())
     }
 
-    /// Whether the folder's branch has the commit `goal`.
-    pub(crate) fn has(&self, goal: &str) -> bool {
+    fn begun(&self, goal: &str) -> bool {
+        let begun = self.git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+        begun.is_ok_and(|begun| begun.trim() == goal)
+    }
+
+    /// Whether the folder's branch has the commit `goal`. A git stopped once it had made that
+    /// commit still says a merge is under way, so that is ended too.
+    pub(crate) fn done(&self, goal: &str) -> bool {
         let args = ["merge-base", "--is-ancestor", goal, "HEAD"];
-        self.git(&args).is_ok()
+        let done = self.git(&args).is_ok();
+        if done && self.begun(goal) {
+            let _the_next_merge_says_so = self.git(&["merge", "--quit"]);
+        }
+        done
     }
 
     /// Runs a git that writes the folder, to its end; or git's words. Incident: a clock ended a
@@ -177,7 +194,7 @@ impl Held {
         let why = match ran {
             Ok(ran) if ran.exit_code == Some(0) => return Ok(()),
             // Stopped once it was done.
-            Ok(_) if self.has(&incoming.goal) => return Ok(()),
+            Ok(_) if self.done(&incoming.goal) => return Ok(()),
             Ok(ran) => format!("{}{}", ran.stdout, ran.stderr),
             Err(why) => why,
         };
@@ -187,8 +204,7 @@ impl Held {
     /// What a git that did not finish left of `incoming`, and a way back that takes only that.
     /// Incident: the way back once named was a stash of everything, the person's notes with it.
     pub(crate) fn left(&self, incoming: &Incoming, why: &str) -> String {
-        let begun = self.git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
-        if begun.is_ok_and(|begun| begun.trim() == incoming.goal) {
+        if self.begun(&incoming.goal) {
             let _seen_below = self.git(&["merge", "--abort"]);
         }
         let changed = self.changed();

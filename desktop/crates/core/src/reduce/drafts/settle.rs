@@ -341,7 +341,7 @@ impl Wire {
     /// git it began may still be at it.
     pub(crate) fn lose_merges(&mut self, thread: &ThreadId, at: Millis, out: &mut Vec<Request>) {
         let lost = self.pending.iter().filter(|(_, pending)| {
-            matches!(&pending.asked, Asked::Merge(of, _) | Asked::Bring(of) if of == thread)
+            matches!(&pending.asked, Asked::Merge(of, _) | Asked::Bring(of, _) if of == thread)
         });
         let lost: Vec<_> = lost.map(|(id, _)| id.clone()).collect();
         for id in lost {

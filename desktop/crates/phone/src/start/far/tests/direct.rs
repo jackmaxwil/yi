@@ -257,8 +257,8 @@ fn a_hunk_goes_back_and_a_checkout_plans_its_merge_by_the_hosts_verbs() -> Check
     assert_eq!(revert["params"]["path"], Value::from("src/main.rs"));
     assert_eq!(revert["params"]["hunk"], Value::from(hunk));
     let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
-    let named = (repo.words("base").is_some(), repo.words("branch"));
-    assert_eq!(named, (true, Some("yi/0f3e")), "an older host's checkout");
+    let named = (repo.words("base"), repo.words("branch"));
+    assert_eq!(named, (Some("main"), Some("yi/0f3e")), "an older host");
     Ok(())
 }
 
@@ -287,11 +287,9 @@ fn the_phone_says_the_base_moved_only_when_the_host_does() -> Check {
         joined.inbox.drain(&mut joined.model);
         let repo = find(&joined.model, CHANGES, "repo").ok_or("no repo row")?;
         assert_eq!(repo.words("moved"), moved);
-        assert_eq!(
-            repo.words("branch"),
-            Some("yi/0f3e"),
-            "its merge is offered"
-        );
+        let named = (repo.words("base"), repo.words("branch"));
+        let offers = "its merge is offered, into main by name";
+        assert_eq!(named, (Some("main"), Some("yi/0f3e")), "{offers}");
     }
     Ok(())
 }

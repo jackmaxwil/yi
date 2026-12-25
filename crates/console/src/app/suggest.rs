@@ -27,7 +27,7 @@ impl App {
             match kind {
                 DraftKind::Text(id) => self.draft_answered(*id, reply),
                 DraftKind::Clashes(id) => self.settle_answered(*id, reply),
-                DraftKind::Bring(session) => self.brought(session, reply),
+                DraftKind::Bring(session, ask) => self.brought(session, ask, reply),
             }
             return true;
         }
@@ -70,7 +70,7 @@ impl App {
         if let RequestKind::Draft(DraftKind::Text(id) | DraftKind::Clashes(id)) = kind {
             return self.lose_draft(*id);
         }
-        if let RequestKind::Draft(DraftKind::Bring(session)) = kind {
+        if let RequestKind::Draft(DraftKind::Bring(session, _)) = kind {
             return self.lose_bring(session);
         }
         if let RequestKind::SetRewriteLength(session) = kind {

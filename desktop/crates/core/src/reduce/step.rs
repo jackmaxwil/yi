@@ -8,6 +8,7 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
 use crate::feed::{CHANGES, SourceCmd};
@@ -300,10 +301,12 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // A merge that writes a folder has no clock on it; the person has Stop.
+            // A git that writes a folder has no clock on it; the person has Stop.
             let waits = matches!(
                 pending.asked,
-                Asked::Prompt { .. } | Asked::Merge(_, MergeAsk::Go)
+                Asked::Prompt { .. }
+                    | Asked::Merge(_, MergeAsk::Go)
+                    | Asked::Bring(_, BringAsk::Finish)
             );
             late(pending.at) && !waits
         });
@@ -491,7 +494,7 @@ impl Wire {
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
-            Asked::Bring(thread) => self.brought(&thread, Ok(result), at, out),
+            Asked::Bring(thread, _) => self.brought(&thread, Ok(result), at, out),
             Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
@@ -518,7 +521,7 @@ impl Wire {
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
-            (Asked::Bring(thread), _) => return self.brought(thread, Err(&why), at, out),
+            (Asked::Bring(thread, _), _) => return self.brought(thread, Err(&why), at, out),
             (Asked::Merge(thread, ask), _) => {
                 return self.merged(thread, *ask, Err(&why), at, out);
             }

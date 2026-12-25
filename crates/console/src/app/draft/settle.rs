@@ -179,9 +179,9 @@ impl App {
         let due: Vec<(SessionId, BringAsk)> = due.collect();
         for (session, ask) in due {
             let session_id = session.0.clone();
+            let kind = RequestKind::Draft(DraftKind::Bring(session.clone(), ask.clone()));
             let params = BringParams { session_id, ask };
             let params = serde_json::to_value(params).unwrap_or_default();
-            let kind = RequestKind::Draft(DraftKind::Bring(session.clone()));
             self.send_request(outbound, kind.clone(), BRING_METHOD, params);
             if !self.pending.values().any(|pending| pending.kind == kind) {
                 self.lose_bring(&session);
@@ -193,17 +193,29 @@ impl App {
         self.diff_mut(session).bring.lost();
     }
 
+    /// The worker that was asked is gone and answers nothing.
+    pub(in crate::app) fn swap_bring(&mut self, session: &SessionId) {
+        self.pending.retain(|_, pending| {
+            !matches!(&pending.kind, RequestKind::Draft(DraftKind::Bring(of, _)) if of == session)
+        });
+        if let Some(diff) = self.state.diffs.get_mut(session) {
+            diff.bring.lost();
+        }
+    }
+
     pub(in crate::app) fn look_bring(&mut self, session: &SessionId) {
         let due = &mut self.diff_mut(session).bring.due;
         due.get_or_insert(BringAsk::Look);
     }
 
-    pub(in crate::app) fn brought(&mut self, session: &SessionId, reply: &Value) {
+    pub(in crate::app) fn brought(&mut self, session: &SessionId, ask: &BringAsk, reply: &Value) {
         self.dirty = true;
         let result: Result<BringResult, String> =
             read(reply).and_then(|v| serde_json::from_value(v).map_err(|e| unread(&e)));
         let bring = &mut self.diff_mut(session).bring;
-        let looked = bring.out.take() == Some(BringAsk::Look);
+        // A stop goes out beside the finish it ends, and each is answered.
+        bring.out.take_if(|out| out == ask);
+        let looked = *ask == BringAsk::Look;
         let asked = bring.asked;
         match result {
             Ok(mut stands) => {

@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 use yi_types::config::RewriteLength;
+use yi_types::settle::BringAsk;
 
+use super::kind::DraftKind;
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::layout::PaneId;
@@ -22,12 +24,14 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
-    match kind {
+/// None for a git that writes a folder: it ends when it is done, or when the person stops it.
+pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
+    Some(match kind {
+        RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
         _ => super::REQUEST_DEADLINE,
-    }
+    })
 }
 
 pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<String>, String> {

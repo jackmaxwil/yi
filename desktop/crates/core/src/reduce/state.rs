@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize as _;
 use serde_json::Value;
 use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
+use yi_types::settle::BringAsk;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
@@ -193,7 +195,7 @@ pub enum Asked {
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
     Settle(DraftId),
-    Bring(ThreadId),
+    Bring(ThreadId, BringAsk),
     Merge(ThreadId, MergeAsk),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
@@ -261,7 +263,10 @@ impl Asked {
                 thread,
                 path: text("/path").unwrap_or_default().to_owned(),
             }),
-            (yi_types::settle::BRING_METHOD, Some(thread)) => Self::Bring(thread),
+            (yi_types::settle::BRING_METHOD, Some(thread)) => {
+                let ask = BringAsk::deserialize(params).unwrap_or(BringAsk::Look);
+                Self::Bring(thread, ask)
+            }
             (request::MERGE, Some(thread)) => Self::Merge(thread, MergeAsk::of(params)),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
@@ -350,7 +355,7 @@ impl Wire {
             | Asked::Job(_)
             | Asked::Draft(_)
             | Asked::Settle(_)
-            | Asked::Bring(_)
+            | Asked::Bring(..)
             | Asked::Merge(..)
             | Asked::Handoff
             | Asked::New { .. }

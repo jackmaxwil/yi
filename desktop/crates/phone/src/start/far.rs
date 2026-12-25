@@ -359,7 +359,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
 }
 
 /// The `repo` row with the branch the session works on, and `moved` where its base has commits
-/// that lacks or is being brought into it.
+/// that lacks or is being brought into it. That base is named, where the diff has only a commit.
 fn checkout(host: &Host, session: &ThreadId, repo: Row) -> Row {
     let look = host.call(session, BRING_METHOD, json!({"do": "look"})).ok();
     let Some(stands) = look.and_then(|told| serde_json::from_value::<BringResult>(told).ok())
@@ -367,10 +367,16 @@ fn checkout(host: &Host, session: &ThreadId, repo: Row) -> Row {
         // A host that cannot bring still merges, and names the branch once it is all committed.
         let plan = host.call(session, MERGE, json!({"dry": true})).ok();
         let plan = plan.and_then(|told| serde_json::from_value::<Option<MergeResult>>(told).ok());
-        let plan = plan.flatten().and_then(|result| result.plan);
-        return repo.text("branch", plan.map_or_else(String::new, |plan| plan.branch));
+        return match plan.flatten().and_then(|result| result.plan) {
+            Some(plan) => repo.text("branch", plan.branch).text("base", plan.base),
+            None => repo.text("branch", ""),
+        };
     };
     let offered = stands.refused.is_none() && !stands.from.is_empty();
+    let repo = match stands.from.as_str() {
+        "" => repo,
+        from => repo.text("base", from),
+    };
     let repo = repo.text("branch", stands.into);
     match stands.active || offered {
         true => repo.text("moved", "1"),

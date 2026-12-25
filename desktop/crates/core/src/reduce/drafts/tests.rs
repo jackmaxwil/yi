@@ -536,13 +536,35 @@ fn a_replaced_worker_or_a_silent_one_leaves_no_merge_shut() -> Check {
     told(&mut app, &finish[0], "result", stands);
     assert!(!busy(&app));
 
-    step(&mut app.0, bring(BringAsk::Finish));
+    step(&mut app.0, bring(BringAsk::Start));
     let poll = |app: &mut App, at| step(&mut app.0, Msg::Wire(WireEvent::Poll { at: Millis(at) }));
     assert!(brings(&poll(&mut app, 30_000)).is_empty() && busy(&app));
     let look = brings(&poll(&mut app, 40_000));
     assert_eq!(look[0]["params"]["do"], "look");
     assert!(brings(&poll(&mut app, 80_000)).is_empty(), "asked for good");
     assert!(!busy(&app));
+    Ok(())
+}
+
+/// Dies with git's failure dropped since it came late, or with a Stop that by then is a question
+/// about answers instead of the end of that git.
+#[test]
+fn a_finish_has_no_clock_and_its_late_words_are_heard() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let finish = DraftMsg::Bring(thread.clone(), BringAsk::Finish);
+    let finish = brings(&step(&mut app.0, Msg::Draft(finish)));
+    let at = Millis(10 * 60_000);
+    let late = step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
+    assert!(brings(&late).is_empty(), "looked at as if it were lost");
+    let stands = |app: &App| app.0.wire.brings.get(&thread).cloned().ok_or("no merge");
+    assert!(stands(&app)?.finishing(), "Stop is gone");
+    let why = "git stopped part way. It left 3 files in /日本: a, b, c.";
+    let answer = json!({"from": "main", "into": "yi/1", "active": true, "said": why});
+    told(&mut app, &finish[0], "result", answer);
+    let now = stands(&app)?;
+    assert!(!now.busy() && now.said.as_deref() == Some(why), "{now:?}");
     Ok(())
 }
 

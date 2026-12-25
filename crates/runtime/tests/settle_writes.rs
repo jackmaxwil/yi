@@ -174,6 +174,52 @@ fn a_merge_that_hangs_is_stopped_and_put_back_as_it_says() -> TestResult {
     Ok(())
 }
 
+/// Dies with a merge whose git ended once its commit was made still said to be under way in the
+/// project folder, so that every later one is refused.
+#[test]
+fn a_merge_that_ended_after_its_commit_is_over() -> TestResult {
+    let repo = Repo::of(
+        |at| put(at, "f", TEN).and_then(|()| put(at, "gone", "日本\n")),
+        |at| Ok(std::fs::remove_file(at.join("gone"))?),
+        |at| put(at, "f", five("main")),
+    )?;
+    // Git reads what a removed file held only to count its lines, which is after the commit.
+    let gone = git(&repo.project, &["rev-parse", "HEAD:gone"])?;
+    let (dir, name) = gone.trim().split_at(2);
+    std::fs::remove_file(repo.project.join(".git/objects").join(dir).join(name))?;
+    let said = merge(&repo, "merge").said.unwrap_or_default();
+    assert!(said.starts_with("Merged yi/0f3e"), "{said}");
+    put(&repo.lane, "more", "more\n")?;
+    repo.commit(&repo.lane, "more work")?;
+    let next = merge(&repo, "merge");
+    assert_eq!(next.refused, None);
+    assert!(
+        next.said
+            .is_some_and(|said| said.starts_with("Merged yi/0f3e"))
+    );
+    Ok(())
+}
+
+/// Dies with the project folder held for as long as a program lives that a merge driver of the
+/// person's own left running.
+#[test]
+fn a_program_a_merge_leaves_running_does_not_hold_the_folder() -> TestResult {
+    let repo = Repo::of(
+        |at| put(at, ".gitattributes", "f merge=own\n").and_then(|()| put(at, "f", TEN)),
+        |at| put(at, "f", TEN.replacen('2', "mine", 1)),
+        |at| put(at, "f", TEN.replacen('9', "main", 1)),
+    )?;
+    // In a session of its own, so the end of git's group does not end it.
+    let left = "import subprocess as s; s.Popen(['sleep', '20'], stdout=s.DEVNULL, stderr=s.DEVNULL, start_new_session=True)";
+    let driver = format!("python3 -c \"{left}\"; git merge-file %A %O %B");
+    git(&repo.project, &["config", "merge.own.driver", &driver])?;
+    let said = merge(&repo, "merge").said.unwrap_or_default();
+    assert!(said.starts_with("Merged yi/0f3e"), "{said}");
+    let look = merge(&repo, "look");
+    assert!(!look.running, "{:?}", look.refused);
+    Ok(())
+}
+
 /// Dies with a person sent to put back what git never wrote, since somebody else wrote there.
 #[test]
 fn a_merge_that_wrote_nothing_says_so() -> TestResult {
