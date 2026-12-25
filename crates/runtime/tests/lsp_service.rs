@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_lsp::model::{CustomLanguage, Language, LanguageRef, Spot, TrustProfile};
 use yi_runtime::lsp_semantic::LspSemanticProvider;
-use yi_runtime::lsp_service::{Admission, LspService, Operation};
+use yi_runtime::lsp_service::{Admission, LspService, Operation, Query};
 use yi_tools::{SemanticProvider, ToolContext};
 
 const FAKE: &str = concat!(
@@ -44,6 +44,36 @@ const RENAME_BASIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../lsp/tests/fixtures/fake/rename.json"
 );
+/// The answer as the model reads it, without where it came from.
+trait Asked {
+    fn execute(&self, operation: Operation, spot: &Spot, root: &Path) -> Result<Value, String> {
+        self.execute_named(operation, spot, root, None)
+    }
+
+    fn execute_named(
+        &self,
+        operation: Operation,
+        spot: &Spot,
+        root: &Path,
+        new_name: Option<&str>,
+    ) -> Result<Value, String>;
+}
+
+impl Asked for LspService {
+    fn execute_named(
+        &self,
+        operation: Operation,
+        spot: &Spot,
+        root: &Path,
+        new_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let mut query = Query::new(operation, spot, root);
+        query.text = new_name.map(str::to_owned);
+        let answer = self.for_model(&query).map(|(value, _)| value);
+        answer.map_err(|why| why.to_string())
+    }
+}
+
 const LIB: &str = "fn main() {\n    let café = \"🦀\"; let x = 1;\n    let y = x + 1;\n}\n";
 const LANGUAGES: &[Language] = &[Language {
     server: "fake",

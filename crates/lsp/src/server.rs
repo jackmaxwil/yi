@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::model::{
-    Ask, Doc, DocumentVersion, End, Event, GRACE, Generation, LanguageRef, MORE_BINS, Out, Pending,
-    QUEUE, Registration, RequestId, Server, Shown, State, Stats, TrustProfile,
+    End, Event, GRACE, Generation, LanguageRef, MORE_BINS, QUEUE, Registration, RequestId, Server,
+    State, Stats, TrustProfile,
 };
 use crate::protocol::{self, ReadError};
 
@@ -39,52 +39,8 @@ impl Server {
         }
     }
 
-    pub fn hold(&mut self, out: Out) -> Result<(), String> {
-        if self.held.len() >= QUEUE {
-            return Err(format!("more than {QUEUE} messages waited for it to start"));
-        }
-        self.held.push(out);
-        Ok(())
-    }
-
     pub fn note(&mut self, method: &'static str, params: Value) -> Result<(), String> {
-        if !self.ready() {
-            return self.hold(Out::Note(method, params));
-        }
         self.send(&protocol::notification(method, params))
-    }
-
-    /// Sends a question, cancelling any older one it supersedes.
-    pub fn call(&mut self, ask: Ask, params: Value) -> Result<(), String> {
-        self.held
-            .retain(|out| !matches!(out, Out::Call(old, _) if ask.supersedes(old)));
-        if !self.ready() && !matches!(ask, Ask::Initialize) {
-            return self.hold(Out::Call(ask, params));
-        }
-        let moot: Vec<RequestId> = self
-            .pending
-            .iter()
-            .filter(|(_, p)| ask.supersedes(&p.ask))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in moot {
-            self.pending.remove(&id);
-            self.send(&protocol::notification(
-                "$/cancelRequest",
-                json!({"id": id.0}),
-            ))?;
-        }
-        let id = self.next;
-        self.next = self.next.next();
-        self.send(&protocol::request(id, ask.method(), params))?;
-        self.pending.insert(
-            id,
-            Pending {
-                ask,
-                sent: Instant::now(),
-            },
-        );
-        Ok(())
     }
 
     /// Sends a question whose answer the caller waits for by its id.
@@ -113,82 +69,6 @@ impl Server {
                 .chain(since.map(|registration| &registration.options))
                 .filter(|options| !rest || options["resolveProvider"] == true)
                 .any(|options| capability_applies(options, language))
-    }
-
-    pub fn sync_document(&mut self, path: &str, uri: String, text: String) -> Result<bool, String> {
-        let changed = self.docs.get(path).is_none_or(|doc| doc.text != text);
-        if !changed {
-            return Ok(false);
-        }
-        if self.docs.contains_key(path) {
-            let (previous, version) = {
-                let doc = self
-                    .docs
-                    .get_mut(path)
-                    .ok_or("document disappeared during synchronization")?;
-                (doc.text.clone(), doc.version.next())
-            };
-            let changes = protocol::document_changes(&previous, &text, self.sync);
-            let params = json!({
-                "textDocument": {"uri": uri, "version": version.0},
-                "contentChanges": changes,
-            });
-            self.note("textDocument/didChange", params)?;
-            if let Some(doc) = self.docs.get_mut(path) {
-                doc.text = text;
-                doc.version = version;
-            }
-            return Ok(true);
-        }
-        let item = json!({"textDocument": {"uri": uri, "languageId": self.lang.id(), "version": 1, "text": text}});
-        self.docs.insert(
-            path.to_owned(),
-            Doc {
-                version: DocumentVersion(1),
-                text,
-            },
-        );
-        if let Err(why) = self.note("textDocument/didOpen", item) {
-            self.docs.remove(path);
-            return Err(why);
-        }
-        Ok(true)
-    }
-
-    pub fn supports(&self, ask: &Ask) -> bool {
-        if matches!(ask, Ask::Initialize) {
-            return true;
-        }
-        if self.unsupported.contains(ask.method()) {
-            return false;
-        }
-        let feature = match ask {
-            Ask::Initialize => return true,
-            Ask::Hover(_) => "Hover",
-            Ask::Definition(_) => "Go to definition",
-            Ask::References(_) => "Find references",
-            Ask::Hints(_) => "Type hints",
-            Ask::Fixes(_) => "Quick fixes",
-            Ask::Rename { .. } => "Rename",
-            Ask::PullDiagnostics(_) => {
-                let advertised =
-                    self.capabilities
-                        .get("diagnosticProvider")
-                        .is_some_and(|options| {
-                            !options.is_null() && capability_applies(options, self.lang.id())
-                        });
-                return advertised || self.dynamic_supports(ask);
-            }
-        };
-        self.stats.can.contains(&feature) || self.dynamic_supports(ask)
-    }
-
-    fn dynamic_supports(&self, ask: &Ask) -> bool {
-        self.registrations
-            .get(ask.method())
-            .into_iter()
-            .flatten()
-            .any(|registration| capability_applies(&registration.options, self.lang.id()))
     }
 
     pub fn register(&mut self, params: &Value) -> Result<(), String> {
@@ -257,14 +137,6 @@ impl Server {
         }
         self.registrations = staged;
         Ok(())
-    }
-
-    pub fn shown(&self) -> Shown<'_> {
-        match &self.state {
-            State::Starting => Shown::Starting,
-            State::Ready => Shown::Ready(&self.stats),
-            State::Failed(why) => Shown::Failed(why, &self.stats),
-        }
     }
 }
 
@@ -478,8 +350,6 @@ pub fn start<C: Send + 'static>(
         registrations: BTreeMap::new(),
         unsupported: std::collections::BTreeSet::new(),
         next: RequestId(1),
-        pending: BTreeMap::new(),
-        held: Vec::new(),
         docs: BTreeMap::new(),
         idle: false,
         said,
@@ -530,7 +400,7 @@ pub fn start<C: Send + 'static>(
             "experimental": {"serverStatusNotification": true}
         }
     });
-    if let Err(why) = server.call(Ask::Initialize, params) {
+    if let Err(why) = server.request("initialize", params) {
         kill(&mut server.child);
         return Err(io::Error::other(why));
     }
@@ -651,16 +521,12 @@ pub fn close<C>(server: Server, events: &Receiver<Event<C>>) {
     let Server {
         mut child,
         to,
-        state,
         next,
         generation,
         ..
     } = server;
     let shutdown = protocol::frame(&protocol::request(next, "shutdown", Value::Null));
-    if !matches!(state, State::Failed(_))
-        && to.try_send(shutdown).is_ok()
-        && shutdown_answered((generation, next), events, deadline)
-    {
+    if to.try_send(shutdown).is_ok() && shutdown_answered((generation, next), events, deadline) {
         let _ = to.try_send(protocol::frame(&protocol::notification(
             "exit",
             Value::Null,

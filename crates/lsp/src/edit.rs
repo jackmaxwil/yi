@@ -1,5 +1,4 @@
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -115,76 +114,6 @@ fn offset(text: &str, at: Option<&Value>) -> Option<usize> {
     Some(text.len())
 }
 
-pub fn diff(name: &str, old: &str, new: &str) -> String {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let most = a.len().min(b.len()).saturating_sub(head);
-    let tail = a
-        .iter()
-        .rev()
-        .zip(b.iter().rev())
-        .take(most)
-        .take_while(|(x, y)| x == y)
-        .count();
-    let gone = a
-        .get(head..a.len().saturating_sub(tail))
-        .unwrap_or_default();
-    let came = b
-        .get(head..b.len().saturating_sub(tail))
-        .unwrap_or_default();
-    let from = |n: usize| if n == 0 { head } else { head.saturating_add(1) };
-    let mut out = format!(
-        "--- a/{name}\n+++ b/{name}\n@@ -{},{} +{},{} @@\n",
-        from(gone.len()),
-        gone.len(),
-        from(came.len()),
-        came.len()
-    );
-    for line in gone {
-        out.push_str(&format!("-{line}\n"));
-    }
-    for line in came {
-        out.push_str(&format!("+{line}\n"));
-    }
-    out
-}
-
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(io::Error::other("the path names no file"));
-    };
-    let mut tries = 0u32..16;
-    let (tmp, mut file) = loop {
-        let Some(n) = tries.next() else {
-            return Err(io::Error::other("no free temporary name beside the file"));
-        };
-        let tmp = dir.join(format!(
-            ".{}.yd-{}-{n}.tmp",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        // Invariant: create_new refuses an existing path or link, so a planted link is never written through.
-        match File::options().write(true).create_new(true).open(&tmp) {
-            Ok(file) => break (tmp, file),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    };
-    let written = (|| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        if let Ok(meta) = fs::metadata(path) {
-            fs::set_permissions(&tmp, meta.permissions())?;
-        }
-        fs::rename(&tmp, path)?;
-        File::open(dir)?.sync_all()
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
-}
-
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -205,37 +134,6 @@ mod tests {
             applied(text, &[&first, &overlap]),
             Err(EditError::Overlap)
         ));
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_fix_never_writes_through_a_link_planted_at_the_temporary_name()
-    -> Result<(), Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!("yi-lsp-atomic-{}", std::process::id()));
-        std::fs::create_dir_all(&root)?;
-        let outside = root.join("outside");
-        fs::write(&outside, "kept")?;
-        let source = root.join("a.rs");
-        fs::write(&source, "old")?;
-        let planted = root.join(format!(".a.rs.yd-{}-0.tmp", std::process::id()));
-        let _ = fs::remove_file(&planted);
-        std::os::unix::fs::symlink(&outside, &planted)?;
-        write_atomic(&source, "new")?;
-        let (kept, got) = (fs::read_to_string(&outside)?, fs::read_to_string(&source)?);
-        let linked = fs::symlink_metadata(&source)?.file_type().is_symlink();
-        fs::remove_dir_all(&root)?;
-        assert_eq!(
-            (kept.as_str(), got.as_str(), linked),
-            ("kept", "new", false)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_diff_shows_only_the_changed_lines() -> Result<(), Box<dyn Error>> {
-        let got = diff("a.rs", "one\ntwo\nthree\n", "one\n2\nthree\n");
-        assert_eq!(got, "--- a/a.rs\n+++ b/a.rs\n@@ -2,1 +2,1 @@\n-two\n+2\n");
         Ok(())
     }
 }

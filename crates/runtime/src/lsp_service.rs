@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_lsp::model::{Event, Language, LanguageRef, Spot, TrustProfile};
+use yi_lsp::model::{Event, Language, LanguageRef, TrustProfile};
 use yi_lsp::registry::LANGUAGES;
 use yi_types::acp_method::LspItem;
 
@@ -804,24 +804,6 @@ impl LspService {
     }
 
     /// The answer as the model reads it: the protocol's own, edits checked and never applied.
-    pub fn execute(&self, operation: Operation, spot: &Spot, root: &Path) -> Result<Value, String> {
-        self.execute_named(operation, spot, root, None)
-    }
-
-    pub fn execute_named(
-        &self,
-        operation: Operation,
-        spot: &Spot,
-        root: &Path,
-        new_name: Option<&str>,
-    ) -> Result<Value, String> {
-        let mut query = Query::new(operation, spot, root);
-        query.text = new_name.map(str::to_owned);
-        self.for_model(&query)
-            .map(|(value, _)| value)
-            .map_err(|why| why.to_string())
-    }
-
     pub fn for_model(&self, query: &Query) -> Result<(Value, String), Refusal> {
         if query.operation == Operation::Servers {
             return Ok((self.servers(), "server=all".to_owned()));

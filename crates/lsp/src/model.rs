@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 
 pub const GRACE: Duration = Duration::from_secs(2);
 pub const START: Duration = Duration::from_secs(30);
-pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const QUEUE: usize = 256;
 /// The method a server is asked for a file's problems by.
 pub const PULL: &str = "textDocument/diagnostic";
@@ -220,41 +219,16 @@ pub struct Stats {
     pub answered: u64,
     pub slowest: Duration,
     pub late: u64,
-    pub cut: Option<String>,
-}
-
-pub enum Shown<'a> {
-    Missing,
-    Starting,
-    Ready(&'a Stats),
-    Failed(&'a str, &'a Stats),
 }
 
 pub enum State {
     Starting,
     Ready,
-    Failed(String),
 }
 
 pub struct Doc {
     pub version: DocumentVersion,
     pub text: String,
-}
-
-pub struct Pending {
-    pub ask: Ask,
-    pub sent: Instant,
-}
-
-impl Pending {
-    pub fn due(&self) -> Option<Instant> {
-        self.sent.checked_add(self.ask.limit())
-    }
-}
-
-pub enum Out {
-    Note(&'static str, Value),
-    Call(Ask, Value),
 }
 
 #[derive(Clone)]
@@ -275,8 +249,6 @@ pub struct Server {
     pub registrations: BTreeMap<String, Vec<Registration>>,
     pub unsupported: BTreeSet<String>,
     pub next: RequestId,
-    pub pending: BTreeMap<RequestId, Pending>,
-    pub held: Vec<Out>,
     pub docs: BTreeMap<String, Doc>,
     pub idle: bool,
     pub said: std::sync::mpsc::Receiver<String>,
@@ -305,57 +277,6 @@ pub struct Spot {
 impl Spot {
     pub fn id(&self) -> String {
         format!("{}:{}:{}", self.path, self.line, self.col)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum Ask {
-    Initialize,
-    Hover(Spot),
-    Definition(Spot),
-    References(Spot),
-    Hints(String),
-    PullDiagnostics(String),
-    Fixes(Spot),
-    Rename { spot: Spot, new_name: String },
-}
-
-impl Ask {
-    pub fn method(&self) -> &'static str {
-        match self {
-            Ask::Initialize => "initialize",
-            Ask::Hover(_) => "textDocument/hover",
-            Ask::Definition(_) => "textDocument/definition",
-            Ask::References(_) => "textDocument/references",
-            Ask::Hints(_) => "textDocument/inlayHint",
-            Ask::PullDiagnostics(_) => "textDocument/diagnostic",
-            Ask::Fixes(_) => "textDocument/codeAction",
-            Ask::Rename { .. } => "textDocument/rename",
-        }
-    }
-
-    pub fn path(&self) -> Option<&str> {
-        match self {
-            Ask::Initialize => None,
-            Ask::Hints(path) | Ask::PullDiagnostics(path) => Some(path.as_str()),
-            Ask::Hover(s) | Ask::Definition(s) | Ask::References(s) | Ask::Fixes(s) => {
-                Some(s.path.as_str())
-            }
-            Ask::Rename { spot, .. } => Some(spot.path.as_str()),
-        }
-    }
-
-    pub fn supersedes(&self, older: &Ask) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(older)
-            && self.path().is_some()
-            && self.path() == older.path()
-    }
-
-    pub fn limit(&self) -> Duration {
-        match self {
-            Ask::Initialize => START,
-            _ => TIMEOUT,
-        }
     }
 }
 
