@@ -254,3 +254,49 @@ fn a_closed_session_hears_no_news_of_its_folders_servers() -> TestResult {
     assert_eq!(strays.count(), 0, "{to:?}");
     client.finish()
 }
+
+/// Dies with a person asked to trust a folder and not told that this machine has no box for its
+/// server, or with an app told of a project without a commit in a terminal's words.
+#[test]
+fn an_app_hears_what_is_missing_in_words_a_person_can_act_on() -> TestResult {
+    let dir = Scratch::new("yi-lsp-missing")?;
+    let home = dir.home()?;
+    let root = folder(&dir, json!({"initialize": [{"exit": 3}]}), "")?;
+    // macOS allows no box inside a box, so there Yi starts with none, as on a machine without.
+    let command = match cfg!(target_os = "macos") {
+        false => crate::yi_bin::yi_command(&home),
+        true => {
+            let outer = Path::new("/usr/bin/sandbox-exec");
+            let mut command = crate::yi_bin::yi_command_at(outer, &home);
+            command.args([
+                "-p",
+                r#"(version 1)(allow default)(deny file-write* (subpath "/usr"))"#,
+            ]);
+            command.arg(crate::yi_bin::yi_command(&home).get_program());
+            command
+        }
+    };
+    let model = ["--model", "faux/faux-1"];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request("here", "session/new", json!({"cwd": root}))?;
+    let here = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let here = here.as_str().ok_or("no session")?;
+    let hover = json!({"path": FILE, "operation": "hover", "line": 2, "col": 9});
+    let servers = json!({"path": "", "operation": "servers"});
+    for (id, ask) in [("servers", servers), ("hover", hover.clone())] {
+        let said = client.ask_session(id, "_yi/lsp", here, ask)?;
+        assert_eq!(said["result"]["trust"], "unasked", "{said}");
+        assert!(said["result"]["lacks"].is_string(), "{said}");
+    }
+    crate::acp_protocol::git_in(&root, &["init", "-q"])?;
+    let new = client.request("bare", "session/new", json!({"cwd": root}))?;
+    let bare = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let bare = bare.as_str().ok_or("no session")?;
+    let said = client.ask_session("bare-ask", "_yi/lsp", bare, hover)?;
+    assert_eq!(
+        said["error"]["message"],
+        "This project needs a first commit before its chats get their own copy: commit once, then start a new chat [refusal:lane]"
+    );
+    Ok(())
+}

@@ -392,7 +392,7 @@ fn a_symbol_is_looked_for_as_its_name_is_typed() -> Check {
 fn the_folder_is_asked_about_until_someone_answers() -> Check {
     let unasked = r#"{"items":[],"trust":"unasked"}"#;
     let mut desk = Desk::open(|_, host| host.find("diagnostics", unasked))?;
-    assert!(desk.says("Some help needs to run this folder’s own code"));
+    assert!(desk.says(yd_core::reduce::langs::MAY_IT_RUN));
     desk.host
         .find("trust", r#"{"items":[],"trust":"restricted"}"#);
     desk.host.find("diagnostics", "[]");

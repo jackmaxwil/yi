@@ -46,6 +46,15 @@ impl Confined {
     }
 }
 
+/// What would hold a server of a folder nobody trusted on this machine.
+pub(super) fn confines(home: Option<&Path>) -> Confined {
+    match home.filter(|_| Sandbox::available()) {
+        None => Confined::Settings,
+        Some(_) if Sandbox::confines_network() => Confined::Boxed,
+        Some(_) => Confined::Writes,
+    }
+}
+
 pub(super) struct Ready {
     pub(super) command: Command,
     pub(super) options: Value,
@@ -137,31 +146,27 @@ pub(super) fn prepare(
             environment.extend(cargo_outside(cache, &program, root)?);
         }
     }
-    let boxed = cache.zip(home).filter(|_| Sandbox::available());
+    let confined = confines(home);
+    let boxed = cache.zip(home).filter(|_| confined != Confined::Settings);
     if boxed.is_none() && !walls.is_empty() {
         return Err(Refusal::Other(
             "this session may not read some files, and nothing on this machine keeps a language server from telling what is in them".to_owned(),
         ));
     }
-    let (mut command, confined) = match boxed {
+    let mut command = match boxed {
         None => {
             let mut command = server::command(&program, root);
             command.args(&args);
-            (command, Confined::Settings)
+            command
         }
         Some((cache, home)) => {
-            let mut sandbox = Sandbox::for_languages(&cache, home);
-            sandbox.deny_read.extend_from_slice(walls);
+            let sandbox = Sandbox::for_languages(&cache, home, root, walls);
             let program = program.to_string_lossy();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let (launcher, args) = sandbox.wrap_offline(&program, &args);
             let mut command = server::command(Path::new(&launcher), root);
             command.args(args);
-            let confined = match Sandbox::confines_network() {
-                true => Confined::Boxed,
-                false => Confined::Writes,
-            };
-            (command, confined)
+            command
         }
     };
     command.env_clear().envs(environment);

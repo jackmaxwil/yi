@@ -28,6 +28,9 @@ const SLOWEST: u64 = 10_000;
 const PATIENT: u64 = 30_000;
 const MOVED: &str = "The text changed meanwhile. Ask again.";
 
+/// The one question about a folder, in every app's words.
+pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help?";
+
 /// What is asked of a file's language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
@@ -580,6 +583,11 @@ impl Help {
             return;
         };
         self.older |= for_good;
+        // A host's refusal ends in its class, `[refusal:lane]`, which is no word for a person.
+        let why = why.map(|why| match crate::notice::class(&why) {
+            Some((said, ..)) => said.trim_end().to_owned(),
+            None => why,
+        });
         self.note = why.or_else(|| self.note.take());
         if self.older {
             self.wants.clear();
@@ -593,7 +601,9 @@ impl Help {
         let Some(out) = self.take(ticket) else {
             return false;
         };
-        self.trust = result.trust.clone().or_else(|| self.trust.take());
+        if result.trust.is_some() {
+            (self.trust, self.lacks) = (result.trust, result.lacks);
+        }
         match result.state.as_str() {
             "cancelled" => return false,
             "stale" => {
@@ -647,7 +657,7 @@ impl Help {
             self.want(Ask::Problems, 0, now);
             return true;
         }
-        (self.state, self.note, self.lacks) = (result.state, result.note, result.lacks);
+        (self.state, self.note) = (result.state, result.note);
         self.server = result.server.or_else(|| self.server.take());
         // Invariant: an answer about a text is read in that text, then moved with what was typed
         // since; one about a text this app never had is asked again.

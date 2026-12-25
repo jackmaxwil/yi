@@ -69,16 +69,23 @@ fn script() -> Value {
 fn play(trust: &str, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
     let dir = Scratch::new("yi-code")?;
     let root = folder(&dir, script(), trust)?;
-    played(&dir, &root, steps)
+    // The question about a folder must be whole on the narrowest common terminal.
+    let size = if trust.is_empty() { "80x26" } else { "110x26" };
+    played(&dir, &root, size, steps)
 }
 
-fn played(dir: &Scratch, root: &Path, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
+fn played(
+    dir: &Scratch,
+    root: &Path,
+    size: &str,
+    steps: &str,
+) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
     let (daemon, socket) = spawn_daemon(dir)?;
     let _daemon = crate::reaped::Reaped(daemon);
     let frames = dir.join("frames");
     let said = frames.display().to_string();
     let script = format!("{OPEN}{steps}quit\n");
-    let flags = ["--frames", &said, "--size", "110x26"];
+    let flags = ["--frames", &said, "--size", size];
     run_console(dir, &socket, root, &script, &flags)?;
     let files = crate::session_files::frame_entries(&frames)?;
     let read = files.iter().map(|file| {
@@ -172,6 +179,7 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
     let screens = played(
         &dir,
         &root,
+        "110x26",
         &format!(
             "key down\n{end}\
              key alt-r\n\
@@ -250,7 +258,7 @@ fn a_name_is_followed_to_its_places() -> TestResult {
 fn the_folder_is_asked_about_once() -> TestResult {
     let screens = play(
         "",
-        "wait-frame 8000 Run this folder's code for more help?\n\
+        "wait-frame 8000 build scripts, for more help?\n\
          key alt-c\n\
          wait-frame 8000 Keep this folder's code off\n\
          key down\nkey enter\n\
@@ -259,10 +267,12 @@ fn the_folder_is_asked_about_once() -> TestResult {
          wait-frame 8000 Go to definition\n\
          wait-frame 8000 !Keep this folder's code off\n",
     )?;
-    let (_, rows) = seen(&screens, "Run this folder's code for more help?").ok_or("not asked")?;
-    assert!(
-        rows.iter().any(|row| row.contains("⌥c answers")),
-        "{rows:#?}"
-    );
+    // The editor's rows of a terminal 80 cells wide, with the whole question.
+    let (at, rows) = seen(&screens, "Run this folder's code, such as").ok_or("not asked")?;
+    let asks = rows.iter().skip(at).take(3);
+    let asks: Vec<&str> = asks.filter_map(|row| row.rsplit('│').nth(1)).collect();
+    let asks: Vec<&str> = asks.into_iter().map(str::trim).collect();
+    let whole = [yi_types::lang::MAY_IT_RUN, "⌥c answers"].join(" ");
+    assert_eq!(asks.join(" "), whole, "{rows:#?}");
     Ok(())
 }

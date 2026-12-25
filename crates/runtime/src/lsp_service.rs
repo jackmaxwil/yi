@@ -381,6 +381,12 @@ impl LspService {
         trust::of(self.shared.trust, self.shared.home.as_deref(), root)
     }
 
+    /// What this machine cannot keep a server of this folder from, known before one is started.
+    pub fn lacks(&self, root: &Path) -> Option<&'static str> {
+        let boxed = self.trust_of(root) != Trust::Trusted;
+        boxed.then(|| launch::confines(self.shared.home.as_deref()).lacks())?
+    }
+
     /// Keeps the person's answer for this folder and ends the servers that ran under another.
     pub fn answer_trust(&self, root: &Path, trusted: bool) -> Result<Trust, String> {
         let home = self.shared.home.as_deref();

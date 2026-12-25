@@ -203,14 +203,32 @@ pub fn which_outside(program: &str, root: &Path) -> Option<PathBuf> {
     find(program, root, |at| !of_folder(at, root))
 }
 
-/// Whether `at`, or the folder it is found in, is really under `root`.
+/// Whether `at`, or the folder it is found in, is really the project's: under `root`, a repository
+/// around it, or the one it is a checkout of. A home kept in git holds the person's own programs.
 pub fn of_folder(at: &Path, root: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let root = real(root);
+    let home = std::env::var_os("HOME").map(|home| real(Path::new(&home)));
+    let project = root
+        .ancestors()
+        .filter(|dir| dir.join(".git").exists())
+        .flat_map(|dir| [Some(dir.to_path_buf()), cut_from(dir).map(|dir| real(&dir))])
+        .flatten()
+        .filter(|dir| !home.as_ref().is_some_and(|home| home.starts_with(dir)));
+    let own: Vec<PathBuf> = project.chain([root.clone()]).collect();
     [Some(at), at.parent()]
         .into_iter()
         .flatten()
-        .any(|path| real(path).starts_with(&root))
+        .map(real)
+        .any(|path| own.iter().any(|dir| path.starts_with(dir)))
+}
+
+/// The folder whose git the checkout `dir` says it was cut from.
+fn cut_from(dir: &Path) -> Option<PathBuf> {
+    let pointer = std::fs::read_to_string(dir.join(".git")).ok()?;
+    let git = dir.join(pointer.trim().strip_prefix("gitdir: ")?);
+    let git = git.ancestors().find(|at| at.ends_with(".git"))?;
+    git.parent().map(Path::to_path_buf)
 }
 
 fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -361,6 +379,7 @@ pub fn start<C: Send + 'static>(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let params = json!({
+        "workDoneToken": "start",
         // Incident: a server asked to watch this process cannot see it from its box, and ended.
         "processId": null,
         "clientInfo": {"name": client_name},
@@ -563,6 +582,10 @@ fn shutdown_answered<C>(
     }
 }
 
+/// Invariant: no `--` before the group, which the `kill` of dash, the `sh` of Debian and Ubuntu,
+/// takes for a number and then ends nothing.
+const WATCH: &str = "read -r _; kill -KILL \"-$1\"";
+
 /// Ends a server's whole group once this process is gone, however it went: its pipe closes then.
 pub struct Watch(Child);
 
@@ -570,7 +593,7 @@ impl Watch {
     fn over(server: &Child) -> io::Result<Self> {
         let mut shell = command(Path::new("/bin/sh"), Path::new("/"));
         shell
-            .args(["-c", "read -r _; kill -KILL -- \"-$1\"", "sh"])
+            .args(["-c", WATCH, "sh"])
             .arg(server.id().to_string())
             .env_clear()
             .process_group(0)
@@ -691,6 +714,26 @@ mod tests {
         );
         let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
         assert!(!methods.lines().any(|method| method == "exit"), "{methods}");
+        Ok(())
+    }
+
+    /// Dies with servers left on a Debian or Ubuntu machine by a worker that was killed.
+    #[test]
+    fn the_watch_ends_a_group_in_every_shell_a_system_calls_sh() -> Result<(), Box<dyn Error>> {
+        use std::os::unix::process::CommandExt as _;
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).is_file() {
+                continue;
+            }
+            let mut server = super::command(Path::new("/bin/sleep"), Path::new("/"));
+            let mut server = server.arg("60").process_group(0).spawn()?;
+            let mut watch = super::command(Path::new(shell), Path::new("/"));
+            watch.args(["-c", super::WATCH, "sh", &server.id().to_string()]);
+            watch.stdin(std::process::Stdio::null()).status()?;
+            let ended = super::reap(&mut server, Duration::from_secs(5));
+            super::kill(&mut server);
+            assert!(ended.is_some(), "{shell} ended nothing");
+        }
         Ok(())
     }
 

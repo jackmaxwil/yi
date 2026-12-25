@@ -56,6 +56,9 @@ fn a_folder_cannot_answer_the_trust_question_itself() -> Done {
     };
     strange("points", "gitdir: ../good/.git\n")?;
     strange("copies", "gitdir: ../good/.git/worktrees/lane\n")?;
+    std::fs::create_dir_all(base.join("links"))?;
+    std::os::unix::fs::symlink("../lane/.git", base.join("links/.git"))?;
+    assert_eq!(trust("links"), Trust::Unasked, "links");
     std::fs::create_dir_all(good.join("downloads/strange"))?;
     std::fs::rename(base.join("lane"), base.join("moved"))?;
     for name in ["points", "copies", "good/downloads/strange", "moved"] {
@@ -84,15 +87,15 @@ fn no_server_is_told_to_watch_a_process_it_cannot_see() -> Done {
     Ok(())
 }
 
-/// Dies with a person's `PATH` that names a folder of the project starting the project's program.
+/// Dies with a person's `PATH` that names a folder of the project, of the repository around the
+/// session's folder or of the one its lane was cut from, starting a program found there.
 #[test]
 fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
-    if let Some(dir) = std::env::var_os(COPY).map(PathBuf::from) {
+    if let Some(root) = std::env::var_os(COPY).map(PathBuf::from) {
         let config = json!({"servers": [{"name": "own", "language": "Own", "id": "own",
             "extensions": ["own"], "program": "yi-test-own-server"}]});
         let config = serde_json::from_value(config)?;
-        let root = dir.join("project");
-        let service = LspService::configured(Some(&config), &dir.join("home"));
+        let service = LspService::configured(Some(&config), &root.join("home"));
         let spot = yi_lsp::model::Spot {
             path: "a.own".to_owned(),
             line: 1,
@@ -103,28 +106,58 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
             "said {}",
             said.err().map(|why| why.to_string()).unwrap_or_default()
         );
+        let language = yi_lsp::registry::LANGUAGES.first().ok_or("no Rust")?;
+        let language = yi_lsp::model::LanguageRef::Builtin(language);
+        let program = Path::new("/usr/bin/true");
+        let kept = yi_lsp::server::restricted_environment(&language, program, &root);
+        // The later of two is the one the server gets.
+        let path = kept.into_iter().rfind(|(key, _)| key == "PATH");
+        println!("kept {:?}", path.ok_or("no PATH")?.1);
         return Ok(());
     }
     let folder = Folder::new("own")?;
-    let base = folder.root.parent().ok_or("a parent")?;
-    std::fs::write(folder.root.join("a.own"), "")?;
-    std::fs::create_dir_all(folder.root.join("bin"))?;
-    let own = folder.root.join("bin/yi-test-own-server");
+    let (project, base) = (&folder.root, folder.root.parent().ok_or("a parent")?);
+    let (bin, sub, lane) = (project.join("bin"), project.join("sub"), base.join("lane"));
+    std::fs::create_dir_all(&bin)?;
+    std::fs::create_dir_all(&sub)?;
+    let own = bin.join("yi-test-own-server");
     std::fs::write(&own, "#!/bin/sh\ntouch \"$TMPDIR/ran\"\n")?;
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
     std::fs::set_permissions(&own, mode)?;
     // A link to it from outside is the project's all the same.
-    std::os::unix::fs::symlink(folder.root.join("bin"), base.join("link"))?;
-    for path in [folder.root.join("bin"), base.join("link")] {
-        let path = std::env::join_paths([&path, Path::new("/usr/bin"), Path::new("/bin")])?;
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&bin, &link)?;
+    let run = |root: &Path, path: &Path, home: &Path| -> Result<String, Box<dyn Error>> {
+        std::fs::write(root.join("a.own"), "")?;
+        let path = std::env::join_paths([path, Path::new("/usr/bin"), Path::new("/bin")])?;
         let test = "a_server_the_folder_brings_is_not_run_and_is_named";
-        let out = copy(test, base)?.env("PATH", path).output()?;
-        let out = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.contains("the only yi-test-own-server is this folder's own"),
-            "{out}"
-        );
+        let mut copy = copy(test, root)?;
+        let out = copy.env("PATH", path).env("HOME", home).output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let refused = |root: &Path, path: &Path| -> Done {
+        let out = run(root, path, base)?;
+        let named = out.contains("the only yi-test-own-server is this folder's own");
+        assert!(named, "{} by {}: {out}", root.display(), path.display());
+        let kept = out
+            .lines()
+            .find(|line| line.starts_with("kept "))
+            .ok_or("no PATH")?;
+        assert!(!kept.contains(&*path.to_string_lossy()), "{kept}");
+        Ok(())
+    };
+    refused(project, &bin)?;
+    refused(project, &link)?;
+    git(project, &["init", "-q"])?;
+    git(project, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+    git(project, &["worktree", "add", "-q", "../lane"])?;
+    for root in [&sub, &lane] {
+        refused(root, &bin)?;
+        refused(root, &link)?;
     }
+    // A home kept in git holds the person's own programs.
+    let out = run(&sub, &bin, project)?;
+    assert!(!out.contains("this folder's own"), "{out}");
     Ok(())
 }
 
@@ -237,6 +270,23 @@ fn a_server_that_never_starts_is_ended_and_says_its_last_words() -> Done {
     );
     let pid: u32 = std::fs::read_to_string(folder.root.join(".fake.pid"))?.parse()?;
     until("the hung server ends", || !alive(pid))
+}
+
+/// Dies with a large project's server ended half way through a start it was reporting on.
+#[test]
+fn a_slow_start_that_reports_its_progress_is_waited_for() -> Done {
+    let folder = Folder::new("slow")?;
+    let up = json!({"capabilities": {"hoverProvider": true}});
+    let service = folder
+        .service(json!({"initialize": [{"progress": 10, "result": up}],
+            "textDocument/hover": [{"echo": true}]}))?
+        .starting(Duration::from_millis(1500));
+    let query = Query {
+        patience: Duration::from_secs(20),
+        ..folder.query(Operation::Hover)
+    };
+    let answer = service.ask(&query).map_err(|why| why.to_string());
+    answer.map(|_| ()).map_err(Into::into)
 }
 
 /// Dies with a restart that lands while questions wait: one of them starts a server nobody holds.
@@ -404,4 +454,21 @@ fn a_server_in_its_box_lives_and_ends_as_any_other() -> Done {
     );
     until("the server is gone", || !alive(server))?;
     until("its helper is gone", || !alive(helper))
+}
+
+/// Dies with a person asked to let a folder's code run and not told, before a server is up, that
+/// this machine has no box to hold it in.
+#[test]
+fn what_this_machine_lacks_is_known_before_any_server_is() -> Done {
+    let folder = Folder::new("lacks")?;
+    let service = folder.untrusted(json!({}))?;
+    let whole = yi_tools::Sandbox::available() && yi_tools::Sandbox::confines_network();
+    assert_eq!(service.lacks(&folder.root).is_none(), whole);
+    service.answer_trust(&folder.root, true)?;
+    assert_eq!(
+        service.lacks(&folder.root),
+        None,
+        "a trusted one runs unboxed"
+    );
+    Ok(())
 }

@@ -185,19 +185,17 @@ impl Code {
             Span::raw(" ".repeat(pad)),
             Span::styled(server, theme.dim_style()),
         ]);
-        let ask = "Run this folder's code for more help?";
-        let answer = "⌥c answers";
-        let ask = clip(
-            ask,
-            width.saturating_sub(answer.width()).saturating_sub(1),
-            "",
-        );
         let ask = Line::from(vec![
-            Span::styled(ask, theme.muted_style()),
-            Span::styled(format!(" {answer}"), Style::default().fg(theme.warning)),
+            Span::styled(yi_types::lang::MAY_IT_RUN, theme.muted_style()),
+            Span::styled(" ⌥c answers", Style::default().fg(theme.warning)),
         ]);
-        let ask = help.asks_trust().then_some(ask);
-        std::iter::once(stands).chain(ask).collect()
+        // Whole in a narrow pane too: nobody can answer half a question.
+        let ask = help
+            .asks_trust()
+            .then(|| yi_tui::wrap::wrap_line(&ask, width, ""));
+        std::iter::once(stands)
+            .chain(ask.into_iter().flatten())
+            .collect()
     }
 }
 

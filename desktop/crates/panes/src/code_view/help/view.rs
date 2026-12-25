@@ -10,7 +10,7 @@ use rune::{
 };
 use yd_core::command::tools::lsp;
 use yd_core::ids::PaneId;
-use yd_core::reduce::langs::{Ask, Found, Help, Item, LangAct, Offer, tone};
+use yd_core::reduce::langs::{Ask, Found, Help, Item, LangAct, MAY_IT_RUN, Offer, tone};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::code::edit::mark as mark_key;
@@ -311,8 +311,7 @@ pub fn bars(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
 /// The one question about a folder, answered for every app.
 fn trust(pane: &PaneCx<'_>, key: &str, limits: Option<&str>) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
-    let what = "Some help needs to run this folder’s own code, such as its build scripts. Run it?";
-    let words = text(what).font(WORDS).color(colour(tokens.fg)).wrap();
+    let words = text(MAY_IT_RUN).font(WORDS).color(colour(tokens.fg)).wrap();
     // Where the machine cannot box the server the host says so, and the answer hangs on it.
     let limits = limits.map(|said| text(said).font(LABEL).color(colour(tokens.dim)).wrap());
     let answer = |name: &str, kind, label, yes| {

@@ -133,7 +133,14 @@ impl Sandbox {
                 cut.get_or_insert(root);
             }
         }
-        out.extend(self.spared.iter().cloned());
+        // Invariant: a spare opens what it lies in, never what is denied inside it.
+        for spare in &self.spared {
+            let inside = |store: &&PathBuf| *store == spare || !spare.starts_with(store);
+            let inside: Vec<PathBuf> = denied.iter().filter(inside).cloned().collect();
+            if grants(spare, &inside, &mut out) {
+                cut.get_or_insert_with(|| spare.clone());
+            }
+        }
         out.extend(own.map(Path::to_path_buf));
         out.sort();
         out.dedup();

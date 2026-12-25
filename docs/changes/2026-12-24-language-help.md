@@ -1,13 +1,15 @@
 ---
 issue: Closes #3210
-growth: +4612 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +4716 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate lsp +43
+raise: crate cli +7
 raise: over-cap +1
-raise: crate console +1717
-raise: crate runtime +1460
-raise: crate tools +8
-raise: crate types +1528
-raise: comments +285
-raise: tests +2649
+raise: crate console +1715
+raise: crate runtime +1495
+raise: crate tools +19
+raise: crate types +1538
+raise: comments +298
+raise: tests +2850
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -59,9 +61,13 @@ set of the search and replace change: every file, or none if one of them changed
 
 No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
 and may write only its own cache, and the settings that run build scripts, plugins or a project's
-own compiler are off. Some help needs those: the file then shows one short question,
-answered once in any app and remembered by the host. Where a machine has no
-sandbox the settings alone hold, and the list of servers says so. A language with no server on the
+own compiler are off. A program from the project's own folders, from the repository around them or
+from the one a chat's copy was cut from is not run either. Some help needs that code: the file then
+shows one short question, the same in every app, answered once in any of them and remembered by the
+host. Where a machine has no sandbox the settings alone hold, and the question and the list of
+servers say so. A server that reports its progress may take five minutes to start; a silent one is
+given up after thirty seconds. A project with no commit says that it needs a first one before its
+chats get their own copy. A language with no server on the
 machine names the command that installs it; nothing installs itself. A server nobody asked anything
 for ten minutes is stopped, and eight run at once at most.
 

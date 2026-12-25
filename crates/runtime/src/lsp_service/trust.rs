@@ -44,18 +44,17 @@ fn project(root: &Path) -> PathBuf {
     lane_of(&root).unwrap_or(root)
 }
 
-/// The project whose own git names `root` as a checkout of it. Invariant: a `.git` file in the
-/// folder is the folder's word alone, so it counts only where the project points back at it.
+/// The project whose own git names `root` as a checkout of it. Invariant: a `.git` in the folder,
+/// a link included, is the folder's word alone, so the project must point back at this folder.
 fn lane_of(root: &Path) -> Option<PathBuf> {
-    let link = root.join(".git").canonicalize().ok()?;
     let dirs = yi_permission::git_dirs(root);
     let [own, common] = dirs.as_slice() else {
         return None;
     };
     let (own, common) = (own.canonicalize().ok()?, common.canonicalize().ok()?);
     let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
-    let back = own.join(back.trim()).canonicalize().ok()?;
-    let named = own.parent() == Some(&common.join("worktrees")) && back == link;
+    let back = own.join(back.trim()).parent()?.canonicalize().ok()?;
+    let named = own.parent() == Some(&common.join("worktrees")) && back == root;
     let project = common.parent().filter(|_| common.ends_with(".git"))?;
     named.then(|| project.to_path_buf())
 }

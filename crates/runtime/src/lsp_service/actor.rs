@@ -101,13 +101,21 @@ pub(super) struct Actor {
     pub(super) shown: Arc<Mutex<Shown>>,
     pub(super) tell: Tell,
     pub(super) idle: Duration,
-    /// When it is given up for one that never answered that it is there, and how long that is.
-    begins: (Instant, Duration),
+    began: Instant,
+    /// How long it may be silent before it says that it is there, and when it is given up.
+    start: Duration,
+    given_up: Instant,
     pub(super) permit: Permit,
     open: BTreeMap<String, Open>,
     waiting: Vec<Waiting>,
     problems: Problems,
     ready_at: Option<Instant>,
+}
+
+/// A start that reports its progress is given as long again from each report, ten times that in
+/// all: 5 minutes.
+fn given(began: Instant, start: Duration, now: Instant) -> Instant {
+    (now + start).min(began + start * 10)
 }
 
 impl Actor {
@@ -128,7 +136,9 @@ impl Actor {
             shown: Arc::clone(&shown),
             tell,
             idle,
-            begins: (Instant::now() + start, start),
+            began: Instant::now(),
+            start,
+            given_up: Instant::now() + start,
             permit,
             open: BTreeMap::new(),
             waiting: Vec::new(),
@@ -142,7 +152,7 @@ impl Actor {
         let mut used = Instant::now();
         let why = loop {
             let now = Instant::now();
-            if !self.server.ready() && now >= self.begins.0 {
+            if !self.server.ready() && now >= self.given_up {
                 break Some(self.unstarted());
             }
             if self.waiting.is_empty() && now.duration_since(used) >= self.idle {
@@ -214,7 +224,7 @@ impl Actor {
             .ready_at
             .filter(|at| at.elapsed() < REGISTRATION && !self.waiting.is_empty())
             .and_then(|at| at.checked_add(REGISTRATION));
-        let begins = (!self.server.ready()).then_some(self.begins.0);
+        let begins = (!self.server.ready()).then_some(self.given_up);
         jobs.chain(settled).chain(begins).min()
     }
 
@@ -462,6 +472,7 @@ impl Actor {
                         }
                     }
                     "experimental/serverStatus" => self.status(&params),
+                    "$/progress" => self.given_up = given(self.began, self.start, Instant::now()),
                     _ => {}
                 }
                 Ok(())
@@ -549,7 +560,7 @@ impl Actor {
     /// Ends a server that never said it is there; how long it was given, and its last words.
     fn unstarted(&mut self) -> String {
         kill(&mut self.server.child);
-        let limit = self.begins.1.as_secs().max(1);
+        let limit = self.began.elapsed().as_secs().max(1);
         self.with_last_words(format!("did not start within {limit} s"))
     }
 
@@ -612,4 +623,18 @@ pub(super) fn channel() -> (SyncSender<Event<Cmd>>, Receiver<Event<Cmd>>) {
 
 pub(super) fn generation(next: &std::sync::atomic::AtomicU64) -> Generation {
     Generation(next.fetch_add(1, Ordering::SeqCst).saturating_add(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Instant, given};
+
+    /// Dies with a server that reports for ever kept starting for ever.
+    #[test]
+    fn a_start_that_reports_has_an_end_at_five_minutes() {
+        let (began, start) = (Instant::now(), yi_lsp::model::START);
+        let after = |secs| began + Duration::from_secs(secs);
+        assert_eq!(given(began, start, after(20)), after(50));
+        assert_eq!(given(began, start, after(290)), after(300));
+    }
 }

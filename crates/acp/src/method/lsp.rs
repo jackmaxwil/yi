@@ -168,6 +168,7 @@ fn answer(
     let service = tool.service();
     let trust = |mut result: AcpLspResult, service: &LspService| {
         result.trust = Some(service.trust_of(root).as_str().to_owned());
+        result.lacks = service.lacks(root).map(str::to_owned);
         result
     };
     if asked.operation == "trust" {
@@ -242,7 +243,6 @@ fn answer(
             .map(|total| u64::try_from(total).unwrap_or(u64::MAX)),
         hash: Some(yi_types::draft::hash(answer.text.as_bytes())),
         server: Some(answer.server.clone()),
-        lacks: answer.confined.lacks().map(str::to_owned),
         ..AcpLspResult::default()
     };
     Ok(trust(result, service))

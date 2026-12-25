@@ -360,6 +360,28 @@ fn a_link_to_a_store_is_no_way_around_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a project outside home reading as absent to its own language server, or with a walled
+/// file in it read, or a folder that lies in a credential store opened by being the project.
+#[test]
+fn a_language_server_reads_its_project_wherever_that_is() -> TestResult {
+    let base = Scratch::new("yi-contain-project")?;
+    let (home, root) = (base.join("home"), base.join("srv/project"));
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(root.join("secret"), "x")?;
+    std::fs::create_dir_all(home.join(".ssh/project"))?;
+    let reads = |root: &Path, walls: &[PathBuf], path: &Path| {
+        let sandbox = Sandbox::for_languages(&base.join("cache"), &home, root, walls);
+        covers(&sandbox.read_grants(None), path)
+    };
+    let (source, secret) = (root.join("src"), root.join("secret"));
+    assert!(reads(&root, &[], &secret) && reads(&root, &[], &source));
+    let wall = [secret.clone()];
+    assert!(reads(&root, &wall, &source) && !reads(&root, &wall, &secret));
+    let keys = home.join(".ssh/project");
+    assert!(!reads(&keys, &[], &keys));
+    Ok(())
+}
+
 #[test]
 fn a_branch_keeps_its_directory_only_under_yi_and_other_absent_leaves_get_nothing() -> TestResult {
     let root = Scratch::new("yi-contain-leaves")?;

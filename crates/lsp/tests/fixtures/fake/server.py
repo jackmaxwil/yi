@@ -4,7 +4,8 @@
 The script maps a method to a list of steps; each message of that method takes the next one
 (the last repeats). A step may hold: "result" (answer it), "echo" (answer a hover with the
 position it asked for), "hold" (answer nothing yet), "release" (first answer every held
-request with this result), "notify" (messages to send after), "raw" (bytes to write), "exit",
+request with this result), "notify" (messages to send after), "progress" (so many reports of it
+0.3 s apart, before its answer), "raw" (bytes to write), "exit",
 "ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own
 and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
 .fake.pid and at the end of .fake.pids, and the initializationOptions it was given to .fake.init;
@@ -111,6 +112,11 @@ def main():
             for old in held:
                 write({"jsonrpc": "2.0", "id": old, "result": step["release"]})
             held.clear()
+        for _ in range(step.get("progress", 0)):
+            time.sleep(0.3)
+            token = message["params"].get("workDoneToken")
+            write({"jsonrpc": "2.0", "method": "$/progress",
+                   "params": {"token": token, "value": {"kind": "report"}}})
         if step.get("hold"):
             held.append(message["id"])
         elif step.get("echo"):

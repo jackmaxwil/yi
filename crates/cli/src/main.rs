@@ -250,7 +250,10 @@ fn build_session(
         Err(message) => {
             return Err(Refused {
                 code: 1,
-                reason: format!("lane: {message}"),
+                reason: match message == lanes::FIRST_COMMIT {
+                    true => message,
+                    false => format!("lane: {message}"),
+                },
                 class: yi_types::telemetry::ErrorClass::RefusalLane,
             });
         }

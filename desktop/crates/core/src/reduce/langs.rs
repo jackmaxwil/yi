@@ -9,7 +9,7 @@ use yi_types::acp_method::{
     AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspItem, LspSpan,
 };
 use yi_types::edits::EDITS_METHOD;
-pub use yi_types::lang::{Ask, Found, Help, Offer, rows, word};
+pub use yi_types::lang::{Ask, Found, Help, MAY_IT_RUN, Offer, rows, word};
 
 use crate::command::table::{Run, Target};
 use crate::command::tools::lsp;
