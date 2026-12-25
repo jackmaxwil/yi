@@ -520,6 +520,10 @@ impl DebugView {
 pub const UNSURE: &str =
     "The connection dropped before the answer came, so this may or may not have been done.";
 
+/// Why no breakpoint is set on a file whose text a timeline stands over, or its clashes.
+pub const UNDER_TIMELINE: &str = "Close the timeline to set a breakpoint";
+pub const UNDER_CLASHES: &str = "Settle this file first, then set a breakpoint";
+
 /// How long an app waits for the answer to a look before it asks again.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(3);
 

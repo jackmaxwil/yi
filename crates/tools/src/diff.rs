@@ -79,6 +79,11 @@ const CONTEXT: usize = 3;
 // once in both texts, and one with no such line degrades to one replace-everything hunk.
 const MAX_REGION_LINES: usize = 2_000;
 
+/// Incident: a file of a million lines, almost all rewritten, took 6 seconds. All tables of one
+/// script share this many cells, and a region past [`MAX_CUT_LINES`] is replaced whole.
+const MAX_CELLS: usize = MAX_REGION_LINES * MAX_REGION_LINES;
+const MAX_CUT_LINES: usize = 20_000;
+
 /// Incident: 16,000 places one inside the other, each cut out of the last, overflowed the stack.
 /// A region cut this many times and still too wide is replaced whole.
 const MAX_CUTS: usize = 8;
@@ -104,7 +109,7 @@ impl EditScript {
         let before = split_lines(pre);
         let after = split_lines(post);
         Self {
-            steps: edit_script(&before, &after, MAX_CUTS)
+            steps: edit_script(&before, &after, MAX_CUTS, MAX_REGION_LINES)
                 .into_iter()
                 .map(|(op, line)| (op, line.to_owned()))
                 .collect(),
@@ -296,7 +301,12 @@ fn render_hunk(slice: &[(Op, &str)], before_start: usize, after_start: usize) ->
     out
 }
 
-fn edit_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(Op, &'a str)> {
+fn edit_script<'a>(
+    before: &[&'a str],
+    after: &[&'a str],
+    cuts: usize,
+    wide: usize,
+) -> Vec<(Op, &'a str)> {
     let prefix = common_prefix(before, after);
     let before_tail = before.get(prefix..).unwrap_or_default();
     let after_tail = after.get(prefix..).unwrap_or_default();
@@ -312,8 +322,12 @@ fn edit_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(O
     let after_mid = after_tail
         .get(..after_tail.len().saturating_sub(suffix))
         .unwrap_or_default();
-    if before_mid.len().max(after_mid.len()) > MAX_REGION_LINES {
-        script.extend(anchored_script(before_mid, after_mid, cuts));
+    let widest = before_mid.len().max(after_mid.len());
+    if widest > wide {
+        // Tables this wide or less, side by side along the region, have `MAX_CELLS` together.
+        let wide = wide.min(MAX_CELLS / widest);
+        let cuts = if widest > MAX_CUT_LINES { 0 } else { cuts };
+        script.extend(anchored_script(before_mid, after_mid, cuts, wide));
     } else {
         script.extend(lcs_script(before_mid, after_mid));
     }
@@ -326,7 +340,12 @@ fn edit_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(O
     script
 }
 
-fn anchored_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(Op, &'a str)> {
+fn anchored_script<'a>(
+    before: &[&'a str],
+    after: &[&'a str],
+    cuts: usize,
+    wide: usize,
+) -> Vec<(Op, &'a str)> {
     let left = cuts.checked_sub(1);
     let mut held = left.map_or_else(Vec::new, |_| anchors(before, after));
     let (false, Some(left)) = (held.is_empty(), left) else {
@@ -341,7 +360,7 @@ fn anchored_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Ve
     for (row, column) in held {
         let above = before.get(from.0..row).unwrap_or_default();
         let below = after.get(from.1..column).unwrap_or_default();
-        script.extend(edit_script(above, below, left));
+        script.extend(edit_script(above, below, left, wide));
         script.extend(before.get(row).map(|line| (Op::Keep, *line)));
         from = (row.saturating_add(1), column.saturating_add(1));
     }
@@ -572,9 +591,31 @@ mod tests {
             map.iter().flatten().count()
         };
         // A cut takes a place of three lines off each end, and keeps the two lines of both.
-        let fits = super::MAX_REGION_LINES / 3 + 2 * super::MAX_CUTS;
-        assert_eq!(nested(fits), 2 * fits, "at the limit");
-        assert_eq!(nested(fits + 1), 4 * super::MAX_CUTS, "one past it");
-        assert_eq!(nested(16_000), 4 * super::MAX_CUTS);
+        let fits = (667..).find(|places| {
+            let table = super::MAX_CELLS / (3 * places + 2);
+            3 * (places - 2 * super::MAX_CUTS) + 1 > table
+        });
+        let past = fits.unwrap_or_default();
+        assert_eq!(nested(past - 1), 2 * (past - 1), "at the limit");
+        assert_eq!(nested(past), 4 * super::MAX_CUTS, "one past it");
+    }
+
+    /// Dies with a second and more spent on a huge file that is almost all rewritten.
+    #[test]
+    fn a_region_past_the_limit_is_replaced_whole() {
+        let kept = |lines: usize| {
+            let text = |side: &str| -> String {
+                let row = |n: usize| match n % 100 {
+                    50 => format!("é{n}\n"),
+                    _ => format!("{side}{n}\n"),
+                };
+                (0..lines).map(row).collect()
+            };
+            let (map, added) = super::line_map(&text("a"), &text("b"));
+            (map.iter().flatten().count(), added.len())
+        };
+        let most = super::MAX_CUT_LINES;
+        assert_eq!(kept(most), (most / 100, most - most / 100), "at the limit");
+        assert_eq!(kept(most + 1), (0, most + 1), "one past it");
     }
 }
