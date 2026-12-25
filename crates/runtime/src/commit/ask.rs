@@ -172,6 +172,11 @@ pub(super) fn git(
 }
 
 fn asking(cwd: &Path, index: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Result<Command, String> {
+    let words: Vec<&str> = args
+        .iter()
+        .filter_map(|arg| arg.as_ref().to_str())
+        .collect();
+    crate::lane::hostgit::settings::allowed(&words)?;
     let mut command = crate::lane::hostgit::host_git(cwd)?;
     command.args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.
@@ -228,7 +233,7 @@ mod tests {
         let (far, near) = (here.join("far"), here.join("nähe"));
         std::fs::create_dir_all(far.join("sub"))?;
         std::fs::write(far.join("sub/ä.txt"), "a\n")?;
-        let git = |at: &Path, args: &[&str]| crate::lane::hostgit::git(at, args);
+        let git = |at: &Path, args: &[&str]| crate::lane::hostgit::by_hand(at, args);
         let from = format!("file://{}", far.display());
         let to = near.to_str().ok_or("path")?;
         let commit = [
@@ -264,6 +269,8 @@ mod tests {
         // It is there to be fetched: any other git does.
         assert_eq!(asked(&near, &question), None);
         assert!(ran.exists());
+        let set = asking(&near, None, &["config", "yi.x", "1"]).err();
+        assert!(set.is_some_and(|said| said.contains("Yi writes the settings")));
         std::fs::remove_dir_all(&here)?;
         Ok(())
     }

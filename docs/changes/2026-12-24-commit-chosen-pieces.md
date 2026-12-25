@@ -1,17 +1,19 @@
 ---
 issue: Closes #3204
-growth: +5613 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 220 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +6195 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +217
 raise: crate console +1850
 raise: crate permission +2
-raise: crate runtime +2608
-raise: crate tools +418
+raise: crate runtime +3167
+raise: crate tools +444
 raise: crate types +518
-raise: comments +350
-raise: tests +4224
+raise: comments +378
+raise: tests +4667
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/runtime/src/lane/hostgit.rs
+cut: none crates/runtime/src/lane/remote.rs
+cut: none crates/runtime/src/plan/why.rs
 cut: none crates/tools/src/lib.rs
 cut: none crates/tools/src/sandbox/seal.rs
 cut: none crates/types/tests/acp_methods.rs
@@ -50,7 +52,10 @@ uncommitted files too. A commit made here is in each file's timeline as the pers
 timeline is read again when one ends. A Save that lands as a piece goes back is kept, what is merged
 is the very commit that was checked, and a merge first clears what a killed commit left.
 
-Two Yis open on one repository no longer undo each other's git settings. A Yi that is about to write
-what a pushed branch follows, add a worktree or drop a branch notes it under `~/.yi/seals`, where no
-walled command and no file tool reaches, and another Yi follows from the text it sealed itself to the
-last one noted and nowhere else.
+Two Yis open on one repository no longer undo each other's git settings. What a pushed branch
+follows, a dropped or renamed branch, `yi bind`, a remote that `yi host` adds and origin's `HEAD` are
+written by Yi itself in one place, under git's own lock, from the text it compared; a git of Yi's that
+would write them is refused. Each write, and each worktree added, is noted first under `~/.yi/seals`,
+where no walled command and no file tool reaches. Another Yi follows from the text it sealed itself to
+the last one noted and nowhere else. A program run in NoClip or Yolo has no box and can write a note, as
+it can write the settings.

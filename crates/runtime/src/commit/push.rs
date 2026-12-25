@@ -6,7 +6,7 @@ use std::sync::Arc;
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
 use super::make::{Run, refused, told, with_put_back};
-use super::{Repo, asked, common, steady, surely};
+use super::{Repo, asked, steady, surely};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
 pub(super) fn hidden(text: &str, address: &str) -> String {
@@ -92,16 +92,6 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
     }))
 }
 
-/// What `git push -u` writes for the branch `on`. In quotes, as `#` begins a comment there and
-/// may be in a name.
-fn follows(name: &str, on: &str, rebase: bool) -> String {
-    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
-    let (section, name) = (quoted(on), quoted(name));
-    let merge = quoted(&format!("refs/heads/{on}"));
-    let rebase = if rebase { "\trebase = true\n" } else { "" };
-    format!("[branch {section}]\n\tremote = {name}\n\tmerge = {merge}\n{rebase}")
-}
-
 /// Makes the branch `on` follow the one it was pushed to, where it follows none; or why not.
 fn follow(repo: &Repo, home: &Path, name: &str, on: &str) -> Result<(), String> {
     let config = |key: &str| surely(|| asked(&repo.top, &["config", "--get", key]));
@@ -109,16 +99,7 @@ fn follow(repo: &Repo, home: &Path, name: &str, on: &str) -> Result<(), String> 
         return Ok(());
     }
     let rebase = config("branch.autoSetupRebase")?;
-    let rebase = matches!(rebase.as_deref(), Some("always" | "remote"));
-    let common = common(&repo.top).ok_or("the folder is gone")?;
-    yi_tools::host_writes(home, &common.join("config"), |text| {
-        let end: &[u8] = if text.ends_with(b"\n") || text.is_empty() {
-            b""
-        } else {
-            b"\n"
-        };
-        Some([text, end, follows(name, on, rebase).as_bytes()].concat())
-    })
+    crate::lane::hostgit::settings::follow(home, &repo.top, name, on, rebase.as_deref())
 }
 
 /// Pushes the branch to the one of its own name, never by force. To the project's main branch, or

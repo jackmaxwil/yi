@@ -858,10 +858,10 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
 }
 
 /// Dies with a tool of the model's let near what a Yi notes of its own writes to git's settings:
-/// a line put there would have every other Yi take a planted config for Yi's own. Yolo, which walls
-/// off nothing, writes git's settings themselves.
+/// a line put there would have every other Yi take a planted config for Yi's own. It holds for a file
+/// tool and a command that names the place; a program in Yolo or NoClip has no box and writes there.
 #[test]
-fn what_yi_notes_of_its_own_writes_is_out_of_every_tools_reach() {
+fn no_file_tool_or_command_that_names_it_reaches_what_yi_notes() {
     let (context, session) = (context(), SessionRules::new());
     let targets = [PathBuf::from("/home/user/.yi/seals/0f3e")];
     let write = ToolCall {

@@ -41,6 +41,14 @@ pub(crate) fn push_args<'a>(flags: &[&'a str], remote: &'a str, spec: &'a str) -
     [&["push"], flags, &[remote, spec]].concat()
 }
 
+/// Pushes the lane's branch to origin, which it then follows.
+pub(crate) fn send(lane: &Lane) -> Result<(), LaneError> {
+    let push = push_args(&["-q"], "origin", lane.branch().as_str());
+    super::capture(lane.path(), "git", &push, PUSH_TIMEOUT).map_err(LaneError::Forge)?;
+    let _the_push_is_made = lane.pool().pushed(lane.branch());
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forge {
     Forgejo,
@@ -571,12 +579,7 @@ impl LaneHandle {
             None => {
                 let (forge, url) = self.with_lane(|lane| detect(lane.pool().repo()))?;
                 self.merge_main()?;
-                self.with_lane(|lane| {
-                    let branch = lane.branch().to_string();
-                    let push = push_args(&["-q", "-u"], "origin", &branch);
-                    super::capture(lane.path(), "git", &push, PUSH_TIMEOUT)
-                        .map_err(LaneError::Forge)
-                })?;
+                self.with_lane(send)?;
                 let branch = self.with_lane(|lane| Ok(lane.branch().to_string()))?;
                 self.set_landing(Landing::Pushed { branch });
                 Some(self.with_lane(|lane| open_pr(forge, &url, lane, title))?)

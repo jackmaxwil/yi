@@ -500,6 +500,8 @@ impl Repo {
         };
         let at = repo.project.clone();
         git(&at, &["init", "-q", "-b", "main"])?;
+        git(&at, &["config", "user.name", "t"])?;
+        git(&at, &["config", "user.email", "t@example.invalid"])?;
         base(&at)?;
         repo.commit(&at, "base")?;
         let lane = repo.lane.to_str().ok_or("a path that is not text")?;

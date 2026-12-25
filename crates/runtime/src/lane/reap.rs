@@ -347,7 +347,7 @@ impl Pool {
         git(&path, &["checkout", "-q", "--detach"])?;
         match (branch, landed) {
             (Some(branch), Handback::Deleted) => {
-                git(&self.repo, &["branch", "-q", "-D", branch])?;
+                self.drop_branch("-D", branch, None)?;
                 Ok(Handback::Deleted)
             }
             (_, kept) => Ok(kept),
@@ -708,6 +708,7 @@ impl Pool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::hostgit::by_hand as git;
     use super::*;
     /// Dies with an index entry naming a path out of the tree: the admin dir that holds the index is
     /// contained-writable, so `..` or an absolute path would point host code at another tree.

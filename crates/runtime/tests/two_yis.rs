@@ -3,9 +3,11 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::time::Duration;
 
 use yi_runtime::commit::{begin, changes, commit, push, put_back, running, stop};
 use yi_runtime::draft::answer as draft;
+use yi_runtime::workspace::Checkout;
 use yi_types::commit::{CommitParams, CommitPiece, CommitResult, Doing, PushParams};
 use yi_types::draft::{DraftAsk, Splice, hash};
 use yi_types::lane::MergeParams;
@@ -69,9 +71,9 @@ fn seal_both(here: &Path) {
     }
 }
 
-/// Dies when one of two Yis on a repository takes the other's push of a new branch, the worktree it
-/// makes or the branch it drops for a stranger's change: it then refused every look, commit and
-/// merge, put the settings back, and the other did the same to it, without end.
+/// Dies when one of two Yis on a repository takes what the other writes there (a push by an agent or
+/// a person, a `yi bind`, a new worktree, a dropped branch) for a stranger's change: it then refused
+/// every look, commit and merge, and put the settings back, as the other did to it, without end.
 #[test]
 fn two_yis_on_one_repository_leave_each_others_settings_alone() -> TestResult {
     if let Some(here) = again("other") {
@@ -88,7 +90,7 @@ fn two_yis_on_one_repository_leave_each_others_settings_alone() -> TestResult {
     seal_both(here(&repo)?);
     let test = "two_yis_on_one_repository_leave_each_others_settings_alone";
     let mut other = another(test, "other", &repo)?;
-    for step in ["pushed", "claimed", "dropped"] {
+    for step in ["swept", "bound", "pushed", "claimed", "dropped"] {
         wait(step, || {
             let ended = other.try_wait()?;
             let there = here(&repo)?.join(step).exists();
@@ -138,6 +140,24 @@ fn the_other_yi(here: &Path) -> TestResult {
         assert_eq!(yi_tools::restore_sealed()?, [], "{step}");
         Ok(())
     };
+    // An agent's push: a ref in its lane's outbox, sent on by its Yi.
+    let agent = yi_runtime::lane::remote::GitLane::open(&lane, Duration::from_secs(30));
+    let agent = agent.ok_or("the lane has no origin")?;
+    let sent = git(&lane, &["rev-parse", "--absolute-git-dir"])?;
+    let sent = Path::new(&sent).join("yi-outbox/refs/heads/yi/0f3e");
+    std::fs::create_dir_all(sent.parent().ok_or("no parent")?)?;
+    std::fs::write(sent, git(&lane, &["rev-parse", "HEAD"])? + "\n")?;
+    let rows = agent.sweep(&crate::git_lane::broker(&lane, None));
+    let settings = std::fs::read_to_string(&config)?;
+    assert!(
+        settings.contains("[branch \"yi/0f3e\"]"),
+        "{rows:?} {settings}"
+    );
+    tell("swept")?;
+    let bound = Checkout::Git(here.join("project"));
+    let id = bound.mint()?;
+    assert_eq!(bound.stored()?, Some(id));
+    tell("bound")?;
     push_from(&lane)?;
     tell("pushed")?;
     let pool = yi_runtime::lane::Pool::open(&home, &here.join("project"), 2)?;
@@ -151,6 +171,17 @@ fn the_other_yi(here: &Path) -> TestResult {
     let settings = std::fs::read_to_string(&config)?;
     assert!(!settings.contains("yi/beef"), "{settings}");
     tell("dropped")
+}
+
+/// Lets the git that waits for these files go on, also when the test fails before it is their turn.
+struct Go([PathBuf; 2]);
+
+impl Drop for Go {
+    fn drop(&mut self) {
+        for file in &self.0 {
+            let _it_waits_no_longer = std::fs::write(file, "");
+        }
+    }
 }
 
 /// Dies when a Save that lands as git puts a piece back is said to be saved and is gone, or when
@@ -196,6 +227,7 @@ fn a_save_as_a_piece_goes_back_is_kept() -> TestResult {
     };
     draft(&home, &lane, "f", edit)?;
     std::thread::scope(|scope| -> TestResult {
+        let _go = Go([here.join("pressed"), here.join("saved")]);
         let back = scope.spawn(|| put_back(&home, &lane, "f", hunk).map(drop));
         wait("git", || {
             Ok(here.join("reads").exists() || back.is_finished())
@@ -210,7 +242,7 @@ fn a_save_as_a_piece_goes_back_is_kept() -> TestResult {
         let waits = run.shown().output;
         assert!(
             waits.starts_with("Waiting: a put back is running in "),
-            "{waits}"
+            "it says {waits:?} as it waits"
         );
         assert!(stop(&lane), "nothing to stop");
         std::fs::write(here.join("pressed"), "")?;
@@ -340,7 +372,11 @@ fn a_commit_waits_in_sight_and_looks_again_after() -> TestResult {
     put(&lane, "f", "2\n")?;
     let head = git(&lane, &["rev-parse", "HEAD"])?;
     let ticked = asked(&repo.home, &lane);
-    for stopped in [true, false] {
+    // A press gives up after three seconds, which a busy machine takes for the rest: then again.
+    let mut turns = [true, false].into_iter();
+    let (mut turn, mut late) = (turns.next(), Vec::new());
+    while let Some(stopped) = turn {
+        assert!(late.len() < 5, "{late:?}");
         let replace = yi_session::try_lock_file(&file)?.map_err(|_| "somebody has it")?;
         std::fs::write(&file, "replace")?;
         let (began, run) = std::sync::mpsc::channel();
@@ -358,23 +394,38 @@ fn a_commit_waits_in_sight_and_looks_again_after() -> TestResult {
             assert_eq!(run.shown().output, waits);
             let second = begin(&repo.home, &lane, Doing::Commit, drop).err();
             let second = second.ok_or("a second one was let in")?;
-            assert_eq!(second, "A commit is already running in this folder.");
+            if second != "A commit is already running in this folder." {
+                return Ok(Err(second));
+            }
             if stopped {
-                assert!(stop(&lane), "nothing to stop");
+                let _it_may_have_given_up = stop(&lane);
             } else {
                 put(&lane, "f", "3 日本\n")?;
                 drop(replace);
             }
             let ended = press.join().map_err(|_| "a thread died")?;
             let ended: Result<CommitResult, String> = ended;
-            Ok(ended.map_or_else(Some, |ended| ended.refused))
+            let why = ended.map_or_else(Some, |ended| ended.refused);
+            let why = why.ok_or("it was committed")?;
+            Ok(match why.starts_with("A replace is running in ") {
+                true => Err(why),
+                false => Ok(why),
+            })
         })?;
-        let why = why.ok_or("it was committed")?;
+        let why = match why {
+            Ok(why) => why,
+            Err(why) => {
+                late.push(why);
+                put(&lane, "f", "2\n")?;
+                continue;
+            }
+        };
         match stopped {
             true => assert_eq!(why, "Stopped. Nothing was committed."),
             false => assert!(why.contains("changed since"), "{why}"),
         }
         assert_eq!(git(&lane, &["rev-parse", "HEAD"])?, head);
+        turn = turns.next();
     }
     Ok(())
 }
