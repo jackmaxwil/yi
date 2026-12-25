@@ -1,11 +1,13 @@
 //! A folder's uncommitted work as pieces a person can tick, read against `HEAD` through an index
 //! of its own, so what anyone has staged is neither read nor moved.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_types::commit::{ChangedFile, ChangesResult, CommitPiece, FileState};
 use yi_types::draft::{draft_file, hash};
@@ -13,13 +15,12 @@ use yi_types::draft::{draft_file, hash};
 mod make;
 mod message;
 mod push;
-mod share;
 
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 use make::{running_in, sweep};
 pub use message::draft_message;
 pub use push::push;
-use push::{branch, push_to};
+use push::{branch, where_to};
 
 /// Files one answer lists; one more is counted in its `[…]` row.
 pub const MAX_FILES: usize = 500;
@@ -98,8 +99,12 @@ struct Repo {
 }
 
 fn asked(root: &Path, args: &[&str]) -> Option<String> {
-    let out = git(root, None, args, None).ok()?;
-    let text = String::from_utf8(out).ok()?;
+    // The seal refuses one git, not an answer: taken as "not set", a push went to another remote.
+    let out = match git(root, None, args, None) {
+        Err(why) if why.contains("this git did not run") => git(root, None, args, None),
+        out => out,
+    };
+    let text = String::from_utf8(out.ok()?).ok()?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -845,22 +850,24 @@ fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 /// Answers `_yi/changes` for the folder `root`: `writing` is the files from [`editing`], `seen` the
 /// answer the client already shows.
 pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>) -> ChangesResult {
-    let look = || {
-        let (mut result, top) = match Look::at(root) {
-            Ok(look) => {
-                let top = Some(look.repo.top.clone());
-                (listed(home, root, look, writing), top)
-            }
-            Err(why) => {
-                let refused = Some(why);
-                let none = ChangesResult::default();
-                (ChangesResult { refused, ..none }, None)
-            }
-        };
-        result.id = short(&serde_json::to_vec(&result).unwrap_or_default());
-        (result, top)
+    static LOOKING: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut all = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let turn = Arc::clone(all.entry(root.to_path_buf()).or_default());
+    drop(all);
+    let one = turn.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut result, top) = match Look::at(root) {
+        Ok(look) => {
+            let top = Some(look.repo.top.clone());
+            (listed(home, root, look, writing), top)
+        }
+        Err(why) => {
+            let refused = Some(why);
+            let none = ChangesResult::default();
+            (ChangesResult { refused, ..none }, None)
+        }
     };
-    let (mut result, top) = share::one_at_a_time(root, look);
+    drop(one);
+    result.id = short(&serde_json::to_vec(&result).unwrap_or_default());
     let running = top.and_then(|top| running_in(&top));
     if seen == Some(&result.id) {
         result = ChangesResult {
@@ -878,11 +885,10 @@ fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesR
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let writing: Vec<PathBuf> = writing.iter().map(|path| real(path)).collect();
     let on = branch(repo);
+    let to = on.as_deref().map_or(Ok(None), |on| where_to(repo, on));
     let mut result = ChangesResult {
-        push: on
-            .as_deref()
-            .and_then(|on| push_to(repo, on))
-            .map(|to| to.0),
+        note: to.as_ref().err().cloned(),
+        push: to.ok().flatten(),
         branch: on,
         head: head.as_ref().map(|sha| sha.chars().take(8).collect()),
         refused: repo.busy(),
@@ -892,7 +898,7 @@ fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesR
     if let Some(under) = root.strip_prefix(top).ok().filter(|p| *p != Path::new("")) {
         let under = under.display();
         let said = format!("This chat is in {under}; what shows here is the whole repository's.");
-        result.note = Some(said);
+        result.note = both(Some(said), result.note);
     }
     if total > look.found.len() {
         result.cut = Some(format!(

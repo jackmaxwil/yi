@@ -444,7 +444,7 @@ fn the_project_folder_offers_no_commit() -> Check {
 /// The folder of a chat in "süb", on branch "wörk" with two commits to push: a program that lost
 /// its bit, a picture, a deleted file and a new one.
 const AWAY: &str = r#"{"id": "away", "branch": "wörk", "note": "This chat is in süb; what shows here is the whole repository's.",
- "push": {"remote": "https://far.example/日本.git", "branch": "wörk", "ahead": 2},
+ "push": {"remote": "team/日本", "branch": "wörk", "ahead": 2},
  "files": [
   {"path": "run 日本.sh", "state": "modified", "id": "m", "added": 0, "removed": 0, "note": "It can no longer be run as a program."},
   {"path": "a.png", "state": "modified", "id": "b", "added": 0, "removed": 0, "note": "A binary file."},
@@ -458,7 +458,7 @@ fn both_apps_say_where_the_work_goes() -> Check {
     for (mut desk, opens) in [(Desk::mac()?, false), (Desk::phone()?, true)] {
         let id = desk.thread()?;
         desk.looks([r#"{"id":"0","files":[]}"#, AWAY])?;
-        let told = "On wörk · pushes to https://far.example/日本.git · 2 commits not pushed. This chat is in süb; what shows here is the whole repository's.";
+        let told = "On wörk · pushes to team/日本 · 2 commits not pushed. This chat is in süb; what shows here is the whole repository's.";
         assert!(desk.words().contains(told), "{}", desk.words());
         assert!(
             desk.words()

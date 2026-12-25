@@ -466,83 +466,47 @@ fn large(files: usize) -> Value {
     }})
 }
 
-/// Dies when a key draws pieces that are not in view, so its cost grows with the change, or a
-/// window of the body shows other rows than the whole of it holds there.
+/// Dies when a key, or a new answer, draws again the pieces that did not move: its cost would grow
+/// with the change.
 #[test]
-fn only_the_rows_in_view_are_drawn_and_they_are_the_right_ones() -> Result<(), Box<dyn Error>> {
+fn a_key_draws_no_piece_again() -> Result<(), Box<dyn Error>> {
     let mut desk = Desk::new();
     desk.answer(Ask::Changes, &large(4));
-    desk.press("↓↓→");
-    let all = desk.rows_in(60, 400);
-    let foot = desk.rows_in(60, 30);
-    let foot = foot.iter().position(|row| row.contains(" message "));
-    let rows = foot.ok_or("no message")?.checked_sub(2).ok_or("no rows")?;
-    let body = all.get(2..).ok_or("no body")?;
-    let set = |desk: &mut Desk, from_bottom: usize| {
-        let pane = desk.app.state.focused_pane_mut();
-        pane.into_iter()
-            .for_each(|pane| pane.scroll_from_bottom = from_bottom);
+    desk.press("↓↓↓→");
+    let before = desk.rows_in(60, 400);
+    let has = |words: &str| before.iter().filter(|row| row.ends_with(words)).count();
+    assert_eq!((has("日本 40"), has("32 more lines · → opens")), (1, 3));
+    let Some(diff) = desk.app.state.diffs.get_mut(&desk.session) else {
+        return Err("no diff".into());
     };
-    let end = body
-        .iter()
-        .position(|row| row.contains(" message "))
-        .ok_or("no end")?;
-    let total = body.get(..end).ok_or("no body")?;
-    let total = total
-        .iter()
-        .rposition(|row| !row.is_empty())
-        .ok_or("empty")?
-        + 2;
-    assert!(total > 100, "{all:#?}");
-    for top in 0..=total.checked_sub(rows).ok_or("it all fits")? {
-        set(&mut desk, total - rows - top);
-        let shown = desk.rows_in(60, 30);
-        assert_eq!(
-            shown.get(2..2 + rows),
-            body.get(top..top + rows),
-            "from row {top}"
-        );
+    for file in diff
+        .commit
+        .shown
+        .iter_mut()
+        .flat_map(|shown| &mut shown.files)
+    {
+        file.patch = file.patch.replace("日本", "drawn again");
     }
-    let drawn = |desk: &Desk| {
-        let diff = desk.app.state.diffs.get(&desk.session);
-        diff.map_or(0, |diff| diff.commit.laid.drawn())
-    };
-    let mut most = Vec::new();
-    for files in [40, 400] {
-        desk.answer(Ask::Changes, &large(files));
-        set(&mut desk, 30);
-        desk.rows_in(60, 30);
-        desk.press("↓");
-        desk.rows_in(60, 30);
-        most.push(drawn(&desk));
-    }
-    assert!(matches!(most[..], [1..=30, 1..=30]), "{most:?}");
-    Ok(())
-}
-
-/// Dies when an opened piece is cut and does not say so, or one at the limit says it is.
-#[test]
-fn an_opened_piece_past_its_limit_says_how_much_is_left() -> Result<(), Box<dyn Error>> {
-    for (lines, cut) in [(2_000, false), (2_001, true)] {
-        let mut desk = Desk::new();
-        let added: String = (1..=lines).map(|n| format!("+{n}\n")).collect();
-        let mut answer = large(1);
-        let file = &mut answer["result"]["files"][0];
-        file["hunks"] = json!([]);
-        file["patch"] = json!(format!(
-            "--- /dev/null\n+++ b/a\n@@ -0,0 +1,{lines} @@\n{added}"
-        ));
-        desk.answer(Ask::Changes, &answer);
-        desk.press("→");
-        if let Some(pane) = desk.app.state.focused_pane_mut() {
-            pane.scroll_from_bottom = 0;
-        }
-        let rows = desk.rows();
-        let said = "[… 2000 of 2001 lines shown (OPEN_LINES); open the file for the rest]";
-        let row = rows.iter().find(|row| row.starts_with("[…"));
-        assert_eq!(row.map(String::as_str), cut.then_some(said), "{rows:#?}");
-        assert!(rows.iter().any(|row| row.ends_with("│ 2000")), "{rows:#?}");
-    }
+    desk.press("↓");
+    let after = desk.rows_in(60, 400);
+    assert!(
+        !after.iter().any(|row| row.contains("drawn again")),
+        "{after:#?}"
+    );
+    desk.press("↑");
+    assert_eq!(desk.rows_in(60, 400), before);
+    let mut next = large(4);
+    let file = &mut next["result"]["files"][1];
+    let patch = file["patch"].as_str().ok_or("no patch")?;
+    file["patch"] = json!(patch.replace("日本", "moved").replace("@@ -40,", "@@ -41,"));
+    next["result"]["id"] = json!("next");
+    let file = &mut next["result"]["files"][2];
+    let patch = file["patch"].as_str().ok_or("no patch")?;
+    file["patch"] = json!(patch.replace("日本", "drawn again"));
+    desk.answer(Ask::Changes, &next);
+    let after = desk.rows_in(60, 400);
+    let has = |words: &str| after.iter().any(|row| row.contains(words));
+    assert!(has("moved") && !has("drawn again"), "{after:#?}");
     Ok(())
 }
 

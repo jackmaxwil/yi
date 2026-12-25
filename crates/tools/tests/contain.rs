@@ -403,6 +403,8 @@ fn sealed(paths: &[PathBuf], listed: &[PathBuf]) {
     sandbox.seal_git_files();
 }
 
+/// Dies when what was put back destroys what a person wrote there meanwhile, or goes over a copy
+/// kept before.
 #[test]
 fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
     let dir = Scratch::new("yi-seal-config")?;
@@ -410,6 +412,7 @@ fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
     std::fs::write(&config, "[core]\n")?;
     sealed(std::slice::from_ref(&config), &[]);
     assert_eq!(verify_seal(), Ok(()));
+    std::fs::write(dir.join("config.yi-changed-1"), "kept before")?;
     std::fs::write(&config, "[core]\n\tfsmonitor = ./evil\n")?;
     let refused = yi_tools::host_command("git", &dir)
         .err()
@@ -420,6 +423,13 @@ fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
             .contains("restored, and this git did not run"),
         "{refused}"
     );
+    let aside = |n: u32| dir.join(format!("config.yi-changed-{n}"));
+    assert!(
+        refused.to_string().contains(&*aside(2).to_string_lossy()),
+        "{refused}"
+    );
+    assert!(std::fs::read_to_string(aside(2))?.contains("evil"));
+    assert_eq!(std::fs::read_to_string(aside(1))?, "kept before");
     assert_eq!(std::fs::read_to_string(&config)?, "[core]\n");
     assert!(
         yi_tools::host_command("git", &dir).is_ok(),
@@ -439,6 +449,7 @@ fn a_new_hook_a_changed_mode_and_a_planted_pointer_all_go_back() -> TestResult {
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n")?;
     assert!(verify_seal().is_err());
     assert!(!hooks.join("pre-commit").exists());
+    assert!(dir.join("hooks.yi-changed-1/pre-commit").is_file());
     assert!(hooks.join("kept.sample").is_file());
     let mode = std::fs::metadata(hooks.join("kept.sample"))?
         .permissions()
@@ -475,6 +486,7 @@ fn an_admin_dir_a_process_made_goes_and_one_the_host_made_stays() -> TestResult 
     std::fs::create_dir_all(worktrees.join("evil"))?;
     assert!(verify_seal().is_err());
     assert!(!worktrees.join("evil").exists());
+    assert!(dir.join("worktrees.yi-changed-1/evil").is_dir());
     assert!(worktrees.join("mine").is_dir());
     std::fs::create_dir_all(worktrees.join("host-made"))?;
     reseal();

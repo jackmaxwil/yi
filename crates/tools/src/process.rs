@@ -635,10 +635,20 @@ pub fn run_told(
     Ok((code, stopped))
 }
 
-/// Whether `pid` runs: a zombie nobody reaps does not.
-pub fn process_alive(pid: u32) -> bool {
+/// A shell function that says a process's number and when it began, so that one which got the
+/// number of another, as after a restart, is told from it.
+pub const STARTED: &str = r#"yi_started() { s=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC /bin/ps -p "$1" -o lstart= 2>/dev/null); echo $1 $s; }"#;
+
+/// Whether the process [`STARTED`] said this of still runs: a zombie nobody reaps does not.
+pub fn still_runs(said: &str) -> bool {
+    let Some(pid) = said.split(' ').next().and_then(|pid| pid.parse().ok()) else {
+        return false;
+    };
+    let mut now = command("/bin/sh");
+    now.args(["-c", &format!("{STARTED}; yi_started {pid}")]);
+    let same = (now.output()).is_ok_and(|now| String::from_utf8_lossy(&now.stdout).trim() == said);
     // No process group has this number, so only `pid` is asked for.
-    alive(i32::MAX.unsigned_abs(), &[pid])
+    same && alive(i32::MAX.unsigned_abs(), &[pid])
 }
 
 pub fn run_captured_until(

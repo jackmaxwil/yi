@@ -111,7 +111,6 @@ fn where_a_push_goes_is_said_as_it_is() {
         ..PushTo::default()
     };
     let asks = |to: PushTo| to.question();
-    let far = "https://far.example/日本.git";
     for (to, question) in [
         (
             to("origin", "main"),
@@ -120,14 +119,6 @@ fn where_a_push_goes_is_said_as_it_is() {
         (
             to("team/日本", "work"),
             "Push to team/日本/work? The project's work may land there.",
-        ),
-        (
-            to(far, "work"),
-            "Push to work at https://far.example/日本.git? The project's work may land there.",
-        ),
-        (
-            to("../far.git", "master"),
-            "Push to master at ../far.git? The project's work lands there.",
         ),
     ] {
         assert_eq!(asks(to), question);
@@ -160,10 +151,6 @@ fn where_a_push_goes_is_said_as_it_is() {
             "On wörk · pushes to origin · 2 commits not pushed",
         ),
         (to("fork", "日本"), "On wörk · pushes to fork/日本"),
-        (
-            to(far, "wörk"),
-            "On wörk · pushes to https://far.example/日本.git",
-        ),
     ] {
         assert_eq!(shown(Some("wörk"), Some(push)), said);
     }

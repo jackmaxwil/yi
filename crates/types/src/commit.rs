@@ -69,7 +69,6 @@ pub struct ChangesResult {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushTo {
-    /// A remote's name, or the address itself when the branch is set to push to one.
     pub remote: String,
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -94,12 +93,8 @@ pub enum PushStep {
 }
 
 impl PushTo {
-    /// "origin/work", or for an address "work at https://…".
     pub fn name(&self) -> String {
-        match self.remote.contains(':') || self.remote.starts_with(['/', '.', '~']) {
-            true => format!("{} at {}", self.branch, self.remote),
-            false => format!("{}/{}", self.remote, self.branch),
-        }
+        format!("{}/{}", self.remote, self.branch)
     }
 
     /// The question before a push that the project's work may land by.

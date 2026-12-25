@@ -342,7 +342,7 @@ impl Uncommitted {
     /// goes as it stands.
     fn commit_and_push(&mut self, armed: Option<Armed>) {
         let Some(push) = self.push() else {
-            let said = "There is nowhere to push: this folder has no branch or no remote.";
+            let said = "There is nowhere to push from here.";
             self.said = Some((false, said.to_owned()));
             return;
         };

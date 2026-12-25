@@ -11,7 +11,8 @@ use git::{HOST_RUN_BY_GIT, lane_writes, sealed};
 pub use hint::{denial_hint, kernel_cell_note, read_walk_row, refusal_rows, walk_row};
 pub use scope::Scope;
 pub use seal::{
-    SealBroken, reseal, restore as restore_sealed, verify as verify_seal, writes_sealed,
+    PutBack, SealBroken, listed as put_back_words, reseal, restore as restore_sealed,
+    restored_since, verify as verify_seal, writes_sealed,
 };
 
 use std::path::{Path, PathBuf};

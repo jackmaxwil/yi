@@ -267,18 +267,6 @@ fn content_width(gutter: usize, width: usize) -> usize {
     width.saturating_sub(chrome).max(8)
 }
 
-/// The rows one line of a patch takes, and whether they are drawn as prose.
-fn chunks(row: &Row, width: usize, theme: &Theme, prose: bool) -> (Vec<Line<'static>>, bool) {
-    let drawn = prose.then(|| prose_lines(&row.text, width, theme));
-    match drawn.filter(|lines| !lines.is_empty()) {
-        Some(lines) => (lines, true),
-        None => {
-            let lines = split_width(&row.text, width).into_iter().map(Line::raw);
-            (lines.collect(), false)
-        }
-    }
-}
-
 /// `rows` and `index` rather than the two decisions they imply: both the blank
 /// number and the word emphasis are read off the neighbouring rows.
 fn row_lines(
@@ -294,6 +282,10 @@ fn row_lines(
         return Vec::new();
     };
     let emphasis = emphasis_for(rows, index);
+    let width_left = content_width(gutter_width, width);
+    let drawn = prose
+        .then(|| prose_lines(&row.text, width_left, theme))
+        .filter(|lines| !lines.is_empty());
     let style = theme.diff_row(row.kind);
     let gutter = if repeats_previous(rows, index) {
         " ".repeat(gutter_width)
@@ -301,7 +293,13 @@ fn row_lines(
         format!("{:>width$}", row.number, width = gutter_width)
     };
     let mut out = Vec::new();
-    let (chunks, markdown) = chunks(row, content_width(gutter_width, width), theme, prose);
+    let markdown = drawn.is_some();
+    let chunks = drawn.unwrap_or_else(|| {
+        split_width(&row.text, width_left)
+            .into_iter()
+            .map(Line::raw)
+            .collect()
+    });
     for (chunk_no, chunk) in chunks.into_iter().enumerate() {
         let first = chunk_no == 0;
         let mut spans = vec![
@@ -498,36 +496,6 @@ fn markdown_raw(rows: &[Row]) -> Vec<bool> {
     raw
 }
 
-/// The rows of `hunk` that are drawn as prose, by their place; none in a file that is not.
-fn prose_rows(file: &FileDiff, hunk: &Hunk) -> Vec<bool> {
-    let path = file.path.to_ascii_lowercase();
-    if !hunk.top || !(path.ends_with(".md") || path.ends_with(".markdown")) {
-        return Vec::new();
-    }
-    let raw = markdown_raw(&hunk.rows);
-    raw.into_iter().map(|raw| !raw).collect()
-}
-
-/// How many rows [`render`] gives each line of a one-hunk patch, with none of them drawn.
-pub fn heights(patch: &str, width: usize, theme: &Theme) -> Vec<usize> {
-    let parsed = parse(patch);
-    let wide = content_width(widest(&parsed), width);
-    let hunks = parsed
-        .iter()
-        .flat_map(|file| file.hunks.iter().map(move |hunk| (file, hunk)));
-    let of = |(file, hunk): (&FileDiff, &Hunk)| -> Vec<usize> {
-        let prose = prose_rows(file, hunk);
-        let rows = hunk.rows.iter().enumerate();
-        rows.map(|(at, row)| {
-            chunks(row, wide, theme, prose.get(at) == Some(&true))
-                .0
-                .len()
-        })
-        .collect()
-    };
-    hunks.flat_map(of).collect()
-}
-
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
 /// long change survives; the footer names what it dropped.
 pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> Vec<Line<'static>> {
@@ -540,6 +508,9 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
     let cut = budgeted(parsed, budget);
     let mut out = Vec::new();
     for file in &cut.files {
+        let prose = [".md", ".markdown"]
+            .iter()
+            .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
         let mut lang = highlight::lang_for(&file.path);
         if named {
             out.push(Line::from(Span::styled(
@@ -554,7 +525,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     theme.dim_style(),
                 )));
             }
-            let prose = prose_rows(file, hunk);
+            let raw = (prose && hunk.top).then(|| markdown_raw(&hunk.rows));
             for position in 0..hunk.rows.len() {
                 out.extend(row_lines(
                     &hunk.rows,
@@ -563,7 +534,8 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     width,
                     theme,
                     lang.as_mut(),
-                    prose.get(position) == Some(&true),
+                    raw.as_ref()
+                        .is_some_and(|raw| raw.get(position) == Some(&false)),
                 ));
             }
         }

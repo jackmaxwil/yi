@@ -1,7 +1,6 @@
 //! A review's uncommitted work: what is ticked, the message, and how the last commit went.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
@@ -18,8 +17,6 @@ use crate::panes::{Review, ReviewPick, scope_count};
 
 /// Rows of a piece shown until → opens it.
 const PIECE_ROWS: usize = 8;
-/// Lines of a piece an open one shows.
-const OPEN_LINES: usize = 2_000;
 /// The last rows of what a hook printed; the whole of it is in the hook's own hands.
 const OUTPUT_ROWS: usize = 6;
 
@@ -74,7 +71,7 @@ pub struct Uncommitted {
     pub(crate) said: Option<(bool, String)>,
     pub(crate) output: String,
     pub(crate) armed: Option<Armed>,
-    pub(crate) laid: Laid,
+    drawn: Drawn,
     /// The main branch's name, once a person has pressed twice for a push to it.
     pub(crate) confirm: Push,
     /// The host answers no `_yi/changes`: it is an older Yi.
@@ -143,134 +140,46 @@ impl Uncommitted {
     }
 }
 
-/// The body of the uncommitted view as it is laid out for one answer and width. Incident: every
-/// key drew the whole change anew, 30 s for one of 4 MB; now only the rows in view are drawn.
+/// The pieces as they were last drawn, by what they say and whether they are open. Incident: every
+/// key drew the whole change anew, 30 s for one of 4 MB.
 #[derive(Default)]
-pub(crate) struct Laid {
-    key: Option<(String, u64, usize)>,
-    blocks: Vec<Block>,
-    /// The first row of each block, then the row past the last.
-    starts: Vec<usize>,
-    /// The row each stop's own line is on.
-    heads: Vec<usize>,
-    /// The pieces last in view, drawn, by their block and whether they were open and ticked.
-    drawn: BTreeMap<(usize, bool, bool), Vec<Line<'static>>>,
+pub(crate) struct Drawn {
+    palette: u64,
+    width: usize,
+    pieces: BTreeMap<(String, bool), Vec<Line<'static>>>,
 }
 
-enum Block {
-    File(usize),
-    /// One hunk's own line: its file, its place in it, and its first changed line.
-    Hunk(usize, usize, u64),
-    Piece(Piece),
-    Row(Line<'static>),
-}
-
-struct Piece {
-    file: usize,
-    id: String,
-    /// Its bytes in the file's patch, and how many lines they are after the first.
-    range: Range<usize>,
-    lines: usize,
-    /// Rows while closed, and how many lines are then left out.
-    closed: usize,
-    more: usize,
-    /// Rows once open; zero until it was.
-    opened: usize,
-}
-
-impl Piece {
-    fn new(
-        file: usize,
-        changed: &ChangedFile,
-        id: &str,
-        range: Range<usize>,
-        width: usize,
-        theme: &Theme,
-    ) -> Self {
-        let lines = changed.patch.get(range.clone()).unwrap_or_default();
-        let mut piece = Self {
-            file,
-            id: id.to_owned(),
-            range,
-            // Git's word on a missing last newline is no line of the file, and is not drawn.
-            lines: (lines.lines().skip(1))
-                .filter(|line| !line.starts_with('\\'))
-                .count(),
-            closed: 0,
-            more: 0,
-            opened: 0,
-        };
-        let heights = diffview::heights(&piece.text(changed, width, false), width, theme);
-        let total: usize = heights.iter().sum();
-        let room = PIECE_ROWS.saturating_add(1);
-        (piece.closed, piece.more) = match total > room || piece.lines > room {
-            false => (total, 0),
-            true => {
-                let mut left = PIECE_ROWS;
-                let whole = heights.iter().take_while(|rows| {
-                    let fits = **rows <= left;
-                    left = left.saturating_sub(**rows);
-                    fits
-                });
-                (room, piece.lines.saturating_sub(whole.count()))
-            }
-        };
-        piece
-    }
-
-    /// As much of the patch as its rows are drawn from, under the header that names its file.
-    fn text(&self, file: &ChangedFile, width: usize, open: bool) -> String {
-        let room = PIECE_ROWS.saturating_add(1);
-        // Closed, no line need fill more than one row past those shown.
-        let (lines, wide) = match open {
-            true => (OPEN_LINES, usize::MAX),
-            false => (room, room.saturating_add(1).saturating_mul(width)),
-        };
-        let mut text = format!("--- a/{0}\n+++ b/{0}\n", file.path);
-        let patch = file.patch.get(self.range.clone()).unwrap_or_default();
+/// One piece's rows: all of them once it is opened, and the first [`PIECE_ROWS`] until then.
+fn piece(path: &str, patch: &str, open: bool, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let room = PIECE_ROWS.saturating_add(1);
+    let rows = |lines: usize, wide: usize| {
+        let mut text = format!("--- a/{path}\n+++ b/{path}\n");
         for line in patch.lines().take(lines.saturating_add(1)) {
             text.extend(line.chars().take(wide));
             text.push('\n');
         }
-        text
+        diffview::render(&text, width, theme, DiffBudget::FULL)
+    };
+    if open {
+        return rows(usize::MAX, usize::MAX);
     }
-
-    /// Its rows: the first [`PIECE_ROWS`] until it is opened, dimmed while unticked.
-    fn draw(
-        &self,
-        file: &ChangedFile,
-        width: usize,
-        (open, ticked): (bool, bool),
-        theme: &Theme,
-    ) -> Vec<Line<'static>> {
-        let text = self.text(file, width, open);
-        let mut rows = diffview::render(&text, width, theme, DiffBudget::FULL);
-        if !open && self.more > 0 {
-            rows.truncate(PIECE_ROWS);
-            let more = self.more;
-            let noun = if more == 1 { "line" } else { "lines" };
-            let said = format!("     {more} more {noun} · → opens");
-            rows.push(Line::styled(said, theme.dim_style()));
-        }
-        if open && self.lines > OPEN_LINES {
-            rows.push(Line::styled(self.past(), theme.muted_style()));
-        }
-        if !ticked {
-            let dim = theme.dim_style();
-            for row in &mut rows {
-                row.style = dim;
-                row.spans.iter_mut().for_each(|span| span.style = dim);
-            }
-        }
-        rows
+    // No line need fill more than one row past those shown.
+    let wide = room.saturating_add(1).saturating_mul(width);
+    let mut out = rows(room, wide);
+    // Git's word on a missing last newline is no line of the file, and is not drawn.
+    let lines = patch.lines().skip(1).filter(|line| !line.starts_with('\\'));
+    let lines = lines.count();
+    if lines > room || out.len() > room {
+        let one_each = out.len() == lines.min(room);
+        let whole = |shown: &usize| one_each || rows(*shown, wide).len() <= PIECE_ROWS;
+        let shown = (1..=PIECE_ROWS).rev().find(whole).unwrap_or(0);
+        let more = lines.saturating_sub(shown);
+        let noun = if more == 1 { "line" } else { "lines" };
+        out.truncate(PIECE_ROWS);
+        let said = format!("     {more} more {noun} · → opens");
+        out.push(Line::styled(said, theme.dim_style()));
     }
-
-    fn past(&self) -> String {
-        format!(
-            "[… {OPEN_LINES} of {} lines shown (OPEN_LINES); open the file for the rest]",
-            self.lines
-        )
-    }
+    out
 }
 
 /// `text` over as many rows as `width` cells ask for.
@@ -282,163 +191,75 @@ fn wrapped(text: &str, indent: &str, width: usize, style: Style) -> Vec<Line<'st
     rows.map(|row| row.style(style)).collect()
 }
 
-/// Everything there is to show of `shown`, measured and not drawn.
-fn blocks(shown: &ChangesResult, width: usize, theme: &Theme) -> Vec<Block> {
-    let mut out = Vec::new();
-    for (at, file) in shown.files.iter().enumerate() {
-        out.push(Block::File(at));
-        if file.unsaved {
-            let said = "has unsaved text; a commit takes the saved file";
-            let warning = Style::default().fg(theme.warning);
-            out.extend(
-                wrapped(said, "    ", width, warning)
-                    .into_iter()
-                    .map(Block::Row),
-            );
-        }
-        if let Some(note) = &file.note {
-            let rows = wrapped(note, "    ", width, theme.muted_style());
-            out.extend(rows.into_iter().map(Block::Row));
-        }
-        if !file.editing {
-            let (patches, lines) = (file.hunk_patches(), file.lines());
-            let held: usize = patches.iter().map(|patch| patch.len()).sum();
-            let mut start = file.patch.len().saturating_sub(held);
-            for (hunk, patch) in patches.into_iter().enumerate() {
-                if file.hunks.len() > 1 {
-                    out.push(Block::Hunk(at, hunk, lines.get(hunk).copied().unwrap_or(0)));
-                }
-                let end = start.saturating_add(patch.len());
-                let id = file.hunks.get(hunk).unwrap_or(&file.id);
-                let piece = Piece::new(at, file, id, start..end, width, theme);
-                out.push(Block::Piece(piece));
-                start = end;
-            }
-        }
-        out.push(Block::Row(Line::default()));
-    }
-    if let Some(cut) = &shown.cut {
-        let rows = wrapped(cut, "", width, theme.muted_style());
-        out.extend(rows.into_iter().map(Block::Row));
-    }
-    if shown.files.is_empty() && shown.refused.is_none() {
-        out.push(Block::Row(Line::default()));
-        let said = Line::styled("everything is committed", theme.dim_style());
-        out.push(Block::Row(said));
-    }
-    out
-}
-
-#[cfg(test)]
-impl Laid {
-    pub(crate) fn drawn(&self) -> usize {
-        self.drawn.len()
-    }
-}
-
 impl Uncommitted {
-    /// Says how many rows the body has at `width`. Each answer is measured once; after that only
-    /// a piece opened for the first time is.
-    pub(crate) fn lay(&mut self, width: usize, theme: &Theme) -> usize {
-        let Some(shown) = &self.shown else { return 0 };
-        let key = Some((shown.id.clone(), theme.palette(), width));
-        let laid = &mut self.laid;
-        if laid.key != key {
-            *laid = Laid {
-                key,
-                blocks: blocks(shown, width, theme),
-                ..Laid::default()
-            };
+    /// The rows of the whole list, and which of them each stop's own line is on.
+    fn body(&mut self, width: usize, theme: &Theme) -> (Vec<Line<'static>>, Vec<usize>) {
+        let (mut out, mut heads) = (Vec::new(), Vec::new());
+        let mut before = std::mem::take(&mut self.drawn);
+        let mut drawn = Drawn {
+            palette: theme.palette(),
+            width,
+            ..Drawn::default()
+        };
+        if (before.palette, before.width) != (drawn.palette, width) {
+            before.pieces.clear();
         }
-        laid.starts.clear();
-        laid.heads.clear();
-        let mut at = 0_usize;
-        for block in &mut laid.blocks {
-            laid.starts.push(at);
-            let rows = match block {
-                Block::Piece(piece) if self.open.contains(&piece.id) => {
-                    if piece.opened == 0
-                        && let Some(file) = shown.files.get(piece.file)
-                    {
-                        let text = piece.text(file, width, true);
-                        let rows = diffview::heights(&text, width, theme)
-                            .into_iter()
-                            .sum::<usize>();
-                        let past = usize::from(piece.lines > OPEN_LINES);
-                        piece.opened = rows.saturating_add(past);
-                    }
-                    piece.opened
-                }
-                Block::Piece(piece) => piece.closed,
-                Block::File(_) | Block::Hunk(..) => {
-                    laid.heads.push(at);
-                    1
-                }
-                Block::Row(_) => 1,
-            };
-            at = at.saturating_add(rows);
-        }
-        laid.starts.push(at);
-        at
-    }
-
-    /// The `visible` rows from `top` on, of the body [`Self::lay`] measured.
-    pub(crate) fn rows(
-        &mut self,
-        top: usize,
-        visible: usize,
-        width: usize,
-        theme: &Theme,
-    ) -> Vec<Line<'static>> {
+        let Some(shown) = &self.shown else {
+            return (out, heads);
+        };
         let here = self.stop();
         let here = here.as_ref().map(|stop| (stop.file, stop.hunk));
-        let mut before = std::mem::take(&mut self.laid.drawn);
-        let (mut drawn, mut out) = (BTreeMap::new(), Vec::new());
-        let bottom = top.saturating_add(visible);
-        let first = self
-            .laid
-            .starts
-            .partition_point(|start| *start <= top)
-            .saturating_sub(1);
-        let blocks = self.laid.blocks.iter().enumerate().skip(first);
-        for ((at, block), start) in blocks.zip(self.laid.starts.iter().skip(first)) {
-            if *start >= bottom {
-                break;
+        for (at, file) in shown.files.iter().enumerate() {
+            heads.push(out.len());
+            out.push(file_row(self, file, here == Some((at, None)), width, theme));
+            if file.unsaved {
+                let said = "has unsaved text; a commit takes the saved file";
+                let warning = Style::default().fg(theme.warning);
+                out.extend(wrapped(said, "    ", width, warning));
             }
-            let file = |at: &usize| self.files().get(*at);
-            match block {
-                Block::Row(row) => out.push(row.clone()),
-                Block::File(at) => {
-                    let row = file(at)
-                        .map(|file| file_row(self, file, here == Some((*at, None)), width, theme));
-                    out.push(row.unwrap_or_default());
+            if let Some(note) = &file.note {
+                out.extend(wrapped(note, "    ", width, theme.muted_style()));
+            }
+            let (patches, lines) = match file.editing {
+                true => (Vec::new(), Vec::new()),
+                false => (file.hunk_patches(), file.lines()),
+            };
+            for (hunk, patch) in patches.into_iter().enumerate() {
+                let id = file.hunks.get(hunk).unwrap_or(&file.id);
+                let ticked = self.picks.has(file, id);
+                if file.hunks.len() > 1 {
+                    let line = lines.get(hunk).copied().unwrap_or(0);
+                    let on = here == Some((at, Some(hunk)));
+                    heads.push(out.len());
+                    out.push(hunk_row(hunk, line, (on, ticked), width, theme));
                 }
-                Block::Hunk(at, hunk, line) => {
-                    let ticked = file(at).is_some_and(|file| {
-                        let id = file.hunks.get(*hunk).unwrap_or(&file.id);
-                        self.picks.has(file, id)
-                    });
-                    let on = here == Some((*at, Some(*hunk)));
-                    out.push(hunk_row(*hunk, *line, (on, ticked), width, theme));
-                }
-                Block::Piece(piece) => {
-                    let Some(file) = file(&piece.file) else {
-                        continue;
-                    };
-                    let open = self.open.contains(&piece.id);
-                    let ticked = self.picks.has(file, &piece.id);
-                    let key = (at, open, ticked);
-                    let rows = (before.remove(&key))
-                        .unwrap_or_else(|| piece.draw(file, width, (open, ticked), theme));
-                    let skip = top.saturating_sub(*start);
-                    let room = bottom.saturating_sub((*start).max(top));
-                    out.extend(rows.iter().skip(skip).take(room).cloned());
-                    drawn.insert(key, rows);
+                let open = self.open.contains(id);
+                // An id moves when its text does, and its first line when its place does.
+                let place = patch.lines().next().unwrap_or_default();
+                let key = (format!("{}\0{id}\0{place}", file.path), open);
+                let rows = (before.pieces.remove(&key))
+                    .unwrap_or_else(|| piece(&file.path, patch, open, width, theme));
+                let first = out.len();
+                out.extend_from_slice(&rows);
+                drawn.pieces.insert(key, rows);
+                for row in out.iter_mut().skip(first).filter(|_| !ticked) {
+                    let dim = theme.dim_style();
+                    row.style = dim;
+                    row.spans.iter_mut().for_each(|span| span.style = dim);
                 }
             }
+            out.push(Line::default());
         }
-        self.laid.drawn = drawn;
-        out
+        if let Some(cut) = &shown.cut {
+            out.extend(wrapped(cut, "", width, theme.muted_style()));
+        }
+        if shown.files.is_empty() && shown.refused.is_none() {
+            out.push(Line::default());
+            let said = Line::styled("everything is committed", theme.dim_style());
+            out.push(said);
+        }
+        self.drawn = drawn;
+        (out, heads)
     }
 }
 
@@ -784,8 +605,9 @@ pub(crate) fn chips(
     (Line::from(chips), scopes)
 }
 
-/// The head of the review of the uncommitted work; its body is [`Uncommitted::rows`].
-pub(crate) fn review(diff: &SessionDiff, note: &str, width: usize, theme: &Theme) -> Review {
+/// The review of the uncommitted work.
+pub(crate) fn review(diff: &mut SessionDiff, note: &str, width: usize, theme: &Theme) -> Review {
+    let (body, heads) = diff.commit.body(width, theme);
     let scope = ReviewScope::Uncommitted;
     let files = diff.commit.files();
     let sums = files.iter().fold((0_u64, 0_u64), |(added, removed), file| {
@@ -806,10 +628,10 @@ pub(crate) fn review(diff: &SessionDiff, note: &str, width: usize, theme: &Theme
             files.len()
         ),
         head,
-        body: Vec::new(),
+        body,
         scopes,
         files: Vec::new(),
-        heads: diff.commit.laid.heads.clone(),
+        heads,
     }
 }
 

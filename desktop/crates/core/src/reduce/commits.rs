@@ -173,7 +173,7 @@ impl Uncommitted {
         let owed = std::mem::take(&mut self.owed);
         if let Some(confirmed) = &push {
             let Some(to) = self.to().cloned() else {
-                self.fail("There is nowhere to push: this folder has no branch or no remote.");
+                self.fail("There is nowhere to push from here.");
                 return None;
             };
             let sure = confirmed.as_ref() == Some(&to.branch);

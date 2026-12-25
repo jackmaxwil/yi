@@ -557,7 +557,6 @@ fn pane_view_content(
             let own;
             let review = match &mut commit {
                 Some(diff) => {
-                    diff.commit.lay(width, theme);
                     own = crate::commit::review(diff, note, width, theme);
                     &own
                 }
@@ -576,16 +575,7 @@ fn pane_view_content(
             // A short pane keeps the last of these rows, which hold the keys, and half its body.
             foot.drain(..foot.len().saturating_sub(under / 2));
             let rows = under.saturating_sub(foot.len());
-            let (body, scroll) = match &mut diff {
-                Some(diff) if live => {
-                    let total = diff.commit.lay(width, theme);
-                    let from_bottom = &mut pane.scroll_from_bottom;
-                    let top = crate::panes::window(total, from_bottom, rows);
-                    let body = diff.commit.rows(top, rows, width, theme);
-                    (body, (total > rows).then_some((total, top)))
-                }
-                _ => windowed(&review.body, &mut pane.scroll_from_bottom, rows),
-            };
+            let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
             ui.hits = crate::panes::review_hits(review, inner);
             if live {
                 let head = u16::try_from(review.head.len()).unwrap_or(u16::MAX);

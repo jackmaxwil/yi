@@ -496,17 +496,6 @@ pub(crate) fn windowed(
     visible: usize,
 ) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
     let total = all.len();
-    let top = window(total, from_bottom, visible);
-    let rows = all.get(top..total.min(top.saturating_add(visible)));
-    let extent = (total > visible).then_some((total, top));
-    (
-        rows.map(<[Line<'static>]>::to_vec).unwrap_or_default(),
-        extent,
-    )
-}
-
-/// The first of the `visible` rows in view among `total`, `from_bottom` kept within them.
-pub(crate) fn window(total: usize, from_bottom: &mut usize, visible: usize) -> usize {
     let highest = total.saturating_sub(visible);
     // Scrolling past the top would bank rows a later scroll down must first spend.
     match down_from_top(*from_bottom) {
@@ -514,7 +503,13 @@ pub(crate) fn window(total: usize, from_bottom: &mut usize, visible: usize) -> u
         Some(down) => *from_bottom = highest.saturating_sub(down),
         None => *from_bottom = (*from_bottom).min(highest),
     }
-    highest.saturating_sub((*from_bottom).min(highest))
+    let top = highest.saturating_sub((*from_bottom).min(highest));
+    let rows = all.get(top..total.min(top.saturating_add(visible)));
+    let extent = (total > visible).then_some((total, top));
+    (
+        rows.map(<[Line<'static>]>::to_vec).unwrap_or_default(),
+        extent,
+    )
 }
 
 const CODE_ROWS: usize = 24;
