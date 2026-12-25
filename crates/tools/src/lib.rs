@@ -24,6 +24,7 @@ pub mod sandbox;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod search;
 mod spawn;
 pub mod spell;
 mod spill;

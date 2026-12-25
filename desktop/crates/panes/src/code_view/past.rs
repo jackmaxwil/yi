@@ -69,6 +69,17 @@ fn act(win: &mut Win, pane: PaneId, act: PastAct) {
     }
 }
 
+/// Puts the text back in place of `pane`'s timeline: the person went to a line of it.
+pub(crate) fn leave(win: &mut Win, pane: PaneId) {
+    let open = win
+        .hub
+        .try_borrow()
+        .is_ok_and(|hub| open_in(&hub, pane).is_some());
+    if open {
+        act(win, pane, PastAct::Close);
+    }
+}
+
 /// The file at `path` as the thread shown in `window` edits it.
 fn named(hub: &Hub, window: WindowId, path: &str) -> Option<DraftId> {
     let thread = shown::thread(hub, window)?;

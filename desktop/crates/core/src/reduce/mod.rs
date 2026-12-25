@@ -10,6 +10,7 @@ pub mod orb;
 pub mod past;
 pub mod pointed;
 pub mod said;
+pub mod searches;
 pub mod state;
 pub mod step;
 pub mod threads;

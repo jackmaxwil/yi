@@ -200,6 +200,26 @@ fn an_ask_nobody_answered_is_made_again_later() -> Check {
     Ok(())
 }
 
+/// Dies with a file only looked at, as a search's preview is, still unwatched once its timeline
+/// shows: another app's save would never reach the list.
+#[test]
+fn a_file_looked_at_is_watched_once_its_timeline_shows() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    app.step(Msg::Draft(DraftMsg::Act(id(), DraftAct::Peek)))?;
+    let asks = app.step(Msg::Draft(DraftMsg::Now(Millis(1_000))))?;
+    let ask = asks.first().ok_or("no look")?;
+    assert_eq!(ask["params"]["do"], "peek");
+    let hash = hash(TEXT.as_bytes());
+    let stands = json!({"path": "src/limit.rs", "hash": hash, "base": hash, "disk": hash,
+        "dirty": false, "text": TEXT});
+    app.line(&json!({"jsonrpc": "2.0", "id": ask["id"], "result": stands}))?;
+    app.act(PastAct::Open)?;
+    let asks = app.step(Msg::Draft(DraftMsg::Now(Millis(1_100))))?;
+    assert_eq!(asks.first().ok_or("not asked for")?["params"]["do"], "open");
+    Ok(())
+}
+
 /// Dies with the list left as it was when the file moved, by another app's save or a step.
 #[test]
 fn a_file_that_moved_has_its_timeline_read_again() -> Check {

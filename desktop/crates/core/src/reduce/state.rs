@@ -14,6 +14,7 @@ use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::past::{Pasts, WHY};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
+use crate::reduce::searches::Searches;
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -81,6 +82,7 @@ pub struct Wire {
     pub drafts: Drafts,
     /// Files' timelines that show.
     pub pasts: Pasts,
+    pub searches: Searches,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -193,6 +195,13 @@ pub enum Asked {
     Past(DraftId),
     /// Who wrote a line of it: `_yi/why`.
     Wrote(DraftId),
+    /// A page of a session's search: `_yi/search`, by the number its answer is read by.
+    Search {
+        thread: ThreadId,
+        ask: u64,
+    },
+    /// A session's Replace or Undo: `_yi/edits`.
+    Edits(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -258,6 +267,8 @@ impl Asked {
             (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
             (yi_types::history::HISTORY_METHOD, Some(thread)) => Self::Past(file(thread)),
             (WHY, Some(thread)) => Self::Wrote(file(thread)),
+            (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
+            (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -346,6 +357,8 @@ impl Wire {
             | Asked::Draft(_)
             | Asked::Past(_)
             | Asked::Wrote(_)
+            | Asked::Search { .. }
+            | Asked::Edits(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

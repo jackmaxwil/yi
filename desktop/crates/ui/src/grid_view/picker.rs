@@ -144,6 +144,8 @@ const fn shows(id: &'static str, title: &'static str) -> Command {
 /// Settings and Themes are shown in a window of their own, which the app's window layer opens.
 pub const SHOW_SETTINGS: CommandId = CommandId("pane.show-settings");
 pub const SHOW_THEMES: CommandId = CommandId("pane.show-themes");
+/// Search is docked like any pane, but the window also puts the caret in its field.
+pub const SHOW_SEARCH: CommandId = CommandId("pane.show-search");
 
 /// Every pane, each shown by a command: `show_pane` carries them out.
 pub const PANES: &[(Command, PaneKind)] = &[
@@ -218,6 +220,14 @@ pub const PANES: &[(Command, PaneKind)] = &[
     (
         shows("pane.show-ipython", "Show IPython"),
         PaneKind::IPython,
+    ),
+    (
+        Command {
+            key: Some("cmd+shift+f"),
+            menu: Some("Edit"),
+            ..shows(SHOW_SEARCH.0, "Find in Folder…")
+        },
+        PaneKind::Search,
     ),
 ];
 

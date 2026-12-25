@@ -41,4 +41,9 @@ pub enum RequestKind {
     History(u64),
     /// The editor, and the line on its screen.
     WhoWrote(u64, usize),
+    /// A search pane by its id, and the number its answer is read by.
+    Search(u64, u64),
+    Edits(u64),
+    /// The file of a search pane's picked line.
+    SearchFile(u64, String),
 }

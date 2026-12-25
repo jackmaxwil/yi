@@ -98,6 +98,7 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
     yd_panes::starts::carry(win, tx, command, compact::show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
         || yd_panes::code_view::past::carry(win, tx, command, target)
+        || yd_panes::search::pane::carry(win, tx, command, compact::show)
         || yd_panes::design::pane::carry(win, tx, command, target)
         || yd_panes::agents::pane::carry(win, tx, command, target)
         || yd_panes::chat::pane::child::carry(win, tx, command, target)
@@ -313,7 +314,10 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
-    let typed = yd_panes::code_view::edit::follow(win, tx, yd_sources::server::clock()());
+    let now = yd_sources::server::clock()();
+    let typed = yd_panes::code_view::edit::follow(win, tx, now);
+    let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
+    let typed = yd_panes::code_view::refs::follow(win, tx) || typed;
     let pushed = push::poll(win, tx);
     let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
     let heard = asked || paired || settled || drained || shown || rested || orbed || bound;

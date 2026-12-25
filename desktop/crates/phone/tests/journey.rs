@@ -18,6 +18,7 @@ use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::past::Past;
+use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
@@ -740,4 +741,56 @@ fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check 
     saved(&mut phone)?;
     assert_eq!(std::fs::read_to_string(&file)?, first);
     Ok(())
+}
+
+/// Dies with a phone that cannot find a word in the host's folder, replaces the line it was told
+/// to leave, or cannot put the files back as they were.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_word_found_from_the_phone_is_replaced_but_for_a_line_and_put_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let (before, after) = (
+        "// 日本 limit\nlet limit = 20;\nuse(limit);\n",
+        "// 日本 limit\nlet cap = 20;\nuse(cap);\n",
+    );
+    std::fs::write(&file, before)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.search")?;
+    phone.until("the Search panel is up", |win, _| {
+        win.edits.keys().any(|(_, name)| *name == "find")
+    })?;
+    phone.typed(".find", "limit")?;
+    phone.typed(".replace", "cap")?;
+    phone.until("the lines are found", |_, model| found(model) == (3, 3))?;
+    phone.press(".hit.limit.rs:1.tick")?;
+    phone.until("the first is left out", |_, model| found(model) == (2, 3))?;
+    phone.press(".replace.press")?;
+    phone.until("the replacement is told", |_, model| {
+        finder(model).is_some_and(|finder| finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, after);
+    phone.frame();
+    phone.press(".undo")?;
+    phone.until("the undo is told", |_, model| {
+        finder(model).is_some_and(|finder| !finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, before);
+    Ok(())
+}
+
+fn finder(model: &Model) -> Option<&Finder> {
+    let thread = model.wire.threads.values().next()?;
+    model.wire.searches.get(&thread.id)
+}
+
+/// How many of the matches found are chosen, and how many were found.
+fn found(model: &Model) -> (usize, usize) {
+    finder(model).map_or((0, 0), |finder| {
+        (finder.chosen().matches, finder.found().matches)
+    })
 }

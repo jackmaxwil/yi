@@ -23,6 +23,7 @@ pub mod ext;
 pub mod family;
 pub mod fetch;
 mod file_cache;
+pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;

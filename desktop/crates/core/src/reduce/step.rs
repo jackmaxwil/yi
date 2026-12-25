@@ -303,7 +303,8 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            // A replace changes the files whether or not it is waited for, and only its answer undoes it.
+            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. } | Asked::Edits(_))
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -314,6 +315,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.send_drafts(at, out);
+        self.send_searches(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -490,6 +492,8 @@ impl Wire {
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
             Asked::Wrote(file) => self.who_told(&file, Ok(result)),
+            Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
+            Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -516,6 +520,10 @@ impl Wire {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
             (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
+            (Asked::Search { thread, ask }, _) => {
+                return self.searched(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

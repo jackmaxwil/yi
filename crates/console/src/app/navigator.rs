@@ -1,8 +1,8 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::Outbound;
 use crate::keys::CHORDS;
-use crate::model::{Mode, PaneContent, SessionId};
+use crate::model::{Mode, PaneContent, SessionId, Zone};
 
 use super::App;
 
@@ -18,6 +18,26 @@ impl App {
             selected: 0,
         };
         self.dirty = true;
+    }
+
+    /// A paste goes where the keys go.
+    pub(super) fn paste(&mut self, text: String) {
+        match &mut self.state.mode {
+            Mode::Navigator { query, selected } => {
+                query.extend(text.chars().filter(|c| !c.is_control()));
+                *selected = 0;
+                self.dirty = true;
+            }
+            Mode::Normal if self.state.zone == Zone::Panes => {
+                let taken = self.settings_paste(&text)
+                    || self.editor_paste(&text)
+                    || self.search_paste(&text);
+                if !taken {
+                    self.chat_event(CtEvent::Paste(text));
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {

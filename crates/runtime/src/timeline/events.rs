@@ -62,6 +62,29 @@ pub fn record_save(
         .map_err(|error| error.to_string())
 }
 
+/// Saves recorded at once: each is some eight short runs of git, mostly waiting.
+// ponytail: 20 to 40 ms a file, which the next timeline waits for; one `git fast-import` if felt.
+const RECORDERS: usize = 8;
+
+/// [`record_save`] for every file one replace wrote.
+pub fn record_saves(
+    home: &Path,
+    root: &Path,
+    store: &yi_session::SharedSession,
+    saves: &[(String, Saved)],
+) {
+    std::thread::scope(|scope| {
+        for share in saves.chunks(saves.len().div_ceil(RECORDERS).max(1)) {
+            scope.spawn(move || {
+                for (path, saved) in share {
+                    // The file is written by now, so a record that fails is only not listed.
+                    let _unlisted = record_save(home, root, store, path, saved);
+                }
+            });
+        }
+    });
+}
+
 enum Mark {
     Turn(CheckpointData),
     Step(TreeSnapshot),

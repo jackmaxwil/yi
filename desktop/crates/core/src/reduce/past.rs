@@ -95,6 +95,7 @@ impl Wire {
     pub(crate) fn past(&mut self, id: DraftId, act: PastAct, out: &mut Vec<Request>) {
         match act {
             PastAct::Open => {
+                self.drafts.watch(&id);
                 let seek = self.pasts.wrote.remove(&id).and_then(|wrote| wrote.row);
                 self.pasts
                     .open

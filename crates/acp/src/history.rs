@@ -76,7 +76,10 @@ impl AcpState {
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         let sessions = self.sessions_dir.clone();
         tokio::spawn(async move {
-            let read = move || read(Timeline::new(&home, &sessions, &root, &path), &root);
+            let read = move || {
+                crate::search::recorded();
+                read(Timeline::new(&home, &sessions, &root, &path), &root)
+            };
             let done = tokio::task::spawn_blocking(read).await;
             let answer = done.unwrap_or_else(|error| {
                 let why = format!("the file's past was not read: {error}");

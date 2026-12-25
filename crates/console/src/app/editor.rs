@@ -258,6 +258,8 @@ impl App {
             if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.path == path))
             {
                 open.jump(row, 0);
+                // The person went to a line, and a timeline stands where the text would.
+                open.past = open.past.take().filter(|_| quiet);
             }
             self.dirty = true;
             return Ok(());

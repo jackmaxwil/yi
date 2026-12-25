@@ -17,7 +17,7 @@ use crate::retention::SNAPSHOTS_KEPT;
 mod commits;
 mod events;
 
-pub use events::record_save;
+pub use events::{record_save, record_saves};
 
 /// Commits one list reads, and the longest git may take to find them.
 const COMMITS: usize = 1_000;
