@@ -16,6 +16,29 @@ pub fn drafts_dir(home: &Path) -> PathBuf {
     home.join(".yi/drafts")
 }
 
+/// The files under `root` with unsaved words, as they read from there.
+pub(crate) fn unsaved_under(home: &Path, root: &Path) -> Vec<String> {
+    let dirs = std::fs::read_dir(drafts_dir(home))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let drafts = dirs.filter_map(|dir| std::fs::read(dir.path().join("draft.json")).ok());
+    let drafts = drafts.filter_map(|bytes| serde_json::from_slice::<StoredDraft>(&bytes).ok());
+    let mut files: Vec<String> = drafts
+        .filter_map(|draft| {
+            Some(
+                Path::new(&draft.file)
+                    .strip_prefix(root)
+                    .ok()?
+                    .to_str()?
+                    .to_owned(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 /// What moves when the file or its draft does, for a watcher that reads neither.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Stamps([Option<Stamp>; 2]);

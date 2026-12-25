@@ -33,6 +33,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod sound;
 mod start;
+pub mod tests_view;
 mod title;
 
 use std::io::Stdout;

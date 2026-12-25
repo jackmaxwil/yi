@@ -1,4 +1,4 @@
-//! The header row: workspace tabs at the left, the four pane buttons at the right.
+//! The header row: workspace tabs at the left, the pane buttons at the right.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -27,9 +27,10 @@ fn tab_label(index: usize, zoomed: bool) -> String {
     format!(" {}{zoom} ", index.saturating_add(1))
 }
 
-const HEADER_BUTTONS: [(&str, &str, keys::Action); 4] = [
+const HEADER_BUTTONS: [(&str, &str, keys::Action); 5] = [
     (">_", "Terminal", keys::Action::OpenTerminal),
     ("±", "Diff", keys::Action::ToggleDiff),
+    ("▷", "Tests", keys::Action::Tests),
     ("◉", "Browser", keys::Action::OpenBrowser),
     ("▤", "Files", keys::Action::OpenEditor),
 ];

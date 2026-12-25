@@ -9,6 +9,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::benches::Benches;
 use crate::reduce::drafts::{DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
@@ -78,6 +79,7 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    pub benches: Benches,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -186,6 +188,11 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// A session's tests: `_yi/tests`, by the number its answer is read by.
+    Tests {
+        thread: ThreadId,
+        ask: u64,
+    },
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -244,6 +251,7 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
+            (yi_types::testing::TESTS_METHOD, Some(thread)) => Self::Tests { thread, ask: 0 },
             (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(DraftId {
                 thread,
                 path: text("/path").unwrap_or_default().to_owned(),
@@ -334,6 +342,7 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Tests { .. }
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

@@ -22,12 +22,14 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-pub(super) fn deadline_of(kind: &RequestKind) -> Duration {
-    match kind {
+pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
+    Some(match kind {
+        // The tests run whether or not anybody waits, and a large folder takes its time.
+        RequestKind::Tests(..) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
         _ => super::REQUEST_DEADLINE,
-    }
+    })
 }
 
 pub(super) fn side_outcome(reply: &Value, nullable: bool) -> Result<Option<String>, String> {

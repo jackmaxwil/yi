@@ -190,9 +190,11 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Tested(notice) => self.tests_told(&id, *notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.look_drafts(Some(&id), at, out);
+                    self.look_tests(Some(&id), at, out);
                 }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
@@ -268,6 +270,7 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.look_tests(None, at, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -294,7 +297,9 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            // A press ran the tests whether or not it is waited for, and a large folder is slow.
+            let waits = matches!(pending.asked, Asked::Prompt { .. } | Asked::Tests { .. });
+            late(pending.at) && !waits
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -305,6 +310,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.send_drafts(at, out);
+        self.send_tests(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -479,6 +485,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Tests { thread, ask } => self.tested(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +510,9 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Tests { thread, ask }, _) => {
+                return self.tested(thread, *ask, Err(&why), at, out);
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -628,6 +638,7 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Tested(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

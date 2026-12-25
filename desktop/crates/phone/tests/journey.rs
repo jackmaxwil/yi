@@ -16,6 +16,7 @@ use yd_core::command::table::{Route, Run as Ran};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::reduce::benches::{Bench, RunState};
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
@@ -665,4 +666,93 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
+}
+
+/// Dies with a phone that runs the host's tests before a press, cannot show why one failed, put it
+/// on a message, or stop a run with every process it began.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn the_hosts_tests_run_from_the_phone_and_stop_when_it_says() -> Check {
+    let host = Host::start()?;
+    let root = PathBuf::from(host.project());
+    tested(&root)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.tests")?;
+    phone.until("the tests are listed", |_, model| {
+        bench(model).is_some_and(|bench| bench.synced() && bench.total() == 2)
+    })?;
+    assert!(!root.join("ran").exists(), "a runner ran with no press");
+    phone.press(".run-all")?;
+    phone.until("the run is over", |_, model| {
+        ran(model).is_some_and(|(state, failed)| *state == RunState::Done && failed == 1)
+    })?;
+    phone.press(".test.src/calc.test.ts.日本 > is off by one")?;
+    phone.until("the reason shows", |_, model| {
+        bench(model).is_some_and(|bench| bench.picked().is_some())
+    })?;
+    phone.press(".add")?;
+    phone.until("it waits on the message", |_, model| {
+        let said = model.attached.things.first();
+        said.and_then(|thing| thing.excerpt.as_deref())
+            .is_some_and(|said| said.contains("expected 3 to be 4"))
+    })?;
+    let beats = root.join("beats");
+    std::fs::write(root.join("hold"), "")?;
+    phone.press(".again")?;
+    phone.until("the run holds", |_, _| beats.exists())?;
+    phone.press(".stop")?;
+    phone.until("the run is stopped", |_, model| {
+        ran(model).is_some_and(|(state, _)| *state == RunState::Stopped)
+    })?;
+    let count = std::fs::metadata(&beats)?.len();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(std::fs::metadata(&beats)?.len(), count, "it runs on");
+    Ok(())
+}
+
+/// Two tests of the project, and a vitest of its own that writes the report the real one wrote for
+/// them. With a file `hold` there it and a process it starts go on until they are stopped.
+fn tested(root: &Path) -> Check {
+    let bin = root.join("node_modules/.bin/vitest");
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::create_dir_all(bin.with_file_name(""))?;
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies": {"vitest": "*"}}"#,
+    )?;
+    std::fs::write(
+        root.join(TESTED),
+        "test('adds', () => {})\ndescribe('日本', () => {\n  it('is off by one', () => {})\n})\n",
+    )?;
+    let name = root.canonicalize()?.join(TESTED);
+    let report = serde_json::json!({"testResults": [{"name": name, "status": "failed", "message": "",
+        "assertionResults": [
+            {"ancestorTitles": [], "title": "adds", "status": "passed", "duration": 1.5,
+             "failureMessages": []},
+            {"ancestorTitles": ["日本"], "title": "is off by one", "status": "failed", "duration": 4.0,
+             "failureMessages": ["AssertionError: expected 3 to be 4 // Object.is equality"]}]}]});
+    std::fs::write(root.join("report.json"), report.to_string())?;
+    let script = "#!/bin/sh\ntouch ran\nif [ -f hold ]; then\n  \
+        (while :; do echo . >> beats; sleep 0.1; done) &\n  wait\nfi\n\
+        for arg in \"$@\"; do case \"$arg\" in --outputFile*) cat report.json > \"${arg#*=}\";; esac; done\n\
+        exit 1\n";
+    std::fs::write(&bin, script)?;
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    Ok(())
+}
+
+const TESTED: &str = "src/calc.test.ts";
+
+fn bench(model: &Model) -> Option<&Bench> {
+    let thread = model.wire.threads.values().next()?;
+    model.wire.benches.get(&thread.id)
+}
+
+fn ran(model: &Model) -> Option<(&RunState, usize)> {
+    let bench = bench(model)?;
+    Some((&bench.run()?.state, bench.counts().failed))
 }

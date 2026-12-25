@@ -26,6 +26,10 @@ impl App {
             self.draft_answered(*id, reply);
             return true;
         }
+        if let RequestKind::Tests(session, ask) = kind {
+            self.tests_answered(session, *ask, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;

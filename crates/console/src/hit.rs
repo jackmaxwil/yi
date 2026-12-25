@@ -35,6 +35,10 @@ pub enum Hit {
     /// A scope chip or file row in a review pane's pinned header.
     Review(PaneId, crate::panes::ReviewPick),
     EditorClose(PaneId, usize),
+    /// A Tests pane's button, row or sign.
+    Tests(PaneId, crate::tests_view::Spot),
+    /// The sign before a test in an open file, by the test's place among them.
+    Sign(PaneId, usize),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),
     /// A chat pane's completion row. A press inserts that row.

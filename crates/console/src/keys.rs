@@ -37,6 +37,7 @@ pub enum Action {
     OpenTerminal,
     OpenEditor,
     OpenBrowser,
+    Tests,
     Find,
     Save,
     Undo,
@@ -84,6 +85,9 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('j' | 'J') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             Some(Action::ToggleNotebook)
+        }
+        KeyCode::Char('t' | 'T') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            Some(Action::Tests)
         }
         KeyCode::Char('v') => Some(Action::SplitRight),
         KeyCode::Char('s') => Some(Action::SplitDown),
@@ -238,7 +242,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 30] = [
+pub const CHORDS: [Chord; 31] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -312,6 +316,7 @@ pub const CHORDS: [Chord; 30] = [
         Some(Action::StopDaemon),
     ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
+    chord("tests, run and read", "⌥⇧T", "⌥⇧T", "", Some(Action::Tests)),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
     chord(
         "pin or unpin the session",
@@ -380,12 +385,13 @@ const PREFIX_HINTS: [Hint; 10] = [
     ("g palette", 0),
     ("q leave", KEEP),
 ];
-const HINTS: [(Action, &str, u8); 6] = [
-    (Action::Navigator, "command palette", 4),
-    (Action::NewSession, "new session", 3),
-    (Action::ToggleSidebar, "sidebar", 1),
-    (Action::ToggleNotebook, "notebook", 0),
-    (Action::ToggleDiff, "diff", 2),
+const HINTS: [(Action, &str, u8); 7] = [
+    (Action::Navigator, "command palette", 5),
+    (Action::NewSession, "new session", 4),
+    (Action::ToggleSidebar, "sidebar", 2),
+    (Action::ToggleNotebook, "notebook", 1),
+    (Action::Tests, "tests", 0),
+    (Action::ToggleDiff, "diff", 3),
     (Action::Keys, "keys", KEEP),
 ];
 

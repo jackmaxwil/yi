@@ -42,7 +42,8 @@ pub use kind::RequestKind;
 
 pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    /// Its answer is read however late it comes when there is none.
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -68,6 +69,7 @@ pub struct App {
     pub(crate) version: String,
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
+    pub(crate) tests: testing::Tests,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -138,6 +140,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            tests: testing::Tests::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -184,7 +187,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|wait| Instant::now() + wait);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -236,7 +239,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -262,6 +265,7 @@ impl App {
         self.close_idle_notebooks(now);
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
+        self.pump_tests(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -483,7 +487,8 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
-            | RequestKind::Draft(_) => {}
+            | RequestKind::Draft(_)
+            | RequestKind::Tests(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -626,20 +631,6 @@ impl App {
         }
     }
 
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
-    }
-
-    fn on_notebook(&self) -> bool {
-        self.state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
-    }
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -754,6 +745,7 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Tests => self.open_tests(),
             Action::Find => self.open_navigator("/"),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
@@ -899,6 +891,9 @@ impl App {
             if self.on_editor() {
                 return self.editor_key(key);
             }
+            if self.on_tests() {
+                return self.tests_key(key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -946,6 +941,7 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_tests() => self.tests_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -993,6 +989,7 @@ mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod testing;
 mod watch;
 
 pub use mouse::MouseKind;

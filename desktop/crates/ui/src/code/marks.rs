@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use yd_core::row::Tone;
 
 use super::doc::{Cols, LineNo};
+use crate::kit::signs::Sign;
 
 /// A line's background and the 2 px bar at its left edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,6 +23,8 @@ pub enum Tint {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GutterMark {
     Breakpoint,
+    /// A test begins here; a press of its sign runs it.
+    Test(Sign),
 }
 
 /// A small glyph at the very start of a line, over the gutter.

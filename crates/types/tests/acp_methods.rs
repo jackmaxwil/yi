@@ -9,6 +9,7 @@ use yi_types::acp_method::{
     AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::draft::{DraftParams, DraftResult};
+use yi_types::testing::{AcpTestsChanged, TestsParams};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
 
@@ -27,8 +28,9 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 11] = [
+    let typed: [(&str, Through); 12] = [
         ("draft-v1.jsonl", through::<DraftResult>),
+        ("tests-v1.jsonl", through::<AcpTestsChanged>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
@@ -41,7 +43,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 24);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 32);
     Ok(())
 }
 
@@ -86,6 +88,24 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
         asks = asks.saturating_add(1);
     }
     assert_eq!(asks, 7);
+    Ok(())
+}
+
+/// Dies the same way for a `_yi/tests` ask: an app of one version runs a host of another's tests.
+#[test]
+fn a_recorded_tests_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    for line in std::fs::read_to_string(dir.join("tests-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: TestsParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asks = asks.saturating_add(1);
+    }
+    assert_eq!(asks, 9);
     Ok(())
 }
 

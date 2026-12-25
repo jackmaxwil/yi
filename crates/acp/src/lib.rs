@@ -27,6 +27,7 @@ pub mod show;
 mod stop;
 mod suggest;
 pub(crate) mod swap;
+mod testing;
 mod trial;
 mod turn;
 pub mod update;
@@ -925,6 +926,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
+                        yi_types::testing::TESTS_METHOD => state.tests(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
                         "_yi/slash" => state.slash(id.clone(), &params).await,
                         "_yi/host" => state.host(id.clone(), &params),

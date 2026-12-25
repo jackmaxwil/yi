@@ -157,7 +157,7 @@ impl App {
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
-            Action::PageUp | Action::PageDown => self.on_editor(),
+            Action::PageUp | Action::PageDown => self.on_editor() || self.on_tests(),
             Action::Undo | Action::Redo => on_chat,
             Action::ToggleSidebar => {
                 on_chat && key.modifiers.contains(KeyModifiers::ALT) && self.chat_takes_ctrl_c()
@@ -332,6 +332,7 @@ impl App {
                 }
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Tests(notice) => self.tests_changed(id, *notice),
             Decoded::Replaced => {
                 self.look_session(id);
                 let pane = self

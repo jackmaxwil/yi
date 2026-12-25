@@ -411,6 +411,7 @@ pub(crate) fn view(
         height: inner.height,
         selection: editor.text.selection_range(),
         turn: editor.draft.turn,
+        signs: editor.signs.turn,
     };
     let palette = theme.palette();
     let mut drawn = editor.drawn.take();
@@ -428,7 +429,7 @@ pub(crate) fn view(
 }
 
 /// Keys and what each does, flowed over as many rows as `width` needs.
-fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
     const GAP: &str = "   ";
     let key = Style::default()
         .fg(theme.warning)
@@ -562,7 +563,7 @@ fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared>
 /// The visible window, primed from the nearest parse checkpoint.
 fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
-    let gutter = editor.gutter();
+    let gutter = editor.numbers();
     let mut lang = editor.primed_lang();
     let selection = editor.text.selection_range();
     let base = Style::default().fg(theme.text);
@@ -624,6 +625,16 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
         }
         let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
+        if editor.signs.any() {
+            let state = editor.signs.on(index.saturating_add(1));
+            let (sign, ink) = state.map_or((" ", theme.muted), |state| {
+                crate::tests_view::sign(state, theme)
+            });
+            spans.insert(
+                0,
+                Span::styled(format!("{sign} "), Style::default().fg(ink)),
+            );
+        }
         out.push(Line::from(spans));
     }
     out

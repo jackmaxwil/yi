@@ -175,6 +175,8 @@ pub enum Update {
     Notice(String),
     /// A file being edited, or its unsaved text, moved on the server.
     Drafted(Box<yi_types::draft::AcpDraftChanged>),
+    /// The session's tests moved: a run, a result, a list.
+    Tested(Box<yi_types::testing::AcpTestsChanged>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -367,6 +369,9 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         "_yi/subagent_update" => Update::Child(Box::new(ChildUpdate::deserialize(&*fields).ok()?)),
         yi_types::draft::DRAFT_CHANGED => {
             Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::testing::TESTS_CHANGED => {
+            Update::Tested(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"

@@ -219,6 +219,14 @@ pub const PANES: &[(Command, PaneKind)] = &[
         shows("pane.show-ipython", "Show IPython"),
         PaneKind::IPython,
     ),
+    (
+        Command {
+            key: Some("cmd+shift+t"),
+            menu: Some("View"),
+            ..shows("pane.show-tests", "Show Tests")
+        },
+        PaneKind::Tests,
+    ),
 ];
 
 /// The pane a show command opens.

@@ -1,0 +1,433 @@
+//! What is known of a session's tests: the rows every app shows, and the run they are of.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use yi_types::testing::{
+    AcpTestsChanged, TEST_LOG, TEST_MESSAGE, TEST_PROBLEMS, Test, TestFile, TestPlace, TestProblem,
+    TestRun, TestRunner, TestState, TestsOf,
+};
+
+use super::read::{self, Done};
+use super::runners::{Pick, Unit, join};
+use super::scan::{Known, Placed, Scan};
+
+pub(super) const OUTPUT: &str = "output.txt";
+
+/// A folder of one run's own for its output and its report, gone with the value.
+pub(super) struct Folder(pub PathBuf);
+
+impl Folder {
+    pub(super) fn new() -> std::io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("yi-tests-{}-{next}", std::process::id());
+        // nosemgrep: yi-rust-temp-dir the pid and a counter name it, and it is made private or refused.
+        let dir = std::env::temp_dir().join(name);
+        // A host that was killed leaves its folder, and a container gives the next host its pid.
+        let _stale = std::fs::remove_dir_all(&dir);
+        yi_tools::private_dir(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _left_for_the_system = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Book {
+    pub root: PathBuf,
+    pub rev: u64,
+    pub files: BTreeMap<String, TestFile>,
+    pub known: HashMap<(String, String), Known>,
+    pub units: Vec<Unit>,
+    pub cut: Vec<String>,
+    pub run: Option<TestRun>,
+    /// Set while a run is going; true ends it.
+    pub stop: Option<Arc<AtomicBool>>,
+    /// Rows that moved since the apps were told.
+    pub moved: Moved,
+    /// Failures of this run that carry their output.
+    pub detailed: usize,
+    pub results: usize,
+    /// Everything the run printed that no result came of, its end kept.
+    pub log: String,
+    pub logged: usize,
+    /// Where the last run's whole output is, until the next one.
+    pub kept: Option<Folder>,
+}
+
+/// The names of the rows of each file that moved.
+#[derive(Default)]
+pub(super) struct Moved(BTreeMap<String, HashSet<String>>);
+
+impl Moved {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn get(&self, path: &str) -> Option<&HashSet<String>> {
+        self.0.get(path)
+    }
+
+    pub(super) fn add(&mut self, path: String, name: String) {
+        self.0.entry(path).or_default().insert(name);
+    }
+}
+
+impl Book {
+    pub(super) fn new() -> Self {
+        // A host that began again counts on from the clock, so no app takes its rows for the next
+        // of the host before it.
+        Self {
+            rev: yi_session::now_ms(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn going(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    /// Takes a new reading of the files, every result it still has a test for kept.
+    pub(super) fn take(&mut self, root: &Path, scan: &Scan) {
+        if self.root != root {
+            (self.files, self.known) = (BTreeMap::new(), HashMap::new());
+            (self.root, self.run) = (root.to_path_buf(), None);
+        }
+        let mut files = scan.files.clone();
+        for (path, held) in &self.files {
+            if held.loose {
+                files.insert(path.clone(), held.clone());
+                continue;
+            }
+            let Some(file) = files.get_mut(path) else {
+                continue;
+            };
+            let lines: HashMap<&str, usize> = (file.tests.iter())
+                .map(|test| (test.name.as_str(), test.line))
+                .collect();
+            let kept = held.tests.iter().filter_map(|test| {
+                let read = || {
+                    self.known
+                        .get(&(path.clone(), test.name.clone()))
+                        .is_some_and(|known| known.read)
+                };
+                let line = |name: &str| lines.get(name).copied();
+                let line = match &test.of {
+                    Some(of) => line(of),
+                    None => line(&test.name).or_else(|| (!read()).then_some(test.line)),
+                };
+                Some(Test {
+                    line: line?,
+                    ..test.clone()
+                })
+            });
+            let kept = kept.collect();
+            file.merge(kept);
+        }
+        for (path, file) in &scan.files {
+            for test in &file.tests {
+                self.known
+                    .entry((path.clone(), test.name.clone()))
+                    .or_default()
+                    .read = true;
+            }
+        }
+        let held: HashSet<(&str, &str)> = (files.values())
+            .flat_map(|file| file.tests.iter().map(|test| (&*file.path, &*test.name)))
+            .collect();
+        self.known
+            .retain(|(path, name), _| held.contains(&(path, name)));
+        if files != self.files || scan.units != self.units || scan.cut != self.cut {
+            self.rev = self.rev.saturating_add(1);
+            (self.files, self.cut) = (files, scan.cut.clone());
+            self.units.clone_from(&scan.units);
+        }
+    }
+
+    pub(super) fn whole(&self) -> AcpTestsChanged {
+        AcpTestsChanged {
+            rev: self.rev,
+            full: true,
+            runners: self.units.iter().map(runner).collect(),
+            files: self.files.values().cloned().collect(),
+            run: self.run.clone(),
+            cut: self.cut.clone(),
+            ..AcpTestsChanged::default()
+        }
+    }
+
+    /// Every row that moved since the last time, as the next notice.
+    pub(super) fn news(&mut self) -> AcpTestsChanged {
+        self.rev = self.rev.saturating_add(1);
+        let mut files = Vec::new();
+        for (path, names) in std::mem::take(&mut self.moved).0 {
+            let Some(held) = self.files.get(&path) else {
+                continue;
+            };
+            let moved = held.tests.iter().filter(|test| names.contains(&test.name));
+            files.push(TestFile {
+                tests: moved.cloned().collect(),
+                path,
+                loose: held.loose,
+            });
+        }
+        self.clip();
+        if let Some(run) = &mut self.run {
+            run.log.clone_from(&self.log);
+            if self.logged > self.log.len() {
+                let kept = self
+                    .kept
+                    .as_ref()
+                    .map(|dir| dir.0.join(OUTPUT).display().to_string());
+                run.log = format!(
+                    "[… the last {} of {} bytes (TEST_LOG {TEST_LOG}); the whole is in {} on the machine Yi runs on]\n{}",
+                    self.log.len(),
+                    self.logged,
+                    kept.unwrap_or_default(),
+                    self.log
+                );
+            }
+        }
+        AcpTestsChanged {
+            rev: self.rev,
+            files,
+            run: self.run.clone(),
+            ..AcpTestsChanged::default()
+        }
+    }
+
+    /// The tests an ask names, and their names as a command takes them.
+    pub(super) fn picked(&self, of: &TestsOf) -> Vec<(String, Pick)> {
+        let mut picks = Vec::new();
+        for (path, file) in &self.files {
+            let cased: HashSet<&str> = (file.tests.iter())
+                .filter_map(|test| test.of.as_deref())
+                .collect();
+            for test in &file.tests {
+                let is = match of {
+                    TestsOf::All => true,
+                    TestsOf::File { path: asked } => asked == path,
+                    TestsOf::One { path: asked, name } => asked == path && *name == test.name,
+                    TestsOf::Failed => {
+                        test.state == TestState::Failed && !cased.contains(&*test.name)
+                    }
+                };
+                if is {
+                    let known = self.known.get(&(path.clone(), test.name.clone()));
+                    let known = known.cloned().unwrap_or_default();
+                    let at = if file.loose {
+                        join(path, "")
+                    } else {
+                        path.clone()
+                    };
+                    let pick = Pick {
+                        path: at,
+                        name: test.name.clone(),
+                        full: known.full,
+                        package: known.package,
+                    };
+                    picks.push((path.clone(), pick));
+                }
+            }
+        }
+        picks
+    }
+
+    /// Puts what a runner said of a test in its row. A finished result of this run stays unless the
+    /// runner itself says another.
+    pub(super) fn put(
+        &mut self,
+        at: Placed,
+        state: Option<TestState>,
+        done: Option<Done>,
+        run: u64,
+    ) {
+        let key = (at.path.clone(), at.test.name.clone());
+        let file = self
+            .files
+            .entry(at.path.clone())
+            .or_insert_with(|| TestFile {
+                path: at.path.clone(),
+                loose: at.loose,
+                tests: Vec::new(),
+            });
+        let held = file.tests.iter().find(|test| test.name == at.test.name);
+        let known = self.known.entry(key.clone()).or_default();
+        if at.known.full.is_some() {
+            (known.full, known.package) = (at.known.full, at.known.package);
+        }
+        let mut test = held.cloned().unwrap_or(at.test);
+        let Some(state) = state else {
+            if held.is_none() {
+                file.put(test);
+                self.moved.add(key.0, key.1);
+            }
+            return;
+        };
+        // One not asked for is not begun: nextest names the ignored tests beside a picked one.
+        let begins = state == TestState::Running;
+        if begins && (test.run != run || test.state != TestState::Queued) {
+            return;
+        }
+        (test.state, test.run) = (state.clone(), run);
+        if let Some(done) = done {
+            test.ms = done.ms.or(test.ms);
+            test.message = done.message.map(|text| short(&text)).or(test.message);
+            test.output = done.output.or(test.output);
+        }
+        if state == TestState::Failed {
+            test.at = failed_at(&self.root, &self.units, &at.path, &test);
+        }
+        let of = test.of.clone();
+        file.put(test);
+        self.moved.add(key.0, key.1);
+        if let Some(of) = of
+            && let Some(parent) = file.tests.iter().find(|test| test.name == of)
+        {
+            let next = if state == TestState::Failed {
+                state
+            } else {
+                TestState::Running
+            };
+            if parent.run != run || !parent.state.finished() {
+                let parent = Test {
+                    state: next,
+                    run,
+                    ..parent.clone()
+                };
+                self.moved.add(at.path, of);
+                file.put(parent);
+            }
+        }
+    }
+
+    /// The run is over: a test it never came to is as if it was not asked for, and one with cases
+    /// stands as the worst of them.
+    pub(super) fn settle(&mut self) {
+        let run = self.run.as_ref().map_or(0, |run| run.id);
+        for (path, file) in &mut self.files {
+            let mut worst: HashMap<String, TestState> = HashMap::new();
+            for case in file.tests.iter().filter(|case| case.run == run) {
+                if let Some(of) = case.of.clone().filter(|_| case.state.finished()) {
+                    let held = worst.entry(of).or_default();
+                    *held = case.state.clone().max(held.clone());
+                }
+            }
+            let waits = |test: &&mut Test| test.run == run && test.state.waits();
+            for test in file.tests.iter_mut().filter(waits) {
+                test.state = worst.remove(&test.name).unwrap_or_default();
+                self.moved.add(path.clone(), test.name.clone());
+            }
+        }
+    }
+
+    /// Lists a problem of the run once; false when it is there already or past the last listed.
+    pub(super) fn problem(&mut self, mut problem: TestProblem) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        if run.problems.len() > TEST_PROBLEMS || run.problems.contains(&problem) {
+            return false;
+        }
+        if run.problems.len() == TEST_PROBLEMS {
+            problem = TestProblem {
+                text: format!(
+                    "[… the first {TEST_PROBLEMS} problems are listed (TEST_PROBLEMS {TEST_PROBLEMS}); run again once they are mended for the rest]"
+                ),
+                at: None,
+            };
+        }
+        run.problems.push(problem);
+        true
+    }
+
+    pub(super) fn say(&mut self, line: &str) {
+        self.logged = self.logged.saturating_add(line.len()).saturating_add(1);
+        self.log.push_str(line);
+        self.log.push('\n');
+        // Cut back only at twice the length, so a line does not move the whole of it.
+        if self.log.len() > TEST_LOG.saturating_mul(2) {
+            self.clip();
+        }
+    }
+
+    pub(super) fn clip(&mut self) {
+        let from = self.log.len().saturating_sub(TEST_LOG);
+        let at = (from..self.log.len()).find(|at| self.log.is_char_boundary(*at));
+        let tail = at.filter(|_| from > 0).and_then(|at| self.log.get(at..));
+        if let Some(tail) = tail {
+            self.log = tail
+                .split_once('\n')
+                .map_or(tail, |(_, rest)| rest)
+                .to_owned();
+        }
+    }
+}
+
+pub(super) fn runner(unit: &Unit) -> TestRunner {
+    TestRunner {
+        name: unit.kind.name().to_owned(),
+        dir: unit.dir.clone(),
+        missing: unit.program.as_ref().err().cloned(),
+    }
+}
+
+pub(super) fn short(text: &str) -> String {
+    let mut kept: String = text.chars().take(TEST_MESSAGE).collect();
+    if kept.len() < text.len() {
+        let all = text.chars().count();
+        kept.push_str(&format!("\n[… {TEST_MESSAGE} of {all} characters (TEST_MESSAGE {TEST_MESSAGE}); its output has the rest]"));
+    }
+    kept
+}
+
+/// The first line of the project the failure names, in the test's own file where one is.
+pub(super) fn failed_at(root: &Path, units: &[Unit], path: &str, test: &Test) -> Option<TestPlace> {
+    let text = test.output.as_deref()?;
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let mut first = None;
+    for (at, _) in text.lines().flat_map(places) {
+        let real = resolve(root, units, dir, &at.path);
+        let Some(real) = real else { continue };
+        let at = TestPlace {
+            path: real,
+            line: at.line,
+        };
+        if at.path == path {
+            return Some(at);
+        }
+        first = first.or(Some(at));
+    }
+    first
+}
+
+/// Every `path:line` in a line of output.
+pub(super) fn places(line: &str) -> impl Iterator<Item = (TestPlace, &str)> {
+    let words = line.split([' ', '(', ')', '\t', '"', '\'']);
+    words
+        .filter(|word| word.contains(':'))
+        .filter_map(read::place)
+}
+
+/// `named` as a path of the project's, by the root, by a runner's folder, or beside the test.
+pub(super) fn resolve(root: &Path, units: &[Unit], beside: &str, named: &str) -> Option<String> {
+    let own = |path: &str| {
+        let is = !path
+            .split('/')
+            .any(|part| matches!(part, "node_modules" | ".venv" | "venv" | ".."));
+        (is && root.join(path).is_file()).then(|| path.to_owned())
+    };
+    if Path::new(named).is_absolute() {
+        return own(Path::new(named).strip_prefix(root).ok()?.to_str()?);
+    }
+    let named = named.trim_start_matches("./");
+    let dirs = units.iter().map(|unit| unit.dir.as_str()).chain([beside]);
+    own(named).or_else(|| dirs.into_iter().find_map(|dir| own(&join(dir, named))))
+}

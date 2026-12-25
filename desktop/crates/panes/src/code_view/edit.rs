@@ -13,11 +13,13 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::Mark;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
 use yd_core::row::{Row, Rows};
 use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::grid_view::view::focused;
+use yd_ui::kit::signs::Sign;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::shown;
 use yd_ui::theme::scale::touch;
@@ -25,8 +27,9 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use crate::testing::signs::{self, Signs, Text};
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +88,7 @@ pub struct Editor {
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
+    pub(super) signs: Signs,
 }
 
 /// Files typed into and left, so coming back finds the undo history.
@@ -402,6 +406,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
+        // What is worked out once for a text is kept in the pane's state, so there is one.
+        with(win, pane, |_| ());
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
@@ -510,12 +516,16 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         waves: disk
             .map(|disk| waves(pane, path, disk, edit))
             .unwrap_or_default(),
+        tests: draft
+            .map(|draft| tests(pane, editor_state, draft))
+            .unwrap_or_default(),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
     };
     let hears = Hears {
         pane: id,
         typed,
         keys,
+        test: signs::press,
     };
     Some(editor(
         pane.tokens(),
@@ -526,6 +536,17 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         over,
         hears,
     ))
+}
+
+/// The tests in the words as they are typed, by their 0-based lines.
+fn tests(pane: &PaneCx<'_>, editor: &Editor, draft: &Draft) -> Vec<(usize, String, Sign)> {
+    let at = Text::Draft(draft.stamp);
+    let marks = signs::marks(pane.hub, pane.pane, &editor.signs, at, &draft.text);
+    let sign = |mark: &Mark| {
+        let line = mark.found.line.saturating_sub(1);
+        (line, mark.found.name.clone(), Sign::of(&mark.state))
+    };
+    marks.iter().map(sign).collect()
 }
 
 /// The language server's problems, which are about the file on disk, where their bytes are in

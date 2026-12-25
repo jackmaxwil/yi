@@ -1,0 +1,588 @@
+//! The Tests pane: its buttons, the tests by file with their signs, what the picked one said, and
+//! where the last draw put each of them.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use yi_tui::colors::Theme;
+use yi_tui::wrap::{fit, wrap_line};
+use yi_types::testing::{Bench, Row, RunState, TestFile, TestState, TestsAsk, TestsOf, took};
+
+use crate::model::SessionId;
+
+/// The least a pane has to be to show what the picked test said under the list.
+const DETAIL_FROM: u16 = 16;
+
+/// What a key or a button of the pane does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Act {
+    RunAll,
+    RunFailed,
+    /// Runs the picked test, or the picked file.
+    RunPicked,
+    List,
+    Stop,
+    OnlyFailed,
+    Open,
+    AddToChat,
+    /// Folds or unfolds the picked file.
+    Fold,
+    /// What the picked test said takes the list's place, or gives it back.
+    Whole,
+}
+
+/// What a press landed on; a row by its place in the list as it was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot {
+    Act(Act),
+    Row(usize),
+    /// The sign before a row, whose press runs it.
+    Run(usize),
+}
+
+pub struct TestsPane {
+    pub(crate) session: SessionId,
+    /// The folder the tests are in, as this machine names it.
+    pub(crate) root: String,
+    top: usize,
+    whole: bool,
+    /// Rows scrolled off the top of what the picked test said, while that is all there is.
+    past: usize,
+    room: usize,
+    pub(crate) drawn: Vec<(Rect, Spot)>,
+}
+
+/// The sign and colour of a state; each reads without its colour.
+pub(crate) fn sign(state: &TestState, theme: &Theme) -> (&'static str, Color) {
+    match state {
+        TestState::Idle | TestState::Other(_) => ("▷", theme.muted),
+        TestState::Queued => ("◌", theme.muted),
+        TestState::Running => ("◐", theme.accent),
+        TestState::Passed => ("✓", theme.success),
+        TestState::Failed => ("✕", theme.error),
+        TestState::Skipped => ("–", theme.muted),
+    }
+}
+
+impl TestsPane {
+    pub(crate) fn new(session: SessionId, root: String) -> Self {
+        Self {
+            session,
+            root,
+            top: 0,
+            whole: false,
+            past: 0,
+            room: 0,
+            drawn: Vec::new(),
+        }
+    }
+
+    /// What a key asks for; walking and scrolling are done here. A letter with Ctrl, Alt or Cmd
+    /// held is another command, and none of the pane's.
+    pub(crate) fn key(&mut self, bench: &mut Bench, key: KeyEvent) -> Option<Act> {
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            return None;
+        }
+        let page = isize::try_from(self.room.max(2))
+            .unwrap_or(isize::MAX)
+            .saturating_sub(1);
+        match key.code {
+            KeyCode::Up => self.walk(bench, -1),
+            KeyCode::Down => self.walk(bench, 1),
+            KeyCode::PageUp => self.walk(bench, page.saturating_neg()),
+            KeyCode::PageDown => self.walk(bench, page),
+            KeyCode::Home => self.walk(bench, isize::MIN),
+            KeyCode::End => self.walk(bench, isize::MAX),
+            KeyCode::Left | KeyCode::Right => return Some(Act::Fold),
+            KeyCode::Enter => return Some(Act::Open),
+            KeyCode::Esc if self.whole => return Some(Act::Whole),
+            KeyCode::Char(' ') => return Some(Act::Whole),
+            KeyCode::Char('a') => return Some(Act::RunAll),
+            KeyCode::Char('f') => return Some(Act::RunFailed),
+            KeyCode::Char('r') => return Some(Act::RunPicked),
+            KeyCode::Char('l') => return Some(Act::List),
+            KeyCode::Char('s') => return Some(Act::Stop),
+            KeyCode::Char('v') => return Some(Act::OnlyFailed),
+            KeyCode::Char('@') => return Some(Act::AddToChat),
+            _ => {}
+        }
+        None
+    }
+
+    pub(crate) fn walk(&mut self, bench: &mut Bench, by: isize) {
+        if self.whole {
+            self.past = self.past.saturating_add_signed(by);
+        } else {
+            self.past = 0;
+            bench.walk(by);
+        }
+    }
+
+    pub(crate) fn toggle_whole(&mut self) {
+        (self.whole, self.past) = (!self.whole, 0);
+    }
+}
+
+/// The ask an act comes to, or why it comes to none.
+pub(crate) fn asked(bench: &Bench, act: Act) -> Option<Result<TestsAsk, &'static str>> {
+    let row = bench.picked().map(|(_, row)| row);
+    Some(match act {
+        Act::RunAll => Ok(TestsAsk::Run(TestsOf::All)),
+        Act::RunFailed if bench.any_failed() => Ok(TestsAsk::Run(TestsOf::Failed)),
+        Act::RunFailed => Err("no test has failed"),
+        Act::List => Ok(TestsAsk::List),
+        Act::Stop => match bench.run().filter(|run| run.going()) {
+            Some(run) => Ok(TestsAsk::Stop { run: run.id }),
+            None => Err("no tests are running"),
+        },
+        Act::RunPicked => {
+            let test = row
+                .and_then(|row| bench.test(row))
+                .map(|(file, test)| TestsOf::One {
+                    path: file.path.clone(),
+                    name: test.name.clone(),
+                });
+            let file = || {
+                let path = bench.file(row?)?.path.clone();
+                Some(TestsOf::File { path })
+            };
+            (test.or_else(file).map(TestsAsk::Run)).ok_or("pick a test or a file to run it")
+        }
+        _ => return None,
+    })
+}
+
+type Drawn = (String, Vec<Line<'static>>, Option<(usize, usize)>);
+
+struct Page<'a> {
+    pane: &'a mut TestsPane,
+    area: Rect,
+    theme: &'a Theme,
+    out: Vec<Line<'static>>,
+}
+
+impl Page<'_> {
+    fn width(&self) -> usize {
+        usize::from(self.area.width).max(1)
+    }
+
+    fn y(&self) -> u16 {
+        let row = u16::try_from(self.out.len()).unwrap_or(u16::MAX);
+        self.area.y.saturating_add(row)
+    }
+
+    fn put(&mut self, text: &str, style: Style) {
+        let rows = wrap_line(&Line::styled(text.to_owned(), style), self.width(), "  ");
+        self.out.extend(rows);
+    }
+
+    fn rule(&mut self) {
+        let rule = "─".repeat(self.width());
+        self.out.push(Line::styled(rule, self.theme.dim_style()));
+    }
+
+    /// The runs a press starts, flowed over as many rows as they need.
+    fn buttons(&mut self, bench: &Bench) {
+        let (theme, going) = (self.theme, bench.going());
+        let failed = bench.any_failed();
+        let buttons: &[(&str, Act, bool)] = &[
+            (" ▷ Run all ", Act::RunAll, !going),
+            (" ↻ Run failed ", Act::RunFailed, !going && failed),
+            (" ≡ List ", Act::List, !going),
+            (" ■ Stop ", Act::Stop, going),
+        ];
+        let mut line = Line::default();
+        for (text, act, on) in buttons
+            .iter()
+            .filter(|(_, act, _)| *act != Act::Stop || going)
+        {
+            let wide = Span::raw(*text).width();
+            if line.width() > 0 && line.width().saturating_add(wide) > self.width() {
+                self.out.push(std::mem::take(&mut line));
+            }
+            let x = u16::try_from(line.width()).unwrap_or(u16::MAX);
+            let rect = Rect::new(
+                self.area.x.saturating_add(x),
+                self.y(),
+                u16::try_from(wide).unwrap_or(u16::MAX),
+                1,
+            );
+            let style = match (on, act) {
+                (false, _) => theme.dim_style(),
+                (true, Act::Stop) => Style::default().fg(theme.error),
+                (true, _) => Style::default().fg(theme.accent),
+            };
+            if *on {
+                self.pane
+                    .drawn
+                    .push((rect.intersection(self.area), Spot::Act(*act)));
+            }
+            line.push_span(Span::styled((*text).to_owned(), style));
+            line.push_span(" ");
+        }
+        self.out.push(line);
+    }
+
+    /// How it stands, what was refused, and what the person should know before believing it.
+    fn standing(&mut self, bench: &Bench) {
+        let theme = self.theme;
+        let warning = Style::default().fg(theme.warning);
+        let counts = bench.counts();
+        let ink = match bench.run().map(|run| &run.state) {
+            Some(RunState::Done) if counts.failed > 0 => theme.error,
+            Some(RunState::Done) if counts.passed > 0 => theme.success,
+            _ => theme.text,
+        };
+        let head = Style::default().fg(ink).add_modifier(Modifier::BOLD);
+        let mut line = Line::styled(bench.headline(), head);
+        if let Some(run) = bench.run() {
+            line.push_span(Span::styled(format!("  {}", run.what), theme.muted_style()));
+        }
+        self.out.push(fit(line, self.width()));
+        if let Some(said) = bench.said() {
+            self.put(said, warning);
+        }
+        if let Some(said) = bench.unsaved() {
+            self.put(&said, warning);
+        }
+        for runner in bench.runners() {
+            if let Some(install) = &runner.missing {
+                let place = match runner.dir.as_str() {
+                    "" => String::new(),
+                    dir => format!(" for {dir}"),
+                };
+                let name = &runner.name;
+                let said = format!("{name} is not installed{place}. To install it: {install}");
+                self.put(&said, theme.muted_style());
+            }
+        }
+    }
+
+    /// The window of the list that keeps the picked row in sight, the `[…]` rows at its end.
+    fn list(&mut self, bench: &Bench, height: usize) -> Option<(usize, usize)> {
+        let (width, theme) = (self.width(), self.theme);
+        let end = self.out.len().saturating_add(height);
+        let cut =
+            |cut: &String| wrap_line(&Line::styled(cut.clone(), theme.muted_style()), width, "  ");
+        let cuts: Vec<Line<'static>> = bench.cut().iter().flat_map(cut).collect();
+        let rows = bench.rows().len();
+        let total = rows.saturating_add(cuts.len());
+        let picked = bench.picked().map(|(at, _)| at);
+        let mut top = self.pane.top.min(total.saturating_sub(height));
+        if let Some(at) = picked {
+            top = top.min(at).max(at.saturating_add(1).saturating_sub(height));
+        }
+        (self.pane.top, self.pane.room) = (top, height);
+        for at in top..total.min(top.saturating_add(height)) {
+            let Some(row) = bench.rows().get(at) else {
+                let cut = at.checked_sub(rows).and_then(|at| cuts.get(at));
+                self.out.extend(cut.cloned());
+                continue;
+            };
+            let y = self.y();
+            let (line, sign) = self.row(bench, *row);
+            if let Some(x) = sign {
+                let x = self.area.x.saturating_add(x);
+                let sign = Rect::new(x, y, 2, 1).intersection(self.area);
+                self.pane.drawn.push((sign, Spot::Run(at)));
+            }
+            let whole = Rect {
+                y,
+                height: 1,
+                ..self.area
+            };
+            self.pane.drawn.push((whole, Spot::Row(at)));
+            self.out.push(match picked == Some(at) {
+                true => picked_row(line, width, theme),
+                false => line,
+            });
+        }
+        self.out.resize(end, Line::default());
+        (total > height).then_some((total, top))
+    }
+
+    /// A row, and the column of its sign when a press there runs it.
+    fn row(&self, bench: &Bench, row: Row) -> (Line<'static>, Option<u16>) {
+        let (theme, width) = (self.theme, self.width());
+        let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+        if let Some(problem) = bench.problem(row) {
+            let text = problem.text.lines().next().unwrap_or_default().to_owned();
+            let error = Style::default().fg(theme.error);
+            let at = problem.at.as_ref();
+            let at = at
+                .map(|at| format!("{}:{}", at.path, at.line))
+                .unwrap_or_default();
+            let left = Line::from(vec![Span::styled("! ", error), Span::styled(text, bold)]);
+            return (beside(left, at, width, theme), None);
+        }
+        let signed = |state: &TestState| {
+            let (sign, ink) = sign(state, theme);
+            Span::styled(format!("{sign} "), Style::default().fg(ink))
+        };
+        if let Some(file) = bench.file(row) {
+            let fold = if bench.open(file) { "▾ " } else { "▸ " };
+            let left = Line::from(vec![
+                Span::styled(fold, theme.muted_style()),
+                signed(&file.worst()),
+                Span::styled(file.path.clone(), bold),
+            ]);
+            return (beside(left, counted(file), width, theme), Some(2));
+        }
+        let Some((_, test)) = bench.test(row) else {
+            return (Line::default(), None);
+        };
+        let indent = if test.of.is_some() { 6 } else { 4 };
+        let ink = match test.state {
+            TestState::Failed | TestState::Running => theme.text,
+            TestState::Skipped => theme.muted,
+            _ => theme.text,
+        };
+        let left = Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            signed(&test.state),
+            Span::styled(test.name.clone(), Style::default().fg(ink)),
+        ]);
+        let took = test.ms.map(took).unwrap_or_default();
+        let indent = u16::try_from(indent).ok();
+        (beside(left, took, width, theme), indent)
+    }
+}
+
+/// `left` with `right` at the pane's edge, `left` cut before `right` is.
+fn beside(left: Line<'static>, right: String, width: usize, theme: &Theme) -> Line<'static> {
+    let right = fit(Line::styled(right, theme.muted_style()), width / 2);
+    if right.width() == 0 {
+        return fit(left, width);
+    }
+    let room = width.saturating_sub(right.width().saturating_add(1));
+    let mut line = fit(left, room);
+    line.push_span(" ".repeat(room.saturating_sub(line.width()).saturating_add(1)));
+    line.spans.extend(
+        right
+            .spans
+            .into_iter()
+            .map(|span| span.style(theme.muted_style())),
+    );
+    line
+}
+
+fn counted(file: &TestFile) -> String {
+    match file.counts().words() {
+        words if words.is_empty() => file.tests.len().to_string(),
+        words => words,
+    }
+}
+
+/// The row the keys act on, its ground across the pane.
+fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'static> {
+    let ground = theme.selection_bg();
+    for span in &mut line.spans {
+        if span.style.fg == Some(ground) {
+            span.style = span.style.fg(theme.text);
+        }
+    }
+    line.push_span(" ".repeat(width.saturating_sub(line.width())));
+    line.patch_style(Style::default().bg(ground))
+}
+
+/// What the picked row said, or for a file or none the end of what the run printed; the second is
+/// whether its end is the part to show.
+fn told(bench: &Bench) -> Option<(String, Vec<String>, bool)> {
+    let row = bench.picked().map(|(_, row)| row);
+    if let Some(problem) = row.and_then(|row| bench.problem(row)) {
+        return Some(("problem".to_owned(), vec![problem.text.clone()], false));
+    }
+    if let Some((_, test)) = row.and_then(|row| bench.test(row)) {
+        let place = test
+            .at
+            .as_ref()
+            .map(|at| format!("failed at {}:{}", at.path, at.line));
+        let parts = [place, test.message.clone(), test.output.clone()];
+        let parts: Vec<String> = parts
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.is_empty())
+            .collect();
+        return (!parts.is_empty()).then(|| (test.name.clone(), parts, false));
+    }
+    let run = bench.run().filter(|run| !run.log.is_empty())?;
+    Some((
+        "what the run printed".to_owned(),
+        vec![run.log.clone()],
+        true,
+    ))
+}
+
+pub(crate) fn view(
+    pane: &mut TestsPane,
+    bench: Option<&Bench>,
+    area: Rect,
+    theme: &Theme,
+) -> Drawn {
+    pane.drawn.clear();
+    let title = "▷ Tests".to_owned();
+    let Some(bench) = bench else {
+        return (title, Vec::new(), None);
+    };
+    let mut page = Page {
+        pane,
+        area,
+        theme,
+        out: Vec::new(),
+    };
+    page.buttons(bench);
+    page.standing(bench);
+    let height = usize::from(area.height);
+    let foot = foot(page.pane, bench, page.width(), theme);
+    let room = height
+        .saturating_sub(page.out.len())
+        .saturating_sub(foot.len());
+    let said = told(bench).filter(|_| page.pane.whole || area.height >= DETAIL_FROM);
+    let extent = match said {
+        Some(said) if page.pane.whole => {
+            page.rule();
+            page.detail(&said, room.saturating_sub(1), true)
+        }
+        said => {
+            page.rule();
+            let below = said.as_ref().map_or(0, |_| (room / 5).saturating_mul(2));
+            let extent = page.list(bench, room.saturating_sub(below).saturating_sub(1));
+            if let Some(said) = said {
+                page.detail(&said, below, false);
+            }
+            extent
+        }
+    };
+    page.out.extend(foot);
+    (title, page.out, extent)
+}
+
+impl Page<'_> {
+    /// What was said under a rule that names whose it is; all of it in reach when `whole`, else
+    /// as much as fits with a row for the rest.
+    fn detail(
+        &mut self,
+        (name, parts, ends): &(String, Vec<String>, bool),
+        height: usize,
+        whole: bool,
+    ) -> Option<(usize, usize)> {
+        let (width, theme) = (self.width(), self.theme);
+        let end = self.out.len().saturating_add(height);
+        let mut head = fit(
+            Line::styled(format!("─ {name} "), theme.muted_style()),
+            width,
+        );
+        let rest = width.saturating_sub(head.width());
+        head.push_span(Span::styled("─".repeat(rest), theme.dim_style()));
+        self.out.push(head);
+        let room = end.saturating_sub(self.out.len());
+        let text = Style::default().fg(theme.text);
+        let mut rows: Vec<Line<'static>> = Vec::new();
+        for (at, part) in parts.iter().enumerate() {
+            if at > 0 {
+                rows.push(Line::default());
+            }
+            for line in part.lines() {
+                let line = yi_tui::markdown::expand_tabs_at(line, 0);
+                rows.extend(wrap_line(&Line::styled(line, text), width, ""));
+            }
+        }
+        let total = rows.len();
+        if whole {
+            let last = total.saturating_sub(room);
+            self.pane.room = room;
+            self.pane.past = self.pane.past.min(last);
+            let past = self.pane.past;
+            self.out.extend(rows.into_iter().skip(past).take(room));
+            self.out.resize(end, Line::default());
+            return (total > room).then_some((total, past));
+        }
+        if total <= room {
+            self.out.extend(rows);
+        } else {
+            let kept = room.saturating_sub(1);
+            let notice =
+                format!("[… {kept} of {total} rows (pane height {room}); space shows all]");
+            let notice = fit(Line::styled(notice, theme.muted_style()), width);
+            let skip = if *ends { total.saturating_sub(kept) } else { 0 };
+            let shown = rows.into_iter().skip(skip).take(kept);
+            if *ends {
+                self.out.push(notice);
+                self.out.extend(shown);
+            } else {
+                self.out.extend(shown);
+                self.out.push(notice);
+            }
+        }
+        self.out.truncate(end);
+        self.out.resize(end, Line::default());
+        None
+    }
+}
+
+/// The keys that do something now, under a rule.
+fn foot(pane: &TestsPane, bench: &Bench, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let row = bench.picked().map(|(_, row)| row);
+    let mut keys = Vec::new();
+    if bench.going() {
+        keys.push(("s", "stop"));
+    } else {
+        if row.is_some_and(|row| bench.problem(row).is_none()) {
+            keys.push(("r", "run this"));
+        }
+        keys.push(("a", "run all"));
+        if bench.any_failed() {
+            keys.push(("f", "run failed"));
+        }
+        keys.push(("l", "ask for the list"));
+    }
+    if row.is_some() {
+        keys.push(("↵", "open"));
+    }
+    if row.is_some_and(|row| bench.file(row).is_some()) {
+        keys.push(("←→", "fold"));
+    }
+    if row.is_some_and(|row| bench.for_chat(row).is_some()) {
+        keys.push(("@", "add to chat"));
+    }
+    if bench.any_failed() || bench.failed_only() {
+        let what = if bench.failed_only() {
+            "show all"
+        } else {
+            "only failed"
+        };
+        keys.push(("v", what));
+    }
+    if told(bench).is_some() {
+        let what = if pane.whole {
+            "back to the list"
+        } else {
+            "all it said"
+        };
+        keys.push(("space", what));
+    }
+    let mut rows = vec![Line::styled("─".repeat(width), theme.dim_style())];
+    rows.extend(crate::editor_view::hints(&keys, width, theme));
+    rows
+}
+
+/// Each button, row and sign the panes on screen drew is a control, and so is the sign of each
+/// test in an open file.
+pub(crate) fn offer(app: &mut crate::app::App) {
+    let mut found = Vec::new();
+    for id in crate::hit::drawn(app) {
+        match app.state.panes.get(&id).map(|pane| &pane.content) {
+            Some(crate::model::PaneContent::Tests(pane)) => {
+                let spots = pane.drawn.iter();
+                found.extend(spots.map(|(rect, spot)| (*rect, crate::hit::Hit::Tests(id, *spot))));
+            }
+            Some(crate::model::PaneContent::Editor(tabs)) => {
+                let signs = tabs.signs_drawn().into_iter();
+                found.extend(signs.map(|(rect, at)| (rect, crate::hit::Hit::Sign(id, at))));
+            }
+            _ => {}
+        }
+    }
+    crate::hit::offer(app, found);
+}

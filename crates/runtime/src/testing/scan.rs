@@ -1,0 +1,399 @@
+//! A project's tests as its files say: which there are, who runs them, and which of them a
+//! runner's own name for one means.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::Read;
+use std::ops::Range;
+use std::path::Path;
+
+use regex::Regex;
+use yi_permission::{CatastrophicContext, ReadGate};
+use yi_types::draft::MAX_DRAFT;
+use yi_types::testing::{TESTS_LISTED, Test, TestFile, may_test, outline};
+
+use super::read::{Name, Suite};
+use super::runners::{Kind, MARKS, Marks, Unit, join, modules, template, under};
+
+/// Files a folder is looked through for tests.
+const FILES: usize = 100_000;
+
+/// What is known of a listed test beside its row.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Known {
+    /// It was found by reading the file, so it goes when a later reading has it no more.
+    pub read: bool,
+    pub full: Option<String>,
+    pub package: Option<String>,
+}
+
+/// The project as its files say it is.
+pub(super) struct Scan {
+    pub files: BTreeMap<String, TestFile>,
+    pub marks: BTreeMap<String, String>,
+    pub units: Vec<Unit>,
+    pub unit_of: HashMap<String, usize>,
+    pub cut: Vec<String>,
+}
+
+pub(super) fn scan(root: &Path) -> Scan {
+    let gate = CatastrophicContext::detect(root);
+    let gate = ReadGate::new(&gate);
+    let paths = yi_tools::list_files(root, FILES);
+    let mut cut = Vec::new();
+    if paths.len() >= FILES {
+        cut.push(format!("[… {FILES} files were looked through (FILES {FILES}); start a chat in a smaller folder for the rest]"));
+    }
+    let foreign = |path: &str| {
+        let kept = [
+            "node_modules",
+            ".venv",
+            "venv",
+            "site-packages",
+            "vendor",
+            "target",
+        ];
+        path.split('/').any(|part| kept.contains(&part))
+    };
+    let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
+    let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
+    for path in paths.into_iter().filter(|path| !foreign(path)) {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        let mark = MARKS.contains(&name);
+        if !mark && !may_test(&path) {
+            continue;
+        }
+        let Ok(file) = gate.open(&root.join(&path), &[]) else {
+            continue;
+        };
+        let size = file.metadata().map_or(0, |meta| meta.len());
+        if size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
+            large = large.saturating_add(1);
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if (&file).read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if mark {
+            marks.insert(path, text);
+            continue;
+        }
+        let (mut tests, mut names) = (Vec::new(), HashSet::new());
+        for found in outline(&path, &text) {
+            if !names.insert(found.name.clone()) {
+                continue;
+            }
+            if listed >= TESTS_LISTED {
+                dropped = dropped.saturating_add(1);
+            } else {
+                listed = listed.saturating_add(1);
+                tests.push(Test {
+                    name: found.name,
+                    line: found.line,
+                    ..Test::default()
+                });
+            }
+        }
+        if !tests.is_empty() {
+            files.insert(
+                path.clone(),
+                TestFile {
+                    path,
+                    loose: false,
+                    tests,
+                },
+            );
+        }
+    }
+    if dropped > 0 {
+        cut.push(format!("[… {listed} of {} tests listed (TESTS_LISTED {TESTS_LISTED}); start a chat in a smaller folder for the rest]", listed.saturating_add(dropped)));
+    }
+    if large > 0 {
+        cut.push(format!("[… {large} files over {MAX_DRAFT} bytes were not looked through (MAX_DRAFT); List asks the runners for the tests in them]"));
+    }
+    let mut scan = Scan {
+        files,
+        marks,
+        units: Vec::new(),
+        unit_of: HashMap::new(),
+        cut,
+    };
+    let marks = scan.marks(root);
+    let (mut units, mut unit_of) = (Vec::new(), HashMap::new());
+    // Files of one folder and kind have one runner, and asking costs a look along PATH.
+    let mut asked: HashMap<(String, String), Option<usize>> = HashMap::new();
+    for path in scan.files.keys() {
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned();
+        let kind = path
+            .rsplit_once('.')
+            .map_or("", |(_, kind)| kind)
+            .to_owned();
+        let at = *asked.entry((dir, kind)).or_insert_with(|| {
+            let unit = marks.unit(path)?;
+            let same = units.iter().position(|held| *held == unit);
+            same.or_else(|| {
+                units.push(unit);
+                units.len().checked_sub(1)
+            })
+        });
+        if let Some(at) = at {
+            unit_of.insert(path.clone(), at);
+        }
+    }
+    scan.files.retain(|path, _| unit_of.contains_key(path));
+    (scan.units, scan.unit_of) = (units, unit_of);
+    scan
+}
+
+impl Scan {
+    pub(super) fn marks<'a>(&self, root: &'a Path) -> Marks<'a> {
+        Marks {
+            root,
+            texts: self.marks.clone(),
+        }
+    }
+}
+
+/// Where the tests of one unit are in the files, looked up by the last of their names.
+pub(super) struct Places {
+    pub(super) unit: Unit,
+    packages: Vec<String>,
+    places: Vec<Place>,
+    by_name: HashMap<String, Vec<usize>>,
+    by_path: HashMap<String, Range<usize>>,
+}
+
+pub(super) struct Place {
+    path: String,
+    name: String,
+    line: usize,
+    /// For Rust: the modules over it, whether it is in a test binary, and its package.
+    modules: Vec<String>,
+    tests: bool,
+    package: Option<String>,
+    /// For a title with holes in it: what its cases are called.
+    cases: OnceCell<Option<Regex>>,
+}
+
+/// A runner's test as the list has it.
+pub(super) struct Placed {
+    pub path: String,
+    pub loose: bool,
+    pub test: Test,
+    pub known: Known,
+}
+
+pub(super) fn same_package(a: &str, b: &str) -> bool {
+    a.replace('-', "_") == b.replace('-', "_")
+}
+
+impl Places {
+    pub(super) fn new(scan: &Scan, marks: &Marks<'_>, at: usize, unit: &Unit) -> Self {
+        let mut places: Vec<Place> = Vec::new();
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_path = HashMap::new();
+        let mut packages = BTreeSet::new();
+        for (path, file) in &scan.files {
+            if scan.unit_of.get(path) != Some(&at) {
+                continue;
+            }
+            let rust = matches!(unit.kind, Kind::Nextest | Kind::Cargo);
+            let package = rust.then(|| marks.package(path)).flatten();
+            let (modules, tests) = match &package {
+                Some((dir, _)) => modules(under(dir, path)),
+                None => (Vec::new(), false),
+            };
+            let package = package.map(|(_, name)| name);
+            packages.extend(package.clone());
+            let from = places.len();
+            for test in &file.tests {
+                let last = test
+                    .name
+                    .rsplit(unit.kind.between())
+                    .next()
+                    .unwrap_or(&test.name);
+                let own = by_name.entry(last.to_owned()).or_default();
+                own.push(places.len());
+                places.push(Place {
+                    path: path.clone(),
+                    name: test.name.clone(),
+                    line: test.line,
+                    modules: modules.clone(),
+                    tests,
+                    package: package.clone(),
+                    cases: OnceCell::new(),
+                });
+            }
+            by_path.insert(path.clone(), from..places.len());
+        }
+        Self {
+            unit: unit.clone(),
+            packages: packages.into_iter().collect(),
+            places,
+            by_name,
+            by_path,
+        }
+    }
+
+    fn named(&self, last: &str) -> impl Iterator<Item = &Place> {
+        let own = self.by_name.get(last).into_iter().flatten();
+        own.filter_map(|at| self.places.get(*at))
+    }
+
+    /// The test in the files that `full` names, by how many of its last names are the place's.
+    pub(super) fn rust(&self, package: Option<&str>, binary: &str, full: &str) -> Option<&Place> {
+        let names: Vec<&str> = full.split("::").collect();
+        let held = self.named(names.last()?);
+        let fits = held.filter_map(|place| {
+            let own = place.package.as_deref().unwrap_or_default();
+            if package.is_some_and(|package| !same_package(package, own)) {
+                return None;
+            }
+            let whole: Vec<&str> = (place.modules.iter().map(String::as_str))
+                .chain(place.name.split("::"))
+                .collect();
+            let same = whole
+                .iter()
+                .rev()
+                .zip(names.iter().rev())
+                .take_while(|(a, b)| a == b);
+            let same = same.count();
+            if same < place.name.split("::").count() {
+                return None;
+            }
+            // `tests/whole.rs` is the binary `whole`, whose own name no test of it carries.
+            let own_binary =
+                place.tests && place.modules.first().is_some_and(|name| name == binary);
+            let missed = whole
+                .len()
+                .saturating_sub(same)
+                .saturating_sub(usize::from(own_binary));
+            let in_tests = !same_package(binary, own);
+            Some((
+                (
+                    usize::from(place.tests == in_tests),
+                    same,
+                    std::cmp::Reverse(missed),
+                ),
+                place,
+            ))
+        });
+        fits.max_by_key(|(fit, _)| *fit).map(|(_, place)| place)
+    }
+
+    pub(super) fn place(&self, root: &Path, name: &Name) -> Placed {
+        let between = self.unit.kind.between();
+        let full = name.name.as_str();
+        // The case `adds::case_1`, `test_each[2]` or `TestTable/small` is of the test before it.
+        let bases = || {
+            full.match_indices(['[', '/', ':'])
+                .rev()
+                .filter_map(|(at, _)| full.get(..at))
+        };
+        let (title, found, of) = match &name.suite {
+            Suite::Binary { package, binary } => {
+                let find = |full: &str| self.rust(package.as_deref(), binary, full);
+                let own = find(full).map(|place| (place, false));
+                let found =
+                    own.or_else(|| Some((find(bases().find(|base| find(base).is_some())?)?, true)));
+                let package = package.as_ref().map(|name| {
+                    let known = self.packages.iter().find(|known| same_package(known, name));
+                    known.unwrap_or(name).clone()
+                });
+                let title = match &package {
+                    Some(package) if same_package(package, binary) => package.clone(),
+                    Some(package) => format!("{package} {binary}"),
+                    None => binary.clone(),
+                };
+                let known = Known {
+                    full: Some(full.to_owned()),
+                    package: found
+                        .and_then(|(place, _)| place.package.clone())
+                        .or(package),
+                    read: false,
+                };
+                return match found {
+                    Some((place, case)) => {
+                        let last = |base: &str| base.rsplit("::").next().unwrap_or(base).to_owned();
+                        let case = case.then(|| [place.name.as_str(), "::", &last(full)].concat());
+                        placed(place, case, known)
+                    }
+                    None => loose(title, full, known),
+                };
+            }
+            Suite::File(file) => {
+                let path = Path::new(file).strip_prefix(root).map_or_else(
+                    |_| join(&self.unit.dir, file),
+                    |path| path.to_string_lossy().into_owned(),
+                );
+                let held = self.by_path.get(&path).cloned();
+                let held = held.and_then(|held| self.places.get(held));
+                let held = || held.into_iter().flatten();
+                let own = held().find(|place| place.name == full);
+                let of = own.is_none().then(|| {
+                    let base = || held().find(|place| bases().any(|base| base == place.name));
+                    let titled = || {
+                        held().find(|place| {
+                            let cases = place.cases.get_or_init(|| {
+                                Regex::new(&format!("^{}$", template(&place.name)?)).ok()
+                            });
+                            cases.as_ref().is_some_and(|cases| cases.is_match(full))
+                        })
+                    };
+                    if between == " > " { titled() } else { base() }
+                });
+                (path, own, of.flatten())
+            }
+            Suite::Dir(dir) => {
+                let dir = join(&self.unit.dir, dir);
+                let dir = dir.trim_end_matches('/').to_owned();
+                let top = full.split('/').next().unwrap_or(full);
+                let mut held = self.named(top);
+                let there = held
+                    .find(|place| place.path.rsplit_once('/').map_or("", |(dir, _)| dir) == dir);
+                let own = top == full;
+                (dir, there.filter(|_| own), there.filter(|_| !own))
+            }
+        };
+        let known = Known::default();
+        match (found, of) {
+            (Some(place), _) => placed(place, None, known),
+            (None, Some(place)) => placed(place, Some(full.to_owned()), known),
+            // A file the reading found no test in is still the file its runner names.
+            (None, None) => Placed {
+                loose: matches!(name.suite, Suite::Dir(_)),
+                ..loose(title, full, known)
+            },
+        }
+    }
+}
+
+pub(super) fn placed(place: &Place, case: Option<String>, known: Known) -> Placed {
+    let test = Test {
+        of: case.is_some().then(|| place.name.clone()),
+        name: case.unwrap_or_else(|| place.name.clone()),
+        line: place.line,
+        ..Test::default()
+    };
+    Placed {
+        path: place.path.clone(),
+        loose: false,
+        test,
+        known,
+    }
+}
+
+pub(super) fn loose(title: String, full: &str, known: Known) -> Placed {
+    let test = Test {
+        name: full.to_owned(),
+        ..Test::default()
+    };
+    Placed {
+        path: title,
+        loose: true,
+        test,
+        known,
+    }
+}

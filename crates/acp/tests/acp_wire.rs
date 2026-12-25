@@ -59,6 +59,7 @@ fn rebuilt(update: U<'_>) -> Result<Value, Box<dyn Error>> {
         U::Name(body) => build::name_update(body.name),
         U::Notice(body) => build::notice(body.text),
         U::DraftChanged(body) => build::draft_changed(body),
+        U::TestsChanged(body) => build::tests_changed(*body),
         U::Workdir(body) => build::workdir_update(body.cwd, body.lane),
         U::Landing(landing) => return one(&AgentEvent::LandingState { landing }),
         U::SubagentUpdate(body) => {

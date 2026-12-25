@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
+use yi_types::testing::Bench;
 
 use super::{App, Outbound, RequestKind};
 use crate::keys::Action;
@@ -37,7 +38,7 @@ struct Leaving {
 }
 
 impl App {
-    fn editors(&mut self) -> impl Iterator<Item = &mut Editor> {
+    pub(super) fn editors(&mut self) -> impl Iterator<Item = &mut Editor> {
         let open = self.state.panes.values_mut();
         open.filter_map(|pane| match &mut pane.content {
             PaneContent::Editor(tabs) => Some(tabs.files_mut()),
@@ -52,7 +53,7 @@ impl App {
     }
 
     /// The folder the host reads a session's files under: its lane where one is known.
-    fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
+    pub(super) fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
         let lane = self.state.chat(id).map(|chat| chat.app.cwd().to_owned());
         let root = || self.state.sessions.get(id).map(|row| row.root.clone());
         let folder = lane.filter(|cwd| !cwd.is_empty()).or_else(root)?;
@@ -140,6 +141,7 @@ impl App {
     }
 
     pub(super) fn lose_drafts(&mut self) {
+        self.tests.benches.values_mut().for_each(Bench::lost);
         let now = Instant::now();
         self.editors().for_each(|editor| editor.draft.lost(now));
     }

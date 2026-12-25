@@ -93,6 +93,8 @@ mod plan_verify;
 mod plan_walkthrough;
 mod plan_why;
 mod plan_worktree;
+#[path = "support/play.rs"]
+mod play;
 mod plugin_tree;
 mod prompt_drift;
 mod prompts;
@@ -139,6 +141,7 @@ mod task_board;
 mod task_register;
 mod task_store;
 mod telemetry;
+mod testing;
 mod title;
 mod todo_check;
 mod todo_coupling;

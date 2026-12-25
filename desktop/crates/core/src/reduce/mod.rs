@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod approvals;
+pub mod benches;
 pub mod cells;
 pub mod drafts;
 pub mod jobs;

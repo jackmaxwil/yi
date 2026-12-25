@@ -679,6 +679,9 @@ impl AcpState {
             if !carry && session.pending_count() > 0 {
                 blockers.push(format!("session {id} has pending session input"));
             }
+            if yi_runtime::testing::live(session.job_owner()) {
+                blockers.push(format!("session {id} is running tests"));
+            }
             if let Some(kernel) = session.kernel_service() {
                 for why in kernel.reload_blockers(accept_kernel_loss) {
                     blockers.push(format!("session {id} {why}"));

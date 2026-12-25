@@ -175,6 +175,10 @@ pub fn draft_changed(notice: yi_types::draft::AcpDraftChanged) -> acp::SessionUp
     yi(&AcpYiUpdate::DraftChanged(notice))
 }
 
+pub fn tests_changed(notice: yi_types::testing::AcpTestsChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::TestsChanged(Box::new(notice)))
+}
+
 pub fn workdir_update(cwd: String, lane: Option<String>) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::Workdir(AcpWorkdirUpdate {
         cwd,

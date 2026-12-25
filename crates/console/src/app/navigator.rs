@@ -50,6 +50,14 @@ impl App {
             .collect()
     }
 
+    pub(super) fn open_navigator(&mut self, query: &str) {
+        self.state.mode = Mode::Navigator {
+            query: query.to_owned(),
+            selected: 0,
+        };
+        self.dirty = true;
+    }
+
     pub(super) fn handle_navigator_key(&mut self, outbound: &Outbound, key: KeyEvent) {
         let Mode::Navigator { query, selected } = &mut self.state.mode else {
             return;

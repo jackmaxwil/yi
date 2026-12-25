@@ -1,0 +1,18 @@
+{"jsonrpc":"2.0","id":"tests-1","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"open"}}
+{"jsonrpc":"2.0","id":"tests-1","result":{"rev":1,"full":true,"runners":[{"name":"go test","dir":"go"}],"files":[{"path":"go/calc/calc_test.go","tests":[{"name":"TestAdd","line":8},{"name":"TestAddWrong","line":14},{"name":"TestSkipped","line":21},{"name":"TestTable","line":23}]}]}}
+{"jsonrpc":"2.0","id":"tests-2","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"run","what":"all"}}
+{"jsonrpc":"2.0","id":"tests-2","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-3","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"open"}}
+{"jsonrpc":"2.0","id":"tests-3","result":{"rev":1,"full":true,"runners":[{"name":"go test","dir":"go"}],"files":[{"path":"go/calc/calc_test.go","tests":[{"name":"TestAdd","line":8,"state":"passed","run":1,"ms":0},{"name":"TestAddWrong","line":14,"state":"failed","run":1,"ms":0,"message":"Add(1, 2) = 3, want 4","output":"printed before: 日本語\n    calc_test.go:17: Add(1, 2) = 3, want 4","at":{"path":"go/calc/calc_test.go","line":17}},{"name":"TestSkipped","line":21,"state":"skipped","run":1,"ms":0,"message":"needs a network"},{"name":"TestTable","line":23,"state":"failed","run":1,"ms":0},{"name":"TestTable/one","line":23,"of":"TestTable","state":"passed","run":1,"ms":0},{"name":"TestTable/two_words","line":23,"of":"TestTable","state":"failed","run":1,"ms":0,"message":"\"two words\" is not one","output":"    calc_test.go:27: \"two words\" is not one","at":{"path":"go/calc/calc_test.go","line":27}}]}],"run":{"id":1,"what":"all tests","state":"done","command":"go test -json ./...","ms":0,"log":"FAIL\nFAIL\texample.com/shop/calc\t0.134s\n"}}}
+{"jsonrpc":"2.0","id":"tests-4","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"run","what":"file","path":"go/calc/calc_test.go"}}
+{"jsonrpc":"2.0","id":"tests-4","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-5","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"run","what":"failed"}}
+{"jsonrpc":"2.0","id":"tests-5","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-6","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"run","what":"one","path":"go/calc/calc_test.go","name":"TestGone"}}
+{"jsonrpc":"2.0","id":"tests-6","error":{"code":-32603,"message":"go/calc/calc_test.go has no test named TestGone. Save the file first if you just wrote it."}}
+{"jsonrpc":"2.0","id":"tests-7","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"run","what":"one","path":"go/calc/calc_test.go","name":"TestAddWrong"}}
+{"jsonrpc":"2.0","id":"tests-7","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-8","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"stop","run":4}}
+{"jsonrpc":"2.0","id":"tests-8","result":{"rev":1}}
+{"jsonrpc":"2.0","id":"tests-9","method":"_yi/tests","params":{"sessionId":"01a2a40c-14c4-794b-9873-1f6b523be3ab","do":"list"}}
+{"jsonrpc":"2.0","id":"tests-9","result":{"rev":1}}

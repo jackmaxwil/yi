@@ -10,6 +10,13 @@ use crate::panes::ReviewPick;
 use super::App;
 
 impl App {
+    pub(super) fn on_notebook(&self) -> bool {
+        self.state
+            .focused_pane_id()
+            .and_then(|id| self.state.panes.get(&id))
+            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
+    }
+
     pub(super) fn on_review(&self) -> Option<SessionId> {
         match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } => Some(session.clone()),

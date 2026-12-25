@@ -5,6 +5,7 @@ use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::{self, AcpTestsChanged, Test, TestFile, TestState, TestsAct};
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
 use yd_core::row::Row;
@@ -16,7 +17,7 @@ use yd_ui::win::Hub;
 use super::super::pane::scenes::{FILE, file};
 use super::Editor;
 
-pub(in crate::code_view) const SCENES: &[Scene; 5] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 7] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -39,6 +40,13 @@ pub(in crate::code_view) const SCENES: &[Scene; 5] = &[
         changed_under(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
+    scene("code/test-signs", |hub| {
+        signed(hub);
+    }),
+    scene("code/test-signs-phone", |hub| {
+        signed(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
 ];
 
 const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
@@ -49,7 +57,7 @@ const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
     }
 }
 
-const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
+pub(crate) const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
 
 /// The file of the scenes by its thread and its whole path.
 pub(in crate::code_view) fn shown_file() -> DraftId {
@@ -69,14 +77,8 @@ fn told(hub: &mut Hub, host: &mut Host, act: DraftAct) {
     }
 }
 
-/// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
-pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
-    file(hub);
-    if !text.is_empty() {
-        let row = Row::new(format!("file:{FILE}"));
-        let row = row.text("path", FILE).text("text", text);
-        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
-    }
+/// The session of the scenes, listed by a server that is there.
+pub(crate) fn listed(hub: &mut Hub) {
     let sessions = format!(
         r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":2,"result":{{"sessions":[{{"sessionId":"{THREAD}","cwd":"/work/atlas-api","title":"Rate-limit uploads"}}]}}}}}}"#
     );
@@ -87,6 +89,17 @@ pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
         &sessions,
     ];
     let _ = play(&mut hub.model, &listed.join("\n"));
+}
+
+/// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
+pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
+    file(hub);
+    if !text.is_empty() {
+        let row = Row::new(format!("file:{FILE}"));
+        let row = row.text("path", FILE).text("text", text);
+        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
+    }
+    listed(hub);
     let text = super::read(hub, FILE).and_then(|row| row.words("text"));
     let mut host = Host::on(&shown_file(), FILE, text.unwrap_or_default());
     told(hub, &mut host, DraftAct::Open);
@@ -111,4 +124,61 @@ fn changed_under(hub: &mut Hub) {
     let mut host = unsaved(hub);
     let theirs = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 25");
     host.yi_writes(&mut hub.model, &theirs);
+}
+
+/// The file with tests in it: one passed, one failed and one not run yet.
+pub(crate) const TESTED: &str = "\
+//! 日本: how many uploads a user gets.
+
+pub fn left(used: u32) -> u32 {
+    LIMIT.saturating_sub(used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_the_burst() {
+        assert_eq!(left(0), 20);
+    }
+
+    #[test]
+    fn refuses_past_it() {
+        assert_eq!(left(19), 0);
+    }
+
+    #[test]
+    fn refills() {}
+}
+";
+
+/// That file open, its tests' signs as the last run left them.
+pub(crate) fn signed(hub: &mut Hub) -> (Host, benches::stand_in::Host) {
+    let host = opened(hub, TESTED);
+    let test = |name: &str, line, state| Test {
+        name: format!("tests::{name}"),
+        line,
+        state,
+        run: 1,
+        ..Test::default()
+    };
+    let tests = vec![
+        test("allows_the_burst", 12, TestState::Passed),
+        test("refuses_past_it", 17, TestState::Failed),
+        test("refills", 22, TestState::Idle),
+    ];
+    let list = AcpTestsChanged {
+        files: vec![TestFile {
+            path: FILE.to_owned(),
+            tests,
+            ..TestFile::default()
+        }],
+        ..AcpTestsChanged::default()
+    };
+    let thread = ThreadId::new(THREAD);
+    let mut bench = benches::stand_in::Host::on(thread.clone(), list);
+    let want = step(&mut hub.model, Msg::Tests(thread, TestsAct::Want));
+    bench.answer(&mut hub.model, want);
+    (host, bench)
 }

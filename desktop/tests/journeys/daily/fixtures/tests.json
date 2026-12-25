@@ -1,0 +1,72 @@
+{
+ "about": "⌘⇧T opens Tests on what the folder has; Run all runs it, and a failure shows its reason.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "project": {
+  "package.json": "{\"devDependencies\": {\"vitest\": \"*\"}}\n",
+  "src/calc.test.ts": "test('adds', () => {})\ndescribe('日本', () => {\n  it('is off by one', () => {})\n})\n",
+  "node_modules/.bin/vitest": "#!/bin/sh\nfor arg in \"$@\"; do case \"$arg\" in --outputFile*)\n  printf '{\"testResults\": [{\"name\": \"%s/src/calc.test.ts\", \"status\": \"failed\", \"message\": \"\", \"assertionResults\": [{\"ancestorTitles\": [], \"title\": \"adds\", \"status\": \"passed\", \"duration\": 1.5, \"failureMessages\": []}, {\"ancestorTitles\": [\"日本\"], \"title\": \"is off by one\", \"status\": \"failed\", \"duration\": 4.0, \"failureMessages\": [\"AssertionError: expected 3 to be 4 // Object.is equality\"]}]}]}' \"$PWD\" > \"${arg#*=}\";;\nesac; done\nexit 1\n"
+ },
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "t",
+     "cmd": true,
+     "shift": true
+    },
+    {
+     "t": 7.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "texts": [
+     "2 tests in 1 file",
+     "Run all",
+     "日本 > is off by one"
+    ]
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "t",
+     "cmd": true,
+     "shift": true
+    },
+    {
+     "t": 7,
+     "type": "tap",
+     "key": "tests-9.run-all"
+    },
+    {
+     "t": 10,
+     "type": "tap",
+     "key": "tests-9.test.src/calc.test.ts.日本 > is off by one"
+    },
+    {
+     "t": 11.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "1 failed · 1 passed",
+     "expected 3 to be 4"
+    ],
+    "keys": [
+     "tests-9.run-failed"
+    ]
+   }
+  }
+ ]
+}

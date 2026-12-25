@@ -11,6 +11,7 @@ use crate::grid::windows::WindowOp;
 use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
+use crate::reduce::benches::TestsAct;
 use crate::reduce::drafts::DraftMsg;
 use crate::settings::store::{self, SettingsMsg};
 use crate::tokens::Tokens;
@@ -33,6 +34,8 @@ pub enum Msg {
     Triage(TriageMsg),
     /// A file typed into, saved, or settled with a change on disk.
     Draft(DraftMsg),
+    /// What a person does to a session's tests.
+    Tests(ThreadId, TestsAct),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -93,6 +96,13 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= matches!(change, DraftMsg::Act(..));
             model.wire.draft(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Tests(thread, act) => {
+            let mut out = Vec::new();
+            // A pane that shows asks for its list by itself.
+            model.acted |= act != TestsAct::Want;
+            model.wire.test(thread, act, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

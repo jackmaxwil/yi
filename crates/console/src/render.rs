@@ -270,6 +270,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
+                    benches: &app.tests.benches,
                 };
                 pane_view_content(pane, &view, inner, theme)
             }
@@ -336,6 +337,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     });
     crate::editor_view::offer_tabs(app);
     crate::panes::offer_review(app);
+    crate::tests_view::offer(app);
 
     ViewState {
         sidebar,
@@ -456,6 +458,7 @@ struct PaneData<'a> {
     cmd: bool,
     kitty: bool,
     settings: String,
+    benches: &'a std::collections::BTreeMap<SessionId, yi_types::testing::Bench>,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -524,7 +527,19 @@ fn pane_view_content(
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
-        PaneContent::Editor(editor) => crate::editor_view::view(editor, inner, theme, view.cmd),
+        PaneContent::Editor(editor) => {
+            let bench = editor
+                .draft
+                .session
+                .as_ref()
+                .and_then(|id| view.benches.get(id));
+            editor.sign(bench);
+            crate::editor_view::view(editor, inner, theme, view.cmd)
+        }
+        PaneContent::Tests(tests) => {
+            let bench = view.benches.get(&tests.session);
+            crate::tests_view::view(tests, bench, inner, theme)
+        }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)

@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, LineCap, PointerEvent, ScrollSpec, SelectionChange,
-    Shape, Span, TextHighlight, TextSelection, TextStyle, Tx, col, el, memo, rich, row, text,
+    Shape, Span, TextHighlight, TextSelection, TextStyle, Tx, col, el, icon, memo, rich, row, text,
 };
+use rune_kit::MARKER_LANE_WIDTH;
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
@@ -40,6 +41,8 @@ const MARK_W: f32 = 13.0;
 const NUMBER_W: f32 = 28.0;
 const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
+/// How large a test's sign is drawn.
+const SIGN: f32 = 11.0;
 /// An inline hint's face: a size under the code's (record 6.4.2).
 const HINT_SIZE: f32 = 9.5;
 const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
@@ -49,6 +52,8 @@ const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
 pub struct Gutter {
     /// A column for breakpoints, as a debugger's source has.
     pub marks: bool,
+    /// That column holds the signs of tests, as wide as the editor's so typing moves no text.
+    pub tests: bool,
     /// A column for the `+` and `-` of changed lines.
     pub signs: bool,
 }
@@ -57,6 +62,7 @@ impl Default for Gutter {
     fn default() -> Gutter {
         Gutter {
             marks: false,
+            tests: false,
             signs: true,
         }
     }
@@ -164,7 +170,11 @@ impl Geometry {
         let digits = doc.lines().checked_ilog10().unwrap_or(0).saturating_add(1);
         let digits = f32::from(u8::try_from(digits).unwrap_or(u8::MAX));
         let digits_w = (NUMBER_W - NUMBER_PAD).max((digits * adv.code).ceil());
-        let marks_w = if gutter.marks { MARK_W } else { 0.0 };
+        let marks_w = match (gutter.tests, gutter.marks) {
+            (true, _) => MARKER_LANE_WIDTH,
+            (false, true) => MARK_W,
+            (false, false) => 0.0,
+        };
         let sign_w = if gutter.signs { SIGN_W } else { 0.0 };
         Geometry {
             adv,
@@ -483,6 +493,22 @@ impl CodeView {
                     .radius(3.5)
                     .fill(l.breakpoint),
             ),
+            Some(GutterMark::Test(sign)) => {
+                let (hear, wide) = (self.hear.clone(), g.marks_w.max(SIGN));
+                let press = row()
+                    .key(format!("{key}.test"))
+                    .role("button")
+                    .label("Run this test")
+                    .absolute(0.0, 0.0)
+                    .size(wide, g.line_h)
+                    .center()
+                    .cursor(Cursor::Pointer)
+                    .child(icon(sign.icon(), SIGN).color(l.tone(sign.tone())))
+                    .on_press(move |win: &mut Win, tx: &mut Tx| {
+                        hear(win, CodeEvent::TestPress(no), tx);
+                    });
+                line.child(press)
+            }
             None => line,
         };
         line = match marks.glyph {

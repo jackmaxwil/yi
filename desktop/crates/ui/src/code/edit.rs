@@ -4,13 +4,14 @@
 use std::ops::Range;
 
 use rune::{El, KeyEvent, ScrollSpec, TextDecoration, TextEdit, TextHighlight, Tx, col};
-use rune_kit::{CodeEditor, GutterLineFill, IndentStyle};
+use rune_kit::{CodeEditor, GutterLineFill, GutterMarker, IndentStyle, MarkerEvent};
 use yd_core::ids::PaneId;
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 
 use super::doc::Lang;
 use super::view::Look;
+use crate::kit::signs::Sign;
 use crate::theme::look::{NONE, colour, kit};
 use crate::theme::scale::code_line;
 use crate::win::{Field, Win};
@@ -28,6 +29,8 @@ pub struct Over {
     pub at: usize,
     /// Bytes with a wavy line under them, each in the colour of its tone.
     pub waves: Vec<(Range<usize>, Tone)>,
+    /// The tests, each by its 0-based line and its name.
+    pub tests: Vec<(usize, String, Sign)>,
     /// The text is only read: it has a caret and takes no keys.
     pub read_only: bool,
 }
@@ -35,11 +38,14 @@ pub struct Over {
 /// The key of the match shown, which [`reveal`] scrolls to.
 const FOUND: &str = "found";
 
-/// Who hears `pane`'s editor: `typed` after each change, `keys` before the editor's own keys.
+/// Who hears `pane`'s editor: `typed` after each change, `keys`
+/// before the editor's own keys.
 pub struct Hears {
     pub pane: PaneId,
     pub typed: fn(&mut Win, PaneId, &mut Tx),
     pub keys: fn(&mut Win, PaneId, &KeyEvent, &mut Tx) -> bool,
+    /// The sign of the test named so was pressed.
+    pub test: fn(&mut Win, PaneId, &str),
 }
 
 /// What one step in is in `text`: a tab where its lines begin with one, else its smallest step of
@@ -88,7 +94,17 @@ pub fn editor(
             .wavy()
             .color(look.tone(tone))
     };
-    let Hears { pane, typed, keys } = hears;
+    let Hears {
+        pane,
+        typed,
+        keys,
+        test,
+    } = hears;
+    let sign = |(line, name, sign): (usize, String, Sign)| {
+        GutterMarker::new(name.clone(), line, sign.icon())
+            .color(look.tone(sign.tone()))
+            .label(format!("Run {name}"))
+    };
     // The numbers stand on the pane as the viewer's do, so a press does not redraw the file.
     let mut kit = kit(tokens);
     (kit.c.layer_01, kit.c.border_muted) = (colour(NONE), colour(NONE));
@@ -108,6 +124,8 @@ pub fn editor(
         })
         .internal_scroll(false)
         .gutter_line_fills(over.changed.iter().map(bar))
+        .markers(over.tests.into_iter().map(sign))
+        .on_marker_press(move |win: &mut Win, at: MarkerEvent, _| test(win, pane, &at.id))
         .read_only(over.read_only)
         .text_decorations(over.waves.into_iter().map(wave))
         .text_highlights(over.found.into_iter().enumerate().map(shown))

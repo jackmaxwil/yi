@@ -14,6 +14,8 @@ mod daemon;
 mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
 mod loopback;
+#[path = "../../runtime/tests/support/play.rs"]
+mod play;
 #[path = "support/prompt_slots.rs"]
 mod prompt_slots_support;
 #[path = "support/pty.rs"]
@@ -88,6 +90,7 @@ mod serve_daemon;
 mod serve_handover;
 mod serve_pty;
 mod serve_signals;
+mod tests_wire;
 mod tool_import;
 mod trial_load;
 mod tui_cells;
