@@ -414,7 +414,10 @@ impl Checkpoints {
     #[must_use]
     pub fn spelled(&self, path: &str) -> String {
         let told = (cfg!(target_os = "macos") && !path.is_ascii())
-            .then(|| self.git(&["check-attr", "-z", "text", "--", path]).ok())
+            .then(|| {
+                self.scratch(|own, _| own.git(&["check-attr", "-z", "text", "--", path]))
+                    .ok()
+            })
             .flatten();
         let told = told.as_deref().and_then(|told| told.split('\0').next());
         told.filter(|told| !told.is_empty())

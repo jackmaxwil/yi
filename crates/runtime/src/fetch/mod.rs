@@ -697,7 +697,8 @@ impl Resolver {
         if *url.scheme() == Scheme::Agent {
             self.history_walled(&url)?;
         }
-        match self.wall().check_url(&url, &self.workspace) {
+        let stores = &self.session_stores;
+        match (self.wall()).check_url_beside(&url, &self.workspace, stores) {
             Some(refusal) => Err(FetchError::Denied {
                 url: url.to_string(),
                 refusal,

@@ -318,6 +318,16 @@ impl Wall {
     /// Invariant: a fetch is read-only, so only [`Wall::deny_read`] maps into
     /// URL space — a read-walled path is also a walled `local://` URL.
     pub fn check_url(&self, url: &Url, workspace: &Path) -> Option<String> {
+        self.check_url_beside(url, workspace, &[])
+    }
+
+    /// `stores` are the entries [`Wall::reading_none_of`] added: folders no chat works in.
+    pub(crate) fn check_url_beside(
+        &self,
+        url: &Url,
+        workspace: &Path,
+        stores: &[PathBuf],
+    ) -> Option<String> {
         let rendered = url.to_string();
         if let Some(hit) = self.url_entry(&rendered) {
             return Some(yi_tools::wall_refusal("fetch", hit, "deny_url"));
@@ -342,10 +352,22 @@ impl Wall {
             .then(|| yi_tools::git_root(workspace))
             .flatten();
         // Invariant: a snapshot's are from the folder it was taken in, which its address does not
-        // say, so each folder that would make it a walled file is taken to be that one.
-        let snapshot = *url.scheme() == Scheme::Checkpoint;
-        let taken = (self.deny_read.iter().filter(|_| snapshot))
-            .flat_map(|walled| walled.ancestors().skip(1));
+        // say. Any folder above a walled file may be that one, and so may a walled folder itself.
+        let walled = (self.deny_read.iter()).filter(|_| *url.scheme() == Scheme::Checkpoint);
+        if let Some(folder) = walled
+            .clone()
+            .find(|at| at.is_dir() && !stores.contains(at))
+        {
+            let target = format!(
+                "{rendered}, which may be from inside {} (a snapshot's address does not say which folder it was taken in)",
+                folder.display()
+            );
+            return Some(yi_tools::wall_refusal("fetch", &target, "deny_read"));
+        }
+        let walled: Vec<PathBuf> = walled
+            .flat_map(|walled| [walled.clone(), real(walled)])
+            .collect();
+        let taken = walled.iter().flat_map(|walled| walled.ancestors().skip(1));
         std::iter::once(top.as_deref().unwrap_or(workspace))
             .chain(taken)
             .find_map(|folder| self.check_read_path(&folder.join(raw)))

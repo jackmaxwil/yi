@@ -225,15 +225,24 @@ impl Slot {
         yi_tools::overwrite(&file, &self.file, &bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         let was = draft.base.is_some().then(|| ended(&draft.was).into_bytes());
-        *saved = Some((was, bytes));
+        *saved = Some(Saved {
+            was,
+            now: bytes,
+            at: yi_session::now_ms(),
+        });
         Ok(done)
     }
 }
 
-/// Told of each save that wrote the file: its bytes before, if it was there, and after.
-pub type Wrote<'a> = &'a mut dyn FnMut(Option<&[u8]>, &[u8]);
+/// A save that wrote the file: its bytes before, if it was there, and after. Invariant: `at` is
+/// taken under the drafts' lock, so two saves of one file are told apart in the order they landed.
+pub struct Saved {
+    pub was: Option<Vec<u8>>,
+    pub now: Vec<u8>,
+    pub at: u64,
+}
 
-type Saved = (Option<Vec<u8>>, Vec<u8>);
+pub type Wrote<'a> = &'a mut dyn FnMut(&Saved);
 
 enum Written {
     Saved(String),
@@ -278,7 +287,7 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
 
 /// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
-    answer_telling(home, root, path, ask, &mut |_, _| {})
+    answer_telling(home, root, path, ask, &mut |_| {})
 }
 
 /// [`answer`] that tells `wrote` of a save once it has landed. Invariant: the lock is let go
@@ -292,8 +301,8 @@ pub fn answer_telling(
 ) -> Result<DraftResult, String> {
     let mut saved = None;
     let answer = answer_locked(home, root, path, ask, &mut saved);
-    if let Some((was, now)) = saved {
-        wrote(was.as_deref(), &now);
+    if let Some(saved) = &saved {
+        wrote(saved);
     }
     answer
 }

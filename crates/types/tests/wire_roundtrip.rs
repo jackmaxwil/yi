@@ -315,7 +315,14 @@ fn the_records_a_timeline_reads_round_trip_byte_identical() -> Result<(), Box<dy
     assert_eq!(read.steps_off, Some(1_200));
     assert_eq!(serde_json::to_string(&read)?, turn);
     let read: FileSaved = serde_json::from_str(saved)?;
-    assert_eq!(serde_json::to_string(&read)?, saved);
+    assert_eq!(
+        (read.at, serde_json::to_string(&read)?.as_str()),
+        (None, saved)
+    );
+    let timed = fs::read_to_string(fixtures()?.join("timeline/saved-at-v1.json"))?;
+    let read: FileSaved = serde_json::from_str(&timed)?;
+    assert_eq!(read.at, Some(1_798_099_200_123));
+    assert_eq!(serde_json::to_string(&read)?, timed.trim_end());
     Ok(())
 }
 

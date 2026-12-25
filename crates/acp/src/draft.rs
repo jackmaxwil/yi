@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use yi_runtime::draft::{Stamps, answer, answer_telling, changed, stamps};
+use yi_runtime::draft::{Saved, Stamps, answer, answer_telling, changed, stamps};
 use yi_runtime::timeline::record_save;
 use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
 
@@ -108,10 +108,10 @@ impl AcpState {
                 // Read before the answer, so a write as it is made is still told.
                 let named = from.join(&asked.path).canonicalize().ok();
                 let before = named.map(|file| (stamps(&at, &file), file));
-                let mut wrote = |was: Option<&[u8]>, now: &[u8]| {
+                let mut wrote = |saved: &Saved| {
                     if let Some(store) = &store {
                         // The file is saved by now, so a record that fails is only not listed.
-                        let _unlisted = record_save(&at, &from, store, &asked.path, was, now);
+                        let _unlisted = record_save(&at, &from, store, &asked.path, saved);
                     }
                 };
                 let mut result = answer_telling(&at, &from, &asked.path, asked.ask, &mut wrote)?;

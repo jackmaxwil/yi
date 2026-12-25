@@ -1,13 +1,13 @@
 ---
 issue: Closes #3207
-growth: +3199 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
+growth: +3366 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
 raise: crate acp +138
 raise: crate console +841
-raise: crate runtime +1445
-raise: crate tools +185
-raise: crate types +590
-raise: comments +166
-raise: tests +2222
+raise: crate runtime +1606
+raise: crate tools +188
+raise: crate types +593
+raise: comments +177
+raise: tests +2442
 cut: none crates/runtime/src/fetch/mod.rs
 cut: none crates/acp/src/daemon/blank.rs
 cut: none crates/acp/src/review.rs
@@ -24,8 +24,11 @@ and it never overwrites a file that changed meanwhile. A deleted file comes back
 Asking who wrote a line now also answers for lines that are not committed yet, naming the step,
 the save or the turn, and for a file git does not hold at all; when the look back stops at a
 limit it says so and names the limit. A row names a chat only when that chat's record names the
-file: otherwise it says a turn in this folder changed it. Yi keeps old content 30 days, as it does for undo; past that, and wherever
-steps were not recorded, the list says what is missing. A `checkpoint://` address now spells a
+file: otherwise it says a turn in this folder changed it. A command that ran while another chat
+was at work in the folder says so. Yi keeps old content 30 days, as it does for undo; past that,
+past the eighth rename, and wherever steps were not recorded, the list says what is missing. An
+agent kept out of a folder can no longer read any snapshot (`checkpoint://`), because a snapshot's
+address does not say which folder it was taken in, and could be of the folder it is kept out of. A `checkpoint://` address now spells a
 space as `%20`, a percent sign as `%25` and a `#` as `%23`, so every name git holds has one. One
 undo in the terminal's editor now takes back a whole replaced text, where it could leave half of
 it, and it reaches 1,000 edits back, not 50. The snapshot store is now readable by its owner

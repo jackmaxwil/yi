@@ -18,6 +18,7 @@ use yi_types::message::{AgentMessage, Content};
 use yi_types::wire::{Fact, JsonlV4Header, Mutation};
 
 use super::{CHATS, Change, Cut, DAYS, Name, RENAMES, Recorded, Timeline, address, within};
+use crate::draft::Saved;
 use crate::file_cache::Stamp;
 use crate::retention::SNAPSHOTS_KEPT;
 
@@ -37,8 +38,7 @@ pub fn record_save(
     root: &Path,
     store: &yi_session::SharedSession,
     path: &str,
-    was: Option<&[u8]>,
-    now: &[u8],
+    saved: &Saved,
 ) -> Result<(), String> {
     let (_, path) = crate::draft::placed(root, path)?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
@@ -49,14 +49,15 @@ pub fn record_save(
         Ok(id) => Ok(id.as_str().to_owned()),
         Err(error) => Err(error.to_string()),
     };
-    let saved = FileSaved {
+    let record = FileSaved {
         root: root.to_string_lossy().into_owned(),
-        was: was.map(keep).transpose()?,
-        now: keep(now)?,
+        was: saved.was.as_deref().map(keep).transpose()?,
+        now: keep(&saved.now)?,
         path,
+        at: Some(saved.at),
     };
     yi_session::lock_session(store)
-        .append_custom_record(&saved)
+        .append_custom_record(&record)
         .map(|_id| ())
         .map_err(|error| error.to_string())
 }
@@ -274,6 +275,14 @@ struct Folder {
     offset: PathBuf,
 }
 
+/// A turn of one chat, which runs on where no end of it is recorded.
+struct Open<'a> {
+    chat: &'a str,
+    top: PathBuf,
+    from: u64,
+    to: u64,
+}
+
 /// How surely a record names who made the change: a save names itself, a step that names the
 /// file more than one that names none, and a whole turn least.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -336,9 +345,10 @@ impl Timeline {
         let store = self.store()?;
         let (mut cuts, mut old) = (Vec::new(), false);
         let logs = self.logs(&mut cuts, &mut old);
-        let events = self.events(&logs);
+        let (events, turns) = self.events(&logs);
         let now = |name: &String| (name.clone(), u64::MAX);
         let mut names: Vec<Name> = self.names.iter().map(now).collect();
+        let most = names.len().saturating_add(RENAMES);
         let mut tried = HashSet::new();
         let held = loop {
             let held = store
@@ -346,7 +356,7 @@ impl Timeline {
                 .map_err(|error| error.to_string())?;
             let known = names.len();
             for event in &events {
-                if names.len() > RENAMES {
+                if names.len() > most {
                     break;
                 }
                 let (Some(was), (Ok(None), Ok(Some(here)))) =
@@ -370,7 +380,20 @@ impl Timeline {
                 break held;
             }
         };
-        let found = self.found(events, &held, &names, &mut old);
+        let mut found = self.found(events, &held, &names, &mut old);
+        // One more than the bound is looked for, which is how it is known to have cut, and what
+        // came before that rename goes with it: it would read as the file being made then.
+        if let Some((_, renamed)) = names.get(most).cloned() {
+            found.retain(|change| change.at >= renamed);
+            names.truncate(most);
+            let name = self.names.first().map_or("", String::as_str);
+            cuts.push(Cut {
+                limit: format!("RENAMES {RENAMES}"),
+                note: format!(
+                    "[… {RENAMES} renames followed back (RENAMES {RENAMES}); older changes are not listed; `git log --follow -- {name}` has the committed ones]"
+                ),
+            });
+        }
         if old {
             cuts.push(Cut {
                 limit: format!("SNAPSHOTS_KEPT {DAYS} days"),
@@ -380,7 +403,11 @@ impl Timeline {
             });
         }
         let found = credited(found).into_iter().rev();
-        Ok((found.map(|one| self.change(one)).collect(), names, cuts))
+        Ok((
+            found.map(|one| self.change(one, &turns)).collect(),
+            names,
+            cuts,
+        ))
     }
 
     /// The session files young enough to have content left, each chat's and its subagents', as
@@ -425,18 +452,36 @@ impl Timeline {
             .collect()
     }
 
-    fn events<'a>(&self, logs: &'a [(Arc<Scan>, Arc<Scan>)]) -> Vec<Event<'a>> {
+    fn events<'a>(&self, logs: &'a [(Arc<Scan>, Arc<Scan>)]) -> (Vec<Event<'a>>, Vec<Open<'a>>) {
+        let mut turns: Vec<Open<'a>> = Vec::new();
         let mut folders: HashMap<&str, Option<Folder>> = HashMap::new();
         let mut told = HashSet::new();
         let mut events = Vec::new();
         for (chat, scan) in logs {
             let mut last: Option<(&str, u64, Folder)> = None;
+            let mut open: Option<usize> = None;
             for point in &scan.points {
                 let root = point.mark.root().unwrap_or(&scan.cwd);
                 let folder = folders.entry(root).or_insert_with(|| self.folder(root));
                 let Some(folder) = folder.clone() else {
                     continue;
                 };
+                // Invariant: a fork copies its parent's records as they are, and the parent, the
+                // older of the two, keeps them.
+                let own = told.insert((point.entry.as_str(), point.at));
+                let starts = point.mark.is(&CheckpointAt::TurnStart);
+                if starts || point.mark.is(&CheckpointAt::TurnEnd) {
+                    if let Some(turn) = open.take().and_then(|open| turns.get_mut(open)) {
+                        turn.to = point.at;
+                    }
+                    open = (starts && own).then_some(turns.len());
+                    turns.extend(open.map(|_| Open {
+                        chat: &chat.id,
+                        top: folder.top.clone(),
+                        from: point.at,
+                        to: u64::MAX,
+                    }));
+                }
                 let (was, now, since) = match &point.mark {
                     Mark::Saved(saved) => (saved.was.as_deref(), &saved.now, point.at),
                     Mark::Turn(data) if data.at == CheckpointAt::Undo => {
@@ -455,9 +500,7 @@ impl Timeline {
                         (Some(was), tree, since)
                     }
                 };
-                // Invariant: a fork copies its parent's records as they are, and the parent, the
-                // older of the two, keeps them.
-                if told.insert((point.entry.as_str(), point.at)) {
+                if own {
                     events.push(Event {
                         point,
                         chat,
@@ -469,7 +512,7 @@ impl Timeline {
                 }
             }
         }
-        events
+        (events, turns)
     }
 
     /// The events that changed this file's content, each with how surely it says who did.
@@ -503,11 +546,32 @@ impl Timeline {
                 now,
             });
         }
+        // Two saves may be recorded the other way round from how the file took them, so they
+        // share out the times of their records in the order each says it was written.
+        let mut saves: Vec<_> = (found.iter_mut())
+            .filter_map(|one| match &one.event.point.mark {
+                Mark::Saved(saved) => Some((saved.at.unwrap_or(one.at), &mut one.at)),
+                _ => None,
+            })
+            .collect();
+        let mut times: Vec<u64> = saves.iter().map(|(_, at)| **at).collect();
+        times.sort_unstable();
+        saves.sort_by_key(|(written, _)| *written);
+        for ((_, at), time) in saves.into_iter().zip(times) {
+            *at = time;
+        }
         found
     }
 
-    fn change(&self, found: Found<'_>) -> Change {
+    fn change(&self, found: Found<'_>, turns: &[Open<'_>]) -> Change {
         let (point, chat) = (found.event.point, found.event.chat);
+        let beside = |turn: &Open| {
+            turn.chat != chat.id
+                && turn.top == found.event.folder.top
+                && turn.from < found.at
+                && turn.to > found.event.since
+        };
+        let doubt = found.sure == Sure::Step && turns.iter().any(beside);
         let turn = point.turn.clone();
         let a_turn = || turn.clone().unwrap_or_else(|| "a turn".to_owned());
         let (kind, title, note) = match &point.mark {
@@ -523,7 +587,8 @@ impl Timeline {
             Mark::Turn(data) => (HistoryKind::Turn, a_turn(), data.steps_off.map(steps_row)),
             Mark::Step(step) => match &point.call {
                 Some(call) if found.sure > Sure::Turn => {
-                    (HistoryKind::Step, call.title.clone(), None)
+                    let note = doubt.then(|| BESIDE.to_owned());
+                    (HistoryKind::Step, call.title.clone(), note)
                 }
                 Some(call) => (HistoryKind::Turn, a_turn(), Some(unnamed_row(&call.title))),
                 None => (
@@ -589,6 +654,8 @@ fn unnamed_row(step: &str) -> String {
         "[… 0 steps of this turn name this file: it changed while `{step}` ran, by a command left running or an edit from outside Yi]"
     )
 }
+
+const BESIDE: &str = "[… 1 of 2 chats named: another chat's turn was open here while this command ran, and a command does not say which files it changed]";
 
 const SHARED: &str = "[… 0 of 2 chats named: both were at work here when this file changed, and no step of either names it]";
 

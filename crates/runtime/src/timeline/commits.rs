@@ -1,12 +1,14 @@
 //! The commits that changed one file, its renames followed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use yi_tools::{CommandCapture, Object};
 use yi_types::history::{HistoryKind, HistoryRow};
 use yi_types::url::GIT;
+
+use crate::file_cache::Stamp;
 
 use super::{COMMITS, Change, LOG_WAIT, Name, Timeline, address};
 
@@ -15,7 +17,18 @@ const LOG_CAP: usize = 4 << 20;
 /// Files whose log is kept until a commit lands, so each page of one list does not ask again.
 const LOGS: usize = 16;
 
-type Logs = HashMap<(PathBuf, String), (String, Arc<CommandCapture>)>;
+struct Commit {
+    change: Change,
+    /// The file before and after it, by name.
+    names: [String; 2],
+    /// A merge's parents. Git gives no ids for a file renamed in one, so its content is asked for.
+    merged: Vec<String>,
+}
+
+type Logs = HashMap<(PathBuf, String), (Head, Arc<CommandCapture>)>;
+
+/// The commit checked out, and the file that says how much of its history is here.
+type Head = (String, Option<Stamp>);
 
 impl Timeline {
     /// The commits of the newest of `names` git has any of, while it was the file's.
@@ -33,7 +46,12 @@ impl Timeline {
     fn log(&self, name: &str) -> Result<Arc<CommandCapture>, String> {
         static HELD: Mutex<Option<Logs>> = Mutex::new(None);
         let lock = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        let head = crate::lane::capture(&self.top, "git", &["rev-parse", "HEAD"], LOG_WAIT);
+        let head = ["rev-parse", "HEAD", "--git-path", "shallow"];
+        let head = crate::lane::capture(&self.top, "git", &head, LOG_WAIT).map(|told| {
+            let shallow = told.lines().nth(1).map(|at| self.top.join(at));
+            let shallow = shallow.and_then(|at| Stamp::of(&at, None));
+            (told, shallow)
+        });
         let key = (self.top.clone(), name.to_owned());
         if let (Ok(head), Some(logs)) = (&head, lock().as_ref())
             && let Some((_, log)) = logs.get(&key).filter(|(at, _)| at == head)
@@ -41,13 +59,13 @@ impl Timeline {
             return Ok(Arc::clone(log));
         }
         let count = format!("-n{}", COMMITS.saturating_add(1));
-        // Invariant: a merge that changed the file is listed against its first parent; by itself
-        // git shows none that agrees with either side.
+        // Invariant: against its first parent a merge reads as the side branch's rename, and
+        // `--follow` then loses that branch's later commits; by itself git shows no merge at all.
         let args = [
             "--literal-pathspecs",
             "log",
             "--follow",
-            "--diff-merges=first-parent",
+            "--diff-merges=dense-combined",
             "-z",
             "--raw",
             "--numstat",
@@ -88,7 +106,7 @@ impl Timeline {
                 return Vec::new();
             }
         };
-        let mut commits: Vec<Option<(bool, Change)>> = (out.stdout.split('\x1e').skip(1))
+        let mut commits: Vec<Option<Commit>> = (out.stdout.split('\x1e').skip(1))
             .map(|record| self.commit(record))
             .collect();
         if commits.len() > COMMITS || out.truncated {
@@ -98,38 +116,71 @@ impl Timeline {
                 "[… {kept} commits read, newest first (COMMITS {COMMITS}); `git log --follow -- {name}` on the host has the rest]"
             ));
         }
-        let left = |change: &Change| change.now.as_ref().map(|now| now.id.clone());
-        let brought = commits.iter().flatten().filter(|(merge, _)| !merge);
-        let brought: HashSet<Option<String>> = brought.map(|(_, change)| left(change)).collect();
-        // A merge that only brought a listed commit in made no change of its own.
-        (commits.into_iter().flatten())
-            .filter(|(merge, change)| !merge || !brought.contains(&left(change)))
-            .map(|(_, change)| change)
-            .collect()
+        let commits: Vec<Commit> = commits.into_iter().flatten().collect();
+        let names: BTreeSet<&String> = commits.iter().flat_map(|commit| &commit.names).collect();
+        let at = |id: &str, name: &str| format!("{id}:{name}");
+        let merges = commits.iter().filter(|commit| !commit.merged.is_empty());
+        let asked = merges.flat_map(|merge| {
+            let ids = merge.merged.iter().chain([&merge.change.row.id]);
+            ids.flat_map(|id| names.iter().map(move |name| at(id, name)))
+        });
+        let asked: Vec<String> = asked.collect();
+        let held = yi_tools::repo_objects(&self.top, &asked, false).unwrap_or_else(|why| {
+            notes.push(format!(
+                "[… no merge listed: {why}; `git log --follow --merges -- {name}` on the host lists them]"
+            ));
+            HashMap::new()
+        });
+        let of = |id: &str, name: &str| held.get(&at(id, name)).cloned();
+        let whole = |commit: &Commit| {
+            let mut change = commit.change.clone();
+            let Some(first) = commit.merged.first() else {
+                return Some(change);
+            };
+            let [old, new] = &commit.names;
+            (change.was, change.now) = (of(first, old), of(&change.row.id, new));
+            change.row.was.take_if(|_| change.was.is_none());
+            change.row.now.take_if(|_| change.now.is_none());
+            // A merge that only took one side's content made no change of its own.
+            let took = |side: &String| {
+                let mut theirs = names.iter().filter_map(|name| of(side, name));
+                match &change.now {
+                    Some(now) => theirs.any(|it| it == *now),
+                    None => theirs.next().is_none(),
+                }
+            };
+            (!commit.merged.iter().any(took)).then_some(change)
+        };
+        commits.iter().filter_map(whole).collect()
     }
 
-    /// One `git log -z --raw --numstat` record and whether it is a merge; `None` where the
-    /// commit left the content alone.
-    fn commit(&self, record: &str) -> Option<(bool, Change)> {
+    /// One `git log -z --raw --numstat` record; `None` where the commit left the content alone.
+    fn commit(&self, record: &str) -> Option<Commit> {
         let mut fields = record.split('\0');
         let mut head = fields.next()?.split('\x1f');
         let (sha, parents) = (head.next()?, head.next()?);
         let (at, by, subject) = (head.next()?, head.next()?, head.next()?);
-        let raw = fields.next()?.trim_start().strip_prefix(':')?;
-        let mut raw = raw.split(' ').skip(2);
-        let (was, now, status) = (raw.next()?, raw.next()?, raw.next()?);
-        if was == now {
-            return None;
+        let merge = parents.contains(' ');
+        let (mut was, mut now) = ("", "");
+        if !merge {
+            let raw = fields.next()?.trim_start().strip_prefix(':')?;
+            let mut raw = raw.split(' ').skip(2);
+            let status;
+            (was, now, status) = (raw.next()?, raw.next()?, raw.next()?);
+            if was == now {
+                return None;
+            }
+            // The names, which the counts have too.
+            fields.nth(usize::from(status.starts_with(['R', 'C'])))?;
         }
-        let first = fields.next()?;
-        let (old, new) = match status.starts_with(['R', 'C']) {
-            true => (first, fields.next()?),
-            false => (first, first),
-        };
-        let mut counts = fields.next()?.split('\t');
+        let mut counts = fields.find(|field| !field.is_empty())?.split('\t');
         let (added, removed) = (counts.next()?.parse().ok(), counts.next()?.parse().ok());
+        let (old, new) = match counts.next()? {
+            "" => (fields.next()?, fields.next()?),
+            name => (name, name),
+        };
         let parent = parents.split(' ').next().unwrap_or_default();
-        let there = |id: &str| !id.chars().all(|c| c == '0');
+        let there = |id: &str| merge || !id.chars().all(|c| c == '0');
         let object = |id: &str| {
             there(id).then(|| Object {
                 id: id.to_owned(),
@@ -156,6 +207,12 @@ impl Timeline {
             was: object(was),
             now: object(now),
         };
-        Some((parents.contains(' '), change))
+        Some(Commit {
+            change,
+            names: [old, new].map(str::to_owned),
+            merged: (parents.split(' ').filter(|_| merge))
+                .map(str::to_owned)
+                .collect(),
+        })
     }
 }

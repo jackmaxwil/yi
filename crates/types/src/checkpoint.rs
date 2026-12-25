@@ -69,6 +69,9 @@ pub struct FileSaved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
     pub now: String,
+    /// The milliseconds at which the file was written, which the record itself is made after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 pub const FILE_SAVED_ENTRY_TYPE: &str = "file_saved";

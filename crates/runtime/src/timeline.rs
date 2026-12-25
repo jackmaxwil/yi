@@ -46,6 +46,7 @@ struct Cut {
 type Recorded = (Vec<Change>, Vec<Name>, Vec<Cut>);
 
 /// One change with the two contents it sits between; `None` is a file that was not there.
+#[derive(Clone)]
 struct Change {
     row: HistoryRow,
     was: Option<Object>,
@@ -219,7 +220,10 @@ impl Timeline {
         if !hex || !plain || self.keeps(scheme, &path) {
             return Err(unknown());
         }
-        let name = format!("{id}:{path}");
+        let name = match scheme {
+            GIT => format!("{id}^{{commit}}:{path}"),
+            _ => format!("{id}:{path}"),
+        };
         let find = |whole: bool| {
             let names = std::slice::from_ref(&name);
             let found = match scheme {

@@ -568,6 +568,11 @@ fn a_kept_file_waits_for_no_capture() -> TestResult {
         }
         let kept = store.keep("src/日本.rs", b"mine\n")?;
         assert!(locked(), "the save was kept only once the capture was done");
+        let name = store.spelled("src/cafe\u{301}.rs");
+        assert!(
+            locked(),
+            "{name} was spelled only once the capture was done"
+        );
         assert_eq!(store.show(&kept, "src/日本.rs")?, "mine\n");
         assert!(
             store.show(&kept, "big.bin").is_err(),

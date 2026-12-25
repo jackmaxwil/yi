@@ -88,6 +88,23 @@ impl Desk {
         self.ask(path, HistoryAsk::List { after: None })
     }
 
+    /// What the model's own read tool answers under a wall over `deny`, or why it does not.
+    fn read(&self, deny: Vec<PathBuf>, url: &str) -> Result<String, Box<dyn Error>> {
+        let wall = yi_runtime::wall::Wall {
+            deny_read: deny,
+            deny_url: vec!["history://".to_owned()],
+            ..Default::default()
+        };
+        let show = yi_runtime::fetch::open_checkpoint_show(&self.home, &self.root)?;
+        let read = yi_runtime::fetch::Resolver::new(self.root.clone(), wall);
+        let read = read.with_checkpoint_show(show);
+        let read = read.with_session_stores(vec![self.sessions()]);
+        Ok(match read.fetch(&url.parse()?) {
+            Ok(told) => told.text,
+            Err(error) => error.to_string(),
+        })
+    }
+
     fn compare(&self, row: &HistoryRow) -> Result<HistoryResult, String> {
         let (was, now) = (row.was.clone(), row.now.clone());
         self.ask(FILE, HistoryAsk::Compare { was, now })
@@ -103,14 +120,7 @@ impl Desk {
         let was = std::fs::read(self.root.join(FILE)).ok();
         self.put(text)?;
         let (home, root) = (&self.home, &self.root);
-        record_save(
-            home,
-            root,
-            &chat.store,
-            FILE,
-            was.as_deref(),
-            text.as_bytes(),
-        )?;
+        record_save(home, root, &chat.store, FILE, &saved(was.as_deref(), text))?;
         Ok(())
     }
 
@@ -207,6 +217,15 @@ impl Chat {
             root: Some(self.root.clone()),
         })?;
         Ok(())
+    }
+}
+
+/// A save written now, over `was`.
+fn saved(was: Option<&[u8]>, now: &str) -> yi_runtime::draft::Saved {
+    yi_runtime::draft::Saved {
+        was: was.map(<[u8]>::to_vec),
+        now: now.as_bytes().to_vec(),
+        at: yi_session::now_ms(),
     }
 }
 
@@ -740,30 +759,49 @@ fn a_walled_files_saved_content_is_walled_from_the_read_tool() -> TestResult {
         &sub,
         &chat.store,
         "secret.env",
-        None,
-        body.as_bytes(),
+        &saved(None, body),
     )?;
     let past = Timeline::new(&desk.home, &desk.sessions(), &sub, "secret.env")?;
     let mut list = past.answer(HistoryAsk::List { after: None })?;
     let own = list.rows.remove(0).now.ok_or("an address")?;
     let (tree, _) = own.rsplit_once('/').ok_or("a path")?;
-    let show = yi_runtime::fetch::open_checkpoint_show(&desk.home, &desk.root)?;
-    let read = |deny: Vec<PathBuf>, url: &str| -> Result<String, Box<dyn Error>> {
-        let wall = yi_runtime::wall::Wall {
-            deny_read: deny,
-            ..Default::default()
-        };
-        let read = yi_runtime::fetch::Resolver::new(desk.root.clone(), wall);
-        let read = read.with_checkpoint_show(std::sync::Arc::clone(&show));
-        Ok(match read.fetch(&url.parse()?) {
-            Ok(told) => told.text,
-            Err(error) => error.to_string(),
-        })
-    };
+    let read = |deny, url: &str| desk.read(deny, url);
     assert_eq!(read(Vec::new(), &own)?, body, "with no wall it reads");
     for url in [own.clone(), format!("{tree}/README.md")] {
         let told = read(vec![sub.join("secret.env")], &url)?;
         assert!(!told.contains("KEY"), "{url}: {told}");
+    }
+    Ok(())
+}
+
+/// Dies with a walled folder's file read through a snapshot taken by a chat inside that folder,
+/// or through the folder's own id in git: neither address names the folder.
+#[test]
+fn a_walled_folder_is_walled_from_inside_it_too() -> TestResult {
+    let desk = Desk::new(true)?;
+    let private = desk.root.join("private");
+    std::fs::create_dir_all(&private)?;
+    std::fs::write(private.join("plan.txt"), "walled words\n")?;
+    std::fs::write(desk.root.join("src/open.txt"), "open\n")?;
+    desk.commit("Start")?;
+    let tree = desk.chat("aaaa", &private)?.shots.capture()?;
+    let inside = format!("checkpoint://{}/plan.txt", tree.as_str());
+    let tree = desk.chat("bbbb", &desk.root)?.shots.capture()?;
+    let beside = format!("checkpoint://{}/src/open.txt", tree.as_str());
+    let id = yi_tools::command("git")
+        .args(["rev-parse", "HEAD:private"])
+        .current_dir(&desk.root)
+        .output()?;
+    let id = String::from_utf8(id.stdout)?;
+    let folder = format!("git://{}/plan.txt", id.trim());
+    let open = desk.read(Vec::new(), &beside)?;
+    assert_eq!(open, "open\n", "a wall over no file leaves snapshots alone");
+    assert_eq!(desk.read(Vec::new(), &inside)?, "walled words\n");
+    for url in [&inside, &beside, &folder] {
+        let told = desk.read(vec![private.clone()], url)?;
+        assert!(!told.contains("words") && told != open, "{url}: {told}");
+        let why = "a snapshot's address does not say which folder it was taken in";
+        assert_eq!(told.contains(why), url.starts_with("checkpoint"), "{told}");
     }
     Ok(())
 }
@@ -928,9 +966,9 @@ fn a_new_file_at_an_old_name_is_not_this_file() -> TestResult {
     chat.step("c1", "bash", json!({"command": "mv"}))?;
     std::fs::write(&old, "unrelated\n")?;
     chat.step("c2", "write", json!({"path": "src/util.rs"}))?;
-    let (was, now) = (Some(&b"unrelated\n"[..]), b"unrelated, saved\n");
-    std::fs::write(&old, now)?;
-    record_save(&desk.home, &desk.root, &chat.store, "src/util.rs", was, now)?;
+    let save = saved(Some(b"unrelated\n"), "unrelated, saved\n");
+    std::fs::write(&old, &save.now)?;
+    record_save(&desk.home, &desk.root, &chat.store, "src/util.rs", &save)?;
     assert_eq!(told(&desk.list(FILE)?), [], "its content never changed");
     std::fs::remove_file(desk.root.join(FILE))?;
     chat.step("c3", "bash", json!({"command": "rm it"}))?;
@@ -1050,6 +1088,176 @@ fn a_commit_made_since_the_last_look_is_listed() -> TestResult {
     Ok(())
 }
 
+/// Dies with a branch that renamed the file and went on editing it losing those edits once it is
+/// merged, or with what the merge itself wrote under the new name.
+#[test]
+fn a_merged_branch_that_renamed_the_file_keeps_its_commits() -> TestResult {
+    let desk = Desk::new(true)?;
+    let text = |fifth: &str| {
+        let line = |n| match n {
+            5 => format!("{fifth}\n"),
+            n => format!("line {n}\n"),
+        };
+        (1..=40).map(line).collect::<String>()
+    };
+    let old = desk.root.join("src/old.rs");
+    std::fs::write(&old, text("start"))?;
+    desk.commit("Start")?;
+    let on = |branch: &[&str]| git(&desk.root, &[&["checkout", "-q"], branch].concat());
+    on(&["-b", "side"])?;
+    std::fs::rename(&old, desk.root.join(FILE))?;
+    desk.commit("Rename it")?;
+    desk.put(&text("side"))?;
+    desk.commit("Edit it after the rename")?;
+    on(&["-b", "ours", "main"])?;
+    std::fs::write(desk.root.join("other"), "x")?;
+    desk.commit("Something else")?;
+    let merge = |subject| {
+        git(
+            &desk.root,
+            &["merge", "-q", "--no-ff", "-m", subject, "side"],
+        )
+    };
+    merge("Take side")?;
+    let list = desk.list(FILE)?;
+    assert_eq!(list.rows[0].title, "Edit it after the rename", "{list:?}");
+    assert!(!told(&list).contains(&(HistoryKind::Commit, "Take side")));
+    on(&["-b", "theirs", "main"])?;
+    std::fs::write(&old, text("main"))?;
+    desk.commit("Edit the old name")?;
+    assert!(merge("Conflicts").is_err());
+    desk.put(&text("both"))?;
+    desk.commit("Settle it by hand")?;
+    let list = desk.list(FILE)?;
+    assert_eq!(list.rows[0].title, "Settle it by hand", "{list:?}");
+    assert_eq!(list.rows[1].title, "Edit it after the rename", "{list:?}");
+    let patch = desk.compare(&list.rows[0])?.patch.unwrap_or_default();
+    assert!(patch.contains("-main\n+both\n"), "{patch}");
+    Ok(())
+}
+
+/// Dies with a clone's history still short after the rest of it was fetched: no commit was made,
+/// so the commit checked out is the same one.
+#[test]
+fn history_fetched_under_the_same_commit_is_listed() -> TestResult {
+    let desk = Desk::new(true)?;
+    for n in 0..3 {
+        desk.put(&format!("{n}\n"))?;
+        desk.commit(&format!("Change {n}"))?;
+    }
+    let clone = desk.root.with_file_name("clone");
+    let from = format!("file://{}", desk.root.display());
+    let to = clone.display().to_string();
+    git(&desk.root, &["clone", "-q", "--depth", "1", &from, &to])?;
+    let list = || {
+        Timeline::new(&desk.home, &desk.sessions(), &clone, FILE)?
+            .answer(HistoryAsk::List { after: None })
+    };
+    assert_eq!(list()?.rows.len(), 1);
+    git(&clone, &["fetch", "-q", "--unshallow"])?;
+    assert_eq!(list()?.rows.len(), 3);
+    Ok(())
+}
+
+/// Dies with a file renamed more often than is followed showing no sign that older changes are
+/// left out, in the list or in who wrote a line.
+#[test]
+fn renames_past_the_limit_are_named() -> TestResult {
+    for renames in [8, 9] {
+        let desk = Desk::new(false)?;
+        let at = |n: u32| match n {
+            0 => desk.root.join(FILE),
+            n => desk.root.join(format!("src/n{n}.rs")),
+        };
+        let chat = desk.chat("aaaa", &desk.root)?;
+        chat.starts("Go")?;
+        std::fs::write(at(renames), "one\ntwo\nthree\n")?;
+        let first = format!("src/n{renames}.rs");
+        chat.step("w", "write", json!({"path": &first}))?;
+        for n in (0..renames).rev() {
+            std::fs::rename(at(n + 1), at(n))?;
+            chat.step(&format!("m{n}"), "bash", json!({"command": "mv"}))?;
+        }
+        chat.ends()?;
+        let (list, wrote) = (desk.list(FILE)?, desk.wrote(1));
+        if renames == 8 {
+            assert_eq!(list.notes, Vec::<String>::new());
+            let wrote = wrote?.unwrap_or_default();
+            assert!(wrote.contains(&first), "{wrote}");
+        } else {
+            let note = format!(
+                "[… 8 renames followed back (RENAMES 8); older changes are not listed; `git log --follow -- {FILE}` has the committed ones]"
+            );
+            assert_eq!(list.notes, [note]);
+            let why = wrote.err().unwrap_or_default();
+            assert!(
+                why.starts_with("Not known") && why.ends_with("(RENAMES 8)"),
+                "{why}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a command credited with another chat's edit and no word of doubt: both were at work
+/// in the folder, and a command names no file.
+#[test]
+fn a_command_beside_another_chats_turn_says_so() -> TestResult {
+    for beside in [false, true] {
+        let desk = Desk::new(true)?;
+        desk.put("1\n")?;
+        let (a, b) = (
+            desk.chat("aaaa", &desk.root)?,
+            desk.chat("bbbb", &desk.root)?,
+        );
+        b.starts("Chat B works on the file")?;
+        if !beside {
+            b.ends()?;
+        }
+        a.starts("Chat A runs the tests")?;
+        desk.put("1\n2\n")?;
+        a.step("a1", "bash", json!({"command": "cargo test"}))?;
+        a.ends()?;
+        let list = desk.list(FILE)?;
+        let [row] = list.rows.as_slice() else {
+            return Err(format!("{list:?}").into());
+        };
+        assert_eq!(row.kind, HistoryKind::Step);
+        let note = row.note.as_deref().unwrap_or_default();
+        assert_eq!(
+            note.contains("another chat's turn was open"),
+            beside,
+            "{note}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with two editors' saves listed in the order their records were written, not the order the
+/// file took them, which leaves the last line nobody's.
+#[test]
+fn two_saves_recorded_the_other_way_round_keep_their_order() -> TestResult {
+    let desk = Desk::new(true)?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let (first, second) = (
+        saved(Some(b"a\n"), "a\n1\n"),
+        saved(Some(b"a\n1\n"), "a\n1\n2\n"),
+    );
+    let second = yi_runtime::draft::Saved {
+        at: first.at.saturating_add(5),
+        ..second
+    };
+    desk.put("a\n1\n2\n")?;
+    for save in [&second, &first] {
+        record_save(&desk.home, &desk.root, &chat.store, FILE, save)?;
+    }
+    let list = desk.list(FILE)?;
+    let patch = desk.compare(&list.rows[0])?.patch.unwrap_or_default();
+    assert!(patch.contains("+2\n"), "the last one written: {patch}");
+    assert!(desk.wrote(3)?.is_some());
+    Ok(())
+}
+
 /// Dies with an accented name showing no change on a Mac, where a file answers to two spellings
 /// and git keeps one: the name is asked for as a file system may hand it back.
 #[test]
@@ -1068,8 +1276,7 @@ fn a_name_with_its_accent_apart_has_the_same_timeline() -> TestResult {
         &desk.root,
         &chat.store,
         name,
-        Some(b"2\n"),
-        b"3\n",
+        &saved(Some(b"2\n"), "3\n"),
     )?;
     std::fs::write(&file, "3\n")?;
     desk.commit("Commit it")?;
@@ -1102,6 +1309,7 @@ fn a_line_past_the_look_back_is_not_known_and_says_which_bound() -> TestResult {
             path: FILE.to_owned(),
             was: Some(kept[n % 2].clone()),
             now: kept[(n + 1) % 2].clone(),
+            at: None,
         })?;
     }
     desk.put(texts[1])?;
@@ -1137,7 +1345,7 @@ fn typing_goes_on_while_a_save_is_recorded() -> TestResult {
         base: None,
     };
     let mut typed = None;
-    let mut wrote = |_: Option<&[u8]>, _: &[u8]| {
+    let mut wrote = |_: &yi_runtime::draft::Saved| {
         let (home, root, edit) = (desk.home.clone(), desk.root.clone(), edit.clone());
         let (tell, told) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

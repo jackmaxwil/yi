@@ -582,7 +582,8 @@ impl Resolver {
                 scheme: url.scheme().to_string(),
             });
         };
-        let name = [format!("{commit}:{path}")];
+        // Invariant: only a commit's paths are the ones a wall judged, not a folder's by its own id.
+        let name = [format!("{commit}^{{commit}}:{path}")];
         let found = yi_tools::repo_objects(&self.workspace, &name, true);
         let mut found = found.map_err(|error| FetchError::Backend {
             url: url.to_string(),
