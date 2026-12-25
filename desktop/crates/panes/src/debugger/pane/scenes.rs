@@ -146,6 +146,11 @@ fn older(hub: &mut Hub) {
 
 /// The file the program stands in, one of every kind of breakpoint beside its lines.
 pub(crate) fn marked(hub: &mut Hub) {
+    drop(opened(hub, ""));
+    marks(hub);
+}
+
+pub(crate) fn marks(hub: &mut Hub) {
     let mut stop = stop();
     if let Some(state) = &mut stop.state {
         let on = |line| Breakpoint {
@@ -164,5 +169,5 @@ pub(crate) fn marked(hub: &mut Hub) {
             },
         ]);
     }
-    told(hub, &stop);
+    stand_in::told(&mut hub.model, &thread(), &stop);
 }

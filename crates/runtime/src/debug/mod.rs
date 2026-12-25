@@ -2,7 +2,7 @@
 //! once, and the model only reads what is paused.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +15,7 @@ use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugLaunch};
 use link::Input;
 use session::Debugger;
 
-pub use launch::{Locate, Native, TOOLS, Tools};
+pub use launch::{Native, TOOLS, Tools};
 
 mod breaks;
 mod launch;
@@ -118,8 +118,8 @@ impl Drop for Debug {
 }
 
 fn serve(mut debugger: Debugger, inbox: &Receiver<Input>, live: &AtomicBool) {
-    let mut ticked = Instant::now();
-    loop {
+    let (mut ticked, mut going) = (Instant::now(), false);
+    while !(going && debugger.idle()) {
         let due = debugger.due();
         let tick = if debugger.live() { TICK } else { IDLE };
         let wait = due.map_or(tick, |due| due.saturating_duration_since(Instant::now()));
@@ -138,7 +138,11 @@ fn serve(mut debugger: Debugger, inbox: &Receiver<Input>, live: &AtomicBool) {
             Ok(Input::Listening { run }) => debugger.listening(run),
             Ok(Input::Message { conn, message }) => debugger.message(conn, message),
             Ok(Input::Ended { conn, why }) => debugger.ended(conn, &why),
-            Ok(Input::Gone) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Input::Gone) => {
+                going = true;
+                debugger.ask(DebugAsk::Stop, None);
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {}
         }
         if ticked.elapsed() >= tick {
@@ -170,7 +174,10 @@ pub fn of(owner: JobOwner, place: Place, tell: Tell) -> Arc<Debug> {
         return Arc::clone(held);
     }
     let made = Arc::new(Debug::new(place, TOOLS, tell));
-    let _moved_away = all.insert(owner, Arc::clone(&made));
+    let moved_away = all.insert(owner, Arc::clone(&made));
+    // Its end waits for its adapter, which no other session's debugger waits for.
+    drop(open);
+    drop(moved_away);
     made
 }
 
@@ -189,11 +196,4 @@ pub fn live(owner: JobOwner) -> bool {
 pub(crate) fn retire(owner: JobOwner) {
     let gone = open().as_mut().and_then(|open| open.remove(&owner));
     drop(gone);
-}
-
-/// Moves the breakpoints of the file at `file`, in a checkout of `project` at `root`, with an
-/// edit that took its text from `was` to `now`.
-pub(crate) fn moved(place: &Place, file: &Path, (was, now): (&str, &str)) -> Result<(), String> {
-    let place = session::whole(place.clone());
-    marks::Marks::new(&place.home, &place.project, &place.root).moved(file, was, now)
 }

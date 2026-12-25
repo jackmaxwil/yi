@@ -54,7 +54,7 @@ macro_rules! panes {
                 match self {
                     Chat => Place::Chat,
                     Terminal | Logs | Trace | LanguageServers => Place::Shelf,
-                    Files | Tests | Agents | Findings | Assets | Containers | Vms | Daemons | Hosts
+                    Files | Search | Tests | Agents | Findings | Assets | Containers | Vms | Daemons | Hosts
                     | Plugins => Place::Side,
                     Changes | Code | Web | Remote | Report | Design | Debugger | Settings
                     | Themes | PluginKit | Script | IPython => Place::Work,
@@ -143,13 +143,14 @@ panes! {
     Debugger "debugger" "Debugger" false, LanguageServers "lsp" "Language servers" true,
     Plugins "plugins" "Plugins" true, Settings "settings" "Settings" true, Themes "themes" "Themes" true,
     PluginKit "plugin-kit" "Plugin kit" false, Script "script" "Script" false, IPython "ipython" "IPython" false,
+    Search "search" "Search" false,
     Tests "tests" "Tests" false,
 }
 
 impl PaneKind {
     /// The panels any client fills by itself, whatever its host serves: its session's wire, its
     /// own settings and themes, and a shell, which starts on the host from any session.
-    pub const WIRED: [PaneKind; 10] = [
+    pub const WIRED: [PaneKind; 11] = [
         PaneKind::Chat,
         PaneKind::Debugger,
         PaneKind::Agents,
@@ -159,6 +160,7 @@ impl PaneKind {
         PaneKind::Settings,
         PaneKind::Themes,
         PaneKind::Terminal,
+        PaneKind::Search,
         PaneKind::Tests,
     ];
 }

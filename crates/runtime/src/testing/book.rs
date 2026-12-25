@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use yi_tools::Program;
 use yi_types::testing::{
     AcpTestsChanged, RunState, TEST_LOG, TEST_MESSAGE, TEST_PROBLEMS, Test, TestFile, TestPlace,
     TestProblem, TestRun, TestRunner, TestState, TestsOf,
@@ -39,10 +40,10 @@ pub fn orphaned(host: u32) {
         let dir = Folder(entry.path());
         let job = std::fs::read_to_string(dir.0.join(JOB)).unwrap_or_default();
         if let Some((pid, began)) = job.split_once('\n')
-            && let Ok(pid) = pid.parse()
+            && let Some(left) = pid.parse().ok().and_then(|pid| Program::new(pid, began))
             && host != std::process::id()
         {
-            yi_tools::end_orphan(pid, began);
+            left.end();
         }
     }
 }

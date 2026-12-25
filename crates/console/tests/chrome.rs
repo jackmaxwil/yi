@@ -680,6 +680,7 @@ fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> Test
         [
             Action::OpenTerminal,
             Action::ToggleDiff,
+            Action::Search,
             Action::Tests,
             Action::OpenBrowser,
             Action::OpenEditor
@@ -728,6 +729,12 @@ fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> Test
         .filter(|pane| matches!(pane.content, PaneContent::Browser(_)))
         .count();
     assert_eq!(browsers, 1, "the browser button opened no browser pane");
+    let search = at(Action::Search)?;
+    mouse(&mut app, MouseKind::Down, search.x, search.y);
+    let searches = (app.state.panes.values())
+        .filter(|pane| matches!(pane.content, PaneContent::Search(_)))
+        .count();
+    assert_eq!(searches, 1, "the search button opened no search pane");
     let tests = at(Action::Tests)?;
     mouse(&mut app, MouseKind::Down, tests.x, tests.y);
     let tests = (app.state.panes.values())

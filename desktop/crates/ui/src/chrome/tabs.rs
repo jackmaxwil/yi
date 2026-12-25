@@ -9,7 +9,7 @@ use yd_core::tokens::Tokens;
 use crate::grid_view::drag::{At, Grab, hand};
 use crate::grid_view::view::{Act, act, swipe};
 use crate::kit::button::PRESS_SCALE;
-use crate::kit::icons::glyph;
+use crate::kit::icons::{SEARCH, glyph};
 use crate::kit::signs::Sign;
 use crate::line_icon;
 use crate::menu::command_box;
@@ -127,6 +127,7 @@ pub fn icon_of(kind: PaneKind) -> &'static Icon {
     match kind {
         PaneKind::Chat => &CHAT,
         PaneKind::Files => &FOLDER,
+        PaneKind::Search => &SEARCH,
         PaneKind::Tests => Sign::Passed.icon(),
         PaneKind::Changes => &DIFF,
         PaneKind::Terminal => &TERM,

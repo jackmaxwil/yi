@@ -20,7 +20,7 @@ use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Chat, Mode, PaneContent, SessionId, Zone};
+use crate::model::{Chat, PaneContent, SessionId};
 
 const CHILD_ROW_CAP: usize = 32;
 
@@ -65,26 +65,6 @@ fn keep_child_row(
 }
 
 impl App {
-    /// Pasted text, for the pane that has the keyboard to take.
-    pub(super) fn paste(&mut self, text: String) {
-        match &mut self.state.mode {
-            Mode::Navigator { query, selected } => {
-                query.extend(text.chars().filter(|c| !c.is_control()));
-                *selected = 0;
-                self.dirty = true;
-            }
-            Mode::Normal if self.state.zone == Zone::Panes => {
-                if !(self.settings_paste(&text)
-                    || self.editor_paste(&text)
-                    || self.debug_paste(&text))
-                {
-                    self.chat_event(CtEvent::Paste(text));
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn chat_for(&mut self, session: &SessionId) -> Box<Chat> {
         match self.state.parked.remove(session) {
             Some(mut chat) => {
@@ -173,11 +153,13 @@ impl App {
         multi: bool,
     ) -> bool {
         match action {
-            Action::ToggleZone => on_chat && self.tab_stays_in_chat(),
+            Action::ToggleZone => self.on_search() || (on_chat && self.tab_stays_in_chat()),
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
-            Action::PageUp | Action::PageDown => self.on_editor() || self.on_tests(),
+            Action::PageUp | Action::PageDown => {
+                self.on_editor() || self.on_search() || self.on_tests()
+            }
             Action::Undo | Action::Redo => on_chat,
             Action::ToggleSidebar => {
                 on_chat && key.modifiers.contains(KeyModifiers::ALT) && self.chat_takes_ctrl_c()
@@ -357,6 +339,7 @@ impl App {
             Decoded::Replaced => {
                 self.look_debug(Some(id));
                 self.look_session(id);
+                self.swap_bring(id);
                 if let Some(bench) = self.tests.benches.get_mut(id) {
                     bench.lost();
                 }
@@ -965,9 +948,9 @@ impl App {
     }
 
     pub(super) fn park_prompts(&mut self) {
+        self.lose_debug();
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
         self.lose_drafts();
-        self.look_debug(None);
     }
 
     /// The prompts a lost link left unanswered, in send order, each under its first request id.

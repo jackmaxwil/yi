@@ -228,7 +228,7 @@ fn breakpoint(row: &Row) -> Detail {
         every,
         fact(row, "Only when", "condition"),
         fact(row, "Prints", "log"),
-        fact(row, "Not set", "unbound"),
+        fact(row, "Note", "unbound"),
         fact(row, "Hit", "hits"),
     ];
     let condition = match when {

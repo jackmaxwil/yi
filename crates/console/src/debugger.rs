@@ -7,40 +7,21 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::Theme;
 use yi_tui::wrap::{fit, wrap_line};
-use yi_types::debug::{Breakpoint, DebugAsk, DebugRole, DebugStatus, DebugView, more};
+use yi_types::debug::{
+    Breakpoint, DebugAsk, DebugField, DebugHeld, DebugRole, DebugState, DebugStatus, DebugView,
+    more,
+};
 
 use crate::model::{PaneContent, SessionId};
 use crate::render::short_path;
 
-/// One session's debugger as this console holds it.
-#[derive(Default)]
-pub struct Held {
-    pub view: DebugView,
-    /// The host was asked how it stands since the link came up.
-    pub looked: bool,
-    /// Why the host's debugger cannot be used, as when it is older than this console.
-    pub refused: Option<String>,
-}
-
-/// What a line being typed becomes when it is sent.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Field {
-    Start,
-    Eval,
-    Watch(Option<u64>),
-    Condition(Breakpoint),
-    Print(Breakpoint),
-}
-
-impl Field {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Start => "run",
-            Self::Eval => "evaluate",
-            Self::Watch(_) => "watch",
-            Self::Condition(_) => "stop here only when",
-            Self::Print(_) => "print and run on",
-        }
+fn label(field: &DebugField) -> &'static str {
+    match field {
+        DebugField::Start => "run",
+        DebugField::Eval => "evaluate",
+        DebugField::Watch(_) => "watch",
+        DebugField::Condition(_) => "stop here only when",
+        DebugField::Print(_) => "print and run on",
     }
 }
 
@@ -69,7 +50,7 @@ pub enum Press {
 
 pub struct Debugger {
     pub session: SessionId,
-    pub typing: Option<(Field, String)>,
+    pub typing: Option<(DebugField, String)>,
     /// The picked row, counted over the lists and then the output lines.
     pub at: usize,
     /// The line the editor panel was last moved to; none while the program runs.
@@ -80,7 +61,7 @@ pub struct Debugger {
     drawn: Vec<(Rect, Press)>,
 }
 
-const CONTROLS: [(char, &str); 9] = [
+const CONTROLS: [(char, &str); 10] = [
     ('c', "continue"),
     ('n', "over"),
     ('s', "into"),
@@ -89,23 +70,29 @@ const CONTROLS: [(char, &str); 9] = [
     ('r', "restart"),
     ('x', "stop"),
     ('g', "run…"),
+    ('a', "attach…"),
     ('e', "evaluate"),
 ];
 
 /// The ask a control's letter makes while the program is as `status` says.
 pub(crate) fn control(key: char, status: &DebugStatus) -> Option<DebugAsk> {
-    let paused = *status == DebugStatus::Paused;
-    let ran = !matches!(status, DebugStatus::Idle | DebugStatus::Building);
-    match key {
-        'c' if paused => Some(DebugAsk::Continue),
-        'n' if paused => Some(DebugAsk::Over),
-        's' if paused => Some(DebugAsk::Into),
-        'o' if paused => Some(DebugAsk::Out),
-        'p' if *status == DebugStatus::Running => Some(DebugAsk::Pause),
-        'r' if ran => Some(DebugAsk::Restart),
-        'x' if status.live() => Some(DebugAsk::Stop),
-        _ => None,
-    }
+    let ask = match key {
+        'c' => DebugAsk::Continue,
+        'n' => DebugAsk::Over,
+        's' => DebugAsk::Into,
+        'o' => DebugAsk::Out,
+        'p' => DebugAsk::Pause,
+        'r' => DebugAsk::Restart,
+        'x' => DebugAsk::Stop,
+        _ => return None,
+    };
+    status.takes(&ask).then_some(ask)
+}
+
+/// Whether a key is held that makes a chord, which is never one of the debugger's.
+pub(crate) fn chord(key: &KeyEvent) -> bool {
+    let held = KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER;
+    key.modifiers.intersects(held)
 }
 
 /// The function keys other debuggers use, as the letters of the controls.
@@ -173,31 +160,22 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
         rows: Vec::new(),
         theme,
     };
-    if state.threads.len() > 1 {
-        out.heading("threads");
-        for thread in &state.threads {
-            let here = state.thread.as_ref() == Some(&thread.id);
-            let stands = if thread.paused { "" } else { "  running" };
-            let spans = vec![
-                mark(here),
-                Span::styled(thread.name.clone(), text),
-                Span::styled(stands, dim),
-            ];
-            out.row(At::Thread(thread.id.clone()), spans);
-        }
-    }
     if !state.frames.is_empty() {
         out.heading("call stack");
         for (n, frame) in state.frames.iter().enumerate() {
+            let line = frame.place().map(|(_, line)| format!(":{line}"));
             let place = match &frame.path {
-                Some(path) => format!("  {}:{}", short_path(path), frame.line),
+                Some(path) => format!("  {}{}", short_path(path), line.unwrap_or_default()),
                 None => "  no source".to_owned(),
             };
-            let spans = vec![
+            let why = frame.unbound.iter().filter(|_| n == state.frame);
+            let why = why.map(|why| Span::styled(format!("  {why}"), muted));
+            let mut spans = vec![
                 mark(n == state.frame),
                 Span::styled(frame.name.clone(), text),
                 Span::styled(place, muted),
             ];
+            spans.extend(why);
             out.row(At::Frame(n), spans);
         }
         let next = "enter brings the next";
@@ -237,12 +215,25 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
                 held.log.as_ref().map(|log| format!("prints {log}")),
                 held.off.then(|| "off".to_owned()),
                 (held.hits > 0).then(|| format!("hit {}", held.hits)),
-                held.unbound.clone().filter(|_| state.status.live()),
+                held.unbound.clone(),
             ];
             for fact in facts.into_iter().flatten() {
                 spans.push(Span::styled(format!("  {fact}"), muted));
             }
             out.row(At::Break(held.clone()), spans);
+        }
+    }
+    if state.threads.len() > 1 {
+        out.heading("threads");
+        for thread in &state.threads {
+            let here = state.thread.as_ref() == Some(&thread.id);
+            let stands = if thread.paused { "" } else { "  running" };
+            let spans = vec![
+                mark(here),
+                Span::styled(thread.name.clone(), text),
+                Span::styled(stands, dim),
+            ];
+            out.row(At::Thread(thread.id.clone()), spans);
         }
     }
     out.rows
@@ -331,13 +322,22 @@ fn keep(top: usize, at: usize, total: usize, room: usize) -> usize {
     top.clamp(low.min(at), at).min(total.saturating_sub(room))
 }
 
-fn head(held: Option<&Held>, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    let blank = DebugView::default();
-    let state = held.map_or(&blank.state, |held| &held.view.state);
+/// How the program stands and, under it, why the last ask was refused.
+fn head(held: Option<&DebugHeld>, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let blank = DebugHeld::default();
+    let held = held.unwrap_or(&blank);
+    let refused = held.refused.iter();
+    let refused = refused.map(|why| Line::styled(why.clone(), Style::default().fg(theme.error)));
+    let mut rows = match held.older {
+        true => Vec::new(),
+        false => stands(&held.view.state, width, theme),
+    };
+    rows.extend(refused.flat_map(|why| wrap_line(&why, width, "")));
+    rows
+}
+
+fn stands(state: &DebugState, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
-    if let Some(why) = held.and_then(|held| held.refused.as_ref()) {
-        return wrap_line(&Line::styled(why.clone(), bold), width, "");
-    }
     if state.status == DebugStatus::Idle {
         let words = "nothing runs yet · g runs a file or a program under the debugger";
         return wrap_line(&Line::styled(words, theme.muted_style()), width, "");
@@ -401,7 +401,7 @@ impl Debugger {
 
     fn controls(
         &mut self,
-        held: Option<&Held>,
+        held: Option<&DebugHeld>,
         (area, above): (Rect, usize),
         theme: &Theme,
     ) -> Vec<Line<'static>> {
@@ -409,7 +409,7 @@ impl Debugger {
         let status = held.map_or(&idle, |held| &held.view.state.status);
         let mut rows = vec![Line::default()];
         for (key, what) in CONTROLS {
-            let on = matches!(key, 'g' | 'e') || control(key, status).is_some();
+            let on = matches!(key, 'g' | 'a' | 'e') || control(key, status).is_some();
             let wide = what.chars().count().saturating_add(2);
             let full = |row: &Line| {
                 let used = row.width().saturating_add(3).saturating_add(wide);
@@ -453,7 +453,7 @@ impl Debugger {
     fn foot(&self, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         if let Some((field, typed)) = &self.typing {
             let line = Line::from(vec![
-                Span::styled(format!("{} › ", field.label()), warned(theme)),
+                Span::styled(format!("{} › ", label(field)), warned(theme)),
                 Span::styled(typed.clone(), Style::default().fg(theme.text)),
                 Span::styled("▌", warned(theme)),
             ]);
@@ -479,7 +479,7 @@ impl Debugger {
 
     pub(crate) fn view(
         &mut self,
-        held: Option<&Held>,
+        held: Option<&DebugHeld>,
         area: Rect,
         theme: &Theme,
     ) -> (String, Vec<Line<'static>>) {
@@ -488,7 +488,7 @@ impl Debugger {
         let mut out = head(held, width, theme);
         out.extend(self.controls(held, (area, out.len()), theme));
         out.push(Line::default());
-        let blank = Held::default();
+        let blank = DebugHeld::default();
         let view = &held.unwrap_or(&blank).view;
         let rows = lists(view, theme);
         self.picks = rows.iter().filter_map(|row| row.at.clone()).collect();
@@ -545,7 +545,8 @@ impl Debugger {
         let (mut out, mut picked, mut n) = (Vec::new(), None, 0_usize);
         for row in rows {
             if row.at.is_none() {
-                out.push((row.line, None));
+                let line = wrap_line(&row.line, width, "  ");
+                out.extend(line.into_iter().map(|line| (line, None)));
                 continue;
             }
             let here = n == self.at;

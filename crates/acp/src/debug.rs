@@ -7,24 +7,21 @@ use serde_json::Value;
 use yi_runtime::debug::{Place, of};
 use yi_types::debug::DebugParams;
 
+use crate::settle::json;
 use crate::update::{debug_changed, update_notification};
-use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::{AcpState, INVALID_PARAMS};
 
 impl AcpState {
-    /// Answered from a blocking task: an ask waits its turn behind the adapter's messages.
+    /// Answered away from the loop: an ask waits its turn behind the adapter's messages.
     pub(crate) fn debug(
         &mut self,
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
-        if let Ok(id) = Self::session_id(params) {
-            self.ensure_loaded(&id);
-        }
-        let (owner, root) = match self.session(params) {
-            Ok((handle, _)) => (
-                handle.session.job_owner(),
-                crate::review::root(&handle.session, &self.cwd),
-            ),
+        let found = (self.folder(params))
+            .and_then(|root| Ok((root, self.session(params)?.0.session.job_owner())));
+        let (root, owner) = match found {
+            Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
         let asked = match serde_json::from_value::<DebugParams>(params.clone()) {
@@ -40,13 +37,11 @@ impl AcpState {
         let tell = Arc::new(move |changed| {
             tells(&update_notification(&session, debug_changed(changed)));
         });
-        let sink = Arc::clone(&self.sink);
-        tokio::task::spawn_blocking(move || {
-            let stands = of(owner, place, tell).ask(asked.ask);
-            let answer = stands
-                .and_then(|stands| serde_json::to_value(stands).map_err(|error| error.to_string()));
-            crate::respond(&sink, request, answer.map_err(|why| (INTERNAL_ERROR, why)));
-        });
+        let work = move || {
+            let stands = of(owner, place, tell).ask(asked.ask)?;
+            Ok((json(serde_json::to_value(stands)), ()))
+        };
+        self.away(request, None, work, |_| ());
         None
     }
 }

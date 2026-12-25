@@ -1,8 +1,6 @@
 //! What a debug adapter sends, by the Debug Adapter Protocol, read loosely: only the fields the
 //! debugger uses, and a body of another shape as nothing.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -77,7 +75,7 @@ pub fn body<T: for<'de> Deserialize<'de> + Default>(body: &Value) -> T {
     T::deserialize(body).unwrap_or_default()
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Stopped {
     pub reason: String,
@@ -178,9 +176,21 @@ pub struct Variable {
     #[serde(rename = "type")]
     pub kind: Option<String>,
     pub variables_reference: u64,
+    /// The expression that evaluates to it.
+    pub evaluate_name: Option<String>,
+    pub presentation_hint: Option<Presentation>,
     /// How many of its children are numbered, when the adapter says: those are asked for a page
     /// at a time.
     pub indexed_variables: Option<u64>,
+    /// How many are not, which are asked for apart.
+    pub named_variables: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Presentation {
+    /// Asking for its child runs the program's code, as a getter does.
+    pub lazy: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -204,6 +214,8 @@ pub struct Breakpoint {
     pub id: Option<u64>,
     pub verified: bool,
     pub message: Option<String>,
+    /// Where it really is, when the adapter moved it to a line that has code.
+    pub line: Option<u64>,
 }
 
 /// A `breakpoint` event: an adapter that could not bind one yet says so again when it can.
@@ -227,16 +239,6 @@ pub struct Capabilities {
 pub struct StartDebugging {
     pub request: String,
     pub configuration: Value,
-}
-
-/// What an adapter asks with `runInTerminal`: the program, run by the client.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-pub struct RunInTerminal {
-    pub cwd: String,
-    pub args: Vec<String>,
-    /// A null takes the variable away.
-    pub env: BTreeMap<String, Option<String>>,
 }
 
 #[cfg(test)]

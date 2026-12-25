@@ -1,8 +1,8 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::Outbound;
 use crate::keys::CHORDS;
-use crate::model::{Mode, PaneContent, SessionId};
+use crate::model::{Mode, PaneContent, SessionId, Zone};
 
 use super::App;
 
@@ -12,6 +12,35 @@ pub enum PaletteEntry {
 }
 
 impl App {
+    pub(super) fn open_navigator(&mut self, query: &str) {
+        self.state.mode = Mode::Navigator {
+            query: query.to_owned(),
+            selected: 0,
+        };
+        self.dirty = true;
+    }
+
+    /// A paste goes where the keys go.
+    pub(super) fn paste(&mut self, text: String) {
+        match &mut self.state.mode {
+            Mode::Navigator { query, selected } => {
+                query.extend(text.chars().filter(|c| !c.is_control()));
+                *selected = 0;
+                self.dirty = true;
+            }
+            Mode::Normal if self.state.zone == Zone::Panes => {
+                let taken = self.settings_paste(&text)
+                    || self.editor_paste(&text)
+                    || self.search_paste(&text)
+                    || self.debug_paste(&text);
+                if !taken {
+                    self.chat_event(CtEvent::Paste(text));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
         let needle = query.trim().to_lowercase();
         let mut entries: Vec<PaletteEntry> = CHORDS
@@ -48,14 +77,6 @@ impl App {
             })
             .cloned()
             .collect()
-    }
-
-    pub(super) fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
     }
 
     pub(super) fn handle_navigator_key(&mut self, outbound: &Outbound, key: KeyEvent) {
@@ -129,7 +150,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// `md <path>` / `diff <path>` open viewer panes, `nb` swaps the pane
+    /// `t <path>` opens a file's timeline, `md <path>` / `diff <path>` viewer panes, `nb` swaps the pane
     /// to the notebook view of its session. True when handled.
     pub(super) fn run_navigator_command(&mut self, query: &str) -> bool {
         let (dir, home) = (self.session_dir(), self.state.home.clone());
@@ -161,6 +182,10 @@ impl App {
         }
         if let Some(("e", path)) = query.split_once(' ') {
             self.open_editor(&resolve(path.trim()), dir);
+            return true;
+        }
+        if let Some(("t", path)) = query.split_once(' ') {
+            self.open_timeline(&resolve(path.trim()), dir);
             return true;
         }
         let (kind, path) = match query.split_once(' ') {

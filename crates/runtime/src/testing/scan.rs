@@ -41,9 +41,10 @@ pub(super) struct Scan {
     pub cut: Vec<String>,
 }
 
+/// What the lines of `text` say, however each of them ends: unsaved words are kept without `\r`.
 pub(super) fn hash(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
+    text.lines().for_each(|line| line.hash(&mut hasher));
     hasher.finish()
 }
 

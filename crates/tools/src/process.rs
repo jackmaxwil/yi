@@ -263,27 +263,44 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     shell
 }
 
-/// Prints when the process `$p` began, as its system has it: a number is given out again.
+/// Prints when the process `$p` began, as its system has it.
 pub const BEGAN: &str =
     r#"cut -d' ' -f22 "/proc/$p/stat" 2>/dev/null || LC_ALL=C TZ=UTC0 ps -o lstart= -p "$p""#;
 
-/// Kills what the shell `pid`, a job of a host that is no more, still has running. `began` is what
-/// [`BEGAN`] said of it; a number that is another program's by now is let be.
-pub fn end_orphan(pid: u32, began: &str) {
+/// A program by its number and when it began: once it is gone its number is given out again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pid: u32,
+    began: String,
+}
+
+impl Program {
+    /// Nothing for 0 and 1 too, whose groups are the caller's own and every process there is.
+    pub fn new(pid: u32, began: &str) -> Option<Self> {
+        let began = began.trim().to_owned();
+        (pid > 1 && !began.is_empty()).then_some(Self { pid, began })
+    }
+
+    /// The program that has the number `pid` now.
+    pub fn of(pid: u32) -> Option<Self> {
+        let mut ask = command("sh");
+        ask.args(["-c", BEGAN]).env("p", pid.to_string());
+        let said = ask.stderr(Stdio::null()).output().ok()?.stdout;
+        Self::new(pid, &String::from_utf8_lossy(&said))
+    }
+
+    /// Kills it, its group and all it started. What it left in its group keeps the number from
+    /// every other program, so one that is gone has a group of its own or none.
     #[cfg(unix)]
-    {
-        let mut now = command("sh");
-        now.args(["-c", BEGAN]).env("p", pid.to_string());
-        let now = now.stderr(Stdio::null()).output();
-        let now = now.map_or_else(|_| Vec::new(), |now| now.stdout);
-        let now = String::from_utf8_lossy(&now);
-        // One that is gone may have left a group, which keeps its number from every other.
-        if began.trim().is_empty() || !["", began.trim()].contains(&now.trim()) {
+    pub fn end(&self) {
+        let now = Self::of(self.pid);
+        if now.as_ref().is_some_and(|now| now != self) {
             return;
         }
-        // Walked first: a killed shell's children have another parent.
-        let tree = descendants(pid).unwrap_or_default();
-        let _gone_already = group_signal("KILL", pid);
+        // Walked first: a killed program's children have another parent.
+        let mut tree = descendants(self.pid).unwrap_or_default();
+        tree.extend(now.map(|now| now.pid));
+        let _not_a_leader = group_signal("KILL", self.pid);
         let _gone_already = pid_signal("KILL", &tree);
     }
 }
@@ -503,7 +520,7 @@ fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
 /// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
 /// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
 #[cfg(unix)]
-fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
+pub fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
     let status = command("/bin/sh")
         .args([
             "-c",
@@ -623,13 +640,39 @@ pub(crate) fn run_captured_live(
     live: Option<Arc<LiveOutput>>,
     spill_dir: Option<&std::path::Path>,
 ) -> Result<CommandCapture, String> {
-    let (child, program) = spawn_captured(command, stdin.is_some())?;
+    let input = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let (child, program) = spawn_captured(command, input)?;
     run_child_captured_live(child, &program, stdin, cancelled, cap, live, spill_dir)
 }
 
-pub(crate) fn spawn_captured(mut command: Command, stdin: bool) -> Result<(Child, String), String> {
+/// Runs `command` to its end with `lock` as its stdin, so the lock outlives a host that dies, and
+/// with its pid and `note` in that file meanwhile, for [`group_signal`] from any host.
+pub fn run_locked(
+    command: Command,
+    mut lock: &std::fs::File,
+    note: &str,
+    cap: usize,
+) -> Result<CommandCapture, String> {
+    use std::io::Seek as _;
+    let held = lock.try_clone().map_err(|error| error.to_string())?;
+    let (child, program) = spawn_captured(command, Stdio::from(held))?;
+    let _only_a_stop_reads_it = lock
+        .rewind()
+        .and_then(|()| lock.write_all(format!("{}\0{note}", child.id()).as_bytes()));
+    let never: CancelFlag = Arc::new(|| false);
+    run_child_captured_live(child, &program, None, &never, cap, None, None)
+}
+
+pub(crate) fn spawn_captured(
+    mut command: Command,
+    stdin: Stdio,
+) -> Result<(Child, String), String> {
     command
-        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // The group `kill_tree` signals: descendants inherit it, and killing the

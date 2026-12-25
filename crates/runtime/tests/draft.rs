@@ -245,6 +245,7 @@ fn line_endings_and_mode_are_what_they_were_after_a_save() -> TestResult {
     for (name, before, shown) in [
         ("crlf", "a\r\nb\r\n", "a\nb\n"),
         ("mixed", "a\r\nb\n", "a\r\nb\n"),
+        ("a doubled return", "a\r\r\nb\r\n", "a\r\r\nb\r\n"),
         ("no last newline", "a\nb", "a\nb"),
     ] {
         let desk = Desk::new(before.as_bytes())?;
@@ -491,6 +492,47 @@ fn an_edit_whose_answers_never_come_is_made_once() -> TestResult {
         assert_eq!(app.now.matches("limit").count(), 1, "{}", app.now);
         assert_eq!(App::open(&desk).now, app.now, "lost={lost}");
     }
+    Ok(())
+}
+
+/// Dies with a file that opens only once another app's replace of a whole folder is done, or with
+/// a save seen half way shown as a clash.
+#[test]
+fn a_file_opens_beside_a_long_change_and_never_sees_half_a_save() -> TestResult {
+    let desk = Desk::new(TEXT.as_bytes())?;
+    let lock = drafts_dir(&desk.home).with_extension("lock");
+    let asked = |ask: DraftAsk| {
+        let (home, root) = (desk.home.clone(), desk.root.clone());
+        let (seen, answered) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _gone = seen.send(answer(&home, &root, FILE, ask));
+        });
+        answered
+    };
+    let long = std::time::Duration::from_secs(10);
+    let held = yi_session::lock_file(&lock)?;
+    for ask in [DraftAsk::Open, DraftAsk::Peek] {
+        let seen = asked(ask).recv_timeout(long);
+        let seen = seen.map_err(|_| "a look waited for the lock")??;
+        assert_eq!(seen.text.as_deref(), Some(TEXT));
+    }
+    drop(held);
+    let mut app = App::open(&desk);
+    app.type_over("limit", "mine");
+    app.settle(&desk);
+    // The save has the lock, has written the file and has not dropped the draft.
+    let held = yi_session::lock_file(&lock)?;
+    desk.put(&app.now)?;
+    let looked = asked(DraftAsk::Open);
+    let early = looked.recv_timeout(std::time::Duration::from_millis(300));
+    assert!(
+        early.is_err(),
+        "answered in the middle of a save: {early:?}"
+    );
+    std::fs::remove_dir_all(drafts_dir(&desk.home))?;
+    drop(held);
+    let seen = looked.recv_timeout(long)??;
+    assert!(!seen.dirty && seen.text.as_deref() == Some(app.now.as_str()));
     Ok(())
 }
 

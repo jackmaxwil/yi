@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yi_types::debug::DebugLaunch;
+use yi_types::draft::hash;
+use yi_types::settle::{SettleResult, id_of};
 use yi_types::testing::{AcpTestsChanged, Bench, RunState, TestRun, TestState, TestsAsk, TestsOf};
 
 use crate::daemon::spawn_daemon_from;
@@ -268,6 +270,126 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
         .collect();
     assert_eq!(left, Vec::<String>::new(), "still running after Stop");
     assert_eq!(play.ran().lines().count(), 1, "{}", play.ran());
+    Ok(())
+}
+
+/// Dies with a result shown as of the text on screen after a replace, its undo, a version put
+/// back, a clash answered or main brought in changed it, or as edited once the text is back.
+#[test]
+fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> TestResult {
+    let dir = Scratch::new("yi-tests-old")?;
+    let play = Play::new(&dir, &["go"])?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let commit = |at: &Path| -> TestResult {
+        crate::acp_protocol::git_in(at, &["add", "."])?;
+        crate::acp_protocol::git_in(at, &[&who[..], &["commit", "-qm", "Work"]].concat())?;
+        Ok(())
+    };
+    crate::acp_protocol::git_in(&play.root, &["init", "-q", "-b", "main"])?;
+    commit(&play.root)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    let mut hand = App::beside(&app, &socket, &play.root)?;
+    let session = app.session.clone();
+    let mut hand = |method: &str, mut ask: Value| -> Result<Value, Box<dyn Error>> {
+        ask["sessionId"] = json!(session);
+        if method == "_yi/draft" || method == "_yi/settle" {
+            ask["path"] = json!(GO);
+        }
+        let said = hand.client.request(method, method, ask)?;
+        let result = said.get("result").cloned();
+        result.ok_or_else(|| said.to_string().into())
+    };
+    app.until(Bench::synced)?;
+    hand("_yi/draft", json!({"do": "open"}))?;
+    let lane = crate::settle_wire::lane(&play.root)?;
+    let file = lane.join(GO);
+    let was = std::fs::read_to_string(&file)?;
+    let run = |app: &mut App| -> TestResult {
+        app.press(TestsAsk::Run(TestsOf::All))?;
+        app.until(|bench| !bench.going())
+    };
+    let is = |app: &mut App, wanted: bool| {
+        app.until(|bench| {
+            let mut tests = bench.files().iter().flat_map(|file| &file.tests);
+            tests.all(|test| test.old == (wanted && test.state.finished()))
+        })
+    };
+    run(&mut app)?;
+    is(&mut app, false)?;
+
+    let edit = json!({"id": "one", "at": 0, "cut": 7, "put": "package  "});
+    let edits = json!([{"path": GO, "hash": hash(was.as_bytes()), "edits": [edit]}]);
+    let made = hand("_yi/edits", json!({"do": "apply", "files": edits}))?;
+    assert_ne!(std::fs::read_to_string(&file)?, was, "{made}");
+    is(&mut app, true)?;
+    hand("_yi/edits", json!({"do": "apply", "files": made["undo"]}))?;
+    assert_eq!(std::fs::read_to_string(&file)?, was);
+    is(&mut app, false)?;
+
+    // Not saved, as a version put back is, and then as it was again.
+    let mine = was.replacen("package", "// mine\npackage", 1);
+    let theirs = was.replacen("package", "// theirs\npackage", 1);
+    let whole = |over: &str, put: &str| {
+        json!({"do": "edit", "at": 0, "cut": over.len(), "put": put,
+            "over": hash(over.as_bytes()), "hash": hash(put.as_bytes())})
+    };
+    hand("_yi/draft", whole(&was, &mine))?;
+    is(&mut app, true)?;
+    hand("_yi/draft", whole(&mine, &was))?;
+    is(&mut app, false)?;
+
+    // One clash answered with what the run had there, then the next with what it did not.
+    for (side, text, old) in [("own", "", false), ("theirs", "", true)] {
+        hand("_yi/draft", whole(&was, &mine))?;
+        write(&file, &theirs)?;
+        is(&mut app, true)?;
+        let begun = hand("_yi/settle", json!({"do": "start"}))?;
+        let asked: SettleResult = serde_json::from_value(begun)?;
+        let mut ids = (asked.pieces.iter()).filter_map(|piece| id_of(&asked.pieces, piece));
+        let id = ids.next().ok_or("no clash")?;
+        let pick = json!({"do": "pick", "id": id, "side": side, "text": text});
+        let now = hand("_yi/settle", pick)?;
+        is(&mut app, old).map_err(|error| format!("{side}: {error}: {now}"))?;
+        hand("_yi/draft", json!({"do": "drop", "hash": now["hash"]}))?;
+        write(&file, &was)?;
+        is(&mut app, false)?;
+    }
+
+    // Main brought in, without a clash and then with one.
+    for n in 1..=2 {
+        let main = std::fs::read_to_string(play.root.join(GO))?;
+        write(&play.root.join(GO), &format!("// main {n}\n{main}"))?;
+        commit(&play.root)?;
+        if n == 2 {
+            let ours = std::fs::read_to_string(&file)?;
+            write(&file, &format!("// ours\n{ours}"))?;
+            commit(&lane)?;
+            run(&mut app)?;
+        }
+        is(&mut app, false)?;
+        let brought = hand("_yi/bring", json!({"do": "start"}))?;
+        let files = brought["files"].as_array().map_or(0, Vec::len);
+        assert_eq!(files, n - 1, "{brought}");
+        if n == 2 {
+            let begun = hand("_yi/settle", json!({"do": "start"}))?;
+            let asked: SettleResult = serde_json::from_value(begun)?;
+            for id in asked
+                .pieces
+                .iter()
+                .filter_map(|it| id_of(&asked.pieces, it))
+            {
+                hand(
+                    "_yi/settle",
+                    json!({"do": "pick", "id": id, "side": "theirs"}),
+                )?;
+            }
+        }
+        let brought = hand("_yi/bring", json!({"do": "finish"}))?;
+        let text = std::fs::read_to_string(&file)?;
+        assert!(text.starts_with(&format!("// main {n}\n")), "{brought}");
+        is(&mut app, true)?;
+    }
     Ok(())
 }
 

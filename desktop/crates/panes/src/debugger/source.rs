@@ -22,7 +22,7 @@ use super::rows::mark;
 
 pub mod plain;
 
-/// The frame every app shows, when it is in a file.
+/// The frame every app shows, when it is on a known line of a file.
 pub struct Stand<'a> {
     pub path: &'a str,
     pub line: u64,
@@ -33,9 +33,10 @@ pub fn stand(view: &DebugView) -> Option<Stand<'_>> {
     let state = &view.state;
     let paused = state.status == DebugStatus::Paused;
     let frame = state.frames.get(state.frame).filter(|_| paused)?;
+    let (path, line) = frame.place()?;
     Some(Stand {
-        path: frame.path.as_deref()?,
-        line: frame.line,
+        path,
+        line,
         function: &frame.name,
     })
 }

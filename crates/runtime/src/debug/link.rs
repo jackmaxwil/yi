@@ -8,10 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
-use yi_types::dap::{Message, RunInTerminal, parse};
+use yi_types::dap::{Message, parse};
 use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugRole};
 
 use super::launch::{Adapter, Plan, Refused, Speaks};
@@ -93,14 +92,20 @@ impl Process {
         } else {
             command.args(args);
         }
+        // Away from the project, whose own files an adapter in Python would import for its own.
         command
+            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .process_group(0);
         let mut child = command.spawn()?;
         let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        if let Some(stderr) = child.stderr.take() {
+            let said = inputs.clone();
+            thread::spawn(move || say_lines(stderr, run, &said));
+        }
         let mut process = Self {
             child,
             _guard: None,
@@ -127,55 +132,6 @@ impl Process {
         let stream = UnixStream::connect(at)?;
         let read = stream.try_clone()?;
         Ok(Conn::over(read, stream, conn, inputs.clone()))
-    }
-
-    /// Runs a program the adapter asked the client to run, in the adapter's own group so it ends
-    /// with it; its output comes back as [`Input::Said`].
-    pub(super) fn run(
-        &self,
-        ask: &RunInTerminal,
-        run: u32,
-        inputs: &SyncSender<Input>,
-    ) -> Result<u32, String> {
-        let (program, args) = ask.args.split_first().ok_or("no program was named")?;
-        let mut command = yi_tools::keyless_command(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if !ask.cwd.is_empty() {
-            command.current_dir(&ask.cwd);
-        }
-        for (name, value) in &ask.env {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        command.process_group(Pid::as_raw(self.group));
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("{program}: {error}"))?;
-        let pid = child.id();
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        if let (Some(out), Some(err)) = (out, err) {
-            let (said, inputs) = (inputs.clone(), inputs.clone());
-            thread::spawn(move || say_lines(out, run, &DebugRole::Output, &said));
-            thread::spawn(move || say_lines(err, run, &DebugRole::Error, &inputs));
-        }
-        thread::spawn(move || child.wait());
-        Ok(pid)
-    }
-
-    /// Lets an adapter that is attached to someone else's program let go of it before it is killed.
-    pub(super) fn leave(&mut self, grace: Duration) {
-        let until = Instant::now().checked_add(grace);
-        while matches!(self.child.try_wait(), Ok(None))
-            && until.is_some_and(|until| Instant::now() < until)
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -209,17 +165,18 @@ fn socket_at(home: &Path, run: u32) -> io::Result<PathBuf> {
     Ok(socket)
 }
 
+/// Reads the next line, one that never ends in pieces; false at the end.
+fn piece(reader: &mut impl BufRead, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    let read = reader.by_ref().take(8 << 10).read_until(b'\n', line);
+    read.is_ok_and(|read| read > 0)
+}
+
 /// Reads a server's output until it listens, then to its end, so it never blocks on a full pipe.
 fn listen(stdout: ChildStdout, (run, conn): (u32, u32), inputs: &SyncSender<Input>) {
     let mut reader = BufReader::new(stdout);
     let (mut line, mut said, mut up) = (Vec::new(), String::new(), false);
-    loop {
-        line.clear();
-        // Bounded, so one endless line is read in pieces and not held whole.
-        let read = reader.by_ref().take(8 << 10).read_until(b'\n', &mut line);
-        if !read.is_ok_and(|read| read > 0) {
-            break;
-        }
+    while piece(&mut reader, &mut line) {
         if up {
             continue;
         }
@@ -239,15 +196,52 @@ fn listen(stdout: ChildStdout, (run, conn): (u32, u32), inputs: &SyncSender<Inpu
     let _debugger_gone = inputs.send(Input::Ended { conn, why });
 }
 
-fn say_lines(pipe: impl Read, run: u32, role: &DebugRole, inputs: &SyncSender<Input>) {
-    for line in BufReader::new(pipe).split(b'\n') {
-        let Ok(line) = line else { return };
-        let text = String::from_utf8_lossy(&line).into_owned();
-        let role = role.clone();
+/// What an adapter writes beside its messages, which is how one that dies at once says why.
+fn say_lines(pipe: impl Read, run: u32, inputs: &SyncSender<Input>) {
+    let (mut reader, mut line) = (BufReader::new(pipe), Vec::new());
+    while piece(&mut reader, &mut line) {
+        let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+        let role = DebugRole::Error;
         if inputs.send(Input::Said { run, role, text }).is_err() {
             return;
         }
     }
+}
+
+/// One word `ps` has of a program, unless there is no such program.
+fn told(what: &str, pid: u32) -> Option<String> {
+    let mut ps = yi_tools::keyless_command("ps");
+    ps.args(["-o", what, "-p", &pid.to_string()]);
+    let said = String::from_utf8(ps.output().ok()?.stdout).ok()?;
+    (!said.trim().is_empty()).then_some(said)
+}
+
+/// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
+pub(super) fn started(pid: u32) -> Option<u64> {
+    let now = yi_session::now_ms();
+    let age = seconds(&told("etime=", pid)?)?;
+    Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
+}
+
+/// The file the program `pid` was loaded from, when the system names it whole.
+pub(super) fn loaded(pid: u32) -> Option<std::fs::Metadata> {
+    let named = || {
+        let path = told("comm=", pid)?;
+        let path = Path::new(path.trim_end_matches('\n'));
+        path.is_absolute().then(|| path.metadata().ok())?
+    };
+    let linked = std::fs::metadata(format!("/proc/{pid}/exe"));
+    linked.ok().or_else(named)
+}
+
+/// `[[days-]hours:]minutes:seconds`.
+fn seconds(age: &str) -> Option<u64> {
+    let (days, clock) = age.trim().split_once('-').unwrap_or(("0", age.trim()));
+    let clock = clock.split(':').try_fold(0_u64, |held, part| {
+        held.checked_mul(60)?.checked_add(part.parse().ok()?)
+    });
+    let days: u64 = days.parse().ok()?;
+    days.checked_mul(86_400)?.checked_add(clock?)
 }
 
 /// One session's messages with the adapter: its own stdio, or one connection to a server.
@@ -294,5 +288,21 @@ impl Conn {
             }
         });
         Self { writer }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Dies with a program that runs for days taken for a new one.
+    #[test]
+    fn an_age_is_read_with_its_hours_and_its_days() {
+        for (age, seconds) in [
+            ("00:07\n", Some(7)),
+            (" 01:02:03", Some(3_723)),
+            ("10-00:00:01", Some(864_001)),
+            ("-", None),
+        ] {
+            assert_eq!(super::seconds(age), seconds, "{age:?}");
+        }
     }
 }

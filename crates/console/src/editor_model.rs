@@ -73,6 +73,12 @@ pub struct Editor {
     pub debug: crate::app::FileMarks,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
+    /// Its timeline, shown in place of the text while it is open.
+    pub past: Option<Box<crate::past_view::PastPane>>,
+    /// A line, from 1, and who wrote it, until the text or the cursor moves.
+    pub wrote: Option<(usize, String)>,
+    /// The timeline row that wrote it.
+    pub(crate) wrote_row: Option<String>,
     pub signs: Signs,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
@@ -92,11 +98,19 @@ pub struct Editor {
     pub workdir: String,
 }
 
+/// Edits one text takes back; the text area's own bound is 50.
+const UNDO: usize = 1_000;
+
+/// `source` with `\n` line ends, a final one being a last empty row, and no edit to take back.
+pub(crate) fn area(source: &str) -> tui_textarea::TextArea<'static> {
+    let mut text = tui_textarea::TextArea::from(source.split('\n'));
+    text.set_cursor_line_style(ratatui::style::Style::default());
+    text.set_max_histories(UNDO);
+    text
+}
+
 impl Editor {
-    /// `source` with `\n` line ends, a final one being a last empty row.
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
-        let mut text = tui_textarea::TextArea::from(source.split('\n'));
-        text.set_cursor_line_style(ratatui::style::Style::default());
         Self {
             path: path.to_owned(),
             real: std::fs::canonicalize(path).map_or_else(
@@ -104,8 +118,11 @@ impl Editor {
                 |real| real.to_string_lossy().into_owned(),
             ),
             debug: Default::default(),
-            text: Box::new(text),
+            text: Box::new(area(source)),
             draft: Draft::new(),
+            past: None,
+            wrote: None,
+            wrote_row: None,
             signs: Signs::default(),
             found: None,
             room: ratatui::layout::Rect::default(),
@@ -194,7 +211,7 @@ impl Editor {
 
     /// Where the signs on screen are, each by its test's place among the file's.
     pub(crate) fn signs_drawn(&self) -> Vec<(ratatui::layout::Rect, usize)> {
-        if self.draft.compare.is_some() {
+        if self.draft.text_hidden() || self.past.is_some() {
             return Vec::new();
         }
         let room = self.room;
@@ -212,7 +229,8 @@ impl Editor {
         shown.collect()
     }
 
-    /// The columns before the text: a test's sign in a file with tests, then the line's number.
+    /// The columns before the text: a test's sign in a file with tests, its number, the debugger's
+    /// mark in a file that has one, and the bar of a line that is not saved.
     pub fn gutter(&self) -> usize {
         let signs = if self.signs.any() { 2 } else { 0 };
         self.numbers().saturating_add(signs)
@@ -226,6 +244,7 @@ impl Editor {
             .to_string()
             .len()
             .saturating_add(1)
+            .saturating_add(usize::from(!self.debug.is_empty()))
     }
 }
 
@@ -273,6 +292,7 @@ mod tests {
         editor.next_ask(now + Duration::from_secs(1));
         assert_eq!(signs(&mut editor), at(&[("été", 2)]));
     }
+
     /// Dies with a sign still green over words that were typed after its test ran.
     #[test]
     fn a_sign_is_of_an_earlier_text_from_the_first_unsaved_key() {

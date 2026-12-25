@@ -2,6 +2,7 @@
 //! and clicks, and the program is the recording of a real `debugpy` run on the server.
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::console_drive::run_console;
 use crate::daemon::spawn_daemon;
@@ -103,7 +104,7 @@ fn a_program_is_stopped_read_and_stepped_from_the_console() -> TestResult {
     let notice = "[… 100 of 104 values (100 at a time)";
     assert!(shows(&cut, notice), "{cut:#?}");
     let stepped = rows(&frames, "stepped")?;
-    assert!(shows(&stepped, "7▸    return left"), "{stepped:#?}");
+    assert!(shows(&stepped, "7▸     return left"), "{stepped:#?}");
     assert!(shows(&stepped, "left  3  int"), "{stepped:#?}");
     let stopped = rows(&frames, "stopped")?;
     assert!(shows(&stopped, "take.py  stopped"), "{stopped:#?}");
@@ -140,5 +141,44 @@ fn a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it() -> TestResu
     assert!(shows(&off, row), "{off:#?}");
     let gone = rows(&frames, "gone")?;
     assert!(shows(&gone, " 5     left = "), "{gone:#?}");
+    Ok(())
+}
+
+/// Dies with a sign beside a file's lines hiding another: a breakpoint and the bar of a line not
+/// saved stand together, under who wrote it and under a change made meanwhile.
+#[test]
+fn the_signs_beside_a_file_hide_none_of_each_other() -> TestResult {
+    let dir = Scratch::new("yi-console-signs")?;
+    let (file, typed) = (dir.join("repo/take.py"), dir.join("frames/snap-typed.txt"));
+    let script = "mouse down 105 8\nmouse up 105 8\n\
+         wait-frame 8000  5●\n\
+         key down\nkey down\nkey down\nkey down\n\
+         key end\ntype  # é\n\
+         wait-frame 8000  5●▎\n\
+         key up\nkey alt-l\n\
+         wait-frame 8000 │ line 4 \n\
+         snap typed\n\
+         wait-frame 20000 changed on disk while you were typing\n\
+         snap signs";
+    let frames = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !typed.is_file() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let was = std::fs::read_to_string(&file)?;
+            std::fs::write(&file, was.replace("now", "then"))
+        });
+        drive(&dir, script)
+    })?;
+    for (snap, also) in [
+        ("typed", "│ line 4 "),
+        ("signs", "changed on disk while you were typing"),
+    ] {
+        let signs = rows(&frames, snap)?;
+        for sign in ["5●▎", also] {
+            assert!(shows(&signs, sign), "{sign}: {signs:#?}");
+        }
+    }
     Ok(())
 }

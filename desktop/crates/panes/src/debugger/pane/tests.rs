@@ -22,7 +22,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::session::{Control, asks};
 use super::{DEF, scenes};
-use crate::debugger::{desc, rows};
+use crate::debugger::{desc, rows, source};
 use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -167,6 +167,11 @@ fn tell(rt: &mut Window, change: impl Fn(&mut DebugState)) {
     settle(rt, 12, 1.0 / 60.0);
 }
 
+/// How far down the pane the part keyed `end` is drawn.
+fn down(rt: &Window, end: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    Ok(find(rt, &format!("{PANE}.{end}"))?.rect[1])
+}
+
 /// Types into the field `name` of the pane, and Return.
 fn typed(rt: &mut Window, name: &str, text: &str) -> Check {
     tap(rt, &format!("{PANE}.{name}.input"))?;
@@ -197,7 +202,7 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.stack.row.frame:3"))?,
-        "#3 axum::serve library"
+        "#3 axum::serve no source"
     );
     assert_eq!(
         words(
@@ -597,6 +602,117 @@ fn a_narrow_pane_holds_every_part_in_one_column_that_scrolls() -> Check {
     );
     tap(&mut rt, &format!("{PANE}.control.step-in"))?;
     assert_eq!(asked(&sent), [DebugAsk::Into]);
+    Ok(())
+}
+
+/// Dies with a phone's user scrolling past every thread to see one value.
+#[test]
+fn on_a_phone_the_values_follow_the_source_and_the_threads_come_last() -> Check {
+    let (rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let parts = ["variables", "stack", "watch", "breakpoints", "threads"];
+    let mut last = down(&rt, "source.code")?;
+    for part in parts {
+        let at = down(&rt, &format!("{part}.section"))?;
+        assert!(at > last, "{part} at {at} is not under {last}");
+        last = at;
+    }
+    Ok(())
+}
+
+/// Dies with a large empty space under an opened row, or its detail cut.
+#[test]
+fn a_list_is_as_tall_as_its_rows_and_what_is_open_under_one() -> Check {
+    for (name, size, next) in [
+        ("debugger/mockup", (1_400.0, 1_400.0), "watch"),
+        ("debugger/mockup-phone", (402.0, 874.0), "stack"),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        // The list springs to its height.
+        settle(&mut rt, 60, 1.0 / 60.0);
+        let rows = find(&rt, &format!("{PANE}.variables.stack"))?.rect;
+        let [_, y, _, h] = find(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?.rect;
+        let under = find(&rt, &format!("{PANE}.{next}.section"))?.rect[1];
+        assert!(
+            h > 40.0 && y + h <= under,
+            "{name}: {h} at {y}, {next} at {under}"
+        );
+        let empty = under - (rows[1] + rows[3]);
+        assert!(
+            (0.0..12.0).contains(&empty),
+            "{name}: {empty} empty over {next}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a breakpoint no program can stop at saying nothing until its row is opened, or
+/// nothing at all while no program runs.
+#[test]
+fn a_row_says_why_a_breakpoint_is_not_set() -> Check {
+    let (mut rt, _) = sized("debugger/mockup", (1_400.0, 1_400.0))?;
+    tell(&mut rt, |state| {
+        state.status = DebugStatus::Exited;
+        if let Some(mark) = state.breakpoints.iter_mut().find(|mark| mark.line == 14) {
+            (mark.hits, mark.condition) = (0, Some("n > 3".to_owned()));
+            mark.unbound = Some("no code on line 14".to_owned());
+        }
+    });
+    let shown = rt.state.hub.try_borrow()?;
+    let held = shown.model.wire.debugs.get(&scenes::thread());
+    let marks = rows::breakpoints(&held.ok_or("no debugger")?.view);
+    let id = "bp:src/middleware/rate_limit.rs:14";
+    let row = marks.find(&yd_core::ids::RowId::new(id));
+    let says = row.and_then(|row| row.words("says"));
+    assert_eq!(says, Some("when n > 3 · no code on line 14"));
+    Ok(())
+}
+
+/// Dies with an arrow on a line of a file that may be newer than the program, or no word of why
+/// there is none, on the Mac and on a phone.
+#[test]
+fn a_frame_with_no_known_line_draws_no_arrow_and_says_why_once() -> Check {
+    let why = "its file may be newer than the program; build or start it again";
+    for (name, size) in [
+        ("debugger/mockup", (1_400.0, 1_400.0)),
+        ("debugger/mockup-phone", (402.0, 1_400.0)),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        tell(&mut rt, |state| {
+            state.rev += 1;
+            for frame in state.frames.iter_mut().take(2) {
+                (frame.line, frame.unbound) = (0, Some(why.to_owned()));
+            }
+        });
+        settle(&mut rt, 60, 1.0 / 60.0);
+        assert_eq!(
+            stacked(&rt, &format!("{PANE}.source.state"))?,
+            format!("No known line in rate_limit.rs {why}"),
+            "{name}"
+        );
+        assert!(find(&rt, &format!("{PANE}.source.code")).is_err(), "{name}");
+        let row = words(&rt, &format!("{PANE}.stack.row.frame:0"))?;
+        assert!(row.ends_with(" rate_limit.rs"), "{name}: {row}");
+        let shown = rt.state.hub.try_borrow()?;
+        let held = shown.model.wire.debugs.get(&scenes::thread());
+        let view = &held.ok_or("no debugger")?.view;
+        let path = view
+            .state
+            .frames
+            .first()
+            .and_then(|frame| frame.path.as_deref());
+        assert_eq!(source::stopped(view, path.ok_or("no path")?), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_running_program_is_attached_to_from_the_pane() -> Check {
+    let (mut rt, sent) = scene("debugger/not-started")?;
+    tap(&mut rt, &format!("{PANE}.source.state.attach"))?;
+    settle(&mut rt, 12, 1.0 / 60.0);
+    press(&mut rt, Key::Text("4821".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(asked(&sent), [DebugAsk::Attach { pid: 4821 }]);
     Ok(())
 }
 

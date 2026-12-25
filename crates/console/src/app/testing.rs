@@ -13,6 +13,7 @@ use yi_types::testing::{
     AcpTestsChanged, BUSY, Bench, TESTS_METHOD, TestPlace, TestsAsk, TestsOf, refusal,
 };
 
+use super::editor::Show;
 use super::{App, Outbound, RequestKind};
 use crate::debugger::Debugger;
 use crate::layout::PaneId;
@@ -263,7 +264,8 @@ impl App {
             return self.note("nothing says which file this is in");
         };
         let path = Path::new(root).join(&place.path).display().to_string();
-        if let Err(why) = self.show_file(&path, root.to_owned(), Some(place.line), false) {
+        if let Err(why) = self.show_file(&path, root.to_owned(), Some(place.line), Show::default())
+        {
             self.note(&why);
         }
     }

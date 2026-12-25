@@ -825,18 +825,7 @@ impl Supervisor {
 
     fn handle_worker_closed(&mut self, root: String) {
         let gone = self.end_worker(&root);
-        let dead: Vec<u64> = self
-            .requests
-            .iter()
-            .filter(|(_, request)| request.root == root)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in dead {
-            if let Some(request) = self.requests.remove(&id) {
-                let exited = error_frame(request.original, -32603, "worker exited");
-                self.send_client(request.client, exited);
-            }
-        }
+        self.answer_open(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
         self.tell_crashed(&root, gone);
@@ -998,7 +987,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
     })
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
     use yi_runtime::post::Waiting;
@@ -1042,7 +1031,7 @@ mod tests {
     }
 
     /// A supervisor with no worker, its pinned and unpinned `/repo` rows mid-turn for client 7.
-    pub(super) fn supervisor_with_rows() -> Supervisor {
+    pub(crate) fn supervisor_with_rows() -> Supervisor {
         let (ledger, _stored) = std::sync::mpsc::channel();
         let (input, _inputs) = mpsc::unbounded_channel();
         let mut supervisor = Supervisor {
@@ -1224,7 +1213,12 @@ mod tests {
         Ok((frame, bare.ok_or("no bare idle")?.to_string()))
     }
 
-    fn ask(supervisor: &mut Supervisor, at: u64, turns: Option<bool>, schema: Option<&str>) {
+    pub(crate) fn ask(
+        supervisor: &mut Supervisor,
+        at: u64,
+        turns: Option<bool>,
+        schema: Option<&str>,
+    ) {
         let request = ClientRequest {
             client: 7,
             original: json!(format!("r{at}")),

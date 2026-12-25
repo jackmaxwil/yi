@@ -10,6 +10,13 @@ use yi_types::acp_method::{
 };
 use yi_types::debug::{AcpDebugChanged, DebugParams};
 use yi_types::draft::{DraftParams, DraftResult};
+use yi_types::edits::{EditsParams, EditsResult};
+use yi_types::history::{HistoryParams, HistoryResult, HistoryRow};
+use yi_types::lane::{MergeParams, MergeResult};
+use yi_types::search::{SearchParams, SearchResult};
+use yi_types::settle::{
+    BringParams, BringResult, SettleAsk, SettleParams, SettleResult, WHOLE, left, place, text_of,
+};
 use yi_types::testing::{AcpTestsChanged, TestsParams};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -29,9 +36,13 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 13] = [
+    let typed: [(&str, Through); 17] = [
         ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
+        ("settle-v1.jsonl", through::<SettleResult>),
+        ("bring-v1.jsonl", through::<BringResult>),
+        ("search-v1.jsonl", through::<SearchResult>),
+        ("edits-v1.jsonl", through::<EditsResult>),
         ("../tests/tests-v1.jsonl", through::<AcpTestsChanged>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
@@ -45,7 +56,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 57);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 75);
     Ok(())
 }
 
@@ -127,6 +138,132 @@ fn a_recorded_debug_request_is_what_its_params_type_writes() -> Result<(), Box<d
     }
     // Every ask there is: a new one is recorded here too.
     assert_eq!(asked.len(), 20, "{asked:?}");
+    Ok(())
+}
+
+/// Dies with a settle or bring ask renamed, a clash's texts or id moved, or a refused merge that no
+/// longer names its files: an app of one version settles on a host of another by these.
+#[test]
+fn a_recorded_settle_and_merge_read_as_they_were_written() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let frames = |name: &str| -> Result<Vec<Value>, Box<dyn Error>> {
+        let text = std::fs::read_to_string(dir.join(name))?;
+        Ok(text
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?)
+    };
+    let settle = frames("settle-v1.jsonl")?;
+    for params in settle.iter().filter_map(|frame| frame.get("params")) {
+        let typed: SettleParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+    }
+    // An answer names a clash of the pieces before it, unless they moved on.
+    let mut pieces = Vec::new();
+    for frame in &settle {
+        if let Some(result) = frame.get("result") {
+            pieces = serde_json::from_value::<SettleResult>(result.clone())?.pieces;
+        } else if let SettleAsk::Pick { id, .. } =
+            serde_json::from_value::<SettleParams>(frame["params"].clone())?.ask
+        {
+            let named = id == WHOLE || frame["id"] == "gone";
+            assert!(named || place(&pieces, &id).is_some(), "{id}");
+        }
+    }
+    let mut open = Vec::new();
+    for result in settle.iter().filter_map(|frame| frame.get("result")) {
+        let result: SettleResult = serde_json::from_value(result.clone())?;
+        open.push(left(&result.pieces));
+        if !result.pieces.is_empty() {
+            let text = text_of(&result.pieces);
+            assert_eq!(yi_types::draft::hash(text.as_bytes()), result.hash);
+        }
+    }
+    assert_eq!(open, [2, 1, 0, 0, 0, 0, 2, 1, 0]);
+    for params in frames("bring-v1.jsonl")?
+        .iter()
+        .filter_map(|f| f.get("params"))
+    {
+        let typed: BringParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+    }
+    let merge = frames("merge-v1.jsonl")?;
+    for params in merge.iter().filter_map(|frame| frame.get("params")) {
+        let typed: MergeParams = serde_json::from_value(params.clone())?;
+        let mut typed = serde_json::to_value(typed)?;
+        typed["sessionId"] = params["sessionId"].clone();
+        assert_eq!(&typed, params);
+    }
+    let results = merge.iter().filter_map(|frame| frame.get("result"));
+    let results = results.map(|result| {
+        let typed: MergeResult = serde_json::from_value(result.clone())?;
+        assert_eq!(&serde_json::to_value(&typed)?, result);
+        Ok(typed)
+    });
+    let results: Vec<MergeResult> = results.collect::<Result<_, serde_json::Error>>()?;
+    assert_eq!(results[0].clashes, ["src/limit.rs"]);
+    assert!(results[1].said.is_some() && results[2].running);
+    Ok(())
+}
+
+/// Dies with a `_yi/history` ask renamed, or a row losing a key a newer host sent: an app of one
+/// version lists the past a host of another recorded.
+#[test]
+fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    for line in std::fs::read_to_string(dir.join("history-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        if let Some(params) = frame.get("params") {
+            let typed: HistoryParams = serde_json::from_value(params.clone())?;
+            assert_eq!(&serde_json::to_value(typed)?, params);
+            asks = asks.saturating_add(1);
+        }
+        if let Some(rows) = frame["result"].get("rows").and_then(Value::as_array) {
+            for row in rows {
+                let mut newer = row.clone();
+                newer["kind"] = Value::from("teleport");
+                newer["zzNewer"] = serde_json::json!([1.5, null]);
+                assert_eq!(through::<HistoryRow>(row)?["kind"], row["kind"]);
+                let read: HistoryRow = serde_json::from_value(newer.clone())?;
+                assert_eq!(serde_json::to_value(read)?, newer);
+            }
+        }
+    }
+    let typed: [(&str, Through); 2] = [
+        ("history-v1.jsonl", through::<HistoryResult>),
+        ("why-v2.jsonl", through::<AcpWhyResult>),
+    ];
+    assert_eq!((asks, checked(&dir, typed.into_iter())?), (10, 11));
+    Ok(())
+}
+
+/// Dies with a search field or an edit's key renamed: the apps write these requests.
+#[test]
+fn a_recorded_search_or_edits_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>>
+{
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let typed: [(&str, Through); 2] = [
+        ("search-v1.jsonl", |params| {
+            let typed: SearchParams = serde_json::from_value(params.clone())?;
+            Ok(serde_json::to_value(typed)?)
+        }),
+        ("edits-v1.jsonl", |params| {
+            let typed: EditsParams = serde_json::from_value(params.clone())?;
+            Ok(serde_json::to_value(typed)?)
+        }),
+    ];
+    let mut asks = 0_usize;
+    for (name, through) in typed {
+        for line in std::fs::read_to_string(dir.join(name))?.lines() {
+            let frame: Value = serde_json::from_str(line)?;
+            if let Some(params) = frame.get("params") {
+                assert_eq!(&through(params)?, params);
+                asks = asks.saturating_add(1);
+            }
+        }
+    }
+    assert_eq!(asks, 7);
     Ok(())
 }
 

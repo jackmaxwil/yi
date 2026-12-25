@@ -1,12 +1,13 @@
 ---
 issue: Closes #3208
-growth: +5356 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
-raise: crate acp +66
-raise: crate console +1302
-raise: crate runtime +3183
-raise: crate types +805
-raise: comments +219
-raise: tests +1766
+growth: +6516 the debugger as one part of the host: its process and connections (`runtime/src/debug/link.rs`), its session with threads, frames, variables, watches and output, which debugger runs a file and what is built first, the project's breakpoints that follow a draft, the page the model reads, the shapes and rules every app shares (`yi_types::debug`, `yi_types::dap`), and the console's pane with its keys and gutter; weighed for deletion: Desktop's own client and its shared feed (deleted, 2,300 lines under `desktop`), a debugger in each app (refused: it dies with the app), an adapter Yi installs (refused: a second Python and a Node program to keep current), and a tool that steps for the model (refused: the model reads and the person moves)
+raise: crate acp +55
+raise: crate console +1599
+raise: crate runtime +3755
+raise: crate tools +165
+raise: crate types +942
+raise: comments +303
+raise: tests +3295
 cut: desktop/crates/core/src/feed.rs | pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]); | a phone asks the host for the debugger itself; it is no longer a copy of the Mac app's rows
 cut: desktop/crates/panes/src/debugger/desc.rs | fact(row, "Changed at", "changed_at"), | where a value last changed came from the same lldb stop, which is gone
 cut: desktop/crates/panes/src/debugger/pane.rs | row_command(desc::STOP_WHEN_CHANGES, "Stop When It Changes", VARIABLES), | only lldb could stop when a value changed, and every app drives every debugger alike
@@ -34,14 +35,16 @@ cut: none desktop/crates/sources/src/dap/client/tests.rs
 cut: none desktop/crates/ui/src/code/view.rs
 decision: the debugger is part of `yi-runtime`, one a session, started only when a person debugs and shown alike by the console, the Mac, the iPhone and the iPad through `_yi/debug`; Desktop's private debugger and its shared feed leave, and design §1.2 keeps only resident LSP servers out of the core | the owner, 2026-12-24, of the IDE plan's stage 2, and "yi tui desktop and ios mobile must have parity": a debugger inside one app dies with it, and a phone could only watch it | delete `_yi/debug`, `runtime/src/debug`, `acp/src/debug.rs` and the console's debugger pane, and give Desktop its client back from this change's parent
 decision: a debug adapter is found, never installed: `debugpy` in the project's own Python, `js-debug` in `~/.yi/debug/js-debug`, `lldb-dap` or `gdb` from the system, and a missing one is answered with its install command | the plan, 4.8: nothing installs itself; an adapter Yi pinned would be a second Python and a Node program to keep current | add a `yi plugin` row for the adapter and look there first
-ledger=: debugger | 17.1, 17.4, 17.5 | core | H | L | `_yi/debug` runs one debugger a session in the worker and every app shows it: Rust, C and C++ through `lldb-dap` or `gdb`, Python through the project's own `debugpy`, JavaScript and TypeScript through `js-debug`; breakpoints with conditions and log text are the project's, kept in `~/.yi/breakpoints` and following their line as a draft is typed; a missing adapter shows its install command and a file that does not build its compiler's errors; the adapter and the program end with the session or the worker, and no timer ends a run; the model reads the paused program at `debug://` and cannot move it (`debug_wire::two_apps_hold_one_paused_program_in_step`, `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`, `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`, `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`, T2; `debug::python_runs_under_debugpy_from_the_projects_own_environment`, `debug::javascript_runs_in_the_session_js_debug_asks_for`, `debugger::pane::tests::the_paused_stop_shows_its_header_lists_console_and_the_rule`, T0)
+ledger=: debugger | 17.1, 17.4, 17.5 | core | H | L | `_yi/debug` runs one debugger a session in the worker and every app shows it: Rust, C and C++ through `lldb-dap` or `gdb`, Python through the project's own `debugpy`, JavaScript and TypeScript through `js-debug`; breakpoints with conditions and log text are the project's, kept in `~/.yi/breakpoints` and found again by their line's text however a file is edited; a missing adapter shows its install command and a file that does not build its compiler's errors; an end asks the adapter and then ends the program it started with the children in its group, never one attached to; no timer ends a run; the model reads at `debug://` what a person's app has fetched, secrets hidden, and cannot fetch more or move the program (`debug_wire::two_apps_hold_one_paused_program_in_step`, `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`, `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`, `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`, T2; `debug::python_runs_under_debugpy_from_the_projects_own_environment`, `debug::javascript_runs_in_the_session_js_debug_asks_for`, `debugger::pane::tests::the_paused_stop_shows_its_header_lists_console_and_the_rule`, T0)
 ledger~: desktop app | on a paired phone, Language servers and Debugger open and show the rows Desktop on the host shows | on a paired phone, Language servers opens and shows the rows Desktop on the host shows
 ---
 The debugger moved from the Mac app to the host, so the terminal, the Mac, the iPhone and the
 iPad all start, pause and step the same program, and one app can close while another carries on.
 It now debugs Python and JavaScript or TypeScript beside Rust, C and C++. Breakpoints belong to
-the project: they survive a restart, follow their line while the file is typed in, and can carry
-a condition or print a text without stopping. In the terminal ⌥d opens the debugger, F5 starts
+the project: they survive a restart, follow their line however the file is edited, say so when
+that line cannot be found or the file is newer than the program, and can carry a condition or print a text without stopping.
+While a timeline or a file's clashes cover its text, no breakpoint can be set there. In the terminal ⌥d opens the debugger, F5 starts
 and continues, F9 sets a breakpoint. A debugger that is not installed shows the command that
-installs it. Yi can read a paused program at `debug://` and still cannot move it. The two Mac
-buttons that stopped a program when a value changed are gone.
+installs it. Yi can read at `debug://` what your debugger shows and still cannot move the program.
+A debugged program runs with your own rights, outside the chat's sandbox, as the terminal pane
+does. The two Mac buttons that stopped a program when a value changed are gone.

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -227,14 +228,27 @@ impl DebugStatus {
             Self::Building | Self::Starting | Self::Running | Self::Paused
         )
     }
+
+    /// Whether `ask` can move a program that stands so; any other ask can always be made.
+    #[must_use]
+    pub fn takes(&self, ask: &DebugAsk) -> bool {
+        match ask {
+            DebugAsk::Continue | DebugAsk::Over | DebugAsk::Into | DebugAsk::Out => {
+                *self == Self::Paused
+            }
+            DebugAsk::Pause => *self == Self::Running,
+            DebugAsk::Restart => !matches!(self, Self::Idle | Self::Building),
+            DebugAsk::Stop => self.live(),
+            _ => true,
+        }
+    }
 }
 
 /// The debugger as every app shows it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugState {
-    /// When this debugger began, in milliseconds since 1970: a client that sees a later one
-    /// starts over, since its session was loaded again.
+    /// Counts the debuggers this host began, so a client told of a later one starts over.
     pub began: u64,
     /// Counts up with each change, so a client keeps the newer of two that crossed.
     pub rev: u64,
@@ -302,7 +316,19 @@ pub struct DebugFrame {
     /// The whole path; absent for a frame with no source on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// 0 when `unbound` says why there is none.
     pub line: u64,
+    /// Why no line of the file as it is now is known to be this frame's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbound: Option<String>,
+}
+
+impl DebugFrame {
+    /// The file and the line to show it at, when both are known.
+    pub fn place(&self) -> Option<(&str, u64)> {
+        let path = self.path.as_deref()?;
+        self.unbound.is_none().then_some((path, self.line))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,12 +365,16 @@ pub struct DebugWatch {
     pub was: Option<String>,
 }
 
-/// One breakpoint, on the wire by whole path and on disk under the project's folder.
+/// One breakpoint: on the wire by whole path, on the line its text is on now; on disk by its path
+/// under the project's folder, on the line it had in `text`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Breakpoint {
     pub path: String,
     pub line: u64,
+    /// On disk alone: which of [`StoredBreakpoints::texts`] its line counts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     /// Stops only where this holds, in the program's own language.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
@@ -396,6 +426,9 @@ pub enum DebugRole {
 pub struct StoredBreakpoints {
     pub project: String,
     pub breakpoints: Vec<Breakpoint>,
+    /// Each text a breakpoint was set in, by its hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -407,26 +440,6 @@ pub fn breakpoints_file(home: &Path, project: &Path) -> PathBuf {
     home.join(".yi/breakpoints").join(format!("{name}.json"))
 }
 
-/// Where `line`, counted from 1, went when `was` became `now`: a line the change did not touch
-/// moves with its text, and one inside it stays as near as the new text allows.
-#[must_use]
-pub fn follow(was: &str, now: &str, line: u64) -> u64 {
-    let (old, new): (Vec<&str>, Vec<&str>) = (was.split('\n').collect(), now.split('\n').collect());
-    let at = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
-    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let room = old.len().min(new.len()).saturating_sub(head);
-    let ends = old.iter().rev().zip(new.iter().rev()).take(room);
-    let tail = ends.take_while(|(a, b)| a == b).count();
-    let to = if at < head {
-        at
-    } else if at >= old.len().saturating_sub(tail) {
-        at.saturating_add(new.len()).saturating_sub(old.len())
-    } else {
-        at.min(new.len().saturating_sub(tail).saturating_sub(1).max(head))
-    };
-    u64::try_from(to).unwrap_or(line).saturating_add(1)
-}
-
 /// The debugger as one client holds it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DebugView {
@@ -435,7 +448,17 @@ pub struct DebugView {
 }
 
 impl DebugView {
-    /// Takes an answer or a notice, whichever order they came in.
+    /// Takes the answer to an ask, which is how the host's one debugger stands: another one than
+    /// this shows took its place, and its count may have begun again with the host.
+    pub fn answered(&mut self, changed: AcpDebugChanged) {
+        let began = changed.state.as_ref().map(|state| state.began);
+        if began.is_some_and(|began| began != self.state.began) {
+            *self = Self::default();
+        }
+        self.take(changed);
+    }
+
+    /// Takes a notice, or an answer it crossed.
     pub fn take(&mut self, changed: AcpDebugChanged) {
         if let Some(state) = changed.state {
             if state.began < self.state.began {
@@ -490,6 +513,118 @@ impl DebugView {
             .breakpoints
             .iter()
             .find(|mark| mark.path == path && mark.line == line)
+    }
+}
+
+/// What an ask of a person came to whose answer the lost connection took along.
+pub const UNSURE: &str =
+    "The connection dropped before the answer came, so this may or may not have been done.";
+
+/// How long an app waits for the answer to a look before it asks again.
+pub const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+/// One session's debugger as an app holds it: the host tells of every change once it answered a
+/// look. The times are counted from any one moment.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DebugHeld {
+    pub view: DebugView,
+    /// Why the last ask was refused, until one is answered.
+    pub refused: Option<String>,
+    /// The host has no debugger: [`Self::refused`] says to update it.
+    pub older: bool,
+    /// [`Self::refused`] is about what a person asked, so a look that is answered leaves it.
+    theirs: bool,
+    look: Look,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Look {
+    #[default]
+    Never,
+    /// Asked at this time, with no answer yet.
+    Asked(Duration),
+    Answered,
+}
+
+impl DebugHeld {
+    /// Whether a look goes out now: none did, or the last has had no answer for [`LOOK_AGAIN`].
+    pub fn look(&mut self, now: Duration) -> bool {
+        let due = match self.look {
+            Look::Never => true,
+            Look::Asked(at) => !self.older && now.saturating_sub(at) >= LOOK_AGAIN,
+            Look::Answered => false,
+        };
+        if due && self.asked() {
+            let why = || "Yi did not answer; asking again".to_owned();
+            self.refused.get_or_insert_with(why);
+        }
+        if due {
+            self.look = Look::Asked(now);
+        }
+        due
+    }
+
+    /// Whether a look went out since the host last changed.
+    #[must_use]
+    pub fn asked(&self) -> bool {
+        self.look != Look::Never
+    }
+
+    /// The host may stand otherwise by now: its worker was replaced, or the link came back.
+    pub fn forget(&mut self) {
+        (self.look, self.older) = (Look::Never, false);
+    }
+
+    /// Takes why an ask came to nothing; `look` when it was a look.
+    pub fn refuse(&mut self, look: bool, why: String) {
+        if self.older || !(look && self.theirs) {
+            (self.refused, self.theirs) = (Some(why), !look);
+        }
+    }
+
+    /// Takes an answer, however late; `look` when it was a look's.
+    pub fn answered(&mut self, look: bool, changed: AcpDebugChanged) {
+        if look {
+            self.look = Look::Answered;
+        }
+        if !(look && self.theirs) {
+            (self.refused, self.theirs) = (None, false);
+        }
+        self.older = false;
+        self.view.answered(changed);
+    }
+}
+
+/// What a line typed in a debugger's pane is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DebugField {
+    /// What to run, or `attach PID`.
+    Start,
+    Eval,
+    /// A new watch, or the one with this number.
+    Watch(Option<u64>),
+    Condition(Breakpoint),
+    Print(Breakpoint),
+}
+
+impl DebugField {
+    /// What `typed` asks for here: nothing typed takes away what the line changes.
+    pub fn ask(self, typed: &str) -> Result<Option<DebugAsk>, String> {
+        let text = typed.trim();
+        let some = (!text.is_empty()).then(|| text.to_owned());
+        Ok(match self {
+            Self::Start => Some(started(text)?),
+            Self::Eval => some.map(|text| DebugAsk::Eval { text }),
+            Self::Watch(n) => match (n, some) {
+                (Some(n), None) => Some(DebugAsk::Unwatch { n }),
+                (n, some) => some.map(|expression| DebugAsk::Watch { expression, n }),
+            },
+            Self::Condition(mark) => Some(DebugAsk::Break(Breakpoint {
+                condition: some,
+                ..mark
+            })),
+            Self::Print(mark) => Some(DebugAsk::Break(Breakpoint { log: some, ..mark })),
+        })
     }
 }
 

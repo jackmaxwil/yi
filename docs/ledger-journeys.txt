@@ -1058,3 +1058,7 @@ debugger | `debug::breakpoints_are_the_projects_and_outlive_yi`
 debugger | `debug::what_the_model_reads_moves_nothing`
 debugger | `debug::the_real_lldb_debugs_the_probe` (T2, skipped where no debugger is installed)
 debugger | `desktop/tests/journeys/daily/fixtures/debugger.json` (T2: `just journey debugger` inside `desktop/`)
+project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
+project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
+desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)
+desktop app | `search::pane::tests::a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger` (T0, `just check` inside `desktop/`)

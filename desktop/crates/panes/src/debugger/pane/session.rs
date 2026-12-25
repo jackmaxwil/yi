@@ -14,20 +14,18 @@ pub enum Control {
     Stop,
 }
 
-/// What `control` asks: a move of the program needs it paused, stopping needs it alive, and a
-/// restart needs one that ran.
+/// What `control` asks of a program that stands as `status` says, when it can be asked.
 pub fn asks(control: Control, status: &DebugStatus) -> Option<DebugAsk> {
-    let paused = *status == DebugStatus::Paused;
-    let ran = !matches!(status, DebugStatus::Idle | DebugStatus::Building);
-    match control {
-        Control::Go if *status == DebugStatus::Running => Some(DebugAsk::Pause),
-        Control::Go => paused.then_some(DebugAsk::Continue),
-        Control::StepOver => paused.then_some(DebugAsk::Over),
-        Control::StepIn => paused.then_some(DebugAsk::Into),
-        Control::StepOut => paused.then_some(DebugAsk::Out),
-        Control::Restart => ran.then_some(DebugAsk::Restart),
-        Control::Stop => status.live().then_some(DebugAsk::Stop),
-    }
+    let ask = match control {
+        Control::Go if *status == DebugStatus::Running => DebugAsk::Pause,
+        Control::Go => DebugAsk::Continue,
+        Control::StepOver => DebugAsk::Over,
+        Control::StepIn => DebugAsk::Into,
+        Control::StepOut => DebugAsk::Out,
+        Control::Restart => DebugAsk::Restart,
+        Control::Stop => DebugAsk::Stop,
+    };
+    status.takes(&ask).then_some(ask)
 }
 
 /// What the header says after the program: its number in dim, `pid 48213 · `, then where it

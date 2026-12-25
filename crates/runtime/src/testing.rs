@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use crate::draft::{Stamps, kept, stamps, unsaved_under};
 use yi_tools::jobs::{JobOwner, JobState, Outcome, registry, spawn_job};
 use yi_types::testing::{
     AcpTestsChanged, RunState, TEST_DETAILS, TestPlace, TestProblem, TestRun, TestState, TestsAsk,
@@ -63,7 +64,6 @@ pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> 
             tell,
             start,
             book: Mutex::new(Book::new()),
-            seen: Mutex::default(),
         })
     }))
 }
@@ -110,8 +110,6 @@ pub struct Bench {
     tell: Tell,
     start: Start,
     book: Mutex<Book>,
-    /// When each file with a result was last written, as it was last looked at.
-    seen: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
 }
 
 /// One program to run, for one of the scan's units.
@@ -344,8 +342,9 @@ impl Bench {
             let whole = bench.drive(&root, &begun);
             bench.end(&begun, whole, None);
             let bench = Arc::downgrade(&{ bench });
+            let mut seen = HashMap::new();
             while let Some(bench) = bench.upgrade()
-                && bench.look(&root, id)
+                && bench.look(&root, id, &mut seen)
             {
                 drop(bench);
                 std::thread::sleep(EDITED);
@@ -438,7 +437,7 @@ impl Bench {
             problems: plan.problems,
             unsaved: match goal {
                 Goal::List => Vec::new(),
-                _ => crate::draft::unsaved_under(&self.home, root),
+                _ => unsaved_under(&self.home, root),
             },
             ..TestRun::default()
         });
@@ -514,7 +513,7 @@ impl Bench {
 
     /// Marks each result whose file says something else by now than when run `id` ended; false
     /// once that is no more the last run.
-    fn look(&self, root: &Path, id: u64) -> bool {
+    fn look(&self, root: &Path, id: u64, seen: &mut HashMap<String, Stamps>) -> bool {
         let last = |book: &Book| !book.going() && book.run.as_ref().is_some_and(|run| run.id == id);
         let paths = {
             let book = locked(&self.book);
@@ -523,25 +522,23 @@ impl Bench {
             }
             book.finished()
         };
-        let edited = |path: &String| {
-            let meta = std::fs::metadata(root.join(path)).ok()?;
-            Some((meta.modified().ok()?, meta.len()))
-        };
+        let edited = |path: &String| stamps(&self.home, &root.join(path));
         let stamps: Vec<_> = paths
             .into_iter()
             .map(|path| (edited(&path), path))
             .collect();
-        let mut seen = locked(&self.seen);
         let moved = stamps
             .into_iter()
-            .filter(|(at, path)| seen.insert(path.clone(), *at) != Some(*at));
+            .filter(|(at, path)| seen.insert(path.clone(), at.clone()).as_ref() != Some(at));
         let texts: HashMap<String, u64> = moved
             .map(|(_, path)| {
-                let text = scan::text(root, &path).map_or(0, |text| scan::hash(&text));
+                let unsaved = kept(&self.home, &root.join(&path));
+                let text = unsaved.map(|draft| draft.text);
+                let text = text.or_else(|| scan::text(root, &path));
+                let text = text.map_or(0, |text| scan::hash(&text));
                 (path, text)
             })
             .collect();
-        drop(seen);
         let mut book = locked(&self.book);
         if !last(&book) {
             return false;

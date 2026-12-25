@@ -2,25 +2,28 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use yi_tools::Program;
 use yi_types::dap::{self, Message, body};
 use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugLine, DebugRole, DebugState,
     DebugStatus, DebugWatch, MAX_LINES,
 };
 
+use super::breaks::Mark;
 use super::launch::{self, Plan, Refused, Site, Speaks, Tools};
 use super::link::{Conn, Input, Process};
-use super::marks::Marks;
+use super::marks::{Maps, Marks, Texts};
 use super::protocol::{frame, request, response};
 use super::variables::{Asks, Variables};
 use super::{Place, Tell};
+use crate::draft::kept;
 use crate::file_cache::Stamp;
 
 mod stop;
@@ -32,6 +35,17 @@ pub(super) const MAX_CELL: usize = 2000;
 /// The least time between two notices, and the longest a stop waits to be told whole.
 const PACE: Duration = Duration::from_millis(50);
 const WHOLE: Duration = Duration::from_millis(250);
+/// Bytes of output told in a millisecond: a program that never stops talking is told of in larger
+/// notices further apart, which lose no line that is kept.
+const TOLD: u64 = 100;
+/// The longest a notice of output waits after the one before it, however large that was.
+const REST: Duration = Duration::from_secs(1);
+
+/// How long more output waits after a notice of `bytes`.
+fn rest(bytes: usize) -> Duration {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    Duration::from_millis(bytes / TOLD).clamp(PACE, REST)
+}
 
 /// `text` as shown: what is over [`MAX_CELL`] is cut, and the cut says so.
 pub(super) fn clip(text: &str) -> String {
@@ -45,10 +59,13 @@ pub(super) fn clip(text: &str) -> String {
     )
 }
 
+/// A breakpoint nobody keeps, and the text its line counts in.
+pub(super) type Once = Box<(Breakpoint, Option<Arc<str>>)>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Goal {
     /// `stop` is a line this one run stops at, kept by nobody.
-    Launch(DebugLaunch, Option<(String, u64)>),
+    Launch(DebugLaunch, Option<Once>),
     Attach(u32),
 }
 
@@ -57,7 +74,8 @@ pub(super) enum Goal {
 pub(super) enum Pending {
     Initialize,
     Start,
-    Breakpoints(String),
+    /// Each breakpoint sent, by its own number.
+    Breakpoints(Vec<u64>),
     Configured,
     /// The threads of a connection that stopped at this one.
     Threads(Option<u64>),
@@ -65,11 +83,13 @@ pub(super) enum Pending {
     Pausing,
     Stack(u64),
     MoreFrames,
-    Scopes(usize),
+    Scopes(u32),
     Variables(u32, Asks),
     Watch(u64),
     Eval,
-    Resume,
+    /// A move of a program that was paused so, which it still is when the adapter refuses.
+    Resume(dap::Stopped),
+    Pause,
     Disconnect,
 }
 
@@ -104,6 +124,8 @@ pub(super) struct Session {
     pub(super) configured: bool,
     paused: Option<u64>,
     threads: Vec<dap::Thread>,
+    /// It may lead a group of its own, which the end of the adapter's does not reach.
+    program: Option<Program>,
 }
 
 pub(super) struct Debugger {
@@ -114,7 +136,7 @@ pub(super) struct Debugger {
     /// Counts the starts, so a late word from one that ended is not taken for the next one's.
     run: u32,
     cancel: Arc<AtomicBool>,
-    plan: Option<Plan>,
+    pub(super) plan: Option<Plan>,
     process: Option<Process>,
     pub(super) sessions: BTreeMap<u32, Session>,
     /// The first connection, whose end is the run's, and the one shown.
@@ -124,14 +146,19 @@ pub(super) struct Debugger {
     seq: u64,
     pending: BTreeMap<u64, Waiting>,
     pub(super) goal: Option<Goal>,
+    /// When the adapter is killed, once it was asked to end; and what starts then.
     stopping: Option<Instant>,
+    next: Option<Goal>,
     pub(super) marks: Marks,
     pub(super) marks_seen: Option<Stamp>,
-    /// The adapter's number for each breakpoint of this run, and the line it was sent for: a
-    /// draft moves the mark, and the running program was built from the text before.
-    pub(super) bound: HashMap<(u32, u64), (String, u64)>,
-    pub(super) sent: HashMap<(String, u64), u64>,
-    frame_ids: Vec<u64>,
+    pub(super) held: Vec<Mark>,
+    pub(super) next_mark: u64,
+    pub(super) texts: Texts,
+    pub(super) maps: Maps,
+    /// The text of each file this run was started from; none for one written since.
+    pub(super) launched: HashMap<String, Option<Arc<str>>>,
+    /// The adapter's number for each frame, and its line in the launched text.
+    pub(super) frame_ids: Vec<(u64, u64)>,
     variables: Variables,
     /// Each asked-for set of variables, so an answer about a frame left behind is dropped.
     shown: u32,
@@ -143,11 +170,20 @@ pub(super) struct Debugger {
     unfinished: Option<(DebugRole, String)>,
     told: (u64, u64),
     told_at: Option<Instant>,
+    /// How long the output told last keeps more of it waiting.
+    rests: Duration,
     stopped_at: Option<Instant>,
 }
 
 impl Debugger {
     pub(super) fn new(place: Place, tools: Tools, tell: Tell, inputs: SyncSender<Input>) -> Self {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        // Past the last one made here whatever the clock did, and unlike an earlier worker's.
+        let now = yi_session::now_ms();
+        let next = |made: u64| made.saturating_add(1).max(now);
+        let made = MADE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |made| {
+            Some(next(made))
+        });
         let marks = Marks::new(&place.home, &place.project, &place.root);
         let root = place.root.to_string_lossy().into_owned();
         let mut debugger = Self {
@@ -167,16 +203,20 @@ impl Debugger {
             pending: BTreeMap::new(),
             goal: None,
             stopping: None,
+            next: None,
             marks,
             marks_seen: None,
-            bound: HashMap::new(),
-            sent: HashMap::new(),
+            held: Vec::new(),
+            next_mark: 0,
+            texts: Texts::default(),
+            maps: Maps::default(),
+            launched: HashMap::new(),
             frame_ids: Vec::new(),
             variables: Variables::default(),
             shown: 0,
             next_watch: 0,
             state: DebugState {
-                began: yi_session::now_ms(),
+                began: next(made.unwrap_or_default()),
                 root,
                 ..DebugState::default()
             },
@@ -185,6 +225,7 @@ impl Debugger {
             unfinished: None,
             told: (0, 0),
             told_at: None,
+            rests: PACE,
             stopped_at: None,
         };
         debugger.look_at_marks();
@@ -266,12 +307,21 @@ impl Debugger {
         self.state.status.live()
     }
 
+    /// No adapter runs and none is about to.
+    pub(super) fn idle(&self) -> bool {
+        self.process.is_none() && !self.live()
+    }
+
     /// When the next notice is due; none while there is nothing to tell.
     pub(super) fn due(&self) -> Option<Instant> {
         if self.told == (self.state.rev, self.next_line) {
             return None;
         }
-        let paced = self.told_at.and_then(|at| at.checked_add(PACE));
+        let pace = match self.told.0 == self.state.rev {
+            true => self.rests,
+            false => PACE,
+        };
+        let paced = self.told_at.and_then(|at| at.checked_add(pace));
         let held =
             (self.stopped_at.filter(|_| self.loading())).and_then(|at| at.checked_add(WHOLE));
         Some(paced.max(held).unwrap_or_else(Instant::now))
@@ -284,13 +334,17 @@ impl Debugger {
         }
         self.told = (self.state.rev, self.next_line);
         self.told_at = Some(Instant::now());
+        self.rests = rest(changed.lines.iter().map(|line| line.text.len()).sum());
         (self.tell)(changed);
     }
 
     pub(super) fn ask(&mut self, ask: DebugAsk, stop: Option<(String, u64)>) {
         match ask {
             DebugAsk::Look => {}
-            DebugAsk::Launch(launch) => self.begin(Goal::Launch(launch, stop)),
+            DebugAsk::Launch(launch) => {
+                let stop = stop.map(|stop| self.once(stop));
+                self.begin(Goal::Launch(launch, stop));
+            }
             DebugAsk::Attach { pid } => self.begin(Goal::Attach(pid)),
             DebugAsk::Continue => self.resume("continue"),
             DebugAsk::Over => self.resume("next"),
@@ -301,25 +355,15 @@ impl Debugger {
                 Some(goal) => self.begin(goal),
                 None => self.wrong("nothing to restart"),
             },
-            DebugAsk::Stop => self.stop(),
+            DebugAsk::Stop => {
+                self.next = None;
+                self.stop();
+            }
             DebugAsk::Thread { id } => self.show_thread(&id),
             DebugAsk::Frame { n } => self.show_frame(n),
             DebugAsk::Frames => self.more_frames(),
-            DebugAsk::Break(mark) => {
-                let path = self.marks.whole(&mark.path);
-                let set = Breakpoint {
-                    line: mark.line.max(1),
-                    path,
-                    ..mark
-                };
-                let kept = self.marks.set(&set);
-                self.marked(kept);
-            }
-            DebugAsk::Unbreak { path, line } => {
-                let path = self.marks.whole(&path);
-                let kept = self.marks.clear(&path, line);
-                self.marked(kept);
-            }
+            DebugAsk::Break(mark) => self.set_mark(mark),
+            DebugAsk::Unbreak { path, line } => self.clear_mark(&path, line),
             DebugAsk::Watch { expression, n } => self.watch(expression.trim(), n),
             DebugAsk::Unwatch { n } => self.change().watches.retain(|watch| watch.n != n),
             DebugAsk::Eval { text } => self.eval(&text),
@@ -348,12 +392,18 @@ impl Debugger {
         (state.variables, state.variables_total) = (variables, total);
     }
 
+    /// Starts `goal`, once the adapter that runs has let go of its own program.
     fn begin(&mut self, goal: Goal) {
-        self.end(DebugStatus::Stopped, "");
+        if !self.idle() {
+            self.next = Some(goal);
+            return self.stop();
+        }
         self.run = self.run.wrapping_add(1);
         self.cancel = Arc::default();
         self.variables = Variables::default();
-        self.sent.clear();
+        self.held.clear();
+        self.maps = Maps::default();
+        self.launched.clear();
         let launch = match &goal {
             Goal::Launch(launch, _) => Some(launch.clone()),
             Goal::Attach(_) => None,
@@ -388,18 +438,19 @@ impl Debugger {
         self.goal = Some(goal.clone());
         self.look_at_marks();
         let (run, inputs, cancel) = (self.run, self.inputs.clone(), Arc::clone(&self.cancel));
-        let (place, natives) = (self.place.clone(), self.tools.natives);
+        let (place, tools) = (self.place.clone(), self.tools);
         // A build takes as long as it takes, so it never holds the thread people's asks come to.
         std::thread::spawn(move || {
             let said = inputs.clone();
             let site = Site {
                 home: &place.home,
                 root: &place.root,
-                natives,
+                tools,
                 stopped: Arc::new(move || cancel.load(Ordering::SeqCst)),
                 say: &|role, text| {
                     let _debugger_gone = said.send(Input::Said { run, role, text });
                 },
+                asked: yi_session::now_ms(),
             };
             let plan = match &goal {
                 Goal::Launch(launch, _) => launch::plan(&site, launch),
@@ -482,7 +533,7 @@ impl Debugger {
             "clientID": "yi", "clientName": "Yi", "adapterID": id.unwrap_or_default(),
             "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path",
             "supportsVariableType": true, "supportsVariablePaging": true,
-            "supportsRunInTerminalRequest": true, "supportsStartDebuggingRequest": true,
+            "supportsStartDebuggingRequest": true,
         });
         let session = Session {
             link,
@@ -491,40 +542,41 @@ impl Debugger {
             configured: false,
             paused: None,
             threads: Vec::new(),
+            program: None,
         };
         self.sessions.insert(conn, session);
         self.send(conn, "initialize", args, Pending::Initialize);
     }
 
-    /// Ends the adapter, if one runs, and says `status` and `reason` of a run that was live.
+    /// Ends the adapter, if one runs, and what is left of its program unless a person attached to
+    /// it; says `status` and `reason` of a run that was live, and starts what waited for its end.
     fn end(&mut self, status: DebugStatus, reason: &str) {
         self.cancel.store(true, Ordering::SeqCst);
-        let attached = matches!(self.goal, Some(Goal::Attach(_)));
-        if attached && !self.sessions.is_empty() && self.stopping.is_none() {
-            self.send(
-                self.root,
-                "disconnect",
-                json!({"terminateDebuggee": false}),
-                Pending::Disconnect,
-            );
-        }
-        // Dropping the connections closes the adapter's input, which an adapter leaves on.
-        self.sessions.clear();
-        if let Some(mut process) = self.process.take()
-            && attached
-        {
-            process.leave(GRACE);
+        let sessions = mem::take(&mut self.sessions);
+        self.process = None;
+        if !self.attached() {
+            let programs = sessions.values().filter_map(|s| s.program.as_ref());
+            programs.for_each(Program::end);
         }
         self.plan = None;
         self.pending.clear();
         self.stopping = None;
         self.stopped_at = None;
-        self.bound.clear();
         self.frame_ids.clear();
         self.shown = self.shown.wrapping_add(1);
-        if !self.state.status.live() {
-            return;
+        if self.state.status.live() {
+            self.over_with(status, reason);
         }
+        if let Some(goal) = self.next.take() {
+            self.begin(goal);
+        }
+    }
+
+    fn attached(&self) -> bool {
+        matches!(self.goal, Some(Goal::Attach(_)))
+    }
+
+    fn over_with(&mut self, status: DebugStatus, reason: &str) {
         let state = self.change();
         state.status = status;
         reason.clone_into(&mut state.reason);
@@ -573,44 +625,6 @@ impl Debugger {
         }
     }
 
-    fn resume(&mut self, command: &'static str) {
-        let thread = self.thread_shown();
-        let session = self.sessions.get_mut(&self.focus);
-        let paused = session.filter(|session| session.paused.is_some());
-        let (Some(session), Some(thread)) = (paused, thread) else {
-            return self.wrong("the program is not paused");
-        };
-        session.paused = None;
-        self.send(
-            self.focus,
-            command,
-            json!({"threadId": thread}),
-            Pending::Resume,
-        );
-        self.runs_on(self.focus);
-    }
-
-    /// A connection's program runs: another that is still paused is shown, else none is.
-    fn runs_on(&mut self, conn: u32) {
-        self.threads();
-        if conn != self.focus {
-            return;
-        }
-        let paused = self
-            .sessions
-            .iter()
-            .find_map(|(conn, s)| Some((*conn, s.paused?)));
-        if let Some((conn, thread)) = paused {
-            self.focus = conn;
-            return self.stack_of(thread);
-        }
-        let state = self.change();
-        if state.status.live() {
-            state.status = DebugStatus::Running;
-            state.reason.clear();
-        }
-    }
-
     fn pause(&mut self) {
         if self.state.status != DebugStatus::Running {
             return self.wrong("the program is not running");
@@ -618,17 +632,21 @@ impl Debugger {
         self.send(self.focus, "threads", json!({}), Pending::Pausing);
     }
 
+    /// Asks the adapter to end its program, or to let go of one a person attached to. Before a
+    /// launch is configured there is none, and an adapter that hangs there is not waited for.
     fn stop(&mut self) {
-        if self.sessions.is_empty() {
-            if !self.state.status.live() {
-                return self.wrong("no program is being debugged");
-            }
+        if self.idle() {
+            return self.wrong("no program is being debugged");
+        }
+        let attached = self.attached();
+        if !self.sessions.values().any(|s| attached || s.configured) {
             return self.end(DebugStatus::Stopped, "");
         }
-        let launched = matches!(self.goal, Some(Goal::Launch(..)));
-        let args = json!({"terminateDebuggee": launched});
-        self.send(self.root, "disconnect", args, Pending::Disconnect);
-        self.stopping = Instant::now().checked_add(GRACE);
+        if self.stopping.is_none() {
+            let args = json!({"terminateDebuggee": !attached});
+            self.stopping = Instant::now().checked_add(GRACE);
+            self.send(self.root, "disconnect", args, Pending::Disconnect);
+        }
     }
 
     /// Ends an adapter a person stopped once its time is up, and says once that an answer is late.
@@ -636,6 +654,8 @@ impl Debugger {
         let now = Instant::now();
         if self.marks.stamp() != self.marks_seen {
             self.look_at_marks();
+        } else if self.texts.look(&self.place.home) {
+            self.show_lines();
         }
         if self.stopping.is_some_and(|at| now >= at) {
             return self.over();
@@ -730,13 +750,7 @@ impl Debugger {
 
     /// What an adapter asks of its client.
     fn asked(&mut self, command: &str, arguments: &Value) -> Result<Value, String> {
-        let process = self.process.as_ref().ok_or("no debugger runs")?;
         match command {
-            "runInTerminal" => {
-                let ask: dap::RunInTerminal = body(arguments);
-                let pid = process.run(&ask, self.run, &self.inputs)?;
-                Ok(json!({"processId": pid}))
-            }
             "startDebugging" => {
                 let ask: dap::StartDebugging = body(arguments);
                 if !matches!(ask.request.as_str(), "launch" | "attach") {
@@ -755,6 +769,10 @@ impl Debugger {
     }
 
     fn answered(&mut self, conn: u32, what: Pending, reply: Result<Value, String>) {
+        if what == Pending::Eval {
+            // What a person waits for is not held behind what the program prints.
+            self.rests = PACE;
+        }
         match (what, reply) {
             (Pending::Initialize, Err(why)) => {
                 self.fail(&format!("the debugger did not start: {why}"))
@@ -765,20 +783,28 @@ impl Debugger {
             (Pending::Variables(shown, asks), reply) if shown == self.shown => {
                 self.arrived(asks, reply);
             }
-            (Pending::Scopes(n), Err(_)) if n == self.state.frame => self.scopes(&Value::Null),
+            (Pending::Scopes(shown), reply) if shown == self.shown => {
+                self.scopes(&reply.unwrap_or_default());
+            }
             (
                 Pending::Start
                 | Pending::Eval
-                | Pending::Resume
+                | Pending::Pause
                 | Pending::Pausing
                 | Pending::Breakpoints(_),
                 Err(why),
             ) => {
                 self.wrong(&why);
             }
+            (Pending::Resume(stood), Err(why)) => {
+                self.wrong(&why);
+                if self.live() {
+                    self.paused(conn, &stood);
+                }
+            }
             (Pending::Stack(thread), Err(why)) => self.no_stack(conn, thread, &why),
             (_, Err(_)) => {}
-            (Pending::Breakpoints(path), Ok(reply)) => self.verified(conn, &path, &reply),
+            (Pending::Breakpoints(sent), Ok(reply)) => self.verified(conn, &sent, &reply),
             (Pending::Threads(want), Ok(reply)) => self.threads_of(conn, want, &reply),
             (Pending::Pausing, Ok(reply)) => {
                 let got: dap::Threads = body(&reply);
@@ -788,7 +814,7 @@ impl Debugger {
                             conn,
                             "pause",
                             json!({"threadId": thread.id}),
-                            Pending::Resume,
+                            Pending::Pause,
                         );
                     }
                     None => self.wrong("the program has no thread to pause yet"),
@@ -796,12 +822,13 @@ impl Debugger {
             }
             (Pending::Stack(thread), Ok(reply)) => self.stack(conn, thread, &reply),
             (Pending::MoreFrames, Ok(reply)) => self.frames(&reply),
-            (Pending::Scopes(n), Ok(reply)) if n == self.state.frame => self.scopes(&reply),
             (Pending::Eval, Ok(reply)) => {
                 let got: dap::Evaluated = body(&reply);
                 for line in got.result.lines() {
                     self.say(DebugRole::Output, line);
                 }
+                // What was typed may have set a variable.
+                self.read_frame();
             }
             // A server stays up after its last program; every other adapter leaves on its own.
             (Pending::Disconnect, Ok(_)) => {
@@ -813,7 +840,8 @@ impl Debugger {
             (
                 Pending::Start
                 | Pending::Configured
-                | Pending::Resume
+                | Pending::Resume(_)
+                | Pending::Pause
                 | Pending::Scopes(_)
                 | Pending::Variables(..),
                 Ok(_),
@@ -849,18 +877,18 @@ impl Debugger {
             }
             "process" => {
                 let process: dap::Process = body(reply);
+                let pid = process.system_process_id;
+                if let Some(session) = self.sessions.get_mut(&conn) {
+                    session.program = pid.and_then(|pid| Program::of(u32::try_from(pid).ok()?));
+                }
                 let state = self.change();
-                state.pid = process.system_process_id;
+                state.pid = pid;
                 if state.status == DebugStatus::Starting {
                     state.status = DebugStatus::Running;
                 }
             }
             "breakpoint" => {
-                let moved: dap::BreakpointEvent = body(reply);
-                let id = moved.breakpoint.id.map(|id| (conn, id));
-                if let Some((path, sent)) = id.and_then(|id| self.bound.get(&id).cloned()) {
-                    self.bind(&path, sent, &moved.breakpoint);
-                }
+                self.bound(conn, &body::<dap::BreakpointEvent>(reply).breakpoint);
             }
             "output" => {
                 let output: dap::Output = body(reply);
@@ -880,8 +908,7 @@ impl Debugger {
                 if self.state.status != DebugStatus::Exited {
                     self.exited("");
                 }
-                self.send(conn, "disconnect", json!({}), Pending::Disconnect);
-                self.stopping = Instant::now().checked_add(GRACE);
+                self.stop();
             }
             "terminated" => self.left(conn),
             _ => {}
@@ -909,34 +936,55 @@ impl Debugger {
         };
     }
 
+    /// The files a launch names: the one typed, and the one its runtime is given.
+    fn runs(&self) -> Vec<String> {
+        let Some(Goal::Launch(launch, _)) = &self.goal else {
+            return Vec::new();
+        };
+        let typed = (self.place.root)
+            .join(launch.cwd.as_deref().unwrap_or_default())
+            .join(&launch.program);
+        let typed: PathBuf = typed.components().collect();
+        let given = self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.arguments.get("program"));
+        let given = given.and_then(Value::as_str).map(str::to_owned);
+        std::iter::once(typed.to_string_lossy().into_owned())
+            .chain(given)
+            .collect()
+    }
+
+    /// The program starts: from here on its files are what they are now, whatever is saved.
     fn configure(&mut self, conn: u32) {
         // `js-debug` says it is ready twice in one session.
         match self.sessions.get_mut(&conn) {
             Some(session) if !session.configured => session.configured = true,
             _ => return,
         }
-        let paths: BTreeSet<String> = (self.state.breakpoints.iter())
-            .filter(|mark| !mark.off)
-            .map(|mark| mark.path.clone())
+        let marked = self.held.iter().map(|mark| mark.kept.path.clone());
+        for path in marked.chain(self.runs()).collect::<Vec<_>>() {
+            self.launched(&path);
+        }
+        let paths: BTreeSet<String> = (self.held.iter())
+            .filter(|mark| !mark.kept.off)
+            .map(|mark| mark.kept.path.clone())
             .collect();
-        for path in paths {
-            if conn == self.root && self.marks.unsaved(&path) {
+        for path in &paths {
+            self.set_breakpoints(conn, path);
+        }
+        let runs = self.runs();
+        for path in paths.into_iter().chain(runs).collect::<BTreeSet<_>>() {
+            if conn == self.root && kept(&self.place.home, Path::new(&path)).is_some() {
                 self.wrong(&format!(
                     "{path} has unsaved edits: the saved file is what runs"
                 ));
             }
-            self.set_breakpoints(conn, &path);
         }
         self.send(conn, "configurationDone", json!({}), Pending::Configured);
         if self.state.status == DebugStatus::Starting {
             self.change().status = DebugStatus::Running;
         }
-    }
-}
-
-impl Drop for Debugger {
-    fn drop(&mut self) {
-        self.end(DebugStatus::Stopped, "");
     }
 }
 
@@ -947,5 +995,40 @@ pub(super) fn whole(place: Place) -> Place {
         home: place.home,
         root: real(place.root),
         project: real(place.project),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with output that comes as fast as it can told seconds late, or with an answer to what
+    /// a person typed held behind it.
+    #[test]
+    fn output_waits_a_second_at_the_most_and_an_answer_does_not_wait_for_it() {
+        let millis = |bytes| rest(bytes).as_millis();
+        assert_eq!(
+            [0, 5_000, 5_100, 99_900, 100_000, 100_100, 900_000].map(millis),
+            [50, 50, 51, 999, 1000, 1000, 1000]
+        );
+        let nowhere = || PathBuf::from("/nonexistent/é");
+        let place = Place {
+            home: nowhere(),
+            root: nowhere(),
+            project: nowhere(),
+        };
+        let (inputs, _inbox) = std::sync::mpsc::sync_channel(1);
+        let mut debugger = Debugger::new(place, launch::TOOLS, Arc::new(|_| {}), inputs);
+        debugger.output(
+            &DebugRole::Output,
+            &format!("{}\n", "é".repeat(1000)).repeat(450),
+        );
+        debugger.publish();
+        let told = debugger.told_at;
+        debugger.output(&DebugRole::Output, "READY\n");
+        let after = |wait| told.and_then(|at| at.checked_add(wait));
+        assert_eq!(debugger.due(), after(REST));
+        debugger.answered(0, Pending::Eval, Ok(json!({"result": "42"})));
+        assert_eq!(debugger.due(), after(PACE));
     }
 }
