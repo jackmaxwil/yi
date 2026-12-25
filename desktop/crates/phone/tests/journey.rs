@@ -998,7 +998,7 @@ fn a_word_found_from_the_phone_is_replaced_but_for_a_line_and_put_back() -> Chec
     phone.frame();
     phone.press(".undo")?;
     phone.until("the undo is told", |_, model| {
-        finder(model).is_some_and(|finder| !finder.can_undo())
+        finder(model).is_some_and(|finder| !finder.changing() && !finder.can_undo())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, before);
     Ok(())
