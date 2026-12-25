@@ -4,6 +4,7 @@
 mod book;
 mod one;
 mod read;
+mod report;
 mod runners;
 mod scan;
 mod tail;
@@ -36,10 +37,8 @@ const PASS: usize = 4 << 20;
 /// Bytes of output a run may print, all of it on the disk; one that prints more is stopped.
 const PRINTED: u64 = 256 << 20;
 /// Bytes one file of pytest's may hold: it keeps what a test prints in one the host cannot see. A
-/// project's own tests write files of a few GB, which this leaves alone.
-const FILE: u64 = 16 << 30;
-/// What Python says of a write past a file's limit.
-const TOO_LARGE: &str = "[Errno 27] File too large";
+/// project's own tests write files of a GB or two, which this leaves alone.
+const FILE: u64 = 4 << 30;
 /// How often the files with results are looked at for an edit.
 const EDITED: Duration = Duration::from_secs(2);
 
@@ -47,6 +46,8 @@ pub type Tell = Arc<dyn Fn(AcpTestsChanged) + Send + Sync>;
 /// Starts the session's debugger on one test.
 pub type Start = Arc<dyn Fn(Launch) -> Result<(), String> + Send + Sync>;
 
+/// Set as the host ends. Held while a job starts, so that each is one the end stops or none.
+static ENDING: Mutex<bool> = Mutex::new(false);
 static BENCHES: Mutex<Option<HashMap<JobOwner, Arc<Bench>>>> = Mutex::new(None);
 
 fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -90,6 +91,7 @@ pub(crate) fn retire(owner: JobOwner) {
 
 /// The host is ending: every run is stopped, and [`tidy`] follows once their jobs are over.
 pub(crate) fn halt() {
+    *locked(&ENDING) = true;
     let benches = locked(&BENCHES);
     for bench in benches.iter().flat_map(HashMap::values) {
         if let Some(stop) = &locked(&bench.book).stop {
@@ -113,8 +115,11 @@ pub struct Bench {
 }
 
 /// One program to run, for one of the scan's units.
+#[derive(Clone)]
 struct Step {
     unit: usize,
+    /// The tests its command names, none where that is of every one.
+    picks: Vec<Pick>,
     /// Whose words its output is read as.
     reads: Kind,
     command: String,
@@ -159,6 +164,10 @@ fn capped(bytes: u64) -> String {
     format!("ulimit -f {}\n", bytes / unit)
 }
 
+fn report(dir: &Path, unit: usize) -> PathBuf {
+    dir.join(format!("report-{unit}"))
+}
+
 fn unknown(path: &str, name: &str) -> String {
     format!("{path} has no test named {name}. Save the file first if you just wrote it.")
 }
@@ -195,6 +204,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
         .flatten();
     let step = |package: String| Step {
         unit: at,
+        picks: Vec::new(),
         reads: Kind::Cargo,
         command: one::listed(&package),
     };
@@ -240,7 +250,14 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             .collect();
     }
     let (mut steps, mut problems, mut runs) = (Vec::new(), Vec::new(), BTreeSet::new());
-    for (at, picks) in by_unit {
+    // No command names a doc test beside another.
+    let apart = by_unit.into_iter().flat_map(|(at, picks)| {
+        let (docs, rest): (Vec<_>, Vec<_>) = picks.into_iter().partition(|(_, pick)| pick.doc());
+        let there = [all || !rest.is_empty(), !docs.is_empty()];
+        let of = [(at, rest), (at, docs)].into_iter().zip(there);
+        of.filter_map(|(of, there)| there.then_some(of))
+    });
+    for (at, picks) in apart {
         let Some(unit) = scan.units.get(at) else {
             continue;
         };
@@ -259,7 +276,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             );
             problems.push(TestProblem { text, at: None });
         }
-        let report = dir.join(format!("report-{at}"));
+        let report = report(dir, at);
         let command = match of {
             Some(_) => runners::run(&marks, unit, &picks, file, &report),
             None => runners::list(unit, &report),
@@ -268,6 +285,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             runs.insert(at);
             steps.push(Step {
                 unit: at,
+                picks,
                 reads: unit.kind,
                 command,
             });
@@ -469,9 +487,20 @@ impl Bench {
                 kind: step.reads,
                 ..unit.clone()
             };
-            let places = Places::new(scan, &marks, step.unit, &unit);
-            if !self.step(&marks, &places, step, begun) {
-                return false;
+            let mut step = step.clone();
+            loop {
+                let places = Places::new(scan, &marks, step.unit, &unit, &step.picks);
+                let Some(left) = self.step(&marks, &places, &step, begun) else {
+                    return false;
+                };
+                let report = report(&begun.dir, step.unit);
+                let again = (!left.is_empty())
+                    .then(|| runners::run(&marks, &unit, &left, false, &report))
+                    .flatten();
+                let Some(command) = again else {
+                    break;
+                };
+                (step.command, step.picks) = (command, left);
             }
         }
         !stop.load(Ordering::SeqCst)
@@ -551,8 +580,15 @@ impl Bench {
         true
     }
 
-    /// One runner from its start to its end; false when something else ended it.
-    fn step(&self, marks: &Marks<'_>, places: &Places, step: &Step, begun: &Begun) -> bool {
+    /// One runner from its start to its end, and the tests to run after all, where it ran none
+    /// for one it does not know; none when something else ended it.
+    fn step(
+        &self,
+        marks: &Marks<'_>,
+        places: &Places,
+        step: &Step,
+        begun: &Begun,
+    ) -> Option<Vec<Pick>> {
         let root = marks.root;
         let (dir, stop, begun) = (&begun.dir, &begun.stop, begun.at);
         let unit = &places.unit;
@@ -582,11 +618,18 @@ impl Bench {
         let cancelled: yi_tools::CancelFlag = Arc::new(move || flag.load(Ordering::SeqCst));
         let mut tail = Tail::new(output.clone(), printed());
         let before = locked(&self.book).said();
-        let job = match spawn_job(&command, &root.join(&unit.dir), &cancelled, None, None) {
+        let job = {
+            let ending = locked(&ENDING);
+            if *ending {
+                return None;
+            }
+            spawn_job(&command, &root.join(&unit.dir), &cancelled, None, None)
+        };
+        let job = match job {
             Ok(job) => job,
             Err(why) => {
                 self.problem(format!("{} did not start: {why}", unit.kind.name()));
-                return true;
+                return Some(Vec::new());
             }
         };
         let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner);
@@ -621,11 +664,6 @@ impl Bench {
             {
                 read = read.saturating_add(line.len()).saturating_add(1);
                 let line = yi_tools::reduce::strip_ansi(&line);
-                if unit.kind == Kind::Pytest && line.contains(TOO_LARGE) {
-                    self.problem(format!(
-                        "[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor what a test prints while pytest keeps it; run pytest in a terminal for the whole]"
-                    ));
-                }
                 if !reader.line(&line, gone, &mut events) {
                     raw.push((line, gone));
                 }
@@ -644,7 +682,7 @@ impl Bench {
             Some(JobState::Settled(Outcome::Exited { code })) if !stop.load(Ordering::SeqCst) => {
                 code
             }
-            _ => return false,
+            _ => return None,
         };
         let mut events = Vec::new();
         let rest = tail.left();
@@ -652,10 +690,25 @@ impl Bench {
             locked(&self.book).say(&rest, 0);
         }
         reader.end(&mut events);
-        let report = reader.report(&dir.join(format!("report-{}", step.unit)));
+        let report = report(dir, step.unit);
+        // What a test printed is in pytest's report too, which then ends at the limit as well.
+        if unit.kind == Kind::Pytest
+            && std::fs::metadata(&report).is_ok_and(|meta| meta.len() >= FILE)
+        {
+            self.problem(format!(
+                "[… no file of a run may pass {FILE} bytes (FILE {FILE}), nor what a test prints while pytest keeps it; run pytest in a terminal for the whole]"
+            ));
+        }
+        let report = report::read(unit.kind, &report);
         let wrote = report.is_some();
         events.extend(report.into_iter().flatten());
         self.heard(root, places, events, &[], begun);
+        // pytest ran nothing at all.
+        if code == Some(4)
+            && let Some(left) = locked(&self.book).left(&step.picks)
+        {
+            return Some(left);
+        }
         // pytest writes its report when it is cut short too, and 5 is of a run with nothing to run.
         let whole = [Some(0), Some(1), Some(5)].contains(&code);
         let closed = wrote && reader.closed() && (unit.kind != Kind::Pytest || whole);
@@ -665,7 +718,7 @@ impl Bench {
             |code| format!("exit code {code}"),
         );
         locked(&self.book).over(places, &code, clean, closed, before);
-        true
+        Some(Vec::new())
     }
 
     fn problem(&self, text: String) {
@@ -688,9 +741,11 @@ impl Bench {
         let placed: Vec<(Event, Option<Placed>)> = (events.into_iter())
             .map(|event| {
                 let at = match &event {
-                    Event::Found(name) | Event::Started(name) => Some(places.place(root, name)),
+                    Event::Found(name) | Event::Started(name) | Event::Gone(name) => {
+                        Some(places.place(root, name))
+                    }
                     Event::Done(done) => Some(places.place(root, &done.name)),
-                    Event::Problem(_) | Event::Said(_) => None,
+                    Event::Problem(_) | Event::Unbegun(..) | Event::Said(_) => None,
                 };
                 (event, at)
             })
@@ -712,7 +767,7 @@ impl Bench {
                     let _begun = book.put(at, Some(TestState::Running), None, id);
                 }
                 (Event::Done(mut done), Some(at)) => {
-                    if !book.asked(&at) {
+                    if !book.asked(&at) || !places.asks(&at.path) {
                         book.aside |= done.state == TestState::Failed;
                         continue;
                     }
@@ -727,6 +782,10 @@ impl Bench {
                     let state = done.state.clone();
                     let result = book.put(at, Some(state), Some(done), id);
                     book.results = book.results.saturating_add(usize::from(result));
+                }
+                (Event::Gone(_), Some(at)) => book.gone.add(at.path, at.test.name),
+                (Event::Unbegun(suite, said), _) if !lists => {
+                    told |= book.unbegun(places.of(root, &suite), &suite, &said);
                 }
                 (Event::Said(line), _) => {
                     book.say(&line, 0);

@@ -16,7 +16,7 @@ pub enum Sign {
     Passed,
     Failed,
     Skipped,
-    /// As the three before, of a text that was edited since.
+    /// As the three before, of an earlier text or run.
     OldPassed,
     OldFailed,
     OldSkipped,
@@ -57,9 +57,9 @@ impl Sign {
             Sign::Passed => "Run this test, passed",
             Sign::Failed => "Run this test, failed",
             Sign::Skipped => "Run this test, skipped",
-            Sign::OldPassed => "Run this test, passed, edited since",
-            Sign::OldFailed => "Run this test, failed, edited since",
-            Sign::OldSkipped => "Run this test, skipped, edited since",
+            Sign::OldPassed => "Run this test, passed earlier",
+            Sign::OldFailed => "Run this test, failed earlier",
+            Sign::OldSkipped => "Run this test, skipped earlier",
         }
     }
 

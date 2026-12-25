@@ -11,7 +11,7 @@ use yi_types::testing::{
     TestProblem, TestRun, TestRunner, TestState, TestsOf,
 };
 
-use super::read::{self, Done};
+use super::read::{self, Done, Suite};
 use super::runners::{Pick, Unit, join};
 use super::scan::{Known, Placed, Places, Scan};
 
@@ -100,6 +100,9 @@ pub(super) struct Book {
     skipped: Moved,
     /// What each file said as each run began.
     texts: BTreeMap<u64, HashMap<String, u64>>,
+    /// Tests the runner out now does not know, and rows of a program of it that did not begin.
+    pub gone: Moved,
+    unbegun: BTreeSet<String>,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
     pub aside: bool,
     /// Rows went away since the apps were told.
@@ -153,6 +156,7 @@ impl Book {
         scan: &Scan,
     ) {
         (self.before, self.skipped) = (HashMap::new(), Moved::default());
+        (self.gone, self.unbegun) = (Moved::default(), BTreeSet::new());
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
             for test in &mut file.tests {
@@ -191,6 +195,70 @@ impl Book {
         self.whole.as_ref().is_none_or(|files| files.contains(path))
     }
 
+    /// What is left of `picks` without the tests pytest does not know, none where it knows them
+    /// all. It says a case by the name of its test, which is then asked for in its place.
+    pub(super) fn left(&mut self, picks: &[Pick]) -> Option<Vec<Pick>> {
+        let gone = std::mem::take(&mut self.gone);
+        let (mut left, mut unknown) = (Vec::new(), 0_usize);
+        for pick in picks {
+            let test = pick.name.split('[').next().unwrap_or_default();
+            if !gone.has(&pick.path, test) {
+                left.push(pick.clone());
+            } else if test != pick.name {
+                self.named.add(pick.path.clone(), test.to_owned());
+                let test = Pick {
+                    name: test.to_owned(),
+                    ..pick.clone()
+                };
+                if !left.contains(&test) {
+                    left.push(test);
+                }
+            } else {
+                unknown = unknown.saturating_add(1);
+                let read = |test: &Test| {
+                    let known = self.known.get(&(pick.path.clone(), test.name.clone()));
+                    known.is_some_and(|known| known.read)
+                };
+                let own = |test: &Test| test.of.as_ref().unwrap_or(&test.name) == &pick.name;
+                if let Some(file) = self.files.get_mut(&pick.path) {
+                    let held = file.tests.len();
+                    file.tests.retain(|test| !own(test) || read(test));
+                    self.dropped |= file.tests.len() < held;
+                }
+            }
+        }
+        let text = match unknown {
+            0 => None,
+            1 => Some("1 test asked for was not run: pytest does not know it.".to_owned()),
+            _ => Some(format!(
+                "{unknown} tests asked for were not run: pytest does not know them."
+            )),
+        };
+        if let Some(text) = text {
+            self.problem(TestProblem { text, at: None });
+        }
+        (!gone.is_empty() && left != picks).then_some(left)
+    }
+
+    /// The program `suite`, whose tests are at `paths`, ended before the first of them; false where
+    /// no test of it is known.
+    pub(super) fn unbegun(&mut self, paths: BTreeSet<String>, suite: &Suite, said: &str) -> bool {
+        let Suite::Binary { binary, .. } = suite else {
+            return false;
+        };
+        let known = |path: &String| self.files.contains_key(path);
+        let paths: BTreeSet<String> = paths.into_iter().filter(known).collect();
+        if paths.is_empty() {
+            return false;
+        }
+        self.unbegun.extend(paths);
+        let text = format!("The test program {binary} ended before its first test.\n{said}");
+        self.problem(TestProblem {
+            text: text.trim_end().to_owned(),
+            at: None,
+        })
+    }
+
     pub(super) fn finished(&self) -> Vec<String> {
         let known =
             |file: &&TestFile| !file.loose && file.tests.iter().any(|test| test.state.finished());
@@ -204,7 +272,8 @@ impl Book {
             let tests = self.files.get_mut(path).map(|file| &mut file.tests);
             for test in tests.into_iter().flatten() {
                 let then = self.texts.get(&test.run).and_then(|then| then.get(path));
-                let old = test.state.finished() && then.is_some_and(|then| then != now);
+                let edited = then.is_some_and(|then| then != now);
+                let old = test.state.finished() && (test.missed || edited);
                 if test.old != old {
                     test.old = old;
                     self.moved.add(path.clone(), test.name.clone());
@@ -444,7 +513,8 @@ impl Book {
         if held && !last && state < test.state {
             return true;
         }
-        (test.state, test.run, test.old) = (state.clone(), run, false);
+        (test.state, test.run) = (state.clone(), run);
+        (test.old, test.missed) = (false, false);
         if let Some(done) = done {
             if !held || last {
                 (test.message, test.output) = (None, None);
@@ -504,7 +574,8 @@ impl Book {
         let (answered, quiet) = (self.results > before.0, run.problems.len() == before.1);
         // Why a file that did not load gave no result is said already.
         let broken = run.problems.iter().flat_map(|problem| &problem.at);
-        let broken: HashSet<String> = broken.map(|at| at.path.clone()).collect();
+        let mut broken: HashSet<String> = broken.map(|at| at.path.clone()).collect();
+        broken.extend(std::mem::take(&mut self.unbegun));
         let loose = self.files.values().filter(|file| file.loose);
         let loose = loose.filter(|file| {
             let pick = || self.one(&file.path, &file.tests.first()?.name);
@@ -513,6 +584,7 @@ impl Book {
         let loose: HashSet<String> = loose.map(|file| file.path.clone()).collect();
         let mut files: Vec<&mut TestFile> = (self.files.values_mut())
             .filter(|file| places.holds(&file.path) || loose.contains(&file.path))
+            .filter(|file| places.asks(&file.path))
             .collect();
         let has = |files: &[&mut TestFile], state: TestState| {
             files.iter().any(|file| {
@@ -544,13 +616,21 @@ impl Book {
                 let named = self.skipped.has(&file.path, &test.name);
                 of && !named && test.run == id && test.state.waits()
             };
-            file.tests.retain(|test| died || !gone(test));
+            let answered = whole && closed && !broken.contains(&file.path);
+            let answered = answered && (file.loose || !done.is_empty());
+            // Neither the reading nor a run of all there is names it.
+            let unknown = |test: &Test| {
+                let known = self.known.get(&(file.path.clone(), test.name.clone()));
+                let read = known.is_some_and(|known| known.read);
+                answered && !read && test.run == id && test.state.waits()
+            };
+            file.tests
+                .retain(|test| died || !(gone(test) || unknown(test)));
             let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
-            let loose = file.loose;
-            file.tests.retain_mut(|test| {
+            for test in &mut file.tests {
                 let own = test.run == id && !cased.contains(&test.name);
                 if !own || !test.state.waits() || broken.contains(&file.path) {
-                    return true;
+                    continue;
                 }
                 let count = if whole { &mut left } else { &mut missed };
                 *count = count.saturating_add(1);
@@ -559,9 +639,7 @@ impl Book {
                     test.message = Some(format!("{ended} while this test was running."));
                     self.moved.add(file.path.clone(), test.name.clone());
                 }
-                // Only its runner knew of it, and a whole run names it no more.
-                !(loose && whole && closed)
-            });
+            }
             self.dropped |= file.tests.len() < held;
         }
         let below = "What it printed is below.";
@@ -592,10 +670,11 @@ impl Book {
         self.problem(TestProblem { text, at: None });
     }
 
-    /// The run is over: a test it never came to stands as it stood before, and one with cases as
-    /// the worst of them, those of an earlier run too.
+    /// The run is over: a test it never came to stands as it stood before, of an earlier run where
+    /// this one was of it, and one with cases as the worst of them.
     pub(super) fn settle(&mut self) {
         let run = self.run.as_ref().map_or(0, |run| run.id);
+        let runs = (self.run.as_ref()).is_some_and(|run| run.state == RunState::Running);
         for (path, file) in &mut self.files {
             let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
             for test in &mut file.tests {
@@ -610,8 +689,17 @@ impl Book {
                     self.moved.add(path.clone(), test.name.clone());
                 }
             }
+            let whole = runs && self.whole.as_ref().is_none_or(|of| of.contains(path));
+            for test in &mut file.tests {
+                let missed = test.state.finished() && test.run != run && !test.missed;
+                if missed && (whole || self.named.holds(path, test)) {
+                    (test.missed, test.old) = (true, true);
+                    self.moved.add(path.clone(), test.name.clone());
+                }
+            }
             let mut worst: HashMap<String, TestState> = HashMap::new();
-            for case in file.tests.iter().filter(|case| case.state.finished()) {
+            let ends = |case: &&Test| case.state.finished() && !case.missed;
+            for case in file.tests.iter().filter(ends) {
                 if let Some(of) = case.of.clone() {
                     let held = worst.entry(of).or_default();
                     *held = case.state.clone().max(held.clone());

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="3" time="0.022" timestamp="2026-12-25T06:54:55.965354-08:00" hostname="host"><testcase classname="tests.test_gone" name="test_bad" file="tests/test_gone.py" line="8" time="0.000"><failure message="assert 0">def test_bad():
+&gt;       assert 0
+E       assert 0
+
+tests/test_gone.py:10: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_gone" name="test_n[\xe9]" file="tests/test_gone.py" line="3" time="0.001"><failure message="AssertionError: assert 'é' != 'é'">n = 'é'
+
+    @pytest.mark.parametrize("n", ["é", "b c"])
+    def test_n(n):
+&gt;       assert n != "é"
+E       AssertionError: assert 'é' != 'é'
+
+tests/test_gone.py:6: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_gone" name="test_n[b c]" file="tests/test_gone.py" line="3" time="0.000" /></testsuite></testsuites>

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, Tx, col, row, spacer, text};
 use yd_core::ids::PaneId;
-use yd_core::reduce::benches::{Bench, Row, TestsAct, TestsAsk, stood};
+use yd_core::reduce::benches::{Bench, Row, TestsAct, TestsAsk};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::kit::button::finger;
@@ -171,7 +171,7 @@ impl Rows {
                 .child(side(words));
             let path = file.path.clone();
             let line = a11y::item(line, tokens, on)
-                .label(format!("{path}, {}", stood(&state, file.old())))
+                .label(format!("{path}, {}", file.stood()))
                 .cursor(Cursor::Pointer)
                 .on_press(move |win: &mut Win, _: &mut Tx| {
                     act(win, pane, TestsAct::Pick(at));
@@ -195,7 +195,7 @@ impl Rows {
             .child(name(&test.name))
             .child(spacer())
             .child(side(test.aside()));
-        let label = format!("{}, {}", test.name, stood(&test.state, test.old));
+        let label = format!("{}, {}", test.name, test.stood());
         let line = a11y::item(line, tokens, on).label(label);
         Some(self.picks(line, pane, at))
     }

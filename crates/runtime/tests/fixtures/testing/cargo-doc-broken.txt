@@ -1,0 +1,11 @@
+   Compiling gamma v0.1.0 (@ROOT@/crates/c)
+error[E0308]: mismatched types
+ --> crates/c/src/lib.rs:7:5
+  |
+6 | fn broken() -> i32 {
+  |                --- expected `i32` because of return type
+7 |     "é"
+  |     ^^^ expected `i32`, found `&str`
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `gamma` (lib) due to 1 previous error

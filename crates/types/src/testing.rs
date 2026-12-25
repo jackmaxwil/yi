@@ -138,9 +138,12 @@ pub struct Test {
     /// Where it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<TestPlace>,
-    /// Its file was edited since: the result is of an earlier text.
+    /// The result is of an earlier text, or of an earlier run where it is `missed` too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub old: bool,
+    /// A run since was of this test and came to no result of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed: bool,
 }
 
 #[expect(
@@ -831,7 +834,7 @@ impl Bench {
             0 => file.path.clone(),
             line => format!("{}#L{line}", file.path),
         };
-        let mut text = format!("{at} test {} {}\n", test.name, stood(&test.state, test.old));
+        let mut text = format!("{at} test {} {}\n", test.name, test.stood());
         if let Some(failed) = &test.at {
             text.push_str(&format!("failed at {}\n", place(failed)));
         }
@@ -860,10 +863,16 @@ impl TestFile {
         states.max().cloned().unwrap_or_default()
     }
 
-    /// Whether a result here is of an earlier text.
+    /// Whether a result here is of an earlier text or run.
     #[must_use]
     pub fn old(&self) -> bool {
         self.tests.iter().any(|test| test.old)
+    }
+
+    /// The worst of its tests in words, and what makes one of them old.
+    #[must_use]
+    pub fn stood(&self) -> String {
+        stood(&self.worst(), self.tests.iter().find_map(Test::since))
     }
 
     /// The names of the tests that have cases here.
@@ -879,7 +888,7 @@ impl TestFile {
     pub fn counts(&self) -> Counts {
         let (cased, mut counts) = (self.cased(), Counts::default());
         let own = |test: &&Test| !cased.contains(test.name.as_str());
-        for test in self.tests.iter().filter(own) {
+        for test in self.tests.iter().filter(own).filter(|test| !test.missed) {
             counts.add(&test.state);
         }
         counts
@@ -913,13 +922,26 @@ impl TestFile {
 }
 
 impl Test {
-    /// What stands at the end of its row: how long it took, or that this was before an edit.
+    /// Why its result is an old one.
+    fn since(&self) -> Option<&'static str> {
+        match (self.missed, self.old) {
+            (true, _) => Some("from an earlier run"),
+            (false, true) => Some("edited since"),
+            (false, false) => None,
+        }
+    }
+
+    /// What stands at the end of its row: how long it took, or why the result is an old one.
     #[must_use]
     pub fn aside(&self) -> String {
-        match self.old {
-            true => EDITED.to_owned(),
-            false => self.ms.map(took).unwrap_or_default(),
-        }
+        let took = || self.ms.map(took).unwrap_or_default();
+        self.since().map_or_else(took, str::to_owned)
+    }
+
+    /// `passed`, or `passed, edited since` for an old result.
+    #[must_use]
+    pub fn stood(&self) -> String {
+        stood(&self.state, self.since())
     }
 
     /// Its line, which a case shares with its test; one with no line goes last.
@@ -931,15 +953,9 @@ impl Test {
     }
 }
 
-const EDITED: &str = "edited since";
-
-/// `passed`, or `passed, edited since` for a result of an earlier text.
-#[must_use]
-pub fn stood(state: &TestState, old: bool) -> String {
-    match old {
-        true => format!("{}, {EDITED}", state.word()),
-        false => state.word().to_owned(),
-    }
+fn stood(state: &TestState, since: Option<&str>) -> String {
+    let parts = [Some(state.word()), since];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// `0.4 s`, `12 s`, `3 m 20 s`.

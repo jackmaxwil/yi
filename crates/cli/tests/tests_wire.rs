@@ -820,6 +820,98 @@ fn a_doc_test_runs_again_and_a_build_tag_is_no_failure() -> TestResult {
     app.until(|bench| state(bench, DOC).is_none())
 }
 
+/// Dies with the tests of a program that could not start said to be left out of the run, or with
+/// their results of an earlier one shown as this one's; and with a doc test judged by the other
+/// tests' command, which says it ran none, or what kept it from being built said nowhere.
+#[test]
+fn a_cargo_run_that_breaks_off_leaves_no_result_that_looks_new() -> TestResult {
+    use TestState::{Failed, Passed};
+    let dir = Scratch::new("yi-tests-dies")?;
+    let play = Play::new(&dir, &["rs"])?;
+    std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+    let gamma = play.root.join("rs/crates/c");
+    write(&gamma.join("Cargo.toml"), "[package]\nname = \"gamma\"\n")?;
+    let lib = "/// ```\n/// gamma::f();\n/// ```\npub fn f() {}\n#[test]\nfn t() {}\n";
+    write(&gamma.join("src/lib.rs"), lib)?;
+    let tests = "#[test]\nfn d1() {}\n#[test]\nfn d2() {}\n";
+    write(&gamma.join("tests/dies.rs"), tests)?;
+    let program = |of: &str, tests: &str| {
+        let all = tests.replace(',', "\n");
+        format!("     Running {of}\nrunning 2 tests\n{all}\ntest result: ok.\n")
+    };
+    let (dies, unit) = (
+        "tests/dies.rs (target/debug/deps/dies-fb952b2cd4393c6c)",
+        "unittests src/lib.rs (target/debug/deps/gamma-f6b1650f5074c352)",
+    );
+    let said = |rows: &[String]| format!("cat <<'END'\n{}END", rows.concat());
+    let doc = "crates/c/src/lib.rs - f (line 1)";
+    let docs = format!("   Doc-tests gamma\nrunning 1 test\ntest {doc} ... FAILED\n");
+    let cargo = play.bin.join("cargo");
+    let whole = said(&[
+        program(dies, "test d1 ... ok,test d2 ... ok"),
+        program(unit, "test t ... FAILED"),
+        docs,
+    ]);
+    play.stand_in(&cargo, &format!("{whole}\nexit 101"))?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    let mut run = |of: TestsOf| -> Result<Bench, Box<dyn Error>> {
+        let last = app.bench.run().map(|run| run.id);
+        app.press(TestsAsk::Run(of))?;
+        app.until(|bench| {
+            let over = |run: &TestRun| Some(run.id) != last && !run.going();
+            bench.synced() && bench.run().is_some_and(over)
+        })?;
+        Ok(app.bench.clone())
+    };
+    let test = |bench: &Bench, name: &str| {
+        let mut tests = bench.files().iter().flat_map(|file| &file.tests);
+        let test = tests.find(|test| test.name == name);
+        test.map(|test| (test.state.clone(), test.aside()))
+    };
+    let rows = |bench: &Bench| -> Vec<String> {
+        let problems = bench.run().into_iter().flat_map(|run| &run.problems);
+        problems.map(|problem| problem.text.clone()).collect()
+    };
+    let earlier = |state| Some((state, "from an earlier run".to_owned()));
+    let bench = run(TestsOf::All)?;
+    for (name, state) in [("d1", Passed), ("t", Failed), (doc, Failed)] {
+        let (stood, aside) = test(&bench, name).ok_or(name)?;
+        assert!(stood == state && !aside.contains("earlier"), "{name}");
+    }
+    // The other tests' command says of the doc tests that it ran none.
+    let other = said(&[
+        program(unit, "test t ... ok"),
+        "   Doc-tests gamma\nrunning 0 tests\ntest result: ok.\n".to_owned(),
+    ]);
+    play.replay("cargo", "cargo-doc-broken.txt", "", 101)?;
+    let docs = dir.join("docs");
+    std::fs::rename(&cargo, &docs)?;
+    let docs = format!("case \"$*\" in *--doc*) exec '{}';; esac", docs.display());
+    play.stand_in(&cargo, &format!("{docs}\n{other}"))?;
+    let bench = run(TestsOf::Failed)?;
+    assert_eq!(test(&bench, "t").map(|(state, _)| state), Some(Passed));
+    assert_eq!(test(&bench, doc), earlier(Failed));
+    let said = rows(&bench);
+    assert!(
+        said.len() == 1 && said[0].contains("mismatched types"),
+        "{said:?}"
+    );
+    play.replay("cargo", "cargo-dies.txt", "", 101)?;
+    let bench = run(TestsOf::All)?;
+    assert_eq!(test(&bench, "d1"), earlier(Passed));
+    assert_eq!(test(&bench, "d2"), earlier(Passed));
+    let said = rows(&bench);
+    let own = said.iter().find(|text| text.contains("dies"));
+    let own = own.ok_or_else(|| format!("{said:?}"))?;
+    assert!(own.starts_with("The test program dies ended before its first test.\n"));
+    assert!(
+        own.contains("no libnope.dylib: é") && own.contains("SIGABRT"),
+        "{own}"
+    );
+    Ok(())
+}
+
 /// Dies with Run all of a workspace whose root is a package too leaving out every other package.
 #[test]
 fn a_workspace_whose_root_is_a_package_is_run_whole() -> TestResult {

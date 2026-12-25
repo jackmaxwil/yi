@@ -14,7 +14,9 @@ use yi_types::draft::MAX_DRAFT;
 use yi_types::testing::{TESTS_LISTED, Test, TestFile, may_test, outline};
 
 use super::read::{Name, Suite};
-use super::runners::{Kind, MARKS, Marks, Unit, join, modules, same_package, template, under};
+use super::runners::{
+    Kind, MARKS, Marks, Pick, Unit, join, modules, same_package, template, under,
+};
 
 /// Files a folder is looked through for tests.
 const FILES: usize = 100_000;
@@ -199,6 +201,8 @@ pub(super) struct Places {
     places: Vec<Place>,
     by_name: HashMap<String, Vec<usize>>,
     by_path: HashMap<String, Range<usize>>,
+    /// The rows the command is of, none for every one of the unit.
+    only: Option<HashSet<String>>,
 }
 
 pub(super) struct Place {
@@ -222,7 +226,15 @@ pub(super) struct Placed {
 }
 
 impl Places {
-    pub(super) fn new(scan: &Scan, marks: &Marks<'_>, at: usize, unit: &Unit) -> Self {
+    pub(super) fn new(
+        scan: &Scan,
+        marks: &Marks<'_>,
+        at: usize,
+        unit: &Unit,
+        picks: &[Pick],
+    ) -> Self {
+        let paths = (picks.iter()).map(|pick| pick.path.trim_end_matches('/').to_owned());
+        let only = (!picks.is_empty()).then(|| paths.collect());
         let mut places: Vec<Place> = Vec::new();
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_path = HashMap::new();
@@ -266,7 +278,46 @@ impl Places {
             places,
             by_name,
             by_path,
+            only,
         }
+    }
+
+    /// Whether the command is of tests at `path`.
+    pub(super) fn asks(&self, path: &str) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(path))
+    }
+
+    /// The rows a program's tests are in, whether the reading found them or only their runner.
+    pub(super) fn of(&self, root: &Path, suite: &Suite) -> BTreeSet<String> {
+        let name = Name {
+            suite: suite.clone(),
+            name: String::new(),
+        };
+        let mut paths = BTreeSet::from([self.place(root, &name).path]);
+        if let Suite::Binary {
+            package, binary, ..
+        } = suite
+        {
+            let same = |place: &&Place| {
+                let own = place.package.as_deref().unwrap_or_default();
+                let named = place.modules.first().unwrap_or(binary) == binary;
+                package
+                    .as_ref()
+                    .is_none_or(|package| same_package(package, own))
+                    && if place.tests {
+                        named
+                    } else {
+                        same_package(binary, own)
+                    }
+            };
+            paths.extend(
+                self.places
+                    .iter()
+                    .filter(same)
+                    .map(|place| place.path.clone()),
+            );
+        }
+        paths
     }
 
     /// Whether the file `path` is one of the unit's.

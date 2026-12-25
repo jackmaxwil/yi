@@ -402,7 +402,7 @@ pub(super) fn titled(name: &str) -> String {
 }
 
 /// The command that runs `picks` in `unit`, or all of it for none, its report going to `report`.
-/// With `whole` they are every test of their file.
+/// With `whole` they are every test of their file. Doc tests come without any other.
 pub(super) fn run(
     marks: &Marks<'_>,
     unit: &Unit,
@@ -434,31 +434,23 @@ pub(super) fn run(
                 let own = || Some(marks.package(&pick.path)?.1);
                 pick.package.as_ref().map(named).or_else(own)
             };
-            let of = |picks: &[&Pick]| -> String {
-                let names: BTreeSet<String> =
-                    picks.iter().filter_map(|pick| package(pick)).collect();
+            let of = |picks: &[Pick]| -> String {
+                let names: BTreeSet<String> = picks.iter().filter_map(package).collect();
                 let names = names.iter().map(|name| format!(" -p {}", quoted(name)));
                 names.collect()
             };
-            let (docs, tests): (Vec<&Pick>, Vec<&Pick>) = picks.iter().partition(|pick| pick.doc());
-            let docs = (!docs.is_empty()).then(|| {
-                format!(
-                    "{program} test --doc --no-fail-fast --color never{}",
-                    of(&docs)
-                )
-            });
-            if tests.is_empty()
-                && let Some(docs) = docs
-            {
-                return Some(docs);
-            }
             let packages = match picks.is_empty() {
                 true => WORKSPACE.to_owned(),
-                false => of(&tests),
+                false => of(picks),
             };
+            if picks.first().is_some_and(Pick::doc) {
+                return Some(format!(
+                    "{program} test --doc --no-fail-fast --color never{packages}"
+                ));
+            }
             if unit.kind == Kind::Nextest {
                 let patterns: Vec<String> =
-                    tests.iter().map(|pick| rust_pattern(marks, pick)).collect();
+                    picks.iter().map(|pick| rust_pattern(marks, pick)).collect();
                 let filter = (!picks.is_empty() && named)
                     .then(|| format!(" -E {}", quoted(&patterns.join(" | "))));
                 let filter = filter.unwrap_or_default();
@@ -466,8 +458,8 @@ pub(super) fn run(
                     "NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 {program} nextest run --no-fail-fast --color never --status-level none --final-status-level none --failure-output never --message-format libtest-json-plus{packages}{filter}"
                 )
             } else {
-                let exact = !tests.is_empty() && tests.iter().all(|pick| pick.full.is_some());
-                let names = tests
+                let exact = picks.iter().all(|pick| pick.full.is_some());
+                let names = picks
                     .iter()
                     .map(|pick| pick.full.clone().unwrap_or_else(|| pick.name.clone()));
                 let names = list(names.collect());
@@ -476,12 +468,7 @@ pub(super) fn run(
                     (false, true) => format!(" -- --exact{names}"),
                     (false, false) => format!(" --{names}"),
                 };
-                let tests =
-                    format!("{program} test --no-fail-fast --color never{packages}{filter}");
-                match docs {
-                    Some(docs) => format!("{tests}; code=$?; {docs} && (exit $code)"),
-                    None => tests,
-                }
+                format!("{program} test --no-fail-fast --color never{packages}{filter}")
             }
         }
         Kind::Pytest => {

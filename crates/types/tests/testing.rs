@@ -374,6 +374,20 @@ fn a_result_from_before_an_edit_says_so() {
     );
     bench.changed(moved(6, TestState::Running));
     assert_eq!(marked(&bench, true), Some((TestState::Running, false)));
+    // A run since was of it and has no result: it counts as none, and says of when it is.
+    let mut missed = moved(7, TestState::Passed);
+    (
+        missed.files[0].tests[0].old,
+        missed.files[0].tests[0].missed,
+    ) = (true, true);
+    bench.changed(missed);
+    let (file, test) = bench.test(row).unwrap();
+    assert_eq!((file.old(), file.counts().words().as_str()), (true, ""));
+    assert_eq!(test.aside(), "from an earlier run");
+    assert_eq!(
+        bench.for_chat(row).unwrap(),
+        "src/été.rs#L9 test tests::takes passed, from an earlier run\n"
+    );
 }
 
 /// Dies with a run shown as running for good, its Stop doing nothing: the host that had it died,

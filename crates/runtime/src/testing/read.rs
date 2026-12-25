@@ -2,13 +2,11 @@
 //! under `tests/fixtures/testing`; a line none of them wrote is left for the run's log.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 
 use serde_json::Value;
 use yi_types::testing::{TEST_OUTPUT, TestPlace, TestProblem, TestState};
 
 use super::runners::Kind;
-use super::tail::Tail;
 
 /// Where a runner says a test is, as far as it says.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -49,6 +47,10 @@ pub(super) enum Event {
     Started(Name),
     Done(Done),
     Problem(TestProblem),
+    /// The runner knows no such test, so it ran none of those asked for.
+    Gone(Name),
+    /// A program of tests that ended before the first of them, and what was said of it.
+    Unbegun(Suite, String),
     /// Words of the runner's that no result came of.
     Said(String),
 }
@@ -85,18 +87,22 @@ pub(super) struct Reader<'a> {
     /// A compiler's error, until the blank line that ends it.
     error: Option<(Option<TestPlace>, Printed)>,
     suites: Suites,
+    /// The program `cargo test` started, until it says how many tests it runs, and what it said.
+    starting: Option<(Suite, Printed)>,
+    /// Tests nextest named as begun and gave no result of.
+    begun: HashSet<Name>,
 }
 
 /// What a test printed. Its end is kept, so one that prints without end holds no more than that.
 #[derive(Default)]
-struct Printed {
-    text: String,
+pub(super) struct Printed {
+    pub text: String,
     /// Bytes left out at its front.
-    gone: usize,
+    pub gone: usize,
 }
 
 impl Printed {
-    fn push(&mut self, more: &str) {
+    pub(super) fn push(&mut self, more: &str) {
         self.text.push_str(more);
         if self.text.len() > TEST_OUTPUT.saturating_mul(8) {
             let from = self
@@ -110,14 +116,14 @@ impl Printed {
         }
     }
 
-    fn ending(&self) -> String {
+    pub(super) fn ending(&self) -> String {
         ending(self.text.trim_end().trim_start_matches('\n'), self.gone)
     }
 }
 
 /// `text`, with `gone` bytes before it left out already, as no more than [`TEST_OUTPUT`] bytes of
 /// its end, and a row saying so over a cut one.
-fn ending(text: &str, gone: usize) -> String {
+pub(super) fn ending(text: &str, gone: usize) -> String {
     let from = text.len().saturating_sub(TEST_OUTPUT);
     if from == 0 && gone == 0 {
         return text.to_owned();
@@ -156,7 +162,7 @@ pub(super) fn place(text: &str) -> Option<(TestPlace, &str)> {
     None
 }
 
-fn millis(seconds: &Value) -> Option<u64> {
+pub(super) fn millis(seconds: &Value) -> Option<u64> {
     let seconds = std::time::Duration::try_from_secs_f64(seconds.as_f64()?).ok()?;
     u64::try_from(seconds.as_millis()).ok()
 }
@@ -196,6 +202,8 @@ impl<'a> Reader<'a> {
             printed: HashMap::new(),
             error: None,
             suites: Suites::default(),
+            starting: None,
+            begun: HashSet::new(),
         }
     }
 
@@ -215,7 +223,16 @@ impl<'a> Reader<'a> {
         match self.kind {
             Kind::Nextest => {
                 self.compiler(line, out);
-                nextest(line, gone, &mut self.suites, out)
+                let from = out.len();
+                let read = nextest(line, gone, &mut self.suites, out);
+                for event in out.iter().skip(from) {
+                    match event {
+                        Event::Started(name) => _ = self.begun.insert(name.clone()),
+                        Event::Done(done) => _ = self.begun.remove(&done.name),
+                        _ => {}
+                    }
+                }
+                read
             }
             Kind::Cargo => {
                 // Every test is built before the first runs, and may print a compiler's words.
@@ -254,6 +271,29 @@ impl<'a> Reader<'a> {
     pub(super) fn end(&mut self, out: &mut Vec<Event>) {
         self.compiler("", out);
         self.failed(out);
+        self.unbegun(out);
+        // Of an ignored test nextest says that it began, and not always that it was ignored.
+        let open = &self.suites.open;
+        let passed_over = self
+            .begun
+            .drain()
+            .filter(|name| !open.contains(&name.suite));
+        out.extend(passed_over.map(|name| {
+            Event::Done(Done {
+                name,
+                state: TestState::Skipped,
+                ms: None,
+                message: None,
+                output: None,
+                last: false,
+            })
+        }));
+    }
+
+    fn unbegun(&mut self, out: &mut Vec<Event>) {
+        if let Some((suite, said)) = self.starting.take() {
+            out.push(Event::Unbegun(suite, said.ending()));
+        }
     }
 
     /// `error[E0425]: …`, its `--> path:line:column`, and its lines up to a blank one.
@@ -302,6 +342,7 @@ impl<'a> Reader<'a> {
         if let Some((what, file)) = (code.strip_prefix("Running "))
             .and_then(|rest| rest.strip_suffix(')')?.split_once(" ("))
         {
+            self.unbegun(out);
             (self.over, self.broke) = (false, Vec::new());
             // `target/debug/deps/alpha_one-52c6abafa4f7dde8`
             let last = file.rsplit(['/', '\\']).next().unwrap_or(file);
@@ -312,9 +353,11 @@ impl<'a> Reader<'a> {
                 binary: binary.to_owned(),
                 program: Some(file.to_owned()),
             });
+            self.starting = self.binary.clone().map(|suite| (suite, Printed::default()));
             return false;
         }
         if let Some(package) = code.strip_prefix("Doc-tests ") {
+            self.unbegun(out);
             (self.over, self.broke) = (false, Vec::new());
             self.binary = Some(Suite::Binary {
                 package: Some(package.to_owned()),
@@ -338,8 +381,13 @@ impl<'a> Reader<'a> {
         let running = line.strip_prefix("running ");
         if running.is_some_and(|rest| rest.ends_with(" test") || rest.ends_with(" tests")) {
             self.suites.open.insert(suite.clone());
+            self.starting = None;
         } else if line.starts_with("test result: ") {
             self.suites.ends(&suite);
+        }
+        if let Some((_, said)) = &mut self.starting {
+            said.push(line);
+            said.push("\n");
         }
         self.over |= line == "failures:" && !self.broke.is_empty();
         if self.over {
@@ -478,38 +526,6 @@ impl<'a> Reader<'a> {
         }));
         true
     }
-
-    /// Reads the file a runner writes as it ends, which says more than the lines did and has the
-    /// last word; none where it wrote none.
-    pub(super) fn report(&self, path: &Path) -> Option<Vec<Event>> {
-        let events = match self.kind {
-            Kind::Pytest => junit(path.is_file().then(|| Tail::new(path.to_owned(), 0))?),
-            Kind::Vitest | Kind::Jest => {
-                script(&String::from_utf8_lossy(&std::fs::read(path).ok()?))
-            }
-            Kind::Nextest | Kind::Cargo | Kind::Go => return Some(Vec::new()),
-        };
-        Some(worst(events))
-    }
-}
-
-/// Two tests of one name in a file are one row, and the worst of them speaks for it.
-fn worst(events: Vec<Event>) -> Vec<Event> {
-    let mut out: Vec<Event> = Vec::new();
-    let mut held: HashMap<Name, usize> = HashMap::new();
-    for event in events {
-        if let Event::Done(done) = &event {
-            let at = *held.entry(done.name.clone()).or_insert(out.len());
-            if let Some(Event::Done(other)) = out.get_mut(at) {
-                if other.state < done.state {
-                    other.clone_from(done);
-                }
-                continue;
-            }
-        }
-        out.push(event);
-    }
-    out
 }
 
 fn nextest(line: &str, gone: usize, suites: &mut Suites, out: &mut Vec<Event>) -> bool {
@@ -659,6 +675,13 @@ fn pytest(line: &str, out: &mut Vec<Event>) -> bool {
         }));
         return true;
     }
+    // `ERROR: not found: /repo/tests/test_a.py::test_b`, a case by the name of its test.
+    let gone = ["ERROR: not found: ", "ERROR: file or directory not found: "];
+    let gone = gone.iter().find_map(|said| line.split_once(said));
+    if let Some(name) = gone.and_then(|(_, id)| named(id)) {
+        out.push(Event::Gone(name));
+        return false;
+    }
     // xdist prints the id alone as it starts, and a list prints nothing else.
     match named(line) {
         Some(name) if !name.name.contains(" - ") => {
@@ -706,234 +729,4 @@ fn vitest(line: &str, out: &mut Vec<Event>) -> bool {
         last: false,
     }));
     true
-}
-
-/// The JSON report jest and vitest share, and the list vitest writes.
-fn script(text: &str) -> Vec<Event> {
-    let Ok(report) = serde_json::from_str::<Value>(text) else {
-        return Vec::new();
-    };
-    let string = |of: &Value, key: &str| of.get(key).and_then(Value::as_str).map(str::to_owned);
-    if let Some(list) = report.as_array() {
-        let found = list.iter().filter_map(|test| {
-            let (suite, name) = (Suite::File(string(test, "file")?), string(test, "name")?);
-            Some(Event::Found(Name { suite, name }))
-        });
-        return found.collect();
-    }
-    let mut out = Vec::new();
-    let files = report.get("testResults").and_then(Value::as_array);
-    for file in files.into_iter().flatten() {
-        let Some(path) = string(file, "name") else {
-            continue;
-        };
-        let tests = file.get("assertionResults").and_then(Value::as_array);
-        let tests = tests.map(Vec::as_slice).unwrap_or_default();
-        let said =
-            string(file, "message").filter(|_| string(file, "status").as_deref() == Some("failed"));
-        if let Some(said) = said.filter(|said| tests.is_empty() && !said.is_empty()) {
-            let text = yi_tools::reduce::strip_ansi(&said);
-            // jest names the place in its text, vitest only the file.
-            let at = Some(TestPlace {
-                path: path.clone(),
-                line: 1,
-            });
-            out.push(Event::Problem(TestProblem {
-                text: ending(text.trim(), 0),
-                at,
-            }));
-        }
-        for test in tests {
-            let titles = test.get("ancestorTitles").and_then(Value::as_array);
-            let mut names: Vec<&str> = titles
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            names.extend(test.get("title").and_then(Value::as_str));
-            let state = match string(test, "status").as_deref() {
-                Some("passed") => TestState::Passed,
-                Some("failed") => TestState::Failed,
-                _ => TestState::Skipped,
-            };
-            let failures = test.get("failureMessages").and_then(Value::as_array);
-            let failure = failures.into_iter().flatten().find_map(Value::as_str);
-            let failure = failure.map(yi_tools::reduce::strip_ansi);
-            let message = failure.as_ref().map(|text| {
-                let said = text
-                    .lines()
-                    .take_while(|line| !line.trim_start().starts_with("at "));
-                said.collect::<Vec<_>>().join("\n").trim().to_owned()
-            });
-            out.push(Event::Done(Done {
-                name: Name {
-                    suite: Suite::File(path.clone()),
-                    name: names.join(" > "),
-                },
-                state,
-                ms: test.get("duration").and_then(|ms| {
-                    u64::try_from(
-                        std::time::Duration::try_from_secs_f64(ms.as_f64()? / 1_000.0)
-                            .ok()?
-                            .as_millis(),
-                    )
-                    .ok()
-                }),
-                message,
-                output: failure.map(|text| ending(text.trim(), 0)),
-                last: true,
-            }));
-        }
-    }
-    out
-}
-
-/// pytest's JUnit file: a `testcase` a test, with what failed inside it. Read by the line, since it
-/// holds all that the failures printed.
-fn junit(mut lines: Tail) -> Vec<Event> {
-    let (mut out, mut printed) = (Vec::new(), Printed::default());
-    let mut case: Option<(String, usize)> = None;
-    let mut whole = false;
-    while !whole {
-        let (line, cut) = lines.line().unwrap_or_else(|| {
-            whole = true;
-            (lines.left(), 0)
-        });
-        printed.gone = printed.gone.saturating_add(cut);
-        // In a text every `<` is written `&lt;`, so a line with none is all text.
-        if !line.contains('<') {
-            printed.push(&line);
-            printed.push("\n");
-            continue;
-        }
-        let mut parts = line.split("<testcase ");
-        let before = parts.next().unwrap_or_default();
-        if let Some((text, gone)) = &mut case {
-            let held = std::mem::take(&mut printed);
-            *gone = held.gone.saturating_add(*gone);
-            *text = [text.as_str(), &held.text, before, "\n"].concat();
-        }
-        for part in parts {
-            let next = Some(([part, "\n"].concat(), 0));
-            out.extend(std::mem::replace(&mut case, next).and_then(testcase));
-        }
-    }
-    out.extend(case.and_then(testcase));
-    out
-}
-
-/// One `testcase` from its first attribute on, with how much of its text was left out.
-fn testcase((case, gone): (String, usize)) -> Option<Event> {
-    let case = (case.split_once("</testsuite>")).map_or(case.as_str(), |(case, _)| case);
-    let (head, body) = split_tag(case);
-    let (name, class) = (attribute(head, "name")?, attribute(head, "classname"));
-    let file = attribute(head, "file")?;
-    let failure = ["failure", "error", "skipped"].iter().find_map(|tag| {
-        let (_, rest) = body.split_once(&format!("<{tag} "))?;
-        let (head, text) = split_tag(rest);
-        let text = text.split("</").next().unwrap_or_default();
-        Some((*tag, attribute(head, "message"), unescaped(text)))
-    });
-    if class.as_deref() == Some("") {
-        // A file that does not load is a case with no class, and none of its tests are known.
-        let (_, _, text) = failure?;
-        let mut places = text.lines().filter_map(place);
-        let own = places.find(|(at, _)| at.path == file);
-        let whole = TestPlace {
-            path: file,
-            line: 1,
-        };
-        // pytest marks the error itself with an `E`, under the way it came.
-        let why = text.lines().rev().find_map(|line| line.strip_prefix("E "));
-        let why = why.map_or("", str::trim);
-        let text = format!("{why}\n{}", ending(&text, gone));
-        return Some(Event::Problem(TestProblem {
-            text: text.trim_start().to_owned(),
-            at: Some(own.map_or(whole, |(at, _)| at)),
-        }));
-    }
-    // `tests.test_calc.TestSum` of `tests/test_calc.py` is the class `TestSum`.
-    let module = file.trim_end_matches(".py").replace('/', ".");
-    let class = class.unwrap_or_default();
-    let within = class.strip_prefix(module.as_str()).unwrap_or_default();
-    let mut names: Vec<&str> = within.split('.').filter(|part| !part.is_empty()).collect();
-    names.push(&name);
-    let state = match failure {
-        None => TestState::Passed,
-        Some(("skipped", ..)) => TestState::Skipped,
-        Some(_) => TestState::Failed,
-    };
-    let failed = state == TestState::Failed;
-    let (message, text) = failure.map_or((None, String::new()), |(_, m, text)| (m, text));
-    let printed = ["system-out", "system-err"].iter().filter_map(|tag| {
-        let (_, rest) = body.split_once(&format!("<{tag}>"))?;
-        let text = unescaped(rest.split("</").next().unwrap_or_default());
-        let kept = text
-            .lines()
-            .filter(|line| !line.starts_with("---") && !line.is_empty());
-        Some(kept.collect::<Vec<_>>().join("\n")).filter(|text| !text.is_empty())
-    });
-    let output: Vec<String> = [text].into_iter().chain(printed).collect();
-    Some(Event::Done(Done {
-        name: Name {
-            suite: Suite::File(file),
-            name: names.join("::"),
-        },
-        state,
-        ms: attribute(head, "time")
-            .and_then(|time| millis(&Value::from(time.parse::<f64>().ok()?))),
-        message,
-        output: failed.then(|| ending(output.join("\n").trim(), gone)),
-        last: true,
-    }))
-}
-
-/// A tag's attributes, and what follows it; an attribute's text holds no bare `>`.
-fn split_tag(text: &str) -> (&str, &str) {
-    let (head, body) = text.split_once('>').unwrap_or((text, ""));
-    // `<testcase … />` has nothing in it.
-    if head.ends_with('/') {
-        (head, "")
-    } else {
-        (head, body)
-    }
-}
-
-fn attribute(head: &str, name: &str) -> Option<String> {
-    // Every attribute but the first follows a space, and the first follows the tag's own.
-    let open = format!("{name}=\"");
-    let rest = match head.strip_prefix(open.as_str()) {
-        Some(rest) => rest,
-        None => head.split_once(&format!(" {open}"))?.1,
-    };
-    Some(unescaped(rest.split('"').next()?))
-}
-
-fn unescaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some((before, after)) = rest.split_once('&') {
-        out.push_str(before);
-        let named = after.split_once(';').and_then(|(name, left)| {
-            let number =
-                |digits: &str, base| char::from_u32(u32::from_str_radix(digits, base).ok()?);
-            let sign = match name {
-                "lt" => '<',
-                "gt" => '>',
-                "amp" => '&',
-                "quot" => '"',
-                "apos" => '\'',
-                _ => match name.strip_prefix("#x") {
-                    Some(digits) => number(digits, 16)?,
-                    None => number(name.strip_prefix('#')?, 10)?,
-                },
-            };
-            Some((sign, left))
-        });
-        let (sign, left) = named.unwrap_or(('&', after));
-        out.push(sign);
-        rest = left;
-    }
-    out.push_str(rest);
-    out
 }
