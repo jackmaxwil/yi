@@ -9,7 +9,7 @@ use yi_runtime::draft::{answer, edits};
 use yi_types::debug::{Breakpoint, DebugAsk};
 use yi_types::draft::{DraftAsk, hash};
 use yi_types::search::{Finder, Query};
-use yi_types::settle::{BringAsk, Side};
+use yi_types::settle::{BringAsk, SettleAsk, Side};
 
 use crate::settle::{Desk, FILE, Repo, TestResult, clashes, type_into};
 
@@ -196,6 +196,41 @@ fn a_breakpoint_moves_with_each_answer_to_a_clash() -> TestResult {
         ("    use(LIMIT + 1);", None),
         ("const LIMIT: u32 = 4;", None),
     ];
+    stands(&debug, &text, &on)
+}
+
+/// Dies with a breakpoint moved, or its line called gone, by a pick that was refused because words
+/// had been typed into the clash after the app that made it last looked.
+#[test]
+fn a_breakpoint_stays_when_a_late_pick_is_refused() -> TestResult {
+    let (mine, theirs) = (WAS.replace("= 1;", "= 3;"), WAS.replace("= 1;", "= 4;"));
+    let desk = Desk::clash(WAS, &mine, &theirs)?;
+    let id = clashes(&desk.start()?)
+        .into_iter()
+        .next()
+        .ok_or("no clash")?;
+    desk.pick(&id, Side::Both)?;
+    let saw = Some(hash(b"const LIMIT: u32 = 3;\nconst LIMIT: u32 = 4;\n"));
+    let typed = WAS.replace("= 1;", "= 3;\nconst PRECIOUS: &str = \"日本\";");
+    desk.type_text(&typed)?;
+    let debug = debugger(&desk.home, &desk.root, &desk.root);
+    mark(&debug, 3)?;
+    mark(&debug, 7)?;
+    let late = desk.settle(SettleAsk::Pick {
+        id,
+        side: Side::Theirs,
+        text: None,
+        saw,
+    })?;
+    assert!(late.stale, "{late:?}");
+    let text = shown(&desk.home, &desk.root)?;
+    assert_eq!(text, typed);
+    let on = [
+        ("const PRECIOUS: &str = \"日本\";", None),
+        ("    use(LIMIT);", None),
+    ];
+    // One started now reads the file afresh; the first may not have looked since.
+    stands(&debugger(&desk.home, &desk.root, &desk.root), &text, &on)?;
     stands(&debug, &text, &on)
 }
 

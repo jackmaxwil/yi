@@ -137,6 +137,7 @@ pub(crate) fn pick(id: &str, side: Side, text: Option<&str>) -> SettleAsk {
         id: id.to_owned(),
         side,
         text: text.map(str::to_owned),
+        saw: None,
     }
 }
 

@@ -272,8 +272,10 @@ pub(crate) fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
 /// Whether a git writes a folder just now.
 pub(crate) fn writes(repo: &Repo) -> bool {
     let merges = std::fs::read_dir(repo.home.join(".yi/merges"));
-    let mut merges = merges.into_iter().flatten();
-    merges.any(|file| file.is_ok_and(|file| file.metadata().is_ok_and(|at| at.len() > 0)))
+    let kept = merges.into_iter().flatten().flatten();
+    let mut kept = kept.filter_map(|file| std::fs::read(file.path()).ok());
+    // Git's number comes first there, and a word where only the folder is held.
+    kept.any(|kept| kept.first().is_some_and(u8::is_ascii_digit))
 }
 
 /// Dies with a finish that hangs waited for by the press that ends it, answers lost with it, or

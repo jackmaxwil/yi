@@ -66,6 +66,12 @@ fn a_clash_is_settled_from_two_apps_and_saved_once() -> TestResult {
     let text = WAS.replace("= 1", "= 11").replace("= 2", "= 21");
     let settled = hash(text.as_bytes());
     mac.told(|update| update["hash"] == settled.as_str())?;
+    // By the words that stood there before the phone wrote its own.
+    let late =
+        json!({"do": "pick", "id": ids[1], "side": "both", "saw": hash(b"const B: u32 = 20;\n")});
+    let late = mac.ask("late", "_yi/settle", late)?;
+    assert_eq!(late["result"]["stale"], true, "{late}");
+    assert_eq!(late["result"]["hash"], settled.as_str(), "{late}");
     let saved = mac.ask("save", "_yi/draft", json!({"do": "save", "hash": settled}))?;
     assert_eq!(saved["result"]["disk"], settled.as_str(), "{saved}");
     assert_eq!(std::fs::read_to_string(root.join(FILE))?, text);

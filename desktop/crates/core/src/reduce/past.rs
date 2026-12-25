@@ -10,6 +10,7 @@ use yi_types::history::{HISTORY_METHOD, HistoryAsk, HistoryParams, HistoryResult
 pub use yi_types::history::{HistoryKind, HistoryRow};
 pub use yi_types::past::{Against, Past};
 use yi_types::past::{line_before, who_wrote};
+use yi_types::search::BUSY;
 
 use crate::ids::Millis;
 use crate::reduce::drafts::DraftId;
@@ -22,8 +23,6 @@ pub(crate) const WHY: &str = "_yi/why";
 const AGAIN: Millis = Millis(2_000);
 /// JSON-RPC's "method not found", from a server that predates timelines.
 const UNKNOWN: i64 = -32601;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
 
 /// What a person does to a file's timeline.
 #[derive(Debug, Clone, PartialEq)]

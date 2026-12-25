@@ -305,12 +305,38 @@ fn a_second_app_sees_what_the_first_settled() -> TestResult {
         id,
         side: yi_types::settle::Side::Theirs,
         text: None,
+        saw: None,
     };
     yi_runtime::draft::settle(&desk.dir.join("home"), &desk.root(), FILE, pick)?;
     desk.stir()?;
     let rows = desk.rows()?;
     assert!(rows[0].ends_with("1 settled"), "{}", rows[0]);
     row(&rows, "✓ line 3   the file's kept  const LIMIT: u32 = 25;")?;
+    // The other app types into that answer, and a key is pressed here before word of it comes.
+    let (home, root) = (desk.dir.join("home"), desk.root());
+    let open = yi_types::draft::DraftAsk::Open;
+    let held = yi_runtime::draft::answer(&home, &root, FILE, open)?;
+    let text = held.text.ok_or("no text")?;
+    let own = text.replace("LIMIT: u32 = 25", "PRECIOUS: u32 = 25");
+    let splice = yi_types::draft::Splice::between(&text, &own);
+    let ask = yi_types::draft::DraftAsk::Edit {
+        at: splice.at,
+        cut: splice.cut,
+        put: splice.put,
+        over: held.hash,
+        hash: yi_types::draft::hash(own.as_bytes()),
+        was: None,
+        base: None,
+    };
+    yi_runtime::draft::answer(&home, &root, FILE, ask)?;
+    desk.play("type N3")?;
+    desk.rest()?;
+    assert!(desk.says().contains("changed since"), "{}", desk.says());
+    let kept = "✓ line 3   your own words  const PRECIOUS: u32 = 25;";
+    row(&desk.rows()?, kept)?;
+    desk.play("type 3")?;
+    desk.rest()?;
+    row(&desk.rows()?, "✓ lines 3–4  both kept, yours first")?;
     Ok(())
 }
 

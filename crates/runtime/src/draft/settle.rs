@@ -9,7 +9,7 @@ use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{AcpDraftChanged, MAX_DRAFT, StoredDraft, draft_file, hash};
 use yi_types::settle::{
     Held, Hunk, Piece, SettleAsk, SettleResult, Settling, Side, WHOLE, Whole, again, carry,
-    compared, left, merged, place, text_of,
+    compared, left, merged, pick, text_of,
 };
 
 use super::{Disk, Found, Slot, bring, changed, lock, look, placed, standing};
@@ -331,13 +331,18 @@ pub fn settle(home: &Path, root: &Path, path: &str, ask: SettleAsk) -> Result<Se
     } else {
         return whole(&slot, path, draft, &found, ask);
     }
-    let mut stale = false;
-    if let (SettleAsk::Pick { id, side, text }, Some(settling)) = (ask, &mut draft.settling) {
-        match place(&settling.pieces, &id) {
-            Some(at) => yi_types::settle::settle(&mut settling.pieces, at, side, text),
-            None => stale = true,
-        }
-    }
+    let stale = match (ask, &mut draft.settling) {
+        (
+            SettleAsk::Pick {
+                id,
+                side,
+                text,
+                saw,
+            },
+            Some(settling),
+        ) => !pick(&mut settling.pieces, &id, side, text, saw.as_deref()),
+        _ => false,
+    };
     stand(&mut draft, disk.filter(|_| !of_merge))?;
     let answer = SettleResult {
         moved,
@@ -362,9 +367,13 @@ fn whole(
 ) -> Result<Settled, String> {
     let mut answer = None;
     let mut notice = None;
-    if let SettleAsk::Pick { id, side, .. } = ask {
+    let mut stale = false;
+    if let SettleAsk::Pick { id, side, saw, .. } = ask {
+        // The other side takes this text away, so not with words nobody saw as they picked it.
+        stale = side == Side::Theirs && saw.is_some_and(|saw| saw != hash(draft.text.as_bytes()));
         let side = Some(side).filter(|_| id == WHOLE);
         match (&side, found) {
+            _ if stale => {}
             (Some(Side::Yours), Found::ReadOnly(why)) => return Err(why.clone()),
             (Some(Side::Yours), _) => {
                 (draft.base, draft.settling) = (None, None);
@@ -384,7 +393,7 @@ fn whole(
                 return Ok((stale, None));
             }
         }
-        answer = side;
+        answer = side.filter(|_| !stale);
     }
     let whole = Whole {
         yours: held(Some(&draft.text)),
@@ -400,6 +409,7 @@ fn whole(
     let result = SettleResult {
         whole: Some(whole),
         pieces: Vec::new(),
+        stale,
         ..result(path, &draft, slot)
     };
     Ok((result, notice.as_ref().map(changed)))
