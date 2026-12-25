@@ -136,6 +136,7 @@ pub mod secret;
 pub mod settings;
 pub mod spec;
 pub mod status_mark;
+pub mod steps;
 pub mod subagent;
 pub mod task;
 pub mod telemetry;

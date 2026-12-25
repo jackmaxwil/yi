@@ -155,7 +155,7 @@ fn now(win: &Win, pane: PaneId) -> Vec<Range<usize>> {
 
 /// Opens the bar on the file `pane` shows, looking for what is selected in it.
 pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
-    if !start(win, pane, None, true) {
+    if !start(win, pane, None, true, tx) {
         return;
     }
     let picked = win

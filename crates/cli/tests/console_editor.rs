@@ -565,6 +565,51 @@ fn two_editors_on_one_file_hold_one_text() -> TestResult {
     Ok(())
 }
 
+/// Dies with undo taking another app's line, here or on the host, the words typed here left behind,
+/// or an edit that undo can no longer take back not said.
+#[test]
+fn undo_takes_back_only_what_was_typed_in_this_app() -> TestResult {
+    let start = "fn limit() {\r\n    // 日本 🦀\r\n}\r\n";
+    let mut left = Desk::open(start)?;
+    let mut right = Desk::join(Rc::clone(&left.dir), "two.sock")?;
+    right.show(FILE)?;
+    right.rest()?;
+    left.play("key down\nkey end\ntype Q")?;
+    left.rest()?;
+    right.stir()?;
+    right.play("type // new\nkey enter")?;
+    right.rest()?;
+    left.stir()?;
+    let start = start.replace("\r\n", "\n");
+    let both = format!("// new\n{}", start.replace("🦀", "🦀Q"));
+    assert_eq!(left.text()?, both);
+    left.play("cmd-u")?;
+    left.rest()?;
+    let theirs = format!("// new\n{start}");
+    assert_eq!(left.text()?, theirs);
+    let kept = answer(&left.dir.join("home"), &left.root(), FILE, DraftAsk::Open)?;
+    assert_eq!(kept.text, Some(theirs.clone()));
+    left.play("cmd-u")?;
+    assert_eq!(
+        (left.text()?, left.says().as_str()),
+        (theirs, "nothing to undo")
+    );
+    left.play("cmd-shift-u")?;
+    assert_eq!(left.text()?, both);
+    // The other app takes the letter away: there is nothing left to undo, and it says so.
+    left.rest()?;
+    right.stir()?;
+    right.play("key down\nkey end\nkey backspace")?;
+    right.rest()?;
+    left.stir()?;
+    let said = "undo skips some of your edits: the same words were changed elsewhere";
+    assert_eq!(left.says(), said);
+    left.play("cmd-u")?;
+    assert_eq!(left.says(), "nothing to undo");
+    assert_eq!(left.text()?, right.text()?);
+    Ok(())
+}
+
 /// Dies with a file nobody may edit blanked by the host's empty text, taking keys, or not saying
 /// why it does not.
 #[test]

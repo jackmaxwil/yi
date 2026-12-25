@@ -40,11 +40,9 @@ pub struct Editor {
 impl Editor {
     /// `source` with `\n` line ends, a final one being a last empty row.
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
-        let mut text = tui_textarea::TextArea::from(source.split('\n'));
-        text.set_cursor_line_style(ratatui::style::Style::default());
         Self {
             path: path.to_owned(),
-            text: Box::new(text),
+            text: Box::new(crate::steps::area(source)),
             draft: Draft::new(),
             found: None,
             room: ratatui::layout::Rect::default(),

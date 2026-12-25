@@ -308,6 +308,8 @@ struct Wishes {
 pub struct Answered {
     /// The text the app must now show in place of the one it holds.
     pub replace: Option<String>,
+    /// The person asked for that text: it is an edit of theirs, and none was made elsewhere.
+    pub own: bool,
     /// The host holds what was typed; it is safe.
     pub kept: bool,
     pub saved: bool,
@@ -551,6 +553,7 @@ impl Buffer {
         if dropped {
             let typed = rebase(&sent, &text, now);
             answered.replace = (typed != now).then_some(typed);
+            answered.own = true;
         } else if first || (now == self.synced && !gone) {
             answered.replace = (text != now).then(|| text.clone());
         } else if !result.dirty {

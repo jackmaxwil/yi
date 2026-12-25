@@ -1,32 +1,35 @@
 //! Typing into the open file: the pane's own part of a draft, whose text the wire keeps. What
 //! shows over the text (the bars, the find field) is in [`super::bars`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx};
+use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
 use yd_core::command::run::{PREVIEW, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
+use yd_core::reduce::drafts::{
+    Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines, row_after,
+};
 use yd_core::row::{Row, Rows};
 use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::grid_view::view::focused;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::shown;
-use yd_ui::theme::scale::touch;
+use yd_ui::theme::scale::{code_line, touch};
 use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
 
 pub(super) mod scenes;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -54,6 +57,8 @@ pub const FIND_COMMAND: Command = command(FIND, "Find in File…", "cmd+f", "Edi
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
+/// Seconds the pane says that undo skips an edit.
+const SKIPS: u8 = 8;
 
 pub(super) const fn text_of(pane: PaneId) -> Field {
     field(pane, "code")
@@ -82,6 +87,10 @@ pub struct Editor {
     pub(super) compare: Option<usize>,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
+    /// How far down its viewport is scrolled.
+    top: Rc<Cell<f32>>,
+    /// How many seconds more the pane says that undo skips some of the person's edits.
+    pub(super) skips: u8,
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
@@ -182,7 +191,13 @@ pub(super) fn put(edit: &mut TextEdit, text: &str) {
 
 /// Turns the pane's file into one that is typed into, its caret at `at`. A file that cannot be
 /// typed into says why, unless `look`: a find reads it in place.
-pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: bool) -> bool {
+pub fn start(
+    win: &mut Win,
+    pane: PaneId,
+    at: Option<(LineNo, usize)>,
+    look: bool,
+    tx: &mut Tx,
+) -> bool {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return false;
     };
@@ -192,6 +207,7 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
     let draft = draft_of(&hub, pane);
     let writable = draft.is_some_and(Draft::writable);
     let stamp = draft.map_or(0, |draft| draft.stamp);
+    let own = draft.is_some_and(|draft| draft.own);
     let text = match draft.filter(|_| writable) {
         Some(draft) => Some(draft.text.clone()),
         None => read(&hub, &path).and_then(|row| Some(row.words("text")?.to_owned())),
@@ -210,6 +226,11 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
         return false;
     };
     let was = state.on.replace(on.clone());
+    let row = code_line(&hub.model.tokens).line_px();
+    let top = hub
+        .panes
+        .get::<Editor>(Some(pane))
+        .map_or(0.0, |editor| editor.top.get());
     drop(hub);
     let same = was
         .as_ref()
@@ -235,10 +256,30 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
         win.edits.insert(text_of(pane), edit);
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
-        put(edit, &text);
+        let mut lost = 0;
+        if own {
+            put(edit, &text);
+        } else {
+            // The letters being read stay where they are as lines come and go above them.
+            let first = (top / row) as usize;
+            let now = row_after(
+                &Splice::all_between(&edit.text, &text),
+                &edit.text,
+                &text,
+                first,
+            );
+            lost = steps::take_in(edit, &text);
+            if same && now != first {
+                let by = (now as f32 - first as f32) * row;
+                tx.scroll_by_f64(format!("{}.code", key_of(pane)), None, Some(f64::from(by)));
+            }
+        }
         if let Some((line, col)) = at {
             let byte = byte_at(&edit.text, line, col);
             edit.set_caret(byte);
+        }
+        if lost > 0 {
+            with(win, pane, |editor| editor.skips = SKIPS);
         }
     }
     true
@@ -324,7 +365,7 @@ pub(super) fn insert(win: &mut Win, pane: PaneId, words: &str, tx: &mut Tx) {
 fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     // A key goes over the words the draft has now, never over ones another window or app changed.
     if behind(win, pane) {
-        start(win, pane, None, true);
+        start(win, pane, None, true, tx);
     }
     if event.key != Key::Escape {
         return false;
@@ -416,7 +457,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             continue;
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
-        shows |= draft.dirty();
+        shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
         let settled =
             editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
         drop(hub);
@@ -425,7 +466,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             changed = true;
         }
         if behind(win, pane) {
-            changed |= start(win, pane, None, true);
+            changed |= start(win, pane, None, true, tx);
         }
     }
     let due = win.hub.try_borrow().ok();
@@ -443,6 +484,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             let moved = with(win, pane, |editor| {
                 let moved = editor.now.0 / 1000 != now.0 / 1000;
                 editor.now = now;
+                editor.skips = editor.skips.saturating_sub(u8::from(moved));
                 moved
             });
             changed |= moved == Some(true);
@@ -517,15 +559,10 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         typed,
         keys,
     };
-    Some(editor(
-        pane.tokens(),
-        key,
-        text_of(id),
-        edit,
-        Lang::for_path(path),
-        over,
-        hears,
-    ))
+    let top = Rc::clone(&editor_state.top);
+    let lang = Lang::for_path(path);
+    let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
+    Some(drawn.on_scroll_offset(move |at: ScrollPos| top.set(at.offset[1])))
 }
 
 /// The language server's problems, which are about the file on disk, where their bytes are in
@@ -562,7 +599,7 @@ pub(super) fn place(win: &mut Win, pane: PaneId, line: LineNo, col: usize, tx: &
 }
 
 pub(super) fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, tx: &mut Tx) {
-    if start(win, pane, at, false) {
+    if start(win, pane, at, false, tx) {
         edit::focus(tx, &key_of(pane));
     }
 }

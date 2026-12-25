@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
-use rune::{Cx, El, Env, Ime, Key, Runtime, TextEdit, col};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, col};
 use yd_core::command::run::{PREVIEW, previewed, shown_path};
 use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
@@ -133,6 +133,13 @@ impl Desk {
         self.press_at(x + w.min(600.0) - 5.0, y + h / 2.0)
     }
 
+    /// Another app of the person's makes the server's text `text`.
+    fn other_types(&mut self, text: &str) -> Check {
+        text.clone_into(&mut self.host.text);
+        let disk = self.host.disk.clone();
+        self.yi_writes(&disk)
+    }
+
     fn yi_writes(&mut self, text: &str) -> Check {
         let hub = self.rt.state.hub.clone();
         self.host.yi_writes(&mut hub.try_borrow_mut()?.model, text);
@@ -228,6 +235,179 @@ fn a_file_at_rest_follows_yi_and_keeps_the_caret() -> Check {
     let moved = "// new first line\n".len();
     assert_eq!(caret(&desk), Some((before + moved, true)));
     Ok(())
+}
+
+/// Dies with undo taking another app's words, or the server told that it did, one of two carets'
+/// words left behind, or a step that is gone not said.
+#[test]
+fn undo_takes_back_only_what_was_typed_here() -> Check {
+    let mut desk = Desk::open(|_, _| {})?;
+    let disk = desk.host.disk.clone();
+    desk.press_line(3)?;
+    desk.typed("Q");
+    desk.pass(500)?;
+    let both = format!("// 日本 from the phone\n{}🦀\n", desk.host.text);
+    desk.other_types(&both)?;
+    assert_eq!(desk.text(), both);
+    desk.tap("code-0.undo")?;
+    desk.pass(500)?;
+    let theirs = both.replacen('Q', "", 1);
+    assert_eq!((desk.text(), &*desk.host.text), (&*theirs, &*theirs));
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), theirs, "nothing of this app's is left");
+    let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+    let edit = edit.ok_or("no editor")?;
+    edit.set_caret(0);
+    assert!(edit.add_caret(edit.text.len()));
+    desk.typed("W");
+    desk.pass(500)?;
+    let both = desk.host.text.replacen("u32 = 20;", "u32 = 25;", 1);
+    assert!(both.starts_with('W') && both.ends_with('W'));
+    desk.other_types(&both)?;
+    desk.typed("X");
+    assert_eq!(desk.text().matches("WX").count(), 2, "both carets stay");
+    desk.tap("code-0.undo")?;
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), theirs.replacen("20;", "25;", 1));
+    assert!(!desk.says("Undo skips"));
+    // Words put over others, then changed in the other app: what they stood over is not guessed.
+    desk.pass(500)?;
+    let at = desk.text().find("25").ok_or("no number")?;
+    let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+    edit.ok_or("no editor")?.set_selection(at, at + 2);
+    desk.typed("7");
+    desk.pass(500)?;
+    let changed = desk.host.text.replacen("= 7;", "= 1000;", 1);
+    desk.other_types(&changed)?;
+    assert!(desk.says("Undo skips some of your edits: the same words were changed elsewhere."));
+    desk.tap("code-0.undo")?;
+    assert_eq!(desk.text(), changed);
+    desk.pass(9_000)?;
+    assert!(!desk.says("Undo skips"));
+    assert_ne!(desk.host.text, disk);
+    Ok(())
+}
+
+/// Dies with the lines being read or typed into moving on screen as another app puts some in above
+/// them, or takes some out.
+#[test]
+fn the_letters_stay_where_they_are_as_lines_come_above_them() -> Check {
+    let long = |n: usize| {
+        (0..n)
+            .map(|n| format!("let line_{n} = {n};\n"))
+            .collect::<String>()
+    };
+    let mut desk = Desk::open(|hub, host| host.yi_writes(&mut hub.model, &long(400)))?;
+    desk.press_line(3)?;
+    assert_eq!(desk.text(), long(400));
+    desk.typed("Q");
+    desk.pass(500)?;
+    desk.rt.wheel(300.0, 200.0, -3_000.0);
+    desk.pass(500)?;
+    let row = |desk: &Desk, words: &str| -> Result<f32, Box<dyn Error>> {
+        let [_, top, _, tall] = desk.rect("code-0.edit").ok_or("no text")?;
+        let text = desk.text();
+        let above = text
+            .split(words)
+            .next()
+            .ok_or("no words")?
+            .matches('\n')
+            .count();
+        Ok(top + tall * above as f32 / text.split('\n').count() as f32)
+    };
+    for caret in ["line_3 ", "line_160 "] {
+        let at = desk.text().find(caret).ok_or("no line")?;
+        let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+        edit.ok_or("no editor")?.set_caret(at);
+        desk.pass(500)?;
+        for theirs in [
+            format!("// one\n// two\n// 日本\n{}", desk.text()),
+            desk.text().to_owned(),
+        ] {
+            let before = row(&desk, "line_160 ")?;
+            desk.other_types(&theirs)?;
+            desk.pass(500)?;
+            let after = row(&desk, "line_160 ")?;
+            assert!((before - after).abs() < 1.0, "{caret}: {before} to {after}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with the person's own answer to a clash out of undo's reach.
+#[test]
+fn taking_the_files_text_can_be_undone() -> Check {
+    let mut desk = Desk::open(|_, _| {})?;
+    desk.press_line(3)?;
+    desk.typed("// mine");
+    desk.pass(500)?;
+    let (mine, disk) = (desk.text().to_owned(), desk.host.disk.clone());
+    desk.yi_writes(&disk.replacen("u32 = 20;", "u32 = 25;", 1))?;
+    desk.tap("code-0.take")?;
+    desk.pass(500)?;
+    assert!(!desk.text().contains("// mine"));
+    press(&mut desk.rt, Key::Text("z".to_owned()), true);
+    assert_eq!(desk.text(), mine);
+    Ok(())
+}
+
+/// Dies with a letter of another app's moved, taken or left behind by this app's undo, over many
+/// rounds of both. Capitals are typed here; the rest is the other app's.
+#[test]
+fn undo_leaves_exactly_the_other_apps_text() {
+    let mut dice = 20_261_225_u64;
+    let mut roll = move |sides: usize| {
+        dice = dice.wrapping_mul(6_364_136_223_846_793_005);
+        dice = dice.wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(dice >> 33).unwrap_or(0) % sides.max(1)
+    };
+    let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
+    for round in 0..300 {
+        let mut edit = TextEdit::new("一 one\r\ntwo\nthree 🦀\n");
+        for _ in 0..30 {
+            let mut places: Vec<usize> = edit.text.char_indices().map(|(at, _)| at).collect();
+            places.push(edit.text.len());
+            let at = places[roll(places.len())];
+            match roll(6) {
+                0..=2 => {
+                    edit.set_caret(at);
+                    if roll(3) == 0 {
+                        edit.add_caret(places[roll(places.len())]);
+                    }
+                    for c in ["A", "BC", "DEF"][roll(3)].chars() {
+                        let key = Key::Text(c.to_string());
+                        let mods = Default::default();
+                        edit.key(&KeyEvent { key, mods }, None);
+                    }
+                }
+                3 => edit.undo(),
+                4 => edit.redo(),
+                _ => {
+                    let mut text = edit.text.clone();
+                    let next = text.get(at..).and_then(|rest| rest.chars().next());
+                    if roll(3) == 0 && next.is_some_and(|c| !c.is_ascii()) {
+                        text.remove(at);
+                    } else {
+                        text.insert_str(at, others[roll(others.len())]);
+                    }
+                    let steps = edit.history_len();
+                    let lost = super::steps::take_in(&mut edit, &text);
+                    assert_eq!(edit.text, text, "round {round}");
+                    let left = edit.history_len();
+                    assert_eq!(steps.0 + steps.1, left.0 + left.1 + lost, "round {round}");
+                }
+            }
+        }
+        let theirs: String = edit
+            .text
+            .chars()
+            .filter(|c| !matches!(c, 'A'..='F'))
+            .collect();
+        while edit.history_len().0 > 0 {
+            edit.undo();
+        }
+        assert_eq!(edit.text, theirs, "round {round}");
+    }
 }
 
 /// Dies with a file that cannot be edited taking keys, or not saying why.

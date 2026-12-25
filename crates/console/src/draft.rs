@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use tui_textarea::{CursorMove, TextArea};
 use yi_types::draft::{
     Buffer, Clash, DraftAsk, DraftResult, Splice, changed_lines, changed_text_lines,
 };
+use yi_types::steps::{follow, row_after};
 
 use crate::model::{Drawn, Editor, SessionId};
+use crate::steps;
 
 /// An edit goes out this long after the last key, and never later than [`LONGEST`] after the first.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -20,6 +21,7 @@ const RETRY: Duration = Duration::from_secs(2);
 /// long, so an `r` meant as text never throws the text away.
 const SETTLE: Duration = Duration::from_millis(700);
 const OLDER: &str = "this Yi server is older and cannot keep edits; restart it to edit";
+const LOST: &str = "undo skips some of your edits: the same words were changed elsewhere";
 
 /// The two texts of a clash, shown in place of the file.
 #[derive(Default)]
@@ -292,9 +294,8 @@ impl Editor {
         if answered.kept {
             draft.kept_at = Some(at);
         }
-        if let Some(text) = answered.replace {
-            self.show(&text);
-        }
+        let shown = answered.replace;
+        let lost = shown.map_or(0, |text| self.show(&text, answered.own));
         let draft = &mut self.draft;
         if draft.buffer.clash().is_none() {
             (draft.hidden, draft.compare, draft.by_yi) = (None, None, false);
@@ -304,6 +305,9 @@ impl Editor {
             draft.last_key = Some(at);
         }
         self.sync();
+        if lost > 0 {
+            return Some(LOST.to_owned());
+        }
         answered
             .saved
             .then(|| format!("saved {}", crate::render::short_path(&self.path)))
@@ -384,67 +388,47 @@ impl Editor {
         Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
     }
 
-    /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
-    fn show(&mut self, text: &str) {
+    /// Puts `text` in place of what is shown: as one more edit when it is the person's `own`, else
+    /// as none, saying how many of theirs undo can no longer take back.
+    fn show(&mut self, text: &str, own: bool) -> usize {
         let now = self.text.lines().join("\n");
-        let Splice { at, cut, put } = Splice::between(&now, text);
-        let end = at.saturating_add(cut);
-        let (from, to) = (place(&now, at), place(&now, end));
-        let grown = to.0.saturating_sub(from.0);
-        let added = put.matches('\n').count();
-        let shifted = |row: usize| row.saturating_sub(grown).saturating_add(added);
-        let (row, col) = self.text.cursor();
-        let cursor = if (row, col) <= from {
-            (row, col)
-        } else if row > to.0 {
-            (shifted(row), col)
-        } else if (row, col) >= to {
-            let tail = place(text, at.saturating_add(put.len()));
-            (tail.0, tail.1.saturating_add(col.saturating_sub(to.1)))
-        } else {
-            from
-        };
-        let small = |(row, col): (usize, usize)| {
-            Some(CursorMove::Jump(
-                u16::try_from(row).ok()?,
-                u16::try_from(col).ok()?,
-            ))
-        };
+        let all = Splice::all_between(&now, text);
+        let lines = self.text.lines();
+        let cursor = steps::byte(lines, self.text.cursor());
+        let picked = self.text.selection_range();
+        let (from, to) = picked.unwrap_or((self.text.cursor(), self.text.cursor()));
+        let (from, to) = (steps::byte(lines, from), steps::byte(lines, to));
+        let (start, end) = follow(&all, from, to);
+        self.scroll_top = row_after(&all, &now, text, self.scroll_top);
         self.text.cancel_selection();
-        match (small(from), small(to)) {
-            // The text area drops a `\r` from what it inserts, so such a text is set whole.
-            (Some(from), Some(to)) if !put.contains('\r') => {
-                self.text.move_cursor(from);
-                if cut > 0 {
-                    self.text.start_selection();
-                    self.text.move_cursor(to);
-                }
-                self.text.insert_str(&put);
-                self.text.cancel_selection();
-            }
-            _ => {
-                let mut whole = TextArea::from(text.split('\n'));
-                whole.set_cursor_line_style(ratatui::style::Style::default());
-                *self.text = whole;
+        let lost = if own {
+            steps::put(&mut self.text, text);
+            0
+        } else {
+            steps::take_in(&mut self.text, text)
+        };
+        let ends = if cursor < to {
+            [end, start]
+        } else {
+            [start, end]
+        };
+        for (at, picks) in ends.into_iter().zip([picked.is_some(), false]) {
+            let (row, col) = steps::place(self.text.lines(), at);
+            self.jump(row, col);
+            if picks {
+                self.text.start_selection();
             }
         }
-        self.jump(cursor.0, cursor.1);
         self.found = None;
         self.last_cursor = self.text.cursor();
-        if to.0 < self.scroll_top {
-            self.scroll_top = shifted(self.scroll_top);
-        }
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
-        self.primes.edited(from.0);
+        let first = all.last().map_or(0, |one| {
+            now.get(..one.at).unwrap_or_default().matches('\n').count()
+        });
+        self.primes.edited(first);
+        lost
     }
-}
-
-/// The row and column, in characters, of byte `at` of `text`.
-fn place(text: &str, at: usize) -> (usize, usize) {
-    let head = text.get(..at).unwrap_or(text);
-    let col = head.chars().rev().take_while(|c| *c != '\n').count();
-    (head.matches('\n').count(), col)
 }
 
 /// A unified patch from `old` to `new`, three lines of each side's own around a change.
@@ -555,5 +539,54 @@ mod tests {
             tabs.draft.now, "before\nline",
             "drawing copied the whole edited file"
         );
+    }
+
+    /// Dies with the lines read, the cursor or the words selected moving off their letters as
+    /// another app writes above, beside or between them.
+    #[test]
+    fn a_change_made_elsewhere_moves_no_letter_on_screen() {
+        use tui_textarea::CursorMove;
+        let long: String = (0..300).map(|n| format!("line {n} 日本\n")).collect();
+        for back in [false, true] {
+            let mut file = Editor::new("a.rs", &long, String::new());
+            file.text.move_cursor(CursorMove::Jump(120, 5));
+            file.text.insert_char('Q');
+            let ends = [(120, 5), (122, 9)];
+            let [from, to] = if back { [ends[1], ends[0]] } else { ends };
+            file.jump(from.0, from.1);
+            file.text.start_selection();
+            file.jump(to.0, to.1);
+            file.scroll_top = 110;
+            let marked = |file: &Editor| {
+                let picked = file.text.selection_range().map(|(from, to)| {
+                    let at = |place| steps::byte(file.text.lines(), place);
+                    let text = file.text.lines().join("\n");
+                    text.get(at(from)..at(to)).unwrap_or("?").to_owned()
+                });
+                let top = file.text.lines().get(file.scroll_top).cloned();
+                let starts = file.text.selection_range().map(|(from, _)| from);
+                (picked, top, starts == Some(file.text.cursor()))
+            };
+            let was = marked(&file);
+            assert_eq!(
+                was.0.as_deref(),
+                Some("Q120 日本\nline 121 日本\nline 122 ")
+            );
+            for (old, new) in [
+                ("line 0 ", "// one\n// 🦀\nline 0 "),
+                ("line 110 ", "over the first row\nline 110 "),
+                ("line 3 日本\nline 4 日本\n", ""),
+                ("line Q120", "line éQ120"),
+                ("line 122 日本", "line 122 é日本"),
+                ("line 200 ", ""),
+            ] {
+                let theirs = file.text.lines().join("\n").replacen(old, new, 1);
+                assert_eq!(file.show(&theirs, false), 0);
+                assert_eq!(file.text.lines().join("\n"), theirs);
+                assert_eq!(marked(&file), was, "{new:?}");
+            }
+            file.text.undo();
+            assert!(!file.text.lines().join("\n").contains('Q'));
+        }
     }
 }
