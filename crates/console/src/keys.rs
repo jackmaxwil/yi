@@ -363,6 +363,7 @@ pub const CHORDS: [Chord; 36] = [
         None,
     ),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
+    chord("all keys, in settings", "⌥?", "⌘/", "", Some(Action::Keys)),
     chord(
         "pin or unpin the session",
         "⌥p",
@@ -370,7 +371,6 @@ pub const CHORDS: [Chord; 36] = [
         "",
         Some(Action::Pin),
     ),
-    chord("all keys, in settings", "⌥?", "⌘/", "", Some(Action::Keys)),
     chord("move panel to a half", "⌘⌥⇧←→↑↓", "⌘⌥⇧←→↑↓", "", None),
     chord(
         "move panel to a third",
