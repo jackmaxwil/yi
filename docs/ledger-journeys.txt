@@ -816,6 +816,7 @@ console editor and viewers | `app::menu::tests::a_new_pane_or_tab_opens_chat`
 console editor and viewers | `console_code::enter_is_the_texts_until_a_completion_is_chosen`
 console editor and viewers | `console_code::a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is`
 console editor and viewers | `console_code::the_folder_is_asked_about_once`
+console editor and viewers | `console_code::a_rename_over_two_files_is_seen_before_it_is_made`
 desktop app | `desktop/tests/journeys/daily/fixtures/prompt.json` (T2: `just journey` inside `desktop/` starts a private `yi serve` on the offline model and drives the real app through a prompt)
 TUI | `rewrite_drive::enter_shows_the_rewrite_over_the_typed_words_and_a_second_enter_sends_both`
 model show tool | `acp_protocol::a_client_that_can_show_is_asked_and_the_model_reads_what_happened`

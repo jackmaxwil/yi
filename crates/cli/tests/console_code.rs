@@ -2,6 +2,7 @@
 //! real `yi serve`, and a scripted language server in place of an installed one.
 
 use std::error::Error;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -68,13 +69,17 @@ fn script() -> Value {
 fn play(trust: &str, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
     let dir = Scratch::new("yi-code")?;
     let root = folder(&dir, script(), trust)?;
-    let (daemon, socket) = spawn_daemon(&dir)?;
+    played(&dir, &root, steps)
+}
+
+fn played(dir: &Scratch, root: &Path, steps: &str) -> Result<Vec<Vec<String>>, Box<dyn Error>> {
+    let (daemon, socket) = spawn_daemon(dir)?;
     let _daemon = crate::reaped::Reaped(daemon);
     let frames = dir.join("frames");
     let said = frames.display().to_string();
     let script = format!("{OPEN}{steps}quit\n");
     let flags = ["--frames", &said, "--size", "110x26"];
-    run_console(&dir, &socket, &root, &script, &flags)?;
+    run_console(dir, &socket, root, &script, &flags)?;
     let files = crate::session_files::frame_entries(&frames)?;
     let read = files.iter().map(|file| {
         let text = std::fs::read_to_string(file.path())?;
@@ -145,6 +150,58 @@ fn a_rename_is_one_step_to_undo_and_a_card_says_what_a_name_is() -> TestResult {
     assert!(line.is_some_and(|line| line < card), "{rows:#?}");
     let (_, rows) = seen(&screens, "● no value called val").ok_or("no problem is told")?;
     assert!(rows.iter().any(|row| row.contains("fake")), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with a rename over two files that changes only the one on screen, or either before the
+/// person saw it, and with an undo that leaves one of them changed.
+#[test]
+fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
+    let mut script = script();
+    let other = json!({"range": span(0, 6, 9), "newText": "né"});
+    script["textDocument/rename"][0]["result"]["changes"]["$ROOT/src/menü.rs"] = json!([other]);
+    let dir = Scratch::new("yi-code")?;
+    let root = folder(&dir, script, "convenient")?;
+    let menu = root.join("src/menü.rs");
+    std::fs::write(&menu, "// 🦀 val\n")?;
+    let end = "key right\n".repeat(20);
+    let screens = played(
+        &dir,
+        &root,
+        &format!(
+            "key down\n{end}\
+             key alt-r\n\
+             wait-frame 8000 › val\n\
+             key ctrl-u\ntype né\nkey enter\n\
+             wait-frame 8000 src/menü.rs\n\
+             wait-frame 8000 2 of 2 in 2 files\n\
+             key down\nkey space\n\
+             wait-frame 8000 1 of 2 in 1 file ·\n\
+             key space\n\
+             key enter\n\
+             wait-frame 8000 Replaced 2 in 2 files · u puts it back\n\
+             type u\n\
+             wait-frame 8000 Put back 2 in 2 files\n\
+             key escape\n\
+             wait-frame 8000 !Changes\n\
+             wait-frame 8000 ; val\n\
+             key alt-r\n\
+             wait-frame 8000 › val\n\
+             key ctrl-u\ntype né\nkey enter\n\
+             wait-frame 8000 2 of 2 in 2 files\n\
+             key enter\n\
+             wait-frame 8000 Replaced 2 in 2 files\n\
+             key escape\n\
+             wait-frame 8000 let né =\n"
+        ),
+    )?;
+    let (_, rows) = seen(&screens, "Changes").ok_or("no list")?;
+    assert!(
+        rows.iter().any(|row| row.contains("[x] src/menü.rs")),
+        "{rows:#?}"
+    );
+    // Made a second time over a change that was not taken back, it would be `nén`.
+    assert_eq!(std::fs::read_to_string(&menu)?, "// 🦀 né\n");
     Ok(())
 }
 

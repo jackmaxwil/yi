@@ -39,6 +39,8 @@ pub enum RequestKind {
     Draft(u64),
     /// Language help for that editor, by the question's ticket.
     Code(u64, String),
+    /// A change to several files that the file with this draft asked for.
+    CodeChange(u64),
     /// A search pane by its id, and the number its answer is read by.
     Search(u64, u64),
     Edits(u64),

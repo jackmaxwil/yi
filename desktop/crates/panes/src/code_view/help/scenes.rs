@@ -21,7 +21,7 @@ const TEXT: &str = "// Pago único 🦀 café\npub struct Bucket { left: u32 }\n
     pub fn take(&mut self, n: u32) -> bool {\n        self.left = self.left.saturating_sub(n);\n        \
     self.left > 0\n    }\n}\n\nfn upload(bucket: &mut Bucket) -> bool {\n    let néw = 3;\n    bucket.take(néw)\n}\n";
 
-pub(in crate::code_view) const SCENES: &[Scene; 6] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 8] = &[
     scene("code/carded", |hub| {
         warned(hub);
         shows(hub, |shows| shows.card = at("saturating_sub"));
@@ -32,8 +32,10 @@ pub(in crate::code_view) const SCENES: &[Scene; 6] = &[
     }),
     scene("code/outlined", outlined),
     scene("code/trust", trust),
+    scene("code/changes", changes),
     scene("code/outlined-phone", |hub| on_phone(hub, outlined)),
     scene("code/trust-phone", |hub| on_phone(hub, trust)),
+    scene("code/changes-phone", |hub| on_phone(hub, changes)),
 ];
 
 const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
@@ -121,4 +123,46 @@ fn outlined(hub: &mut Hub) {
 
 fn trust(hub: &mut Hub) {
     shown(hub, r#"{"items":[],"trust":"unasked"}"#);
+}
+
+fn changes(hub: &mut Hub) {
+    let mut host = shown(hub, "[]");
+    let hit = |line: usize, text: &str| {
+        let ranges = text
+            .match_indices("take")
+            .map(|(at, was)| format!(r#"{{"at":{at},"cut":{},"put":"try_take"}}"#, was.len()));
+        let ranges: Vec<String> = ranges.collect();
+        format!(
+            r#"{{"line":{line},"at":0,"text":{text:?},"ranges":[{}]}}"#,
+            ranges.join(",")
+        )
+    };
+    let file = |path: &str, hits: &[String]| {
+        format!(
+            r#"{{"path":"{path}","hash":"h","hits":[{}]}}"#,
+            hits.join(",")
+        )
+    };
+    let here = [
+        hit(5, "pub fn take(&mut self, n: u32) -> bool {"),
+        hit(13, "bucket.take(néw)"),
+    ];
+    let there = [hit(
+        31,
+        "let spare = café.take(2) || self.fallback.take(1); // 🦀",
+    )];
+    let files = [
+        file(FILE, &here),
+        file("src/routes/upload.rs", &there),
+        file("tests/limits.rs", &[hit(8, "assert!(bucket.take(1));")]),
+    ];
+    let files = files.join(",");
+    host.find(
+        "rename",
+        &format!(r#"[{{"text":"try_take","files":[{files}]}}]"#),
+    );
+    let name = at("take(&mut").unwrap_or_default();
+    acts(hub, LangAct::Ask(Ask::Rename("try_take".to_owned()), name));
+    answered(hub, &mut host);
+    acts(hub, LangAct::Tick(2));
 }

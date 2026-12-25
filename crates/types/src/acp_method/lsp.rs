@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::text;
+use crate::search::SearchFile;
 
 pub const LSP_METHOD: &str = "_yi/lsp";
 pub const LSP_CANCEL_METHOD: &str = "_yi/lsp_cancel";
@@ -146,6 +147,10 @@ pub struct LspItem {
     pub preferred: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<LspEdit>,
+    /// The same edits file by file, as `_yi/edits` takes them, when they reach past the file that
+    /// was asked about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SearchFile>,
     /// What a server can do, in words.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub can: Vec<String>,

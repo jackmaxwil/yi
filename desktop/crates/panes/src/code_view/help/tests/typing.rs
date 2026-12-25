@@ -65,7 +65,12 @@ impl Desk {
             .take(LINE - 1)
             .map(str::len)
             .sum();
-        let at = head + whole[head..].find(WORD).ok_or("no word")? + 1;
+        let at = head
+            + whole
+                .get(head..)
+                .and_then(|rest| rest.find(WORD))
+                .ok_or("no word")?
+            + 1;
         let [x, y, w, h] = self.rect("code-0.edit").ok_or("no text")?;
         let (mut down, mut across) = (y + 2.0, x + 2.0);
         while down < y + h {
@@ -245,6 +250,61 @@ fn a_rename_starts_from_the_name_and_is_one_step_to_undo() -> Check {
     assert!(desk.rect("code-0.help").is_none(), "the bar goes");
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), was, "one step takes it back");
+    Ok(())
+}
+
+/// Dies with a rename over two files made before it is seen, with a line left out that is sent
+/// all the same, or with no way back once it is made.
+#[test]
+fn a_rename_over_two_files_is_seen_line_by_line_first() -> Check {
+    let mut desk = Desk::open(|_, host| {
+        let file = |path: &str, line: usize, at: usize| {
+            format!(
+                r#"{{"path":"{path}","hash":"h","hits":[{{"line":{line},"at":{at},"text":"let é = 1;","ranges":[{{"at":{},"cut":2,"put":"total"}}]}}]}}"#,
+                at + 4
+            )
+        };
+        let files = [file(FILE, 2, 0), file("src/menü.rs", 7, 90)].join(",");
+        host.find("diagnostics", "[]");
+        host.find(
+            "rename",
+            &format!(r#"[{{"text":"total","files":[{files}]}}]"#),
+        );
+        let made = |path: &str| format!(r#"{{"path":"{path}","state":"made","edits":1}}"#);
+        let undo = r#"[{"path":"src/menü.rs","hash":"n","edits":[]}]"#;
+        let made = made("src/menü.rs");
+        host.find("edits", &format!(r#"{{"files":[{made}],"undo":{undo}}}"#));
+    })?;
+    desk.press_line(2)?;
+    let was = desk.text().to_owned();
+    desk.runs(lsp::RENAME)?;
+    desk.typed("total");
+    press(&mut desk.rt, Key::Enter, false);
+    desk.pass(200)?;
+    assert_eq!(desk.text(), was, "nothing is made unseen");
+    assert!(desk.says("2 of 2 in 2 files"));
+    assert!(desk.says("src/menü.rs"));
+
+    press(&mut desk.rt, Key::Down, false);
+    press(&mut desk.rt, Key::Text(" ".into()), false);
+    desk.pass(50)?;
+    assert!(desk.says("1 of 2 in 1 file"));
+    press(&mut desk.rt, Key::Enter, false);
+    desk.pass(200)?;
+    assert_eq!(
+        desk.asked("edits src/menü.rs:94"),
+        1,
+        "{:?}",
+        desk.host.code_asks
+    );
+    assert!(desk.says("Replaced 1 in 1 file"));
+    assert!(desk.rect("code-0.found.make").is_none(), "it is made once");
+    desk.tap("code-0.found.undo")?;
+    desk.pass(100)?;
+    assert_eq!(desk.asked("edits"), 2, "{:?}", desk.host.code_asks);
+    press(&mut desk.rt, Key::Escape, false);
+    desk.pass(50)?;
+    assert!(!desk.says("Changes"));
     Ok(())
 }
 

@@ -6,7 +6,8 @@ use std::time::Instant;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use yi_types::acp_method::{AcpLspChanged, AcpLspResult, LspItem};
-use yi_types::lang::{Ask, Help, Sent, word};
+use yi_types::edits::EDITS_METHOD;
+use yi_types::lang::{Ask, Help, Sent, rows, word};
 
 use super::{App, Outbound, RequestKind};
 use crate::code::{Asked, What, byte};
@@ -56,20 +57,17 @@ impl Editor {
         self.hurry(now);
     }
 
-    /// Makes `item`'s own edits here, or asks for them first.
-    fn code_fix(&mut self, item: &LspItem, ms: u64, now: Instant) {
+    /// Makes `item`'s edits here or asks for them first; true when they wait to be looked at.
+    fn code_fix(&mut self, item: &LspItem, ms: u64, now: Instant) -> bool {
         let Some(help) = &mut self.code.help else {
-            return;
+            return false;
         };
-        match &item.id {
-            Some(id) if item.edits.is_empty() => help.ask(Ask::Fix(id.clone()), 0, ms),
-            _ => {
-                if let Some(put) = help.with(&item.edits, help.caret()) {
-                    help.look(&put.0, ms);
-                    self.code_put(put, now);
-                }
-            }
+        if let Some(put) = help.fix(item, ms) {
+            help.look(&put.0, ms);
+            self.code_put(put, now);
+            return false;
         }
+        help.change().is_some()
     }
 }
 
@@ -167,6 +165,7 @@ impl App {
             _ => None,
         });
         let list = found.is_some() && one.is_none();
+        let change = answered && help.change().is_some();
         for put in late.into_iter().chain(put) {
             editor.code_put(put, now);
         }
@@ -178,8 +177,9 @@ impl App {
         if let Some(one) = one.filter(|_| here) {
             self.code_close(id);
             self.code_go(id, &one);
-        } else if list && here && matches!(self.state.mode, Mode::Normal) {
-            self.code_box(id, What::Found, String::new());
+        } else if (list || change) && here && matches!(self.state.mode, Mode::Normal) {
+            let what = if change { What::Change } else { What::Found };
+            self.code_box(id, what, String::new());
         }
     }
 
@@ -394,12 +394,68 @@ impl App {
         }
     }
 
-    pub(super) fn code_box_key(&mut self, key: &KeyEvent) {
+    /// Sends the change in the box, or with `back` what puts it back.
+    fn code_make(&mut self, outbound: &Outbound, id: u64, back: bool) {
+        if !self.connected() {
+            return self.note("not connected, so nothing was changed");
+        }
+        let change = self.draft_editor(id).and_then(|editor| {
+            let session = editor.draft.session.clone()?;
+            editor.code.help.as_mut()?.make(&session.0, back)
+        });
+        if let Some(change) = change {
+            let params = serde_json::to_value(change).unwrap_or_default();
+            self.send_request(outbound, RequestKind::CodeChange(id), EDITS_METHOD, params);
+        }
+    }
+
+    /// What came of [`App::code_make`], or nothing when the host never answered.
+    pub(super) fn code_made(&mut self, id: u64, reply: Option<&Value>) {
+        let answer = reply.map(|reply| match reply.get("error") {
+            Some(error) => Err(error.clone()),
+            None => Ok(reply.get("result").cloned().unwrap_or_default()),
+        });
+        self.dirty = true;
+        let help = self
+            .draft_editor(id)
+            .and_then(|editor| editor.code.help.as_mut());
+        if let Some(help) = help {
+            help.change_done(answer);
+        }
+    }
+
+    /// The keys of a change to several files; false for one it has no use for.
+    fn code_change_key(&mut self, outbound: &Outbound, key: &KeyEvent, asked: &Asked) -> bool {
+        let id = asked.editor;
+        match key.code {
+            KeyCode::Enter => self.code_make(outbound, id, false),
+            KeyCode::Char('u') => self.code_make(outbound, id, true),
+            KeyCode::Char(' ') => {
+                let editor = self.draft_editor(id);
+                if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+                    help.tick(asked.selected);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn code_box_key(&mut self, outbound: &Outbound, key: &KeyEvent) {
         self.dirty = true;
         let Mode::Code(asked) = &mut self.state.mode else {
             return;
         };
-        let typed = asked.what != What::Found;
+        let typed = asked.typed();
+        if asked.what == What::Change {
+            let asked = asked.clone();
+            if self.code_change_key(outbound, key, &asked) {
+                return;
+            }
+        }
+        let Mode::Code(asked) = &mut self.state.mode else {
+            return;
+        };
         let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
         match key.code {
             KeyCode::Esc => {
@@ -410,8 +466,12 @@ impl App {
             KeyCode::Up => asked.selected = asked.selected.saturating_sub(1),
             KeyCode::Down => {
                 let (id, next) = (asked.editor, asked.selected.saturating_add(1));
-                let found = self.code_help(id).and_then(Help::finding);
-                let last = found.map_or(0, |found| found.items.len().saturating_sub(1));
+                let help = self.code_help(id);
+                let found = help.and_then(Help::finding).map(|found| found.items.len());
+                let change = help
+                    .and_then(Help::change)
+                    .map(|change| rows(change).count());
+                let last = change.or(found).unwrap_or(0).saturating_sub(1);
                 if let Mode::Code(asked) = &mut self.state.mode {
                     asked.selected = next.min(last);
                 }
@@ -465,8 +525,9 @@ impl App {
         self.state.mode = Mode::Normal;
         self.code_close(id);
         if fixes {
-            if let Some(editor) = self.draft_editor(id) {
-                editor.code_fix(&item, ms, now);
+            let editor = self.draft_editor(id);
+            if editor.is_some_and(|editor| editor.code_fix(&item, ms, now)) {
+                self.code_box(id, What::Change, String::new());
             }
         } else {
             self.code_go(id, &item);

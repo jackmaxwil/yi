@@ -10,9 +10,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
-use yi_tui::colors::Theme;
+use yi_tui::colors::{DiffRowKind, Theme};
 use yi_types::acp_method::LspItem;
-use yi_types::lang::{Ask, Found, Help, Offer};
+use yi_types::lang::{self, Ask, Found, Help, Offer};
+use yi_types::search::{Finder, Piece, SearchFile, SearchHit, Tick};
 
 use crate::app::App;
 use crate::editor_view::{Tabs, cell, cursor_cell};
@@ -56,6 +57,8 @@ pub enum What {
     Rename(usize),
     Symbols,
     Found,
+    /// The lines of a change to several files.
+    Change,
 }
 
 /// A box over the editor whose draft has this id.
@@ -65,6 +68,13 @@ pub struct Asked {
     pub what: What,
     pub words: String,
     pub selected: usize,
+}
+
+impl Asked {
+    /// Whether the box has a field that letters go to.
+    pub(crate) fn typed(&self) -> bool {
+        matches!(self.what, What::Rename(_) | What::Symbols)
+    }
 }
 
 /// The byte of `text` at a row and column of characters.
@@ -438,9 +448,10 @@ pub(crate) fn asked(
         (What::Symbols, _) => "Go to a symbol",
         (What::Found, Some(found)) => head(found).0,
         (What::Found, None) => "Code",
+        (What::Change, _) => "Changes",
     };
     let mut lines = Vec::new();
-    if asked.what != What::Found {
+    if asked.typed() {
         let amber = Style::default().fg(theme.warning);
         lines.push(Line::from(vec![
             Span::styled(" › ", amber),
@@ -458,6 +469,11 @@ pub(crate) fn asked(
                 " ↵ renames it everywhere",
                 theme.muted_style(),
             ));
+        }
+        (What::Change, _) => {
+            let change = help.and_then(Help::change);
+            let shown = change.map(|it| changes(it, asked.selected, inner, visible, theme));
+            lines.extend(shown.into_iter().flatten());
         }
         (_, Some(found)) => lines.extend(rows(found, asked.selected, inner, visible, theme)),
         (_, None) => {
@@ -532,6 +548,123 @@ fn rows(
     };
     lines.push(Line::styled(clip(&end, width, ""), theme.muted_style()));
     lines
+}
+
+/// A change that reaches several files: a tick for each line it touches and for each file.
+fn changes(
+    change: &Finder,
+    selected: usize,
+    width: usize,
+    visible: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let all: Vec<_> = lang::rows(change).collect();
+    let picked = selected.min(all.len().saturating_sub(1));
+    let first = picked.saturating_sub(visible.saturating_sub(1));
+    let gutter = (all.iter().filter_map(|(_, hit)| *hit))
+        .map(|hit| hit.line.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let row = |(n, (file, hit)): (usize, &(&SearchFile, Option<&SearchHit>))| {
+        let tick = match hit {
+            Some(hit) if change.keeps(&file.path, hit.line) => Tick::All,
+            Some(_) => Tick::None,
+            None => change.tick(file),
+        };
+        let mark = match tick {
+            Tick::All => "[x] ",
+            Tick::Some => "[-] ",
+            Tick::None => "[ ] ",
+        };
+        let on = if n == picked { " ▸ " } else { "   " };
+        let mut spans = vec![Span::styled(on, Style::default().fg(theme.text))];
+        let marked = match tick {
+            Tick::None => theme.muted_style(),
+            _ => Style::default().fg(theme.warning),
+        };
+        match hit {
+            None => {
+                let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+                spans.push(Span::styled(mark, marked));
+                spans.push(Span::styled(file.path.clone(), bold));
+                if file.unsaved {
+                    spans.push(Span::styled("  its unsaved text", theme.muted_style()));
+                }
+            }
+            Some(hit) => {
+                spans.push(Span::styled(format!("  {mark}"), marked));
+                let line = format!("{:>gutter$}  ", hit.line);
+                spans.push(Span::styled(line, theme.dim_style()));
+                spans.extend(becomes(hit, tick == Tick::All, width / 2, theme));
+            }
+        }
+        let line = yi_tui::wrap::fit(Line::from(spans), width);
+        match n == picked {
+            true => line.style(
+                Style::default()
+                    .bg(theme.selection_bg())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            false => line,
+        }
+    };
+    let rows = all.iter().enumerate().skip(first).take(visible);
+    let mut lines: Vec<Line<'static>> = rows.map(row).collect();
+    let (chosen, found) = (change.chosen(), change.found());
+    let cut = all
+        .get(picked)
+        .and_then(|(_, hit)| hit.as_ref()?.cut.clone());
+    let s = if chosen.files == 1 { "" } else { "s" };
+    let end = match change.said() {
+        _ if change.changing() => "changing them…".to_owned(),
+        Some(said) if change.can_undo() => format!("{} · u puts it back", said.text),
+        Some(said) => said.text.clone(),
+        None => cut.unwrap_or_else(|| {
+            format!(
+                "{} of {} in {} file{s} · space leaves one out · ↵ changes them",
+                chosen.matches, found.matches, chosen.files
+            )
+        }),
+    };
+    let failed = change.said().is_some_and(|said| said.failed);
+    let style = match failed {
+        true => Style::default().fg(theme.error),
+        false => theme.muted_style(),
+    };
+    let end = Line::styled(format!(" {end}"), style);
+    lines.extend(yi_tui::wrap::wrap_line(&end, width, " "));
+    lines
+}
+
+/// The line with what goes struck and what comes beside it; one left out stays as it is.
+fn becomes(hit: &SearchHit, kept: bool, room: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let plain = match kept {
+        true => Style::default().fg(theme.text),
+        false => theme.muted_style(),
+    };
+    let gone = Style::default()
+        .fg(theme.error)
+        .add_modifier(Modifier::CROSSED_OUT);
+    let come = theme.diff_row(DiffRowKind::Added).content;
+    let words = |text: &str| text.replace('\n', "⏎").replace('\t', " ");
+    let pieces = hit.pieces();
+    let pieces = pieces.iter().enumerate().filter_map(|(at, piece)| {
+        Some(match piece {
+            // An edit far along a line would be off the box, so what is before it is cut.
+            Piece::Plain(text) if at == 0 && text.chars().count() > room => {
+                let past = text.chars().count().saturating_sub(room / 2);
+                Span::styled(
+                    format!("…{}", words(text).chars().skip(past).collect::<String>()),
+                    plain,
+                )
+            }
+            Piece::Plain(text) => Span::styled(words(text), plain),
+            Piece::Match(text) => Span::styled(words(text), if kept { gone } else { plain }),
+            Piece::Put(text) if kept && !text.is_empty() => Span::styled(words(text), come),
+            Piece::Put(_) => return None,
+        })
+    });
+    pieces.collect()
 }
 
 impl App {

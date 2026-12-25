@@ -301,7 +301,11 @@ impl Wire {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
             // A replace changes the files whether or not it is waited for, and only its answer undoes it.
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. } | Asked::Edits(_))
+            late(pending.at)
+                && !matches!(
+                    pending.asked,
+                    Asked::Prompt { .. } | Asked::Edits(_) | Asked::Change(_)
+                )
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -489,6 +493,7 @@ impl Wire {
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Lang(ticket) => self.lang_said(&ticket, Ok(result), at, out),
+            Asked::Change(file) => self.lang_made(&file, Ok(result)),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
@@ -516,6 +521,7 @@ impl Wire {
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             (Asked::Lang(ticket), _) => return self.lang_said(ticket, Err(&why), at, out),
+            (Asked::Change(file), _) => return self.lang_made(file, Err(&why)),
             (Asked::Search { thread, ask }, _) => {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }

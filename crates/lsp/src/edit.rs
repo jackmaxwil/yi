@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -61,7 +62,11 @@ pub fn files<'a>(
     Ok(out)
 }
 
-pub fn applied(text: &str, edits: &[&Value]) -> Result<String, EditError> {
+/// The bytes of `text` each edit replaces and what it puts there, in order, none over another.
+pub fn spans<'a>(
+    text: &str,
+    edits: &[&'a Value],
+) -> Result<Vec<(Range<usize>, &'a str)>, EditError> {
     let mut spans = Vec::with_capacity(edits.len());
     for edit in edits {
         let range = edit.get("range").ok_or(EditError::Shape)?;
@@ -71,18 +76,26 @@ pub fn applied(text: &str, edits: &[&Value]) -> Result<String, EditError> {
             .get("newText")
             .and_then(Value::as_str)
             .ok_or(EditError::Shape)?;
-        spans.push((start, end, new));
+        spans.push((start..end, new));
     }
-    spans.sort_by_key(|(start, end, _)| (*start, *end));
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    for (start, end, new) in spans {
-        if start < at || end < start {
+    spans.sort_by_key(|(at, _)| (at.start, at.end));
+    let mut past = 0;
+    for (at, _) in &spans {
+        if at.start < past || at.end < at.start {
             return Err(EditError::Overlap);
         }
-        out.push_str(text.get(at..start).ok_or(EditError::Shape)?);
+        past = at.end;
+    }
+    Ok(spans)
+}
+
+pub fn applied(text: &str, edits: &[&Value]) -> Result<String, EditError> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (span, new) in spans(text, edits)? {
+        out.push_str(text.get(at..span.start).ok_or(EditError::Shape)?);
         out.push_str(new);
-        at = end;
+        at = span.end;
     }
     out.push_str(text.get(at..).ok_or(EditError::Shape)?);
     Ok(out)

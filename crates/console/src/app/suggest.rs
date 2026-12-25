@@ -32,6 +32,10 @@ impl App {
             self.code_answered(*id, ticket, reply, Instant::now());
             return true;
         }
+        if let RequestKind::CodeChange(id) = kind {
+            self.code_made(*id, Some(reply));
+            return true;
+        }
         if self.search_answered(kind, Some(reply)) {
             return true;
         }
@@ -76,6 +80,9 @@ impl App {
         }
         if let RequestKind::Code(id, ticket) = kind {
             return self.code_lost(*id, ticket, Instant::now());
+        }
+        if let RequestKind::CodeChange(id) = kind {
+            return self.code_made(*id, None);
         }
         if self.search_answered(kind, None) {
             return;

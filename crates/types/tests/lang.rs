@@ -2,8 +2,11 @@
 
 use std::error::Error;
 
+use serde_json::json;
 use yi_types::acp_method::{AcpLspParams, AcpLspResult, LspEdit, LspItem, LspSpan};
-use yi_types::lang::{Ask, Help, Sent, bytes, place};
+use yi_types::edits::EditsAsk;
+use yi_types::lang::{Ask, Help, Sent, bytes, place, rows};
+use yi_types::search::{SearchFile, SearchHit};
 
 fn span(line: u32, col: u32, end_col: u32) -> LspSpan {
     LspSpan {
@@ -286,15 +289,19 @@ fn a_text_the_host_does_not_have_is_asked_about_less_and_less() -> Result<(), Bo
     Ok(())
 }
 
+/// The file a real server renamed `café` in, with `src/menü.rs` that uses it.
+const CAFES: &str = "mod menü;\n\npub fn café() -> u32 {\n    7\n}\n";
+
 /// The answer to `operation` that a worker wrote for rust-analyzer, for a question of `ask`'s name.
 fn recorded(operation: &str, ask: &AcpLspParams) -> Result<AcpLspResult, Box<dyn Error>> {
-    let path =
-        crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods/lsp-v1.jsonl");
-    for line in std::fs::read_to_string(path)?.lines() {
+    let from = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let read = |file: &str| std::fs::read_to_string(from.join(file));
+    let lines = [read("lsp-v1.jsonl")?, read("lsp-v2.jsonl")?].concat();
+    for line in lines.lines() {
         let frame: serde_json::Value = serde_json::from_str(line)?;
         let result = &frame["result"];
-        if result["operation"] == operation && result["state"] == "ready" {
-            assert_eq!(result["hash"].as_str(), ask.over.as_deref(), "{operation}");
+        let same = result["hash"].as_str() == ask.over.as_deref();
+        if same && result["operation"] == operation && result["state"] == "ready" {
             return Ok(serde_json::from_value(result.clone())?);
         }
     }
@@ -346,5 +353,89 @@ fn a_real_servers_answers_land_on_their_words() -> Result<(), Box<dyn Error>> {
         text.get(help.byte(place.line, place.col)..help.byte(place.end_line, place.end_col)),
         Some("twice")
     );
+    Ok(())
+}
+
+/// Dies with a rename that reaches other files made in the open one alone or without being seen,
+/// with a line left out that is changed all the same, or with a change lost while it is on its way.
+#[test]
+fn a_change_to_several_files_waits_for_a_word_and_is_made_whole() -> Result<(), Box<dyn Error>> {
+    let mut help = open_as("src/lib.rs", CAFES)?;
+    help.typed(CAFES, CAFES.find("café").ok_or("the name")?, 10);
+    help.ask(Ask::Rename("thé".to_owned()), help.caret(), 10);
+    let rename = asked(&help.next("s", 10), "rename")?;
+    help.answered(ticket(&rename), recorded("rename", &rename)?, 20);
+    assert_eq!(help.own_edits(), None, "nothing is made unseen");
+    let shown = |help: &Help| -> Vec<String> {
+        let rows = help.change().into_iter().flat_map(rows);
+        rows.map(|(file, hit)| match hit {
+            Some(hit) => format!("{} {}", hit.line, hit.text),
+            None => file.path.clone(),
+        })
+        .collect()
+    };
+    let all = [
+        "src/lib.rs",
+        "3 pub fn café() -> u32 {",
+        "src/menü.rs",
+        "1 use crate::café;",
+        "4 let 数 = \"🦀\"; café() + café()",
+    ];
+    assert_eq!(shown(&help), all);
+
+    help.tick(3);
+    let sent = help.make("s", false).ok_or("nothing to send")?;
+    let EditsAsk::Apply { keep: Some(keep) } = &sent.ask else {
+        return Err("it is asked to make them".into());
+    };
+    let names: Vec<_> = sent.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!((names, keep.len()), (vec!["src/lib.rs", "src/menü.rs"], 3));
+    assert!(help.make("s", false).is_none(), "one at a time");
+    help.close();
+    assert!(
+        help.change().is_some(),
+        "what comes of it is still to be told"
+    );
+
+    let made = |state: &str| {
+        let file = |path: &str| json!({"path": path, "state": state, "hash": "h", "edits": 1});
+        json!({"files": [file("src/lib.rs"), file("src/menü.rs")],
+            "undo": [{"path": "src/lib.rs", "hash": "h", "edits": []}]})
+    };
+    help.change_done(Some(Ok(made("made"))));
+    let said = |help: &Help| Some(help.change()?.said()?.text.clone());
+    assert_eq!(said(&help).as_deref(), Some("Replaced 2 in 2 files"));
+    assert!(help.make("s", false).is_none(), "it is made once");
+    assert!(help.make("s", true).is_some(), "and can be put back");
+    help.change_done(Some(Err(json!({"code": -32000, "message": "swap"}))));
+    assert!(said(&help).is_some_and(|said| said.contains("nothing was changed")));
+    assert!(help.make("s", true).is_some(), "so it can be tried again");
+    help.again(30);
+    assert!(said(&help).is_some_and(|said| said.starts_with("No answer came.")));
+    assert!(help.close() && help.change().is_none());
+    Ok(())
+}
+
+/// Dies with a fix from the list that is made in the open file though it reaches another.
+#[test]
+fn a_fix_that_reaches_another_file_is_seen_first() -> Result<(), Box<dyn Error>> {
+    let mut help = open("let a = 1;\n")?;
+    let here = LspItem {
+        edits: vec![edit(span(1, 5, 6), "é")],
+        ..item("Rename", span(1, 5, 6))
+    };
+    let put = help.fix(&here, 10).ok_or("not made")?;
+    assert_eq!(put.0, "let é = 1;\n");
+    let file = SearchFile {
+        path: "b.rs".to_owned(),
+        hits: vec![SearchHit::default()],
+        ..SearchFile::default()
+    };
+    let there = LspItem {
+        files: vec![file],
+        ..here
+    };
+    assert_eq!(help.fix(&there, 20), None);
+    assert!(help.change().is_some());
     Ok(())
 }

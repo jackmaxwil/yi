@@ -7,6 +7,10 @@ use std::sync::Arc;
 use crate::acp_method::{AcpLspParams, AcpLspResult, LSP_CANCEL_METHOD, LSP_METHOD};
 use crate::acp_method::{LspEdit, LspItem, LspSpan};
 use crate::draft::{Splice, hash};
+use crate::search::Finder;
+
+mod change;
+pub use change::rows;
 
 /// Milliseconds typing rests before the file's problems are asked again, and an unready server is
 /// left alone.
@@ -182,6 +186,7 @@ pub struct Help {
     signature: Option<LspItem>,
     card: Option<(usize, String)>,
     found: Option<Found>,
+    change: Option<Finder>,
     /// Edits to the text that came after what they belong to was taken.
     late: Vec<(Range<usize>, String)>,
     state: String,
@@ -214,6 +219,7 @@ impl Help {
             signature: None,
             card: None,
             found: None,
+            change: None,
             late: Vec::new(),
             state: String::new(),
             note: None,
@@ -331,6 +337,7 @@ impl Help {
     /// The connection or the worker started over: what was out is lost.
     pub fn again(&mut self, now: u64) {
         self.out.clear();
+        self.lose_change();
         self.older = false;
         self.want(Ask::Problems, 0, now);
     }
@@ -409,6 +416,7 @@ impl Help {
             if !matches!(ask, Ask::Symbols(_)) {
                 self.found = None;
             }
+            self.drop_change();
             self.drop_asks(Ask::by_hand);
         }
         self.want(ask, at, now);
@@ -645,7 +653,8 @@ impl Help {
                 } else if edits && !still {
                     self.note = Some("The text changed meanwhile. Ask again.".to_owned());
                 } else {
-                    self.found = Some(Found { ask, items, total });
+                    let found = Found { ask, items, total };
+                    self.found = Some(found).filter(|found| !self.proposes(found));
                 }
             }
         }
@@ -757,7 +766,7 @@ impl Help {
             .is_some_and(|offer| !offer.rows.is_empty());
         let card = self.card.take().is_some();
         let found = self.found.take().is_some();
-        offer | card | found | self.signature.take().is_some()
+        offer | card | found | self.drop_change() | self.signature.take().is_some()
     }
 
     fn want(&mut self, ask: Ask, at: usize, due: u64) {

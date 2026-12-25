@@ -12,7 +12,7 @@ use yd_core::command::tools::lsp;
 use yd_core::ids::{CommandId, Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::langs::{Ask, Help, Item, LangAct, LangMsg, word};
+use yd_core::reduce::langs::{Ask, Help, Item, LangAct, LangMsg, rows, word};
 use yd_core::reduce::state::Link;
 use yd_core::row::Value;
 use yd_ui::code::edit::{focus, reveal_mark};
@@ -24,6 +24,7 @@ use super::bars::key_of;
 use super::edit::{draft_of, held, id_of, panes, put, read, text_of, typed};
 use super::refs;
 
+mod change;
 pub(super) mod scenes;
 #[cfg(test)]
 mod tests;
@@ -171,7 +172,11 @@ pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     }
     look(win, pane, tx);
     let found = win.hub.try_borrow().ok().and_then(|hub| {
-        let found = help_of(&hub, pane)?.finding()?;
+        let help = help_of(&hub, pane)?;
+        if help.change().is_some() {
+            return Some((None, Ask::Fixes));
+        }
+        let found = help.finding()?;
         let one = match (&found.ask, found.items.as_slice()) {
             (Ask::Definition, [one]) => Some(one.clone()),
             _ => None,
@@ -410,7 +415,10 @@ pub(super) fn close(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     let hub = win.hub.try_borrow().ok();
     let open = hub.as_ref().and_then(|hub| help_of(hub, pane));
     let open = open.is_some_and(|help| {
-        help.offer().is_some() || help.finding().is_some() || help.signature().is_some()
+        help.offer().is_some()
+            || help.finding().is_some()
+            || help.change().is_some()
+            || help.signature().is_some()
     });
     drop(hub);
     // What was still asked for the field must not open once it is gone.
@@ -454,16 +462,27 @@ pub(super) fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -
 /// The keys of the list help found, in its own hands or its field's.
 pub(super) fn list_keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     let hub = win.hub.try_borrow().ok();
-    let found = hub.as_ref().and_then(|hub| help_of(hub, pane)?.finding());
-    let last = found
-        .map_or(0, |found| found.items.len().min(view::MOST))
-        .checked_sub(1);
+    let help = hub.as_ref().and_then(|hub| help_of(hub, pane));
+    let change = help
+        .and_then(Help::change)
+        .map(|change| rows(change).count());
+    let found = help.and_then(Help::finding);
+    let found = found.map_or(0, |found| found.items.len().min(view::MOST));
+    let last = change.unwrap_or(found).checked_sub(1);
     drop(hub);
     let at = with(win, pane, |shows| shows.at).unwrap_or_default();
-    let to = match event.key {
+    let to = match &event.key {
         Key::Escape => {
             close(win, pane, tx);
             focus(tx, &key_of(pane));
+            return true;
+        }
+        Key::Enter if change.is_some() => {
+            tell(win, pane, LangAct::Make { back: false }, tx);
+            return true;
+        }
+        Key::Text(typed) if typed == " " && change.is_some() => {
+            tell(win, pane, LangAct::Tick(at), tx);
             return true;
         }
         Key::Enter if last.is_some() => {

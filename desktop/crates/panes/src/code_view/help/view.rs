@@ -35,7 +35,7 @@ const OFFER_WIDE: f32 = 360.0;
 const OFFER_ROW: f32 = 18.0;
 /// Rows seen at once; the rest scroll.
 const OFFER_SEEN: f32 = 8.0;
-const LIST_HIGH: f32 = 190.0;
+pub(super) const LIST_HIGH: f32 = 190.0;
 
 pub(super) fn list_key(key: &str) -> String {
     format!("{key}.found")
@@ -307,7 +307,9 @@ pub fn bars(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
         let at = shows.map_or(0, |shows| shows.at);
         listed(pane, key, found, at)
     });
-    trust.into_iter().chain(field).chain(found).collect()
+    let change = help.change().map(|it| super::change::listed(pane, key, it));
+    let bars = trust.into_iter().chain(field).chain(found);
+    bars.chain(change).collect()
 }
 
 /// The one question about a folder, answered for every app.

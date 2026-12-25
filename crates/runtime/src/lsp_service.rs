@@ -33,6 +33,7 @@ mod files;
 mod items;
 mod launch;
 mod operation;
+mod preview;
 mod problems;
 mod query;
 mod trust;

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use yi_lsp::protocol::{self, char_of};
 use yi_types::acp_method::{LspEdit, LspItem, LspSpan};
+use yi_types::draft::hash;
 use yi_types::lang::{rank, word_start};
+use yi_types::search::SearchFile;
 
 use super::files::rel_of;
 use super::{Answer, LspService, Operation, Query, Refusal};
@@ -129,19 +131,41 @@ impl Texts<'_> {
         })
     }
 
-    /// Every edit of a workspace edit, or why it cannot be shown whole.
-    fn edits(&mut self, edit: &Value) -> Result<Vec<LspEdit>, Refusal> {
+    /// Every edit of a workspace edit, and the same file by file when it reaches past the file
+    /// asked about, or why it cannot be shown whole.
+    fn edits(
+        &mut self,
+        asked: &Path,
+        edit: &Value,
+    ) -> Result<(Vec<LspEdit>, Vec<SearchFile>), Refusal> {
         let refused = |why: yi_lsp::edit::EditError| Refusal::Other(why.to_string());
         let files =
             super::edits::checked(self.query, self.answer, &self.root, edit).map_err(refused)?;
-        let mut all = Vec::new();
+        let past = files.iter().any(|(abs, _)| abs != asked);
+        let (mut all, mut each) = (Vec::new(), Vec::new());
         for (abs, edits) in files {
-            for edit in edits {
+            for edit in &edits {
                 let edit = self.edit(&abs, edit);
                 all.push(edit.ok_or_else(|| refused(yi_lsp::edit::EditError::Shape))?);
             }
+            if past && !edits.is_empty() {
+                each.push(self.file(&abs, &edits).map_err(refused)?);
+            }
         }
-        Ok(all)
+        Ok((all, each))
+    }
+
+    fn file(&self, abs: &Path, edits: &[&Value]) -> Result<SearchFile, yi_lsp::edit::EditError> {
+        let view = &self.answer.view;
+        let text = view.text(abs);
+        let text = text.map_err(|_| yi_lsp::edit::EditError::Stale)?;
+        let home = view.drafts.as_ref();
+        Ok(SearchFile {
+            path: self.name(abs).0,
+            hash: hash(text.as_bytes()),
+            unsaved: home.is_some_and(|home| crate::draft::unsaved_text(home, abs).is_some()),
+            hits: super::preview::hits(&text, &yi_lsp::edit::spans(&text, edits)?),
+        })
     }
 }
 
@@ -255,7 +279,7 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             let of = service.kept().get(&held).map(|(operation, _)| operation);
             vec![match of {
                 Some(Operation::Completion) => texts.completion(&asked, value, &typed, query, held),
-                _ => texts.fix(value, Some(held))?,
+                _ => texts.fix(&asked, value, Some(held))?,
             }]
         }
         Operation::CodeActions => {
@@ -263,17 +287,18 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             let kept = keep(raw.clone());
             let fixes = raw.iter().enumerate();
             fixes
-                .filter_map(|(at, fix)| texts.fix(fix, Some(format!("{kept}:{at}"))).ok())
+                .filter_map(|(at, fix)| texts.fix(&asked, fix, Some(format!("{kept}:{at}"))).ok())
                 .collect()
         }
         Operation::Rename => {
             if value.is_null() {
                 return Err(Refusal::Other("this cannot be renamed".to_owned()));
             }
-            let edits = texts.edits(value)?;
+            let (edits, files) = texts.edits(&asked, value)?;
             vec![LspItem {
                 text: query.text.clone().unwrap_or_default(),
                 edits,
+                files,
                 ..LspItem::default()
             }]
         }
@@ -474,12 +499,12 @@ impl Texts<'_> {
         }
     }
 
-    fn fix(&mut self, fix: &Value, id: Option<String>) -> Result<LspItem, Refusal> {
+    fn fix(&mut self, asked: &Path, fix: &Value, id: Option<String>) -> Result<LspItem, Refusal> {
         let title = word(fix, "title");
         let title = title.ok_or_else(|| Refusal::Other("a fix has no title".to_owned()))?;
-        let edits = match fix.get("edit") {
-            Some(edit) => self.edits(edit)?,
-            None => Vec::new(),
+        let (edits, files) = match fix.get("edit") {
+            Some(edit) => self.edits(asked, edit)?,
+            None => (Vec::new(), Vec::new()),
         };
         // A fix that is a command runs in the server, which Yi never asks it to do.
         if edits.is_empty() && fix.get("command").is_some() && fix.get("data").is_none() {
@@ -493,6 +518,7 @@ impl Texts<'_> {
             preferred: fix.get("isPreferred") == Some(&Value::Bool(true)),
             id: id.filter(|_| edits.is_empty()),
             edits,
+            files,
             ..LspItem::default()
         })
     }

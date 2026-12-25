@@ -326,6 +326,128 @@ fn an_app_is_answered_about_its_draft_and_the_model_about_the_file() -> Done {
     Ok(())
 }
 
+/// Dies with a rename over two files whose lines are told by the text on disk while one has an
+/// unsaved draft, or that says nothing of the files it reaches.
+#[test]
+fn a_rename_over_two_files_tells_each_line_in_the_text_a_person_sees() -> Done {
+    let folder = Folder::new("files")?;
+    let menu = "fn 合() {\n    main(); main();\n}\n";
+    std::fs::write(folder.root.join("src/menü.rs"), "fn 合() {}\n")?;
+    let ask = yi_types::draft::DraftAsk::Edit {
+        at: 0,
+        cut: 0,
+        put: menu.to_owned(),
+        over: yi_types::draft::hash("fn 合() {}\n".as_bytes()),
+        hash: yi_types::draft::hash(format!("{menu}fn 合() {{}}\n").as_bytes()),
+        was: None,
+        base: None,
+    };
+    yi_runtime::draft::answer(&folder.home, &folder.root, "src/menü.rs", ask)?;
+    let named = |line: u32, from: u32| {
+        json!({"newText": "né", "range": {"start": {"line": line, "character": from},
+            "end": {"line": line, "character": from + 4}}})
+    };
+    let one = json!({"changes": {"$ROOT/src/lib.rs": [named(0, 3)]}});
+    let two = json!({"changes": {"$ROOT/src/lib.rs": [named(0, 3)],
+        "$ROOT/src/menü.rs": [named(1, 12), named(1, 4)]}});
+    let service = folder.service(json!({
+        "textDocument/rename": [{"result": two}, {"result": one}]
+    }))?;
+    let query = Query {
+        drafts: true,
+        text: Some("né".to_owned()),
+        ..folder.query(Operation::Rename)
+    };
+    let files = || -> Result<_, Box<dyn Error>> {
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        Ok(typed.items.into_iter().next().ok_or("no rename")?.files)
+    };
+    let two = files()?;
+    let told: Vec<_> = (two.iter())
+        .flat_map(|file| file.hits.iter().map(move |hit| (file, hit)))
+        .map(|(file, hit)| {
+            (
+                &*file.path,
+                file.unsaved,
+                hit.line,
+                &*hit.text,
+                hit.ranges.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("src/lib.rs", false, 1, "fn main() {", 1),
+            ("src/menü.rs", true, 2, "main(); main();", 2)
+        ]
+    );
+    let text = format!("{menu}fn 合() {{}}\n");
+    let menu = two.last().ok_or("one file")?;
+    assert_eq!(menu.hash, yi_types::draft::hash(text.as_bytes()));
+    let cut = (menu.hits.iter().flat_map(|hit| &hit.ranges))
+        .map(|range| text.get(range.at..range.at + range.cut));
+    assert_eq!(cut.collect::<Vec<_>>(), [Some("main"), Some("main")]);
+    assert_eq!(files()?, [], "a change to this file alone needs no list");
+    Ok(())
+}
+
+/// Dies with a rename that cannot be put back byte for byte: in a file whose lines end `\r\n`, or in
+/// one with no line end at all, given the server's own.
+#[test]
+fn a_rename_that_brings_line_ends_is_put_back_byte_for_byte() -> Done {
+    let folder = Folder::new("ends")?;
+    let files = [
+        ("src/crlf.rs", "main()\r\né\r\n", "x\r\ny()\r\né\r\n"),
+        ("src/none.rs", "main()", "x\ny()"),
+    ];
+    let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}});
+    let mut changes = serde_json::Map::new();
+    for (path, was, _) in files {
+        std::fs::write(folder.root.join(path), was)?;
+        let edit = json!([{"newText": "x\r\ny", "range": range}]);
+        changes.insert(format!("$ROOT/{path}"), edit);
+    }
+    let service = folder.service(json!({
+        "textDocument/rename": [{"result": {"changes": changes}}]
+    }))?;
+    let query = Query {
+        drafts: true,
+        text: Some("x".to_owned()),
+        ..folder.query(Operation::Rename)
+    };
+    let answer = service.ask(&query).map_err(|why| why.to_string())?;
+    let typed = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+    let found = typed.items.into_iter().next().ok_or("no rename")?.files;
+    let edit = |range: yi_types::search::SearchRange| yi_types::edits::Edit {
+        id: range.at.to_string(),
+        at: range.at,
+        cut: range.cut,
+        put: range.put.unwrap_or_default(),
+    };
+    let set: Vec<_> = (found.into_iter())
+        .map(|file| yi_types::edits::FileEdits {
+            path: file.path,
+            hash: Some(file.hash),
+            edits: (file.hits.into_iter().flat_map(|hit| hit.ranges).map(edit)).collect(),
+        })
+        .collect();
+    let apply = |set: &[_]| {
+        let ask = yi_types::edits::EditsAsk::Apply { keep: None };
+        yi_runtime::draft::edits::answer(&folder.home, &folder.root, set, &ask)
+    };
+    let undo = apply(&set)?.undo;
+    for (path, _, now) in files {
+        assert_eq!(std::fs::read_to_string(folder.root.join(path))?, now);
+    }
+    apply(&undo)?;
+    for (path, was, _) in files {
+        assert_eq!(std::fs::read_to_string(folder.root.join(path))?, was);
+    }
+    Ok(())
+}
+
 #[test]
 fn an_idle_server_ends_and_leaves_no_helper_behind() -> Done {
     let folder = Folder::new("idle")?;

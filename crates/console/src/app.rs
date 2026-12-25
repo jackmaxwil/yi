@@ -489,6 +489,7 @@ impl App {
             | RequestKind::Handoff
             | RequestKind::Draft(_)
             | RequestKind::Code(..)
+            | RequestKind::CodeChange(_)
             | RequestKind::Search(..)
             | RequestKind::Edits(_)
             | RequestKind::SearchFile(..) => {}
@@ -849,7 +850,7 @@ impl App {
         match self.state.mode {
             Mode::Navigator { .. } => return self.handle_navigator_key(outbound, key),
             Mode::Menu(_) => return self.menu_key(outbound, key),
-            Mode::Code(_) => return self.code_box_key(&key),
+            Mode::Code(_) => return self.code_box_key(outbound, &key),
             Mode::Normal if self.keys_held() => return self.held_key(outbound, key),
             Mode::Normal | Mode::Prefix => {}
         }

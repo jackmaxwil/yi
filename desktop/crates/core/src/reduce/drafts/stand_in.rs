@@ -90,6 +90,14 @@ impl Host {
         Some(said)
     }
 
+    /// The answer to a change over several files, when there is one, noted by the edits it keeps.
+    fn edits(&mut self, ask: &Value) -> Option<Value> {
+        let kept = ask["keep"].as_array().into_iter().flatten();
+        let kept: Vec<&str> = kept.filter_map(Value::as_str).collect();
+        self.code_asks.push(format!("edits {}", kept.join(" ")));
+        self.finds.get("edits").cloned()
+    }
+
     fn standing(&self, whole: bool) -> Value {
         let dirty = self.text != self.base;
         let mut said = json!({"path": self.path, "hash": hash(self.text.as_bytes()),
@@ -157,6 +165,7 @@ impl Host {
                 let result = match asked["method"].as_str() {
                     Some("_yi/draft") => Some(self.carry(&asked["params"])),
                     Some("_yi/lsp") => self.helps(&asked["params"]),
+                    Some("_yi/edits") => self.edits(&asked["params"]),
                     _ => None,
                 };
                 let Some(result) = result else { continue };

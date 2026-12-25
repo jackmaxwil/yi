@@ -10,7 +10,8 @@ use crate::command::table::Route;
 use crate::kind::Kind;
 use crate::msg::{Effect, Msg, step};
 use crate::reduce::drafts::stand_in::Host;
-use crate::wire::event::WireEvent;
+use crate::reduce::searches::Finder;
+use crate::wire::event::{Down, WireEvent};
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -196,7 +197,7 @@ fn taking_a_completion_hands_the_editor_its_text_and_caret_once() -> Check {
         None,
         "nothing was chosen"
     );
-    desk.types(&TEXT.replace("b.", "b."), TEXT.len() - 1);
+    desk.types(TEXT, TEXT.len() - 1);
     desk.types(&text, text.len() - 1);
     desk.pass(50);
     desk.act(LangAct::Take(Some(0)));
@@ -233,29 +234,44 @@ fn a_fix_in_a_row_changes_the_draft_and_nothing_on_disk() -> Check {
 }
 
 #[test]
-fn a_rename_past_this_file_waits_to_be_looked_at() -> Check {
+fn a_rename_past_this_file_waits_to_be_looked_at_and_is_never_sent_twice() -> Check {
     let mut desk = Desk::open(|host| {
         let here = json!({"path": PATH, "at": span(1, 18, 19), "put": "z"});
         let there = json!({"path": "src/other.rs", "at": span(4, 1, 2), "put": "z"});
-        host.finds
-            .insert("rename", json!([{"text": "z", "edits": [here, there]}]));
+        let file = |path: &str| {
+            let range = json!({"at": 22, "cut": 1, "put": "z"});
+            json!({"path": path, "hash": "h",
+                "hits": [{"line": 1, "at": 0, "text": TEXT, "ranges": [range]}]})
+        };
+        let item = json!({"text": "z", "edits": [here, there],
+            "files": [file(PATH), file("src/other.rs")]});
+        host.finds.insert("rename", json!([item]));
     });
     desk.act(LangAct::Ask(Ask::Rename("z".to_owned()), 0));
     desk.pass(50);
     assert_eq!(desk.draft(), TEXT, "no file is changed by halves");
-    let found = desk
-        .model
-        .wire
-        .langs
-        .found(&desk.id)
-        .ok_or("nothing to look at")?;
-    assert_eq!(
-        found
-            .items
-            .iter()
-            .map(|item| item.edits.len())
-            .sum::<usize>(),
-        2
+    desk.act(LangAct::Make { back: false });
+    desk.act(LangAct::Make { back: false });
+    let sent = desk.sent.iter().filter(|method| *method == "_yi/edits");
+    assert_eq!(sent.count(), 1);
+    let at = Millis(desk.now + 20 * crate::reduce::step::DEADLINE.0);
+    desk.tell(Msg::Wire(WireEvent::Poll { at }));
+    let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
+    assert!(
+        help.change().is_some_and(Finder::changing),
+        "it is waited for"
+    );
+    desk.tell(Msg::Wire(WireEvent::Down {
+        at: Millis(desk.now),
+        why: Down::Closed("gone".to_owned()),
+    }));
+    desk.act(LangAct::Make { back: false });
+    let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
+    let said = help.change().and_then(|change| change.said());
+    let said = said.ok_or("nothing is said of it")?;
+    assert!(
+        said.failed && said.text.starts_with("No answer came."),
+        "{said:?}"
     );
     Ok(())
 }

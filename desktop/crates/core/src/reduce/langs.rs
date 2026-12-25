@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 pub use yi_types::acp_method::LspItem as Item;
 use yi_types::acp_method::{
-    AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspEdit, LspItem, LspSpan,
+    AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspItem, LspSpan,
 };
+use yi_types::edits::EDITS_METHOD;
 use yi_types::lang::place;
-pub use yi_types::lang::{Ask, Found, Help, Offer, word};
+pub use yi_types::lang::{Ask, Found, Help, Offer, rows, word};
 
 use crate::command::table::{Run, Target};
 use crate::command::tools::lsp;
@@ -17,7 +18,7 @@ use crate::feed::{FeedEvent, FeedStatus, LSP};
 use crate::ids::{CommandId, Millis, RowId, ThreadId};
 use crate::model::Model;
 use crate::reduce::drafts::{DraftAct, DraftId, DraftMsg};
-use crate::reduce::state::{Link, Wire};
+use crate::reduce::state::{Asked, Link, Wire};
 use crate::row::{Dot, Row, Rows, Tone, Value as Cell};
 use crate::wire::frame::Refusal;
 use crate::wire::request::Request;
@@ -44,6 +45,10 @@ pub enum LangAct {
     Take(Option<usize>),
     /// Takes the fix on a row of the ones found.
     Pick(usize),
+    /// Keeps or leaves out a row of the change to several files: a line, or a whole file.
+    Tick(usize),
+    /// Makes that change, or puts back what was made.
+    Make { back: bool },
     /// Closes what is open at the caret, and what was found.
     Close,
 }
@@ -222,6 +227,23 @@ impl Wire {
                     self.lang_item(&id, &item, now);
                 }
             }
+            LangAct::Tick(row) => help.tick(row),
+            // Invariant: a change is sent now or not at all; none waits for a connection.
+            LangAct::Make { back } if matches!(self.link, Link::Up { .. }) => {
+                let change = help
+                    .make(id.thread.as_str(), back)
+                    .map(serde_json::to_value);
+                if let Some(Ok(params)) = change {
+                    // Words not sent yet make the host refuse it rather than lose them.
+                    self.hurry(&id);
+                    self.send_drafts(Millis(now), out);
+                    let sent = self.call(EDITS_METHOD, params, Millis(now), out);
+                    if let Some(sent) = self.pending.get_mut(&sent) {
+                        sent.asked = Asked::Change(id);
+                    }
+                }
+            }
+            LangAct::Make { .. } => {}
             LangAct::Close => _ = help.close(),
         }
     }
@@ -290,23 +312,31 @@ impl Wire {
         self.send_langs(at, out);
     }
 
-    /// Makes the fix `item`, or asks for its edits first.
+    /// Makes the fix `item`, asks for its edits first, or shows the files it reaches.
     fn lang_item(&mut self, id: &DraftId, item: &LspItem, now: u64) {
         let file = self.langs.files.get_mut(id);
-        match (file, &item.id) {
-            (Some(file), Some(rest)) if item.edits.is_empty() => {
-                file.help.ask(Ask::Fix(rest.clone()), 0, now);
-            }
-            _ => self.lang_edit(id, &item.edits),
+        if let Some(put) = file.and_then(|file| file.help.fix(item, now)) {
+            self.lang_edit(id, put);
         }
     }
 
-    /// Makes edits to the file `id` in its draft, where they are undone as typing is.
-    fn lang_edit(&mut self, id: &DraftId, edits: &[LspEdit]) {
-        let Some(file) = self.langs.files.get_mut(id) else {
-            return;
+    /// What came of the change to several files that the file `id` asked for.
+    pub(crate) fn lang_made(&mut self, id: &DraftId, answer: Result<Value, &Refusal>) {
+        let answer = match answer {
+            Ok(result) => Some(Ok(result)),
+            Err(Refusal::Server { code, message }) => {
+                Some(Err(serde_json::json!({"code": code, "message": message})))
+            }
+            Err(_) => None,
         };
-        let Some((text, caret)) = file.help.with(edits, file.help.caret()) else {
+        if let Some(file) = self.langs.files.get_mut(id) {
+            file.help.change_done(answer);
+        }
+    }
+
+    /// Takes a text help made of the file `id` into its draft, where it is undone as typing is.
+    fn lang_edit(&mut self, id: &DraftId, (text, caret): (String, usize)) {
+        let Some(file) = self.langs.files.get_mut(id) else {
             return;
         };
         file.help.look(&text, self.langs.now.max(self.seen).0);
@@ -431,13 +461,12 @@ impl Wire {
             self.draft(DraftMsg::Act(id.clone(), typed), &mut Vec::new());
         }
         // A fix that was picked and a formatted file are made at once: undo takes them back.
-        if let Some(edits) = self
-            .langs
-            .files
-            .get_mut(&id)
-            .and_then(|file| file.help.own_edits())
-        {
-            self.lang_edit(&id, &edits);
+        let put = self.langs.files.get_mut(&id).and_then(|file| {
+            let edits = file.help.own_edits()?;
+            file.help.with(&edits, file.help.caret())
+        });
+        if let Some(put) = put {
+            self.lang_edit(&id, put);
         }
         self.langs.stale.insert(id);
         self.send_langs(at, out);
@@ -634,7 +663,7 @@ fn answered(asked: CommandId, items: &[LspItem], path: &str, (line, col): (u32, 
     let row = |(nth, item): (usize, &LspItem)| match asked {
         lsp::DEFINITION => {
             let row = Row::new(format!("def:{path}:{line}:{col}"));
-            Some(at_cells(row, &item.path, item.at?)).filter(|_| nth == 0)
+            (nth == 0).then_some(at_cells(row, &item.path, item.at?))
         }
         lsp::REFERENCES => {
             let row = Row::new(format!("ref:{path}:{line}:{col}:{nth}"));

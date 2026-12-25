@@ -30,9 +30,10 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 14] = [
+    let typed: [(&str, Through); 15] = [
         ("draft-v1.jsonl", through::<DraftResult>),
         ("lsp-v1.jsonl", through::<AcpLspResult>),
+        ("lsp-v2.jsonl", through::<AcpLspResult>),
         ("search-v1.jsonl", through::<SearchResult>),
         ("edits-v1.jsonl", through::<EditsResult>),
         ("read-v1.jsonl", through::<AcpReadResult>),
@@ -47,7 +48,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 46);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 47);
     Ok(())
 }
 

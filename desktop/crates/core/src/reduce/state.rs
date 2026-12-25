@@ -193,6 +193,8 @@ pub enum Asked {
     Draft(DraftId),
     /// A question to a file's language server, by its ticket: `_yi/lsp`.
     Lang(String),
+    /// A change to several files that language help on this one asked for: `_yi/edits`.
+    Change(DraftId),
     /// A page of a session's search: `_yi/search`, by the number its answer is read by.
     Search {
         thread: ThreadId,
@@ -354,6 +356,7 @@ impl Wire {
             | Asked::Job(_)
             | Asked::Draft(_)
             | Asked::Lang(_)
+            | Asked::Change(_)
             | Asked::Search { .. }
             | Asked::Edits(_)
             | Asked::Handoff

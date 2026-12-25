@@ -1,13 +1,13 @@
 ---
 issue: Closes #3210
-growth: +3741 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker, the multi-server path and the cancel that ended a server (all deleted), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
-raise: crate console +1341
-raise: crate lsp +177
-raise: crate runtime +1149
+growth: +4231 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate console +1547
+raise: crate lsp +190
+raise: crate runtime +1277
 raise: crate tools +8
-raise: crate types +1113
-raise: comments +230
-raise: tests +1188
+raise: crate types +1245
+raise: comments +245
+raise: tests +1506
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -33,7 +33,7 @@ cut: none desktop/crates/phone/tests/journey.rs
 cut: none desktop/docs/architecture.md
 cut: none desktop/tests/journeys/all/run.py
 decision: language help belongs to the host and is the same in every app: one server for each language and folder answers the terminal, the Mac, the phone and the model's tool, reads a person's unsaved text at the revision the app names, and runs restricted (Yi's sandbox, no network, writes to its own cache alone, a project's build scripts and plugins off) until a person answers once for that folder; the apps' switch `lsp.apps` is on and the model's `lsp.enabled` stays off, so nobody pays for a tool they did not ask for | the owner's rule "yi tui desktop and ios mobile must have parity", and the review of #3141, which found that a question held up the worker, that a cancel threw the loaded project away and that restricted was a list of polite options; a client in each app would have been a third and a fourth copy of the Desktop's | delete `_yi/lsp`'s typed items, `yi_types::lang` and the apps' help, and give the Desktop its own client back from this change's parent
-ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a folder's own code runs only after one answer kept for every app, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer`, T2)
+ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a rename or fix that reaches other files is shown line by line, made whole or not at all, and can be put back; a folder's own code runs only after one answer kept for every app, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer`, T2)
 ledger+: console editor and viewers | completions open under the line as it is typed and take Enter or Tab only once one is chosen, with a card for a name, a call's parameters, problems, rename, quick fix, outline and symbols on ⌥ keys or the ⌥c menu (`console_code::enter_is_the_texts_until_a_completion_is_chosen`, `console_code::a_name_is_followed_to_its_places`, T2)
 ledger+: desktop app | language help comes from the host, over the file as it is typed into: a list under the line on the Mac, words over the keyboard on the phone, a card at rest or on a long press, and rename, quick fix, format, outline and symbols (`code_view::help::tests::typing::enter_is_a_new_line_until_a_completion_is_chosen`, `code_view::help::tests::typing::a_phone_offers_the_words_over_its_keyboard`, T0)
 ---
@@ -46,10 +46,14 @@ Tab stay the text's own until one is chosen, the line being typed is never cover
 the list and nothing else. A slow server holds up nothing, and leaving a word cancels its question
 without ending the server.
 
+A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
+One that reaches other files is shown first, every line with a tick, and is made through the edit
+set of the search and replace change: every file, or none if one of them changed meanwhile.
+
 No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
 and may write only its own cache, and the settings that run build scripts, plugins or a project's
-own compiler are off. Some help needs those: the file then shows one question, "Run this folder's
-code for more help?", answered once in any app and remembered by the host. Where a machine has no
+own compiler are off. Some help needs those: the file then shows one short question,
+answered once in any app and remembered by the host. Where a machine has no
 sandbox the settings alone hold, and the list of servers says so. A language with no server on the
 machine names the command that installs it; nothing installs itself. A server nobody asked anything
 for ten minutes is stopped, and eight run at once at most.
