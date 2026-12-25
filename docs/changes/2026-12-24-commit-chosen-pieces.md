@@ -1,13 +1,13 @@
 ---
 issue: Closes #3204
-growth: +4955 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +5017 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +216
 raise: crate console +1735
-raise: crate runtime +2268
+raise: crate runtime +2330
 raise: crate tools +218
 raise: crate types +518
-raise: comments +289
-raise: tests +3075
+raise: comments +292
+raise: tests +3186
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/tools/src/lib.rs

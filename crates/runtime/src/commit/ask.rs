@@ -77,6 +77,9 @@ fn is_own(at: &Path, path: &Path) -> bool {
     real(dir).starts_with(&own) || path.ends_with(".git") && common(dir) == Some(own)
 }
 
+/// How [`own_words`] begins.
+pub(super) const OWN: &str = "Git's settings here were changed, by hand or by a program";
+
 /// Which of `put_back` are settings of the repository `at` is in, in a person's words. No other
 /// folder is named: it may be another person's.
 pub(super) fn own_words(at: &Path, put_back: &[PutBack]) -> Option<String> {
@@ -88,7 +91,7 @@ pub(super) fn own_words(at: &Path, put_back: &[PutBack]) -> Option<String> {
     }
     (!named.is_empty()).then(|| {
         format!(
-            "Git's settings here were changed, by hand or by a program: {}. Yi put back what was there before.",
+            "{OWN}: {}. Yi put back what was there before.",
             yi_tools::put_back_words(&named)
         )
     })
@@ -163,6 +166,12 @@ pub(super) fn asking(
     command.current_dir(cwd).args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.
     command.env("LC_ALL", "C");
+    if SURELY.get() {
+        // To fetch what a partial clone lacks, git runs `core.sshCommand`; one before 2.45 knows
+        // only the second of these.
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
+    }
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
@@ -205,6 +214,55 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    /// Dies when a question asked again whatever was put back has git fetch an object that a partial
+    /// clone lacks, which runs the program its settings name.
+    #[test]
+    fn a_question_asked_regardless_fetches_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        let here = std::env::temp_dir().join(format!("yi-commit-partial-{}", std::process::id()));
+        let _left_before = std::fs::remove_dir_all(&here);
+        let (far, near) = (here.join("far"), here.join("nähe"));
+        std::fs::create_dir_all(far.join("sub"))?;
+        std::fs::write(far.join("sub/ä.txt"), "a\n")?;
+        let git = |at: &Path, args: &[&str]| crate::lane::hostgit::git(at, args);
+        let from = format!("file://{}", far.display());
+        let to = near.to_str().ok_or("path")?;
+        let commit = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "a",
+        ];
+        git(&far, &["init", "-q"])?;
+        git(&far, &["config", "uploadpack.allowFilter", "true"])?;
+        git(&far, &["add", "."])?;
+        git(&far, &commit)?;
+        git(
+            &here,
+            &["clone", "-q", "--filter=blob:none", "--sparse", &from, to],
+        )?;
+        let blob = git(&near, &["rev-parse", "HEAD:sub/ä.txt"])?;
+        let ran = here.join("ran");
+        let ssh = format!("touch '{}'; false", ran.display());
+        git(&near, &["config", "remote.origin.url", "ssh://nowhere/x"])?;
+        git(&near, &["config", "core.sshCommand", &ssh])?;
+        let question = [
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("{}^{{blob}}", blob.trim()),
+        ];
+        assert_eq!(surely(|| asked(&near, &question)), Ok(None));
+        assert!(!ran.exists(), "a program the settings name ran");
+        // It is there to be fetched: any other git does.
+        assert_eq!(asked(&near, &question), None);
+        assert!(ran.exists());
+        std::fs::remove_dir_all(&here)?;
+        Ok(())
+    }
 
     /// Dies when a git is not asked for as often as it is said to be while another folder's settings
     /// change, once more than that, or again after one of this folder's own; or when any word names

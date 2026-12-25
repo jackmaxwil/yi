@@ -1890,6 +1890,66 @@ fn three_settings_in_a_row_elsewhere_refuse_nobody() -> TestResult {
     Ok(())
 }
 
+/// Dies when a commit in a partial clone, stopped in a hook that runs after it, is told as none
+/// because git may not fetch what the clone lacks while Yi asks whether it was made.
+#[test]
+fn a_commit_in_a_partial_clone_is_told_though_it_is_stopped_after() -> TestResult {
+    let far = Repo::with(
+        "yi-commit-partial",
+        &[("ä.txt", "a\n"), ("sub/b.txt", "b\n")],
+    )?;
+    far.git(&["config", "uploadpack.allowFilter", "true"])?;
+    let root = far.home.join("near");
+    let to = root.to_str().ok_or("path")?;
+    let from = format!("file://{}", far.root.display());
+    far.git(&["clone", "-q", "--filter=blob:none", "--sparse", &from, to])?;
+    for (key, value) in [
+        ("user.name", "t"),
+        ("user.email", "t@t"),
+        ("core.hooksPath", ".git/hooks"),
+    ] {
+        run(&root, &["config", key, value])?;
+    }
+    let (_, lacks) = run(
+        &root,
+        &["rev-list", "--objects", "--all", "--missing=print"],
+    )?;
+    assert!(lacks.contains("\n?"), "it is no partial clone: {lacks}");
+    let hook = root.join(".git/hooks/post-commit");
+    std::fs::create_dir_all(root.join(".git/hooks"))?;
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\n[ -e .git/go ] || { touch .git/after; sleep 25; }\n",
+    )?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    for stopped in [true, false] {
+        std::fs::write(root.join("ä.txt"), format!("{stopped}\n"))?;
+        std::fs::write(root.join("neu.txt"), format!("{stopped}\n"))?;
+        let look = changes(&far.home, &root, &[], None);
+        assert_eq!((look.refused, look.files.len()), (None, 2));
+        let asked = CommitParams {
+            message: "two".to_owned(),
+            pieces: look.files.iter().map(whole).collect(),
+            ..CommitParams::default()
+        };
+        let held = begin(&root, Doing::Commit)?;
+        let result = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
+            let ours = scope.spawn(|| commit(&root, &asked, &held.run));
+            if stopped {
+                wait("the hook after it", || Ok(root.join(".git/after").exists()))?;
+                assert!(stop(&root));
+            }
+            Ok(ours.join().map_err(|_| "the commit panicked")?)
+        })?;
+        let head = run(&root, &["rev-parse", "HEAD"])?.1;
+        assert_eq!(result.sha.as_deref(), Some(head.trim()), "{result:?}");
+        assert_eq!((result.refused, result.note), (None, None));
+        assert_eq!(run(&root, &["status", "--porcelain"])?.1, "");
+        std::fs::write(root.join(".git/go"), "")?;
+    }
+    Ok(())
+}
+
 /// Dies when a commit that is made is told as none, because this folder's settings went on changing
 /// after it; or when the note on the staging area hides where they are kept. Every git here finds
 /// them changed once the hook ran, and the commit's ends as one that was stopped after it.
@@ -1910,9 +1970,11 @@ fn a_commit_is_told_though_settings_here_go_on_changing() -> TestResult {
         std::fs::remove_file(here.join("armed"))?;
         assert!(result.sha.is_some(), "{result:?}");
         let note = result.note.ok_or("nothing is said")?;
-        let told = "The commit is made, but the staging area was not brought up to it: Git's settings here were changed, by hand or by a program: ";
+        let told = "The commit is made, but the staging area was not brought up to it: git's settings here changed again. Run `git reset -- 'ä.txt'` in the folder before the next commit. Git's settings here were changed, by hand or by a program: ";
         assert!(note.starts_with(told), "{note}");
-        assert_eq!(note.matches("config.yi-changed-1)").count(), 1, "{note}");
+        for once in ["config.yi-changed-1)", "Git's settings here"] {
+            assert_eq!(note.matches(once).count(), 1, "{note}");
+        }
         return Ok(());
     }
     let repo = Repo::with("yi-commit-goes-on", &[("ä.txt", "a\n")])?;

@@ -16,7 +16,9 @@ mod make;
 mod message;
 mod push;
 
-use ask::{asked, asking, common, git, git_upto, let_run, own_reason, own_words, steady, surely};
+use ask::{
+    OWN, asked, asking, common, git, git_upto, let_run, own_reason, own_words, steady, surely,
+};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 use make::{kept, real, repo_of, running_in, sweep};
 pub use message::draft_message;

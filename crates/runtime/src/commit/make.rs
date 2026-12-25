@@ -15,8 +15,8 @@ use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing
 
 use super::push::hidden;
 use super::{
-    Found, Look, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold, let_run, list,
-    lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
+    Found, Look, OWN, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold, let_run,
+    list, lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
 };
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
@@ -248,9 +248,6 @@ pub(super) fn with_put_back(root: &Path, run: &Run, mut result: CommitResult) ->
             ..refused(nothing(&run.doing, why))
         };
     }
-    // The staging area's own note may have said it already.
-    let said = |why: &String| result.note.as_ref().is_some_and(|note| note.contains(why));
-    let changed = changed.filter(|why| !said(why));
     result.note = both(result.note, both(changed, stuck));
     result
 }
@@ -587,6 +584,11 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     })?;
     if let Some(sha) = sha {
         let behind = settled.err().map(|why| {
+            let why = match why.starts_with(OWN) {
+                // Which ones is said once, after this.
+                true => "git's settings here changed again",
+                false => why.trim_end_matches('.'),
+            };
             let remedy = by_hand(repo, head, &sha);
             format!("The commit is made, but the staging area was not brought up to it: {why}. Run `{remedy}` in the folder before the next commit.")
         });
