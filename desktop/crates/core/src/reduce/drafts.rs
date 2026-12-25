@@ -7,6 +7,7 @@ use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
 use yi_types::event::AgentEvent;
+use yi_types::search::BUSY;
 use yi_types::settle::BringAsk;
 use yi_types::settle_screen::Clashes;
 
@@ -26,8 +27,6 @@ const KEPT: usize = 16;
 const UNKNOWN: i64 = -32601;
 /// JSON-RPC's "invalid params", also from a server that predates the peek.
 const INVALID: i64 = -32602;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
 
 /// A file by the thread it is edited through and its whole path on the thread's machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

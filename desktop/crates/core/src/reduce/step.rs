@@ -8,6 +8,7 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use yi_types::search::BUSY;
 use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
@@ -31,8 +32,6 @@ use crate::wire::shapes::AcpConfigOption;
 /// How long a request may wait for its answer. A prompt is not held to it: the server
 /// answers one only when the thread takes it, which may be turns away.
 pub const DEADLINE: Millis = Millis(30_000);
-/// The server's code for a worker that is being swapped: the request may be made again.
-const BUSY: i64 = -32000;
 
 /// Folds one event from the wire client into the model.
 pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {

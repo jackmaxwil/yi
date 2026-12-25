@@ -1,6 +1,7 @@
 //! An app's side of one file being settled: which clash is on screen, what is said of each, and
 //! the asks its keys and buttons make. The apps draw this and nothing they worked out themselves.
 
+use crate::draft::hash;
 use crate::settle::{
     BringFile, By, Held, Piece, SettleAsk, SettleResult, Side, Spot, WHOLE, Whole, id_of, left,
     spots, twin,
@@ -173,12 +174,22 @@ impl Screen {
 
     /// The ask that settles the clash on screen; `text` is what is taken for [`Side::Own`].
     fn pick(&self, side: Side, text: Option<String>) -> Option<SettleAsk> {
-        let id = match self.result.whole {
+        let (id, saw) = match self.result.whole {
             Some(_) if matches!(side, Side::Both | Side::Own) => return None,
-            Some(_) => WHOLE.to_owned(),
-            None => id_of(&self.result.pieces, self.shown()?.piece)?,
+            Some(_) => (WHOLE.to_owned(), self.result.hash.clone()),
+            None => {
+                let piece = self.shown()?.piece;
+                let id = id_of(&self.result.pieces, piece)?;
+                (id, hash(piece.now.as_bytes()))
+            }
         };
-        Some(SettleAsk::Pick { id, side, text })
+        let saw = Some(saw);
+        Some(SettleAsk::Pick {
+            id,
+            side,
+            text,
+            saw,
+        })
     }
 
     /// `1 of 2 settled`.

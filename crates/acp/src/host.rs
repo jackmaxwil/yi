@@ -36,6 +36,7 @@ use yi_types::host_verb::{
     HostGoalCreatePayload, HostGoalUpdatePayload, HostHeartbeatCreatePayload, HostTreeCheck,
     HostTreeCheckPayload, HostWatchCheck, HostWatchCreatePayload,
 };
+use yi_types::search::BUSY;
 
 use crate::LineSink;
 
@@ -48,7 +49,6 @@ const BLOCKING: [&str; 3] = ["rlm.wait", "agent_message.request", "rlm.receive"]
 pub const PER_SESSION: usize = 32;
 /// Blocking requests one daemon client holds on one session.
 pub(crate) const PER_CLIENT: usize = 8;
-const BUSY: i64 = -32000;
 /// Incident: a 200,000-character payload came back whole inside its own refusal.
 const ECHO_CHARS: usize = 200;
 

@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 use yi_types::settle::{
-    Hunk, Piece, SETTLE_METHOD, SettleAsk, SettleParams, SettleResult, Whole, left, merged, place,
-    settle, text_of, typed,
+    Hunk, Piece, SETTLE_METHOD, SettleAsk, SettleParams, SettleResult, Whole, left, merged, pick,
+    text_of, typed,
 };
 
 use super::DraftId;
@@ -89,11 +89,8 @@ impl Host {
                 let (at, cut) = (number("at").unwrap_or(0), number("cut").unwrap_or(0));
                 let (head, tail) = (self.text.get(..at), self.text.get(at.saturating_add(cut)..));
                 let put = ask["put"].as_str().unwrap_or_default();
-                self.text = format!("{}{put}{}", head.unwrap_or(""), tail.unwrap_or(""));
-                if let Some(pieces) = &mut self.pieces {
-                    typed(pieces, &self.text);
-                }
-                self.stand();
+                let text = format!("{}{put}{}", head.unwrap_or(""), tail.unwrap_or(""));
+                self.types(&text);
                 self.standing(false)
             }
             Some("save") if self.base == self.disk => {
@@ -117,6 +114,15 @@ impl Host {
                 self.standing(true)
             }
         }
+    }
+
+    /// The draft becomes `text`, typed here or in another app.
+    pub fn types(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+        if let Some(pieces) = &mut self.pieces {
+            typed(pieces, &self.text);
+        }
+        self.stand();
     }
 
     /// The draft stands on the file it was merged with once no clash is open, and not before.
@@ -146,12 +152,14 @@ impl Host {
                     self.over.clone_from(&self.disk);
                 }
             }
-            SettleAsk::Pick { id, side, text } => {
+            SettleAsk::Pick {
+                id,
+                side,
+                text,
+                saw,
+            } => {
                 let pieces = self.pieces.get_or_insert_default();
-                match place(pieces, &id) {
-                    Some(at) => settle(pieces, at, side, text),
-                    None => stale = true,
-                }
+                stale = !pick(pieces, &id, side, text, saw.as_deref());
             }
         }
         let pieces = self.pieces.clone().unwrap_or_default();

@@ -15,7 +15,7 @@ use yi_types::text::plural;
 
 use super::settle::{Texts, begin, remerge, stand};
 use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
-use crate::lane::hostgit::writes::{Held as Folder, hold, stop};
+use crate::lane::hostgit::writes::{By, Held as Folder, hold, stop};
 use crate::lane::hostgit::{git_capped, identity, trunk};
 use crate::lane::stage::{MergedTree, merge_commits};
 use crate::lane::{PLUMBING_CAP, git, git_capture, git_fed};
@@ -649,9 +649,15 @@ pub(super) fn whole(
     // Incident: an answer changed as the merge was finished was said to be taken, and was not.
     let _folder = match ask {
         SettleAsk::Start { again: false } => None,
-        _ => Some(hold(home, &at.root)?.ok_or(
-            "The merge is moving just now, so this was not taken. Try again in a moment.",
-        )?),
+        _ => Some(hold(home, &at.root, By::Merge)?.map_err(|by| match by {
+            By::Merge => {
+                "The merge is moving just now, so this was not taken. Try again in a moment.".into()
+            }
+            by => format!(
+                "{} This was not taken; try again once it is done.",
+                by.runs_in(&at.root)
+            ),
+        })?),
     };
     let Some(mut merge) = at.load()? else {
         return Ok(None);
@@ -741,9 +747,15 @@ fn answer(
             (Some(folder), was)
         }
         BringAsk::Start | BringAsk::Finish => {
-            let folder = hold(home, &at.root)?;
-            let busy = "This is being done already, here or in another app.";
-            (Some(folder.ok_or(busy)?), None)
+            let folder = hold(home, &at.root, By::Merge)?;
+            let folder = folder.map_err(|by| match by {
+                By::Merge => "This is being done already, here or in another app.".to_owned(),
+                by => format!(
+                    "{} Nothing was changed; try again once it is done.",
+                    by.runs_in(&at.root)
+                ),
+            })?;
+            (Some(folder), None)
         }
     };
     // A git that was ended leaves the merge as it stood, whichever press ended it.
