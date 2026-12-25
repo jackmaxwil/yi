@@ -9,7 +9,7 @@ use ratatui::layout::Direction;
 use serde_json::Value;
 use yi_tui::input::handle_terminal_event;
 use yi_types::draft::{DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
-use yi_types::edits::{EDITS_METHOD, EditsParams};
+use yi_types::edits::{EDITS_METHOD, EditsParams, EditsResult};
 use yi_types::search::{BUSY, RESTARTING, SEARCH_ADD, SEARCH_METHOD, refusal};
 
 use super::{App, Outbound, RequestKind};
@@ -277,8 +277,12 @@ impl App {
                 pane.finder.answered(*ask, page);
             }
             RequestKind::Edits(_) => {
-                let made = body.and_then(|body| serde_json::from_value(body).map_err(unread));
+                let made: Result<EditsResult, String> =
+                    body.and_then(|body| serde_json::from_value(body).map_err(unread));
+                let undo = made.as_ref().map(|made| made.undo.clone()).ok();
                 pane.finder.changed(made);
+                let session = pane.session.clone();
+                self.drafts_mine(&session, &undo.unwrap_or_default());
             }
             RequestKind::SearchFile(_, path) => {
                 let open = body.map(serde_json::from_value::<DraftResult>);

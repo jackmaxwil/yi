@@ -359,3 +359,47 @@ fn keeping_mine_names_the_file_that_was_on_screen() -> Check {
     );
     Ok(())
 }
+
+/// Dies with the person's own replace no edit of theirs, one that came with another app's words
+/// taken for it, or a later change by someone else.
+#[test]
+fn a_replace_made_here_is_the_persons_own_edit() -> Check {
+    let made = TEXT.replace("limit", "cap");
+    let at = "fn ".len();
+    let edit = |cut: usize, put: &str| yi_types::edits::Edit {
+        id: "0".to_owned(),
+        at,
+        cut,
+        put: put.to_owned(),
+    };
+    let undo = |text: &str| yi_types::edits::FileEdits {
+        path: "src/limit.rs".to_owned(),
+        hash: Some(hash(text.as_bytes())),
+        edits: vec![edit("cap".len(), "limit")],
+    };
+    let shown = |app: &mut App, text: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        let ask = app.wait(1_000)?;
+        let mut whole = stands(text, text, false);
+        (whole["text"], whole["base"]) = (json!(text), json!(hash(text.as_bytes())));
+        app.answer(&ask, whole)?;
+        assert_eq!(app.draft()?.text, text);
+        Ok(app.draft()?.own)
+    };
+    let thread = ThreadId::new("s");
+    let mut app = opened()?;
+    app.0.wire.drafts.mine(&thread, &[undo(&made)]);
+    assert!(shown(&mut app, &made)?);
+    app.act(1_000, DraftAct::Open)?;
+    // Their words were in the file already, and come with the replace.
+    let mut app = opened()?;
+    let both = format!("{made}theirs\n");
+    app.0.wire.drafts.mine(&thread, &[undo(&both)]);
+    assert!(!shown(&mut app, &both)?);
+    let mut app = opened()?;
+    app.0
+        .wire
+        .drafts
+        .mine(&ThreadId::new("another"), &[undo(&made)]);
+    assert!(app.wait(1_000)?.is_empty(), "a file of another chat");
+    Ok(())
+}
