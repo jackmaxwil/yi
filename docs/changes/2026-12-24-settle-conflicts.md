@@ -16,20 +16,20 @@ cut: none desktop/crates/sources/src/git/merge.rs
 cut: none crates/runtime/src/lane/stage.rs
 cut: none crates/acp/src/lib.rs
 cut: none desktop/crates/core/src/reduce/step.rs
-raise: comments +164
+raise: comments +167
 raise: crate acp +117
-raise: crate console +847
-raise: crate runtime +1846
+raise: crate console +848
+raise: crate runtime +1864
 raise: crate tools +27
-raise: crate types +1424
-raise: tests +3659
+raise: crate types +1427
+raise: tests +3895
 decision: merges resolve in the session's copy, and a clash never leaves the project folder half merged: a merge that would clash is refused before anything is written, no clock ends one that writes files, one git at a time writes a folder, a person can stop it, and what one that ended early left is named with a command that takes out only that, main is merged in git's object store, each clashing file is settled as a draft, and the session's branch takes the result in one fast-forward | plan section 4.7, approved by the owner 2026-12-23; `git merge` in the project folder left its markers there for a person to find | delete `_yi/settle` and `_yi/bring` with `runtime/src/draft/`, and give the changed-file bar its two-text comparison back
 ledger+: console editor and viewers | clashes of a changed file are settled one at a time with `1`, `2`, `3`, `4` for neither, or typed words over a result that shows what gets saved, and main is brought into a chat from the review, file by file (`console_editor::settle::clashes_are_settled_one_at_a_time_and_then_saved`, `console_editor::settle::main_is_brought_in_from_the_review_file_by_file`, T2)
 ledger+: desktop app | on the Mac, iPhone and iPad a file that clashes is settled a clash at a time with both sides and the result in view, and main is brought into a chat's own copy from Changes (`code_view::edit::tests::settle`, `changes::pane::tests::bring`, T0)
 ---
 When a file changed on disk under words you typed, or main and a chat changed the same lines, one screen settles it. It shows the clashes one at a time: your text, the other text, and the result that will be saved. Take yours, theirs, both or neither, or type your own. Changes to other lines are already in, and the screen says which.
 
-The chat's Changes offers main once it has moved on. A clean one comes in on one press. Files that clash are listed there and settled in the same screen, and nothing in the chat's copy changes until you press Bring main in. Stop leaves everything as it was. A file renamed on both sides, or a file on one side and a folder on the other, cannot be settled here: Yi says so before it begins.
+The chat's Changes offers main once it has moved on. A clean one comes in on one press. Files that clash are listed there and settled in the same screen, and nothing in the chat's copy changes until you press Bring main in. Stop leaves everything as it was. A file renamed on both sides, or a file on one side and a folder on the other, cannot be settled here: Yi says so before it begins. It needs git 2.38 on the computer Yi runs on; with an older one, every app says that in place of the offer, and what to do.
 
 A merge into the project folder that would clash is now refused before anything is touched. It used to stop half way and leave conflict marks in your files. A slow merge is waited for, however long it takes, and one press of Stop ends one that hangs, in every app. If git had written some files by then, Yi names them and gives a command that takes out only those; your own files stay. A second press while a merge runs is told so and does nothing. A merge of your own under way there is left alone, and a file git ignores is never written over: Yi names it and asks you to move it first.
 

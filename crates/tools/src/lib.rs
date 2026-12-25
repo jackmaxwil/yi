@@ -19,6 +19,7 @@ mod poll;
 mod process;
 mod redact;
 pub mod reduce;
+mod renames;
 pub mod ripwire;
 pub mod sandbox;
 #[cfg(test)]
@@ -54,6 +55,7 @@ pub use process::{
 };
 pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
+pub use renames::{Origin, RENAMES_RAW, Renames};
 pub use sandbox::{
     Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
     nested_sandbox_note, read_walk_row, refusal_rows, reseal, sandbox_refusal, set_wrapper,

@@ -9,7 +9,7 @@ use yi_types::lane::{MergeParams, MergeResult};
 use yi_types::settle::{BringAsk, BringResult, SettleAsk, Side, WHOLE};
 
 use crate::git_lane::git;
-use crate::settle::{Repo, TestResult, pick};
+use crate::settle::{Repo, TestResult, brings, pick};
 use crate::settle_edges::{TEN, five, put};
 
 pub(crate) const HANG: &str = "sleep 600; cat";
@@ -248,7 +248,7 @@ fn a_merge_that_wrote_nothing_says_so() -> TestResult {
 }
 
 /// Main took a file git filters, and `f` clashes; `z.bin` is settled whole.
-pub(crate) fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
+pub(crate) fn bringing(with: &str) -> Result<Option<Repo>, Box<dyn std::error::Error>> {
     let repo = Repo::of(
         |at| {
             put(at, ".gitattributes", "*.big filter=slow\n")?;
@@ -262,11 +262,14 @@ pub(crate) fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
             put(at, "f", five("main"))
         },
     )?;
+    if !brings(&repo)? {
+        return Ok(None);
+    }
     smudge(&repo, with)?;
     repo.bring(BringAsk::Start)?;
     repo.all("f", &Side::Yours)?;
     repo.settle("z.bin", pick(WHOLE, Side::Yours, None))?;
-    Ok(repo)
+    Ok(Some(repo))
 }
 
 /// Whether a git writes a folder just now.
@@ -283,7 +286,9 @@ pub(crate) fn writes(repo: &Repo) -> bool {
 #[test]
 fn a_finish_that_hangs_is_stopped_and_every_answer_kept() -> TestResult {
     for press in [BringAsk::Stop, BringAsk::Abandon] {
-        let repo = bringing(HANG)?;
+        let Some(repo) = bringing(HANG)? else {
+            return Ok(());
+        };
         let stopped =
             std::thread::scope(|scope| -> Result<BringResult, Box<dyn std::error::Error>> {
                 let finish = scope.spawn(|| repo.bring(BringAsk::Finish));
@@ -338,6 +343,9 @@ fn a_file_git_ignores_is_never_written_over() -> TestResult {
             |at| put(at, "mine", "mine\n"),
             |at| track(at, new),
         )?;
+        if !brings(&repo)? {
+            break;
+        }
         put(&repo.lane, own, "MY KEY\n")?;
         repo.bring(BringAsk::Start)?;
         let kept = repo.bring(BringAsk::Finish)?;
@@ -399,6 +407,9 @@ fn a_finished_merge_leaves_no_unsaved_words() -> TestResult {
                 |at| put(at, "f", mine),
                 |at| put(at, "f", main),
             )?;
+            if !brings(&repo)? {
+                return Ok(());
+            }
             repo.bring(BringAsk::Start)?;
             repo.all("f", &side)?;
             assert!(!repo.bring(BringAsk::Finish)?.active);

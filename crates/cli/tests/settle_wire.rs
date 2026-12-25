@@ -112,6 +112,18 @@ fn lane(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(lane)
 }
 
+/// What Yi says, before main is asked for and after, where git is too old to bring it in; none
+/// where git can. A forge runner has 2.34.
+pub(crate) fn too_old(at: &Path) -> Result<Option<String>, Box<dyn Error>> {
+    let version = git_in(at, &["--version"])?;
+    let (major, minor) = yi_runtime::lane::stage::git_version(&version).ok_or(version)?;
+    Ok(((major, minor) < (2, 38)).then(|| {
+        format!(
+            "Bringing main into this chat needs git 2.38 or newer, and the computer Yi runs on has {major}.{minor}. Update git there, or ask the agent to merge main into this chat."
+        )
+    }))
+}
+
 /// Dies with a merge that clashes leaving the project folder half merged, or with no way from
 /// there to main in the session's copy and then the session's work in the project.
 #[test]
@@ -144,6 +156,15 @@ fn a_merge_that_clashes_is_settled_in_the_sessions_copy() -> TestResult {
     assert_eq!(std::fs::read_to_string(root.join(FILE))?, theirs());
     assert_eq!(text(&root, &["status", "--porcelain"])?, "");
 
+    if let Some(why) = too_old(&root)? {
+        for ask in ["look", "start"] {
+            let told = mac.verb(ask, "_yi/bring", json!({"do": ask}))?;
+            assert_eq!(told["result"]["refused"], *why, "{told}");
+            assert_eq!(told["result"]["oldGit"], true, "{told}");
+        }
+        assert_eq!(std::fs::read_to_string(lane.join(FILE))?, mine());
+        return Ok(());
+    }
     let begun = mac.verb("bring", "_yi/bring", json!({"do": "start"}))?;
     let files = json!([{"path": FILE, "left": 2}]);
     assert_eq!(begun["result"]["files"], files, "{begun}");

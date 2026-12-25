@@ -1,6 +1,7 @@
 //! A file's timeline in the terminal: the console's own reducer over what the host's timeline of
 //! a real folder answers, and the built console against `yi serve`.
 use std::error::Error;
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -103,6 +104,46 @@ fn a_version_picked_in_the_timeline_goes_back_into_the_editor() -> TestResult {
     desk.play("key ctrl-r\nkey ctrl-s")?;
     desk.rest()?;
     assert_eq!(desk.file()?, ONE);
+    Ok(())
+}
+
+/// Dies with a commit that renamed the file not in its timeline, or without the name it had.
+#[test]
+fn a_commit_that_renamed_the_file_names_what_it_was() -> TestResult {
+    let mut desk = desk(&[Some(ONE)])?;
+    let old = "旧 limits of every caller.rs";
+    let says = |words| {
+        let who = [
+            "-c",
+            "user.name=Ada",
+            "-c",
+            "user.email=ada@example.invalid",
+        ];
+        git_in(&desk.root(), &["add", "-A"])?;
+        git_in(
+            &desk.root(),
+            &[&who[..], &["commit", "-qm", words]].concat(),
+        )
+    };
+    std::fs::rename(desk.root().join(FILE), desk.root().join(old))?;
+    says("Name it for its callers")?;
+    std::fs::rename(desk.root().join(old), desk.root().join(FILE))?;
+    says("Name it back")?;
+    desk.show(FILE)?;
+    desk.rest()?;
+    desk.play("key alt-z\nkey alt-h")?;
+    desk.rest()?;
+    let rows = desk.rows()?;
+    assert!(rows[2].starts_with("◆ Name it back"), "{rows:#?}");
+    assert!(
+        rows[3].contains(" ago · Ada · renamed from 旧"),
+        "{rows:#?}"
+    );
+    assert!(
+        has(&rows, &format!("Renamed from {old}")) && has(&rows, "The two are the same"),
+        "{rows:#?}"
+    );
+    assert!(has(&rows, "◆ Change 0"), "{rows:#?}");
     Ok(())
 }
 
@@ -315,5 +356,38 @@ fn a_refused_restore_says_why_and_a_busy_server_is_asked_again() -> TestResult {
     desk.rest()?;
     let why = "this file only shows here: this file is not UTF-8 text";
     assert!(desk.says().starts_with(why), "{}", desk.says());
+    Ok(())
+}
+
+/// Dies with a version put back made no step of the undo in the app that did it, one of another
+/// app's undo, or a line put in since going with it.
+#[test]
+fn a_restore_is_undone_where_it_was_made_and_leaves_what_came_since() -> TestResult {
+    let two = "fn limit(n: u32) {\n    // 日本\n    n\n}\n";
+    let mut left = desk(&[Some(ONE), Some(two)])?;
+    let mut right = Desk::join(Rc::clone(&left.dir), "two.sock")?;
+    for desk in [&mut left, &mut right] {
+        desk.show(FILE)?;
+        desk.rest()?;
+    }
+    left.play("key alt-h")?;
+    left.rest()?;
+    left.play("key down\nkey enter")?;
+    left.rest()?;
+    assert_eq!(left.text()?, ONE);
+    // The version came with that answer; the edit it makes goes out after the pause.
+    left.rest()?;
+    right.stir()?;
+    assert_eq!(right.text()?, ONE);
+    right.play("cmd-u")?;
+    assert_eq!(
+        (right.text()?.as_str(), &*right.says()),
+        (ONE, "nothing to undo")
+    );
+    right.play("key down\nkey end\ntype  theirs")?;
+    right.rest()?;
+    left.stir()?;
+    left.play("cmd-u")?;
+    assert_eq!(left.text()?, two.replace("日本", "日本 theirs"));
     Ok(())
 }

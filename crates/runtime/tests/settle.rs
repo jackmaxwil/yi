@@ -4,6 +4,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use yi_runtime::draft::{answer, bring, drafts_dir, settle};
+use yi_runtime::lane::stage::git_version;
 use yi_types::draft::{DraftAsk, DraftResult, MAX_DRAFT, Splice, hash};
 use yi_types::settle::{
     BringAsk, BringResult, By, Piece, SettleAsk, SettleResult, Side, WHOLE, id_of, left, spots,
@@ -577,17 +578,58 @@ impl Repo {
     }
 }
 
+/// Main is brought in by git 2.38 and a forge runner has 2.34: where git cannot, each of these
+/// tests asserts the refusal, before a press and after it, instead of returning green.
+pub(crate) fn brings(repo: &Repo) -> Result<bool, Box<dyn Error>> {
+    let version = git(&repo.lane, &["--version"])?;
+    let (major, minor) = git_version(&version).ok_or(version)?;
+    if (major, minor) >= (2, 38) {
+        return Ok(true);
+    }
+    let before = git(&repo.lane, &["status", "--porcelain=v2", "--branch"])?;
+    for ask in [BringAsk::Look, BringAsk::Start] {
+        let told = repo.bring(ask)?;
+        assert!(told.old_git && !told.active, "{told:?}");
+        assert_eq!(
+            told.refused,
+            Some(format!(
+                "Bringing main into this chat needs git 2.38 or newer, and the computer Yi runs on has {major}.{minor}. Update git there, or ask the agent to merge main into this chat."
+            ))
+        );
+    }
+    assert_eq!(
+        git(&repo.lane, &["status", "--porcelain=v2", "--branch"])?,
+        before
+    );
+    Ok(false)
+}
+
+/// Dies with an old git said to be something else, or not until main is asked for.
+#[test]
+fn an_old_git_is_named_before_a_press_and_after_it() -> TestResult {
+    let repo = Repo::new()?;
+    crate::support::shim_git(
+        &repo.home.join("shim"),
+        "case \"$*\" in *--version) echo 'git version 2.34.1'; exit 0;; *--write-tree*) echo 'usage: git merge-tree <base-tree> <branch1> <branch2>' >&2; exit 129;; esac",
+    )?;
+    assert!(!brings(&repo)?);
+    Ok(())
+}
+
 /// Dies with a merge into the project that leaves markers or a half-made merge there, or with
 /// one that clashes offered as if it would go through.
 #[test]
 fn a_merge_that_would_clash_never_touches_the_project_folder() -> TestResult {
     let repo = Repo::new()?;
     let before = repo.seen(&repo.project)?;
-    for ask in ["look", "merge"] {
+    // An old git finds out by merging, and puts it back.
+    let old = !brings(&repo)?;
+    for ask in ["look", "merge"].into_iter().skip(usize::from(old)) {
         let merged = merge(&repo, ask);
         assert_eq!(merged.clashes, [FILE], "{ask}");
         let why = merged.refused.ok_or("not refused")?;
         assert!(why.contains("nothing was merged"), "{why}");
+        assert_eq!(why.contains("Update git there"), old, "{why}");
         assert_eq!(repo.seen(&repo.project)?, before, "{ask}");
     }
     Ok(())
@@ -598,6 +640,9 @@ fn a_merge_that_would_clash_never_touches_the_project_folder() -> TestResult {
 #[test]
 fn main_is_brought_into_the_sessions_copy_once_settled() -> TestResult {
     let repo = Repo::new()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     let (project, lane) = (repo.seen(&repo.project)?, repo.seen(&repo.lane)?);
     let offered = repo.bring(BringAsk::Look)?;
     assert_eq!((offered.active, offered.refused), (false, None));
@@ -654,6 +699,9 @@ fn main_is_brought_into_the_sessions_copy_once_settled() -> TestResult {
 #[test]
 fn an_abandoned_merge_leaves_the_sessions_copy_as_it_was() -> TestResult {
     let repo = Repo::whole()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     std::fs::write(repo.lane.join("new.txt"), "not git's yet\n")?;
     let before = repo.seen(&repo.lane)?;
     repo.bring(BringAsk::Start)?;
@@ -672,6 +720,9 @@ fn an_abandoned_merge_leaves_the_sessions_copy_as_it_was() -> TestResult {
 #[test]
 fn a_binary_and_a_removed_file_are_brought_in_whole() -> TestResult {
     let repo = Repo::whole()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     let begun = repo.bring(BringAsk::Start)?;
     let files: Vec<_> = begun.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(files, ["gone.txt", "logo.bin", FILE]);
@@ -703,6 +754,9 @@ fn a_binary_and_a_removed_file_are_brought_in_whole() -> TestResult {
 #[test]
 fn a_commit_made_meanwhile_is_merged_too() -> TestResult {
     let repo = Repo::new()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     repo.all(FILE, &Side::Theirs)?;
     std::fs::write(
@@ -730,6 +784,9 @@ fn a_commit_made_meanwhile_is_merged_too() -> TestResult {
 #[test]
 fn a_merges_text_is_only_written_by_finishing_it() -> TestResult {
     let repo = Repo::new()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     repo.all(FILE, &Side::Theirs)?;
     let ask = |ask| answer(&repo.home, &repo.lane, FILE, ask);
@@ -769,6 +826,9 @@ fn what_cannot_be_brought_in_is_said() -> TestResult {
     assert!(pending.uncommitted && pending.refused.is_some());
     std::fs::write(repo.lane.join("calm.txt"), "calm\n")?;
 
+    if !brings(&repo)? {
+        return Ok(());
+    }
     type_into(&repo.home, &repo.lane, FILE, "words of mine\n")?;
     let unsaved = repo.bring(BringAsk::Start)?;
     assert!(
@@ -801,6 +861,9 @@ fn what_cannot_be_brought_in_is_said() -> TestResult {
 #[test]
 fn a_clean_merge_is_offered_first() -> TestResult {
     let repo = Repo::new()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     git(&repo.lane, &["reset", "-q", "--hard", "HEAD~1"])?;
     std::fs::write(repo.lane.join("mine.txt"), "mine\n")?;
     repo.commit(&repo.lane, "work beside")?;
@@ -818,6 +881,9 @@ fn a_clean_merge_is_offered_first() -> TestResult {
 #[test]
 fn a_merge_belongs_to_the_branch_it_was_begun_on() -> TestResult {
     let repo = Repo::new()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     git(&repo.lane, &["switch", "-q", "-c", "yi/next"])?;
     let next = repo.bring(BringAsk::Look)?;

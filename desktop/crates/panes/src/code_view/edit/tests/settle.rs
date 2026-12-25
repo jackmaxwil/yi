@@ -68,6 +68,10 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
     assert_eq!(desk.host.disk, kept);
     assert_eq!(desk.text(), kept, "the text is back, as it was saved");
     assert!(desk.rect("code-0.settle").is_none());
+    // Both answers took the words typed before them, so no undo takes an answer back.
+    desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+    desk.pass(500)?;
+    assert_eq!((desk.text(), &*desk.host.text), (&*kept, &*kept));
     Ok(())
 }
 
@@ -80,7 +84,19 @@ fn a_persons_own_words_are_typed_into_the_result() -> Check {
     key(&mut desk, "e")?;
     desk.pass(300)?;
     assert!(desk.says("This is the result."));
+    let before = desk.text().to_owned();
     desk.typed("/* own */ ");
+    desk.pass(600)?;
+    let mut steps = 0;
+    while desk.text() != before && steps < 20 {
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        steps += 1;
+    }
+    desk.pass(600)?;
+    assert_eq!(desk.host.text, before, "words typed into an answer");
+    for _ in 0..steps {
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, true, tx));
+    }
     desk.pass(600)?;
     press(&mut desk.rt, Key::Escape, false);
     desk.pass(300)?;

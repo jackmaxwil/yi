@@ -8,7 +8,7 @@ use yi_types::text::plural;
 use super::PROBE;
 use crate::lane::hostgit::identity;
 use crate::lane::hostgit::writes::{By, hold, stop};
-use crate::lane::stage::merge_commits;
+use crate::lane::stage::{merge_commits, too_old};
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
 const UNCOMMITTED: &str =
@@ -95,8 +95,10 @@ fn clashed(plan: MergePlan, mut clashes: Vec<String>) -> Refused {
     clashes.dedup();
     let base = &plan.base;
     let files = plural(clashes.len(), "file");
+    let next = too_old(Path::new(&plan.home), base)
+        .unwrap_or_else(|| format!("Bring {base} into this chat first and settle them there."));
     let why = format!(
-        "{base} and this chat changed the same lines in {} {files}, so nothing was merged. Bring {base} into this chat first and settle them there.",
+        "{base} and this chat changed the same lines in {} {files}, so nothing was merged. {next}",
         clashes.len()
     );
     Refused(Box::new(MergeResult {

@@ -1,13 +1,12 @@
 //! The changes Yi's own records hold: each chat's snapshots, turns, undos and a person's saves,
 //! turned into one row a change with each change credited once.
 
-use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::Value;
-use yi_tools::{Checkpoints, Object, TreeId};
+use yi_tools::{Checkpoints, Object, Origin, Renames, TreeId};
 use yi_types::checkpoint::{
     CHECKPOINT_ENTRY_TYPE, CheckpointAt, CheckpointData, FILE_SAVED_ENTRY_TYPE, FileSaved,
     MERGED_IN_ENTRY_TYPE, MergedIn, TREE_SNAPSHOT_ENTRY_TYPE, TreeSnapshot,
@@ -17,14 +16,14 @@ use yi_types::history::{HistoryKind, HistoryRow};
 use yi_types::message::{AgentMessage, Content};
 use yi_types::wire::{Fact, JsonlV4Header, Mutation};
 
+use super::commits::Moved;
 use super::{CHATS, Change, Cut, DAYS, Name, RENAMES, Recorded, Timeline, address, within};
 use crate::draft::Saved;
 use crate::file_cache::Stamp;
 use crate::retention::SNAPSHOTS_KEPT;
 
-/// How far apart two records of one moment may be stamped: a save lands on disk before its
-/// record is written, so a snapshot between the two is already past it.
-const SLACK: u64 = 2_000;
+mod credit;
+
 /// Sessions kept read; past it the memory starts over rather than grow.
 const SCANS: usize = 4_096;
 const TITLE: usize = 80;
@@ -303,7 +302,7 @@ struct Event<'a> {
 
 /// Where a record's trees were taken: the repository top (or project) they are of, and the
 /// folder of it they hold.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Folder {
     top: PathBuf,
     offset: PathBuf,
@@ -350,6 +349,109 @@ struct Found<'a> {
 
 struct Gone;
 
+/// One look at a folder's files, the whole folder's or the one a save wrote.
+struct Seen<'a> {
+    tree: &'a str,
+    at: u64,
+    whole: bool,
+}
+
+/// A folder's looks, oldest first, and the names the file had there, followed back through them.
+struct Trail<'a> {
+    seen: Vec<Seen<'a>>,
+    names: Vec<Name>,
+    /// Git's renames that `names` has.
+    used: usize,
+    done: bool,
+    unsure: bool,
+}
+
+type Trails<'a> = HashMap<Folder, Trail<'a>>;
+
+impl Trail<'_> {
+    /// The name before the last one and until when it was: git's rename where it has one, else
+    /// what two looks beside each other show. Empty where the file before was another.
+    fn before(
+        &mut self,
+        folder: &Folder,
+        held: &Held,
+        moves: &[Moved],
+        here: bool,
+        renames: impl Fn(&str, &str) -> Option<Renames>,
+    ) -> Option<Name> {
+        let until = self.names.last()?.1;
+        let last = self.names.iter().filter(|(_, till)| *till == until);
+        let last: Vec<&String> = last.map(|(name, _)| name).collect();
+        let look = |seen: &Seen, name: &str| {
+            let object = held.get(&format!("{}:{}", seen.tree, within(&folder.offset, name)?))?;
+            (!object.folder).then_some(&*object.id)
+        };
+        let has = |seen: &Seen, name: &str| look(seen, name).is_some();
+        let is = |seen: &&Seen| last.iter().any(|name| has(seen, name));
+        let seen: Vec<&Seen> = self.seen.iter().filter(|seen| seen.at < until).collect();
+        let mut next = moves.iter().enumerate().skip(self.used);
+        if let Some((at, moved)) = next.find(|(_, moved)| last.contains(&&moved.to)) {
+            self.used = at.saturating_add(1);
+            // The last look at the file before it, under the newest name any look has: a name two
+            // files held in turn is this one's only after it.
+            let mut from = &moved.to;
+            let old = moves.iter().skip(at).find_map(|older| {
+                if older.to != *from {
+                    return None;
+                }
+                from = &older.from;
+                let name = if from.is_empty() { &older.to } else { from };
+                // Git stamps a commit to the second, so a look in that second came before it only
+                // where it has what the commit renamed, or the one name and not the other.
+                let second = older.at.saturating_add(999);
+                seen.iter().rposition(|seen| match look(seen, name) {
+                    Some(id) if older.held.iter().any(|held| held == id) => seen.at <= second,
+                    Some(_) if seen.whole && !is(seen) => seen.at <= second,
+                    Some(_) => seen.at <= older.at,
+                    None => false,
+                })
+            });
+            let least = old.and_then(|old| seen.get(old)).map_or(0, |seen| seen.at);
+            let mut after = seen.iter().filter(|seen| seen.at > least);
+            let till = if moved.from.is_empty() {
+                let gone = after.find(|seen| seen.whole && !is(seen));
+                let second = moved.at.saturating_add(999);
+                gone.map_or(second, |gone| gone.at.min(second))
+            } else {
+                let new = after.find(|seen| is(seen));
+                new.map_or(moved.at, |new| new.at.min(moved.at))
+            };
+            let till = till.max(least.saturating_add(1));
+            return Some((moved.from.clone(), till.min(until.saturating_sub(1))));
+        }
+        let whole: Vec<&Seen> = seen.iter().copied().filter(|seen| seen.whole).collect();
+        let mut made = (here || until != u64::MAX) && whole.last().is_some_and(|seen| !is(seen));
+        for pair in whole.windows(2).rev() {
+            let [was, now] = pair else { continue };
+            let changed = || renames(was.tree, now.tree);
+            if !is(was) && is(now) {
+                made = true;
+                let name = last.iter().find(|name| has(now, name))?;
+                let origin =
+                    within(&folder.offset, name).and_then(|at| Some(changed()?.origin(&at)));
+                self.unsure = origin == Some(Origin::Unsure);
+                if let Some(Origin::Renamed(from, _)) = origin {
+                    let from = folder.offset.join(from).to_string_lossy().into_owned();
+                    let new = seen.iter().find(|seen| seen.at > was.at && is(seen));
+                    return Some((from, new.map_or(now.at, |new| new.at)));
+                }
+            } else if made && is(was) && !is(now) {
+                let went = last.iter().filter_map(|name| within(&folder.offset, name));
+                let went: Vec<String> = went.collect();
+                if changed().is_some_and(|told| went.iter().any(|name| told.left(name).is_some())) {
+                    return Some((String::new(), now.at));
+                }
+            }
+        }
+        None
+    }
+}
+
 impl Timeline {
     fn folder(&self, root: &str) -> Option<Folder> {
         let root = Path::new(root);
@@ -379,52 +481,48 @@ impl Timeline {
         let store = self.store()?;
         let (mut cuts, mut old) = (Vec::new(), false);
         let logs = self.logs(&mut cuts, &mut old);
-        let (events, turns) = self.events(&logs);
-        let now = |name: &String| (name.clone(), u64::MAX);
-        let mut names: Vec<Name> = self.names.iter().map(now).collect();
-        let most = names.len().saturating_add(RENAMES);
-        let mut tried = HashSet::new();
+        let (events, turns, mut trails) = self.events(&logs);
+        let moves = &self.told().moves;
+        let own = self.names.len();
+        let most = own.saturating_add(RENAMES);
+        let here = self.file.exists();
+        let renames = |was: &str, now: &str| store.renames(&TreeId::new(was), &TreeId::new(now));
         let held = loop {
-            let merged = |event: &&Event<'_>| matches!(event.point.mark, Mark::Merged(_));
-            let ours = asked(events.iter().filter(|event| !merged(event)), &names);
-            let theirs = asked(events.iter().filter(merged), &names);
             let mut held = store
-                .objects(&ours, false)
+                .objects(&asked(&events, &trails, moves, false), false)
                 .map_err(|error| error.to_string())?;
             // A repository that cannot be asked leaves its merges to the turns they were made in.
+            let theirs = asked(&events, &trails, moves, true);
             held.extend(yi_tools::repo_objects(&self.top, &theirs, false).unwrap_or_default());
-            let known = names.len();
-            for event in &events {
-                if names.len() > most {
-                    break;
-                }
-                let (Some(was), (Ok(None), Ok(Some(here)))) =
-                    (event.was, event.sides(&held, &names))
-                else {
-                    continue;
-                };
-                if !tried.insert((was, event.now)) {
+            let mut more = false;
+            for (folder, trail) in &mut trails {
+                if trail.done || trail.names.len() > most {
                     continue;
                 }
-                let before = within(&event.folder.offset, &here.name).and_then(|at| {
-                    store.renamed_from(&TreeId::new(was), &TreeId::new(event.now), &at)
-                });
-                let whole = |at| event.folder.offset.join(at).to_string_lossy().into_owned();
-                let before = before.map(whole);
-                let new = before.filter(|new| !names.iter().any(|(name, _)| name == new));
-                // Invariant: after the rename the old name is another file's, whoever makes one.
-                names.extend(new.map(|name| (name, event.point.at)));
+                let before = trail.before(folder, &held, moves, here, renames);
+                trail.done = before.as_ref().is_none_or(|(name, _)| name.is_empty());
+                more |= !trail.done;
+                trail.names.extend(before);
             }
-            if names.len() == known {
+            if !more {
                 break held;
             }
         };
-        let mut found = self.found(events, &held, &names, &mut old);
+        let mut found = self.found(events, &held, &trails, &mut old);
         // One more than the bound is looked for, which is how it is known to have cut, and what
         // came before that rename goes with it: it would read as the file being made then.
-        if let Some((_, renamed)) = names.get(most).cloned() {
-            found.retain(|change| change.at >= renamed);
-            names.truncate(most);
+        for (folder, trail) in &mut trails {
+            let Some((name, renamed)) = trail.names.get(most).cloned() else {
+                continue;
+            };
+            trail.names.truncate(most);
+            if name.is_empty() || trail.seen.first().is_none_or(|seen| seen.at >= renamed) {
+                continue;
+            }
+            found.retain(|change| change.event.folder != *folder || change.at >= renamed);
+            if cuts.iter().any(|cut| cut.limit.starts_with("RENAMES")) {
+                continue;
+            }
             let name = self.names.first().map_or("", String::as_str);
             cuts.push(Cut {
                 limit: format!("RENAMES {RENAMES}"),
@@ -441,13 +539,22 @@ impl Timeline {
                 ),
             });
         }
-        let found = credited(found).into_iter().rev();
+        let found = credit::credited(found).into_iter().rev();
         let found = found.filter(|one| !matches!(one.event.point.mark, Mark::Merged(_)));
-        Ok((
-            found.map(|one| self.change(one, &turns)).collect(),
-            names,
+        let changes = found.map(|one| self.change(one, &turns)).collect();
+        let ours = trails.into_iter().filter(|(at, _)| at.top == self.top);
+        let ours = ours.max_by_key(|(_, trail)| trail.names.len());
+        Ok(Recorded {
+            changes,
+            unsure: ours.as_ref().is_some_and(|(_, trail)| trail.unsure),
+            names: ours.map_or_else(|| self.now(), |(_, trail)| trail.names),
             cuts,
-        ))
+        })
+    }
+
+    fn now(&self) -> Vec<Name> {
+        let names = self.names.iter();
+        names.map(|name| (name.clone(), u64::MAX)).collect()
     }
 
     /// The session files young enough to have content left, each chat's and its subagents', as
@@ -492,7 +599,8 @@ impl Timeline {
             .collect()
     }
 
-    fn events<'a>(&self, logs: &'a [(Arc<Scan>, Arc<Scan>)]) -> (Vec<Event<'a>>, Vec<Open<'a>>) {
+    fn events<'a>(&self, logs: &'a [(Arc<Scan>, Arc<Scan>)]) -> Events<'a> {
+        let mut trails: Trails<'a> = HashMap::new();
         let mut turns: Vec<Open<'a>> = Vec::new();
         let mut folders: HashMap<&str, Option<Folder>> = HashMap::new();
         let mut told = HashSet::new();
@@ -522,6 +630,30 @@ impl Timeline {
                         to: u64::MAX,
                     }));
                 }
+                let saw: &[(&str, u64)] = match &point.mark {
+                    Mark::Merged(_) => &[],
+                    _ if !own => &[],
+                    Mark::Saved(saved) => &[(&saved.now, point.at)],
+                    Mark::Turn(CheckpointData {
+                        tree,
+                        after: Some(after),
+                        ..
+                    }) => &[(tree, point.at.saturating_sub(1)), (after, point.at)],
+                    Mark::Turn(CheckpointData { tree, .. })
+                    | Mark::Step(TreeSnapshot { tree, .. }) => &[(tree, point.at)],
+                };
+                let trail = trails.entry(folder.clone()).or_insert_with(|| Trail {
+                    seen: Vec::new(),
+                    names: self.now(),
+                    used: 0,
+                    done: false,
+                    unsure: false,
+                });
+                trail.seen.extend(saw.iter().map(|(tree, at)| Seen {
+                    tree,
+                    at: *at,
+                    whole: !matches!(point.mark, Mark::Saved(_)),
+                }));
                 let (was, now, since) = match &point.mark {
                     Mark::Saved(saved) => (saved.was.as_deref(), &saved.now, point.at),
                     Mark::Merged(MergedIn { was, now, at, .. }) => (Some(&**was), now, *at),
@@ -553,15 +685,18 @@ impl Timeline {
                 }
             }
         }
-        (events, turns)
+        for trail in trails.values_mut() {
+            trail.seen.sort_by_key(|seen| seen.at);
+        }
+        (events, turns, trails)
     }
 
     /// The events that changed this file's content, each with how surely it says who did.
     fn found<'a>(
         &self,
         events: Vec<Event<'a>>,
-        held: &HashMap<String, Object>,
-        names: &[Name],
+        held: &Held,
+        trails: &Trails<'_>,
         old: &mut bool,
     ) -> Vec<Found<'a>> {
         let mut found = Vec::new();
@@ -570,7 +705,8 @@ impl Timeline {
                 Mark::Merged(merged) => Some(merged.at),
                 _ => None,
             };
-            let (Ok(was), Ok(now)) = event.sides(held, names) else {
+            let names = trails.get(&event.folder).map(|trail| &*trail.names);
+            let (Ok(was), Ok(now)) = event.sides(held, names.unwrap_or_default()) else {
                 *old |= merged.is_none();
                 continue;
             };
@@ -719,23 +855,34 @@ fn id(side: &Option<Version>) -> Option<&str> {
 }
 
 /// Every name git is asked for: each tree, and this file under each of its names in it.
-fn asked<'a>(events: impl Iterator<Item = &'a Event<'a>>, names: &[Name]) -> Vec<String> {
+/// The merges' trees are asked of the repository and all others of Yi's own store.
+fn asked(events: &[Event<'_>], trails: &Trails<'_>, moves: &[Moved], merges: bool) -> Vec<String> {
     let mut asked = HashSet::new();
-    for event in events {
-        for tree in event.was.into_iter().chain([event.now]) {
-            let at = |(name, _): &Name| within(&event.folder.offset, name);
-            let files = names.iter().filter_map(at);
-            asked.extend(files.map(|at| format!("{tree}:{at}")));
+    for (folder, trail) in trails {
+        let names = trail.names.iter().map(|(name, _)| name);
+        let names = names.chain(moves.iter().map(|moved| &moved.from));
+        let names = names.filter(|name| !name.is_empty());
+        let names: BTreeSet<String> = names.filter_map(|at| within(&folder.offset, at)).collect();
+        let is = |event: &&Event| matches!(event.point.mark, Mark::Merged(_)) == merges;
+        let events = events.iter().filter(|event| event.folder == *folder);
+        let trees = events
+            .filter(is)
+            .flat_map(|event| event.was.into_iter().chain([event.now]));
+        let seen = trail.seen.iter().filter(|_| !merges);
+        for tree in trees.chain(seen.map(|seen| seen.tree)) {
+            asked.extend(names.iter().map(|at| format!("{tree}:{at}")));
             asked.insert(tree.to_owned());
         }
     }
     asked.into_iter().collect()
 }
 
+type Held = HashMap<String, Object>;
+type Events<'a> = (Vec<Event<'a>>, Vec<Open<'a>>, Trails<'a>);
 type Side = Result<Option<Version>, Gone>;
 
 impl Event<'_> {
-    fn sides(&self, held: &HashMap<String, Object>, names: &[Name]) -> (Side, Side) {
+    fn sides(&self, held: &Held, names: &[Name]) -> (Side, Side) {
         let side = |tree, then| state(held, tree, then, &self.folder, names);
         (
             side(self.was, self.since),
@@ -744,14 +891,8 @@ impl Event<'_> {
     }
 }
 
-/// The file in `tree` under the newest of the names it had `then`.
-fn state(
-    held: &HashMap<String, Object>,
-    tree: Option<&str>,
-    then: u64,
-    folder: &Folder,
-    names: &[Name],
-) -> Side {
+/// The file in `tree` under the name it had `then`.
+fn state(held: &Held, tree: Option<&str>, then: u64, folder: &Folder, names: &[Name]) -> Side {
     let Some(tree) = tree else {
         return Ok(None);
     };
@@ -767,79 +908,10 @@ fn state(
             address: address("checkpoint", tree, &at),
         })
     };
-    let mut then = names.iter().filter(|(_, until)| *until > then);
+    let then = names.iter().filter(|(_, until)| *until > then);
+    let until = then.clone().map(|(_, until)| *until).min();
+    let mut then = then.filter(|(name, till)| Some(*till) == until && !name.is_empty());
     Ok(then.find_map(here))
-}
-
-/// Each change credited once, surest record first: two chats in one folder each saw the other's
-/// edits, and a save during a turn read as its own. A person's record is exact and kept whole.
-fn credited(mut found: Vec<Found<'_>>) -> Vec<Found<'_>> {
-    found.sort_by_key(|found| {
-        (
-            Reverse(found.sure),
-            found.at.saturating_sub(found.event.since),
-        )
-    });
-    let mut kept: Vec<Found<'_>> = Vec::new();
-    for one in found {
-        let left = match one.sure {
-            Sure::Person => vec![one],
-            _ => left(one, &mut kept),
-        };
-        kept.extend(left);
-    }
-    kept
-}
-
-/// What is left of a change seen over a stretch of time once the surer ones made in that stretch
-/// have theirs, each part standing before the change it came before.
-fn left<'a>(one: Found<'a>, kept: &mut [Found<'a>]) -> Vec<Found<'a>> {
-    let (since, until) = (one.event.since, one.at);
-    let mut inside: Vec<&mut Found<'a>> = (kept.iter_mut())
-        .filter(|other| other.event.folder.top == one.event.folder.top)
-        .filter(|other| other.event.since < until.saturating_add(SLACK))
-        .filter(|other| other.at.saturating_add(SLACK) > since)
-        .collect();
-    inside.sort_by_key(|other| other.at);
-    // One stamped just outside the stretch is part of it only where the two contents meet.
-    let (was, now) = (id(&one.was), id(&one.now));
-    let ends = inside.partition_point(|other| other.at <= until);
-    let after = inside.get(ends..).unwrap_or_default();
-    let later = after.first().is_some_and(|other| id(&other.was) == now);
-    let late = after.iter().position(|it| !later && id(&it.now) == now);
-    inside.truncate(late.map_or(ends, |late| ends.saturating_add(late).saturating_add(1)));
-    let starts = inside.partition_point(|other| other.at <= since);
-    let before = inside.get(..starts).unwrap_or_default();
-    let sooner = before.last().is_some_and(|other| id(&other.now) == was);
-    let early = before.iter().position(|it| !sooner && id(&it.was) == was);
-    let early = early.unwrap_or(starts);
-    let mut parts: Vec<Found<'a>> = Vec::new();
-    let mut part = |was: &Option<Version>, now: &Option<Version>, before: Option<u64>| {
-        if id(was) != id(now) {
-            parts.push(Found {
-                was: was.clone(),
-                now: now.clone(),
-                at: before.map_or(until, |at| at.saturating_sub(1).min(until)),
-                part: before.map(|_| parts.len()),
-                ..one.clone()
-            });
-        }
-    };
-    let mut on = one.was.clone();
-    for other in inside.into_iter().skip(early) {
-        // The stretch began with it already made.
-        if id(&other.now) == id(&on) && other.event.since <= since.saturating_add(SLACK) {
-            continue;
-        }
-        if other.event.since >= since {
-            part(&on, &other.was, Some(other.at));
-        }
-        let as_sure = other.sure == one.sure && one.sure < Sure::Named;
-        other.shared |= as_sure && other.event.chat.id != one.event.chat.id;
-        on.clone_from(&other.now);
-    }
-    part(&on, &one.now, None);
-    parts
 }
 
 /// One step as a row names it: a command as it was typed, another tool by what it was given.

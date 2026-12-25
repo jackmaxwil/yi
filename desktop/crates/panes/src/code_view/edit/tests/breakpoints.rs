@@ -125,7 +125,7 @@ fn opened(wide: f32, small: bool, plain: bool) -> Result<Desk, Box<dyn Error>> {
                 state: Some(Box::new(state)),
                 ..Default::default()
             };
-            stand_in::told(&mut hub.model, &thread(), &told);
+            debugs::told(&mut hub.model, &thread(), &told);
         }
     })
 }

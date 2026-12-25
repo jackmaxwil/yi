@@ -250,6 +250,7 @@ pub(crate) fn bring_rows(bring: &Bring) -> Vec<String> {
     let from = &stands.from;
     if !stands.active {
         return match &stands.refused {
+            Some(why) if stands.old_git => vec![format!("{why} b looks again.")],
             Some(why) if bring.asked => vec![why.clone()],
             Some(_) => Vec::new(),
             None if from.is_empty() => Vec::new(),

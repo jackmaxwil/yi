@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::edits::FileEdits;
+
 pub const DRAFT_METHOD: &str = "_yi/draft";
 /// The session update sent when a draft or the file under it moved.
 pub const DRAFT_CHANGED: &str = "_yi/draft_changed";
@@ -320,6 +322,8 @@ struct Wishes {
 pub struct Answered {
     /// The text the app must now show in place of the one it holds.
     pub replace: Option<String>,
+    /// The person asked for that text: it is an edit of theirs, and none was made elsewhere.
+    pub own: bool,
     /// The host holds what was typed; it is safe.
     pub kept: bool,
     pub saved: bool,
@@ -348,6 +352,8 @@ pub struct Buffer {
     clash: Option<Clash>,
     read_only: Option<String>,
     merging: Option<String>,
+    /// What takes back a change this app made another way, until its text is shown here.
+    mine: Option<FileEdits>,
 }
 
 impl Buffer {
@@ -471,6 +477,15 @@ impl Buffer {
         !known
     }
 
+    /// The person changed the file another way in this app, and `undo` puts it back: the text it
+    /// left is an edit of theirs when it is shown, and it is asked for now.
+    pub fn mine(&mut self, undo: &FileEdits) {
+        if undo.hash.as_ref() != Some(&self.hash) {
+            self.mine = Some(undo.clone());
+            self.wishes.look = true;
+        }
+    }
+
     /// The next ask to send, if any; `now` is the text on screen.
     pub fn next(&mut self, now: &str) -> Option<DraftAsk> {
         if self.out.is_some() {
@@ -570,7 +585,15 @@ impl Buffer {
             let disk = result.disk.clone();
             self.clash = Some(Clash { disk, text });
         }
-        let mut answered = Answered::default();
+        // Another app's words may have come with it, and then it is not all the person's.
+        let ends = |text: &str| text.replace("\r\n", "\n");
+        let mine = (self.mine).take_if(|undo| undo.hash.as_ref() == Some(&self.hash));
+        let mine = mine.and_then(|undo| undo.made_in(result.text.as_deref()?));
+        let own = mine.is_some_and(|before| ends(&before) == ends(&self.synced));
+        let mut answered = Answered {
+            own,
+            ..Answered::default()
+        };
         if self.read_only.is_some() {
             return answered;
         }
@@ -599,6 +622,7 @@ impl Buffer {
         if dropped {
             let typed = rebase(&sent, &text, now);
             answered.replace = (typed != now).then_some(typed);
+            answered.own = true;
         } else if first || (now == self.synced && !gone) {
             answered.replace = (text != now).then(|| text.clone());
         } else if !result.dirty {

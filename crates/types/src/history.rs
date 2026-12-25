@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::url::version_path;
+
 pub const HISTORY_METHOD: &str = "_yi/history";
 /// Rows one page lists; `next` asks for the page after it.
 pub const HISTORY_PAGE: usize = 50;
@@ -131,6 +133,16 @@ impl HistoryRow {
         }
     }
 
+    /// The name the change took the file from, where it gave it another.
+    #[must_use]
+    pub fn renamed_from(&self) -> Option<String> {
+        let path = |version: &Option<String>| {
+            let (_, rest) = version.as_deref()?.split_once("://")?;
+            Some(version_path(rest.split_once('/')?.1))
+        };
+        path(&self.was).filter(|was| path(&self.now).is_some_and(|now| now != *was))
+    }
+
     /// The line under the title: who, the turn, the chat and where, whichever are known.
     #[must_use]
     pub fn under(&self) -> String {
@@ -143,7 +155,10 @@ impl HistoryRow {
         let copy = self.elsewhere.then(|| "its own copy".to_owned());
         let was = self.path.as_ref().map(|path| format!("then {path}"));
         let who = Some(self.who().to_owned());
-        let parts: Vec<String> = [who, self.turn.clone(), chat, copy, was]
+        let from = self
+            .renamed_from()
+            .map(|from| format!("renamed from {from}"));
+        let parts: Vec<String> = [who, from, self.turn.clone(), chat, copy, was]
             .into_iter()
             .flatten()
             .collect();

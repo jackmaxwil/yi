@@ -61,6 +61,9 @@ fn look(key: &str, thread: &ThreadId, table: Option<&Table>) -> Option<El> {
 
 fn words(stands: &BringResult) -> Option<String> {
     let from = &stands.from;
+    if stands.old_git {
+        return stands.refused.clone();
+    }
     if !stands.active {
         let offered = stands.refused.is_none() && !from.is_empty();
         return offered.then(|| match stands.project {
@@ -145,6 +148,12 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
         });
         let head = head.child(said("Working…", tokens.faint)).children(stop);
         return Some(list.child(head));
+    }
+    if stands.old_git {
+        let again = does("again", "Look again", Button::Ghost, |win, _, thread| {
+            tell(win, thread, BringAsk::Look);
+        });
+        return Some(list.child(head.child(again)));
     }
     if !stands.active {
         let name = format!("Bring {} in", stands.from);
