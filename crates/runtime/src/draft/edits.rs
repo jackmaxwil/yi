@@ -7,12 +7,12 @@ use std::path::Path;
 
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{MAX_DRAFT, Splice, StoredDraft, draft_file, hash};
-use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
+use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsKind, EditsResult, FileEdits};
 use yi_types::search::SEARCH_TOTAL;
 use yi_types::settle::Settling;
 
 use super::{Found, Saved, Slot, Written, lock, look, placed};
-use crate::lane::hostgit::writes::hold;
+use crate::lane::hostgit::writes::{By, hold};
 
 /// Bytes of diffs one preview carries over all its files.
 pub const PREVIEW_BYTES: usize = 512 * 1024;
@@ -266,17 +266,17 @@ pub fn answer_after(
     ask: &EditsAsk,
     held: &mut dyn FnMut(&Path),
 ) -> Result<EditsResult, String> {
-    answer_saving(home, root, files, ask, false, held).map(|(result, _)| result)
+    answer_saving(home, root, files, ask, None, held).map(|(result, _)| result)
 }
 
-/// [`answer_after`] with each file it wrote, handed back once the lock is let go; with `whole`, a
-/// file it cannot change in full stops them all.
+/// [`answer_after`] with each file it wrote, handed back once the lock is let go. A change asked
+/// for as `what` is made whole: a file it cannot change in full stops them all.
 pub fn answer_saving(
     home: &Path,
     root: &Path,
     files: &[FileEdits],
     ask: &EditsAsk,
-    whole: bool,
+    what: Option<&EditsKind>,
     held: &mut dyn FnMut(&Path),
 ) -> Result<(EditsResult, Vec<(String, Saved)>), String> {
     if files.len() > EDITS_FILES {
@@ -309,8 +309,17 @@ pub fn answer_saving(
     let applies = *ask != EditsAsk::Preview;
     let folder = yi_tools::git_root(root).unwrap_or_else(|| root.to_path_buf());
     // Invariant: a merge writes this folder's files with git, which asks for no draft's lock.
-    let _folder = match applies.then(|| hold(home, &folder)).transpose()? {
-        Some(None) => return Err(MERGING.to_owned()),
+    let _folder = match applies
+        .then(|| hold(home, &folder, By::of(what)))
+        .transpose()?
+    {
+        Some(Err(By::Merge)) => return Err(MERGING.to_owned()),
+        Some(Err(by)) => {
+            let runs = by.runs_in(&folder);
+            return Err(format!(
+                "{runs} Nothing was changed; try again once it is done."
+            ));
+        }
         held => held,
     };
     let _lock = applies.then(|| lock(home)).transpose()?;
@@ -322,7 +331,7 @@ pub fn answer_saving(
                 String::new(),
                 Some("this file is named twice".to_owned()),
             ),
-            false => plan(home, root, &gate, asked, keep.as_ref(), whole),
+            false => plan(home, root, &gate, asked, keep.as_ref(), what.is_some()),
         });
     }
     let sound = plans.iter().all(|plan| matches!(plan, Plan::Ready(_)));

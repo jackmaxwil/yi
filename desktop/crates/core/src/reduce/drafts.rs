@@ -10,6 +10,7 @@ use yi_types::draft::{
 pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
 use yi_types::event::AgentEvent;
 use yi_types::lang::SETTLE_FIRST;
+use yi_types::search::BUSY;
 use yi_types::settle::BringAsk;
 use yi_types::settle_screen::Clashes;
 
@@ -29,8 +30,6 @@ const KEPT: usize = 16;
 const UNKNOWN: i64 = -32601;
 /// JSON-RPC's "invalid params", also from a server that predates the peek.
 const INVALID: i64 = -32602;
-/// The server's code for a worker being swapped.
-const BUSY: i64 = -32000;
 
 /// A file by the thread it is edited through and its whole path on the thread's machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,7 +144,7 @@ impl Draft {
     /// Why nothing changes the text all over at once: it clashes, or its clashes cover it.
     pub(crate) fn shut(&self) -> Option<String> {
         let first = self.buffer.settles_first("ask again");
-        first.or_else(|| Some(SETTLE_FIRST.to_owned()).filter(|_| self.settling.is_some()))
+        first.or_else(|| self.settling.is_some().then(|| SETTLE_FIRST.to_owned()))
     }
 
     /// Whether leaving now would lose words, or a save the person asked for.

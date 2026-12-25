@@ -118,7 +118,7 @@ fn a_problem_a_breakpoint_and_the_number_each_have_their_own_place() -> Check {
                 waves: vec![(11..14, Tone::Need), (15..16, Tone::Bad)],
                 problems: true,
                 breakpoints: Some(vec![(1, GutterMark::Breakpoint)]),
-                changed: vec![1..2],
+                changed: vec![1..2, 4..5],
                 ..Over::default()
             };
             root(win, over)

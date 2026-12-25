@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_types::draft::{draft_file, hash};
+use yi_types::draft::{AcpDraftChanged, Buffer, DraftAsk, DraftResult, draft_file, hash};
 
 use crate::acp_protocol::git_in;
 use crate::daemon::spawn_daemon;
@@ -177,6 +177,55 @@ fn a_file_changed_as_an_edit_is_kept_is_told() -> TestResult {
             .map_err(|error| format!("round {round}: {error}"))?;
         held = typed;
     }
+    Ok(())
+}
+
+/// Dies with an app's own save told back to it as a change from outside: the host looks at a saved
+/// file once more, and the app that saved would read it again or ask which text to keep.
+#[test]
+fn a_save_is_not_a_change_from_outside_to_the_app_that_saved() -> TestResult {
+    let dir = Scratch::new("yi-draft-echo")?;
+    dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(root.join(FILE), TEXT.replace('\n', "\r\n"))?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut mac = App::join(&socket, &root)?;
+    let (mut buffer, mut text) = (Buffer::new(), String::new());
+    for turn in ["open", "type"] {
+        let ask = buffer.next(&text).ok_or(turn)?;
+        let kept = mac.draft(turn, serde_json::to_value(ask)?)?;
+        let kept: DraftResult = serde_json::from_value(kept["result"].clone())?;
+        text = (buffer.answered(Ok(kept), &text).replace).unwrap_or(text);
+        text = text.replace("limit", "mine");
+    }
+    buffer.save();
+    let ask = buffer.next(&text).ok_or("no save")?;
+    assert!(matches!(ask, DraftAsk::Save { .. }), "{ask:?}");
+    let mut save = serde_json::to_value(ask)?;
+    save["sessionId"] = json!(mac.session);
+    save["path"] = json!(FILE);
+    mac.client.send("save", "_yi/draft", save)?;
+    let (mut told, mut answered) = (0, false);
+    // The save's own notice, and the one of the next look at the file.
+    while told < 2 || !answered {
+        let frames = mac.client.read_until(|_| true)?;
+        let frame = frames.last().ok_or("no frame")?;
+        let update = &frame["params"]["update"];
+        if frame["id"] == "save" {
+            let saved: DraftResult = serde_json::from_value(frame["result"].clone())?;
+            assert!(buffer.answered(Ok(saved), &text).saved, "{frame}");
+            answered = true;
+        } else if update["sessionUpdate"] == "_yi/draft_changed" && update["dirty"] == false {
+            let notice: AcpDraftChanged = serde_json::from_value(update.clone())?;
+            assert!(!buffer.told(&notice) || !answered, "{update}");
+            told += 1;
+        }
+    }
+    assert!(buffer.clash().is_none() && !buffer.dirty(&text));
+    let on_disk = std::fs::read_to_string(root.join(FILE))?;
+    assert_eq!(on_disk, "fn mine() {\r\n    // 日本\r\n}\r\n");
     Ok(())
 }
 

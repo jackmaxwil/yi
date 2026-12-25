@@ -101,8 +101,8 @@ impl AcpState {
         let (at, from) = (home.clone(), root.clone());
         let work = move || {
             let (files, ask) = (&asked.files, &asked.ask);
-            let whole = asked.what.is_some();
-            let (result, saves) = answer_saving(&at, &from, files, ask, whole, &mut |_| ())?;
+            let (result, saves) =
+                answer_saving(&at, &from, files, ask, asked.what.as_ref(), &mut |_| ())?;
             Ok((json(serde_json::to_value(result)), (saves, asked.what)))
         };
         // The answer carries the undo, so it waits for no record.
