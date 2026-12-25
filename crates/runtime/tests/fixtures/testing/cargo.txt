@@ -1,0 +1,62 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/alpha_one-52c6abafa4f7dde8)
+
+running 6 tests
+test tests::waits ... ignored, needs a network
+test deep::tests::adds ... ok
+test deep::tests::panics - should panic ... ok
+test tests::adds ... ok
+test tests::adds_wrong ... FAILED
+test tests::returns_an_error ... FAILED
+
+failures:
+
+---- tests::adds_wrong stdout ----
+printed before the failure: 日本語
+
+thread 'tests::adds_wrong' (124669058) panicked at crates/a/src/lib.rs:21:9:
+assertion `left == right` failed: the sum is off by one
+  left: 3
+ right: 4
+
+---- tests::returns_an_error stdout ----
+Error: "no such café"
+
+
+failures:
+    tests::adds_wrong
+    tests::returns_an_error
+
+test result: FAILED. 3 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p alpha-one --lib`
+     Running tests/whole.rs (target/debug/deps/whole-3373056633c9fdf2)
+
+running 1 test
+test from_outside ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/beta-4dc2df3853217520)
+
+running 1 test
+test tests::adds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+   Doc-tests alpha_one
+
+running 1 test
+test crates/a/src/lib.rs - (line 1) ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+all doctests ran in 2.01s; merged doctests compilation took 1.88s
+   Doc-tests beta
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p alpha-one --lib`

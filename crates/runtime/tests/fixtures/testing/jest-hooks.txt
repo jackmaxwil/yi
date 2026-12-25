@@ -1,0 +1,68 @@
+FAIL src/killed.test.js
+  ● Test suite failed to run
+
+    A jest worker process (pid=54753) was terminated by another process: signal=SIGKILL, exitCode=null. Operating system logs may contain more information on why this occurred.
+
+      at ChildProcessWorker._onExit (node_modules/jest-worker/build/index.js:964:23)
+
+FAIL src/before.test.js
+  ● a1
+
+    ba
+
+      1 | const {last} = require('./hooks')
+    > 2 | beforeAll(()=>{throw new Error('ba')})
+        |                      ^
+      3 | test('a1',()=>{})
+      4 |
+
+      at Object.<anonymous> (src/before.test.js:2:22)
+
+FAIL src/both.test.js
+  ● x
+
+    x
+
+      2 | describe('d',()=>{last(()=>{throw new Error('dd')})
+      3 | test('a1',()=>{})})
+    > 4 | test('x',()=>{throw new Error('x')})
+        |                     ^
+      5 |
+
+      at Object.<anonymous> (src/both.test.js:4:21)
+
+
+  ● Test suite failed to run
+
+    dd
+
+      1 | const {last} = require('./hooks')
+    > 2 | describe('d',()=>{last(()=>{throw new Error('dd')})
+        |                                   ^
+      3 | test('a1',()=>{})})
+      4 | test('x',()=>{throw new Error('x')})
+      5 |
+
+      at Object.<anonymous> (src/both.test.js:2:35)
+
+FAIL src/after.test.js
+
+
+  ● Test suite failed to run
+
+    aa
+
+      1 | const {last} = require('./hooks')
+    > 2 | last(()=>{throw new Error('aa')})
+        |                 ^
+      3 | test('a1',()=>{})
+      4 |
+
+      at Object.<anonymous> (src/after.test.js:2:17)
+
+Test Suites: 4 failed, 4 total
+Tests:       2 failed, 2 passed, 4 total
+Snapshots:   0 total
+Time:        0.616 s
+Ran all test suites.
+Test results written to: ../js_jest.json

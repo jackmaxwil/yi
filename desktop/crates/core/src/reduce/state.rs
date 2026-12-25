@@ -11,6 +11,8 @@ use yi_types::settle::BringAsk;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::benches::Benches;
+use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
@@ -84,6 +86,7 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    pub benches: Benches,
     /// Each thread's debugger, as the server last told it.
     pub debugs: Debugs,
     /// Each checkout's merge of the branch it began from.
@@ -97,6 +100,8 @@ pub struct Wire {
     /// Language help in the files on screen.
     pub langs: Langs,
     pub searches: Searches,
+    /// Each thread's uncommitted work, what of it is ticked and how its last commit went.
+    pub commits: Commits,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -205,6 +210,11 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// A session's tests: `_yi/tests`, by the number its answer is read by.
+    Tests {
+        thread: ThreadId,
+        ask: u64,
+    },
     /// Something asked of a thread's debugger: `_yi/debug`.
     Debug {
         thread: ThreadId,
@@ -228,6 +238,8 @@ pub enum Asked {
     },
     /// A session's Replace or Undo: `_yi/edits`.
     Edits(ThreadId),
+    /// A thread's uncommitted work: what changed, or something done to it.
+    Commit(ThreadId, CommitAsk),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -271,10 +283,29 @@ pub struct Failure {
 }
 
 impl Asked {
+    /// An ask with no deadline: a prompt is answered when its turn ends, and what writes a folder,
+    /// starts a program, runs a hook or pushes when it is done, since only its answer tells of it.
+    pub(crate) fn unhurried(&self) -> bool {
+        match self {
+            Self::Prompt { .. }
+            | Self::Debug { .. }
+            | Self::Tests { .. }
+            | Self::Edits(_)
+            | Self::Change(_)
+            | Self::Merge(_, MergeAsk::Go)
+            | Self::Bring(_, BringAsk::Finish) => true,
+            Self::Commit(_, ask) => *ask != CommitAsk::Changes,
+            _ => false,
+        }
+    }
+
     /// What a call of `method` with `params` asks for.
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        if let (Some(ask), Some(thread)) = (CommitAsk::of(method, params), &thread) {
+            return Self::Commit(thread.clone(), ask);
+        }
         let file = |thread| DraftId {
             thread,
             path: text("/path").unwrap_or_default().to_owned(),
@@ -290,6 +321,7 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
+            (yi_types::testing::TESTS_METHOD, Some(thread)) => Self::Tests { thread, ask: 0 },
             (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
             (yi_types::settle::SETTLE_METHOD, Some(thread)) => Self::Settle(file(thread)),
             (yi_types::settle::BRING_METHOD, Some(thread)) => {
@@ -404,6 +436,8 @@ impl Wire {
             | Asked::Change(_)
             | Asked::Search { .. }
             | Asked::Edits(_)
+            | Asked::Tests { .. }
+            | Asked::Commit(..)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

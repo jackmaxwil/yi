@@ -175,8 +175,12 @@ pub enum Update {
     Notice(String),
     /// A file being edited, or its unsaved text, moved on the server.
     Drafted(Box<yi_types::draft::AcpDraftChanged>),
+    /// The session's tests moved: a run, a result, a list.
+    Tested(Box<yi_types::testing::AcpTestsChanged>),
     /// The thread's debugger, its breakpoints or its output moved on the server.
     Debugged(Box<yi_types::debug::AcpDebugChanged>),
+    /// How the commit or push in the session's folder stands.
+    Commit(Box<yi_types::commit::CommitRun>),
     /// A language server has something new to say, about one file or any.
     Lang(Box<yi_types::acp_method::AcpLspChanged>),
     /// The thread's worker was swapped: its stream starts over.
@@ -372,8 +376,14 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         yi_types::draft::DRAFT_CHANGED => {
             Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
+        yi_types::testing::TESTS_CHANGED => {
+            Update::Tested(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
         yi_types::debug::DEBUG_CHANGED => {
             Update::Debugged(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::commit::COMMIT_CHANGED => {
+            Update::Commit(Box::new(Deserialize::deserialize(&*fields).ok()?))
         }
         yi_types::acp_method::LSP_CHANGED => {
             Update::Lang(Box::new(Deserialize::deserialize(&*fields).ok()?))

@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::checkpoint::CheckpointError;
@@ -24,19 +23,8 @@ fn failed(message: impl ToString) -> CheckpointError {
     }
 }
 
-/// `names` (each an id or `<tree>:<path>`) against `cwd`'s own repository: the ones git has.
-pub fn repo_objects(
-    cwd: &Path,
-    names: &[String],
-    whole: bool,
-) -> Result<HashMap<String, Object>, CheckpointError> {
-    let mut git = crate::process::host_command("git", cwd)
-        .map_err(|error| CheckpointError::GitMissing(error.to_string()))?;
-    git.current_dir(cwd);
-    objects(git, names, whole)
-}
-
-pub(crate) fn objects(
+/// `names` (each an id or `<tree>:<path>`) against the repository `git` runs in: the ones it has.
+pub fn objects(
     mut git: Command,
     names: &[String],
     whole: bool,

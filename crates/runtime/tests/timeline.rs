@@ -341,6 +341,68 @@ fn a_change_is_credited_once_to_whoever_made_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a commit made in Yi listed twice, or as the work of the turn it was made in, or with a
+/// piece the person put back credited to that turn.
+#[test]
+fn a_commit_and_a_put_back_in_yi_are_the_persons() -> TestResult {
+    let desk = Desk::new(true)?;
+    let other = "src/other é.rs";
+    let both = |text: &str| {
+        desk.put(text)
+            .and_then(|()| std::fs::write(desk.root.join(other), text))
+    };
+    git(&desk.root, &["config", "user.name", "Ada"])?;
+    git(&desk.root, &["config", "user.email", "ada@example.com"])?;
+    both("1\n")?;
+    desk.commit("Start the file")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.starts("Make it two lines")?;
+    both("1\n2\n")?;
+    chat.step("c1", "edit", json!({"path": FILE}))?;
+    let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
+    let pieces = shown.iter().map(|file| yi_types::commit::CommitPiece {
+        path: file.path.clone(),
+        id: file.id.clone(),
+        hunks: Vec::new(),
+    });
+    let asked = yi_types::commit::CommitParams {
+        message: "Two lines, by hand".to_owned(),
+        pieces: pieces.collect(),
+        ..Default::default()
+    };
+    let doing = yi_types::commit::Doing::Commit;
+    let held = yi_runtime::commit::begin(&desk.home, &desk.root, doing, drop)?;
+    let made = yi_runtime::commit::commit(&desk.root, &asked, &held.run);
+    assert!(made.sha.is_some(), "{made:?}");
+    drop(held);
+    let edit = format!("edit {FILE}");
+    // The step names one of the two files, so the other is the turn's.
+    let step = (HistoryKind::Step, &*edit);
+    let turn = (HistoryKind::Turn, "Make it two lines");
+    for (path, wrote) in [(FILE, step), (other, turn)] {
+        let list = desk.list(path)?;
+        let commits = [(HistoryKind::Commit, "Two lines, by hand"), wrote];
+        assert_eq!(told(&list)[..2], commits, "{path}");
+        assert_eq!(list.rows.len(), 3, "{path}");
+        assert_eq!(list.rows[0].by.as_deref(), Some("Ada"));
+    }
+
+    desk.put("1\n2\n3\n")?;
+    chat.step("c2", "edit", json!({"path": FILE}))?;
+    let shown = yi_runtime::commit::changes(&desk.home, &desk.root, &[], None).files;
+    let file = shown.first().ok_or("nothing changed")?;
+    let back = yi_runtime::commit::put_back(&desk.home, &desk.root, FILE, &file.id)?;
+    let (at, saved) = back.ok_or("nothing to record")?;
+    let at = at.to_str().ok_or("not text")?;
+    record_save(&desk.home, &desk.root, &chat.store, at, &saved)?;
+    chat.ends()?;
+    let list = desk.list(FILE)?;
+    let last: Vec<_> = list.rows.iter().take(2).map(HistoryRow::who).collect();
+    assert_eq!(last, ["You", "Yi"], "{:?}", told(&list));
+    assert_eq!(list.rows.len(), 5, "{:?}", told(&list));
+    Ok(())
+}
+
 /// Dies with a renamed file starting its life at the rename, in git or before any commit.
 #[test]
 fn a_rename_is_followed_in_git_and_in_snapshots() -> TestResult {

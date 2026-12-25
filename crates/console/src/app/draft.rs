@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
+use yi_types::testing::Bench;
 
 use super::kind::DraftKind;
 use super::{App, Outbound, RequestKind};
@@ -150,6 +151,7 @@ impl App {
 
     pub(super) fn lose_drafts(&mut self) {
         self.searches().for_each(|pane| pane.finder.lost());
+        self.tests.benches.values_mut().for_each(Bench::lost);
         let now = Instant::now();
         for editor in self.editors() {
             editor.draft.lost(now);

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group};
 use yi_types::dap::{Message, parse};
 use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugRole};
 
@@ -208,17 +208,8 @@ fn say_lines(pipe: impl Read, run: u32, inputs: &SyncSender<Input>) {
     }
 }
 
-/// The program an adapter says it runs. It may lead a group of its own, which the end of the
-/// adapter's does not reach.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Program {
-    pid: Pid,
-    /// When it started, so a number given to another program since is let be.
-    began: String,
-}
-
 /// One word `ps` has of a program, unless there is no such program.
-fn told(what: &str, pid: u64) -> Option<String> {
+fn told(what: &str, pid: u32) -> Option<String> {
     let mut ps = yi_tools::keyless_command("ps");
     ps.args(["-o", what, "-p", &pid.to_string()]);
     let said = String::from_utf8(ps.output().ok()?.stdout).ok()?;
@@ -228,14 +219,14 @@ fn told(what: &str, pid: u64) -> Option<String> {
 /// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
 pub(super) fn started(pid: u32) -> Option<u64> {
     let now = yi_session::now_ms();
-    let age = seconds(&told("etime=", u64::from(pid))?)?;
+    let age = seconds(&told("etime=", pid)?)?;
     Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
 }
 
 /// The file the program `pid` was loaded from, when the system names it whole.
 pub(super) fn loaded(pid: u32) -> Option<std::fs::Metadata> {
     let named = || {
-        let path = told("comm=", u64::from(pid))?;
+        let path = told("comm=", pid)?;
         let path = Path::new(path.trim_end_matches('\n'));
         path.is_absolute().then(|| path.metadata().ok())?
     };
@@ -251,27 +242,6 @@ fn seconds(age: &str) -> Option<u64> {
     });
     let days: u64 = days.parse().ok()?;
     days.checked_mul(86_400)?.checked_add(clock?)
-}
-
-impl Program {
-    pub(super) fn of(pid: u64) -> Option<Self> {
-        let began = told("lstart=", pid)?;
-        let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
-        Some(Self { pid, began })
-    }
-
-    /// Ends the program and what it started in its group. What it left there keeps the group's
-    /// number from every other program, so one that is gone has a group of its own or none.
-    pub(super) fn end(&self) {
-        let pid = u64::try_from(self.pid.as_raw_nonzero().get());
-        let now = pid.ok().and_then(Self::of);
-        if now.as_ref().is_none_or(|now| now == self) {
-            let _not_a_leader = kill_process_group(self.pid, Signal::Kill);
-        }
-        if now.as_ref() == Some(self) {
-            let _already_gone = kill_process(self.pid, Signal::Kill);
-        }
-    }
 }
 
 /// One session's messages with the adapter: its own stdio, or one connection to a server.

@@ -740,18 +740,7 @@ fn a_breakpoint_follows_its_line_through_a_draft() -> TestResult {
 #[test]
 fn a_run_under_unsaved_edits_stops_at_the_saved_files_line_and_says_so() -> TestResult {
     let rig = Rig::new(fake("lldb-probe"))?;
-    let text = std::fs::read_to_string(rig.file("probe.c"))?;
-    let typed = format!("//\n{text}");
-    let edit = DraftAsk::Edit {
-        at: 0,
-        cut: 0,
-        put: "//\n".to_owned(),
-        over: hash(text.as_bytes()),
-        hash: hash(typed.as_bytes()),
-        was: None,
-        base: None,
-    };
-    answer(&rig.place.home, &rig.place.root, "probe.c", edit)?;
+    type_above(&rig)?;
     rig.mark("probe.c", C_LINE + 1)?;
     rig.ask(watch("now"))?;
     rig.launch("probe", &[])?;
@@ -764,7 +753,25 @@ fn a_run_under_unsaved_edits_stops_at_the_saved_files_line_and_says_so() -> Test
     Ok(())
 }
 
-/// The tests stage's way in: the stop is this run's alone.
+/// Puts a line over the first of `probe.c` and does not save it.
+fn type_above(rig: &Rig) -> TestResult {
+    let text = std::fs::read_to_string(rig.file("probe.c"))?;
+    let typed = format!("//\n{text}");
+    let edit = DraftAsk::Edit {
+        at: 0,
+        cut: 0,
+        put: "//\n".to_owned(),
+        over: hash(text.as_bytes()),
+        hash: hash(typed.as_bytes()),
+        was: None,
+        base: None,
+    };
+    answer(&rig.place.home, &rig.place.root, "probe.c", edit)?;
+    Ok(())
+}
+
+/// The tests stage's way in: the stop is this run's alone, and is on a line of the saved file,
+/// which runs, wherever the words not saved have put that line.
 #[test]
 fn a_command_line_stops_at_a_line_nobody_marked() -> TestResult {
     let rig = Rig::new(fake("lldb-probe"))?;
@@ -777,6 +784,10 @@ fn a_command_line_stops_at_a_line_nobody_marked() -> TestResult {
     rig.until("the stop gone", |view| {
         !rig.debug.live() && view.state.breakpoints.is_empty()
     })?;
+    type_above(&rig)?;
+    let stop = ("probe.c".to_owned(), C_LINE);
+    rig.debug.command(&["probe".to_owned()], None, stop)?;
+    rig.stop(C_LINE + 1)?;
     Ok(())
 }
 

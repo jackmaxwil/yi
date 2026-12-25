@@ -1,0 +1,12 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ ↓ src/deep.test.ts > adds
+ ↓ src/deep.test.ts > sums > adds
+
+ Test Files  1 skipped (1)
+      Tests  2 skipped (2)
+   Start at  04:40:37
+   Duration  72ms (import 54%, transform 23%, worker 22%, environment 1%)
+
+JSON report written to @REPORT@

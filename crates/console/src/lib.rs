@@ -10,6 +10,7 @@ pub mod browser;
 mod chrome;
 pub mod client;
 mod code;
+pub mod commit;
 pub mod debugger;
 mod draft;
 mod editor_model;
@@ -38,6 +39,7 @@ mod settle;
 pub mod sidebar;
 pub mod sound;
 mod start;
+pub mod tests_view;
 mod title;
 
 use std::io::Stdout;

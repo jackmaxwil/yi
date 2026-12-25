@@ -179,6 +179,14 @@ pub fn draft_changed(notice: yi_types::draft::AcpDraftChanged) -> acp::SessionUp
     yi(&AcpYiUpdate::DraftChanged(notice))
 }
 
+pub fn tests_changed(notice: yi_types::testing::AcpTestsChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::TestsChanged(Box::new(notice)))
+}
+
+pub fn commit_changed(run: yi_types::commit::CommitRun) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::CommitChanged(run))
+}
+
 pub fn lsp_changed(notice: yi_types::acp_method::AcpLspChanged) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::LspChanged(notice))
 }

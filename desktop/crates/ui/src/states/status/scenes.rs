@@ -116,7 +116,7 @@ const fn server(kind: PaneKind) -> Pane {
     }
 }
 
-const PANES: [Pane; 26] = [
+const PANES: [Pane; 27] = [
     server(PaneKind::Chat),
     pane(PaneKind::Files, files, "Permission denied (os error 13)"),
     pane(
@@ -198,6 +198,7 @@ const PANES: [Pane; 26] = [
     server(PaneKind::IPython),
     pane(PaneKind::Hosts, hosts, "HOME is not set"),
     server(PaneKind::Search),
+    server(PaneKind::Tests),
 ];
 
 /// Puts pane `P`'s sources and the link in status `S` of [`SHOWN`].
@@ -302,6 +303,7 @@ pub const SCENES: &[Scene] = states![
     23 "ipython" [empty loading offline error],
     24 "hosts" [empty loading offline error],
     25 "search" [empty loading offline error],
+    26 "tests" [empty loading offline error],
 ];
 
 #[cfg(test)]

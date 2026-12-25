@@ -1,11 +1,14 @@
 //! Every git the host runs on a tree a contained process wrote: the one runner, the commit that
 //! turns a child's work into a candidate, and which branch is trunk.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use yi_tools::Object;
 use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
@@ -77,7 +80,7 @@ pub(super) fn run(
     cap: usize,
 ) -> Result<yi_tools::CommandCapture, String> {
     let _span = yi_types::trace::span("lane.capture").arg("program", program);
-    let mut command = yi_tools::host_command(program, cwd).map_err(|error| error.to_string())?;
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command(program, cwd))?;
     // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, program);
@@ -90,6 +93,23 @@ pub(super) fn run(
         .unwrap_or_else(std::time::Instant::now);
     let cancelled: yi_tools::CancelFlag = Arc::new(move || std::time::Instant::now() >= deadline);
     yi_tools::run_captured(command, None, &cancelled, cap)
+}
+
+/// A git of the host's in `cwd`, under the rule of [`crate::commit::let_run`].
+pub(crate) fn host_git(cwd: &Path) -> Result<Command, String> {
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command("git", cwd))?;
+    command.current_dir(cwd);
+    Ok(command)
+}
+
+/// Many of git's objects by name, read by one git.
+pub(crate) fn objects(
+    cwd: &Path,
+    names: &[String],
+    whole: bool,
+) -> Result<HashMap<String, Object>, String> {
+    let found = yi_tools::repo_objects(host_git(cwd)?, names, whole);
+    found.map_err(|error| error.to_string())
 }
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
@@ -109,9 +129,8 @@ pub(crate) fn git_fed(
         exit_code,
         output,
     };
-    let mut command =
-        yi_tools::host_command("git", cwd).map_err(|e| failed(None, e.to_string()))?;
-    command.current_dir(cwd).args(args);
+    let mut command = host_git(cwd).map_err(|output| failed(None, output))?;
+    command.args(args);
     let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
     let until = until.unwrap_or_else(Instant::now);
     let until = deadline.map_or(until, |at| until.min(at));
@@ -144,6 +163,46 @@ pub(super) fn whole(
     }
 }
 
+/// Tells this home's other Yis of the tree a `git worktree add` in `repo` is about to make.
+pub(super) fn adds(home: &Path, repo: &Path, tree: &Path) {
+    if let Some(common) = yi_permission::git_dirs(repo).last() {
+        let _another_yi_puts_it_aside_then = yi_tools::host_adds(home, common, tree);
+    }
+}
+
+/// `config` without what it says of the branch `name`, as `git branch -D` leaves it; None where it
+/// says nothing.
+fn without_branch(config: &[u8], name: &str) -> Option<Vec<u8>> {
+    let head = format!("[branch \"{name}\"]");
+    let mut its = false;
+    let lines = config.split_inclusive(|byte| *byte == b'\n');
+    let kept: Vec<&[u8]> = lines
+        .filter(|line| {
+            let line = line.trim_ascii();
+            its = match line.starts_with(b"[") {
+                true => line == head.as_bytes(),
+                false => its,
+            };
+            !its
+        })
+        .collect();
+    let kept = kept.concat();
+    (kept.len() < config.len()).then_some(kept)
+}
+
+/// Tells this home's other Yis what a git with `args` is about to take out of the settings.
+fn tells(repo: &Path, args: &[&str]) {
+    let ["branch", "-q", "-D", name] = args else {
+        return;
+    };
+    let config = yi_permission::git_dirs(repo).pop();
+    let config = config.and_then(|common| Some(common.canonicalize().ok()?.join("config")));
+    if let Some((config, home)) = config.zip(yi_tools::plugin::home()) {
+        let _another_yi_puts_it_back_then =
+            yi_tools::host_changes(&home, &config, |text| without_branch(text, name));
+    }
+}
+
 pub(crate) fn git_capture(
     cwd: &Path,
     args: &[&str],
@@ -157,6 +216,7 @@ pub(crate) fn git_capture(
         .checked_add(Duration::from_millis(GIT_TIMEOUT_MS))
         .unwrap_or_else(Instant::now);
     let until = deadline.map_or(own, |at| own.min(at));
+    tells(cwd, args);
     let capture = run(
         cwd,
         "git",
@@ -353,5 +413,33 @@ mod tests {
     fn output_past_the_cap_is_an_error_naming_it() {
         let cut = super::git_capped(Path::new("."), &["--version"], None, 8);
         assert!(matches!(cut, Err(LaneError::Cut { cap: 8, .. })), "{cut:?}");
+    }
+
+    /// Dies when what another Yi is told a dropped branch leaves is not what git leaves: it puts
+    /// the settings back then, and the branch's own section with them.
+    #[test]
+    fn a_dropped_branch_leaves_what_git_leaves() -> Result<(), Box<dyn std::error::Error>> {
+        let at = std::env::temp_dir().join(format!("yi-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&at)?;
+        let config = at.join(".git/config");
+        git(&at, &["init", "-q"])?;
+        let own = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let first = [&own[..], &["commit", "-q", "--allow-empty", "-m", "1"]].concat();
+        git(&at, &first)?;
+        for name in ["yi/läne", "yi/läne-2"] {
+            git(&at, &["branch", name])?;
+            let mut text = std::fs::read(&config)?;
+            let section = format!("[branch \"{name}\"]\n\tremote = origin\n\tmerge = x\n");
+            text.extend_from_slice(section.as_bytes());
+            std::fs::write(&config, text)?;
+        }
+        let was = std::fs::read(&config)?;
+        let told = without_branch(&was, "yi/läne").ok_or("nothing to say")?;
+        assert_eq!(without_branch(&told, "yi/läne"), None);
+        git(&at, &["branch", "-q", "-D", "yi/läne"])?;
+        let left = std::fs::read(&config)?;
+        std::fs::remove_dir_all(&at)?;
+        assert_eq!(String::from_utf8(told)?, String::from_utf8(left)?);
+        Ok(())
     }
 }

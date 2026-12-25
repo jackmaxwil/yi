@@ -201,6 +201,7 @@ pub fn view(pane: &PaneCx<'_>, key: &str, thread: &Thread, view: &DebugView) -> 
         .gutter(Gutter {
             problems: false,
             marks: true,
+            tests: false,
             signs: false,
         })
         .on_event(move |win, event, _: &mut Tx| {

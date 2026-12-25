@@ -482,6 +482,8 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     std::fs::write(root.join(".gitignore"), ".fake.*\n")?;
     std::fs::write(root.join("src/née.rs"), "fn née() {}\n")?;
     git_in(&root, &["init", "-q", "-b", "main"])?;
+    git_in(&root, &["config", "user.name", "t"])?;
+    git_in(&root, &["config", "user.email", "t@example.invalid"])?;
     commit(&root)?;
     let (daemon, socket) = spawn_daemon(&dir)?;
     let _daemon = crate::reaped::Reaped(daemon);
@@ -548,7 +550,33 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     let merge = mac.with(json!({"dry": false}))?;
     let merge = mac.client.request("merge", "_yi/merge", merge)?;
     assert!(root.join("src/ours.rs").exists(), "{merge}");
-    told_of(&root, "src/ours.rs", 1)
+    told_of(&root, "src/ours.rs", 1)?;
+
+    // A person's commit, whose hook writes a file of its own, and a piece put back after it.
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'fn hooked() {}' > src/hooked.rs\n")?;
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let piece = |mac: &mut App, text: &str| -> Result<Value, Box<dyn Error>> {
+        std::fs::write(lane.join("src/ours.rs"), text)?;
+        let look = mac.with(json!({}))?;
+        let looked = mac.client.request(text, "_yi/changes", look)?;
+        let files = looked["result"]["files"].as_array().ok_or("no files")?;
+        let ours = files.iter().find(|file| file["path"] == "src/ours.rs");
+        Ok(ours.ok_or("not changed")?.clone())
+    };
+    let whole = piece(&mut mac, "fn ours() {}\nfn 二() {}\n")?;
+    let whole = json!({"path": "src/ours.rs", "id": whole["id"]});
+    let asked = mac.with(json!({"message": "Add 二", "pieces": [whole]}))?;
+    let done = mac.client.request("commit", "_yi/commit", asked)?;
+    assert!(done["result"]["sha"].is_string(), "{done}");
+    told_of(&lane, "src/hooked.rs", 1)?;
+    let second = piece(&mut mac, "fn ours() {}\n")?;
+    let second = json!({"path": "src/ours.rs", "id": second["hunks"][0]});
+    let asked = mac.with(second)?;
+    let back = mac.client.request("piece", "_yi/revert_hunk", asked)?;
+    let kept = std::fs::read_to_string(lane.join("src/ours.rs"))?;
+    assert_eq!(kept, "fn ours() {}\nfn 二() {}\n", "{back}");
+    told_of(&lane, "src/ours.rs", 2)
 }
 
 /// Dies with a file a chat was started without shown by the chat's language server. The wall is

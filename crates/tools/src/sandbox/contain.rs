@@ -239,7 +239,8 @@ impl Sandbox {
             .iter()
             .map(|sealed| sealed.denied.clone())
             .collect();
-        super::seal::seal(&files, &listed);
+        let notes = (self.deny_read.iter()).find(|store| store.ends_with(super::notes::HOST_NOTES));
+        super::seal::seal(&files, &listed, notes.map(PathBuf::as_path));
     }
 
     /// `yi __contain --read … --write … -- env -u …`.

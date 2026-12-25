@@ -566,6 +566,11 @@ impl Repo {
         Ok(())
     }
 
+    /// The commit the session's copy is on.
+    pub(crate) fn seen_head(&self) -> Result<String, Box<dyn Error>> {
+        git(&self.lane, &["rev-parse", "HEAD"])
+    }
+
     /// Everything git and a person can see of a folder: where it stands, what differs, its files.
     pub(crate) fn seen(&self, at: &Path) -> Result<Vec<String>, Box<dyn Error>> {
         let head = git(at, &["rev-parse", "HEAD"])?;

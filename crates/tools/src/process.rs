@@ -89,6 +89,20 @@ pub fn host_command(program: &str, cwd: &Path) -> Result<Command, HostRefused> {
     Ok(process)
 }
 
+/// The host's git for a commit or push a person pressed for: their hooks run and their key signs,
+/// as when they type it. With no terminal to ask at, a prompt fails and says what it wanted.
+pub fn person_git(cwd: &Path) -> Result<Command, HostRefused> {
+    let mut process = host_command("git", cwd)?;
+    // Invariant: the entries past this count (hooks, signing) are the ones left out.
+    process.env("GIT_CONFIG_COUNT", PERSON_GIT_CONFIG.to_string());
+    process.env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("SSH_ASKPASS").is_none() {
+        process.env("SSH_ASKPASS", "false");
+    }
+    process.env("SSH_ASKPASS_REQUIRE", "force");
+    Ok(process)
+}
+
 /// The first executable `program` on PATH outside a tree a contained process writes. Temp roots
 /// stay searched: nothing puts one on PATH in the field, and every git shim in the suite lives there.
 fn host_program(program: &str, cwd: &Path) -> Option<PathBuf> {
@@ -143,6 +157,9 @@ const HOST_GIT_CONFIG: [(&str, &str); 5] = [
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
 ];
+
+/// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
+const PERSON_GIT_CONFIG: usize = 2;
 
 /// A caller's repository context never redirects the host's git; identity and transport stay.
 fn host_git_config(process: &mut Command) {
@@ -261,6 +278,60 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     #[cfg(unix)]
     tree?;
     shell
+}
+
+/// Prints when the process `$p` began, as its system has it.
+pub const BEGAN: &str = r#"s=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "$p" 2>/dev/null); echo $s"#;
+
+/// A program by its number and when it began: once it is gone its number is given out again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pid: u32,
+    began: String,
+}
+
+impl Program {
+    /// Nothing for 0 and 1 too, whose groups are the caller's own and every process there is.
+    pub fn new(pid: u32, began: &str) -> Option<Self> {
+        let began = began.trim().to_owned();
+        (pid > 1 && !began.is_empty()).then_some(Self { pid, began })
+    }
+
+    /// The one a script wrote down: its number on a line, and what [`BEGAN`] printed.
+    pub fn said(said: &str) -> Option<Self> {
+        let (pid, began) = said.split_once('\n')?;
+        Self::new(pid.parse().ok()?, began)
+    }
+
+    /// Whether it still runs: a zombie nobody reaps does not.
+    #[cfg(unix)]
+    pub fn runs(&self) -> bool {
+        // No process group has this number, so only its own is asked for.
+        Self::of(self.pid).as_ref() == Some(self) && alive(i32::MAX.unsigned_abs(), &[self.pid])
+    }
+
+    /// The program that has the number `pid` now.
+    pub fn of(pid: u32) -> Option<Self> {
+        let mut ask = command("sh");
+        ask.args(["-c", BEGAN]).env("p", pid.to_string());
+        let said = ask.stderr(Stdio::null()).output().ok()?.stdout;
+        Self::new(pid, &String::from_utf8_lossy(&said))
+    }
+
+    /// Kills it, its group and all it started. What it left in its group keeps the number from
+    /// every other program, so one that is gone has a group of its own or none.
+    #[cfg(unix)]
+    pub fn end(&self) {
+        let now = Self::of(self.pid);
+        if now.as_ref().is_some_and(|now| now != self) {
+            return;
+        }
+        // Walked first: a killed program's children have another parent.
+        let mut tree = descendants(self.pid).unwrap_or_default();
+        tree.extend(now.map(|now| now.pid));
+        let _not_a_leader = group_signal("KILL", self.pid);
+        let _gone_already = pid_signal("KILL", &tree);
+    }
 }
 
 /// True when the group is gone: it and each walked pid were asked to stop and given the grace.
@@ -572,6 +643,50 @@ pub fn run_captured(
     cap: usize,
 ) -> Result<CommandCapture, String> {
     run_captured_live(command, stdin, cancelled, cap, None, None)
+}
+
+/// How long what a program printed is still read once the program is over.
+const DRAIN: Duration = Duration::from_millis(500);
+
+/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled` stopped it.
+/// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
+pub fn run_told(
+    command: Command,
+    cancelled: &CancelFlag,
+    live: &Arc<LiveOutput>,
+) -> Result<(Option<i32>, bool), String> {
+    let (mut child, _) = spawn_captured(command, Stdio::null())?;
+    let (reading, drained) = std::sync::mpsc::channel::<()>();
+    let out = child.stdout.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let err = child.stderr.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [out, err];
+    for mut pipe in pipes.into_iter().flatten() {
+        let (live, reading) = (Arc::clone(live), reading.clone());
+        // It reads on for as long as anyone writes, so what was left behind never meets a dead pipe.
+        std::thread::spawn(move || {
+            let _reading = reading;
+            let mut chunk = [0_u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                live.push(chunk.get(..n).unwrap_or_default());
+            }
+        });
+    }
+    drop(reading);
+    let mut stopped = false;
+    let code = loop {
+        let over = child.try_wait();
+        if let Some(status) = over.map_err(|error| format!("wait failed: {error}"))? {
+            break status.code();
+        }
+        if !stopped && cancelled() {
+            stopped = true;
+            let _the_next_wait_tells = kill_tree(&mut child);
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _both_ended_or_someone_else_writes = drained.recv_timeout(DRAIN);
+    Ok((code, stopped))
 }
 
 pub fn run_captured_until(

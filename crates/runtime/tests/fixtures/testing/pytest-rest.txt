@@ -1,0 +1,35 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 3 items
+
+tests/test_gone.py::test_bad FAILED                                      [ 33%]
+tests/test_gone.py::test_n[\xe9] FAILED                                  [ 66%]
+tests/test_gone.py::test_n[b c] PASSED                                   [100%]
+
+=================================== FAILURES ===================================
+___________________________________ test_bad ___________________________________
+
+    def test_bad():
+>       assert 0
+E       assert 0
+
+tests/test_gone.py:10: AssertionError
+_________________________________ test_n[\xe9] _________________________________
+
+n = 'é'
+
+    @pytest.mark.parametrize("n", ["é", "b c"])
+    def test_n(n):
+>       assert n != "é"
+E       AssertionError: assert 'é' != 'é'
+
+tests/test_gone.py:6: AssertionError
+------ generated xml file: @ROOT@/pytest-rest.xml -------
+=========================== short test summary info ============================
+FAILED tests/test_gone.py::test_bad - assert 0
+FAILED tests/test_gone.py::test_n[\xe9] - AssertionError: assert 'é' != 'é'
+========================= 2 failed, 1 passed in 0.02s ==========================

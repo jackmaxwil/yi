@@ -15,6 +15,8 @@ mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
 mod loopback;
 mod lsp_wire;
+#[path = "../../runtime/tests/support/play.rs"]
+mod play;
 #[path = "support/prompt_slots.rs"]
 mod prompt_slots_support;
 #[path = "support/pty.rs"]
@@ -52,6 +54,8 @@ mod bind_remote;
 mod browser;
 mod catalog_live;
 mod cli_surfaces;
+mod commit_console;
+mod commit_wire;
 mod config_shadow;
 mod console_code;
 mod console_debug;
@@ -97,6 +101,7 @@ mod serve_handover;
 mod serve_pty;
 mod serve_signals;
 mod settle_wire;
+mod tests_wire;
 mod tool_import;
 mod trial_load;
 mod tui_cells;

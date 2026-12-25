@@ -37,16 +37,18 @@ fn told(note: &AcpPageNote) -> Value {
 }
 
 impl AcpState {
-    /// A request no arm of the worker's table names: a page verb, else the plain methods.
+    /// A request no arm of the worker's table names: a page verb, a question to a
+    /// language server, else the plain methods.
     pub(crate) fn handled(
         &mut self,
         request: Value,
         method: &str,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
-        match is(method) {
-            true => self.page(request, method, &owned(params)),
-            false => Some(self.handle(method, params)),
+        match method {
+            _ if is(method) => self.page(request, method, &owned(params)),
+            _ if crate::method::lsp::handles(method) => self.lsp(request, method, params),
+            _ => Some(self.handle(method, params)),
         }
     }
 

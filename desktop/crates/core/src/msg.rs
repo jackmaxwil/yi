@@ -11,6 +11,8 @@ use crate::grid::windows::WindowOp;
 use crate::ids::{FeedId, Millis, ThreadId};
 use crate::model::Model;
 use crate::reduce;
+use crate::reduce::benches::TestsAct;
+use crate::reduce::commits::CommitAct;
 use crate::reduce::debug::DebugAsk;
 use crate::reduce::drafts::{DraftId, DraftMsg};
 use crate::reduce::langs::{self, LangMsg};
@@ -37,6 +39,8 @@ pub enum Msg {
     Triage(TriageMsg),
     /// A file typed into, saved, or settled with a change on disk.
     Draft(DraftMsg),
+    /// What a person does to a session's tests.
+    Tests(ThreadId, TestsAct),
     /// Something asked of a thread's debugger.
     Debug(ThreadId, DebugAsk),
     /// What a person does to a file's timeline.
@@ -44,6 +48,8 @@ pub enum Msg {
     /// A file's language help: what to complete, look up, or change.
     Lang(LangMsg),
     Search(SearchMsg),
+    /// A thread's uncommitted work looked at, ticked, committed or put back.
+    Commit(ThreadId, CommitAct),
     Settings(SettingsMsg),
     /// The theme in use changed: these are the tokens every window now draws with.
     Theme(Box<Tokens>),
@@ -106,6 +112,13 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             model.wire.draft(change, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
+        Msg::Tests(thread, act) => {
+            let mut out = Vec::new();
+            // A pane that shows asks for its list by itself.
+            model.acted |= act != TestsAct::Want;
+            model.wire.test(thread, act, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
         Msg::Debug(thread, ask) => {
             let mut out = Vec::new();
             model.acted |= ask != DebugAsk::Look;
@@ -127,6 +140,12 @@ pub fn step(model: &mut Model, msg: Msg) -> Vec<Effect> {
             let mut out = Vec::new();
             model.acted |= matches!(change, SearchMsg::Act(..));
             model.wire.search(change, &mut out);
+            out.into_iter().map(Effect::Wire).collect()
+        }
+        Msg::Commit(thread, act) => {
+            let mut out = Vec::new();
+            model.acted |= !matches!(act, CommitAct::Look(_));
+            model.wire.commit(&thread, act, &mut out);
             out.into_iter().map(Effect::Wire).collect()
         }
         Msg::Settings(change) => store::step(model, change),

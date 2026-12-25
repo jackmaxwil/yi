@@ -13,6 +13,7 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::Mark;
 use yd_core::reduce::debug::{UNDER_CLASHES, UNDER_TIMELINE};
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
 use yd_core::row::{Row, Rows};
@@ -20,6 +21,7 @@ use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
 use yd_ui::code::marks::GutterMark;
 use yd_ui::grid_view::view::focused;
+use yd_ui::kit::signs::Sign;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::shown;
 use yd_ui::theme::scale::touch;
@@ -31,6 +33,7 @@ use super::help;
 use super::past;
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
+use crate::testing::signs::{self, Signs, Text};
 
 pub(crate) mod scenes;
 #[cfg(test)]
@@ -105,6 +108,7 @@ pub struct Editor {
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
+    pub(super) signs: Signs,
 }
 
 /// Files typed into and left, so coming back finds the undo history.
@@ -192,7 +196,7 @@ fn fresh(text: &str) -> TextEdit {
 }
 
 /// Makes `edit` hold `text`, as one step of its undo history, the caret where it was in words.
-pub(super) fn put(edit: &mut TextEdit, text: &str) {
+pub(crate) fn put(edit: &mut TextEdit, text: &str) {
     if edit.text == text {
         return;
     }
@@ -459,6 +463,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
+        // What is worked out once for a text is kept in the pane's state, so there is one.
+        with(win, pane, |_| ());
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
@@ -579,6 +585,9 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         waves: help::view::waves(pane, edit),
         problems: help::view::served(pane.hub, id),
         mark: help::view::mark(pane, edit),
+        tests: draft
+            .map(|draft| tests(pane, editor_state, draft))
+            .unwrap_or_default(),
         breakpoints: marked(pane.hub, id, path, wide),
         stop: stop.map(|line| lined(&edit.text, line)),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
@@ -587,6 +596,7 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         pane: id,
         typed,
         keys,
+        test: signs::press,
         gutter,
         point: help::point,
         follow: help::press,
@@ -602,6 +612,21 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         over,
         hears,
     ))
+}
+
+/// The tests in the words as they are typed, by their 0-based lines.
+fn tests(pane: &PaneCx<'_>, editor: &Editor, draft: &Draft) -> Vec<(usize, String, Sign)> {
+    let at = Text::Draft(draft.stamp, draft.dirty());
+    let marks = signs::marks(pane.hub, pane.pane, &editor.signs, at, &draft.text);
+    let sign = |mark: &Mark| {
+        let line = mark.found.line.saturating_sub(1);
+        (
+            line,
+            mark.found.name.clone(),
+            Sign::of(&mark.state, mark.old),
+        )
+    };
+    marks.iter().map(sign).collect()
 }
 
 /// The bytes of `line` in `text`.

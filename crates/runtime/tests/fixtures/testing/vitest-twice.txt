@@ -1,0 +1,35 @@
+
+ RUN  v5.1.2 @ROOT@
+
+ × src/twice.test.ts > same 6ms
+   → expected 1 to be 2 // Object.is equality
+ ✓ src/twice.test.ts > same 0ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/twice.test.ts > same
+AssertionError: expected 1 to be 2 // Object.is equality
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ src/twice.test.ts:3:30
+      1| import { expect, test } from 'vitest'
+      2|
+      3| test('same', () => expect(1).toBe(2))
+       |                              ^
+      4| test('same', () => expect(1).toBe(1))
+      5|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  02:44:17
+   Duration  115ms (transform 38%, import 33%, tests 24%, worker 6%)
+
+JSON report written to @REPORT@

@@ -1,0 +1,30 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+   Doc-tests beta
+
+running 1 test
+test crates/b/src/lib.rs - held (line 1) ... FAILED
+
+failures:
+
+---- crates/b/src/lib.rs - held (line 1) stdout ----
+Test executable failed (exit status: 101).
+
+stderr:
+
+thread 'main' (158841325) panicked at /tmp/rustdoctestG9l3uz/doctest_bundle_2024.rs:6:1:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+
+failures:
+    crates/b/src/lib.rs - held (line 1)
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+all doctests ran in 0.22s; merged doctests compilation took 0.14s
+error: doctest failed, to rerun pass `-p beta --doc`
+error: 1 target failed:
+    `-p beta --doc`

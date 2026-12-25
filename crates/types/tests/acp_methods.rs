@@ -18,6 +18,7 @@ use yi_types::search::{SearchParams, SearchResult};
 use yi_types::settle::{
     BringParams, BringResult, SettleAsk, SettleParams, SettleResult, WHOLE, left, place, text_of,
 };
+use yi_types::testing::{AcpTestsChanged, TestsParams};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
 
@@ -36,7 +37,7 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 20] = [
+    let typed: [(&str, Through); 21] = [
         ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
         ("settle-v1.jsonl", through::<SettleResult>),
@@ -47,6 +48,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("search-v1.jsonl", through::<SearchResult>),
         ("edits-v1.jsonl", through::<EditsResult>),
         ("edits-v2.jsonl", through::<EditsResult>),
+        ("../tests/tests-v1.jsonl", through::<AcpTestsChanged>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
@@ -59,7 +61,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 88);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 96);
     Ok(())
 }
 
@@ -104,6 +106,24 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
         asks = asks.saturating_add(1);
     }
     assert_eq!(asks, 7);
+    Ok(())
+}
+
+/// Dies the same way for a `_yi/tests` ask: an app of one version runs a host of another's tests.
+#[test]
+fn a_recorded_tests_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/tests");
+    let mut asks = 0_usize;
+    for line in std::fs::read_to_string(dir.join("tests-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: TestsParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asks = asks.saturating_add(1);
+    }
+    assert_eq!(asks, 10);
     Ok(())
 }
 
@@ -278,6 +298,83 @@ fn a_recorded_search_or_edits_request_is_what_its_params_type_writes() -> Result
     Ok(())
 }
 
+/// Dies with a commit verb's key renamed on either side: an app of one version ticks, commits and
+/// pushes through a host of another by these names.
+#[test]
+fn a_recorded_commit_exchange_is_what_its_types_write() -> Result<(), Box<dyn Error>> {
+    use yi_types::commit::{
+        CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesParams,
+        ChangesResult, CommitParams, CommitResult, PUSH_METHOD, PushParams,
+    };
+    use yi_types::lane::{REVERT_HUNK_METHOD, RevertHunkParams};
+    let path = "crates/types/tests/fixtures/acp/methods/commit-v1.jsonl";
+    let text = std::fs::read_to_string(crate::workspace_root()?.join(path))?;
+    let mut lines = text.lines();
+    let mut asked = std::collections::BTreeMap::<String, usize>::new();
+    while let (Some(request), Some(answer)) = (lines.next(), lines.next()) {
+        let request: Value = serde_json::from_str(request)?;
+        let answer: Value = serde_json::from_str(answer)?;
+        assert_eq!(request["id"], answer["id"]);
+        let method = request["method"].as_str().ok_or("no method")?;
+        let (params, result): (Through, Through) = match method {
+            CHANGES_METHOD => (through::<ChangesParams>, through::<ChangesResult>),
+            COMMIT_METHOD => (through::<CommitParams>, through::<CommitResult>),
+            PUSH_METHOD => (through::<PushParams>, through::<CommitResult>),
+            COMMIT_STOP_METHOD => (through::<PushParams>, through::<AcpEmptyResult>),
+            COMMIT_MESSAGE_METHOD => {
+                assert!(answer["result"]["text"].is_string(), "{answer}");
+                continue;
+            }
+            REVERT_HUNK_METHOD => {
+                let typed: RevertHunkParams = serde_json::from_value(request["params"].clone())?;
+                assert!(typed.id.is_some() && typed.hunk.is_empty());
+                continue;
+            }
+            other => return Err(format!("{other} is not a commit verb").into()),
+        };
+        assert_eq!(
+            params(&request["params"])?,
+            newer(&request["params"]),
+            "{method}"
+        );
+        assert_eq!(
+            result(&answer["result"])?,
+            newer(&answer["result"]),
+            "{method}"
+        );
+        // A key its type no longer names still comes back, through the extra map: none may be there.
+        let (params, body) = (request["params"].clone(), answer["result"].clone());
+        let strays: Vec<String> = match method {
+            CHANGES_METHOD => {
+                let body: ChangesResult = serde_json::from_value(body)?;
+                let files = body.files.into_iter().map(|file| file.extra);
+                let run = body.running.map(|run| run.extra);
+                let push = body.push.map(|push| push.extra);
+                let own = serde_json::from_value::<ChangesParams>(params)?.extra;
+                let all = files.chain(run).chain(push).chain([body.extra, own]);
+                all.flatten().map(|(key, _)| key).collect()
+            }
+            COMMIT_METHOD | PUSH_METHOD => {
+                let body = serde_json::from_value::<CommitResult>(body)?.extra;
+                let own = serde_json::from_value::<CommitParams>(params)?.extra;
+                body.into_iter().chain(own).map(|(key, _)| key).collect()
+            }
+            _ => Vec::new(),
+        };
+        assert!(strays.iter().all(|key| key == "sessionId"), "{strays:?}");
+        *asked.entry(method.to_owned()).or_default() += 1;
+    }
+    let asked: Vec<(&str, usize)> = asked.iter().map(|(at, n)| (at.as_str(), *n)).collect();
+    let want = [
+        (CHANGES_METHOD, 4),
+        (COMMIT_METHOD, 3),
+        (COMMIT_STOP_METHOD, 1),
+        (PUSH_METHOD, 1),
+    ];
+    assert_eq!(asked, want);
+    Ok(())
+}
+
 /// Dies the same way on a daemon result, `yi serve`'s fixtures/acp/daemon.
 #[test]
 fn every_recorded_daemon_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
@@ -311,11 +408,7 @@ fn checked(
             if result.get("plan").is_some_and(Value::is_string) {
                 continue;
             }
-            let mut expected = result.clone();
-            if let Some(object) = expected.as_object_mut() {
-                object.insert("zzNewer".to_owned(), serde_json::json!([1.5, null]));
-            }
-            assert_eq!(through(result)?, expected, "{name}");
+            assert_eq!(through(result)?, newer(result), "{name}");
             checked = checked.saturating_add(1);
         }
     }

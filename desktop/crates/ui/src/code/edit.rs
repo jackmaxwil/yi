@@ -18,6 +18,7 @@ use yd_core::tokens::Tokens;
 use super::doc::{Lang, LineNo};
 use super::marks::{GutterMark, PROBLEM, grave};
 use super::view::Look;
+use crate::kit::signs::Sign;
 use crate::theme::look::{NONE, colour, kit};
 use crate::theme::scale::code_line;
 use crate::win::{Field, Win};
@@ -37,6 +38,8 @@ pub struct Over {
     pub at: usize,
     /// Bytes with a wavy line under them, each in the colour of its tone.
     pub waves: Vec<(Range<usize>, Tone)>,
+    /// The tests, each by its 0-based line and its name.
+    pub tests: Vec<(usize, String, Sign)>,
     /// Room is kept beside the numbers for the lines that have one.
     pub problems: bool,
     /// Breakpoints by 0-based line; none when there is no room kept for them.
@@ -65,6 +68,8 @@ pub struct Hears {
     pub typed: fn(&mut Win, PaneId, &mut Tx),
     /// Before the editor's own keys; true when it took the key.
     pub keys: fn(&mut Win, PaneId, &KeyEvent, &mut Tx) -> bool,
+    /// The sign of the test named so was pressed.
+    pub test: fn(&mut Win, PaneId, &str),
     /// A press beside a line's number, on the room kept for breakpoints.
     pub gutter: fn(&mut Win, PaneId, LineNo),
     /// The pointer is over this byte, or over none.
@@ -127,7 +132,8 @@ pub fn editor(
         TextHighlight::caret(at, unseen).key(mark(key))
     });
     let named = format!("{key}.edit");
-    let lanes = [over.problems, over.breakpoints.is_some()];
+    let breaks = over.breakpoints.is_some();
+    let lanes = [over.problems, breaks, !over.tests.is_empty()];
     let ends: Vec<usize> = match over.problems && !over.waves.is_empty() {
         true => edit.text.match_indices('\n').map(|(at, _)| at).collect(),
         false => Vec::new(),
@@ -151,11 +157,18 @@ pub fn editor(
         let fill = LineFill::new(bytes.start, bytes.end).bg(look.need.alpha(0.16));
         fill.left_bar(BAR, look.need)
     };
-    let stops = over.breakpoints.is_some();
+    let sign = |(line, name, sign): (usize, String, Sign)| {
+        GutterMarker::new(format!("test:{name}"), line, sign.icon())
+            .lane(u8::from(over.problems).saturating_add(u8::from(breaks)))
+            .color(look.tone(sign.tone()))
+            .label(format!("Run {name}"))
+    };
     let breakpoints = over.breakpoints.into_iter().flatten().map(breakpoint);
+    let signs = over.tests.into_iter().map(sign);
     let Hears {
         pane,
         typed,
+        test,
         gutter,
         ..
     } = hears;
@@ -179,18 +192,20 @@ pub fn editor(
         .internal_scroll(false)
         .gutter_line_fills(over.changed.iter().map(bar))
         .gutter_marker_lanes(lanes.map(usize::from).iter().sum())
-        .markers(breakpoints.chain(problems))
+        .markers(breakpoints.chain(problems).chain(signs))
         .line_fills(over.stop.map(stop))
-        .on_marker_press(move |win: &mut Win, event: MarkerEvent, _: &mut Tx| {
-            if stops {
-                gutter(win, pane, LineNo::from_index(event.line));
+        .on_marker_press(move |win: &mut Win, at: MarkerEvent, _: &mut Tx| {
+            match at.id.strip_prefix("test:") {
+                Some(name) => test(win, pane, name),
+                None if breaks => gutter(win, pane, LineNo::from_index(at.line)),
+                None => {}
             }
         })
         .on_gutter_press(move |win: &mut Win, event: GutterEvent, _: &mut Tx| {
-            if stops && event.phase == GutterPhase::Up && event.line == event.anchor_line {
+            if breaks && event.phase == GutterPhase::Up && event.line == event.anchor_line {
                 gutter(win, pane, LineNo::from_index(event.line));
             }
-            stops
+            breaks
         })
         .read_only(over.read_only)
         .text_decorations(over.waves.into_iter().map(wave))

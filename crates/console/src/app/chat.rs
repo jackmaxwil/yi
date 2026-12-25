@@ -161,7 +161,9 @@ impl App {
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
-            Action::PageUp | Action::PageDown => self.on_editor() || self.on_search(),
+            Action::PageUp | Action::PageDown => {
+                self.on_editor() || self.on_search() || self.on_tests()
+            }
             Action::Undo | Action::Redo => on_chat,
             Action::ToggleSidebar => {
                 on_chat && key.modifiers.contains(KeyModifiers::ALT) && self.chat_takes_ctrl_c()
@@ -336,12 +338,17 @@ impl App {
                 }
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Tests(notice) => self.tests_changed(id, *notice),
             Decoded::Debug(changed) => self.debug_changed(id, *changed),
+            Decoded::Commit(run) => self.commit_changed(id, run),
             Decoded::Code(notice) => self.code_told(id, &notice, std::time::Instant::now()),
             Decoded::Replaced => {
                 self.look_debug(Some(id));
                 self.look_session(id);
                 self.swap_bring(id);
+                if let Some(bench) = self.tests.benches.get_mut(id) {
+                    bench.lost();
+                }
                 let pane = self
                     .state
                     .panes
@@ -633,6 +640,7 @@ impl App {
 
     pub(super) fn pump_chats(&mut self, outbound: &Outbound) {
         self.ask_branches(outbound);
+        self.ask_commits(outbound);
         let clock = self.clock;
         let ids: Vec<PaneId> = self.state.panes.keys().copied().collect();
         for pane_id in ids {

@@ -75,6 +75,7 @@ pub(crate) fn pinned(handle: &SessionHandle) -> bool {
             .any(|child| child.update.status == ChildStatus::Running)
         || kernel_pins(session.kernel_service().as_deref())
         || handle.host.family_awake()
+        || yi_runtime::testing::live(session.job_owner())
         || yi_runtime::debug::live(session.job_owner())
 }
 

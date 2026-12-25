@@ -38,6 +38,7 @@ pub enum Action {
     OpenEditor,
     OpenBrowser,
     Search,
+    Tests,
     OpenDebugger,
     Find,
     Save,
@@ -111,6 +112,9 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
     match key.code {
         KeyCode::Char('j' | 'J') if key.modifiers.contains(KeyModifiers::SHIFT) => {
             Some(Action::ToggleNotebook)
+        }
+        KeyCode::Char('t' | 'T') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            Some(Action::Tests)
         }
         KeyCode::Char('v') => Some(Action::SplitRight),
         KeyCode::Char('s') => Some(Action::SplitDown),
@@ -280,7 +284,7 @@ const fn code(what: &'static str, key: &'static str, ask: Code) -> Chord {
     chord(what, key, key, "", Some(Action::Code(ask)))
 }
 
-pub const CHORDS: [Chord; 48] = [
+pub const CHORDS: [Chord; 49] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -368,6 +372,7 @@ pub const CHORDS: [Chord; 48] = [
         Some(Action::StopDaemon),
     ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
+    chord("tests, run and read", "⌥⇧T", "⌥⇧T", "", Some(Action::Tests)),
     chord(
         "search files, and replace",
         "⌥f",
@@ -390,6 +395,7 @@ pub const CHORDS: [Chord; 48] = [
         None,
     ),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
+    chord("all keys, in settings", "⌥?", "⌘/", "", Some(Action::Keys)),
     chord(
         "pin or unpin the session",
         "⌥p",
@@ -397,7 +403,6 @@ pub const CHORDS: [Chord; 48] = [
         "",
         Some(Action::Pin),
     ),
-    chord("all keys, in settings", "⌥?", "⌘/", "", Some(Action::Keys)),
     chord("move panel to a half", "⌘⌥⇧←→↑↓", "⌘⌥⇧←→↑↓", "", None),
     chord(
         "move panel to a third",
@@ -477,13 +482,14 @@ const PREFIX_HINTS: [Hint; 10] = [
     ("g palette", 0),
     ("q leave", KEEP),
 ];
-const HINTS: [(Action, &str, u8); 7] = [
-    (Action::Navigator, "command palette", 5),
-    (Action::NewSession, "new session", 4),
-    (Action::ToggleSidebar, "sidebar", 2),
-    (Action::ToggleNotebook, "notebook", 1),
-    (Action::Search, "search", 0),
-    (Action::ToggleDiff, "diff", 3),
+const HINTS: [(Action, &str, u8); 8] = [
+    (Action::Navigator, "command palette", 6),
+    (Action::NewSession, "new session", 5),
+    (Action::ToggleSidebar, "sidebar", 3),
+    (Action::ToggleNotebook, "notebook", 2),
+    (Action::Search, "search", 1),
+    (Action::Tests, "tests", 0),
+    (Action::ToggleDiff, "diff", 4),
     (Action::Keys, "keys", KEEP),
 ];
 

@@ -52,8 +52,16 @@ impl App {
         if self.search_answered(kind, Some(reply)) {
             return true;
         }
+        if let RequestKind::Tests(session, ask) = kind {
+            self.tests_answered(session, *ask, reply);
+            return true;
+        }
         if let RequestKind::Debug(session, look) = kind {
             self.debug_answered(session, *look, reply);
+            return true;
+        }
+        if let RequestKind::Commit(session, ask) = kind {
+            self.commit_answered(session, ask, reply);
             return true;
         }
         if let RequestKind::Rewrite(session, ask) = kind {
@@ -109,6 +117,9 @@ impl App {
         }
         if self.search_answered(kind, None) {
             return;
+        }
+        if let RequestKind::Commit(session, ask) = kind {
+            return self.commit_lost(session, ask);
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

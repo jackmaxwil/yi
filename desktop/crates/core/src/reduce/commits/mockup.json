@@ -1,0 +1,45 @@
+{
+ "id": "mock-1",
+ "files": [
+  {
+   "path": "src/middleware/rate_limit.rs",
+   "state": "new",
+   "id": "f1",
+   "added": 23,
+   "removed": 0,
+   "patch": "diff --git a/src/middleware/rate_limit.rs b/src/middleware/rate_limit.rs\nnew file mode 100644\nindex 0000000..c0f1ab2\n--- /dev/null\n+++ b/src/middleware/rate_limit.rs\n@@ -0,0 +1,23 @@\n+use std::time::{Duration, Instant};\n+\n+const LIMIT: u32 = 30;\n+const WINDOW: Duration = Duration::from_secs(60);\n+\n+/// One bucket of uploads for each user.\n+pub struct Bucket {\n+    tokens: u32,\n+    refill_at: Instant,\n+}\n+\n+impl Bucket {\n+    pub fn take(&mut self, now: Instant) -> Result<(), Duration> {\n+        if now >= self.refill_at {\n+            self.tokens = LIMIT;\n+            self.refill_at = now + WINDOW;\n+        }\n+        match self.tokens.checked_sub(1) {\n+            Some(left) => { self.tokens = left; Ok(()) }\n+            None => Err(self.refill_at - now),\n+        }\n+    }\n+}\n"
+  },
+  {
+   "path": "src/routes/upload.rs",
+   "state": "modified",
+   "id": "f2",
+   "added": 2,
+   "removed": 0,
+   "patch": "diff --git a/src/routes/upload.rs b/src/routes/upload.rs\nindex 1f0c2aa..5b7e11d 100644\n--- a/src/routes/upload.rs\n+++ b/src/routes/upload.rs\n@@ -21,4 +21,5 @@ use axum::Router;\n pub fn routes() -> Router {\n     Router::new()\n         .route(\"/upload\", post(upload))\n+        .layer(RateLimit::per_user(LIMIT))\n }\n@@ -30,2 +31,3 @@ pub fn routes() -> Router {\n async fn upload(user: User, body: Body) -> Response {\n+    dbg!(&user);\n     store(user.id, body).await\n",
+   "hunks": [
+    "h1",
+    "h2"
+   ]
+  },
+  {
+   "path": "tests/upload.rs",
+   "state": "modified",
+   "id": "f3",
+   "added": 9,
+   "removed": 0,
+   "patch": "diff --git a/tests/upload.rs b/tests/upload.rs\nindex 77aa310..90ce5f1 100644\n--- a/tests/upload.rs\n+++ b/tests/upload.rs\n@@ -40,1 +40,10 @@\n }\n+#[tokio::test]\n+async fn the_thirty_first_upload_is_refused() {\n+    let app = app().await;\n+    for _ in 0..30 {\n+        assert_eq!(app.upload().await, 200);\n+    }\n+    assert_eq!(app.upload().await, 429);\n+}\n+\n",
+   "hunks": [
+    "h3"
+   ],
+   "editing": true
+  }
+ ],
+ "branch": "rate-limit-uploads",
+ "head": "a1b9f3e",
+ "push": {
+  "remote": "origin",
+  "branch": "rate-limit-uploads",
+  "new": true,
+  "ahead": 2
+ }
+}

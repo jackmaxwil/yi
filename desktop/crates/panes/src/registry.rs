@@ -8,7 +8,7 @@ use yd_ui::pane::{PaneDef, Scene};
 use crate::{
     agents, assets, changes, chat, chat_doc, code_view, containers, daemons, debugger, design,
     files, findings, hosts, ipython, logs, lsp, new_chat, notifications, plugin_kit, plugins,
-    remote, report, script_pane, search, settings, terminal, themes, trace, vms, web,
+    remote, report, script_pane, search, settings, terminal, testing, themes, trace, vms, web,
 };
 
 pub const PANES: &[&PaneDef] = &[
@@ -39,6 +39,7 @@ pub const PANES: &[&PaneDef] = &[
     &script_pane::DEF,
     &ipython::DEF,
     &search::DEF,
+    &testing::DEF,
 ];
 
 /// Scenes of the whole-window forms and floating views that are not pane kinds.

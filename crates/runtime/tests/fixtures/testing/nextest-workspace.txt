@@ -1,0 +1,37 @@
+   Compiling alpha-one v0.1.0 (@ROOT@/crates/a)
+   Compiling beta v0.1.0 (@ROOT@/crates/b)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+────────────
+ Nextest run ID 7f6593ca-78a2-4ed9-9505-0cfc39d1a634 with nextest profile: default
+    Starting 8 tests across 4 binaries (1 test skipped)
+{"type":"suite","event":"started","test_count":6,"nextest":{"crate":"alpha-one","test_binary":"alpha_one","kind":"lib"}}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$tests::waits"}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$tests::adds_wrong"}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$deep::tests::adds"}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$tests::adds"}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$deep::tests::panics"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"alpha-one","test_binary":"whole","kind":"test"}}
+{"type":"test","event":"started","name":"alpha-one::whole$from_outside"}
+{"type":"test","event":"started","name":"alpha-one::alpha_one$tests::returns_an_error"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"top","test_binary":"top","kind":"lib"}}
+{"type":"test","event":"started","name":"top::top$tests::at_the_top"}
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"beta","test_binary":"beta","kind":"lib"}}
+{"type":"test","event":"started","name":"beta::beta$tests::adds"}
+{"type":"test","event":"ok","name":"top::top$tests::at_the_top","exec_time":0.010673083}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.010673083,"nextest":{"crate":"top","test_binary":"top","kind":"lib"}}
+{"type":"test","event":"ok","name":"alpha-one::whole$from_outside","exec_time":0.011095708}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.011095708,"nextest":{"crate":"alpha-one","test_binary":"whole","kind":"test"}}
+{"type":"test","event":"ignored","name":"alpha-one::alpha_one$tests::waits"}
+{"type":"test","event":"failed","name":"alpha-one::alpha_one$tests::adds_wrong","exec_time":0.010840084,"stdout":"printed before the failure: 日本語\n\nthread 'tests::adds_wrong' (153344274) panicked at crates/a/src/lib.rs:21:9:\nassertion `left == right` failed: the sum is off by one\n  left: 3\n right: 4\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"failed","name":"alpha-one::alpha_one$tests::returns_an_error","exec_time":0.012038709,"stdout":"Error: \"no such café\"\n"}
+{"type":"test","event":"ok","name":"alpha-one::alpha_one$deep::tests::panics","exec_time":0.013958}
+{"type":"test","event":"ok","name":"alpha-one::alpha_one$tests::adds","exec_time":0.014286708}
+{"type":"suite","event":"failed","passed":2,"failed":2,"ignored":1,"measured":0,"filtered_out":0,"exec_time":0.051123501,"nextest":{"crate":"alpha-one","test_binary":"alpha_one","kind":"lib"}}
+{"type":"test","event":"ok","name":"beta::beta$tests::adds","exec_time":0.014416917}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.014416917,"nextest":{"crate":"beta","test_binary":"beta","kind":"lib"}}
+{"type":"suite","event":"started","test_count":6,"nextest":{"crate":"alpha-one","test_binary":"alpha_one","kind":"lib"}}
+{"type":"test","event":"ok","name":"alpha-one::alpha_one$deep::tests::adds","exec_time":0.014894875}
+────────────
+     Summary [   0.015s] 8 tests run: 6 passed, 2 failed, 1 skipped
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":1,"measured":0,"filtered_out":4,"exec_time":0.014894875,"nextest":{"crate":"alpha-one","test_binary":"alpha_one","kind":"lib"}}
+error: test run failed

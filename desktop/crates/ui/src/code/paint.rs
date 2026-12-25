@@ -98,6 +98,14 @@ pub fn paint(text: &str, read: Read) -> Rc<Painted> {
     })
 }
 
+/// One line of source as an element, not kept: a list of a file's lines would push every text a
+/// conversation shows out of what [`paint`] keeps.
+pub fn line(text: &str, lang: Lang, tokens: &Tokens) -> El {
+    let painted = Painted::of(text, Read::Code(lang));
+    let spans = painted.spans(tokens);
+    rich(painted.text, spans)
+}
+
 impl Painted {
     fn of(source: &str, read: Read) -> Painted {
         let (text, ansi) = clean(source);

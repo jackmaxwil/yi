@@ -9,7 +9,6 @@ pub(crate) mod tests;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use yi_types::search::BUSY;
-use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
 use crate::feed::{CHANGES, SourceCmd};
@@ -17,7 +16,6 @@ use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
-use crate::reduce::drafts::MergeAsk;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
@@ -207,12 +205,15 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Tested(notice) => self.tests_told(&id, *notice, at, out),
             Update::Debugged(changed) => self.debug_told(&id, *changed),
+            Update::Commit(run) => self.commit_told(&id, *run, at, out),
             Update::Lang(notice) => self.lang_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.lose_merges(&id, at, out);
                     self.look_drafts(Some(&id), at, out);
+                    self.look_tests(Some(&id), at, out);
                     self.look_debug(Some(&id), out);
                     self.look_langs(Some(&id), at, out);
                 }
@@ -290,7 +291,9 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.look_tests(None, at, out);
         self.look_debug(None, out);
+        self.commits.again();
         self.look_langs(None, at, out);
     }
 
@@ -317,20 +320,10 @@ impl Wire {
 
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
-        let silent = self.pending.iter().filter(|(_, pending)| {
-            // What writes a folder or starts a program has no clock on it: it ends when it is
-            // done, waited for or not, and only its answer says what it did.
-            let waits = matches!(
-                pending.asked,
-                Asked::Prompt { .. }
-                    | Asked::Debug { .. }
-                    | Asked::Edits(_)
-                    | Asked::Change(_)
-                    | Asked::Merge(_, MergeAsk::Go)
-                    | Asked::Bring(_, BringAsk::Finish)
-            );
-            late(pending.at) && !waits
-        });
+        let silent = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| late(pending.at) && !pending.asked.unhurried());
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
             self.settle(&id, Err(Refusal::TimedOut), at, out);
@@ -342,6 +335,7 @@ impl Wire {
         self.send_drafts(at, out);
         self.send_langs(at, out);
         self.send_searches(at, out);
+        self.send_tests(at, out);
         self.poll_debug(out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
@@ -527,6 +521,8 @@ impl Wire {
             Asked::Change(file) => self.lang_made(&file, Ok(result)),
             Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
             Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
+            Asked::Tests { thread, ask } => self.tested(&thread, ask, Ok(result), at, out),
+            Asked::Commit(thread, ask) => self.commit_answered(&thread, ask, Ok(result), at, out),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -567,6 +563,12 @@ impl Wire {
                 return self.searched(thread, *ask, Err(&why), at, out);
             }
             (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
+            (Asked::Tests { thread, ask }, _) => {
+                return self.tested(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Commit(thread, ask), _) => {
+                return self.commit_answered(thread, *ask, Err(&why), at, out);
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -692,7 +694,9 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Tested(_)
             | Update::Debugged(_)
+            | Update::Commit(_)
             | Update::Lang(_)
             | Update::Replay(_)
             | Update::Committed { .. }

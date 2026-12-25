@@ -267,6 +267,7 @@ pub fn heard(win: &mut Win, file: &File<'_>, event: CodeEvent, tx: &mut Tx) -> b
         CodeEvent::CommandPress(_)
         | CodeEvent::Press(_)
         | CodeEvent::GutterPress(_)
+        | CodeEvent::TestPress(_)
         | CodeEvent::SecondaryPress { .. }
         | CodeEvent::Selection(_) => return false,
     }

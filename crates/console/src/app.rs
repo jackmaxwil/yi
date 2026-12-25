@@ -69,6 +69,7 @@ pub struct App {
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
     pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
+    pub(crate) tests: testing::Tests,
     /// When language help counts its milliseconds from.
     code_from: Instant,
     editor_drag: bool,
@@ -141,6 +142,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            tests: testing::Tests::default(),
             debugs: Default::default(),
             code_from: Instant::now(),
             editor_drag: false,
@@ -269,6 +271,7 @@ impl App {
         self.pump_drafts(outbound, now);
         self.pump_code(outbound, now);
         self.pump_searches(outbound, now);
+        self.pump_tests(outbound, now);
         let wall = Duration::from_micros(yi_types::trace::now_us());
         self.pump_debug(outbound, wall);
         self.poll_terminals();
@@ -299,6 +302,9 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.route = None;
+                // Whoever answers now may be a newer Yi than the one that could not commit.
+                let diffs = self.state.diffs.values_mut();
+                diffs.for_each(|diff| diff.commit.older = false);
                 self.state.banner = None;
                 self.park_prompts();
                 self.send_request(
@@ -435,6 +441,7 @@ impl App {
             | RequestKind::Watch(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
+            | RequestKind::Tests(..)
             | RequestKind::Debug(..)
             | RequestKind::History(_)
             | RequestKind::WhoWrote(..)
@@ -442,7 +449,8 @@ impl App {
             | RequestKind::CodeChange(_)
             | RequestKind::Search(..)
             | RequestKind::Edits(_)
-            | RequestKind::SearchFile(..) => {}
+            | RequestKind::SearchFile(..)
+            | RequestKind::Commit(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -585,12 +593,6 @@ impl App {
         }
     }
 
-    fn on_notebook(&self) -> bool {
-        self.state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
-    }
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -706,6 +708,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Search => self.open_search(),
+            Action::Tests => self.open_tests(),
             Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
@@ -833,6 +836,9 @@ impl App {
             if self.on_search() {
                 return self.found_key(outbound, key);
             }
+            if self.on_tests() {
+                return self.tests_key(key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -881,6 +887,7 @@ impl App {
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_search() => self.found_key(outbound, key),
+            Zone::Panes if self.on_tests() => self.tests_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -907,6 +914,7 @@ mod chat;
 mod child_pane;
 mod clock;
 mod code;
+mod commit;
 mod debug;
 mod diffs;
 pub(crate) mod draft;
@@ -933,6 +941,7 @@ mod show;
 pub(crate) mod snap;
 mod suggest;
 mod terminal;
+mod testing;
 mod watch;
 
 pub use debug::FileMarks;

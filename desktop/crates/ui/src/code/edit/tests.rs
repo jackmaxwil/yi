@@ -25,6 +25,7 @@ fn root(win: &Win, over: Over) -> El {
         pane: PaneId(0),
         typed: |_, _, _| {},
         keys: |_, _, _, _| false,
+        test: |_, _, _| {},
         gutter: |_, _, _| {},
         point: |_, _, _, _| {},
         follow: |_, _, _, _| false,

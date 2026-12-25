@@ -257,12 +257,11 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         let content = app.state.panes.get(&pane_rect.id);
         let fills = content.is_some_and(Pane::fills_frame);
         let inner = pane_rect.rect.inner(pane_margin(framed, fills));
-        let diffs = &app.state.diffs;
         let sessions = &app.state.sessions;
         let (title, lines, scroll) = match app.state.panes.get_mut(&pane_rect.id) {
             Some(pane) => {
                 let view = PaneData {
-                    diffs,
+                    diffs: &mut app.state.diffs,
                     notebooks: &app.state.notebooks,
                     sessions,
                     notes: &notes,
@@ -271,8 +270,9 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
+                    benches: &app.tests.benches,
                 };
-                pane_view_content(pane, &view, inner, theme)
+                pane_view_content(pane, view, inner, theme)
             }
             None => ("empty".to_owned(), Vec::new(), None),
         };
@@ -338,6 +338,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     crate::panes::offer_review(app);
     crate::past_view::offer(app);
     crate::search_view::offer(app);
+    crate::tests_view::offer(app);
 
     ViewState {
         sidebar,
@@ -458,7 +459,7 @@ pub(crate) fn label_of(
 }
 
 struct PaneData<'a> {
-    diffs: &'a std::collections::BTreeMap<SessionId, crate::model::SessionDiff>,
+    diffs: &'a mut std::collections::BTreeMap<SessionId, crate::model::SessionDiff>,
     notebooks: &'a std::collections::BTreeMap<SessionId, Vec<crate::model::NbCell>>,
     sessions: &'a std::collections::BTreeMap<SessionId, SessionRow>,
     notes: &'a std::collections::BTreeMap<SessionId, String>,
@@ -467,6 +468,7 @@ struct PaneData<'a> {
     cmd: bool,
     kitty: bool,
     settings: String,
+    benches: &'a std::collections::BTreeMap<SessionId, yi_types::testing::Bench>,
 }
 
 fn review_note(state: &crate::model::ConsoleState, session: &SessionId) -> String {
@@ -496,7 +498,7 @@ pub use crate::panes::{hunk_lines, review_files, review_view};
 
 fn pane_view_content(
     pane: &mut crate::model::Pane,
-    view: &PaneData<'_>,
+    view: PaneData<'_>,
     inner: Rect,
     theme: &Theme,
 ) -> (String, Vec<Line<'static>>, Option<(usize, usize)>) {
@@ -536,8 +538,9 @@ fn pane_view_content(
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
         PaneContent::Editor(editor) => {
-            let session = editor.draft.session.as_ref();
-            let held = session.and_then(|session| view.debugs.get(session));
+            let session = editor.draft.session.clone();
+            editor.sign(session.as_ref().and_then(|id| view.benches.get(id)));
+            let held = session.and_then(|id| view.debugs.get(&id));
             let marks = crate::app::FileMarks::of(held, editor);
             if marks != editor.debug {
                 (editor.debug, editor.drawn) = (marks, None);
@@ -545,6 +548,10 @@ fn pane_view_content(
             crate::editor_view::view(editor, inner, theme, view.cmd)
         }
         PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
+        PaneContent::Tests(tests) => {
+            let bench = view.benches.get(&tests.session);
+            crate::tests_view::view(tests, bench, inner, theme)
+        }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)
@@ -575,21 +582,52 @@ fn pane_view_content(
             ui,
         } => {
             let note = view.notes.get(session).map_or("", String::as_str);
-            let diff = diffs.get(session);
+            let mut diff = diffs.get_mut(session);
             let room = visible / 3;
-            let rev = diff.map_or(0, |diff| diff.rev);
+            let rev = diff.as_ref().map_or(0, |diff| diff.rev);
             let key = (width, room, *scope, note.to_owned(), rev);
-            let review = cached(drawn, key, theme.palette(), || {
-                crate::panes::review_parts(diff, *scope, note, (width, room), theme)
-            });
+            let live = *scope == crate::model::ReviewScope::Uncommitted;
+            let mut commit = diff.as_deref_mut().filter(|_| live);
+            let own;
+            let review = match &mut commit {
+                Some(diff) => {
+                    own = crate::commit::review(diff, note, width, theme);
+                    &own
+                }
+                None => cached(drawn, key, theme.palette(), || {
+                    crate::panes::review_parts(diff.as_deref(), *scope, note, (width, room), theme)
+                }),
+            };
             if let Some(row) = ui.jump.take().and_then(|file| review.heads.get(file)) {
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
-            let rows = visible.saturating_sub(review.head.len());
+            let under = visible.saturating_sub(review.head.len());
+            let mut foot = match &mut diff {
+                Some(diff) if live => crate::commit::foot(&mut diff.commit, width, visible, theme),
+                _ => Vec::new(),
+            };
+            // A short pane keeps the last of these rows, which hold the keys, and half its body.
+            foot.drain(..foot.len().saturating_sub(under / 2));
+            let rows = under.saturating_sub(foot.len());
             let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
             ui.hits = crate::panes::review_hits(review, inner);
+            if live {
+                let head = u16::try_from(review.head.len()).unwrap_or(u16::MAX);
+                let under = Rect {
+                    y: inner.y.saturating_add(head),
+                    height: u16::try_from(rows).unwrap_or(0),
+                    ..inner
+                };
+                let top = scroll.map_or(0, |(_, top)| top);
+                ui.hits.extend(crate::commit::tick_hits(review, top, under));
+            }
             let mut lines = review.head.clone();
             lines.extend(body);
+            if !foot.is_empty() {
+                let filled = visible.saturating_sub(foot.len());
+                lines.resize(filled.max(lines.len()), Line::default());
+                lines.extend(foot);
+            }
             (review.title.clone(), lines, scroll)
         }
         PaneContent::Notebook {

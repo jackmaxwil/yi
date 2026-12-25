@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, LineCap, PointerEvent, ScrollSpec, SelectionChange,
-    Shape, Span, TextHighlight, TextSelection, TextStyle, Tx, col, el, memo, rich, row, text,
+    Shape, Span, TextHighlight, TextSelection, TextStyle, Tx, col, el, icon, memo, rich, row, text,
 };
+use rune_kit::MARKER_LANE_WIDTH;
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
@@ -34,14 +35,16 @@ mod tests;
 
 pub const SCENES: &[Scene] = &[];
 
-/// The gutter's columns (record 4.3, 6.2): problems, breakpoints, line number, change sign. A
-/// number keeps eight points clear of the sign column until it has four digits.
+/// The gutter's columns (record 4.3, 6.2): problems, breakpoints, tests, line number, change
+/// sign. A number keeps eight points clear of the sign column until it has four digits.
 const PROBLEM_W: f32 = 10.0;
 const MARK_W: f32 = 13.0;
 const MARK: f32 = 12.0;
 const NUMBER_W: f32 = 28.0;
 const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
+/// How large a test's sign is drawn.
+const SIGN: f32 = 11.0;
 /// An inline hint's face: a size under the code's (record 6.4.2).
 const HINT_SIZE: f32 = 9.5;
 const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
@@ -53,6 +56,8 @@ pub struct Gutter {
     pub problems: bool,
     /// A column for breakpoints, as a debugger's source has.
     pub marks: bool,
+    /// One for the signs of tests, as wide as the editor's.
+    pub tests: bool,
     /// A column for the `+` and `-` of changed lines.
     pub signs: bool,
 }
@@ -62,6 +67,7 @@ impl Default for Gutter {
         Gutter {
             problems: false,
             marks: false,
+            tests: false,
             signs: true,
         }
     }
@@ -153,6 +159,7 @@ struct Geometry {
     problems_w: f32,
     /// Both columns left of the numbers.
     marks_w: f32,
+    test_x: f32,
     /// The width of the widest line number.
     digits_w: f32,
     /// Where a line's text starts across its row.
@@ -172,12 +179,15 @@ impl Geometry {
         let digits = f32::from(u8::try_from(digits).unwrap_or(u8::MAX));
         let digits_w = (NUMBER_W - NUMBER_PAD).max((digits * adv.code).ceil());
         let problems_w = if gutter.problems { PROBLEM_W } else { 0.0 };
-        let marks_w = problems_w + if gutter.marks { MARK_W } else { 0.0 };
+        let test_x = problems_w + if gutter.marks { MARK_W } else { 0.0 };
+        let tests_w = if gutter.tests { MARKER_LANE_WIDTH } else { 0.0 };
+        let marks_w = test_x + tests_w;
         let sign_w = if gutter.signs { SIGN_W } else { 0.0 };
         Geometry {
             adv,
             problems_w,
             marks_w,
+            test_x,
             digits_w,
             code_x: marks_w + NUMBER_W.max(digits_w + 2.0) + sign_w,
             line_h: face.line_px(),
@@ -486,7 +496,7 @@ impl CodeView {
         }
         line = match marks.gutter {
             Some(mark) => line.child(
-                rune::icon(mark.icon(), MARK)
+                icon(mark.icon(), MARK)
                     .key(format!("{key}.breakpoint"))
                     .label(mark.label())
                     .absolute(
@@ -497,6 +507,22 @@ impl CodeView {
             ),
             None => line,
         };
+        if let Some(sign) = marks.test {
+            let hear = self.hear.clone();
+            let press = row()
+                .key(format!("{key}.test"))
+                .role("button")
+                .label(sign.label())
+                .absolute(g.test_x, 0.0)
+                .size((g.marks_w - g.test_x).max(SIGN), g.line_h)
+                .center()
+                .cursor(Cursor::Pointer)
+                .child(icon(sign.icon(), SIGN).color(l.tone(sign.tone())))
+                .on_press(move |win: &mut Win, tx: &mut Tx| {
+                    hear(win, CodeEvent::TestPress(no), tx);
+                });
+            line = line.child(press);
+        }
         let tones = marks.squiggles.iter().map(|(_, tone)| *tone);
         let worst = tones.max_by_key(|tone| grave(*tone));
         line = match worst.filter(|_| self.gutter.problems) {

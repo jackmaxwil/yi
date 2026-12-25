@@ -1,15 +1,15 @@
 ---
 issue: Closes #3210
-growth: +5339 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
-raise: crate acp +26
+growth: +5352 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate acp +35
 raise: crate lsp +108
 raise: crate cli +7
 raise: crate console +1840
-raise: crate runtime +1654
+raise: crate runtime +1651
 raise: crate tools +21
 raise: crate types +1784
-raise: comments +325
-raise: tests +3730
+raise: comments +327
+raise: tests +3758
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -66,10 +66,11 @@ set of the search and replace change: every file, or none if one of them changed
 clash still to settle. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
 "Saved". While a file's clashes or its timeline stand where its text was, these commands say so
 instead of changing words nobody sees. A server hears of every file Yi writes itself: a replace and
-its undo, main brought into a chat's copy, and that copy merged into the project.
+its undo, main brought into a chat's copy, that copy merged into the project, a piece put back, and
+what the hooks of a commit wrote.
 
-A line with a problem has a mark in the margin, in a place of its own beside the breakpoint's, so
-neither covers the number.
+A line with a problem has a mark in the margin, in a place of its own beside the breakpoint's and
+the test's, so none covers the number.
 
 No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
 and may write only its own cache, and the settings that run build scripts, plugins or a project's

@@ -44,23 +44,24 @@ pub use exec::{SkippedExecTool, discover_exec_tools};
 pub use grep::{GrepTool, line_matcher};
 pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOutcome};
 pub use ipython::{cell_output, shell_cell};
-pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
-pub use objects::{Object, repo_objects};
+pub use jobs::{JobId, JobReport, LiveOutput, MAX_TIMEOUT_SECS, Run, run_or_background};
+pub use objects::{Object, objects as repo_objects};
 pub use orient::{
     GUIDE as GET_CONTEXT_GUIDE, GetContextTool, RoutedGetContextTool, SemanticNeighborhood,
     SemanticProvider, defined_name, schema as get_context_schema,
 };
 pub use process::{
-    CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, group_signal,
-    host_command, keyless_command, quoted, run_captured, run_captured_until, run_locked,
-    spill_path,
+    BEGAN, CommandCapture, HostRefused, OUTPUT_CAP, Program, command, cwds_of, edit_file, git_root,
+    group_signal, host_command, keyless_command, person_git, quoted, run_captured,
+    run_captured_until, run_locked, run_told, spill_path,
 };
 pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
-    Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
-    nested_sandbox_note, read_walk_row, refusal_rows, reseal, sandbox_refusal, set_wrapper,
-    verify_seal, walk_row, writes_sealed,
+    HOST_NOTES, PutBack, Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note,
+    host_adds, host_changes, host_writes, kernel_cell_note, nested_sandbox_note, put_back_words,
+    read_walk_row, refusal_rows, reseal, restore_sealed, restored_since, sandbox_refusal,
+    set_wrapper, verify_seal, walk_row, writes_sealed,
 };
 pub use spawn::{FirstUse, Spawn, SpawnFn, SpawnRefused, forget_first_use, register_first_use};
 pub use spill::private_dir;

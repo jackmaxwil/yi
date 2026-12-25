@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.069" timestamp="2026-12-25T02:44:12.013519-08:00" hostname="host"><testcase classname="tests.test_prints" name="test_prints" file="tests/test_prints.py" line="0" time="0.000"><failure message="assert 0">def test_prints():
+        print("tests/test_prints.py::test_other FAILED [ 50%]")
+        print("tests/test_calc.py::test_adds FAILED [ 50%]")
+&gt;       assert 0
+E       assert 0
+
+tests/test_prints.py:4: AssertionError</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+tests/test_prints.py::test_other FAILED [ 50%]
+tests/test_calc.py::test_adds FAILED [ 50%]
+
+</system-out><system-err>--------------------------------- Captured Err ---------------------------------
+
+</system-err></testcase><testcase classname="tests.test_prints" name="test_other" file="tests/test_prints.py" line="6" time="0.000" /></testsuite></testsuites>

@@ -102,7 +102,7 @@ impl Desk {
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
             for ask in &asked {
                 if let Effect::Wire(request) = ask
-                    && !request.line.contains("_yi/debug")
+                    && request.line.contains(r#""method":"_yi/draft""#)
                 {
                     let did = request.line.split_once(r#""do":""#);
                     let did = did.and_then(|(_, did)| did.split_once('"'));

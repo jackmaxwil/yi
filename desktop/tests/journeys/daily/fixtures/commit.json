@@ -1,0 +1,86 @@
+{
+ "about": "A file changed by hand is ticked in Changes, and a message typed there commits it.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 12.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 14.5,
+     "type": "tap",
+     "key": "code-7.L1"
+    },
+    {
+     "t": 15,
+     "type": "type",
+     "text": " 日本 mine"
+    },
+    {
+     "t": 16.5,
+     "type": "tap",
+     "key": "code-7.save"
+    },
+    {
+     "t": 18,
+     "type": "key",
+     "name": "k",
+     "cmd": true
+    },
+    {
+     "t": 18.8,
+     "type": "type",
+     "text": "show changes"
+    },
+    {
+     "t": 19.6,
+     "type": "key",
+     "name": "Enter"
+    },
+    {
+     "t": 30,
+     "type": "tap",
+     "key": "changes-2.foot.message"
+    },
+    {
+     "t": 30.5,
+     "type": "type",
+     "text": "Keep 日本 in the readme"
+    },
+    {
+     "t": 31.5,
+     "type": "key",
+     "name": "Enter",
+     "cmd": true
+    },
+    {
+     "t": 57,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Committed "
+    ],
+    "holds": {
+     "README": "seed 日本 mine\n"
+    },
+    "subject": "Keep 日本 in the readme"
+   }
+  }
+ ]
+}

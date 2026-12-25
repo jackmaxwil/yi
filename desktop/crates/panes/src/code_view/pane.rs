@@ -15,6 +15,7 @@ use yd_core::ids::{PaneId, RowId, TabId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::Mark;
 use yd_core::reduce::drafts::Draft;
 use yd_core::row::{Row, Rows, Value};
 use yd_core::tokens::Tokens;
@@ -25,6 +26,7 @@ use yd_ui::code::marks::{Marks, Tint};
 use yd_ui::code::pointer::CodeEvent;
 use yd_ui::code::rows::{InView, Lines, line_of, thing};
 use yd_ui::code::view::{CodeView, Gutter};
+use yd_ui::kit::signs::Sign;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
 use yd_ui::theme::look::{CODE_LINE, META, colour, white};
@@ -34,6 +36,7 @@ use yd_ui::win::{Hub, Win, ask, dispatch};
 use super::{bars, edit, help, past, refs, settle};
 use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
+use crate::testing::signs;
 use yd_ui::states::status::Status;
 
 use super::states::WORDS;
@@ -326,12 +329,21 @@ struct Open {
     key: String,
     path: String,
     doc: Arc<Doc>,
+    /// The tests that begin in it, whose signs a press runs.
+    tests: Vec<(LineNo, String)>,
 }
 
 /// What the surface told this pane: the references panel hears it first, then the language
 /// server's marks. The view draws nothing from the selection, so hearing of it runs no view.
 fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
     if refs::heard(win, tx, open.pane, event) {
+        return;
+    }
+    if let CodeEvent::TestPress(line) = event {
+        let test = open.tests.iter().find(|(at, _)| *at == line);
+        if let Some((_, name)) = test {
+            signs::press(win, open.pane, name);
+        }
         return;
     }
     let file = marks::File {
@@ -356,6 +368,7 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
         | CodeEvent::HoverEnd(_)
         | CodeEvent::Press(_)
         | CodeEvent::CommandPress(_)
+        | CodeEvent::TestPress(_)
         | CodeEvent::SecondaryPress { .. } => {}
     }
 }
@@ -404,28 +417,43 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
     let loaded = shown.loaded.as_ref()?;
     let viewer = pane.state::<Viewer>();
     let id = pane.pane;
+    let blank = edit::Editor::default();
+    let editor = pane.state::<edit::Editor>().unwrap_or(&blank);
+    let read = signs::Text::Disk(loaded.doc.rev());
+    let tests = signs::marks(pane.hub, id, &editor.signs, read, loaded.doc.text());
+    let line = |test: &Mark| LineNo::from_index(test.found.line.saturating_sub(1));
+    let mut marked = shown.marks(pane.hub, id, viewer);
+    if !tests.is_empty() {
+        let sign =
+            |marks: Marks, test: &Mark| marks.test(line(test), Sign::of(&test.state, test.old));
+        marked = Rc::new(tests.iter().fold((*marked).clone(), sign));
+    }
     let open = Open {
         pane: id,
         id: shown.id.clone(),
         key: key.to_owned(),
         path: shown.path.to_owned(),
         doc: loaded.doc.clone(),
+        tests: tests
+            .iter()
+            .map(|test| (line(test), test.found.name.clone()))
+            .collect(),
     };
     let fix = marks::bar_line(pane.hub, &open.path);
     let (shown_path, shown_doc) = (open.path.clone(), open.doc.clone());
     let (bar_key, file) = (open.key.clone(), open.path.clone());
-    let marks = shown.marks(pane.hub, id, viewer);
-    let needs = marks.gutters();
+    let needs = marked.gutters();
     let view = CodeView::new(
         key,
         pane.tokens(),
         loaded.doc.clone(),
         loaded.colours.clone(),
     )
-    .marks(marks)
+    .marks(marked)
     .gutter(Gutter {
         problems: needs.problems || help::view::served(pane.hub, id),
         marks: needs.marks || edit::marked(pane.hub, id, shown.path, wide).is_some(),
+        tests: !tests.is_empty(),
         ..needs
     })
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
@@ -544,6 +572,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .child(body)
         .children(bars::keys(pane, &key))
         .children(edit::opened(pane.hub, pane.pane, &key))
+        .children(signs::asked(pane, &key))
         .children(debugger::look(pane.hub, pane.pane, &key))
         .children(asked)
         .children(marks::card(pane.hub, cx, &key))

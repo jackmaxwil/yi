@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::hostgit::adds;
 use super::{
     ClaimBase, Head, LIST_BUDGET, LaneError, Pool, STATUS, Sha, SlotIndex, git, git_capture, head,
 };
@@ -462,6 +463,7 @@ impl Pool {
             }
             drop(guard);
         }
+        adds(self.home(), &self.repo, &self.slot_path(slot));
         git(&self.repo, add).map(|_| ())
     }
 }

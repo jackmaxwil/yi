@@ -125,7 +125,7 @@ impl Timeline {
             ids.flat_map(|id| names.iter().map(move |name| at(id, name)))
         });
         let asked: Vec<String> = asked.collect();
-        let held = yi_tools::repo_objects(&self.top, &asked, false).unwrap_or_else(|why| {
+        let held = crate::lane::hostgit::objects(&self.top, &asked, false).unwrap_or_else(|why| {
             notes.push(format!(
                 "[… no merge listed: {why}; `git log --follow --merges -- {name}` on the host lists them]"
             ));
