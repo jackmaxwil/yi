@@ -37,5 +37,6 @@ pub enum RequestKind {
     Handoff,
     /// The editor, by its draft's id: its tab may have moved since the ask.
     Draft(u64),
-    Debug(SessionId),
+    /// Whether it asks how the debugger stands, or something of it.
+    Debug(SessionId, bool),
 }

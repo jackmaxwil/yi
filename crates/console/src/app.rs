@@ -68,7 +68,7 @@ pub struct App {
     pub(crate) version: String,
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
-    pub(crate) debugs: std::collections::BTreeMap<SessionId, crate::debugger::Held>,
+    pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -239,6 +239,8 @@ impl App {
             .pending
             .iter()
             .filter(|(_, pending)| pending.deadline <= now)
+            // A debugger's answer is taken however late it comes: a look is only asked again.
+            .filter(|(_, pending)| !matches!(pending.kind, RequestKind::Debug(..)))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -264,7 +266,8 @@ impl App {
         self.close_idle_notebooks(now);
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
-        self.pump_debug(outbound);
+        let wall = Duration::from_micros(yi_types::trace::now_us());
+        self.pump_debug(outbound, wall);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -487,7 +490,7 @@ impl App {
             | RequestKind::Watch(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
-            | RequestKind::Debug(_) => {}
+            | RequestKind::Debug(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {

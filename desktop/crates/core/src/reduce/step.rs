@@ -296,9 +296,10 @@ impl Wire {
 
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
-        let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
-        });
+        // A debugger's answer is taken however late it comes: a look is only asked again.
+        let waits = |asked: &Asked| matches!(asked, Asked::Prompt { .. } | Asked::Debug { .. });
+        let silent =
+            (self.pending.iter()).filter(|(_, pending)| late(pending.at) && !waits(&pending.asked));
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
             self.settle(&id, Err(Refusal::TimedOut), at, out);
@@ -483,7 +484,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
-            Asked::Debug(thread) => self.debugged(&thread, Ok(result)),
+            Asked::Debug { thread, look } => self.debugged(&thread, look, Ok(result)),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -508,7 +509,9 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
-            (Asked::Debug(thread), _) => return self.debugged(thread, Err(&why)),
+            (Asked::Debug { thread, look }, _) => {
+                return self.debugged(thread, *look, Err(&why));
+            }
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

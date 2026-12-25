@@ -5,7 +5,7 @@ use yd_core::command::run::shown_path;
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{Breakpoint, Debug, DebugAsk, quoted, started};
+use yd_core::reduce::debug::{DebugAsk, DebugField, DebugHeld, quoted};
 use yd_ui::a11y;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
@@ -19,19 +19,13 @@ pub const EVAL: &str = "eval";
 pub const WATCH: &str = "watch";
 pub const MARK: &str = "mark";
 
-/// What a breakpoint's field holds: when it stops, or what it prints as the program runs on.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Marking {
-    pub on: Breakpoint,
-    pub print: bool,
-}
-
 /// What the fields of a pane are for now.
 #[derive(Default)]
 pub struct Typing {
     /// The watch the field changes; none while it adds one.
     pub watch: Option<u64>,
-    pub mark: Option<Marking>,
+    /// What the breakpoint's field changes, the breakpoint with it.
+    pub mark: Option<DebugField>,
     /// Why the line to run could not be read.
     pub said: Option<String>,
 }
@@ -43,7 +37,7 @@ pub fn with<R>(win: &Win, pane: PaneId, change: impl FnOnce(&mut Typing) -> R) -
 }
 
 /// The chat `pane` belongs to, and its debugger once it is known.
-pub fn debugger(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&Debug>)> {
+pub fn debugger(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&DebugHeld>)> {
     let thread = &shown::of_pane(hub, pane)?.id;
     Some((thread, hub.model.wire.debugs.get(thread)))
 }
@@ -86,39 +80,24 @@ pub fn key(pane: PaneId, name: &str) -> String {
 
 /// Asks for what is typed in field `name`. Every field but the line to run is then empty.
 pub fn submit(win: &mut Win, pane: PaneId, name: &'static str) {
-    let text = field(win, pane, name).text.trim().to_owned();
-    let some = (!text.is_empty()).then(|| text.clone());
-    let asked = match name {
-        START => {
-            let read = started(&text);
-            let said = read.as_ref().err().cloned();
-            with(win, pane, |typing| typing.said = said);
-            read.ok()
-        }
-        EVAL => some.map(|text| DebugAsk::Eval { text }),
-        WATCH => match (
-            with(win, pane, |typing| typing.watch.take()).flatten(),
-            some,
-        ) {
-            (Some(n), None) => Some(DebugAsk::Unwatch { n }),
-            (n, some) => some.map(|expression| DebugAsk::Watch { expression, n }),
-        },
-        _ => with(win, pane, |typing| typing.mark.take())
-            .flatten()
-            .map(|Marking { on, print }| {
-                DebugAsk::Break(match print {
-                    true => Breakpoint { log: some, ..on },
-                    false => Breakpoint {
-                        condition: some,
-                        ..on
-                    },
-                })
-            }),
+    let asked = {
+        let of = with(win, pane, |typing| match name {
+            START => Some(DebugField::Start),
+            EVAL => Some(DebugField::Eval),
+            WATCH => Some(DebugField::Watch(typing.watch.take())),
+            _ => typing.mark.take(),
+        });
+        let text = field(win, pane, name).text.clone();
+        of.flatten().map(|of| of.ask(&text))
     };
-    if name != START {
+    if name == START {
+        let said = asked.as_ref().and_then(|asked| asked.as_ref().err());
+        let said = said.cloned();
+        with(win, pane, |typing| typing.said = said);
+    } else {
         field(win, pane, name).clear();
     }
-    if let Some(asked) = asked {
+    if let Some(Ok(Some(asked))) = asked {
         ask(win, pane, asked);
     }
 }

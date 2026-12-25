@@ -3,7 +3,7 @@ use std::error::Error;
 
 use yi_types::debug::{
     AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugLine, DebugRole, DebugState,
-    DebugView, MAX_LINES, PAGE, follow, more, started, toggled,
+    DebugView, MAX_LINES, PAGE, more, started, toggled,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -109,22 +109,6 @@ fn a_line_a_person_types_is_the_launch_it_reads_as() -> TestResult {
         assert_eq!(DebugLaunch::typed(typed).err().as_deref(), Some(why));
     }
     Ok(())
-}
-
-#[test]
-fn a_breakpoints_line_follows_its_text() {
-    let was = "a\né\nb\nb\nc";
-    for (now, from, to) in [
-        ("new\na\né\nb\nb\nc", 2, 3),
-        ("é\nb\nb\nc", 2, 1),
-        ("a\né\nb\nb\nc\nd", 5, 5),
-        ("a\né changed\nb\nb\nc", 2, 2),
-        ("a\nc", 3, 2),
-        ("", 4, 1),
-        (was, 9, 9),
-    ] {
-        assert_eq!(follow(was, now, from), to, "{now:?} from {from}");
-    }
 }
 
 #[test]

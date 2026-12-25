@@ -1,83 +1,82 @@
-//! What the model reads at `debug://`: the paused program as text. Nothing here asks the debugger
-//! for more than a variable's children, so nothing the model does runs, steps or changes it.
+//! What the model reads at `debug://`: what a person's debugger shows, as text. It asks the program
+//! for nothing: a variable nobody opened is not opened here, since reading one can run its code.
 
-use yi_types::debug::{DebugAsk, DebugState, DebugStatus, DebugView, more};
+use yi_types::debug::{DebugAsk, DebugState, DebugStatus, DebugVariable, DebugView, more};
 
 use super::Debug;
 
-/// The longest a page waits for the debugger to finish answering for a stop.
-const SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Lines of the program's output a page ends with.
-const TAIL: usize = 50;
+/// What brings a list's next page, which only a person does.
+const NEXT: &str = "the user can bring more in the debugger of their app";
 
 impl Debug {
-    fn settled(&self) -> Result<DebugView, String> {
-        let until = std::time::Instant::now().checked_add(SETTLE);
-        loop {
-            let mut view = DebugView::default();
-            view.take(self.ask(DebugAsk::Look)?);
-            let waits =
-                view.state.loading && until.is_some_and(|until| std::time::Instant::now() < until);
-            if !waits {
-                return Ok(view);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-
-    /// The whole debugger, or with `id` one variable and its children. `more/frames` and
-    /// `more/variables` bring the next page of a cut list first, and `more/output` every line kept.
+    /// The whole debugger, or with `id` one variable and what a person opened under it.
     pub fn page(&self, id: &str) -> Result<String, String> {
-        match id {
-            "more/frames" => _ = self.ask(DebugAsk::Frames)?,
-            "more/variables" => _ = self.ask(DebugAsk::Expand { id: String::new() })?,
-            _ => {}
-        }
-        let view = self.settled()?;
-        if matches!(id, "" | "more/frames" | "more/variables" | "more/output") {
-            return Ok(whole(&view, id == "more/output"));
-        }
-        let find = |view: &DebugView| view.state.variables.iter().find(|v| v.id == id).cloned();
-        let gone =
-            || format!("no variable {id} in the paused frame; read debug:// for those it has");
-        let held = find(&view).ok_or_else(gone)?;
-        let shows = |view: &DebugView| {
-            let under = |v: &&yi_types::debug::DebugVariable| v.parent.as_deref() == Some(id);
-            view.state.variables.iter().filter(under).count()
+        let mut view = DebugView::default();
+        view.take(self.ask(DebugAsk::Look)?);
+        let text = if id.is_empty() {
+            whole(&view)
+        } else {
+            let held = &view.state.variables;
+            let under = format!("{id}.");
+            let under = held
+                .iter()
+                .filter(|v| v.id == id || v.id.starts_with(&under));
+            let under: Vec<_> = under.cloned().collect();
+            if !under.iter().any(|v| v.id == id) {
+                return Err(format!(
+                    "no variable {id} in the paused frame; read debug:// for those it has"
+                ));
+            }
+            variables(&under).join("\n")
         };
-        let mut view = view;
-        if held.expandable && (shows(&view) == 0 || held.total.is_some()) {
-            self.ask(DebugAsk::Expand { id: id.to_owned() })?;
-            view = self.settled()?;
-        }
-        let held = find(&view).ok_or_else(gone)?;
-        let under: Vec<_> = (view.state.variables.iter())
-            .filter(|v| v.id == id || v.id.starts_with(&format!("{id}.")))
-            .cloned()
-            .collect();
-        let mut rows = vec![variables(&under)];
-        let next = format!("read debug://{id} again for the next");
-        rows.extend(more(shows(&view), held.total, "children", &next));
-        Ok(rows.join("\n"))
+        let mut redactor =
+            yi_tools::Redactor::new().ok_or("not shown: what hides its secrets could not build")?;
+        let mut clean = Vec::new();
+        redactor.push(text.as_bytes(), &mut clean);
+        redactor.finish(&mut clean);
+        let clean = String::from_utf8_lossy(&clean).into_owned();
+        // A value hidden for its name's sake may stand alone in the output, where it has none.
+        let named = view.state.variables.iter().map(|v| (&v.id, &v.value));
+        let named = named.chain(view.state.watches.iter().map(|w| (&w.expression, &w.value)));
+        Ok(named.fold(clean, |clean, (name, value)| {
+            let hidden = text.contains(&format!("{name} = {value}"))
+                && !clean.contains(&format!("{name} = {value}"));
+            match hidden {
+                true => clean.replace(value.as_str(), "[redacted]"),
+                false => clean,
+            }
+        }))
     }
 }
 
-fn variables(held: &[yi_types::debug::DebugVariable]) -> String {
-    let rows = held.iter().map(|v| {
+/// A row for each variable, and one for what nobody has read of them yet.
+fn variables(held: &[DebugVariable]) -> Vec<String> {
+    let shown = |id: &str| {
+        let under = held.iter().filter(|v| v.parent.as_deref() == Some(id));
+        under.count()
+    };
+    let (mut rows, mut cut, mut closed) = (Vec::new(), Vec::new(), 0_usize);
+    for v in held {
         let kind = match v.kind.as_str() {
             "" => String::new(),
-            kind => format!(": {kind}"),
+            kind => format!(" ({kind})"),
         };
-        let was = v
-            .was
-            .as_ref()
-            .map(|was| format!(" (was {was})"))
-            .unwrap_or_default();
-        let opens = if v.expandable { " …" } else { "" };
-        format!("{}{kind} = {}{was}{opens}", v.id, v.value)
-    });
-    rows.collect::<Vec<_>>().join("\n")
+        let shut = v.expandable && shown(&v.id) == 0;
+        closed = closed.saturating_add(usize::from(shut));
+        let opens = if shut { " …" } else { "" };
+        // The value right after the name, which is how a secret is known by its name.
+        rows.push(format!("{} = {}{kind}{opens}", v.id, v.value));
+        let children = format!("children of {}", v.id);
+        cut.extend(more(shown(&v.id), v.total, &children, NEXT));
+    }
+    rows.extend(cut);
+    if closed > 0 {
+        rows.push(format!(
+            "[… {closed} of {} variables end in … and are closed; the user can open one in the debugger of their app]",
+            held.len()
+        ));
+    }
+    rows
 }
 
 fn heading(state: &DebugState) -> String {
@@ -91,9 +90,12 @@ fn heading(state: &DebugState) -> String {
     words.join(" · ")
 }
 
-fn whole(view: &DebugView, output: bool) -> String {
+fn whole(view: &DebugView) -> String {
     let state = &view.state;
     let mut rows = vec![heading(state)];
+    if state.loading {
+        rows.push("[… the debugger is still reading this stop; read debug:// again]".to_owned());
+    }
     if state.threads.len() > 1 {
         rows.push("\nthreads".to_owned());
         rows.extend(state.threads.iter().map(|thread| {
@@ -104,6 +106,8 @@ fn whole(view: &DebugView, output: bool) -> String {
             };
             format!("{}{shown}", thread.name)
         }));
+        let total = state.threads_total;
+        rows.extend(more(state.threads.len(), total, "threads", NEXT));
     }
     if state.status == DebugStatus::Paused {
         rows.push("\nframes".to_owned());
@@ -115,19 +119,15 @@ fn whole(view: &DebugView, output: bool) -> String {
                 .map_or_else(String::new, |path| format!(" {path}:{}", frame.line));
             format!("#{n} {}{at}{shown}", frame.name)
         }));
-        let next = "read debug://more/frames for the next";
-        rows.extend(more(state.frames.len(), state.frames_total, "frames", next));
-        rows.push(
-            "\nvariables (read debug://NAME for the children of one that ends in …)".to_owned(),
-        );
-        rows.push(variables(&state.variables));
+        rows.extend(more(state.frames.len(), state.frames_total, "frames", NEXT));
+        rows.push("\nvariables".to_owned());
+        rows.extend(variables(&state.variables));
         let own = state
             .variables
             .iter()
             .filter(|v| v.parent.is_none())
             .count();
-        let next = "read debug://more/variables for the next";
-        rows.extend(more(own, state.variables_total, "variables", next));
+        rows.extend(more(own, state.variables_total, "variables", NEXT));
     }
     if !state.watches.is_empty() {
         rows.push("\nwatches".to_owned());
@@ -152,15 +152,8 @@ fn whole(view: &DebugView, output: bool) -> String {
     }
     if view.lines().len() > 0 {
         rows.push("\noutput".to_owned());
-        let kept = view.lines().len();
-        let skip = if output { 0 } else { kept.saturating_sub(TAIL) };
-        match skip {
-            0 => rows.extend(view.cut()),
-            _ => rows.push(format!(
-                "[… newest {TAIL} of {kept} lines (TAIL {TAIL}); read debug://more/output for every line kept]"
-            )),
-        }
-        rows.extend(view.lines().skip(skip).map(|line| line.text.clone()));
+        rows.extend(view.cut());
+        rows.extend(view.lines().map(|line| line.text.clone()));
     }
     rows.join("\n")
 }

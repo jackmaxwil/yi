@@ -5,7 +5,7 @@ use rune::{Cursor, El, TextCase, TextStyle, Tx, col, el, row, text};
 use yd_core::feed::Table;
 use yd_core::list::ListDesc;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{DebugAsk, DebugView, more};
+use yd_core::reduce::debug::{DebugAsk, DebugField, DebugView, more, more_threads};
 use yd_core::row::Rows;
 use yd_ui::list::state::Lists;
 use yd_ui::list::view::part;
@@ -18,7 +18,7 @@ use crate::debugger::desc::{
     BREAKPOINTS, BREAKPOINTS_PART, STACK, STACK_PART, THREADS, THREADS_PART, VARIABLES,
     VARIABLES_PART, WATCH_PART, WATCHES,
 };
-use crate::debugger::fields::{self, MARK, Marking, Typing, WATCH, input};
+use crate::debugger::fields::{self, MARK, Typing, WATCH, input};
 use crate::debugger::rows;
 
 pub const WIDTH: f32 = 252.0;
@@ -113,13 +113,14 @@ fn field(pane: &PaneCx<'_>, name: &str) -> Option<El> {
         }
         WATCH_PART => Some(typed(pane, WATCH, "Add a watch", "Watch an expression")),
         BREAKPOINTS_PART => {
-            let Marking { on, print } = typing?.mark.as_ref()?;
-            let (label, hint) = match print {
-                true => (
+            let (on, label, hint) = match typing?.mark.as_ref()? {
+                DebugField::Print(on) => (
+                    on,
                     "What to print",
                     "Prints this and runs on; {name} is its value",
                 ),
-                false => ("When to stop", "Stops only when this is true"),
+                DebugField::Condition(on) => (on, "When to stop", "Stops only when this is true"),
+                _ => return None,
             };
             let line = format!("{label}, line {}", on.line);
             Some(typed(pane, MARK, &line, hint))
@@ -128,12 +129,12 @@ fn field(pane: &PaneCx<'_>, name: &str) -> Option<El> {
     }
 }
 
-/// The `[…]` rows of the list `name`, each with what a press on it asks.
-fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
+/// The `[…]` rows of the list `name`, each with what a press on it asks, when more can come.
+fn cuts(view: &DebugView, name: &str) -> Vec<(String, Option<DebugAsk>)> {
     let state = &view.state;
     match name {
         STACK_PART => more(state.frames.len(), state.frames_total, "frames", NEXT)
-            .map(|said| (said, DebugAsk::Frames))
+            .map(|said| (said, Some(DebugAsk::Frames)))
             .into_iter()
             .collect(),
         VARIABLES_PART => rows::cuts(state)
@@ -144,25 +145,30 @@ fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
                     of => format!("values of {of}"),
                 };
                 let said = more(shown, total, &noun, NEXT)?;
-                Some((said, DebugAsk::Expand { id }))
+                Some((said, Some(DebugAsk::Expand { id })))
             })
+            .collect(),
+        THREADS_PART => more_threads(state)
+            .map(|said| (said, None))
+            .into_iter()
             .collect(),
         _ => Vec::new(),
     }
 }
 
-fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, DebugAsk)) -> El {
+fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, Option<DebugAsk>)) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let said = text(said).font(LABEL).color(colour(tokens.need)).wrap();
-    row()
+    let line = row()
         .key(format!("{key}.cut.{n}"))
         .w_full()
         .min_h(HIT.of(tokens).max(tokens.row))
         .px(tokens.gutter)
         .center_y()
-        .cursor(Cursor::Pointer)
+        .child(said.grow(1.0).min_w(0.0));
+    let Some(ask) = ask else { return line };
+    line.cursor(Cursor::Pointer)
         .on_press(move |win: &mut Win, _: &mut Tx| fields::ask(win, id, ask.clone()))
-        .child(said.grow(1.0).min_w(0.0))
 }
 
 fn section(
@@ -233,10 +239,23 @@ fn section(
     })
 }
 
+/// The lists where the pane scrolls as one: a value comes before what leads to it.
+const WHOLE: [&str; 5] = [
+    VARIABLES_PART,
+    STACK_PART,
+    WATCH_PART,
+    BREAKPOINTS_PART,
+    THREADS_PART,
+];
+
 /// The panel beside the source, or `whole` under it, where the pane scrolls as one.
 pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView, whole: bool) -> El {
     let tokens = pane.tokens();
-    let sections = SECTIONS.iter();
+    let mut sections: Vec<&Section> = SECTIONS.iter().collect();
+    if whole {
+        sections.sort_by_key(|at| WHOLE.iter().position(|name| *name == at.name));
+    }
+    let sections = sections.into_iter();
     let sections = sections.filter_map(|at| section(pane, key, view, at, whole));
     let dot = el().size(7.0, 7.0).radius(3.5).fill(colour(tokens.accent));
     let rule = text(RULE).font(META).color(colour(tokens.faint)).truncate();

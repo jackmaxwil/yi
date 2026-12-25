@@ -26,8 +26,8 @@ impl App {
             self.draft_answered(*id, reply);
             return true;
         }
-        if let RequestKind::Debug(session) = kind {
-            self.debug_answered(session, reply);
+        if let RequestKind::Debug(session, look) = kind {
+            self.debug_answered(session, *look, reply);
             return true;
         }
         if let RequestKind::Rewrite(session, ask) = kind {

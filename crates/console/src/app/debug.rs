@@ -1,23 +1,25 @@
 //! The debugger over the wire: whose is asked and when, what the answers and notices reach, and
 //! the keys and presses of its pane and of a file's line numbers.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Direction;
 use serde_json::Value;
 use yi_types::debug::{
-    AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugParams, DebugStatus, started, toggled,
+    AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugField, DebugHeld, DebugParams,
+    DebugStatus, toggled,
 };
 
 use super::{App, Outbound, RequestKind};
-use crate::debugger::{At, Debugger, Field, Held, Press, control, function_key};
+use crate::debugger::{At, Debugger, Press, chord, control, function_key};
 use crate::keys::Action;
 use crate::layout::PaneId;
 use crate::model::{Editor, PaneContent, SessionId};
 
 impl App {
     fn ask_debug(&mut self, outbound: &Outbound, session: &SessionId, ask: DebugAsk) {
+        let look = ask == DebugAsk::Look;
         let held = self.debugs.entry(session.clone()).or_default();
-        if let Some(why) = held.refused.clone().filter(|_| ask != DebugAsk::Look) {
+        if let (true, Some(why)) = (held.older && !look, held.refused.clone()) {
             return self.note(&why);
         }
         let params = DebugParams {
@@ -25,7 +27,7 @@ impl App {
             ask,
         };
         let params = serde_json::to_value(params).unwrap_or_default();
-        let kind = RequestKind::Debug(session.clone());
+        let kind = RequestKind::Debug(session.clone(), look);
         self.send_request(outbound, kind, DEBUG_METHOD, params);
     }
 
@@ -34,13 +36,14 @@ impl App {
     pub(super) fn look_debug(&mut self, session: Option<&SessionId>) {
         for (id, held) in &mut self.debugs {
             if session.is_none_or(|session| session == id) {
-                (held.looked, held.refused) = (false, None);
+                held.forget();
             }
         }
     }
 
-    /// Each session whose debugger a pane or a file's line numbers show is asked once.
-    pub(super) fn pump_debug(&mut self, outbound: &Outbound) {
+    /// Each session whose debugger a pane or a file's line numbers show is asked how it stands,
+    /// and again a while later when no answer came.
+    pub(super) fn pump_debug(&mut self, outbound: &Outbound, now: std::time::Duration) {
         if !self.connected() {
             return;
         }
@@ -53,30 +56,37 @@ impl App {
             }
         }
         for session in shown {
-            let held = self.debugs.entry(session.clone()).or_default();
-            if !std::mem::replace(&mut held.looked, true) {
+            if self.debugs.entry(session.clone()).or_default().look(now) {
                 self.ask_debug(outbound, &session, DebugAsk::Look);
             }
         }
     }
 
-    pub(super) fn debug_answered(&mut self, session: &SessionId, reply: &Value) {
+    pub(super) fn debug_answered(&mut self, session: &SessionId, look: bool, reply: &Value) {
         self.dirty = true;
-        if let Some(error) = reply.get("error") {
-            let why = error.get("message").and_then(Value::as_str);
-            let why = why.unwrap_or("the debugger did not answer").to_owned();
-            if error.get("code").and_then(Value::as_i64) == Some(-32601) {
-                let fix = &self.update_daemon;
-                let why = format!("this Yi is too old to debug · run `{fix}`, then start it again");
-                self.debugs.entry(session.clone()).or_default().refused = Some(why);
-                return;
+        let held = self.debugs.entry(session.clone()).or_default();
+        let code = reply.pointer("/error/code").and_then(Value::as_i64);
+        held.older = code == Some(-32601);
+        let result = reply.get("result").cloned();
+        let read = result.map(serde_json::from_value::<AcpDebugChanged>);
+        let why = match read {
+            Some(Ok(changed)) => {
+                held.answered(look, changed);
+                return self.show_stop(session);
             }
-            return self.note(&why);
-        }
-        let result = reply.get("result").cloned().unwrap_or_default();
-        match serde_json::from_value::<AcpDebugChanged>(result) {
-            Ok(changed) => self.debug_changed(session, changed),
-            Err(error) => self.note(&format!("{DEBUG_METHOD}: {error}")),
+            Some(Err(error)) => format!("{DEBUG_METHOD}: {error}"),
+            None if held.older => {
+                let fix = &self.update_daemon;
+                format!("this Yi is too old to debug · run `{fix}`, then start it again")
+            }
+            None => {
+                let why = reply.pointer("/error/message").and_then(Value::as_str);
+                why.unwrap_or("the debugger did not answer").to_owned()
+            }
+        };
+        held.refused = Some(why.clone());
+        if !look {
+            self.note(&why);
         }
     }
 
@@ -201,32 +211,16 @@ impl App {
             _ => return false,
         };
         if self.open_debugger() && !line.is_empty() {
-            self.send_field(outbound, Field::Start, line);
+            self.send_field(outbound, DebugField::Start, line);
         }
         true
     }
 
-    fn send_field(&mut self, outbound: &Outbound, field: Field, typed: &str) {
-        let text = typed.trim().to_owned();
-        let some = (!text.is_empty()).then(|| text.clone());
-        let ask = match field {
-            Field::Start => match started(&text) {
-                Ok(ask) => ask,
-                Err(why) => return self.note(&why),
-            },
-            Field::Eval if text.is_empty() => return,
-            Field::Eval => DebugAsk::Eval { text },
-            Field::Watch(None) if text.is_empty() => return,
-            Field::Watch(Some(n)) if text.is_empty() => DebugAsk::Unwatch { n },
-            Field::Watch(n) => DebugAsk::Watch {
-                expression: text,
-                n,
-            },
-            Field::Condition(mark) => DebugAsk::Break(Breakpoint {
-                condition: some,
-                ..mark
-            }),
-            Field::Print(mark) => DebugAsk::Break(Breakpoint { log: some, ..mark }),
+    fn send_field(&mut self, outbound: &Outbound, field: DebugField, typed: &str) {
+        let ask = match field.ask(typed) {
+            Ok(Some(ask)) => ask,
+            Ok(None) => return,
+            Err(why) => return self.note(&why),
         };
         if let Some(session) = self.debugger_mut().map(|pane| pane.session.clone()) {
             self.ask_debug(outbound, &session, ask);
@@ -245,16 +239,15 @@ impl App {
 
     /// A key the debugger pane, or a file being debugged, takes before the console's own.
     pub(super) fn debug_key(&mut self, outbound: &Outbound, key: &KeyEvent) -> bool {
+        if chord(key) {
+            return false;
+        }
         if self.on_editor() {
             return self.file_key(outbound, key);
         }
         let Some(pane) = self.debugger_mut() else {
             return false;
         };
-        let chord = KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER;
-        if key.modifiers.intersects(chord) {
-            return false;
-        }
         if let Some((_, typed)) = &mut pane.typing {
             match key.code {
                 KeyCode::Char(c) => typed.push(c),
@@ -266,8 +259,8 @@ impl App {
                     let Some((field, typed)) = pane.typing.take() else {
                         return true;
                     };
-                    if field == Field::Eval && !typed.trim().is_empty() {
-                        pane.typing = Some((Field::Eval, String::new()));
+                    if field == DebugField::Eval && !typed.trim().is_empty() {
+                        pane.typing = Some((DebugField::Eval, String::new()));
                     }
                     self.send_field(outbound, field, &typed);
                 }
@@ -303,9 +296,10 @@ impl App {
             return self.ask_debug(outbound, &session, ask);
         }
         let field = match (key, picked) {
-            ('c' | 'r', _) if !status.live() => Some((Field::Start, true)),
-            ('g', _) => Some((Field::Start, true)),
-            ('e', _) => Some((Field::Eval, false)),
+            ('c' | 'r', _) if !status.live() => Some((DebugField::Start, true)),
+            ('g', _) => Some((DebugField::Start, true)),
+            ('a', _) => Some((DebugField::Start, false)),
+            ('e', _) => Some((DebugField::Eval, false)),
             ('w', Some(At::Variable { id, .. })) => {
                 let ask = DebugAsk::Watch {
                     expression: id,
@@ -313,9 +307,9 @@ impl App {
                 };
                 return self.ask_debug(outbound, &session, ask);
             }
-            ('w', _) => Some((Field::Watch(None), false)),
-            ('i', Some(At::Break(mark))) => Some((Field::Condition(mark), false)),
-            ('l', Some(At::Break(mark))) => Some((Field::Print(mark), false)),
+            ('w', _) => Some((DebugField::Watch(None), false)),
+            ('i', Some(At::Break(mark))) => Some((DebugField::Condition(mark), false)),
+            ('l', Some(At::Break(mark))) => Some((DebugField::Print(mark), false)),
             (' ', Some(At::Break(mark))) => {
                 let off = !mark.off;
                 let ask = DebugAsk::Break(Breakpoint { off, ..mark });
@@ -334,8 +328,9 @@ impl App {
         let launch = state.and_then(|state| state.launch.as_ref());
         let typed = match (&field, start) {
             (_, true) => launch.map(|launch| launch.line()),
-            (Field::Condition(mark), _) => mark.condition.clone(),
-            (Field::Print(mark), _) => mark.log.clone(),
+            (DebugField::Start, _) => Some("attach ".to_owned()),
+            (DebugField::Condition(mark), _) => mark.condition.clone(),
+            (DebugField::Print(mark), _) => mark.log.clone(),
             _ => None,
         };
         let shown = self.shown_file().filter(|_| start && typed.is_none());
@@ -371,7 +366,7 @@ impl App {
             }) => DebugAsk::Fold { id },
             Some(At::Variable { id, .. } | At::MoreVariables(id)) => DebugAsk::Expand { id },
             Some(At::Watch(n, expression)) => {
-                pane.typing = Some((Field::Watch(Some(n)), expression));
+                pane.typing = Some((DebugField::Watch(Some(n)), expression));
                 return;
             }
             Some(At::Break(mark)) => return self.show_line(&mark.path, mark.line, false),
@@ -497,7 +492,7 @@ pub struct FileMarks {
 }
 
 impl FileMarks {
-    pub(crate) fn of(held: Option<&Held>, editor: &Editor) -> Self {
+    pub(crate) fn of(held: Option<&DebugHeld>, editor: &Editor) -> Self {
         let Some(state) = held.map(|held| &held.view.state) else {
             return Self::default();
         };
@@ -543,12 +538,132 @@ mod tests {
             pane.content = PaneContent::Debugger(Box::new(Debugger::new(session.clone())));
         }
         let refusal = json!({"error": {"code": -32601, "message": "_yi/debug: unknown method"}});
-        app.debug_answered(&session, &refusal);
+        app.debug_answered(&session, true, &refusal);
         let words = "this Yi is too old to debug · run `yi update`, then start it";
         assert!(drawn(&mut app)?.contains(words), "{}", drawn(&mut app)?);
         app.look_debug(None);
-        app.debug_answered(&session, &json!({"result": {}}));
+        app.debug_answered(&session, true, &json!({"result": {}}));
         assert!(drawn(&mut app)?.contains("nothing runs yet"));
+        Ok(())
+    }
+
+    /// A console over a server on `take.py`, its debugger pane beside the file, and what it sent.
+    fn beside(
+        tag: &str,
+    ) -> Result<(App, Outbound, std::sync::mpsc::Receiver<String>), Box<dyn std::error::Error>>
+    {
+        let dir = std::env::temp_dir().join(format!("yi-console-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new(dir.display().to_string(), theme);
+        let session = SessionId("s-1".to_owned());
+        if let Some(pane) = app.state.focused_pane_mut() {
+            pane.content = PaneContent::Debugger(Box::new(Debugger::new(session.clone())));
+        }
+        let file = dir.join("take.py");
+        std::fs::write(&file, "left = 1\n")?;
+        app.show_file(&file.display().to_string(), String::new(), None, false)?;
+        std::fs::remove_dir_all(&dir)?;
+        app.editor_mut().ok_or("no file")?.draft.session = Some(session);
+        app.state.link = crate::model::Link::Connected;
+        let (outbound, sent) = Outbound::capture();
+        Ok((app, outbound, sent))
+    }
+
+    fn asked(sent: &std::sync::mpsc::Receiver<String>) -> Vec<Value> {
+        let lines = sent.try_iter();
+        let lines = lines.filter_map(|line| serde_json::from_str::<Value>(&line).ok());
+        lines.map(|line| line["params"]["do"].clone()).collect()
+    }
+
+    /// Dies with a key of the window or the terminal, as ⌃F9, setting a breakpoint or moving the
+    /// program too.
+    #[test]
+    fn a_function_key_in_a_chord_is_not_the_debuggers() -> Result<(), Box<dyn std::error::Error>> {
+        use ratatui::crossterm::event::KeyModifiers;
+        let (mut app, outbound, sent) = beside("chord")?;
+        for held in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::SUPER,
+        ] {
+            for key in [5, 9, 10, 11] {
+                let key = KeyEvent::new(KeyCode::F(key), held);
+                assert!(!app.debug_key(&outbound, &key), "{key:?} was taken");
+            }
+        }
+        assert!(app.debug_key(&outbound, &KeyEvent::from(KeyCode::F(9))));
+        assert_eq!(asked(&sent), ["break"]);
+        Ok(())
+    }
+
+    /// Dies with a pane that waits for ever on a look that was refused or never answered, or that
+    /// throws away the answer a slow server did send.
+    #[test]
+    fn a_look_with_no_answer_is_asked_again_and_a_late_answer_is_taken()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::time::Duration;
+        let (mut app, outbound, sent) = beside("look")?;
+        let at = Duration::from_millis;
+        app.pump_debug(&outbound, at(7_000));
+        app.pump_debug(&outbound, at(9_999));
+        assert_eq!(asked(&sent), ["look"], "one, until it had its time");
+        let first = app.next_request;
+        app.pump_debug(&outbound, at(10_000));
+        assert_eq!(asked(&sent), ["look"]);
+        let refusal = json!({"id": app.next_request, "error": {"code": -32000, "message": "busy"}});
+        app.reduce_response(&outbound, &refusal);
+        app.pump_debug(&outbound, at(13_000));
+        assert_eq!(asked(&sent), ["look"], "a refusal may pass");
+
+        for pending in app.pending.values_mut() {
+            pending.deadline = std::time::Instant::now();
+        }
+        app.tick(&outbound);
+        let stands = json!({"began": 1, "rev": 1, "status": "paused"});
+        let answer = json!({"id": first, "result": {"state": stands}});
+        app.reduce_response(&outbound, &answer);
+        let held = app.debugs.get(&SessionId("s-1".to_owned()));
+        let held = held.ok_or("no debugger")?;
+        assert_eq!(held.view.state.status, DebugStatus::Paused);
+        assert_eq!(held.refused, None);
+        asked(&sent);
+        app.pump_debug(&outbound, at(99_000));
+        assert!(asked(&sent).is_empty(), "it is known");
+        Ok(())
+    }
+
+    /// Dies with a running program that can be attached to only by one who knows the words.
+    #[test]
+    fn a_running_program_is_attached_to_by_a_letter() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("attach")?;
+        app.open_debugger();
+        for key in "a4821".chars() {
+            app.debug_key(&outbound, &KeyEvent::from(KeyCode::Char(key)));
+        }
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
+        assert_eq!(asked(&sent), ["attach"]);
+        Ok(())
+    }
+
+    /// Dies with the threads that are sent looking like all there are.
+    #[test]
+    fn threads_that_are_not_sent_are_told_of() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, _, _) = beside("threads")?;
+        app.open_debugger();
+        let threads = [
+            json!({"id": "0.1", "name": "one"}),
+            json!({"id": "0.2", "name": "two"}),
+        ];
+        let state = json!({"began": 1, "rev": 1, "status": "paused", "threads": threads, "threadsTotal": 250});
+        let session = SessionId("s-1".to_owned());
+        app.debug_changed(&session, serde_json::from_value(json!({"state": state}))?);
+        let drawn = drawn(&mut app)?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let row = "[… 2 of 250 threads (100 at a time); evaluate asks the debugger of any other]";
+        assert!(drawn.contains(row), "{drawn}");
         Ok(())
     }
 }

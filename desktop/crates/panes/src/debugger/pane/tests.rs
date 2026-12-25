@@ -167,6 +167,11 @@ fn tell(rt: &mut Window, change: impl Fn(&mut DebugState)) {
     settle(rt, 12, 1.0 / 60.0);
 }
 
+/// How far down the pane the part keyed `end` is drawn.
+fn down(rt: &Window, end: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    Ok(find(rt, &format!("{PANE}.{end}"))?.rect[1])
+}
+
 /// Types into the field `name` of the pane, and Return.
 fn typed(rt: &mut Window, name: &str, text: &str) -> Check {
     tap(rt, &format!("{PANE}.{name}.input"))?;
@@ -197,7 +202,7 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.stack.row.frame:3"))?,
-        "#3 axum::serve library"
+        "#3 axum::serve no source"
     );
     assert_eq!(
         words(
@@ -597,6 +602,58 @@ fn a_narrow_pane_holds_every_part_in_one_column_that_scrolls() -> Check {
     );
     tap(&mut rt, &format!("{PANE}.control.step-in"))?;
     assert_eq!(asked(&sent), [DebugAsk::Into]);
+    Ok(())
+}
+
+/// Dies with a phone's user scrolling past every thread to see one value.
+#[test]
+fn on_a_phone_the_values_follow_the_source_and_the_threads_come_last() -> Check {
+    let (rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let parts = ["variables", "stack", "watch", "breakpoints", "threads"];
+    let mut last = down(&rt, "source.code")?;
+    for part in parts {
+        let at = down(&rt, &format!("{part}.section"))?;
+        assert!(at > last, "{part} at {at} is not under {last}");
+        last = at;
+    }
+    Ok(())
+}
+
+/// Dies with a breakpoint no program can stop at saying only "not set" until its row is opened,
+/// or with more threads than are sent looking like all of them.
+#[test]
+fn a_row_says_why_a_breakpoint_is_not_set_and_that_there_are_more_threads() -> Check {
+    let (mut rt, _) = sized("debugger/mockup", (1_400.0, 1_400.0))?;
+    tell(&mut rt, |state| {
+        state.threads_total = Some(250);
+        if let Some(mark) = state.breakpoints.iter_mut().find(|mark| mark.line == 14) {
+            (mark.hits, mark.condition) = (0, Some("n > 3".to_owned()));
+            mark.unbound = Some("no code on line 14".to_owned());
+        }
+    });
+    let shown = rt.state.hub.try_borrow()?;
+    let held = shown.model.wire.debugs.get(&scenes::thread());
+    let marks = rows::breakpoints(&held.ok_or("no debugger")?.view);
+    let id = "bp:src/middleware/rate_limit.rs:14";
+    let row = marks.find(&yd_core::ids::RowId::new(id));
+    let says = row.and_then(|row| row.words("says"));
+    assert_eq!(says, Some("when n > 3 · no code on line 14"));
+    drop(shown);
+    assert_eq!(
+        words(&rt, &format!("{PANE}.threads.cut.0"))?,
+        "[… 5 of 250 threads (100 at a time); evaluate asks the debugger of any other]"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_running_program_is_attached_to_from_the_pane() -> Check {
+    let (mut rt, sent) = scene("debugger/not-started")?;
+    tap(&mut rt, &format!("{PANE}.source.state.attach"))?;
+    settle(&mut rt, 12, 1.0 / 60.0);
+    press(&mut rt, Key::Text("4821".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(asked(&sent), [DebugAsk::Attach { pid: 4821 }]);
     Ok(())
 }
 

@@ -57,7 +57,7 @@ pub fn frames(view: &DebugView) -> Table {
                 .text("at", place(path, frame.line))
                 .text("path", view.relative(path))
                 .text("line", frame.line.to_string()),
-            None => row.text("at", "library"),
+            None => row.text("at", "no source"),
         };
         Row {
             tone: here.then_some(Tone::Fg),
@@ -128,22 +128,20 @@ fn id_of(view: &DebugView, held: &Breakpoint) -> String {
 
 pub fn breakpoints(view: &DebugView) -> Table {
     let row = |held: &Breakpoint| {
-        let says = match (&held.condition, &held.log) {
-            (_, Some(log)) => format!("prints {log}"),
-            (Some(when), None) => format!("if {when}"),
-            (None, None) => String::new(),
-        };
         let unbound = held.unbound.as_deref().filter(|_| view.state.status.live());
+        let when = held.condition.as_ref().map(|when| format!("when {when}"));
+        let prints = held.log.as_ref().map(|log| format!("prints {log}"));
+        let says = [when, prints, unbound.map(str::to_owned)];
+        let says: Vec<String> = says.into_iter().flatten().collect();
         let hits = match held.hits {
             _ if held.off => "off".to_owned(),
-            0 if unbound.is_some() => "not set".to_owned(),
             0 => String::new(),
             hits => format!("hit {hits}"),
         };
         let mut row = Row::new(id_of(view, held))
             .text("mark", mark(held).text())
             .text("where", place(&held.path, held.line))
-            .text("says", says)
+            .text("says", says.join(" · "))
             .text("hits", hits)
             .text("path", view.relative(&held.path))
             .text("line", held.line.to_string())

@@ -8,10 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
-use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
-use yi_types::dap::{Message, RunInTerminal, parse};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use yi_types::dap::{Message, parse};
 use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugRole};
 
 use super::launch::{Adapter, Plan, Refused, Speaks};
@@ -93,14 +92,20 @@ impl Process {
         } else {
             command.args(args);
         }
+        // Away from the project, whose own files an adapter in Python would import for its own.
         command
+            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .process_group(0);
         let mut child = command.spawn()?;
         let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        if let Some(stderr) = child.stderr.take() {
+            let said = inputs.clone();
+            thread::spawn(move || say_lines(stderr, run, &said));
+        }
         let mut process = Self {
             child,
             _guard: None,
@@ -127,55 +132,6 @@ impl Process {
         let stream = UnixStream::connect(at)?;
         let read = stream.try_clone()?;
         Ok(Conn::over(read, stream, conn, inputs.clone()))
-    }
-
-    /// Runs a program the adapter asked the client to run, in the adapter's own group so it ends
-    /// with it; its output comes back as [`Input::Said`].
-    pub(super) fn run(
-        &self,
-        ask: &RunInTerminal,
-        run: u32,
-        inputs: &SyncSender<Input>,
-    ) -> Result<u32, String> {
-        let (program, args) = ask.args.split_first().ok_or("no program was named")?;
-        let mut command = yi_tools::keyless_command(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if !ask.cwd.is_empty() {
-            command.current_dir(&ask.cwd);
-        }
-        for (name, value) in &ask.env {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        command.process_group(Pid::as_raw(self.group));
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("{program}: {error}"))?;
-        let pid = child.id();
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        if let (Some(out), Some(err)) = (out, err) {
-            let (said, inputs) = (inputs.clone(), inputs.clone());
-            thread::spawn(move || say_lines(out, run, &DebugRole::Output, &said));
-            thread::spawn(move || say_lines(err, run, &DebugRole::Error, &inputs));
-        }
-        thread::spawn(move || child.wait());
-        Ok(pid)
-    }
-
-    /// Lets an adapter that is attached to someone else's program let go of it before it is killed.
-    pub(super) fn leave(&mut self, grace: Duration) {
-        let until = Instant::now().checked_add(grace);
-        while matches!(self.child.try_wait(), Ok(None))
-            && until.is_some_and(|until| Instant::now() < until)
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 
@@ -209,17 +165,18 @@ fn socket_at(home: &Path, run: u32) -> io::Result<PathBuf> {
     Ok(socket)
 }
 
+/// Reads the next line, one that never ends in pieces; false at the end.
+fn piece(reader: &mut impl BufRead, line: &mut Vec<u8>) -> bool {
+    line.clear();
+    let read = reader.by_ref().take(8 << 10).read_until(b'\n', line);
+    read.is_ok_and(|read| read > 0)
+}
+
 /// Reads a server's output until it listens, then to its end, so it never blocks on a full pipe.
 fn listen(stdout: ChildStdout, (run, conn): (u32, u32), inputs: &SyncSender<Input>) {
     let mut reader = BufReader::new(stdout);
     let (mut line, mut said, mut up) = (Vec::new(), String::new(), false);
-    loop {
-        line.clear();
-        // Bounded, so one endless line is read in pieces and not held whole.
-        let read = reader.by_ref().take(8 << 10).read_until(b'\n', &mut line);
-        if !read.is_ok_and(|read| read > 0) {
-            break;
-        }
+    while piece(&mut reader, &mut line) {
         if up {
             continue;
         }
@@ -239,13 +196,41 @@ fn listen(stdout: ChildStdout, (run, conn): (u32, u32), inputs: &SyncSender<Inpu
     let _debugger_gone = inputs.send(Input::Ended { conn, why });
 }
 
-fn say_lines(pipe: impl Read, run: u32, role: &DebugRole, inputs: &SyncSender<Input>) {
-    for line in BufReader::new(pipe).split(b'\n') {
-        let Ok(line) = line else { return };
-        let text = String::from_utf8_lossy(&line).into_owned();
-        let role = role.clone();
+/// What an adapter writes beside its messages, which is how one that dies at once says why.
+fn say_lines(pipe: impl Read, run: u32, inputs: &SyncSender<Input>) {
+    let (mut reader, mut line) = (BufReader::new(pipe), Vec::new());
+    while piece(&mut reader, &mut line) {
+        let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+        let role = DebugRole::Error;
         if inputs.send(Input::Said { run, role, text }).is_err() {
             return;
+        }
+    }
+}
+
+/// The program an adapter says it runs. It may lead a group of its own, which the end of the
+/// adapter's does not reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Program {
+    pid: Pid,
+    /// When it started, so a number given to another program since is let be.
+    began: String,
+}
+
+impl Program {
+    pub(super) fn of(pid: u64) -> Option<Self> {
+        let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
+        let mut ps = yi_tools::keyless_command("ps");
+        ps.args(["-o", "lstart=", "-p", &pid.as_raw_nonzero().to_string()]);
+        let began = String::from_utf8(ps.output().ok()?.stdout).ok()?;
+        (!began.trim().is_empty()).then_some(Self { pid, began })
+    }
+
+    pub(super) fn end(&self) {
+        let pid = u64::try_from(self.pid.as_raw_nonzero().get());
+        if pid.ok().and_then(Self::of).as_ref() == Some(self) {
+            let _not_a_leader = kill_process_group(self.pid, Signal::Kill);
+            let _already_gone = kill_process(self.pid, Signal::Kill);
         }
     }
 }

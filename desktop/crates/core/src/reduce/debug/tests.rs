@@ -4,7 +4,7 @@ use serde_json::Value;
 use yi_types::debug::{AcpDebugChanged, DEBUG_METHOD, DebugAsk, DebugLine, DebugState};
 
 use super::stand_in::{answer, asks, read, told};
-use super::{Debug, DebugStatus};
+use super::{DebugHeld, DebugStatus};
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
@@ -44,7 +44,12 @@ impl App {
         step(&mut self.0, Msg::Debug(self.1.clone(), ask))
     }
 
-    fn held(&self) -> Result<&Debug, String> {
+    fn poll(&mut self, at: u64) -> Vec<Effect> {
+        let at = Millis(at);
+        step(&mut self.0, Msg::Wire(WireEvent::Poll { at }))
+    }
+
+    fn held(&self) -> Result<&DebugHeld, String> {
         let held = self.0.wire.debugs.get(&self.1);
         held.ok_or_else(|| "no debugger is known".to_owned())
     }
@@ -166,8 +171,32 @@ fn how_it_stands_is_asked_once_and_again_only_when_that_was_lost() -> Check {
     assert_eq!(asks(&again), [DebugAsk::Look], "the server came back");
     // A worker being swapped answers that it is busy.
     answer(&mut app.0, &again, Err(-32000));
-    let polled = step(&mut app.0, Msg::Wire(WireEvent::Poll { at: Millis(5_000) }));
+    let polled = app.poll(5_000);
     assert_eq!(asks(&polled), [DebugAsk::Look]);
     assert!(!app.0.wire.debugs.unknown(&app.1));
+    Ok(())
+}
+
+/// Dies with a pane that waits for ever on a look that was refused or never answered, or that
+/// throws away the answer a slow server did send.
+#[test]
+fn a_look_with_no_answer_is_asked_again_and_a_late_answer_is_taken() -> Check {
+    let mut app = App::up();
+    let first = app.ask(DebugAsk::Look);
+    assert_eq!(asks(&app.poll(2_999)), [], "it has had no time");
+    assert_eq!(asks(&app.poll(3_000)), [DebugAsk::Look]);
+    let why = Some("Yi did not answer; asking again");
+    assert_eq!(app.held()?.refused.as_deref(), why);
+    // Any refusal but an older server's may pass.
+    let again = app.poll(60_000);
+    assert_eq!(asks(&again), [DebugAsk::Look]);
+    answer(&mut app.0, &again, Err(-32_603));
+    assert_eq!(asks(&app.poll(63_000)), [DebugAsk::Look]);
+
+    let stands = read(r#"{"state":{"began":1,"rev":1,"status":"paused"}}"#);
+    answer(&mut app.0, &first, Ok(&stands));
+    assert_eq!(app.held()?.view.state.status, DebugStatus::Paused);
+    assert_eq!(app.held()?.refused, None);
+    assert_eq!(asks(&app.poll(90_000)), [], "it is known");
     Ok(())
 }

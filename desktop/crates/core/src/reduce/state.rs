@@ -190,7 +190,10 @@ pub enum Asked {
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
     /// Something asked of a thread's debugger: `_yi/debug`.
-    Debug(ThreadId),
+    Debug {
+        thread: ThreadId,
+        look: bool,
+    },
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -253,7 +256,10 @@ impl Asked {
                 thread,
                 path: text("/path").unwrap_or_default().to_owned(),
             }),
-            (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug(thread),
+            (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug {
+                thread,
+                look: text("/do") == Some("look"),
+            },
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -340,7 +346,7 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
-            | Asked::Debug(_)
+            | Asked::Debug { .. }
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

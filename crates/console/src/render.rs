@@ -455,7 +455,7 @@ struct PaneData<'a> {
     sessions: &'a std::collections::BTreeMap<SessionId, SessionRow>,
     notes: &'a std::collections::BTreeMap<SessionId, String>,
     options: &'a crate::model::SessionOptions,
-    debugs: &'a std::collections::BTreeMap<SessionId, crate::debugger::Held>,
+    debugs: &'a std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     cmd: bool,
     kitty: bool,
     settings: String,

@@ -10,7 +10,7 @@ use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::path::base_name;
-use yd_core::reduce::debug::{Breakpoint, DebugAsk, DebugStatus, DebugView, toggled};
+use yd_core::reduce::debug::{Breakpoint, DebugAsk, DebugField, DebugStatus, DebugView, toggled};
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::list::row as listed;
 use yd_ui::list::state::Lists;
@@ -23,7 +23,7 @@ use yd_ui::theme::scale::{touch, zoom};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
 use super::desc::{self, WATCH_VARIABLE, of_row, row_command};
-use super::fields::{self, EVAL, MARK, Marking, START, WATCH};
+use super::fields::{self, EVAL, MARK, START, WATCH};
 use super::rows::{self, FRAME, THREAD, VARIABLE};
 use super::states::WORDS;
 use super::{console, source};
@@ -94,13 +94,6 @@ fn number<T: std::str::FromStr>(id: &str, prefix: &str) -> Option<T> {
     id.strip_prefix(prefix)?.parse().ok()
 }
 
-fn marking(on: &Breakpoint, print: bool) -> Marking {
-    Marking {
-        on: on.clone(),
-        print,
-    }
-}
-
 /// What `command` does to a row, by the row's id.
 fn on_row(win: &Win, pane: PaneId, view: &DebugView, command: CommandId, id: &str) -> Option<Does> {
     let variable = || id.strip_prefix(VARIABLE).map(str::to_owned);
@@ -127,11 +120,13 @@ fn on_row(win: &Win, pane: PaneId, view: &DebugView, command: CommandId, id: &st
             n: number(id, rows::WATCH)?,
         },
         desc::CONDITION | desc::PRINT => {
-            let on = rows::breakpoint(view, id)?;
-            let print = command == desc::PRINT;
-            let words = if print { &on.log } else { &on.condition };
-            fields::with(win, pane, |typing| typing.mark = Some(marking(on, print)));
-            return Some(Does::Type(MARK, Some(words.clone().unwrap_or_default())));
+            let on = rows::breakpoint(view, id)?.clone();
+            let (words, mark) = match command == desc::PRINT {
+                true => (on.log.clone(), DebugField::Print(on)),
+                false => (on.condition.clone(), DebugField::Condition(on)),
+            };
+            fields::with(win, pane, |typing| typing.mark = Some(mark));
+            return Some(Does::Type(MARK, Some(words.unwrap_or_default())));
         }
         desc::TURN => {
             let on = rows::breakpoint(view, id)?.clone();

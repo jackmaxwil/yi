@@ -15,10 +15,9 @@ use super::session::clip;
 pub(super) enum Asks {
     /// One of the frame's scopes.
     Scope,
-    /// Every child of a variable.
-    Children(String),
-    /// One page of a variable's numbered children.
-    Page(String),
+    /// Children of variable `id`; `n` counts the questions, so an answer to one that was closed
+    /// meanwhile is told from the next one's. `named` are those beside numbered ones.
+    Under { id: String, n: u64, named: bool },
 }
 
 /// One opened variable, or the frame itself under the empty id.
@@ -28,7 +27,13 @@ struct Node {
     reference: u64,
     /// Numbered children in all, when the adapter pages them.
     indexed: Option<u64>,
+    /// Children beside the numbered ones: none until they were asked for.
+    named: Option<u64>,
     asked: u64,
+    /// The question under way, 0 for none.
+    waits: u64,
+    /// Reading it runs the program's own code, so only a person's press does.
+    lazy: bool,
     children: Vec<String>,
     /// Children the adapter sent and nobody has asked to see.
     rest: VecDeque<Variable>,
@@ -38,6 +43,9 @@ struct Node {
 pub(super) struct Variables {
     nodes: HashMap<String, Node>,
     held: BTreeMap<String, DebugVariable>,
+    /// What evaluates to a variable, when that is not its id.
+    evaluates: HashMap<String, String>,
+    questions: u64,
     was: HashMap<String, String>,
     opened: BTreeSet<String>,
     scopes: usize,
@@ -49,6 +57,19 @@ impl Variables {
     pub(super) fn forget(&mut self) {
         self.was.clear();
         self.held.clear();
+    }
+
+    /// The program stopped again in the same frame: what is shown is what the next changed from.
+    pub(super) fn stopped(&mut self) {
+        let held = self.held.iter();
+        self.was = held.map(|(id, v)| (id.clone(), v.value.clone())).collect();
+    }
+
+    /// `expression`, or what evaluates to the variable whose id it is.
+    pub(super) fn evaluates<'a>(&'a self, expression: &'a str) -> &'a str {
+        self.evaluates
+            .get(expression)
+            .map_or(expression, String::as_str)
     }
 
     /// A frame's `scopes` are asked for; what is shown stays until they are in.
@@ -65,13 +86,8 @@ impl Variables {
     }
 
     fn renew(&mut self) {
-        let last = mem::take(&mut self.held);
-        if !last.is_empty() {
-            self.was = last
-                .into_iter()
-                .map(|(id, held)| (id, held.value))
-                .collect();
-        }
+        self.held.clear();
+        self.evaluates.clear();
         self.nodes.clear();
         let root = Node {
             rest: mem::take(&mut self.fresh).into(),
@@ -82,7 +98,7 @@ impl Variables {
     }
 
     /// Takes an answer; what it returns is asked next, for variables that were open before.
-    pub(super) fn take(&mut self, asks: &Asks, got: Vec<Variable>) -> Vec<(Asks, Value)> {
+    pub(super) fn take(&mut self, asks: &Asks, mut got: Vec<Variable>) -> Vec<(Asks, Value)> {
         let id = match asks {
             Asks::Scope => {
                 self.fresh.extend(got);
@@ -93,57 +109,72 @@ impl Variables {
                 self.renew();
                 ""
             }
-            Asks::Children(id) => {
-                self.keep(id, got);
-                id
-            }
-            // `js-debug` adds a prototype to every page it is asked for.
-            Asks::Page(id) => {
-                self.keep(id, got.into_iter().take(PAGE).collect());
+            Asks::Under { id, n, named } => {
+                let asked = self.nodes.get_mut(id).filter(|node| node.waits == *n);
+                let Some(node) = asked else {
+                    return Vec::new();
+                };
+                node.waits = 0;
+                if *named {
+                    node.named = Some(got.len() as u64);
+                } else if node.indexed.is_some() {
+                    // `js-debug` adds a prototype to every page it is asked for.
+                    got.truncate(PAGE);
+                }
+                node.rest.extend(got);
+                self.reveal(id);
                 id
             }
         };
-        let children = self.nodes.get(id).map(|node| node.children.clone());
-        let children = children.unwrap_or_default().into_iter();
-        let again: Vec<String> = children.filter(|id| self.opened.contains(id)).collect();
-        again.iter().filter_map(|id| self.open(id)).collect()
-    }
-
-    fn keep(&mut self, id: &str, got: Vec<Variable>) {
-        if let Some(node) = self.nodes.get_mut(id) {
-            node.rest.extend(got);
+        let node = self.nodes.get(id);
+        let mut again = node.map(|node| node.children.clone()).unwrap_or_default();
+        let opened = |id: &String| {
+            let lazy = self.nodes.get(id).is_none_or(|node| node.lazy);
+            self.opened.contains(id) && !lazy
+        };
+        again.retain(opened);
+        // The numbered children come after the named ones, in the one press.
+        if node.is_some_and(|node| node.named.is_some() && node.asked == 0) {
+            again.insert(0, id.to_owned());
         }
-        self.reveal(id);
+        again.iter().filter_map(|id| self.open(id)).collect()
     }
 
     /// Opens a variable, or shows its next page; the request to send when the adapter has it.
     pub(super) fn open(&mut self, id: &str) -> Option<(Asks, Value)> {
-        let node = self.nodes.get_mut(id)?;
+        let node = self.nodes.get_mut(id).filter(|node| node.waits == 0)?;
         if !node.rest.is_empty() {
             self.reveal(id);
             return None;
         }
         self.opened.insert(id.to_owned());
-        let page = u64::try_from(PAGE).unwrap_or(u64::MAX);
-        let (from, reference) = (node.asked, node.reference);
-        if reference == 0 || node.indexed.map_or(from > 0, |all| from >= all) {
+        let from = node.asked;
+        if node.reference == 0 || node.indexed.map_or(from > 0, |all| from >= all) {
             return None;
         }
-        node.asked = from.saturating_add(page);
-        let mut args = json!({"variablesReference": reference});
-        if node.indexed.is_none() {
-            return Some((Asks::Children(id.to_owned()), args));
+        let mut args = json!({"variablesReference": node.reference});
+        let named = node.indexed.is_some() && node.named.is_none();
+        if named {
+            args["filter"] = json!("named");
+        } else {
+            node.asked = from.saturating_add(PAGE as u64);
         }
-        args["filter"] = json!("indexed");
-        args["start"] = json!(from);
-        args["count"] = json!(page);
-        Some((Asks::Page(id.to_owned()), args))
+        if node.indexed.is_some() && !named {
+            args["filter"] = json!("indexed");
+            args["start"] = json!(from);
+            args["count"] = json!(PAGE);
+        }
+        self.questions = self.questions.saturating_add(1);
+        node.waits = self.questions;
+        let (id, n) = (id.to_owned(), self.questions);
+        Some((Asks::Under { id, n, named }, args))
     }
 
     pub(super) fn fold(&mut self, id: &str) {
         self.opened.remove(id);
         let children = self.nodes.get_mut(id).map(|node| {
-            node.asked = 0;
+            (node.asked, node.waits) = (0, 0);
+            node.named = node.named.filter(|named| *named == 0);
             node.rest.clear();
             mem::take(&mut node.children)
         });
@@ -182,13 +213,17 @@ impl Variables {
                 id: child.clone(),
             };
             if held.expandable {
-                let page = u64::try_from(PAGE).unwrap_or(u64::MAX);
                 let node = Node {
                     reference: variable.variables_reference,
-                    indexed: variable.indexed_variables.filter(|all| *all > page),
+                    indexed: variable.indexed_variables.filter(|n| *n > PAGE as u64),
+                    named: (variable.named_variables.unwrap_or_default() == 0).then_some(0),
+                    lazy: variable.presentation_hint.unwrap_or_default().lazy,
                     ..Node::default()
                 };
                 self.nodes.insert(child.clone(), node);
+            }
+            if let Some(says) = variable.evaluate_name {
+                self.evaluates.insert(child.clone(), says);
             }
             self.held.insert(child.clone(), held);
             if let Some(node) = self.nodes.get_mut(id) {
@@ -224,7 +259,10 @@ impl Variables {
         let node = self.nodes.get(id)?;
         let shown = u64::try_from(node.children.len()).ok()?;
         let rest = u64::try_from(node.rest.len()).ok()?;
-        let all = node.indexed.unwrap_or_else(|| shown.saturating_add(rest));
+        let all = match node.indexed {
+            Some(all) => all.saturating_add(node.named.unwrap_or_default()),
+            None => shown.saturating_add(rest),
+        };
         (shown > 0 && all > shown).then_some(all)
     }
 }

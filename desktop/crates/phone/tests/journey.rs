@@ -34,7 +34,9 @@ type Check = Result<(), Box<dyn Error>>;
 
 const SIZE: (f32, f32) = (390.0, 844.0);
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Incident: at the 30 s the app itself then waited for one answer, a slow host failed a journey
+/// whose next ask would have passed.
+const PATIENCE: Duration = Duration::from_secs(120);
 const PROMPT: &str = "run the command";
 /// Replies for a worker fed a cassette: a bash call, which asks first under `--confirm`, then
 /// the turn's last words.

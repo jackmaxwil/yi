@@ -35,7 +35,7 @@ pub fn words(state: &DebugState) -> (String, String) {
         ),
         DebugStatus::Paused => (
             "No source for this frame".to_owned(),
-            "The frame is in a library; step out to reach your code.".to_owned(),
+            "Step out to reach your code.".to_owned(),
         ),
         DebugStatus::Exited => (format!("{program} exited"), because("")),
         DebugStatus::Stopped => (format!("{program} was stopped"), because("")),
@@ -89,6 +89,10 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
     }
     let run = button(tokens, Button::Primary, "Start", None).key(format!("{key}.start"));
     let run = run.on_press(move |win: &mut Win, _: &mut Tx| fields::submit(win, id, START));
+    let attach = button(tokens, Button::Plain, "Attach…", None).key(format!("{key}.attach"));
+    let attach = attach.on_press(move |win: &mut Win, tx: &mut Tx| {
+        fields::open(win, tx, id, START, "attach ");
+    });
     let typed = row()
         .w_full()
         .max_w(420.0)
@@ -105,7 +109,8 @@ pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
                 .border(1.0, colour(white(tokens.inner_lines)))
                 .child(input(pane, START, "What to run", "take.py --left 3")),
         )
-        .child(run);
+        .child(run)
+        .child(attach);
     let said = pane
         .state::<Typing>()
         .and_then(|typing| typing.said.clone());

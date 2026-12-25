@@ -54,22 +54,12 @@ fn missing(why: String) -> Refused {
     Refused { missing: true, why }
 }
 
-/// Where a debugger of built programs is found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Locate {
-    /// `xcrun -f <name>`, else `<name>` on `PATH`.
-    Xcrun(&'static str),
-    Path(&'static str),
-    At(&'static str),
-}
-
-/// A debugger of built programs.
+/// A debugger of built programs, its first word found as a shell does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Native {
     pub name: &'static str,
     pub id: &'static str,
-    pub locate: Locate,
-    pub args: &'static [&'static str],
+    pub argv: &'static [&'static str],
 }
 
 /// Tried in order; the first one installed runs.
@@ -77,19 +67,17 @@ const NATIVES: &[Native] = &[
     Native {
         name: "LLDB",
         id: "lldb-dap",
-        locate: Locate::Xcrun("lldb-dap"),
-        args: &[],
+        argv: &["lldb-dap"],
     },
     Native {
         name: "GDB",
         id: "gdb",
-        locate: Locate::Path("gdb"),
-        args: &["--interpreter=dap"],
+        argv: &["gdb", "--interpreter=dap"],
     },
 ];
 
-/// What debuggers there are, and how long one may take to answer: `start` until it is given up,
-/// `answer` until a person is told. Neither ends a program that runs.
+/// What debuggers there are. One is given up after `start`; after `answer` a person is told, and a
+/// tool that only answers a question is waited for no longer. Neither ends a running program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tools {
     pub natives: &'static [Native],
@@ -106,8 +94,6 @@ pub const TOOLS: Tools = Tools {
 /// The js-debug release the install command names, and where it is unpacked.
 const JS_DEBUG: &str = "v1.151.0";
 const JS_SERVER: &str = ".yi/debug/js-debug/src/dapDebugServer.js";
-/// The longest a question to a program that only answers may take; a build has no limit.
-const PROBE: Duration = Duration::from_secs(20);
 /// Bytes kept of a build's output: cargo names each file it made in one JSON line.
 const BUILD_OUTPUT: usize = 16 << 20;
 
@@ -116,7 +102,7 @@ const BUILD_OUTPUT: usize = 16 << 20;
 pub(super) struct Site<'a> {
     pub(super) home: &'a Path,
     pub(super) root: &'a Path,
-    pub(super) natives: &'a [Native],
+    pub(super) tools: Tools,
     pub(super) stopped: yi_tools::CancelFlag,
     pub(super) say: &'a dyn Fn(DebugRole, String),
 }
@@ -227,50 +213,60 @@ fn runnable(file: &Path) -> bool {
     (file.metadata()).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// `argv`'s output when it answers in time and exits well.
-fn asked(site: &Site<'_>, cwd: &Path, argv: &[&str]) -> Option<String> {
-    let (program, args) = argv.split_first()?;
+/// `argv`'s output when it exits well, asked where no project file stands in for a library's; an
+/// error when it did not answer in time.
+fn asked(site: &Site<'_>, argv: &[&str]) -> Result<Option<String>, ()> {
+    let Some((program, args)) = argv.split_first() else {
+        return Ok(None);
+    };
     let mut command = yi_tools::keyless_command(program);
-    command.args(args).current_dir(cwd);
+    command.args(args).current_dir("/");
     let stopped = Some(&site.stopped);
-    let done = yi_tools::run_captured_until(command, None, stopped, PROBE, yi_tools::OUTPUT_CAP);
-    done.ok()
-        .filter(|done| done.exit_code == Some(0))
-        .map(|done| done.stdout.trim().to_owned())
-}
-
-fn located(site: &Site<'_>, locate: Locate) -> Option<PathBuf> {
-    match locate {
-        Locate::At(path) => Some(PathBuf::from(path)).filter(|path| runnable(path)),
-        Locate::Path(name) => on_path(name),
-        Locate::Xcrun(name) => {
-            let xcrun = Path::new("/usr/bin/xcrun");
-            let found = (runnable(xcrun))
-                .then(|| asked(site, site.root, &["/usr/bin/xcrun", "-f", name]))
-                .flatten()
-                .map(PathBuf::from);
-            found
-                .filter(|path| runnable(path))
-                .or_else(|| on_path(name))
-        }
+    let done = yi_tools::run_captured_until(
+        command,
+        None,
+        stopped,
+        site.tools.answer,
+        yi_tools::OUTPUT_CAP,
+    );
+    match done {
+        Ok(done) if done.cancelled => Err(()),
+        Ok(done) if done.exit_code == Some(0) => Ok(Some(done.stdout.trim().to_owned())),
+        _ => Ok(None),
     }
 }
 
+/// Xcode's tools are on no `PATH`, so `xcrun` is asked for one that is not.
+fn located(site: &Site<'_>, name: &str) -> Option<PathBuf> {
+    on_path(name).or_else(|| {
+        let xcrun = on_path("xcrun")?;
+        let found = asked(site, &[&text(&xcrun), "-f", name]);
+        Some(PathBuf::from(found.ok()??)).filter(|path| runnable(path))
+    })
+}
+
 fn native(site: &Site<'_>) -> Result<Adapter, Refused> {
-    let found = (site.natives.iter())
-        .find_map(|native| located(site, native.locate).map(|path| (native, path)));
-    let Some((native, path)) = found else {
+    let found = site.tools.natives.iter().find_map(|native| {
+        let (name, args) = native.argv.split_first()?;
+        Some((native, located(site, name)?, args))
+    });
+    let Some((native, path, args)) = found else {
         let install = match cfg!(target_os = "macos") {
             true => "xcode-select --install",
             false => "sudo apt install gdb",
         };
-        let names: Vec<&str> = site.natives.iter().map(|native| native.name).collect();
+        let names: Vec<&str> = site
+            .tools
+            .natives
+            .iter()
+            .map(|native| native.name)
+            .collect();
         return Err(missing(format!(
             "{} is not installed. To install it, run: {install}",
             names.join(" or ")
         )));
     };
-    let args = native.args.iter().map(|arg| (*arg).to_owned());
+    let args = args.iter().map(|arg| (*arg).to_owned());
     Ok(Adapter {
         name: native.name,
         id: native.id,
@@ -331,6 +327,13 @@ fn cargo(site: &Site<'_>, file: &Path) -> Result<PathBuf, Refused> {
     let made = build(site, package, &argv)?;
     let programs: Vec<PathBuf> = (made.lines())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        // A test's package builds its programs too, for the test to run.
+        .filter(|line| {
+            let is = |at: &str, what: &str| line.pointer(at).is_some_and(|held| held == what);
+            name.is_none_or(|(kind, name)| {
+                is("/target/name", name) && is("/target/kind/0", kind.trim_start_matches('-'))
+            })
+        })
         .filter_map(|line| line.get("executable")?.as_str().map(PathBuf::from))
         .collect();
     match programs.as_slice() {
@@ -371,8 +374,7 @@ fn environment(site: &Site<'_>, line: &Line<'_>) -> Option<PathBuf> {
     let from = [line.program.parent(), Some(line.cwd)];
     let near = from.into_iter().flatten().flat_map(Path::ancestors);
     let inside = near.filter(|folder| folder.starts_with(site.root));
-    let mut inside: Vec<&Path> = inside.collect();
-    inside.push(site.root);
+    let inside: Vec<&Path> = inside.chain([site.root]).collect();
     let kept = inside
         .iter()
         .flat_map(|folder| [".venv", "venv"].map(|name| folder.join(name).join("bin/python")));
@@ -380,38 +382,11 @@ fn environment(site: &Site<'_>, line: &Line<'_>) -> Option<PathBuf> {
         .find(|python| runnable(python))
         .or_else(|| {
             let poetry = inside.iter().find(|at| at.join("poetry.lock").is_file())?;
-            let argv = ["poetry", "env", "info", "--executable"];
-            asked(site, poetry, &argv).map(PathBuf::from)
+            let argv = ["poetry", "-C", &text(poetry), "env", "info", "--executable"];
+            asked(site, &argv).ok()?.map(PathBuf::from)
         })
         .or_else(|| on_path("python3"))
         .or_else(|| on_path("python"))
-}
-
-/// How this project adds a package: the command a person would type, for their own tool.
-fn install_debugpy(site: &Site<'_>, line: &Line<'_>, python: &Path) -> String {
-    let holds = |name: &str| {
-        let near = line.program.ancestors().chain(line.cwd.ancestors());
-        near.filter(|folder| folder.starts_with(site.root))
-            .find(|folder| folder.join(name).is_file())
-            .map(|folder| format!("cd {} && ", quoted(&text(folder))))
-    };
-    let own = !line.program.ends_with(python);
-    if let Some(cd) = holds("uv.lock").filter(|_| own) {
-        return format!("{cd}uv add --dev debugpy");
-    }
-    if let Some(cd) = holds("poetry.lock").filter(|_| own) {
-        return format!("{cd}poetry add --group dev debugpy");
-    }
-    let settings = python.parent().and_then(Path::parent);
-    let settings = settings.map(|env| std::fs::read_to_string(env.join("pyvenv.cfg")));
-    let python = quoted(&text(python));
-    // uv makes an environment with no pip in it, and names itself in the environment's settings.
-    match settings {
-        Some(Ok(settings)) if settings.lines().any(|line| line.starts_with("uv = ")) => {
-            format!("uv pip install --python {python} debugpy")
-        }
-        _ => format!("{python} -m pip install debugpy"),
-    }
 }
 
 /// Under `debugpy`, `runtime` being the Python the command line names itself.
@@ -424,10 +399,11 @@ fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Pl
         missing("Python is not installed here, and this project has no environment".to_owned())
     })?;
     let at = text(&python);
-    if asked(site, line.cwd, &[&at, "-c", "import debugpy.adapter"]).is_none() {
-        let install = install_debugpy(site, line, &python);
+    // One that is slow to answer may have it: its adapter is started, and says so if it does not.
+    if asked(site, &[&at, "-c", "import debugpy.adapter"]) == Ok(None) {
         return Err(missing(format!(
-            "debugpy is not in {at}. To install it, run: {install}"
+            "debugpy is not in {at}. To install it, run: {} -m pip install debugpy",
+            quoted(&at)
         )));
     }
     let mut arguments = json!({
@@ -436,7 +412,7 @@ fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Pl
     });
     let (flags, what, args) = match runtime {
         None => (&[][..], ("program", text(line.program)), line.args),
-        Some(_) => run_by(line, "-m", "module")?,
+        Some(_) => run_by(line, PYTHON_TAKES, ("-m", "module"))?,
     };
     let mut interpreter = vec![at.clone()];
     interpreter.extend(flags.iter().cloned());
@@ -455,12 +431,35 @@ fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Pl
     })
 }
 
+/// Flags whose value is the next word, which is not the file to run.
+const PYTHON_TAKES: &[&str] = &["-W", "-X", "--check-hash-based-pycs"];
+const NODE_TAKES: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--env-file",
+    "--input-type",
+    "--title",
+];
+
 type RunBy<'a> = (&'a [String], (&'static str, String), &'a [String]);
 
 /// Splits a runtime's own arguments: its flags, what it runs, and what that is given.
-fn run_by<'a>(line: &Line<'a>, module: &str, key: &'static str) -> Result<RunBy<'a>, Refused> {
+fn run_by<'a>(
+    line: &Line<'a>,
+    takes: &[&str],
+    (module, key): (&str, &'static str),
+) -> Result<RunBy<'a>, Refused> {
     let args = line.args;
-    let at = (args.iter()).position(|arg| arg == module || !arg.starts_with('-'));
+    let mut value = false;
+    let at = args.iter().position(|arg| {
+        let flag = std::mem::replace(&mut value, takes.contains(&arg.as_str()));
+        !flag && (arg == module || !arg.starts_with('-'))
+    });
     let nothing = || format!("name the file {} is to run", line.program.display());
     let (flags, rest) = args
         .split_at_checked(at.ok_or_else(nothing)?)
@@ -492,9 +491,6 @@ fn node(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan
             .map(|folder| folder.join("node_modules/.bin").join(name))
             .find(|tool| runnable(tool))
     };
-    if typed {
-        type_errors(site, line, tool("tsc"));
-    }
     let runs = tool("tsx")
         .filter(|_| typed)
         .unwrap_or_else(|| node.clone());
@@ -505,7 +501,7 @@ fn node(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan
     });
     let (flags, what, args) = match runtime {
         None => (&[][..], ("program", text(line.program)), line.args),
-        Some(_) => run_by(line, "", "program")?,
+        Some(_) => run_by(line, NODE_TAKES, ("", "program"))?,
     };
     arguments["runtimeArgs"] = json!(flags);
     arguments[what.0] = json!(what.1);
@@ -520,27 +516,4 @@ fn node(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan
         request: "launch",
         arguments,
     })
-}
-
-/// Says a TypeScript project's type errors and starts anyway: Node runs a file whose types are
-/// wrong, and the error may be in a file this run never opens.
-fn type_errors(site: &Site<'_>, line: &Line<'_>, tsc: Option<PathBuf>) {
-    let project = (line.program.ancestors().skip(1))
-        .take_while(|folder| folder.starts_with(site.root))
-        .find(|folder| folder.join("tsconfig.json").is_file());
-    let (Some(tsc), Some(project)) = (tsc, project) else {
-        return;
-    };
-    let mut command = yi_tools::keyless_command(tsc);
-    command
-        .args(["--noEmit", "--pretty", "false", "-p"])
-        .arg(project)
-        .current_dir(project);
-    let done = yi_tools::run_captured(command, None, &site.stopped, BUILD_OUTPUT);
-    let Ok(done) = done.map_err(|error| (site.say)(DebugRole::Error, error)) else {
-        return;
-    };
-    for error in done.stdout.lines() {
-        (site.say)(DebugRole::Error, error.to_owned());
-    }
 }

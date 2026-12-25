@@ -5,18 +5,21 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use yi_types::dap::{self, body};
-use yi_types::debug::{DebugFrame, DebugRole, DebugStatus, DebugThread, DebugWatch, PAGE};
+use yi_types::debug::{
+    DebugFrame, DebugRole, DebugState, DebugStatus, DebugThread, DebugWatch, PAGE,
+};
 
 use super::{Asks, Debugger, Pending, clip};
 
 impl Debugger {
     pub(super) fn watch(&mut self, expression: &str, n: Option<u64>) {
+        let expression = self.variables.evaluates(expression).to_owned();
         if expression.is_empty() {
             return self.wrong("a watch needs an expression");
         }
         let watch = DebugWatch {
             n: n.unwrap_or_else(|| self.next_watch.saturating_add(1)),
-            expression: clip(expression),
+            expression: clip(&expression),
             ..DebugWatch::default()
         };
         self.next_watch = self.next_watch.max(watch.n);
@@ -27,14 +30,14 @@ impl Debugger {
             None => watches.push(watch),
         }
         if self.state.status == DebugStatus::Paused {
-            self.evaluate(expression, "watch", Pending::Watch(n));
+            self.evaluate(&expression, "watch", Pending::Watch(n));
         }
     }
 
     fn evaluate(&mut self, expression: &str, context: &str, what: Pending) {
         let frame = self.frame_ids.get(self.state.frame);
         let mut args = json!({"expression": expression, "context": context});
-        if let Some(frame) = frame.filter(|_| self.state.status == DebugStatus::Paused) {
+        if let Some((frame, _)) = frame.filter(|_| self.state.status == DebugStatus::Paused) {
             args["frameId"] = json!(frame);
         }
         self.send(self.focus, "evaluate", args, what);
@@ -64,7 +67,6 @@ impl Debugger {
         match at.filter(|(conn, _)| held(conn)) {
             Some((conn, thread)) => {
                 self.focus = conn;
-                self.variables.forget();
                 self.stack_of(thread);
             }
             None => self.wrong("that thread is not paused"),
@@ -72,18 +74,32 @@ impl Debugger {
     }
 
     pub(super) fn show_frame(&mut self, n: usize) {
-        let Some(frame) = self.frame_ids.get(n).copied() else {
+        if n >= self.frame_ids.len() {
             return self.wrong("there is no such frame");
-        };
+        }
         self.change().frame = n;
+        self.elsewhere();
+        self.read_frame();
+    }
+
+    /// Another frame is shown: what this one's variables and watches were is not theirs before.
+    fn elsewhere(&mut self) {
         self.variables.forget();
-        self.shown = self.shown.wrapping_add(1);
-        self.send(
-            self.focus,
-            "scopes",
-            json!({"frameId": frame}),
-            Pending::Scopes(n),
-        );
+        for watch in &mut self.state.watches {
+            watch.value.clear();
+        }
+    }
+
+    /// Asks for the shown frame's variables, and with them for the watches.
+    pub(super) fn read_frame(&mut self) {
+        let paused = self.state.status == DebugStatus::Paused;
+        let frame = self.frame_ids.get(self.state.frame).filter(|_| paused);
+        if let Some((frame, _)) = frame.copied() {
+            self.shown = self.shown.wrapping_add(1);
+            self.change().loading = true;
+            let args = json!({"frameId": frame});
+            self.send(self.focus, "scopes", args, Pending::Scopes(self.shown));
+        }
     }
 
     pub(super) fn more_frames(&mut self) {
@@ -95,14 +111,14 @@ impl Debugger {
     }
 
     pub(super) fn paused(&mut self, conn: u32, stopped: &dap::Stopped) {
-        let hit: Vec<(String, u64)> = (stopped.hit_breakpoint_ids.iter())
-            .filter_map(|id| self.bound.get(&(conn, *id)).cloned())
-            .collect();
-        for (path, sent) in hit {
-            if let Some(mark) = self.mark_sent(&path, sent) {
-                mark.hits = mark.hits.saturating_add(1);
+        for mark in &mut self.held {
+            let hit =
+                |(at, id): &(u32, u64)| *at == conn && stopped.hit_breakpoint_ids.contains(id);
+            if mark.ids.iter().any(hit) {
+                mark.kept.hits = mark.kept.hits.saturating_add(1);
             }
         }
+        self.show_lines();
         let elsewhere = conn != self.focus
             && (self.sessions.get(&self.focus)).is_some_and(|session| session.paused.is_some());
         if let Some(session) = self.sessions.get_mut(&conn) {
@@ -125,6 +141,47 @@ impl Debugger {
         );
     }
 
+    pub(super) fn resume(&mut self, command: &'static str) {
+        let thread = self.thread_shown();
+        let reason = self.state.reason.clone();
+        let session = self.sessions.get_mut(&self.focus);
+        let paused = session.filter(|session| session.paused.is_some());
+        let (Some(session), Some(thread)) = (paused, thread) else {
+            return self.wrong("the program is not paused");
+        };
+        session.paused = None;
+        let stood = dap::Stopped {
+            reason,
+            thread_id: Some(thread),
+            ..dap::Stopped::default()
+        };
+        let args = json!({"threadId": thread});
+        self.send(self.focus, command, args, Pending::Resume(stood));
+        self.runs_on(self.focus);
+    }
+
+    /// A connection's program runs: another that is still paused is shown, else none is.
+    pub(super) fn runs_on(&mut self, conn: u32) {
+        self.threads();
+        if conn != self.focus {
+            return;
+        }
+        let paused = self
+            .sessions
+            .iter()
+            .find_map(|(conn, s)| Some((*conn, s.paused?)));
+        if let Some((conn, thread)) = paused {
+            self.focus = conn;
+            return self.stack_of(thread);
+        }
+        self.shown = self.shown.wrapping_add(1);
+        let state = self.change();
+        if state.status.live() {
+            state.status = DebugStatus::Running;
+            state.reason.clear();
+        }
+    }
+
     pub(super) fn threads_of(&mut self, conn: u32, want: Option<u64>, reply: &Value) {
         let mut threads = body::<dap::Threads>(reply).threads;
         let Some(session) = self.sessions.get_mut(&conn) else {
@@ -138,13 +195,13 @@ impl Debugger {
         }
         session.threads = threads;
         let paused = session.paused.is_some();
-        self.threads();
         if let Some(thread) = thread.filter(|_| paused && conn == self.focus) {
             self.stack_of(thread);
         }
+        self.threads();
     }
 
-    /// Lists every connection's threads.
+    /// Lists every connection's threads; of more than a page, the shown one comes first.
     pub(super) fn threads(&mut self) {
         let listed = self.sessions.iter().flat_map(|(conn, session)| {
             session.threads.iter().map(move |thread| DebugThread {
@@ -153,14 +210,23 @@ impl Debugger {
                 paused: session.paused.is_some(),
             })
         });
-        let listed = listed.collect();
-        self.change().threads = listed;
+        let mut listed: Vec<DebugThread> = listed.collect();
+        let state = self.change();
+        state.threads_total = (listed.len() > PAGE).then_some(listed.len() as u64);
+        if state.threads_total.is_some() {
+            listed.sort_by_key(|thread| Some(&thread.id) != state.thread.as_ref());
+            listed.truncate(PAGE);
+        }
+        state.threads = listed;
     }
 
     pub(super) fn stack_of(&mut self, thread: u64) {
-        let id = format!("{}.{thread}", self.focus);
+        let id = Some(format!("{}.{thread}", self.focus));
+        if self.state.thread != id {
+            self.elsewhere();
+        }
         let state = self.change();
-        state.thread = Some(id);
+        state.thread = id;
         state.status = DebugStatus::Paused;
         let args = json!({"threadId": thread, "startFrame": 0, "levels": PAGE});
         self.send(self.focus, "stackTrace", args, Pending::Stack(thread));
@@ -189,24 +255,28 @@ impl Debugger {
         if conn != self.focus || self.thread_shown() != Some(thread) {
             return;
         }
-        let was = self.state.frames.first().map(|frame| frame.name.clone());
+        // A frame is the same one as long as it has its name and as many under it.
+        let same = |state: &DebugState| {
+            let all = state.frames_total.unwrap_or(state.frames.len() as u64);
+            let frame = state.frames.get(state.frame)?;
+            Some((frame.name.clone(), all.saturating_sub(state.frame as u64)))
+        };
+        let was = same(&self.state);
         self.frame_ids.clear();
         let state = self.change();
         state.frames.clear();
         (state.frame, state.frames_total) = (0, None);
         self.frames(reply);
-        if self.state.frames.first().map(|frame| &frame.name) != was.as_ref() {
-            self.variables.forget();
+        for watch in &mut self.state.watches {
+            watch.was = None;
         }
-        self.shown = self.shown.wrapping_add(1);
-        match self.frame_ids.first().copied() {
-            Some(frame) => self.send(
-                conn,
-                "scopes",
-                json!({"frameId": frame}),
-                Pending::Scopes(0),
-            ),
-            None => self.scopes(&Value::Null),
+        match same(&self.state) == was {
+            true => self.variables.stopped(),
+            false => self.elsewhere(),
+        }
+        match self.frame_ids.is_empty() {
+            true => self.scopes(&Value::Null),
+            false => self.read_frame(),
         }
     }
 
@@ -214,25 +284,22 @@ impl Debugger {
         let got: dap::Stack = body(reply);
         let more = got.stack_frames.len() >= PAGE;
         self.frame_ids
-            .extend(got.stack_frames.iter().map(|frame| frame.id));
+            .extend(got.stack_frames.iter().map(|f| (f.id, f.line)));
         let held = u64::try_from(self.frame_ids.len()).unwrap_or(u64::MAX);
         // An adapter that does not count them has at least one more after a full page.
         let total = got.total_frames.or(more.then(|| held.saturating_add(1)));
         let any = !got.stack_frames.is_empty();
         let frames: Vec<DebugFrame> = (got.stack_frames.into_iter())
-            .map(|frame| {
-                let path = frame.source.as_ref().and_then(dap::Source::file);
-                let shown = |path: &String| self.marks.as_shown(path, frame.line);
-                DebugFrame {
-                    name: clip(&frame.name),
-                    line: path.as_ref().map_or(frame.line, shown),
-                    path,
-                }
+            .map(|frame| DebugFrame {
+                name: clip(&frame.name),
+                line: frame.line,
+                path: frame.source.as_ref().and_then(dap::Source::file),
             })
             .collect();
         let state = self.change();
         state.frames_total = total.filter(|total| *total > held && any);
         state.frames.extend(frames);
+        self.show_lines();
     }
 
     /// The locals and arguments; an adapter that hints neither gives its first scope.
@@ -308,7 +375,9 @@ impl Debugger {
         if let Some(watch) = watch {
             let was = mem::replace(&mut watch.value, clip(&value));
             watch.kind = clip(&kind);
-            watch.was = (!was.is_empty() && was != watch.value).then_some(was);
+            if !was.is_empty() && was != watch.value {
+                watch.was.get_or_insert(was);
+            }
         }
     }
 }

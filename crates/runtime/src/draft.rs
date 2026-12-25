@@ -5,7 +5,6 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use crate::debug::Place;
 use crate::file_cache::Stamp;
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{
@@ -249,19 +248,8 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
     result
 }
 
-/// Answers one `_yi/draft` ask about `path` under `root`, a project's own folder.
+/// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
-    let place = Place {
-        home: home.to_path_buf(),
-        root: root.to_path_buf(),
-        project: root.to_path_buf(),
-    };
-    answer_in(&place, path, ask)
-}
-
-/// [`answer`] for a checkout of a project, whose breakpoints move with the lines an ask moves.
-pub fn answer_in(place: &Place, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
-    let (home, root) = (place.home.as_path(), place.root.as_path());
     // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
     let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
         .map_err(|error| format!("the drafts are not reachable: {error}"))?;
@@ -270,14 +258,6 @@ pub fn answer_in(place: &Place, path: &str, ask: DraftAsk) -> Result<DraftResult
     let slot = Slot { at, file };
     let gate = ReadGate::new(&CatastrophicContext::detect(root));
     let (draft, found) = (slot.load()?, look(&gate, &slot.file)?);
-    let text = |found: &Found| match found {
-        Found::Text(disk) => disk.text.clone(),
-        Found::Gone | Found::ReadOnly(_) => String::new(),
-    };
-    // The debugger reads the set again and says what is wrong with it, so an edit never fails here.
-    let moved = |was: &str, now: &str| {
-        let _said_by_the_debugger = crate::debug::moved(place, &slot.file, (was, now));
-    };
     let stale = |draft: Option<&StoredDraft>, path: String| DraftResult {
         stale: true,
         ..standing(path, draft, &found, true)
@@ -285,11 +265,8 @@ pub fn answer_in(place: &Place, path: &str, ask: DraftAsk) -> Result<DraftResult
     match ask {
         DraftAsk::Open => Ok(standing(path, draft.as_ref(), &found, true)),
         DraftAsk::Drop { hash: seen } => {
-            if let Some(kept) = &draft {
-                if hash(kept.text.as_bytes()) != seen {
-                    return Ok(stale(Some(kept), path));
-                }
-                moved(&kept.text, &text(&found));
+            if let Some(kept) = draft.filter(|draft| hash(draft.text.as_bytes()) != seen) {
+                return Ok(stale(Some(&kept), path));
             }
             slot.drop_draft()?;
             Ok(standing(path, None, &found, true))
@@ -345,7 +322,7 @@ pub fn answer_in(place: &Place, path: &str, ask: DraftAsk) -> Result<DraftResult
                     "the text would be {kept} bytes; one past {cap} bytes (MAX_DRAFT) is not edited"
                 ));
             }
-            let before = std::mem::replace(&mut next.text, text);
+            next.text = text;
             next.file = slot.file.to_string_lossy().into_owned();
             if let Some(was) = was.filter(|_| began) {
                 (next.was, next.base) = (was, base);
@@ -354,11 +331,9 @@ pub fn answer_in(place: &Place, path: &str, ask: DraftAsk) -> Result<DraftResult
             }
             if next.text == next.was && next.base == found.hash() {
                 slot.drop_draft()?;
-                moved(&before, &next.text);
                 return Ok(standing(path, None, &found, false));
             }
             slot.keep(&next)?;
-            moved(&before, &next.text);
             Ok(standing(path, Some(&next), &found, false))
         }
         DraftAsk::Save { hash: want } => {
