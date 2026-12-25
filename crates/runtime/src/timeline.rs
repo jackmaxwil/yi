@@ -1,6 +1,7 @@
 //! `_yi/history`: one file's changes merged from what is already recorded: the snapshots and
 //! turns of every chat of the project, a person's saves, and git's commits.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use yi_permission::{CatastrophicContext, ReadGate};
 use yi_tools::{Checkpoints, Object};
 use yi_types::draft::{MAX_DRAFT, changed_text_lines};
-use yi_types::history::{HISTORY_PAGE, HistoryAsk, HistoryResult, HistoryRow};
+use yi_types::history::{HISTORY_PAGE, HistoryAsk, HistoryKind, HistoryResult, HistoryRow};
 use yi_types::past::line_before;
 use yi_types::url::{GIT, version_path, version_text};
 
@@ -34,7 +35,8 @@ const WHY_BYTES: u64 = 32 << 20;
 
 const DAYS: u64 = SNAPSHOTS_KEPT.as_secs() / (24 * 3600);
 
-/// A name of the file, and the moment it stopped being its name.
+/// A name of the file, and the moment it stopped being its name. Empty where the file under the
+/// next name was another before then.
 type Name = (String, u64);
 
 /// A bound that ended a look back early, by its name, and the `[…]` row that says so.
@@ -43,7 +45,13 @@ struct Cut {
     note: String,
 }
 
-type Recorded = (Vec<Change>, Vec<Name>, Vec<Cut>);
+struct Recorded {
+    changes: Vec<Change>,
+    names: Vec<Name>,
+    cuts: Vec<Cut>,
+    /// The file was made where others went away, and nothing says it was one of them.
+    unsure: bool,
+}
 
 /// One change with the two contents it sits between; `None` is a file that was not there.
 #[derive(Clone)]
@@ -67,6 +75,7 @@ pub struct Timeline {
     path: String,
     in_git: bool,
     gate: ReadGate,
+    told: OnceCell<commits::Told>,
 }
 
 impl Timeline {
@@ -91,6 +100,7 @@ impl Timeline {
             file,
             path,
             gate,
+            told: OnceCell::new(),
         };
         if !name.is_ascii() {
             let composed = timeline.store()?.spelled(&name);
@@ -123,7 +133,12 @@ impl Timeline {
     }
 
     fn list(&self, after: Option<&str>) -> Result<HistoryResult, String> {
-        let (mut changes, names, cuts) = self.recorded()?;
+        let Recorded {
+            mut changes,
+            names,
+            cuts,
+            unsure,
+        } = self.recorded()?;
         let mut notes: Vec<String> = cuts.into_iter().map(|cut| cut.note).collect();
         let recorded = !changes.is_empty();
         let committed = if self.in_git {
@@ -131,9 +146,20 @@ impl Timeline {
         } else {
             Vec::new()
         };
+        let older = names.iter().skip(self.names.len());
+        let followed = older.last().is_some_and(|(name, _)| !name.is_empty());
+        let unsure = match committed.is_empty() {
+            true => unsure || (!recorded && self.file.exists()),
+            false => self.told().unsure && !followed,
+        };
         if !recorded && committed.is_empty() && self.ignored() {
             notes.push(format!(
                 "[… 0 of what Yi changed in {} is listed: git ignores it, so no snapshot holds it (.gitignore); a save made in an editor here is listed from then on]",
+                self.path
+            ));
+        } else if unsure && notes.is_empty() {
+            notes.push(format!(
+                "[… its history begins here: {} is new under this name and no rename to it is known; what came before, if anything did, is under the old name]",
                 self.path
             ));
         }
@@ -298,7 +324,9 @@ impl Timeline {
     }
 
     pub fn written(&self) -> Result<Written, String> {
-        let (mut changes, _, cuts) = self.recorded()?;
+        let Recorded {
+            mut changes, cuts, ..
+        } = self.recorded()?;
         changes.retain(|change| !change.row.elsewhere);
         changes.sort_by_key(|change| std::cmp::Reverse(change.row.at));
         let mut cut = cuts.into_iter().next().map(|cut| cut.limit);
@@ -392,6 +420,7 @@ fn committed_at(commit: &Change, changes: &[Change]) -> u64 {
     let second = from..=from.saturating_add(999);
     let wrote = changes
         .iter()
+        .filter(|change| change.row.kind != HistoryKind::Commit)
         .filter(|change| second.contains(&change.row.at) && id(&change.now) == held);
     let last = wrote.map(|change| change.row.at).max();
     last.map_or(from, |last| last.saturating_add(1))

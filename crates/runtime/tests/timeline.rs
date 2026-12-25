@@ -364,9 +364,9 @@ fn a_rename_is_followed_in_git_and_in_snapshots() -> TestResult {
         rows,
         [
             ("edit src/second.rs", Some("src/second.rs")),
+            ("Rename it", Some("src/second.rs")),
             ("Write the first name", Some("src/first.rs")),
-        ],
-        "a rename alone changed no content"
+        ]
     );
     Ok(())
 }
@@ -1461,5 +1461,265 @@ fn many_readers_at_once_see_one_list_and_then_the_next_change() -> TestResult {
     assert_eq!(counts(), vec![Ok(1); 12]);
     desk.save(&chat, "3\n")?;
     assert_eq!(counts(), vec![Ok(2); 12]);
+    Ok(())
+}
+
+const BODY: &str = "a long enough body\nto be told as a rename\nline three\nline four\n";
+
+impl Desk {
+    fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
+        std::fs::write(self.root.join(name), text)
+    }
+
+    fn mv(&self, from: &str, to: &str) -> std::io::Result<()> {
+        std::fs::rename(self.root.join(from), self.root.join(to))
+    }
+
+    /// Each row's title, and who made it from which name.
+    fn rows(&self, path: &str) -> Result<Vec<(String, String)>, Box<dyn Error>> {
+        let list = self.list(path)?;
+        let from = |row: &HistoryRow| match row.renamed_from() {
+            Some(from) => format!("{} from {from}", row.who()),
+            None => row.who().to_owned(),
+        };
+        let rows = list.rows.iter();
+        Ok(rows.map(|row| (row.title.clone(), from(row))).collect())
+    }
+}
+
+impl Chat {
+    /// One turn in which Yi leaves `text` in `name`.
+    fn edits(&self, desk: &Desk, name: &str, text: &str) -> TestResult {
+        self.starts("Edit it")?;
+        desk.write(name, text)?;
+        self.step(name, "edit", json!({"path": name}))?;
+        self.ends()
+    }
+}
+
+/// Git stamps to the second, and what was done under a name in the second of its rename could be
+/// either file's, so it is left out.
+fn next_second() {
+    let second = yi_session::now_ms() / 1_000;
+    while yi_session::now_ms() / 1_000 == second {
+        std::thread::yield_now();
+    }
+}
+
+fn pairs(rows: &[(String, String)]) -> Vec<(&str, &str)> {
+    rows.iter().map(|(title, who)| (&**title, &**who)).collect()
+}
+
+/// Dies with Yi's edits, the saves, the commit that renamed the file, or who wrote a line of it
+/// missing where the file was renamed by hand or in a commit, between turns.
+#[test]
+fn a_rename_outside_a_turn_keeps_who_did_what_before_it() -> TestResult {
+    let desk = Desk::new(true)?;
+    let old = "src/旧 é%.rs";
+    desk.write(old, BODY)?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    let edited = format!("{BODY}five\n");
+    chat.edits(&desk, old, &edited)?;
+    let text = format!("{edited}six\n");
+    desk.write(old, &text)?;
+    let save = saved(Some(edited.as_bytes()), &text);
+    record_save(&desk.home, &desk.root, &chat.store, old, &save)?;
+    let edit = format!("edit {old}");
+    let before = [
+        ("Saved in an editor", "You"),
+        (&*edit, "Yi"),
+        ("Start", "Ada"),
+    ];
+    desk.mv(old, FILE)?;
+    assert_eq!(pairs(&desk.rows(FILE)?), before, "not committed yet");
+    assert!(desk.wrote(5)?.is_some_and(|by| by.contains("· Yi")));
+    let next = format!("{text}seven\n");
+    desk.put(&next)?;
+    let save = saved(Some(text.as_bytes()), &next);
+    record_save(&desk.home, &desk.root, &chat.store, FILE, &save)?;
+    let with = |first: &[(&'static str, &'static str)]| [first, &before[..]].concat();
+    let after = with(&[("Saved in an editor", "You")]);
+    assert_eq!(pairs(&desk.rows(FILE)?), after, "saved under the new name");
+    next_second();
+    desk.commit("Move it")?;
+    let list = desk.list(FILE)?;
+    let moved = format!("Ada · renamed from {old}");
+    assert_eq!(list.rows[0].under(), moved, "{list:?}");
+    assert_eq!(list.notes, Vec::<String>::new());
+    let from = format!("Ada from {old}");
+    let after = [&[("Move it", &*from)], &after[..]].concat();
+    assert_eq!(pairs(&desk.rows(FILE)?), after);
+    desk.put("cut\n")?;
+    chat.edits(&desk, FILE, "cut\nshort\n")?;
+    let edit = format!("edit {FILE}");
+    let after = [&[(&*edit, "Yi")], &after[..]].concat();
+    assert_eq!(pairs(&desk.rows(FILE)?), after, "and in the turn after");
+    Ok(())
+}
+
+/// Dies with a list that is empty and says nothing, or that stops at the commit that made the
+/// file and does not say more may have gone before; or with those words under a file that is new.
+#[test]
+fn a_rename_git_cannot_see_is_said_to_begin_a_history() -> TestResult {
+    let desk = Desk::new(true)?;
+    desk.write("src/old.rs", BODY)?;
+    desk.write("src/kept.rs", "kept\n")?;
+    desk.commit("Start")?;
+    assert_eq!(desk.list("src/kept.rs")?.notes, Vec::<String>::new());
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.edits(&desk, "src/old.rs", &format!("{BODY}five\n"))?;
+    std::fs::remove_file(desk.root.join("src/old.rs"))?;
+    desk.put("nothing\nof it\nis left\n")?;
+    let begins = format!(
+        "[… its history begins here: {FILE} is new under this name and no rename to it is known; what came before, if anything did, is under the old name]"
+    );
+    let list = desk.list(FILE)?;
+    assert_eq!((told(&list), &list.notes), (vec![], &vec![begins.clone()]));
+    desk.commit("Rewrite it under a new name")?;
+    let list = desk.list(FILE)?;
+    assert_eq!(told(&list).len(), 1, "{list:?}");
+    assert_eq!(list.notes, [begins]);
+    Ok(())
+}
+
+const A: &str = "src/a é.rs";
+const B: &str = "src/b.rs";
+const OURS: &str = "ours\na long enough body\nto be told as a rename\nline three\n";
+const THEIRS: &str = "theirs\nshares\nno line\nwith it\n";
+const START: (&str, &str) = ("Start", "Ada");
+/// Yi's edit of each, as a row says it.
+const OF_A: (&str, &str) = ("edit src/a é.rs", "Yi");
+const OF_B: (&str, &str) = ("edit src/b.rs", "Yi");
+
+/// Two unlike files, committed and then each edited by Yi.
+fn two_files() -> Result<(Desk, Chat), Box<dyn Error>> {
+    let desk = Desk::new(true)?;
+    desk.write(
+        A,
+        "a long enough body\nto be told as a rename\nline three\n",
+    )?;
+    desk.write(B, "theirs\nshares\nno line\n")?;
+    desk.commit("Start")?;
+    let chat = desk.chat("aaaa", &desk.root)?;
+    chat.edits(&desk, A, OURS)?;
+    chat.edits(&desk, B, THEIRS)?;
+    Ok((desk, chat))
+}
+
+/// Dies with the past of one file listed as the other's where the two traded names, in one
+/// commit, which git reads as each rewritten, or through a third name, which it can follow.
+#[test]
+fn files_that_traded_names_keep_their_own_past() -> TestResult {
+    let (desk, _chat) = two_files()?;
+    let trade = |commit: &dyn Fn(&str) -> TestResult| -> TestResult {
+        for (from, to) in [(A, "src/c.rs"), (B, A), ("src/c.rs", B)] {
+            desk.mv(from, to)?;
+            commit(to)?;
+        }
+        Ok(())
+    };
+    trade(&|_| Ok(()))?;
+    assert_eq!(pairs(&desk.rows(A)?), [OF_A, START], "not committed");
+    assert_eq!(pairs(&desk.rows(B)?), [OF_B, START], "not committed");
+    trade(&|_| Ok(()))?;
+    desk.commit("Both")?;
+    trade(&|to| desk.commit(to))?;
+    let both = ("Both", "Ada");
+    let from = format!("Ada from {B}");
+    assert_eq!(pairs(&desk.rows(A)?), [(A, &*from), both, OF_B, START]);
+    let from = format!("Ada from {A}");
+    let moved = [(B, "Ada from src/c.rs"), ("src/c.rs", &from)];
+    let wants = [&moved[..], &[both, OF_A, START]].concat();
+    assert_eq!(pairs(&desk.rows(B)?), wants);
+    Ok(())
+}
+
+/// Dies with a copy given the past of the file it was copied from, which lives on.
+#[test]
+fn a_copy_begins_its_own_past() -> TestResult {
+    let (desk, _chat) = two_files()?;
+    std::fs::copy(desk.root.join(A), desk.root.join(FILE))?;
+    assert_eq!(pairs(&desk.rows(FILE)?), []);
+    desk.commit("Copy it")?;
+    assert_eq!(pairs(&desk.rows(FILE)?), [("Copy it", "Ada")]);
+    Ok(())
+}
+
+/// Dies with what was done under the other name gone once a file has its first name back.
+#[test]
+fn a_file_renamed_back_keeps_what_was_done_between() -> TestResult {
+    let (desk, chat) = two_files()?;
+    desk.mv(A, FILE)?;
+    desk.commit("Away")?;
+    chat.edits(&desk, FILE, &format!("{OURS}away\n"))?;
+    let edit = format!("edit {FILE}");
+    let from = format!("Ada from {A}");
+    let rest = [(&*edit, "Yi"), ("Away", &from), OF_A, START];
+    desk.mv(FILE, A)?;
+    assert_eq!(pairs(&desk.rows(A)?), rest, "not committed");
+    desk.commit("Back")?;
+    let from = format!("Ada from {FILE}");
+    let back = [&[("Back", &*from)], &rest[..]].concat();
+    assert_eq!(pairs(&desk.rows(A)?), back);
+    Ok(())
+}
+
+/// Dies with one of two files with the same text given the other's past when their folder is
+/// renamed, as git's own look at one file does.
+#[test]
+fn a_renamed_folders_files_of_one_text_are_told_apart() -> TestResult {
+    let (desk, chat) = two_files()?;
+    for name in ["one", "two"] {
+        std::fs::create_dir_all(desk.root.join("src").join(name))?;
+        let file = format!("src/{name}/mod.rs");
+        chat.edits(&desk, &file, &format!("{BODY}{name}\n"))?;
+        chat.edits(&desk, &file, BODY)?;
+    }
+    desk.commit("Two alike")?;
+    desk.mv("src", "lib")?;
+    for committed in [false, true] {
+        if committed {
+            desk.commit("Folder")?;
+        }
+        for name in ["one", "two"] {
+            let edit = format!("edit src/{name}/mod.rs");
+            let from = format!("Ada from src/{name}/mod.rs");
+            let moved = [("Folder", &*from)];
+            let rest = [("Two alike", "Ada"), (&*edit, "Yi"), (&edit, "Yi")];
+            let moved = moved.iter().filter(|_| committed).copied();
+            let wants: Vec<_> = moved.chain(rest).collect();
+            let rows = desk.rows(&format!("lib/{name}/mod.rs"))?;
+            assert_eq!(pairs(&rows), wants);
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a new file made where a renamed one was listed with the renamed one's past, or that
+/// one with what was done to the new file.
+#[test]
+fn a_file_renamed_and_one_made_in_its_place_are_two() -> TestResult {
+    for committed in [false, true] {
+        let (desk, chat) = two_files()?;
+        desk.mv(A, FILE)?;
+        if committed {
+            desk.commit("Away")?;
+        }
+        chat.edits(&desk, A, "new here\n")?;
+        let text = "new here\nand saved\n";
+        desk.write(A, text)?;
+        let save = saved(Some(b"new here\n"), text);
+        record_save(&desk.home, &desk.root, &chat.store, A, &save)?;
+        let new = [("Saved in an editor", "You"), OF_A];
+        assert_eq!(pairs(&desk.rows(A)?), new, "committed: {committed}");
+        let from = format!("Ada from {A}");
+        let old = [("Away", &*from), OF_A, START];
+        let old = if committed { &old[..] } else { &old[1..] };
+        assert_eq!(pairs(&desk.rows(FILE)?), old, "committed: {committed}");
+        next_second();
+        desk.commit("New at the old name")?;
+        assert_eq!(pairs(&desk.rows(A)?).get(1..), Some(&new[..]));
+    }
     Ok(())
 }

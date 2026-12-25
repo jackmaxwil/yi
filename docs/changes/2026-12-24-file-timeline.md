@@ -1,16 +1,17 @@
 ---
 issue: Closes #3207
-growth: +3459 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
+growth: +3918 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
 raise: crate acp +165
-raise: crate console +849
-raise: crate runtime +1664
-raise: crate tools +188
-raise: crate types +593
-raise: comments +191
-raise: tests +2629
+raise: crate console +854
+raise: crate runtime +1996
+raise: crate tools +295
+raise: crate types +608
+raise: comments +228
+raise: tests +2954
 cut: none crates/runtime/src/fetch/mod.rs
 cut: none crates/acp/src/daemon/blank.rs
 cut: none crates/acp/src/review.rs
+cut: none desktop/crates/phone/tests/journey.rs
 cut: crates/tools/src/checkpoint.rs | self.git(&["cat-file", "blob", tree.as_str()]) | content answered by its id alone answers under any path, so a wall on the path judged the wrong one; a save is a tree of its one file instead
 decision: a file's timeline is read from what Yi already records (step and turn snapshots, commits) and one new record, a person's save, whose content goes into the checkpoint store and leaves with its 30-day sweep; an older version only ever goes back through the file's unsaved draft | the owner, 2026-12-23, of the approved plan: a file's history is one list of what Yi, the person and git did to it, with no second store and no second way to write a file; a store of its own would need its own sweep and could disagree with the snapshots undo uses | delete `_yi/history`, `runtime/src/timeline.rs` and the `file_saved` record; the records already written are read by nothing else
 ledger+: console editor and viewers | ⌥h (or `t` on a file in Files) shows everything that changed a file, newest first, over every chat of the project, beside what the picked change did or how it differs from the file now; ↵ puts that version in the editor unsaved, a deleted file included, and ⌥l names the change that wrote a line (`console_timeline::the_built_console_restores_what_a_save_replaced`, T2)
@@ -18,7 +19,9 @@ ledger+: desktop app | a file's timeline opens from the clock over the file, the
 ---
 Every file has a timeline in all three apps: what Yi's steps and turns, the person's own saves
 and the project's commits did to it, newest first, across every chat of the project and through
-renames. Pick a change to see what it did, or how that version differs from the file now.
+renames, whoever made them and committed or not: a commit that renamed the file is a row that says
+what it was named before, and a file whose rename cannot be known says its history begins there.
+Pick a change to see what it did, or how that version differs from the file now.
 Restore puts the version into the editor as unsaved words: it can be read, undone and saved,
 and it never overwrites a file that changed meanwhile. A deleted file comes back the same way.
 Asking who wrote a line now also answers for lines that are not committed yet, naming the step,

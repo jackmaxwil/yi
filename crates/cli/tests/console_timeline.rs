@@ -106,6 +106,46 @@ fn a_version_picked_in_the_timeline_goes_back_into_the_editor() -> TestResult {
     Ok(())
 }
 
+/// Dies with a commit that renamed the file not in its timeline, or without the name it had.
+#[test]
+fn a_commit_that_renamed_the_file_names_what_it_was() -> TestResult {
+    let mut desk = desk(&[Some(ONE)])?;
+    let old = "旧 limits of every caller.rs";
+    let says = |words| {
+        let who = [
+            "-c",
+            "user.name=Ada",
+            "-c",
+            "user.email=ada@example.invalid",
+        ];
+        git_in(&desk.root(), &["add", "-A"])?;
+        git_in(
+            &desk.root(),
+            &[&who[..], &["commit", "-qm", words]].concat(),
+        )
+    };
+    std::fs::rename(desk.root().join(FILE), desk.root().join(old))?;
+    says("Name it for its callers")?;
+    std::fs::rename(desk.root().join(old), desk.root().join(FILE))?;
+    says("Name it back")?;
+    desk.show(FILE)?;
+    desk.rest()?;
+    desk.play("key alt-z\nkey alt-h")?;
+    desk.rest()?;
+    let rows = desk.rows()?;
+    assert!(rows[2].starts_with("◆ Name it back"), "{rows:#?}");
+    assert!(
+        rows[3].contains(" ago · Ada · renamed from 旧"),
+        "{rows:#?}"
+    );
+    assert!(
+        has(&rows, &format!("Renamed from {old}")) && has(&rows, "The two are the same"),
+        "{rows:#?}"
+    );
+    assert!(has(&rows, "◆ Change 0"), "{rows:#?}");
+    Ok(())
+}
+
 /// Dies with a deleted file out of reach, or brought back by anything but a save.
 #[test]
 fn a_deleted_file_comes_back_from_its_timeline() -> TestResult {

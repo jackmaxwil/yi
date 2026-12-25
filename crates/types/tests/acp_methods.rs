@@ -100,7 +100,10 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
 fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
     let mut asks = 0_usize;
-    for line in std::fs::read_to_string(dir.join("history-v1.jsonl"))?.lines() {
+    let recorded = ["history-v1.jsonl", "history-renamed-v1.jsonl"];
+    let recorded = recorded.map(|name| std::fs::read_to_string(dir.join(name)));
+    let recorded = recorded.into_iter().collect::<Result<String, _>>()?;
+    for line in recorded.lines() {
         let frame: Value = serde_json::from_str(line)?;
         if let Some(params) = frame.get("params") {
             let typed: HistoryParams = serde_json::from_value(params.clone())?;
@@ -118,11 +121,12 @@ fn a_recorded_timeline_reads_and_writes_as_its_types_do() -> Result<(), Box<dyn 
             }
         }
     }
-    let typed: [(&str, Through); 2] = [
+    let typed: [(&str, Through); 3] = [
         ("history-v1.jsonl", through::<HistoryResult>),
+        ("history-renamed-v1.jsonl", through::<HistoryResult>),
         ("why-v2.jsonl", through::<AcpWhyResult>),
     ];
-    assert_eq!((asks, checked(&dir, typed.into_iter())?), (10, 11));
+    assert_eq!((asks, checked(&dir, typed.into_iter())?), (12, 13));
     Ok(())
 }
 
