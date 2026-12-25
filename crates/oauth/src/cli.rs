@@ -22,7 +22,7 @@ fn env_proxy() -> Result<Option<ureq::Proxy>, String> {
 
 fn usage() -> i32 {
     eprintln!(
-        "usage: yi login [--list] <provider> [--no-browser] [--key <secret>] [--refresh <seconds>] [--on <host>]"
+        "usage: yi login [--list] <provider> [--no-browser] [--key <secret>] [--refresh <seconds>] [--on <host>] [--org-uuid <uuid>] [--email <email>] [--sso]"
     );
     eprintln!("       yi logout [provider]");
     eprintln!(
@@ -38,6 +38,9 @@ fn usage() -> i32 {
         "          yi login claude            # Claude Pro/Max subscription, stored as anthropic"
     );
     eprintln!(
+        "          yi login claude --org-uuid <uuid> --email <email> --sso   # optional authorize parameters"
+    );
+    eprintln!(
         "          yi login antigravity      # Google account: Gemini on the Antigravity quota"
     );
     eprintln!("          yi login <provider-with-a-profile> --no-browser");
@@ -47,13 +50,22 @@ fn usage() -> i32 {
     2
 }
 
+fn claude_config() -> Option<yi_types::config::ClaudeConfig> {
+    let home = std::env::var_os("HOME")?;
+    let path = std::path::PathBuf::from(home)
+        .join(".yi")
+        .join("config.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let (config, _) = yi_types::config::parse(&raw).ok()?;
+    config.claude
+}
+
 fn print_list() -> i32 {
     for id in registry::ids() {
         println!("{id}");
     }
     0
 }
-
 fn lookup_kind(provider: &str, claude: bool) -> crate::Result<Option<registry::Kind>> {
     if claude {
         registry::claude().map(Some)
@@ -102,53 +114,111 @@ fn refresh_only(
     }
 }
 
-fn login(args: &[String]) -> i32 {
-    let mut no_browser = false;
-    let mut list = false;
-    let mut provider = None;
-    let mut claude = false;
-    let mut key = None;
-    let mut refresh = None;
-    let mut on = None;
-    let mut relay = false;
+struct LoginArgs {
+    no_browser: bool,
+    list: bool,
+    provider: Option<String>,
+    claude: bool,
+    key: Option<String>,
+    refresh: Option<std::time::Duration>,
+    on: Option<String>,
+    relay: bool,
+    org_uuid: Option<String>,
+    email: Option<String>,
+    sso: bool,
+}
+
+fn parse_login_args(args: &[String]) -> Result<LoginArgs, i32> {
+    let mut parsed = LoginArgs {
+        no_browser: false,
+        list: false,
+        provider: None,
+        claude: false,
+        key: None,
+        refresh: None,
+        on: None,
+        relay: false,
+        org_uuid: None,
+        email: None,
+        sso: false,
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
-            "--list" => list = true,
-            "--no-browser" => no_browser = true,
-            "--relay" => relay = true,
-            "--on" => on = Some(rest.next().cloned().unwrap_or_default()),
-            "--help" | "-h" => return usage(),
+            "--list" => parsed.list = true,
+            "--no-browser" => parsed.no_browser = true,
+            "--relay" => parsed.relay = true,
+            "--on" => parsed.on = Some(rest.next().cloned().unwrap_or_default()),
+            "--help" | "-h" => return Err(usage()),
             "--key" => {
                 let Some(value) = rest.next() else {
                     eprintln!("error: --key needs a value");
-                    return usage();
+                    return Err(usage());
                 };
-                key = Some(value.clone());
+                parsed.key = Some(value.clone());
             }
+            "--org-uuid" => {
+                let Some(value) = rest.next() else {
+                    eprintln!("error: --org-uuid needs a value");
+                    return Err(usage());
+                };
+                parsed.org_uuid = Some(value.clone());
+            }
+            "--email" => {
+                let Some(value) = rest.next() else {
+                    eprintln!("error: --email needs a value");
+                    return Err(usage());
+                };
+                parsed.email = Some(value.clone());
+            }
+            "--sso" => parsed.sso = true,
             "--refresh" => {
                 let seconds = rest.next().and_then(|value| value.parse::<u64>().ok());
                 let Some(seconds) = seconds else {
                     eprintln!("error: --refresh needs a whole number of seconds");
-                    return 2;
+                    return Err(2);
                 };
-                refresh = Some(std::time::Duration::from_secs(seconds));
+                parsed.refresh = Some(std::time::Duration::from_secs(seconds));
             }
             other if other.starts_with('-') => {
                 if let Some(value) = other.strip_prefix("--key=") {
-                    key = Some(value.to_owned());
+                    parsed.key = Some(value.to_owned());
+                } else if let Some(value) = other.strip_prefix("--org-uuid=") {
+                    parsed.org_uuid = Some(value.to_owned());
+                } else if let Some(value) = other.strip_prefix("--email=") {
+                    parsed.email = Some(value.to_owned());
                 } else {
                     eprintln!("error: unknown flag {other}");
-                    return 2;
+                    return Err(2);
                 }
             }
             crate::claude::CLAUDE_ID => {
-                claude = true;
-                provider = Some(crate::claude::ANTHROPIC_ID.to_owned());
+                parsed.claude = true;
+                parsed.provider = Some(crate::claude::ANTHROPIC_ID.to_owned());
             }
-            other => provider = Some(other.to_owned()),
+            other => parsed.provider = Some(other.to_owned()),
         }
     }
+    Ok(parsed)
+}
+
+fn login(args: &[String]) -> i32 {
+    let LoginArgs {
+        no_browser,
+        list,
+        provider,
+        claude,
+        key,
+        refresh,
+        on,
+        relay,
+        org_uuid,
+        email,
+        sso,
+    } = match parse_login_args(args) {
+        Ok(parsed) => parsed,
+        Err(code) => return code,
+    };
     if let Some(host) = on.as_deref().filter(|host| *host != "local") {
         let word = provider
             .as_deref()
@@ -165,6 +235,10 @@ fn login(args: &[String]) -> i32 {
     let Some(provider) = provider else {
         return usage();
     };
+    if (org_uuid.is_some() || email.is_some() || sso) && !claude {
+        eprintln!("error: --org-uuid, --email and --sso are only for the claude provider");
+        return usage();
+    }
     let kind = match lookup_kind(&provider, claude) {
         Ok(Some(kind)) => kind,
         Ok(None) if registry::PROFILE_ONLY_IDS.contains(&provider.as_str()) => {
@@ -207,6 +281,19 @@ fn login(args: &[String]) -> i32 {
     if let Some(lifetime) = refresh {
         return refresh_only(kind, lifetime, proxy.as_ref());
     }
+    let config = if claude { claude_config() } else { None };
+    let options = LoginOptions {
+        no_browser,
+        org_uuid: org_uuid.or_else(|| config.as_ref().and_then(|config| config.org_uuid.clone())),
+        login_hint: email.or_else(|| config.as_ref().and_then(|config| config.login_hint.clone())),
+        login_method: if sso {
+            Some("sso".to_owned())
+        } else {
+            config
+                .as_ref()
+                .and_then(|config| config.login_method.clone())
+        },
+    };
     let result = match kind {
         registry::Kind::Cursor => crate::cursor::login_ureq(no_browser, proxy.as_ref()),
         registry::Kind::OauthCode(spec) => {
@@ -219,7 +306,7 @@ fn login(args: &[String]) -> i32 {
             if provider == crate::antigravity::ID {
                 crate::antigravity::login(&spec, no_browser, proxy.as_ref())
             } else {
-                flow::login_oauth(&spec, &LoginOptions { no_browser }, proxy.as_ref())
+                flow::login_oauth(&spec, &options, proxy.as_ref())
             }
         }
         registry::Kind::ApiKey => {

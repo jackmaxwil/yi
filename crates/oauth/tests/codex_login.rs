@@ -111,7 +111,14 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
 
     let _ = std::fs::remove_file(opener_log());
     let login = std::thread::spawn(move || {
-        flow::login_oauth(&spec, &flow::LoginOptions { no_browser: false }, None)
+        flow::login_oauth(
+            &spec,
+            &flow::LoginOptions {
+                no_browser: false,
+                ..Default::default()
+            },
+            None,
+        )
     });
     let mut url = String::new();
     for _ in 0..100 {
@@ -136,7 +143,7 @@ fn the_login_opens_the_codex_authorize_url_and_exchanges_the_code() -> Res {
     }
     assert_eq!(
         query(&url, "scope").as_deref(),
-        Some("openid%20profile%20email%20offline_access")
+        Some("openid+profile+email+offline_access")
     );
     let redirect = query(&url, "redirect_uri").ok_or("redirect_uri")?;
     assert_eq!(

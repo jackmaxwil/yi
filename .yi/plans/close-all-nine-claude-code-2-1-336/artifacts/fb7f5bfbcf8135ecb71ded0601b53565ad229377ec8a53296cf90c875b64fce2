@@ -1,0 +1,1 @@
+{"command":"scripts/wt_home.sh cargo test -p yi-oauth --test claude_login","cwd":"snapshot_root","cwd_subdir":null,"env":[],"manifest":1,"protected":[],"reads_outside_snapshot":false,"timeout_ms":600000}

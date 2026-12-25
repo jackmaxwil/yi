@@ -28,6 +28,9 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `rewrite.skill` | a skill whose body guides the rewriter after its own rules; unset, its rules alone. | next session |
 | `rewrite.length` | where the composer's improve control starts, and where a pick in it is saved: how much a rewrite may add and how long it runs. One of `short`, `medium`, `long`. | next session |
 | `rewrite.thinking` | reasoning effort of the rewriter, clamped to its model; unset is low. One of `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. | next session |
+| `claude.orgUuid` | orgUUID sent when `yi login claude` builds the authorize URL; --org-uuid overrides it. | next session |
+| `claude.loginHint` | login_hint sent when `yi login claude` builds the authorize URL; --email overrides it. | next session |
+| `claude.loginMethod` | login_method sent when `yi login claude` builds the authorize URL; --sso sets it to sso. | next session |
 | `catalog.enabled` | false never fetches a provider's model list. | next session |
 | `catalog.refreshHours` | age past which a session refetches the list (24). | next session |
 | `routing.order` | provider names tried first, comma separated (DeepInfra, Together); others still serve if these fail. | next session |

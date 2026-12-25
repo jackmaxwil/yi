@@ -94,6 +94,9 @@ pub struct UserConfig {
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
     /// `yi`: where Yi's own code is on this machine.
+    /// `claude`: authorize parameters for `yi login claude` when no flag overrides them.
+    pub claude: Option<ClaudeConfig>,
+    /// `yi`: where Yi's own code is on this machine.
     pub yi: Option<YiConfig>,
 }
 
@@ -102,6 +105,16 @@ pub struct UserConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct YiConfig {
     pub source: Option<String>,
+}
+
+/// `claude.orgUuid`, `claude.loginHint` and `claude.loginMethod`: authorize parameters sent by
+/// `yi login claude` when the matching flag is absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaudeConfig {
+    pub org_uuid: Option<String>,
+    pub login_hint: Option<String>,
+    pub login_method: Option<String>,
 }
 
 /// `local.autoStart` (on unless false) starts an engine when a session picks one of its models
