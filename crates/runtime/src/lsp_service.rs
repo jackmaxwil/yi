@@ -467,7 +467,7 @@ impl LspService {
     /// One answer from the file's server; blocks for up to the question's patience.
     pub fn ask(&self, query: &Query) -> Result<Answer, Refusal> {
         if query.operation == Operation::Symbols && query.path.is_empty() {
-            let path = self.usual_file(&query.root);
+            let path = self.usual_file(query);
             let path = path
                 .ok_or_else(|| Refusal::Other("no file here has a language server".to_owned()))?;
             return self.ask(&Query {
@@ -481,13 +481,18 @@ impl LspService {
     }
 
     /// A file of the language the project has most of: a server finds the project by one.
-    fn usual_file(&self, root: &Path) -> Option<String> {
+    fn usual_file(&self, query: &Query) -> Option<String> {
+        let root = &query.root;
+        let view = self.view(root, &query.deny, false);
         let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
         for path in yi_tools::list_files(root, files::WATCHED) {
             let Ok(languages) = self.languages_of(&path) else {
                 continue;
             };
             let server = languages.first()?.server().to_owned();
+            if !found.contains_key(&server) && view.hides(&root.join(&path)) {
+                continue;
+            }
             let seen = found.entry(server).or_insert((0, path));
             seen.0 = seen.0.saturating_add(1);
         }
@@ -500,9 +505,7 @@ impl LspService {
     fn ask_one(&self, query: &Query, language: &LanguageRef) -> Result<Answer, Refusal> {
         let root = query.root.canonicalize();
         let root = root.map_err(|error| Refusal::Other(error.to_string()))?;
-        let view = View {
-            drafts: self.shared.home.clone().filter(|_| query.drafts),
-        };
+        let view = self.view(&root, &query.deny, query.drafts);
         let subject = self.subject(query, &root, &view)?;
         let method = query.method(&subject.text, language, &self.kept())?;
         let asked = Instant::now();
@@ -618,13 +621,17 @@ impl LspService {
         }
     }
 
+    pub(crate) fn view(&self, root: &Path, walls: &[PathBuf], drafts: bool) -> View {
+        View::new(self.shared.home.as_deref(), root, walls, drafts)
+    }
+
     /// The file as the asker reads it; `over` waits for the text on their screen to arrive.
     fn subject(&self, query: &Query, root: &Path, view: &View) -> Result<Subject, Refusal> {
         let path = &query.path;
         let abs = inside(root, path);
         let abs = abs
             .ok_or_else(|| Refusal::Other(format!("{path} is not a file in the working folder")))?;
-        if yi_tools::walled(&query.deny, &abs) {
+        if view.hides(&abs) {
             return Err(Refusal::Other(format!(
                 "{path} is hidden by the read policy"
             )));

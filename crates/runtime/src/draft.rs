@@ -218,10 +218,11 @@ pub(crate) fn placed(root: &Path, path: &str) -> Result<(PathBuf, String), Strin
     Ok((file, shown))
 }
 
-/// A file's text as an editor holds it: `\n` ends, and nothing past what one edits.
-pub(crate) fn file_text(file: &Path) -> Result<String, String> {
+/// The text of `file`, once opened, as an editor holds it: `\n` ends, and nothing past what one
+/// edits.
+pub(crate) fn file_text(file: &Path, opened: std::io::Result<File>) -> Result<String, String> {
     let name = file.display();
-    let opened = File::open(file).map_err(|error| format!("{name}: {error}"))?;
+    let opened = opened.map_err(|error| format!("{name}: {error}"))?;
     match read(&opened).map_err(|error| format!("{name}: {error}"))? {
         Found::Text(disk) => Ok(disk.text),
         Found::Gone => Err(format!("{name} is gone")),

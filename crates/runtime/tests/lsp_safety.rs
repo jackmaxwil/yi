@@ -344,6 +344,66 @@ fn a_wall_linked_into_the_project_later_ends_the_server_that_reads_there() -> Do
     Ok(())
 }
 
+/// Dies with the words of a key store linked into the project read by Yi itself for a server: of the
+/// file asked about, of one opened before the link, of a place it names, or under a second name.
+#[test]
+fn no_words_of_a_key_store_reach_a_server_or_a_list() -> Done {
+    let folder = Folder::new("store")?;
+    let keys = folder.root.join("aws");
+    std::fs::create_dir_all(&keys)?;
+    let key = keys.join("é.rs");
+    std::fs::write(&key, "first")?;
+    let at = |path: &str| {
+        json!({"uri": format!("$ROOT/{path}"), "range": {"start": {"line": 0, "character": 0},
+            "end": {"line": 0, "character": 2}}})
+    };
+    let places = json!([at("src/lib.rs"), at("aws/%C3%A9.rs")]);
+    let service = folder.service(json!({
+        "initialize": [{"result": {"capabilities": {"textDocumentSync": 2, "hoverProvider": true,
+            "definitionProvider": true, "referencesProvider": true, "workspaceSymbolProvider": true}}}],
+        "textDocument/didOpen": [{"record": true}], "textDocument/didChange": [{"record": true}],
+        "textDocument/didClose": [{"record": true}],
+        "textDocument/hover": [{"result": {"contents": "said"}}], "workspace/symbol": [{"result": []}],
+        "textDocument/references": [{"result": places}],
+        "textDocument/definition": [{"result": places}]
+    }))?;
+    let on = |path: &str, operation| Query {
+        path: path.to_owned(),
+        line: 1,
+        col: 1,
+        ..folder.query(operation)
+    };
+    let ask = |query: &Query| service.ask(query).map_err(|why| why.to_string());
+    ask(&on("aws/é.rs", Operation::Hover))?;
+    std::os::unix::fs::symlink(&keys, folder.home.join(".aws"))?;
+    std::fs::write(&key, "hunter2")?;
+    std::fs::hard_link(&key, folder.root.join("src/second.rs"))?;
+
+    ask(&folder.query(Operation::Hover))?;
+    let hidden = "aws/é.rs is hidden by the read policy";
+    for (path, why) in [("aws/é.rs", hidden), ("src/second.rs", "another name for")] {
+        let query = on(path, Operation::Hover);
+        for asked in [service.ask(&query).err(), service.for_model(&query).err()] {
+            let said = asked.map(|asked| asked.to_string()).unwrap_or_default();
+            assert!(said.contains(why), "{path}: {said:?}");
+        }
+    }
+    for operation in [Operation::References, Operation::Definition] {
+        let query = folder.query(operation);
+        let answer = ask(&query)?;
+        let shown = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        let shown: Vec<_> = shown.items.iter().map(|item| item.path.as_str()).collect();
+        assert_eq!(shown, ["src/lib.rs"]);
+    }
+    // A question about the whole project is asked by one of its files, and `aws` comes first.
+    ask(&on("", Operation::Symbols))?;
+    let heard = folder.heard(".fake.requests");
+    let closed = |one: &Value| one["method"] == "textDocument/didClose";
+    assert!(heard.iter().any(closed), "{heard:?}");
+    assert!(!format!("{heard:?}").contains("hunter2"), "{heard:?}");
+    Ok(())
+}
+
 /// Dies with a Go rename refused as "the file changed" because it reaches a file nobody opened,
 /// which gopls numbers all the same.
 #[test]

@@ -61,7 +61,6 @@ struct Texts<'a> {
     root: PathBuf,
     answer: &'a Answer,
     held: BTreeMap<PathBuf, Vec<String>>,
-    query: &'a Query,
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -111,7 +110,7 @@ impl Texts<'_> {
     fn place(&mut self, uri: &Value, range: &Value) -> Option<LspItem> {
         let abs = protocol::path_of(uri.as_str()?)?;
         let abs = abs.canonicalize().unwrap_or(abs);
-        if yi_tools::walled(&self.query.deny, &abs) {
+        if self.answer.view.hides(&abs) {
             return None;
         }
         let at = self.span(&abs, range)?;
@@ -144,8 +143,7 @@ impl Texts<'_> {
         edit: &Value,
     ) -> Result<(Vec<LspEdit>, Vec<SearchFile>), Refusal> {
         let refused = |why: yi_lsp::edit::EditError| Refusal::Other(why.to_string());
-        let files =
-            super::edits::checked(self.query, self.answer, &self.root, edit).map_err(refused)?;
+        let files = super::edits::checked(self.answer, &self.root, edit).map_err(refused)?;
         let past = files.iter().any(|(abs, _)| abs != asked);
         let (mut all, mut each) = (Vec::new(), Vec::new());
         for (abs, edits) in files {
@@ -224,7 +222,6 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
         root,
         answer,
         held: BTreeMap::from([(asked.clone(), lines(&answer.text))]),
-        query,
     };
     let value = &answer.value;
     let mut note = None;

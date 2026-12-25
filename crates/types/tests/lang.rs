@@ -772,6 +772,11 @@ fn a_rename_that_was_given_up_keeps_no_word() -> Result<(), Box<dyn Error>> {
     let note = "Put the cursor on a name to rename it.";
     assert_eq!(help.note(), Some(note));
     assert!(none(&mut help, 12), "there is no word there");
+    help.renames(4).ok_or("no name")?;
+    help.ask(Ask::Rename("total".to_owned()), 4, 0);
+    assert_eq!(help.renames(12), None);
+    let sent = asked(&help.next("s", 0), "rename")?;
+    assert_eq!(sent.old_name.as_deref(), Some("é"), "the first one goes on");
     Ok(())
 }
 

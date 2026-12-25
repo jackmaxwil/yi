@@ -34,10 +34,13 @@ pub fn files<'a>(
     let mut out: Vec<(PathBuf, Vec<&Value>)> = Vec::new();
     let mut add = |uri: &Value, edits: &'a Value| -> Result<(), EditError> {
         let path = path_of(uri.as_str().ok_or(EditError::Shape)?).ok_or(EditError::Shape)?;
+        let named = path.clone();
         let path = path.canonicalize()?;
         let within = path.strip_prefix(root).map_err(|_| EditError::Outside)?;
         // A Mac's disk does not tell `.GIT` from `.git`, and what stands there names programs to run.
-        if (within.iter()).any(|part| part.eq_ignore_ascii_case(".git")) {
+        let git = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+        // A `.git` that is a link to another name is one too; the project itself may lie in one.
+        if git(within) || git(&named) && below(root, &named).is_some_and(git) {
             return Err(EditError::Git);
         }
         let edits = edits.as_array().ok_or(EditError::Shape)?;
@@ -63,6 +66,13 @@ pub fn files<'a>(
         }
     }
     Ok(out)
+}
+
+/// What `named` adds to the folder `root` is, by whichever of its names it begins.
+fn below<'a>(root: &Path, named: &'a Path) -> Option<&'a Path> {
+    let is_root = |at: &&Path| at.canonicalize().is_ok_and(|at| at == root);
+    let top = named.ancestors().filter(is_root).last()?;
+    named.strip_prefix(top).ok()
 }
 
 /// The bytes of `text` each edit replaces and what it puts there, in order, none over another.
@@ -133,21 +143,35 @@ mod tests {
         let root = std::env::temp_dir().join(format!("yi-lsp-git-{}", std::process::id()));
         std::fs::create_dir_all(root.join("sub/.GIT"))?;
         std::fs::create_dir_all(root.join("é.git"))?;
-        for name in ["sub/.GIT/config", "é.git/config", ".gitignore"] {
+        std::fs::create_dir_all(root.join("lib/kept"))?;
+        for name in [
+            "sub/.GIT/config",
+            "é.git/config",
+            ".gitignore",
+            "lib/kept/config",
+        ] {
             std::fs::write(root.join(name), "")?;
         }
         std::os::unix::fs::symlink("sub/.GIT/config", root.join("link"))?;
+        std::os::unix::fs::symlink("kept", root.join("lib/.git"))?;
         let root = root.canonicalize()?;
         let said = |name: &str| {
             let uri = crate::protocol::uri_of(&root.join(name));
             let edit = json!({"changes": {uri: []}});
             files(&root, &edit).map(|found| found.len())
         };
-        for name in ["sub/.GIT/config", "link"] {
+        for name in ["sub/.GIT/config", "link", "lib/.git/config"] {
             assert!(matches!(said(name), Err(EditError::Git)), "{name}");
         }
-        for name in ["é.git/config", ".gitignore"] {
+        for name in ["é.git/config", ".gitignore", "lib/kept/config"] {
             assert_eq!(said(name)?, 1, "{name}");
+        }
+        // A project that lies in such a folder itself, by its own name and by a link to it.
+        let inner = root.join("sub/.GIT");
+        std::os::unix::fs::symlink(&inner, root.join("project"))?;
+        for named in [inner.join("config"), root.join("project/config")] {
+            let edit = json!({"changes": {crate::protocol::uri_of(&named): []}});
+            assert_eq!(files(&inner, &edit)?.len(), 1, "{named:?}");
         }
         std::fs::remove_dir_all(root)?;
         Ok(())

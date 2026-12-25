@@ -1,10 +1,13 @@
 //! What a language server is told of the files: how each asker reads one, and which moved.
 
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use yi_lsp::model::LanguageRef;
+use yi_permission::{CatastrophicContext, ReadGate};
 
 /// Invariant: ctime moves with every write, so an edit that keeps its length and puts its
 /// timestamp back is still seen.
@@ -32,13 +35,30 @@ impl FileStamp {
 pub(super) type Stamps = [Option<FileStamp>; 2];
 
 /// How one asker reads files: a person's app reads the unsaved text where there is one, the
-/// model the file itself.
-#[derive(Debug, Clone, Default)]
-pub(super) struct View {
+/// model the file itself, and neither what the read tool would not open.
+#[derive(Clone)]
+pub(crate) struct View {
     pub(super) drafts: Option<PathBuf>,
+    gate: Arc<ReadGate>,
+    walls: Vec<PathBuf>,
 }
 
 impl View {
+    pub(super) fn new(home: Option<&Path>, root: &Path, walls: &[PathBuf], drafts: bool) -> Self {
+        let mut context = CatastrophicContext::detect(root);
+        context.home_dir = home.map(Path::to_path_buf).or(context.home_dir);
+        Self {
+            drafts: home.filter(|_| drafts).map(Path::to_path_buf),
+            gate: Arc::new(ReadGate::new(&context)),
+            walls: walls.to_vec(),
+        }
+    }
+
+    /// Whether `abs` is in a key store or behind a wall, wherever either links to.
+    pub(crate) fn hides(&self, abs: &Path) -> bool {
+        self.gate.denies(abs) || yi_tools::walled(&self.walls, abs)
+    }
+
     pub(super) fn stamps(&self, abs: &Path) -> Stamps {
         let draft = self.drafts.as_ref();
         let draft = draft.map(|home| yi_types::draft::draft_file(home, abs));
@@ -49,10 +69,12 @@ impl View {
     }
 
     pub(super) fn text(&self, abs: &Path) -> Result<String, String> {
-        let draft = self.drafts.as_ref();
+        let opened = self.gate.open(abs, &self.walls);
+        let kept_out = matches!(&opened, Err(why) if why.kind() == ErrorKind::PermissionDenied);
+        let draft = self.drafts.as_ref().filter(|_| !kept_out);
         match draft.and_then(|home| crate::draft::unsaved_text(home, abs)) {
             Some(text) => Ok(text),
-            None => crate::draft::file_text(abs),
+            None => crate::draft::file_text(abs, opened),
         }
     }
 }

@@ -37,18 +37,18 @@ impl Help {
         refused
     }
 
-    /// The name at the byte `at`, which a person now types a new one for: kept in sight, since
-    /// other words may go in before it until [`Ask::Rename`] is answered. None where no name is.
+    /// The name at the byte `at`, which a person now types a new one for: kept in sight until
+    /// [`Ask::Rename`] is answered. None where no name is, and one already asked about goes on.
     pub fn renames(&mut self, at: usize) -> Option<String> {
-        // The new name given for the one before is for that one.
-        self.drop_asks(|ask| matches!(ask, Ask::Rename(_)));
-        self.renaming = None;
         let at = word(&self.text, at);
         let name = self.text.get(at.clone()).filter(|name| !name.is_empty());
         let Some(name) = name.map(str::to_owned) else {
+            self.unnamed();
             self.refusal = Some(UNNAMED.to_owned());
             return None;
         };
+        // The new name given for the one before is for that one.
+        self.drop_asks(|ask| matches!(ask, Ask::Rename(_)));
         self.renaming = Some((Some(at.start), name.clone()));
         Some(name)
     }

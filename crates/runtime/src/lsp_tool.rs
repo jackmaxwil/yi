@@ -50,7 +50,8 @@ impl LspTool {
         provenance: String,
         mut value: Value,
     ) -> Result<ToolOutput, String> {
-        let hidden = authorize_locations(&mut value, &root, deny_read);
+        let view = self.service.view(&root, deny_read, false);
+        let hidden = authorize_locations(&mut value, &root, &|path| view.hides(path));
         let mut body = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
         if hidden > 0 {
             body.push_str(&format!(
@@ -293,9 +294,9 @@ fn continuation_of(input: &Map<String, Value>) -> Result<(u64, usize), String> {
     Ok((id, offset))
 }
 
-/// Takes out of `value` every place the read policy walls off, and says how many; one outside
+/// Takes out of `value` every place the read policy `hides`, and says how many; one outside
 /// the folder is marked so, since it can be read and not edited.
-pub fn authorize_locations(value: &mut Value, root: &Path, deny_read: &[PathBuf]) -> usize {
+fn authorize_locations(value: &mut Value, root: &Path, hides: &dyn Fn(&Path) -> bool) -> usize {
     let place = |value: &Value| {
         let uri = ["targetUri", "uri"]
             .iter()
@@ -303,8 +304,7 @@ pub fn authorize_locations(value: &mut Value, root: &Path, deny_read: &[PathBuf]
         let path = protocol::path_of(uri.as_str()?)?;
         Some(path.canonicalize().unwrap_or(path))
     };
-    let walled =
-        |value: &Value| place(value).is_some_and(|path| yi_tools::walled(deny_read, &path));
+    let walled = |value: &Value| place(value).is_some_and(|path| hides(&path));
     match value {
         Value::Array(items) => {
             let before = items.len();
@@ -312,7 +312,7 @@ pub fn authorize_locations(value: &mut Value, root: &Path, deny_read: &[PathBuf]
             let hidden = before.saturating_sub(items.len());
             let within = items.iter_mut();
             within.fold(hidden, |hidden, item| {
-                hidden.saturating_add(authorize_locations(item, root, deny_read))
+                hidden.saturating_add(authorize_locations(item, root, hides))
             })
         }
         Value::Object(_) if walled(value) => {
@@ -325,7 +325,7 @@ pub fn authorize_locations(value: &mut Value, root: &Path, deny_read: &[PathBuf]
                 return 0;
             };
             let hidden = map.values_mut().fold(0_usize, |hidden, item| {
-                hidden.saturating_add(authorize_locations(item, root, deny_read))
+                hidden.saturating_add(authorize_locations(item, root, hides))
             });
             if outside {
                 map.insert("outside".to_owned(), Value::Bool(true));
@@ -401,13 +401,14 @@ mod tests {
         let at = |path: PathBuf| json!({"targetUri": protocol::uri_of(&path)});
         let (own, core) = (root.join("lib.rs"), base.canonicalize()?.join("core.rs"));
         let mut value = json!([at(own.clone()), at(secret.join("key.rs")), at(core.clone())]);
-        let hidden = authorize_locations(&mut value, &root, std::slice::from_ref(&secret));
+        let hides = |path: &Path| path.starts_with(&secret);
+        let hidden = authorize_locations(&mut value, &root, &hides);
         assert_eq!(hidden, 1);
         let mut outside = at(core);
         outside["outside"] = json!(true);
         assert_eq!(value, json!([at(own), outside]));
         let mut one = at(secret.join("key.rs"));
-        assert_eq!(authorize_locations(&mut one, &root, &[secret]), 1);
+        assert_eq!(authorize_locations(&mut one, &root, &hides), 1);
         assert_eq!(one, Value::Null);
         Ok(())
     }

@@ -12,7 +12,6 @@ type Files<'a> = Vec<(PathBuf, Vec<&'a Value>)>;
 
 /// The files an edit names with their changes, each checked against the text it is made on.
 pub(super) fn checked<'a>(
-    query: &Query,
     answer: &Answer,
     root: &Path,
     edit: &'a Value,
@@ -23,7 +22,7 @@ pub(super) fn checked<'a>(
     versions(answer, root, edit)?;
     let files = files(root, edit)?;
     for (path, edits) in &files {
-        if yi_tools::walled(&query.deny, path) {
+        if answer.view.hides(path) {
             return Err(EditError::Outside);
         }
         let text = answer.view.text(path).map_err(|_| EditError::Stale)?;
@@ -61,7 +60,7 @@ pub fn proposed(query: &Query, answer: &Answer) -> Result<Value, Refusal> {
     let edit = &answer.value;
     match query.operation {
         Operation::Rename => {
-            let files = checked(query, answer, &root, edit);
+            let files = checked(answer, &root, edit);
             let files = files.map_err(|why| Refusal::Other(why.to_string()))?;
             let mut proposal = json!({"applied": false, "checkedFiles": files.len(), "edit": edit});
             if answer.server.starts_with("clangd") {
@@ -73,14 +72,14 @@ pub fn proposed(query: &Query, answer: &Answer) -> Result<Value, Refusal> {
             let actions = edit.as_array().map(Vec::as_slice).unwrap_or_default();
             Ok(actions
                 .iter()
-                .map(|one| proposal(query, answer, &root, one))
+                .map(|one| proposal(answer, &root, one))
                 .collect())
         }
         _ => Ok(edit.clone()),
     }
 }
 
-fn proposal(query: &Query, answer: &Answer, root: &Path, action: &Value) -> Value {
+fn proposal(answer: &Answer, root: &Path, action: &Value) -> Value {
     if !action.is_object() {
         let error = "code action is not an object";
         return json!({"applied": false, "valid": false, "error": error});
@@ -91,7 +90,7 @@ fn proposal(query: &Query, answer: &Answer, root: &Path, action: &Value) -> Valu
         proposal["commandProhibited"] = json!(true);
     }
     if let Some(edit) = action.get("edit")
-        && let Err(why) = checked(query, answer, root, edit)
+        && let Err(why) = checked(answer, root, edit)
     {
         // An edit that cannot be made is not shown: it may quote a file the asker may not read.
         proposal["edit"] = Value::Null;
