@@ -36,6 +36,14 @@ impl Ask {
         )
     }
 
+    /// Whether its answer goes into the text.
+    pub(super) fn changes(&self) -> bool {
+        matches!(
+            self,
+            Self::Complete(_) | Self::Rename(_) | Self::Fixes | Self::Fix(_) | Self::Format(_)
+        )
+    }
+
     /// What an empty answer means.
     pub(super) fn none(&self) -> &'static str {
         match self {

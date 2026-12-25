@@ -12,6 +12,14 @@ pub enum PaletteEntry {
 }
 
 impl App {
+    pub(super) fn open_navigator(&mut self, query: &str) {
+        self.state.mode = Mode::Navigator {
+            query: query.to_owned(),
+            selected: 0,
+        };
+        self.dirty = true;
+    }
+
     /// A paste goes where the keys go.
     pub(super) fn paste(&mut self, text: String) {
         match &mut self.state.mode {
@@ -27,7 +35,8 @@ impl App {
             Mode::Normal if self.state.zone == Zone::Panes => {
                 let taken = self.settings_paste(&text)
                     || self.editor_paste(&text)
-                    || self.search_paste(&text);
+                    || self.search_paste(&text)
+                    || self.debug_paste(&text);
                 if !taken {
                     self.chat_event(CtEvent::Paste(text));
                 }
@@ -102,6 +111,10 @@ impl App {
                     self.dirty = true;
                     return;
                 }
+                if self.debug_command(outbound, query.trim()) {
+                    self.dirty = true;
+                    return;
+                }
                 if self.run_navigator_command(&query) {
                     self.dirty = true;
                     return;
@@ -141,7 +154,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// `md <path>` / `diff <path>` open viewer panes, `nb` swaps the pane
+    /// `t <path>` opens a file's timeline, `md <path>` / `diff <path>` viewer panes, `nb` swaps the pane
     /// to the notebook view of its session. True when handled.
     pub(super) fn run_navigator_command(&mut self, query: &str) -> bool {
         let (dir, home) = (self.session_dir(), self.state.home.clone());
@@ -173,6 +186,10 @@ impl App {
         }
         if let Some(("e", path)) = query.split_once(' ') {
             self.open_editor(&resolve(path.trim()), dir);
+            return true;
+        }
+        if let Some(("t", path)) = query.split_once(' ') {
+            self.open_timeline(&resolve(path.trim()), dir);
             return true;
         }
         let (kind, path) = match query.split_once(' ') {

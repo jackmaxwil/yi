@@ -86,6 +86,8 @@ pub struct Facts {
     /// The apps `open` in config.json names, in order; empty, there is no Open in.
     pub open: Vec<String>,
     pub last_pane: bool,
+    /// The pane is a file's.
+    pub file: bool,
     pub zoomed: bool,
     pub pinned: bool,
     /// A language server helps with the file in the pane, and whether the folder is asked about.
@@ -98,8 +100,11 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
             let code = facts.code.map(|asks| code_items(asks, facts.cmd));
-            let mut rows = code.unwrap_or_default();
-            rows.extend([
+            let file = [
+                act("Timeline", Action::Timeline),
+                act("Who wrote this line", Action::WhoWrote),
+            ];
+            let pane = [
                 Item {
                     blocked: facts.last_pane.then_some("last pane"),
                     ..act("Close pane", Action::ClosePane)
@@ -107,8 +112,11 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
-            ]);
-            rows
+            ];
+            let file = file.into_iter().filter(|_| facts.file);
+            let code = code.into_iter().flatten();
+            // A folder's question comes first: its line says ⌥c answers it.
+            code.chain(file).chain(pane).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
@@ -382,6 +390,7 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
             code: None,

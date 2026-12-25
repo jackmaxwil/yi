@@ -2,13 +2,14 @@
 //! and two clients of one server searching and replacing at once.
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 
 use crate::daemon::spawn_daemon;
 use crate::scratch::Scratch;
-use crate::serve_daemon::DaemonClient;
+use crate::serve_daemon::{DaemonClient, wait_until};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -219,6 +220,117 @@ fn a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_ne
     Ok(())
 }
 
+/// Dies with a replace over many files, or its undo, missing from a file's timeline or in it more
+/// than once, or with words only changed in a draft listed as a save.
+#[test]
+fn a_replace_and_its_undo_are_each_one_save_in_every_files_timeline() -> TestResult {
+    let dir = Scratch::new("yi-search-past")?;
+    dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(root.join("src"))?;
+    let (before, after) = ("LIMIT 日本\nLIMIT\n", "CAP 日本\nCAP\n");
+    let paths: Vec<String> = (0..10).map(|at| format!("src/é {at}.rs")).collect();
+    for path in &paths {
+        std::fs::write(root.join(path), before)?;
+    }
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut app = Served::join(&socket, &root)?;
+    let draft = paths.last().ok_or("no file")?;
+    let typed = format!("{before}// é\n");
+    let edit = json!({
+        "sessionId": app.session, "path": draft, "do": "edit", "at": before.len(), "cut": 0,
+        "put": "// é\n", "over": hash(before.as_bytes()), "hash": hash(typed.as_bytes()),
+    });
+    app.client.request("type", "_yi/draft", edit)?;
+    let second = before.rfind("LIMIT").ok_or("no LIMIT")?;
+    let files = paths.iter().map(|path| {
+        let text = if path == draft {
+            typed.as_str()
+        } else {
+            before
+        };
+        let edits = [(0, "one"), (second, "two")];
+        let edits = edits.map(|(at, id)| json!({"id": id, "at": at, "cut": 5, "put": "CAP"}));
+        json!({"path": path, "hash": hash(text.as_bytes()), "edits": edits})
+    });
+    let files: Vec<Value> = files.collect();
+    let mut saves = |id: &str, files: Value| -> Result<(Value, Vec<Value>), Box<dyn Error>> {
+        let edits = json!({"sessionId": app.session, "do": "apply", "files": files});
+        let made = app.client.request(id, "_yi/edits", edits)?;
+        let mut lists = Vec::new();
+        for path in &paths {
+            let list = json!({"sessionId": app.session, "path": path, "do": "list"});
+            let list = app.client.request(path, "_yi/history", list)?;
+            assert!(list.get("error").is_none(), "{list}");
+            let rows = list["result"]["rows"].as_array().into_iter().flatten();
+            let brief = |row: &Value| json!([row["kind"], row["added"], row["removed"]]);
+            lists.push(rows.map(brief).collect::<Value>());
+        }
+        Ok((made["result"]["undo"].clone(), lists))
+    };
+    let (undo, replaced) = saves("replace", json!(files))?;
+    assert_eq!(std::fs::read_to_string(root.join("src/é 0.rs"))?, after);
+    let (_, undone) = saves("undo", undo)?;
+    assert_eq!(std::fs::read_to_string(root.join("src/é 0.rs"))?, before);
+    for (lists, times) in [(replaced, 1), (undone, 2)] {
+        let (kept, written) = lists.split_last().ok_or("no list")?;
+        assert_eq!(kept, &json!([]), "only the draft changed");
+        for rows in written {
+            assert_eq!(rows, &json!(vec![json!(["save", 2, 2]); times]));
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a replace held up while its saves are recorded, or a timeline asked for meanwhile
+/// answered without them. The git that keeps a saved text waits here for as long as `hold` is there.
+#[test]
+fn a_replace_answers_before_its_saves_are_recorded_and_a_timeline_waits_for_them() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch::new("yi-search-held")?;
+    let home = dir.home()?;
+    let (root, bin, hold) = (dir.join("repo"), dir.join("bin"), dir.join("hold"));
+    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir_all(&bin)?;
+    std::fs::write(root.join("é.rs"), "LIMIT\n")?;
+    let path = std::env::var("PATH")?;
+    let (git, held) = (bin.join("git"), hold.display());
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" hash-object \"*)\n  n=0\n  \
+         while [ -e '{held}' ] && [ $n -lt 80 ]; do\n    \
+         : > '{held}.met'; n=$((n+1)); sleep 0.5\n  done ;;\nesac\n\
+         PATH='{path}' exec git \"$@\"\n"
+    );
+    std::fs::write(&git, script)?;
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755))?;
+    let mut command = crate::yi_bin::yi_command(&home);
+    command.env("PATH", format!("{}:{path}", bin.display()));
+    let flags = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_from(command, &dir, &home, &flags)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut app = Served::join(&socket, &root)?;
+    std::fs::write(&hold, "")?;
+    let edit = json!({"id": "one", "at": 0, "cut": 5, "put": "CAP"});
+    let file = json!({"path": "é.rs", "hash": hash("LIMIT\n".as_bytes()), "edits": [edit]});
+    let edits = json!({"sessionId": app.session, "do": "apply", "files": [file]});
+    let made = app.client.request("replace", "_yi/edits", edits)?;
+    assert_eq!(made["result"]["files"][0]["state"], "made", "{made}");
+    let list = json!({"sessionId": app.session, "path": "é.rs", "do": "list"});
+    app.client.send("past", "_yi/history", list)?;
+    let peek = json!({"sessionId": app.session, "path": "é.rs", "do": "peek"});
+    // Answered after the timeline was asked for, so the worker has that ask in hand.
+    app.client.request("peek", "_yi/draft", peek)?;
+    wait_until(Instant::now() + Duration::from_secs(15), || {
+        Ok(dir.join("hold.met").exists())
+    })?;
+    std::fs::remove_file(&hold)?;
+    let frames = app.client.read_until(|frame| frame["id"] == "past")?;
+    let rows = &frames.last().ok_or("no timeline")?["result"]["rows"];
+    assert_eq!(rows[0]["kind"], "save", "{rows}");
+    Ok(())
+}
+
 /// Dies with a file open in an editor no longer told of, once a search pane has shown as many
 /// files as one worker watches.
 #[test]
@@ -245,6 +357,39 @@ fn looking_through_a_search_leaves_open_files_watched() -> TestResult {
     editor
         .client
         .read_until(|frame| frame["params"]["update"]["sessionUpdate"] == "_yi/draft_changed")?;
+    Ok(())
+}
+
+/// Dies with a worker swapped under a replace, which leaves files changed, the app that asked
+/// never told, and no undo.
+#[test]
+fn a_worker_is_not_swapped_under_a_replace() -> TestResult {
+    let dir = Scratch::new("yi-search-swap")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("a.rs"), "LIMIT\n")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut app = Served::join(&socket, &root)?;
+    // The replace waits for the lock this test holds, so it is running when the swap is asked.
+    let lock = std::fs::File::create(home.join(".yi/drafts.lock"))?;
+    lock.lock()?;
+    let edit = json!({"id": "1", "at": 0, "cut": 5, "put": "é"});
+    let file = json!({"path": "a.rs", "hash": hash(b"LIMIT\n"), "edits": [edit]});
+    let edits = json!({"sessionId": app.session, "do": "apply", "files": [file]});
+    app.client.send("edits", "_yi/edits", edits)?;
+    let binary = crate::yi_bin::yi_command(&home);
+    let swap = json!({"cwd": root, "binary": Path::new(binary.get_program())});
+    let refused = app.client.request("swap", "_yi/worker_replace", swap)?;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    let running = "a replace or an undo over several files is running";
+    assert!(why.contains(running), "{refused}");
+    drop(lock);
+    let made = app.client.read_until(|frame| frame["id"] == "edits")?;
+    let made = made.last().ok_or("no answer")?;
+    assert_eq!(made["result"]["files"][0]["state"], "made", "{made}");
+    assert_eq!(std::fs::read_to_string(root.join("a.rs"))?, "é\n");
     Ok(())
 }
 

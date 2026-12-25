@@ -14,6 +14,23 @@ pub struct EditsParams {
     pub files: Vec<FileEdits>,
     #[serde(flatten)]
     pub ask: EditsAsk,
+    /// What the change is, for the files' timelines; absent for a replace. One that is named is
+    /// made whole or not at all, where a replace leaves out what it cannot reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<EditsKind>,
+}
+
+/// What a change that is no replace was asked for as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EditsKind {
+    Rename,
+    Fix,
+    Format,
+    /// Puts back what one of the others made.
+    Undo,
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +94,7 @@ pub struct EditedFile {
     pub unsaved: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// Why it was not made, or which part was not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -101,15 +119,21 @@ pub enum EditState {
     Other(String),
 }
 
+impl EditState {
+    fn stops(&self) -> bool {
+        !matches!(self, Self::Ready | Self::Made | Self::Untouched)
+    }
+}
+
 impl EditsResult {
     /// The files that stopped the whole, none when all of it was made.
     pub fn stopped(&self) -> impl Iterator<Item = &EditedFile> {
-        self.files.iter().filter(|file| {
-            !matches!(
-                file.state,
-                EditState::Ready | EditState::Made | EditState::Untouched
-            )
-        })
+        self.files.iter().filter(|file| file.state.stops())
+    }
+
+    /// Those files, and the ones a part of the change was left out of.
+    pub fn told(&self) -> impl Iterator<Item = &EditedFile> {
+        (self.files.iter()).filter(|file| file.why.is_some() || file.state.stops())
     }
 
     /// Edits made, and the files they were made in.

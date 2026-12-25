@@ -336,9 +336,12 @@ impl App {
                 }
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Debug(changed) => self.debug_changed(id, *changed),
             Decoded::Code(notice) => self.code_told(id, &notice, std::time::Instant::now()),
             Decoded::Replaced => {
+                self.look_debug(Some(id));
                 self.look_session(id);
+                self.swap_bring(id);
                 let pane = self
                     .state
                     .panes
@@ -944,6 +947,7 @@ impl App {
     }
 
     pub(super) fn park_prompts(&mut self) {
+        self.lose_debug();
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
         self.lose_drafts();
     }

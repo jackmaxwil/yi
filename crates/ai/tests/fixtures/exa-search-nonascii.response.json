@@ -1,0 +1,20 @@
+{
+  "requestId": "nönascii-req",
+  "results": [
+    {
+      "title": "Café résumé",
+      "url": "https://example.com/café",
+      "publishedDate": "2026-12-01T00:00:00.000Z",
+      "highlights": [
+        "naïve façade — 東京 highlights stay intact"
+      ],
+      "unknownFutureField": true
+    }
+  ],
+  "costDollars": {
+    "total": 0.004
+  },
+  "brandNewTopLevel": {
+    "kept": true
+  }
+}

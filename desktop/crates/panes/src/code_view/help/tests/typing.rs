@@ -305,7 +305,7 @@ fn a_rename_over_two_files_is_seen_line_by_line_first() -> Check {
         "{:?}",
         desk.host.code_asks
     );
-    assert!(desk.says("Replaced 1 in 1 file"));
+    assert!(desk.says("Renamed 1 in 1 file"));
     assert!(desk.rect("code-0.found.make").is_none(), "it is made once");
     desk.tap("code-0.found.undo")?;
     desk.pass(100)?;

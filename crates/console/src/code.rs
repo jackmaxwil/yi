@@ -150,6 +150,21 @@ impl Code {
         self.marks = marks;
     }
 
+    /// The mark in the margin of row `row`: the worst problem on it.
+    pub(crate) fn mark(&self, row: usize, theme: &Theme) -> Span<'static> {
+        let rank = |mark: &&Mark| match mark.kind.as_str() {
+            "warning" => 1,
+            "info" | "hint" => 2,
+            _ => 0,
+        };
+        let here = self.marks.iter().filter(|mark| mark.row == row);
+        let worst = here.min_by_key(rank);
+        match worst {
+            Some(worst) => Span::styled("!", Style::default().fg(ink(&worst.kind, theme))),
+            None => Span::raw(" "),
+        }
+    }
+
     /// The lines under the text: the problem on the cursor's row, else how help stands, then the
     /// one question about the folder until someone answers it in any app.
     pub(crate) fn lines(&self, row: usize, width: usize, theme: &Theme) -> Vec<Line<'static>> {
@@ -268,7 +283,7 @@ pub(crate) fn hung(
 
 fn underline(editor: &Editor, area: Rect, buffer: &mut Buffer, theme: &Theme) {
     let shown = editor.code.told.is_some_and(|(rev, _)| rev == editor.rev);
-    if !shown || editor.draft.compare.is_some() {
+    if !shown || editor.covered() {
         return;
     }
     let last = editor

@@ -69,6 +69,7 @@ pub const WINDOWED: &[CommandId] = &[
     yd_panes::chat::pane::environment::TOGGLE,
     yd_panes::code_view::edit::SAVE,
     yd_panes::code_view::edit::FIND,
+    yd_panes::code_view::past::WHO,
     yd_panes::code_view::edit::CARET,
 ];
 
@@ -143,6 +144,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::settings::pane::pane_word(win, tx, command, target)
         || yd_panes::starts::carry(win, tx, command, show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
+        || yd_panes::code_view::past::carry(win, tx, command, target)
         || yd_panes::code_view::help::carry(win, tx, command, target)
         || yd_panes::search::pane::carry(win, tx, command, show)
         || yd_panes::agents::pane::carry(win, tx, command, target)
@@ -153,7 +155,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || yd_panes::settings::pane::carry(win, tx, command, target)
         || yd_panes::findings::pane::carry(win, tx, command, target)
         || yd_panes::code_view::refs::carry(win, tx, command, target)
-        || yd_panes::debugger::pane::carry(win, tx, command, target)
+        || yd_panes::debugger::pane::carry(win, tx, command, target, show)
         || yd_panes::lsp::pane::carry(win, tx, command, target)
         || yd_panes::plugins::pane::carry(win, tx, command, target)
         || yd_panes::plugin_kit::pane::carry(win, tx, command, target)

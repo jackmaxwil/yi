@@ -23,6 +23,13 @@ impl Scratch {
         Ok(Self(dir.canonicalize()?))
     }
 
+    /// Incident: macOS `sun_path` holds 104 bytes including NUL; nextest's TMPDIR plus a scratch
+    /// name made `yi.sock` 104 bytes, and bind failed with `path must be shorter than SUN_LEN`.
+    #[allow(dead_code, reason = "the shared harness serves several test binaries")]
+    pub fn unix_socket(&self, file: &str) -> PathBuf {
+        unix_socket(&self.0, file)
+    }
+
     /// Incident: the default `kernel.prewarm` built a 380 MB venv into every fresh HOME a
     /// spawned `yi` saw. A test that needs the kernel still boots it on the first cell.
     #[allow(dead_code, reason = "the shared harness serves several test binaries")]
@@ -91,6 +98,27 @@ pub fn copy_tree(dir: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[allow(dead_code, reason = "the shared harness serves several test binaries")]
+pub fn unix_socket(dir: &Path, file: &str) -> PathBuf {
+    let candidate = dir.join(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if candidate.as_os_str().as_bytes().len() < 104 {
+            return candidate;
+        }
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let short = PathBuf::from(format!("/tmp/yi-{}-{n}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&short);
+        short
+    }
+    #[cfg(not(unix))]
+    {
+        candidate
+    }
 }
 
 impl std::ops::Deref for Scratch {

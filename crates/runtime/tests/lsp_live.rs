@@ -1,6 +1,5 @@
-//! Each language's real server over a folder nobody trusted: it answers, and none of the traps a
-//! project can lay (a build script, a `RUSTC` of its own, a compiler to query) ever runs.
-//! A machine without one of the servers says so and passes.
+//! Each language's real server over a folder nobody trusted: it answers, and no trap a project can
+//! lay ever runs. A machine without one of the servers says so and passes.
 
 use std::error::Error;
 use std::path::PathBuf;

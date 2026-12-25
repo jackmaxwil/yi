@@ -175,7 +175,7 @@ fn a_tab_draws_to_its_stop_and_a_click_lands_on_the_character_drawn_there() -> T
 /// its chars sum to one cell where the buffer draws two.
 #[test]
 fn the_cursor_sits_past_an_emoji_drawn_two_cells_wide() -> TestResult {
-    let dir = crate::scratch::Scratch::new("yi-editor-emoji")?;
+    let dir = crate::scratch::Scratch::new("yi-editor-Q")?;
     let path = dir.join("emoji.txt");
     std::fs::write(&path, "a\u{2764}\u{fe0f}Q\n")?;
     let (mut app, outbound) = console();
@@ -188,10 +188,16 @@ fn the_cursor_sits_past_an_emoji_drawn_two_cells_wide() -> TestResult {
     let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
     draw(&mut app, &mut terminal)?;
     let buffer = terminal.backend().buffer();
+    let drawn = |x, y, text| {
+        buffer
+            .cell((x, y))
+            .is_some_and(|cell| cell.symbol() == text)
+    };
+    // The folder's name is drawn too, and holds a Q.
     let (x, y) = (0..buffer.area.height)
-        .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
-        .find(|&cell| buffer.cell(cell).is_some_and(|cell| cell.symbol() == "Q"))
-        .ok_or("no Q drawn")?;
+        .flat_map(|y| (2..buffer.area.width).map(move |x| (x, y)))
+        .find(|&(x, y)| drawn(x, y, "Q") && drawn(x - 2, y, "\u{2764}\u{fe0f}"))
+        .ok_or("no Q drawn after the emoji")?;
     let theme = app.theme;
     let view = yi_console::render::compute_view(&mut app, terminal.get_frame().area(), &theme);
     assert_eq!(view.editor_cursor, Some((x + 1, y)));

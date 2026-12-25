@@ -7,16 +7,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
-use yd_core::command::run::{PREVIEW, previewed, shown_path};
+use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{UNDER_CLASHES, UNDER_TIMELINE};
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines};
 use yd_core::row::{Row, Rows};
 use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
+use yd_ui::code::marks::GutterMark;
 use yd_ui::grid_view::view::focused;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::shown;
@@ -26,6 +28,9 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 use super::bars::key_of;
 use super::find::{self, Find, Found};
 use super::help;
+use super::past;
+use super::settle::{self, Settling};
+use crate::debugger::{fields, source};
 
 pub(crate) mod scenes;
 #[cfg(test)]
@@ -63,6 +68,8 @@ pub const CARET_COMMAND: Command = command(
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
+/// The least width of a file that keeps a column for breakpoints when it has none.
+const ROOMY: f32 = 320.0;
 
 pub(super) const fn text_of(pane: PaneId) -> Field {
     field(pane, "code")
@@ -87,10 +94,14 @@ pub struct Editor {
     on: Option<On>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
-    /// Both texts show instead of the editor; which of them where only one fits.
-    pub(super) compare: Option<usize>,
+    /// What this pane shows of the file's clashes.
+    pub(super) settle: Settling,
+    /// The picked change shows where a narrow pane's timeline has room for one of the two.
+    pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
     pub(super) asked: bool,
+    /// F9 was pressed over a text that is covered: why it set nothing shows.
+    pub(super) unmarked: bool,
     /// The time as the last poll that changed what the pane says had it.
     pub(super) now: Millis,
     changed: RefCell<Option<Changed>>,
@@ -130,11 +141,21 @@ pub(super) fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
     hub.model.tables.get(FILES)?.find(&id)
 }
 
-/// Asks how the shown file stands, once: another app may hold words of the person's for it.
+/// How the file `pane` shows is asked about: the preview tab's is only looked at.
+fn look(hub: &Hub, pane: PaneId) -> DraftAct {
+    let open = hub.model.tables.get(OPEN_FILES).and_then(opened_last);
+    match hub.model.grid.thing(pane).is_none() && open.is_some_and(previewed) {
+        true => DraftAct::Peek,
+        false => DraftAct::Open,
+    }
+}
+
+/// Asks how the shown file stands, once: another app may hold words of the person's for it. A
+/// preview that is kept is asked about again.
 pub(super) fn opened(hub: &Hub, pane: PaneId, key: &str) -> Option<El> {
-    let id = id_of(hub, pane)?;
-    let named = format!("{key}.draft.{}.{}.ask", id.thread.as_str(), id.path);
-    Some(ask(named, Msg::Draft(DraftMsg::Act(id, DraftAct::Open))))
+    let (id, act) = (id_of(hub, pane)?, look(hub, pane));
+    let named = format!("{key}.draft.{}.{}.{act:?}.ask", id.thread.as_str(), id.path);
+    Some(ask(named, Msg::Draft(DraftMsg::Act(id, act))))
 }
 
 /// Tells the wire what a person did to the file `pane` shows.
@@ -246,6 +267,10 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
         let mut edit = kept.unwrap_or_else(|| fresh(before.as_deref().unwrap_or(&text)));
         edit.focused = false;
         win.edits.insert(text_of(pane), edit);
+        // With the caret in it a preview is no passing look: what Yi writes to it must be heard.
+        if let Some(id) = on.draft {
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+        }
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
         put(edit, &text);
@@ -347,14 +372,14 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key != Key::Escape {
         return false;
     }
-    if !find::close(win, pane, tx) {
+    if !find::close(win, pane, tx) && !settle::wrote(win, pane, tx) {
         stop(win, pane, tx);
     }
     true
 }
 
 /// The code panes of this window, the one the person is in first.
-pub(super) fn panes(win: &Win) -> Vec<PaneId> {
+pub fn panes(win: &Win) -> Vec<PaneId> {
     let Ok(hub) = win.hub.try_borrow() else {
         return Vec::new();
     };
@@ -395,6 +420,14 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
+/// The 0-based line the caret is on, in the code pane the person types into.
+pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
+    let pane = panes(win).first().copied()?;
+    let edit = win.edits.get(&text_of(pane))?;
+    let before = edit.text.get(..edit.focus)?;
+    Some((pane, before.matches('\n').count()))
+}
+
 /// Whether the pane's draft has words its editor does not show.
 fn behind(win: &Win, pane: PaneId) -> bool {
     let Ok(hub) = win.hub.try_borrow() else {
@@ -426,14 +459,20 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
+        let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
+        if open.is_ok_and(|over| over.is_none()) {
+            let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
+            changed |= said == Some(true);
+        }
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
+            let act = look(&hub, pane);
             drop(hub);
-            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, act)));
             continue;
         }
         let Some(draft) = draft_of(&hub, pane).filter(|draft| draft.ready()) else {
@@ -441,11 +480,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
         shows |= draft.dirty();
-        let settled =
-            editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
+        let settled = draft.settling().is_none();
+        let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
         if settled {
-            with(win, pane, |editor| editor.compare = None);
+            with(win, pane, |editor| editor.settle = Settling::default());
             changed = true;
         }
         if behind(win, pane) {
@@ -516,7 +555,7 @@ pub(super) fn editing(pane: &PaneCx<'_>) -> bool {
 
 /// The file as an editor, when the person types into it, looks something up in it, or has words
 /// in it that are not saved.
-pub(super) fn surface(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option<El> {
     let id = pane.pane;
     let path = shown_path(pane.model(), id)?;
     let draft = draft_of(pane.hub, id);
@@ -529,6 +568,8 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let waits = waits.map(|draft| fresh(&draft.text));
     let edit = held.or(waits.as_ref())?;
     let found = find::found(pane, editor_state, edit);
+    let debugger = fields::beside(pane.hub, id).and_then(|(_, held)| held);
+    let stop = debugger.and_then(|held| source::stopped(&held.view, path));
     let over = Over {
         changed: draft
             .map(|draft| changed(editor_state, draft).to_vec())
@@ -536,13 +577,17 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         at: editor_state.find.as_ref().map_or(0, |find| find.at),
         found: found.to_vec(),
         waves: help::view::waves(pane, edit),
+        problems: help::view::served(pane.hub, id),
         mark: help::view::mark(pane, edit),
+        breakpoints: marked(pane.hub, id, path, wide),
+        stop: stop.map(|line| lined(&edit.text, line)),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
     };
     let hears = Hears {
         pane: id,
         typed,
         keys,
+        gutter,
         point: help::point,
         follow: help::press,
         menu: help::menu,
@@ -557,6 +602,71 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         over,
         hears,
     ))
+}
+
+/// The bytes of `line` in `text`.
+fn lined(text: &str, line: LineNo) -> Range<usize> {
+    byte_at(text, line, 0)..byte_at(text, line, usize::MAX)
+}
+
+/// The breakpoints of the file at `path`, by 0-based line; none when no room is kept for them. A
+/// small screen or a pane under [`ROOMY`] keeps it only for a file that has one.
+pub(super) fn marked(
+    hub: &Hub,
+    pane: PaneId,
+    path: &str,
+    wide: Option<f32>,
+) -> Option<Vec<(usize, GutterMark)>> {
+    let (_, held) = fields::beside(hub, pane)?;
+    let marks: Vec<_> = held
+        .into_iter()
+        .flat_map(|held| source::marked(&held.view, path))
+        .map(|(line, mark)| (line.index(), mark))
+        .collect();
+    let roomy = !touch(&hub.model.tokens) && wide.is_none_or(|wide| wide >= ROOMY);
+    let room = roomy || !marks.is_empty();
+    (room && held.is_none_or(|held| !held.older)).then_some(marks)
+}
+
+/// A press beside a line's number: the breakpoint there goes, or one is set.
+pub(super) fn gutter(win: &mut Win, pane: PaneId, line: LineNo) {
+    let hub = win.hub.try_borrow().ok();
+    let path = hub.and_then(|hub| {
+        fields::beside(&hub, pane)?;
+        shown_path(&hub.model, pane).map(str::to_owned)
+    });
+    if let Some(path) = path {
+        source::toggle(win, pane, &path, line);
+    }
+}
+
+/// Why no breakpoint is set in what `pane` shows: its file's timeline or its clashes cover it.
+pub(super) fn covering(hub: &Hub, pane: PaneId) -> Option<&'static str> {
+    if past::open_in(hub, pane).is_some() {
+        return Some(UNDER_TIMELINE);
+    }
+    settle::over(hub, pane).then_some(UNDER_CLASHES)
+}
+
+/// The file and the line the person is on in this window: the caret's, else the first selected.
+/// None for the project's copy, and while the text is covered, which the pane then says.
+pub fn caret(win: &Win) -> Option<(String, u64)> {
+    let pane = *panes(win).first()?;
+    let hub = win.hub.try_borrow().ok()?;
+    fields::beside(&hub, pane)?;
+    if covering(&hub, pane).is_some() {
+        drop(hub);
+        with(win, pane, |editor| editor.unmarked = true);
+        return None;
+    }
+    let path = shown_path(&hub.model, pane)?.to_owned();
+    let typed = win.edits.get(&text_of(pane));
+    let typed = typed.filter(|_| held(&hub, pane).is_some()).map(|edit| {
+        let before = edit.text.as_bytes().get(..edit.focus).unwrap_or_default();
+        LineNo::from_index(before.iter().filter(|byte| **byte == b'\n').count())
+    });
+    let line = typed.or_else(|| super::pane::selected(&hub, pane))?;
+    Some((path, u64::from(line.get())))
 }
 
 /// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so

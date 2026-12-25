@@ -11,20 +11,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::credentials::Credentials;
-use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx};
 use yd_core::command::table::{Route, Run as Ran};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{DebugState, DebugStatus};
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::langs::Help;
+use yd_core::reduce::past::Past;
 use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
 use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
-use yd_panes::thread_list;
+use yd_panes::{compact, thread_list};
 use yd_ui::grid_view::view::open_file;
 use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
@@ -34,7 +37,9 @@ type Check = Result<(), Box<dyn Error>>;
 
 const SIZE: (f32, f32) = (390.0, 844.0);
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Incident: at the 30 s the app itself then waited for one answer, a slow host failed a journey
+/// whose next ask would have passed.
+const PATIENCE: Duration = Duration::from_secs(120);
 const PROMPT: &str = "run the command";
 /// Replies for a worker fed a cassette: a bash call, which asks first under `--confirm`, then
 /// the turn's last words.
@@ -283,19 +288,37 @@ impl Hop {
 /// The file of the project a journey types into.
 const FILE: &str = "limit.rs";
 
-fn draft(model: &Model) -> Option<&Draft> {
-    model.wire.drafts.get(&file_id(model)?)
-}
-
 fn help(model: &Model) -> Option<&Help> {
-    model.wire.langs.get(&file_id(model)?)
+    model.wire.langs.get(&id(model)?)
 }
 
-fn file_id(model: &Model) -> Option<DraftId> {
+fn id(model: &Model) -> Option<DraftId> {
     let thread = model.wire.threads.values().next()?;
     Some(DraftId {
         thread: thread.id.clone(),
         path: format!("{}/{FILE}", thread.cwd),
+    })
+}
+
+fn draft(model: &Model) -> Option<&Draft> {
+    model.wire.drafts.get(&id(model)?)
+}
+
+fn past(model: &Model) -> Option<&Past> {
+    Some(&model.wire.pasts.get(&id(model)?)?.past)
+}
+
+/// Where the program of the one session stands, once every part of that is read.
+fn debugged(model: &Model) -> Option<&DebugState> {
+    let thread = model.wire.threads.values().next()?;
+    let state = &model.wire.debugs.get(&thread.id)?.view.state;
+    (!state.loading).then_some(state)
+}
+
+fn paused(model: &Model, line: u64) -> bool {
+    debugged(model).is_some_and(|state| {
+        let first = state.frames.first();
+        state.status == DebugStatus::Paused && first.is_some_and(|frame| frame.line == line)
     })
 }
 
@@ -356,8 +379,16 @@ impl Phone {
             }
             if began.elapsed() > PATIENCE {
                 let said = self.hosts().ok().and_then(|state| state.said.clone());
-                let link = format!("{:?}", self.runtime.state.hub.try_borrow()?.model.wire.link);
-                return Err(format!("never: {what} (said {said:?}, link {link})").into());
+                let model = &self.runtime.state.hub.try_borrow()?.model;
+                let link = &model.wire.link;
+                let debug = debugged(model).map(|state| (&state.status, &state.reason));
+                let mut threads = model.wire.threads.keys();
+                let refused = threads.find_map(|id| model.wire.debugs.get(id)?.refused.clone());
+                return Err(format!(
+                    "never: {what} (said {said:?}, link {link:?}, debugger {debug:?}, refused \
+                     {refused:?})"
+                )
+                .into());
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -379,6 +410,65 @@ impl Phone {
         Ok(())
     }
 
+    /// Lets what just appeared move into its place: until then a press lands where it was.
+    fn rests(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Holds a finger on it as long as a person does for its menu.
+    fn held(&mut self, end: &str) -> Check {
+        let [x, y, w, h] = self.rect(end)?;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.runtime.touch(1, TouchPhase::Started, x, y, 0.0);
+        for _ in 0..48 {
+            self.frame();
+        }
+        self.runtime.touch(1, TouchPhase::Ended, x, y, 0.8);
+        self.frame();
+        Ok(())
+    }
+
+    /// The debugger brought to the front, and the frames its parts take to come to rest.
+    fn debugger(&mut self) -> Check {
+        let show = |win: &mut Win, tx: &mut Tx| compact::show(win, tx, PaneKind::Debugger);
+        self.runtime.update(show);
+        self.until("the server says how the debugger stands", |_, model| {
+            debugged(model).is_some_and(|state| state.began > 0)
+        })?;
+        for _ in 0..60 {
+            self.frame();
+        }
+        Ok(())
+    }
+
+    /// Presses a part of the debugger, dragged up to first by a finger on the lists.
+    fn reached(&mut self, end: &str) -> Check {
+        for _ in 0..40 {
+            let ([_, y, _, h], [_, top, wide, tall]) = (self.rect(end)?, self.rect(".body")?);
+            if y >= top && y + h <= top + tall {
+                return self.press(end);
+            }
+            let (x, by) = (wide / 2.0, if y < top { 13.0 } else { -13.0 });
+            let from = top + tall * if y < top { 0.2 } else { 0.8 };
+            self.runtime.touch(1, TouchPhase::Started, x, from, 0.0);
+            for moved in 1..=20u8 {
+                let at = from + by * f32::from(moved);
+                self.runtime
+                    .touch(1, TouchPhase::Moved, x, at, f64::from(moved) / 60.0);
+                self.frame();
+            }
+            let at = from + by * 20.0;
+            self.runtime.touch(1, TouchPhase::Ended, x, at, 1.0);
+            for _ in 0..12 {
+                self.frame();
+            }
+        }
+        Err(format!("no finger brings …{end} into sight").into())
+    }
+
     /// Scrolls to a language help key of the row over the keyboard, and presses it.
     fn help_key(&mut self, part: &str) -> Check {
         let shown = self.runtime.elements();
@@ -387,15 +477,8 @@ impl Phone {
         let (row, key) = (row.to_owned(), format!("{row}.{part}"));
         self.runtime
             .update(move |_, tx| tx.scroll_center_in(row, key));
-        self.settle();
+        self.rests();
         self.press(&format!(".keys.{part}"))
-    }
-
-    /// Half a second of frames: a thing that has just come up takes a press once it is drawn.
-    fn settle(&mut self) {
-        for _ in 0..30 {
-            self.frame();
-        }
     }
 
     fn typed(&mut self, field: &str, words: &str) -> Check {
@@ -462,6 +545,19 @@ impl Phone {
         self.until("the file may be typed into", |_, model| {
             draft(model).is_some_and(Draft::writable)
         })
+    }
+
+    /// Opens [`FILE`]'s timeline and, in it, its newest change, which `title` names.
+    fn change(&mut self, title: &str) -> Check {
+        self.press(".timeline")?;
+        self.until("the change is read", |_, model| {
+            past(model).is_some_and(|past| past.patch().is_some_and(|patch| patch.is_ok()))
+        })?;
+        let row = past(&self.runtime.state.hub.try_borrow()?.model)
+            .and_then(|past| past.rows().first().cloned());
+        let row = row.ok_or("no change listed")?;
+        assert_eq!(row.title, title);
+        self.press(&format!(".past.row.{}", row.id))
     }
 
     /// Goes back, from a session or New chat, until the thread list's `end` is shown.
@@ -684,10 +780,7 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| draft.clash().is_some())
     })?;
     next.press(".save")?;
-    for _ in 0..60 {
-        next.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    next.rests();
     assert_eq!(std::fs::read_to_string(&file)?, theirs, "never overwritten");
     next.press(".keep")?;
     next.until("the clash is settled", |_, model| {
@@ -698,6 +791,198 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| !draft.dirty())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
+    Ok(())
+}
+
+/// Dies with a phone that cannot set a breakpoint, start a program or step it, or whose own death
+/// ends the program or hides it from the next one.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_program_paused_from_a_phone_that_dies_is_stepped_and_stopped_from_the_next() -> Check {
+    let host = Host::start()?;
+    let root = PathBuf::from(host.project());
+    // The debugger is the recording of a real `debugpy`, as the project's own Python starts it.
+    let dap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/runtime/tests/fixtures");
+    let dap = dap.join("dap").canonicalize()?;
+    std::fs::copy(dap.join("take.py"), root.join("take.py"))?;
+    std::fs::create_dir_all(root.join(".venv/bin"))?;
+    let python = root.join(".venv/bin/python");
+    // Less the two asks for a long value, which this phone never opens.
+    let tape = std::fs::read_to_string(dap.join("debugpy-take.jsonl"))?;
+    let kept = tape.lines().filter(|line| {
+        let step: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        let (sent, msg) = (step["dir"] == "send", &step["msg"]);
+        let asked = if sent {
+            &msg["seq"]
+        } else {
+            &msg["request_seq"]
+        };
+        !(asked == 11 || asked == 12)
+    });
+    let kept: Vec<&str> = kept.collect();
+    let tape = root.with_file_name("take.jsonl");
+    std::fs::write(&tape, kept.join("\n"))?;
+    let adapter = dap.join("adapter.py");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = -m ] || exit 0\nexec python3 '{}' replay '{}'\n",
+        adapter.display(),
+        tape.display()
+    );
+    std::fs::write(&python, script)?;
+    std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    let file = "yi://file/take.py".parse()?;
+    let open = move |win: &mut Win, tx: &mut Tx| open_file(win, tx, file);
+    phone.runtime.update(open);
+    phone.until("the file may be typed into", |_, model| {
+        let mut drafts = model.wire.threads.values().filter_map(|thread| {
+            let path = format!("{}/take.py", thread.cwd);
+            let thread = thread.id.clone();
+            model.wire.drafts.get(&DraftId { thread, path })
+        });
+        drafts.any(Draft::writable)
+    })?;
+    phone.held(".L6")?;
+    phone.press(".row.lines.break")?;
+    phone.until("the breakpoint is kept", |_, model| {
+        debugged(model).is_some_and(|state| state.breakpoints.len() == 1)
+    })?;
+    phone.debugger()?;
+    phone.typed(".watch.input", "now")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.until("the watch is kept", |_, model| {
+        debugged(model).is_some_and(|state| state.watches.len() == 1)
+    })?;
+    // The line begins with the file that is open.
+    phone.typed(".start.input", " --é")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.until("the program stops there", |_, model| paused(model, 6))?;
+    drop(phone);
+
+    let mut next = Phone::first_run(&host.home.with_file_name("next"));
+    next.pair(&host.relay, &host.code()?)?;
+    next.joined()?;
+    next.until("the session is listed", |_, model| {
+        !model.wire.threads.is_empty()
+    })?;
+    next.listed()?;
+    next.debugger()?;
+    next.until("the program still stands", |_, model| paused(model, 6))?;
+    next.reached(".variables.row.var:bucket")?;
+    next.until("what the value holds is shown", |_, model| {
+        debugged(model).is_some_and(|state| state.variables.iter().any(|v| v.id == "bucket.'é'"))
+    })?;
+    next.press(".control.step-over")?;
+    next.until("the program steps", |_, model| paused(model, 7))?;
+    next.press(".control.stop")?;
+    next.until("the program is stopped", |_, model| {
+        let stopped = |state: &DebugState| state.status == DebugStatus::Stopped;
+        debugged(model).is_some_and(stopped)
+    })
+}
+
+/// Dies with a clash a phone cannot settle, the change nobody clashed over lost, or the settled
+/// text not what the host writes.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_clash_is_settled_on_a_phone_and_saved_by_the_host() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let was = "// 日本\n\n\n\nlet limit = 20;\n";
+    std::fs::write(&file, was)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    std::fs::write(&file, was.replace("//", "/// of").replace("20", "25"))?;
+    phone.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    phone.rests();
+    phone.press(".compare")?;
+    let left = |model: &Model| {
+        let settling = draft(model)?.settling()?;
+        Some(settling.screen.as_ref()?.left())
+    };
+    phone.until("the clash is shown", |_, model| left(model) == Some(1))?;
+    phone.rests();
+    phone.press(".settle.both")?;
+    phone.until("the clash is settled", |_, model| left(model) == Some(0))?;
+    phone.rests();
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        "mine // 日本\n/// of 日本\n\n\n\nlet limit = 25;\n"
+    );
+    Ok(())
+}
+
+/// Dies with a phone's save missing from the file's timeline, a version that writes the file
+/// before Save does, or a file deleted on the computer that the phone cannot bring back.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let first = "// 日本\nlet limit = 20;\n";
+    std::fs::write(&file, first)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let saved = |phone: &mut Phone| -> Check {
+        phone.press(".save")?;
+        phone.until("the save is told", |_, model| {
+            draft(model).is_some_and(|draft| !draft.dirty())
+        })
+    };
+    saved(&mut phone)?;
+    let mine = std::fs::read_to_string(&file)?;
+    assert!(mine.contains("mine "));
+
+    phone.change("Saved in an editor")?;
+    phone.press(".past.before")?;
+    phone.until("the first text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, mine, "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+
+    std::fs::remove_file(&file)?;
+    phone.until("the deleted file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.read_only().is_some())
+    })?;
+    phone.change("Saved in an editor")?;
+    phone.press(".past.restore")?;
+    phone.until("its text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert!(!file.exists(), "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
     Ok(())
 }
 
@@ -769,12 +1054,12 @@ fn language_help_is_in_reach_above_the_phones_keyboard() -> Check {
     phone.until("the outline comes", |_, model| {
         help(model).is_some_and(|help| help.finding().is_some())
     })?;
-    phone.settle();
+    phone.rests();
     phone.press(".found.0")?;
     let symbol = "é.último\n// ".len();
     phone.until("the symbol is gone to", |win, _| caret(win) == Some(symbol))?;
     phone.help_key("rename")?;
-    phone.settle();
+    phone.rests();
     phone.typed(".help.field", "né")?;
     phone.press(".help.rename")?;
     phone.until("the name is changed", |_, model| {

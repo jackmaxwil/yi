@@ -332,7 +332,7 @@ fn a_line_stands_for_its_file_and_number_and_a_selected_line_for_the_selection()
 fn marks_and_a_panel_others_put_on_the_file_draw_on_its_lines() -> Check {
     let (rt, _) = scene("code/marks")?;
     assert!(element(&rt, "code-0.L14.breakpoint").is_ok());
-    assert!(element(&rt, "code-0.L20.fix").is_ok());
+    assert!(element(&rt, "code-0.L20.problem").is_ok());
     assert_eq!(
         words(&rt, "code-0.L13.value")?,
         ["now = 1731.42s"],

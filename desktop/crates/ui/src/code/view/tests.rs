@@ -12,7 +12,7 @@ use yd_core::row::Tone;
 use super::{CodeView, Gutter, reveal, sample};
 use crate::code::colour::{Loaded, Pending};
 use crate::code::doc::{Cols, Doc, Lang, LineNo};
-use crate::code::marks::{Glyph, GutterMark, Marks, Tint};
+use crate::code::marks::{GutterMark, Marks, Tint};
 use crate::code::pointer::{CodeEvent, Token};
 use crate::code::rows::Lines;
 use crate::code::state;
@@ -276,11 +276,14 @@ fn a_5000_line_file_builds_only_the_rows_in_view_and_stays_inside_the_frame_budg
 fn tints_and_gutter_marks_draw_on_their_own_lines() -> Check {
     let marks = Marks::new()
         .gutter(line(14), GutterMark::Breakpoint)
-        .glyph(line(20), Glyph::Fix)
+        .squiggle(line(20), Cols::new(24, 44), Tone::Need)
+        .squiggle(line(14), Cols::new(11, 14), Tone::Need)
+        .squiggle(line(14), Cols::new(15, 17), Tone::Bad)
         .tint(line(18), Tint::Current)
         .tint(line(8), Tint::Added)
         .tint(line(10), Tint::Removed);
     let gutter = Gutter {
+        problems: true,
         marks: true,
         signs: true,
     };
@@ -290,18 +293,25 @@ fn tints_and_gutter_marks_draw_on_their_own_lines() -> Check {
         element(&rt, "code.L14")?.rect,
     );
     assert!(
-        dot[0] < 13.0 && dot[1] > row[1] && dot[1] + dot[3] < row[1] + LINE_H,
+        dot[0] >= 10.0
+            && dot[0] + dot[2] <= 23.0
+            && dot[1] > row[1]
+            && dot[1] + dot[3] < row[1] + LINE_H,
         "the breakpoint sits in line 14's mark column: {dot:?}"
     );
-    let bulb = element(&rt, "code.L20.fix")?.rect;
-    assert_eq!(
-        (
-            bulb[0],
-            bulb[1] - element(&rt, "code.L20")?.rect[1],
-            bulb[2]
-        ),
-        (2.0, 3.0, 8.0)
-    );
+    for n in [14, 20] {
+        let (mark, row) = (
+            element(&rt, &format!("code.L{n}.problem"))?.rect,
+            element(&rt, &format!("code.L{n}"))?.rect,
+        );
+        // Its strokes are the middle third of its box.
+        assert!(
+            mark[0] + mark[2] * 0.7 < 10.0
+                && mark[1] >= row[1]
+                && mark[1] + mark[3] <= row[1] + LINE_H,
+            "line {n}'s problem stands in a column of its own: {mark:?}"
+        );
+    }
     assert_eq!(element(&rt, "code.L8.sign")?.text.as_deref(), Some("+"));
     assert_eq!(element(&rt, "code.L10.sign")?.text.as_deref(), Some("-"));
     let fill = |n: u32| element(&rt, &format!("code.L{n}")).map(|e| e.fill.a);
@@ -328,16 +338,16 @@ fn tints_and_gutter_marks_draw_on_their_own_lines() -> Check {
     }
     for unmarked in [
         "code.L15.breakpoint",
-        "code.L19.fix",
+        "code.L19.problem",
         "code.L9.sign",
         "code.L17.bar",
     ] {
         assert!(element(&rt, unmarked).is_err(), "{unmarked} draws nothing");
     }
-    // The mark column is 13 points: with it the code starts that much further right.
+    // The two columns are 10 and 13 points: the code starts that much further right.
     let with = element(&rt, "code.row.L1")?.rect[0];
     let without = host(sample::RATE_LIMIT, Lang::RUST, Marks::new());
-    assert_eq!(with - element(&without, "code.row.L1")?.rect[0], 13.0);
+    assert_eq!(with - element(&without, "code.row.L1")?.rect[0], 23.0);
     assert_eq!(element(&without, "code.row.L1")?.rect[0], 28.0 + 11.0);
     Ok(())
 }

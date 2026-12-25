@@ -1079,6 +1079,14 @@ TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_small
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
 desktop app | `code_view::help::tests::typing::enter_is_a_new_line_until_a_completion_is_chosen`
 desktop app | `code_view::help::tests::typing::a_phone_offers_the_words_over_its_keyboard`
+debugger | `debug_wire::two_apps_hold_one_paused_program_in_step`
+debugger | `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`
+debugger | `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`
+debugger | `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`
+debugger | `debug::breakpoints_are_the_projects_and_outlive_yi`
+debugger | `debug::what_the_model_reads_moves_nothing`
+debugger | `debug::the_real_lldb_debugs_the_probe` (T2, skipped where no debugger is installed)
+debugger | `desktop/tests/journeys/daily/fixtures/debugger.json` (T2: `just journey debugger` inside `desktop/`)
 project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
 project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
 desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)

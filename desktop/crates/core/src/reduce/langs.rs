@@ -9,6 +9,7 @@ use yi_types::acp_method::{
     AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspItem, LspSpan,
 };
 use yi_types::edits::EDITS_METHOD;
+use yi_types::lang::UNDER_TIMELINE;
 pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, MAY_IT_RUN, OLDER, Offer, rows, word};
 
 use crate::command::table::{Run, Target};
@@ -183,6 +184,12 @@ impl Wire {
             .is_some_and(|((text, _), draft)| *text == draft.text)
     }
 
+    /// Why language help changes nothing in the file `id` now: its clashes, or a timeline over it.
+    pub fn lang_shut(&self, id: &DraftId) -> Option<String> {
+        let over = self.pasts.get(id).map(|_| UNDER_TIMELINE.to_owned());
+        over.or_else(|| self.drafts.get(id)?.shut())
+    }
+
     pub(crate) fn lang(&mut self, msg: LangMsg, out: &mut Vec<Request>) {
         let (id, act) = match msg {
             LangMsg::Act(id, act) => (id, act),
@@ -202,8 +209,9 @@ impl Wire {
                 return;
             }
         };
-        let now = self.langs.now.max(self.seen).0;
+        let (now, shut) = (self.langs.now.max(self.seen).0, self.lang_shut(&id));
         let file = self.langs.open(&id);
+        file.help.shut(shut);
         if let LangAct::Look(text) | LangAct::Typed(text, _) = &act
             && file.help.text() != text
         {
@@ -324,8 +332,12 @@ impl Wire {
 
     /// Makes the fix `item`, asks for its edits first, or shows the files it reaches.
     fn lang_item(&mut self, id: &DraftId, item: &LspItem, now: u64) {
-        let file = self.langs.files.get_mut(id);
-        if let Some(put) = file.and_then(|file| file.help.fix(item, now)) {
+        let shut = self.lang_shut(id);
+        let Some(file) = self.langs.files.get_mut(id) else {
+            return;
+        };
+        file.help.shut(shut);
+        if let Some(put) = file.help.fix(item, now) {
             self.lang_edit(id, put);
         }
     }
@@ -448,9 +460,11 @@ impl Wire {
         let Some(id) = self.langs.asked.remove(ticket) else {
             return;
         };
+        let shut = self.lang_shut(&id);
         let Some(file) = self.langs.files.get_mut(&id) else {
             return;
         };
+        file.help.shut(shut);
         let help = &mut file.help;
         let stood = |help: &Help| (help.server().map(str::to_owned), help.ready());
         let before = stood(help);

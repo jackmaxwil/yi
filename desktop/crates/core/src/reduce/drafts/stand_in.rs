@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use yi_types::draft::hash;
+use yi_types::settle::{
+    Hunk, Piece, SETTLE_METHOD, SettleAsk, SettleParams, SettleResult, Whole, left, merged, place,
+    settle, text_of, typed,
+};
 
 use super::DraftId;
 use crate::model::Model;
@@ -41,6 +45,16 @@ pub struct Host {
     pub base: String,
     pub disk: String,
     pub read_only: Option<String>,
+    /// The clashes being settled.
+    pieces: Option<Vec<Piece>>,
+    /// The file the pieces were merged with.
+    over: String,
+    /// The person's text as the clashes were first asked for.
+    yours: String,
+    /// An older server, which knows no `_yi/settle`.
+    pub older: bool,
+    /// One side is gone or no text, so nothing is settled by line.
+    pub whole: Option<Whole>,
     /// What its language server finds, by the operation that asks for it; one with nothing here
     /// is left waiting. The server says so itself with `state` in place of `items`.
     pub finds: BTreeMap<&'static str, Value>,
@@ -59,12 +73,18 @@ impl Host {
             base: disk.clone(),
             disk,
             read_only: None,
+            pieces: None,
+            over: String::new(),
+            yours: String::new(),
+            older: false,
+            whole: None,
             finds: BTreeMap::new(),
             code_asks: Vec::new(),
         }
     }
 
     fn drop_draft(&mut self) {
+        self.pieces = None;
         self.text.clone_from(&self.disk);
         self.was.clone_from(&self.disk);
         self.base.clone_from(&self.disk);
@@ -126,6 +146,10 @@ impl Host {
                 let (head, tail) = (self.text.get(..at), self.text.get(at.saturating_add(cut)..));
                 let put = ask["put"].as_str().unwrap_or_default();
                 self.text = format!("{}{put}{}", head.unwrap_or(""), tail.unwrap_or(""));
+                if let Some(pieces) = &mut self.pieces {
+                    typed(pieces, &self.text);
+                }
+                self.stand();
                 self.standing(false)
             }
             Some("save") if self.base == self.disk => {
@@ -151,6 +175,61 @@ impl Host {
         }
     }
 
+    /// The draft stands on the file it was merged with once no clash is open, and not before.
+    fn stand(&mut self) {
+        if self
+            .pieces
+            .as_deref()
+            .is_some_and(|pieces| left(pieces) == 0)
+        {
+            self.base.clone_from(&self.over);
+        }
+    }
+
+    /// `_yi/settle`, over lines compared one with one.
+    fn settle(&mut self, ask: SettleAsk, now: u64) -> SettleResult {
+        let mut stale = false;
+        match ask {
+            SettleAsk::Start { again } => {
+                if self.pieces.is_none() {
+                    self.yours.clone_from(&self.text);
+                }
+                if again || self.pieces.is_none() || self.over != self.disk {
+                    let (yours, theirs) =
+                        (hunks(&self.was, &self.yours), hunks(&self.was, &self.disk));
+                    let sides = ((&*self.yours, &*yours), (&*self.disk, &*theirs));
+                    self.pieces = Some(merged(&self.was, sides.0, sides.1));
+                    self.over.clone_from(&self.disk);
+                }
+            }
+            SettleAsk::Pick { id, side, text } => {
+                let pieces = self.pieces.get_or_insert_default();
+                match place(pieces, &id) {
+                    Some(at) => settle(pieces, at, side, text),
+                    None => stale = true,
+                }
+            }
+        }
+        let pieces = self.pieces.clone().unwrap_or_default();
+        self.text = text_of(&pieces);
+        self.stand();
+        let pieces = if self.whole.is_none() {
+            pieces
+        } else {
+            Vec::new()
+        };
+        SettleResult {
+            path: self.path.clone(),
+            hash: hash(self.text.as_bytes()),
+            pieces,
+            whole: self.whole.clone(),
+            stale,
+            yours_at: Some(now.saturating_sub(120_000)),
+            theirs_at: Some(now.saturating_sub(60_000)),
+            ..SettleResult::default()
+        }
+    }
+
     /// Answers every draft and language ask among `effects`, and what those answers ask for.
     pub fn answer(&mut self, model: &mut Model, mut effects: Vec<Effect>) {
         while !effects.is_empty() {
@@ -162,14 +241,27 @@ impl Host {
                 let Ok(asked) = serde_json::from_str::<Value>(&request.line) else {
                     continue;
                 };
+                let settles = asked["method"] == SETTLE_METHOD;
                 let result = match asked["method"].as_str() {
                     Some("_yi/draft") => Some(self.carry(&asked["params"])),
                     Some("_yi/lsp") => self.helps(&asked["params"]),
                     Some("_yi/edits") => self.edits(&asked["params"]),
+                    Some(SETTLE_METHOD) if self.older => Some(Value::Null),
+                    Some(SETTLE_METHOD) => {
+                        let params =
+                            serde_json::from_value::<SettleParams>(asked["params"].clone());
+                        params
+                            .ok()
+                            .map(|params| json!(self.settle(params.ask, model.now.0)))
+                    }
                     _ => None,
                 };
                 let Some(result) = result else { continue };
-                let line = json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+                let line = match settles && self.older {
+                    true => json!({"jsonrpc": "2.0", "id": asked["id"],
+                        "error": {"code": -32601, "message": "unknown method"}}),
+                    false => json!({"jsonrpc": "2.0", "id": asked["id"], "result": result}),
+                };
                 let line = Msg::Wire(WireEvent::Line(line.to_string()));
                 next.extend(step(model, line));
             }
@@ -195,4 +287,51 @@ impl Host {
             self.answer(model, effects);
         }
     }
+}
+
+/// Where `new` differs from `old`: the lines of the longest common run of lines stay.
+fn hunks(old: &str, new: &str) -> Vec<Hunk> {
+    let old: Vec<&str> = old.split_inclusive('\n').collect();
+    let new: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut kept: Vec<Vec<usize>> =
+        vec![vec![0; new.len().saturating_add(1)]; old.len().saturating_add(1)];
+    let at = |kept: &[Vec<usize>], a: usize, b: usize| {
+        kept.get(a).and_then(|row| row.get(b)).copied().unwrap_or(0)
+    };
+    for a in (0..old.len()).rev() {
+        for b in (0..new.len()).rev() {
+            let longest = match old.get(a) == new.get(b) {
+                true => at(&kept, a.saturating_add(1), b.saturating_add(1)).saturating_add(1),
+                false => at(&kept, a.saturating_add(1), b).max(at(&kept, a, b.saturating_add(1))),
+            };
+            if let Some(cell) = kept.get_mut(a).and_then(|row| row.get_mut(b)) {
+                *cell = longest;
+            }
+        }
+    }
+    let (mut a, mut b, mut hunks) = (0, 0, Vec::<Hunk>::new());
+    while a < old.len() || b < new.len() {
+        if a < old.len() && old.get(a) == new.get(b) {
+            (a, b) = (a.saturating_add(1), b.saturating_add(1));
+            continue;
+        }
+        let gone = b >= new.len()
+            || a < old.len()
+                && at(&kept, a.saturating_add(1), b) >= at(&kept, a, b.saturating_add(1));
+        let (from, to) = (a, b);
+        match gone {
+            true => a = a.saturating_add(1),
+            false => b = b.saturating_add(1),
+        }
+        match hunks.last_mut() {
+            Some(last) if last.old.end == from && last.new.end == to => {
+                (last.old.end, last.new.end) = (a, b);
+            }
+            _ => hunks.push(Hunk {
+                old: from..a,
+                new: to..b,
+            }),
+        }
+    }
+    hunks
 }

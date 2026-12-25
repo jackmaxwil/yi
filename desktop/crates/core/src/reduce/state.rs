@@ -2,16 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize as _;
 use serde_json::Value;
 use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
 use yi_types::settings::SettingRow;
+use yi_types::settle::BringAsk;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
-use crate::reduce::drafts::{DraftId, Drafts};
+use crate::reduce::debug::Debugs;
+use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::langs::Langs;
+use crate::reduce::past::{Pasts, WHY};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
 use crate::reduce::searches::Searches;
@@ -80,6 +84,16 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Each thread's debugger, as the server last told it.
+    pub debugs: Debugs,
+    /// Each checkout's merge of the branch it began from.
+    pub brings: Brings,
+    /// Each checkout's merge into its project folder.
+    pub merges: Merges,
+    /// A folder's branches moved here, so what is listed of its changes is read again.
+    pub(crate) changed: bool,
+    /// Files' timelines that show.
+    pub pasts: Pasts,
     /// Language help in the files on screen.
     pub langs: Langs,
     pub searches: Searches,
@@ -191,6 +205,18 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// Something asked of a thread's debugger: `_yi/debug`.
+    Debug {
+        thread: ThreadId,
+        look: bool,
+    },
+    Settle(DraftId),
+    Bring(ThreadId, BringAsk),
+    Merge(ThreadId, MergeAsk),
+    /// An edited file's timeline: `_yi/history`.
+    Past(DraftId),
+    /// Who wrote a line of it: `_yi/why`.
+    Wrote(DraftId),
     /// A question to a file's language server, by its ticket: `_yi/lsp`.
     Lang(String),
     /// A change to several files that language help on this one asked for: `_yi/edits`.
@@ -249,6 +275,10 @@ impl Asked {
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        let file = |thread| DraftId {
+            thread,
+            path: text("/path").unwrap_or_default().to_owned(),
+        };
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
@@ -260,15 +290,24 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
-            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(DraftId {
-                thread,
-                path: text("/path").unwrap_or_default().to_owned(),
-            }),
+            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(file(thread)),
+            (yi_types::settle::SETTLE_METHOD, Some(thread)) => Self::Settle(file(thread)),
+            (yi_types::settle::BRING_METHOD, Some(thread)) => {
+                let ask = BringAsk::deserialize(params).unwrap_or(BringAsk::Look);
+                Self::Bring(thread, ask)
+            }
+            (request::MERGE, Some(thread)) => Self::Merge(thread, MergeAsk::of(params)),
+            (yi_types::history::HISTORY_METHOD, Some(thread)) => Self::Past(file(thread)),
+            (WHY, Some(thread)) => Self::Wrote(file(thread)),
             (yi_types::acp_method::LSP_METHOD, _) => {
                 Self::Lang(text("/ticket").unwrap_or_default().to_owned())
             }
             (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
             (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
+            (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug {
+                thread,
+                look: text("/do") == Some("look"),
+            },
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -355,6 +394,12 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Debug { .. }
+            | Asked::Settle(_)
+            | Asked::Bring(..)
+            | Asked::Merge(..)
+            | Asked::Past(_)
+            | Asked::Wrote(_)
             | Asked::Lang(_)
             | Asked::Change(_)
             | Asked::Search { .. }

@@ -4,10 +4,12 @@
 pub mod agents;
 pub mod approvals;
 pub mod cells;
+pub mod debug;
 pub mod drafts;
 pub mod jobs;
 pub mod langs;
 pub mod orb;
+pub mod past;
 pub mod pointed;
 pub mod said;
 pub mod searches;

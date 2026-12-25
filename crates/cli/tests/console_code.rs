@@ -191,7 +191,7 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
              wait-frame 8000 1 of 2 in 1 file ·\n\
              key space\n\
              key enter\n\
-             wait-frame 8000 Replaced 2 in 2 files · u puts it back\n\
+             wait-frame 8000 Renamed 2 in 2 files · u puts it back\n\
              type u\n\
              wait-frame 8000 Put back 2 in 2 files\n\
              key escape\n\
@@ -202,7 +202,7 @@ fn a_rename_over_two_files_is_seen_before_it_is_made() -> TestResult {
              key ctrl-u\ntype né\nkey enter\n\
              wait-frame 8000 2 of 2 in 2 files\n\
              key enter\n\
-             wait-frame 8000 Replaced 2 in 2 files\n\
+             wait-frame 8000 Renamed 2 in 2 files\n\
              key escape\n\
              wait-frame 8000 let né =\n"
         ),

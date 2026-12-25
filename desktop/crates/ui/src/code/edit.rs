@@ -5,15 +5,18 @@ use std::ops::Range;
 
 use rune::el::{InputPress, PointerEvent};
 use rune::{
-    El, FieldMenuContext, KeyEvent, MultiCaretClick, PopupItem, PopupMenu, ScrollSpec,
+    El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem, PopupMenu, ScrollSpec,
     TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col,
 };
-use rune_kit::{CodeEditor, GutterLineFill, IndentStyle};
+use rune_kit::{
+    CodeEditor, GutterEvent, GutterLineFill, GutterMarker, GutterPhase, IndentStyle, MarkerEvent,
+};
 use yd_core::ids::PaneId;
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 
-use super::doc::Lang;
+use super::doc::{Lang, LineNo};
+use super::marks::{GutterMark, PROBLEM, grave};
 use super::view::Look;
 use crate::theme::look::{NONE, colour, kit};
 use crate::theme::scale::code_line;
@@ -34,6 +37,12 @@ pub struct Over {
     pub at: usize,
     /// Bytes with a wavy line under them, each in the colour of its tone.
     pub waves: Vec<(Range<usize>, Tone)>,
+    /// Room is kept beside the numbers for the lines that have one.
+    pub problems: bool,
+    /// Breakpoints by 0-based line; none when there is no room kept for them.
+    pub breakpoints: Option<Vec<(usize, GutterMark)>>,
+    /// The bytes of the line the program stands on.
+    pub stop: Option<Range<usize>>,
     /// The byte what hangs beside the text hangs from: [`mark`] names it.
     pub mark: Option<usize>,
     /// The text is only read: it has a caret and takes no keys.
@@ -56,6 +65,8 @@ pub struct Hears {
     pub typed: fn(&mut Win, PaneId, &mut Tx),
     /// Before the editor's own keys; true when it took the key.
     pub keys: fn(&mut Win, PaneId, &KeyEvent, &mut Tx) -> bool,
+    /// A press beside a line's number, on the room kept for breakpoints.
+    pub gutter: fn(&mut Win, PaneId, LineNo),
     /// The pointer is over this byte, or over none.
     pub point: fn(&mut Win, PaneId, Option<usize>, &mut Tx),
     /// A press with Command held on this byte; true when it was taken.
@@ -111,12 +122,43 @@ pub fn editor(
             .wavy()
             .color(look.tone(tone))
     };
-    let Hears { pane, typed, .. } = hears;
     let marked = over.mark.map(|at| {
         let unseen = colour(NONE);
         TextHighlight::caret(at, unseen).key(mark(key))
     });
     let named = format!("{key}.edit");
+    let lanes = [over.problems, over.breakpoints.is_some()];
+    let ends: Vec<usize> = match over.problems && !over.waves.is_empty() {
+        true => edit.text.match_indices('\n').map(|(at, _)| at).collect(),
+        false => Vec::new(),
+    };
+    let problem = |(bytes, tone): &(Range<usize>, Tone)| {
+        let line = ends.partition_point(|end| *end < bytes.start);
+        GutterMarker::new(format!("problem-{line}"), line, &PROBLEM)
+            .color(look.tone(*tone))
+            .label("Problem")
+            .priority(i32::from(grave(*tone)))
+    };
+    let problems = over.waves.iter().filter(|_| over.problems).map(problem);
+    let problems: Vec<_> = problems.collect();
+    let breakpoint = |(line, mark): (usize, GutterMark)| {
+        GutterMarker::new(format!("breakpoint-{line}"), line, mark.icon())
+            .lane(u8::from(over.problems))
+            .color(look.breakpoint)
+            .label(mark.label())
+    };
+    let stop = |bytes: Range<usize>| {
+        let fill = LineFill::new(bytes.start, bytes.end).bg(look.need.alpha(0.16));
+        fill.left_bar(BAR, look.need)
+    };
+    let stops = over.breakpoints.is_some();
+    let breakpoints = over.breakpoints.into_iter().flatten().map(breakpoint);
+    let Hears {
+        pane,
+        typed,
+        gutter,
+        ..
+    } = hears;
     // The numbers stand on the pane as the viewer's do, so a press does not redraw the file.
     let mut kit = kit(tokens);
     (kit.c.layer_01, kit.c.border_muted) = (colour(NONE), colour(NONE));
@@ -136,6 +178,20 @@ pub fn editor(
         })
         .internal_scroll(false)
         .gutter_line_fills(over.changed.iter().map(bar))
+        .gutter_marker_lanes(lanes.map(usize::from).iter().sum())
+        .markers(breakpoints.chain(problems))
+        .line_fills(over.stop.map(stop))
+        .on_marker_press(move |win: &mut Win, event: MarkerEvent, _: &mut Tx| {
+            if stops {
+                gutter(win, pane, LineNo::from_index(event.line));
+            }
+        })
+        .on_gutter_press(move |win: &mut Win, event: GutterEvent, _: &mut Tx| {
+            if stops && event.phase == GutterPhase::Up && event.line == event.anchor_line {
+                gutter(win, pane, LineNo::from_index(event.line));
+            }
+            stops
+        })
         .read_only(over.read_only)
         .text_decorations(over.waves.into_iter().map(wave))
         .text_highlights(over.found.into_iter().enumerate().map(shown).chain(marked))
@@ -204,9 +260,10 @@ pub fn reveal_mark(tx: &mut Tx, key: &str) {
     tx.scroll_center_in(format!("{key}.code"), mark(key));
 }
 
-/// Gives the editor keyed `key` the keyboard, once it is drawn.
+/// Gives the editor keyed `key` the keyboard, once it is drawn. Invariant: its text and not the
+/// editor, whose first part that takes the keyboard is a mark in its margin.
 pub fn focus(tx: &mut Tx, key: &str) {
-    tx.focus_when_shown(format!("{key}.edit"), false);
+    tx.focus_when_shown_in(format!("{key}.edit"), TEXT, false);
 }
 
 #[cfg(test)]

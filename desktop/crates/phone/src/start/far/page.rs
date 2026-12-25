@@ -318,11 +318,10 @@ pub(super) mod tests {
     use yd_core::ids::RowId;
     use yd_core::inbox::inbox;
     use yd_core::model::Model;
-    use yd_core::row::Row;
     use yd_core::row::Rows;
     use yd_core::wire::client::{Client, Config, Link, Stream};
     use yd_core::wire::event::Down;
-    use yd_core::wire::request::{FEED, FEED_GET, READ};
+    use yd_core::wire::request::READ;
     use yd_ui::screen::surface::Screen;
 
     use super::*;
@@ -355,23 +354,6 @@ pub(super) mod tests {
                     Some("initialize") => {
                         let hello = json!({"protocolVersion": 2, "info": {"version": "test"}});
                         vec![json!({"jsonrpc": "2.0", "id": id, "result": hello})]
-                    }
-                    // Desktop has put no debugger set yet; then it puts one, cut; then a newer,
-                    // empty one.
-                    Some(FEED_GET) => {
-                        let frame = Row::new("frame:0").text("name", "main");
-                        let cut = yi_types::acp_feed::row_cut(501).unwrap_or_default();
-                        let set = json!({"feed": params["feed"], "rows": [frame], "cut": cut});
-                        let other = json!({"feed": "plugins", "rows": [frame]});
-                        let newer = json!({"feed": params["feed"], "rows": []});
-                        let put =
-                            |set: Value| json!({"jsonrpc": "2.0", "method": FEED, "params": set});
-                        vec![
-                            json!({"jsonrpc": "2.0", "id": id, "result": null}),
-                            put(set),
-                            put(other),
-                            put(newer),
-                        ]
                     }
                     Some(PAGE_OPEN) if params["url"] == "https://old.example/" => {
                         let error =
@@ -449,10 +431,6 @@ pub(super) mod tests {
                     _ => Vec::new(),
                 };
                 for frame in said {
-                    // A later set comes after the phone has drawn the first, as a put would.
-                    if frame["method"] == FEED {
-                        std::thread::sleep(Duration::from_millis(300));
-                    }
                     writeln!(to, "{frame}").ok()?;
                 }
             }

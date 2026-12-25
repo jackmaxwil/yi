@@ -12,6 +12,7 @@ use yi_types::draft::{DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 use yi_types::edits::{EDITS_METHOD, EditsParams};
 use yi_types::search::{BUSY, RESTARTING, SEARCH_ADD, SEARCH_METHOD, refusal};
 
+use super::editor::Show;
 use super::{App, Outbound, RequestKind};
 use crate::layout::PaneId;
 use crate::model::{PaneContent, SessionId};
@@ -183,7 +184,12 @@ impl App {
         };
         let (path, line) = (Path::new(&search.root).join(&file.path), hit.line);
         let root = search.root.clone();
-        if let Err(why) = self.show_file(&path.display().to_string(), root, Some(line), false) {
+        if let Err(why) = self.show_file(
+            &path.display().to_string(),
+            root,
+            Some(line),
+            Show::default(),
+        ) {
             self.note(&why);
         }
     }

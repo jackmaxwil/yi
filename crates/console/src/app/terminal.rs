@@ -50,6 +50,7 @@ impl App {
                 return workdir.clone();
             }
             Some(PaneContent::SessionDiff { session, .. }) => Some(session.clone()),
+            Some(PaneContent::Debugger(pane)) => Some(pane.session.clone()),
             _ => self
                 .state
                 .panes

@@ -19,7 +19,7 @@ use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
-use yd_ui::win::Win;
+use yd_ui::win::{Hub, Win};
 
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, text_of, typing};
@@ -98,6 +98,12 @@ pub fn mark(pane: &PaneCx<'_>, edit: &TextEdit) -> Option<usize> {
     let hung = help_here(pane, edit).and_then(|help| hang(pane, help));
     let to = || pane.state::<Shows>().and_then(|shows| shows.to);
     hung.map(|(_, at)| at).or_else(to)
+}
+
+/// Whether a language server reads the pane's file, which keeps a place beside its lines for
+/// problems: one that came and went with them would move the text under the person's hands.
+pub fn served(hub: &Hub, pane: PaneId) -> bool {
+    help_of(hub, pane).is_some_and(|help| help.server().is_some())
 }
 
 /// The language server's problems, by the bytes of the text now.

@@ -18,7 +18,7 @@ use super::colour::Pending;
 use super::doc::{Cols, Doc, LineNo};
 use super::line::ink::{dots, wave};
 use super::line::{Advance, Put, Shown, word_at};
-use super::marks::{Glyph, GutterMark, LineMarks, Marks, Tint};
+use super::marks::{LineMarks, Marks, PROBLEM, Tint, grave};
 use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
 use super::state::{self, Hear, Pointer};
@@ -34,9 +34,11 @@ mod tests;
 
 pub const SCENES: &[Scene] = &[];
 
-/// The gutter's columns (record 4.3, 6.2): marks, line number, change sign. A number keeps
-/// eight points clear of the sign column until it has four digits.
+/// The gutter's columns (record 4.3, 6.2): problems, breakpoints, line number, change sign. A
+/// number keeps eight points clear of the sign column until it has four digits.
+const PROBLEM_W: f32 = 10.0;
 const MARK_W: f32 = 13.0;
+const MARK: f32 = 12.0;
 const NUMBER_W: f32 = 28.0;
 const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
@@ -47,6 +49,8 @@ const HINT: TextStyle = TextStyle::new(HINT_SIZE, 400.0).family(CODE);
 /// Which columns stand left of the line numbers and right of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Gutter {
+    /// A column for the lines a language server finds something wrong with.
+    pub problems: bool,
     /// A column for breakpoints, as a debugger's source has.
     pub marks: bool,
     /// A column for the `+` and `-` of changed lines.
@@ -56,6 +60,7 @@ pub struct Gutter {
 impl Default for Gutter {
     fn default() -> Gutter {
         Gutter {
+            problems: false,
             marks: false,
             signs: true,
         }
@@ -145,6 +150,8 @@ impl Look {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Geometry {
     adv: Advance,
+    problems_w: f32,
+    /// Both columns left of the numbers.
     marks_w: f32,
     /// The width of the widest line number.
     digits_w: f32,
@@ -164,10 +171,12 @@ impl Geometry {
         let digits = doc.lines().checked_ilog10().unwrap_or(0).saturating_add(1);
         let digits = f32::from(u8::try_from(digits).unwrap_or(u8::MAX));
         let digits_w = (NUMBER_W - NUMBER_PAD).max((digits * adv.code).ceil());
-        let marks_w = if gutter.marks { MARK_W } else { 0.0 };
+        let problems_w = if gutter.problems { PROBLEM_W } else { 0.0 };
+        let marks_w = problems_w + if gutter.marks { MARK_W } else { 0.0 };
         let sign_w = if gutter.signs { SIGN_W } else { 0.0 };
         Geometry {
             adv,
+            problems_w,
             marks_w,
             digits_w,
             code_x: marks_w + NUMBER_W.max(digits_w + 2.0) + sign_w,
@@ -476,22 +485,27 @@ impl CodeView {
             line = line.children(sign);
         }
         line = match marks.gutter {
-            Some(GutterMark::Breakpoint) => line.child(
-                el().key(format!("{key}.breakpoint"))
-                    .absolute(3.0, (g.line_h - 7.0) / 2.0)
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(l.breakpoint),
+            Some(mark) => line.child(
+                rune::icon(mark.icon(), MARK)
+                    .key(format!("{key}.breakpoint"))
+                    .label(mark.label())
+                    .absolute(
+                        g.problems_w + (MARK_W - MARK) / 2.0,
+                        (g.line_h - MARK) / 2.0,
+                    )
+                    .color(l.breakpoint),
             ),
             None => line,
         };
-        line = match marks.glyph {
-            Some(Glyph::Fix) => line.child(
-                el().key(format!("{key}.fix"))
-                    .absolute(2.0, 3.0)
-                    .size(8.0, 8.0)
-                    .radius(4.0)
-                    .fill(l.need),
+        let tones = marks.squiggles.iter().map(|(_, tone)| *tone);
+        let worst = tones.max_by_key(|tone| grave(*tone));
+        line = match worst.filter(|_| self.gutter.problems) {
+            Some(tone) => line.child(
+                rune::icon(&PROBLEM, MARK)
+                    .key(format!("{key}.problem"))
+                    .label("Problem")
+                    .absolute((PROBLEM_W - MARK) / 2.0 + 1.0, (g.line_h - MARK) / 2.0)
+                    .color(l.tone(tone)),
             ),
             None => line,
         };
@@ -688,6 +702,11 @@ impl std::fmt::Debug for CodeView {
 /// Brings `line` of the surface keyed `key` to the top of its view, built or not.
 pub fn reveal(tx: &mut Tx, key: &str, line: LineNo) {
     tx.scroll_key_to(line_key(key, line), 0.0);
+}
+
+/// Brings `line` of the surface keyed `key` to the middle of its view, when it is not in it.
+pub fn centre(tx: &mut Tx, key: &str, line: LineNo) {
+    tx.scroll_center_unless_visible_in(format!("{key}.code"), line_key(key, line));
 }
 
 /// A count of cells as a float; a text of more than 65,535 cells scrolls that wide.

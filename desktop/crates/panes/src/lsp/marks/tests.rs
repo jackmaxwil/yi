@@ -4,7 +4,7 @@ use yd_core::feed::{FeedEvent, LSP};
 use yd_core::msg::{Msg, step};
 use yd_core::row::{Row, Tone, Value};
 use yd_ui::code::doc::{Cols, Doc, Lang, LineNo};
-use yd_ui::code::marks::{Glyph, Marks};
+use yd_ui::code::marks::Marks;
 use yd_ui::win::Hub;
 
 use super::of;
@@ -89,7 +89,7 @@ fn another_files_problem_and_a_line_the_text_lacks_mark_nothing() {
 }
 
 #[test]
-fn a_hint_goes_in_before_its_character_and_a_fix_lights_its_line() {
+fn a_hint_goes_in_before_its_character_and_a_problem_under_its_words() {
     let hub = Hub::new(&[], Vec::new());
     let mut hub = hub.borrow_mut();
     let hub = &mut *hub;
@@ -101,7 +101,6 @@ fn a_hint_goes_in_before_its_character_and_a_fix_lights_its_line() {
     feed(hub, rows);
     let want = Marks::new()
         .squiggle(line(2), Cols::new(12, 22), Tone::Need)
-        .glyph(line(2), Glyph::Fix)
         .hint(line(2), 12, ": u32");
     assert_eq!(of(&hub.model, PATH, &doc()), want);
 }

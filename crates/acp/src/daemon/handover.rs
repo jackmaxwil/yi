@@ -552,6 +552,9 @@ async fn retire(
         }
     }
     replies(sup, rx, closing, PREPARE_TIMEOUT, stop).await;
+    for root in roots {
+        sup.answer_open(root);
+    }
     for mut child in children {
         let _killed = child.start_kill();
     }

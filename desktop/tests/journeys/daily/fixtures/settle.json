@@ -1,0 +1,127 @@
+{
+ "about": "A file that changed on disk under words not saved is settled one clash at a time, in keys and presses, and then saved.",
+ "serve": [
+  "--yolo"
+ ],
+ "empty": true,
+ "runs": [
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 8.5,
+     "type": "tap",
+     "key": "code-7.L1"
+    },
+    {
+     "t": 9,
+     "type": "type",
+     "text": " 日本 mine"
+    },
+    {
+     "t": 10.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "Unsaved · kept safe"
+    ],
+    "holds": {
+     "README": "seed\n"
+    }
+   }
+  },
+  {
+   "writes": {
+    "README": "seed 日 theirs\n"
+   },
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 9,
+     "type": "tap",
+     "key": "code-7.compare"
+    },
+    {
+     "t": 10.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "contains": [
+     "0 of 1 settled",
+     "Use both"
+    ],
+    "holds": {
+     "README": "seed 日 theirs\n"
+    }
+   }
+  },
+  {
+   "steps": [
+    {
+     "t": 5,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 6.5,
+     "type": "tap",
+     "key": "files-1.row.README"
+    },
+    {
+     "t": 9,
+     "type": "tap",
+     "key": "code-7.compare"
+    },
+    {
+     "t": 10.5,
+     "type": "type",
+     "text": "3"
+    },
+    {
+     "t": 12,
+     "type": "tap",
+     "key": "code-7.save"
+    },
+    {
+     "t": 13.5,
+     "type": "mark",
+     "name": "end"
+    }
+   ],
+   "expect": {
+    "holds": {
+     "README": "seed 日本 mine\nseed 日 theirs\n"
+    }
+   }
+  }
+ ]
+}

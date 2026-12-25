@@ -17,8 +17,17 @@ pub struct RowsKey {
 }
 pub struct Editor {
     pub path: String,
+    /// `path` with its links followed, as the host names the file.
+    pub real: String,
+    pub debug: crate::app::FileMarks,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
+    /// Its timeline, shown in place of the text while it is open.
+    pub past: Option<Box<crate::past_view::PastPane>>,
+    /// A line, from 1, and who wrote it, until the text or the cursor moves.
+    pub wrote: Option<(usize, String)>,
+    /// The timeline row that wrote it.
+    pub(crate) wrote_row: Option<String>,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
     /// Where the last draw put the text, under the tabs and any bar.
@@ -38,15 +47,31 @@ pub struct Editor {
     pub workdir: String,
 }
 
+/// Edits one text takes back; the text area's own bound is 50.
+const UNDO: usize = 1_000;
+
+/// `source` with `\n` line ends, a final one being a last empty row, and no edit to take back.
+pub(crate) fn area(source: &str) -> tui_textarea::TextArea<'static> {
+    let mut text = tui_textarea::TextArea::from(source.split('\n'));
+    text.set_cursor_line_style(ratatui::style::Style::default());
+    text.set_max_histories(UNDO);
+    text
+}
+
 impl Editor {
-    /// `source` with `\n` line ends, a final one being a last empty row.
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
-        let mut text = tui_textarea::TextArea::from(source.split('\n'));
-        text.set_cursor_line_style(ratatui::style::Style::default());
         Self {
             path: path.to_owned(),
-            text: Box::new(text),
+            real: std::fs::canonicalize(path).map_or_else(
+                |_| path.to_owned(),
+                |real| real.to_string_lossy().into_owned(),
+            ),
+            debug: Default::default(),
+            text: Box::new(area(source)),
             draft: Draft::new(),
+            past: None,
+            wrote: None,
+            wrote_row: None,
             found: None,
             room: ratatui::layout::Rect::default(),
             scroll_top: 0,
@@ -64,6 +89,11 @@ impl Editor {
         }
     }
 
+    /// Whether this is the file at `path`, by the name it was opened by or its real one.
+    pub fn is(&self, path: &str) -> bool {
+        self.path == path || self.real == path
+    }
+
     pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {
         let Editor {
             primes,
@@ -76,6 +106,8 @@ impl Editor {
         primes.seek(text.lines(), *scroll_top, fresh)
     }
 
+    /// The columns before the text: a problem's mark in a file a language server helps with, its
+    /// number, the debugger's mark in a file that has one, and the bar of a line not saved.
     pub fn gutter(&self) -> usize {
         self.text
             .lines()
@@ -84,5 +116,7 @@ impl Editor {
             .to_string()
             .len()
             .saturating_add(1)
+            .saturating_add(usize::from(!self.debug.is_empty()))
+            .saturating_add(usize::from(self.code.offers().is_some()))
     }
 }

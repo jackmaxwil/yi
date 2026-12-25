@@ -594,6 +594,27 @@ impl LspService {
         }
     }
 
+    /// One change wrote many files under `root`: its servers hear which, and every app asks them
+    /// anew, which brings them the new text of the files that are open.
+    pub fn changed(&self, root: &Path) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let slots = locked(&self.shared.slots).clone();
+        for ((_, server, _), slot) in slots.iter().filter(|((at, ..), _)| *at == root) {
+            // One that is starting reads the files as they are by then.
+            let Ok(slot) = slot.try_lock() else { continue };
+            let known = self.shared.languages.iter().flatten();
+            let language = known.clone().find(|language| language.server() == server);
+            let Some((handle, language)) = slot.handle.as_ref().zip(language) else {
+                continue;
+            };
+            tell_changes(&mut locked(&handle.project), &handle.to, &root, language);
+        }
+        let tell = locked(&self.shared.tell).clone();
+        if let Some(tell) = tell.filter(|_| !slots.is_empty()) {
+            tell(&Moved::ready(&root));
+        }
+    }
+
     /// The file as the asker reads it; `over` waits for the text on their screen to arrive.
     fn subject(&self, query: &Query, root: &Path, view: &View) -> Result<Subject, Refusal> {
         let path = &query.path;

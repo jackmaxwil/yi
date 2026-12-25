@@ -258,7 +258,7 @@ fn sessions_rm_refuses_when_daemon_does_not_answer() -> TestResult {
     drop(store);
     let file = crate::session_files::first_session_file(&dir.join("sessions"))?;
     let saved = std::fs::read(&file)?;
-    let socket = dir.join("yi.sock");
+    let socket = crate::scratch::unix_socket(dir, "yi.sock");
     let listener = UnixListener::bind(&socket)?;
     let sock = socket.display().to_string();
     let (code, _, stderr) = text(&at(

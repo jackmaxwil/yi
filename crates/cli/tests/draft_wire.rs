@@ -1,9 +1,11 @@
 //! `_yi/draft` through the built binary: two clients on two sessions of one folder, over the
 //! server's socket, as the Mac app and a phone hold one file open.
 use std::error::Error;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_types::draft::hash;
+use yi_types::draft::{draft_file, hash};
 
 use crate::acp_protocol::git_in;
 use crate::daemon::spawn_daemon;
@@ -15,13 +17,16 @@ type TestResult = Result<(), Box<dyn Error>>;
 const FILE: &str = "src/limit.rs";
 const TEXT: &str = "fn limit() {\n    // 日本\n}\n";
 
-struct App {
-    client: DaemonClient,
-    session: String,
+pub(crate) struct App {
+    pub(crate) client: DaemonClient,
+    pub(crate) session: String,
 }
 
 impl App {
-    fn join(socket: &std::path::Path, root: &std::path::Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn join(
+        socket: &std::path::Path,
+        root: &std::path::Path,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut client = DaemonClient::connect(socket)?;
         let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
         client.request("hello", "initialize", hello)?;
@@ -35,14 +40,36 @@ impl App {
     }
 
     fn draft(&mut self, id: &str, ask: Value) -> Result<Value, Box<dyn Error>> {
-        let mut params = json!({"sessionId": self.session, "path": FILE});
-        let ask = ask.as_object().cloned().unwrap_or_default();
-        params.as_object_mut().ok_or("params")?.extend(ask);
-        self.client.request(id, "_yi/draft", params)
+        self.ask(id, "_yi/draft", ask)
+    }
+
+    /// `method` asked of [`FILE`] in this app's session.
+    pub(crate) fn ask(
+        &mut self,
+        id: &str,
+        method: &str,
+        mut ask: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        ask["path"] = json!(FILE);
+        self.verb(id, method, ask)
+    }
+
+    /// `method` asked of this app's session.
+    pub(crate) fn verb(
+        &mut self,
+        id: &str,
+        method: &str,
+        mut ask: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        ask["sessionId"] = json!(self.session);
+        self.client.request(id, method, ask)
     }
 
     /// The next notice that the draft or its file moved, for which `wanted` holds.
-    fn told(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn told(
+        &mut self,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Result<Value, Box<dyn Error>> {
         let is = |frame: &Value| {
             let update = &frame["params"]["update"];
             update["sessionUpdate"] == "_yi/draft_changed" && wanted(update)
@@ -106,6 +133,50 @@ fn a_draft_typed_in_one_app_is_the_other_apps_and_no_save_overwrites() -> TestRe
     let gone = json!({"sessionId": phone.session, "path": "../home/key", "do": "open"});
     let outside = phone.client.request("outside", "_yi/draft", gone)?;
     assert!(outside.get("error").is_some(), "{outside}");
+    Ok(())
+}
+
+/// Dies with a change to the file never told when it lands as the host keeps an edit: the person
+/// types on over a file that is no longer there. The write follows the draft's own as fast as it can.
+#[test]
+fn a_file_changed_as_an_edit_is_kept_is_told() -> TestResult {
+    let dir = Scratch::new("yi-draft-race")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(root.join("src"))?;
+    let file = root.join(FILE);
+    std::fs::write(&file, TEXT)?;
+    let kept = draft_file(&home, &file.canonicalize()?);
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut mac = App::join(&socket, &root)?;
+    let node = |at: &std::path::Path| std::fs::metadata(at).ok().map(|meta| meta.ino());
+    let mut held = TEXT.to_owned();
+    for round in 0..5 {
+        let (typed, theirs) = (
+            format!("{TEXT}// é{round}\n"),
+            format!("fn yis{round}() {{}}\n"),
+        );
+        let edit = json!({
+            "sessionId": mac.session, "path": FILE, "do": "edit", "at": 0, "cut": held.len(),
+            "put": typed, "over": hash(held.as_bytes()), "hash": hash(typed.as_bytes()),
+        });
+        let was = node(&kept);
+        std::thread::scope(|scope| -> TestResult {
+            let wrote = scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(20);
+                while node(&kept) == was && Instant::now() < until {}
+                std::fs::write(&file, &theirs)
+            });
+            mac.client.send("edit", "_yi/draft", edit)?;
+            wrote.join().map_err(|_| "the writer died")??;
+            Ok(())
+        })?;
+        let on_disk = hash(theirs.as_bytes());
+        mac.told(|update| update["disk"] == on_disk.as_str())
+            .map_err(|error| format!("round {round}: {error}"))?;
+        held = typed;
+    }
     Ok(())
 }
 

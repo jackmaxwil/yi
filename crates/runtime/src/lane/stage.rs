@@ -8,6 +8,7 @@ use std::time::Instant;
 use super::hostgit::{git, git_by, identity, past, sha_of};
 use super::settle::{Conflict, Generation, Prepared, Staging, prepare};
 use super::{LaneError, Pool, Sha};
+use yi_types::settle::Blob;
 
 /// Incident, from git's release notes: `--attr-source` "used to segfault", fixed in 2.43. The fold
 /// and the hand-back both pass it, so both take the old road below this one floor.
@@ -42,18 +43,67 @@ pub fn native_road(version: Option<&str>) -> bool {
         .is_some_and(|at| at >= ATTR_SOURCE_SINCE)
 }
 
-/// A conflicted `merge-tree --write-tree -z`: the tree, then `mode oid stage\tpath` rows up to an
-/// empty field, then messages. `None` on any other shape.
+/// One side of a clashing path: `stage` 1 is what both began from, 2 ours, 3 theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stage {
+    pub path: String,
+    pub stage: u8,
+    pub blob: Blob,
+}
+
+/// What `merge-tree` made of two commits: the merged tree, and each clashing path's sides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedTree {
+    pub tree: String,
+    pub stages: Vec<Stage>,
+}
+
+/// `merge-tree --write-tree -z`: the tree, then `mode oid stage\tpath` rows up to an empty field,
+/// then messages. `None` on any other shape.
+#[must_use]
+pub fn merge_tree(stdout: &str) -> Option<MergedTree> {
+    let mut fields = stdout.split('\0');
+    let tree = fields
+        .next()
+        .map(str::trim)
+        .filter(|tree| !tree.is_empty())?;
+    let mut stages = Vec::new();
+    for field in fields.take_while(|field| !field.trim().is_empty()) {
+        let (meta, path) = field.split_once('\t')?;
+        let mut meta = meta.split(' ');
+        let (mode, oid) = (meta.next()?.to_owned(), meta.next()?.to_owned());
+        stages.push(Stage {
+            path: path.to_owned(),
+            stage: meta.next()?.parse().ok()?,
+            blob: Blob { mode, oid },
+        });
+    }
+    Some(MergedTree {
+        tree: tree.to_owned(),
+        stages,
+    })
+}
+
+/// `theirs` merged into `ours` in the object store alone: no folder, index or branch is touched.
+pub(crate) fn merge_commits(at: &Path, ours: &str, theirs: &str) -> Result<MergedTree, LaneError> {
+    let args = ["merge-tree", "--write-tree", "-z", ours, theirs];
+    let stdout = match git(at, &args) {
+        Ok(stdout) => stdout,
+        Err(LaneError::Git {
+            exit_code: Some(1),
+            output,
+            ..
+        }) => output,
+        Err(error) => return Err(error),
+    };
+    merge_tree(&stdout)
+        .ok_or_else(|| LaneError::Forge(format!("git's merge did not read: {stdout}")))
+}
+
 #[must_use]
 pub fn merge_tree_rows(stdout: &str) -> Option<Vec<(String, u8)>> {
-    let mut fields = stdout.split('\0');
-    let _tree = fields.next().filter(|tree| !tree.is_empty())?;
-    let mut rows = Vec::new();
-    for field in fields.take_while(|field| !field.is_empty()) {
-        let (meta, path) = field.split_once('\t')?;
-        rows.push((path.to_owned(), meta.rsplit(' ').next()?.parse().ok()?));
-    }
-    Some(rows)
+    let rows = merge_tree(stdout)?.stages.into_iter();
+    Some(rows.map(|row| (row.path, row.stage)).collect())
 }
 
 fn conflicts(rows: &[(String, u8)], base: &Sha) -> Vec<Conflict> {

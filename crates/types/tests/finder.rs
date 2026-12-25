@@ -182,6 +182,121 @@ fn lines_just_replaced_are_not_replaced_again_until_they_are_searched_for() -> T
     Ok(())
 }
 
+fn stands(path: &str, state: EditState, why: &str) -> EditedFile {
+    EditedFile {
+        path: path.to_owned(),
+        state,
+        edits: 1,
+        why: Some(why.to_owned()).filter(|why| !why.is_empty()),
+        ..EditedFile::default()
+    }
+}
+
+/// A replace made in each of `paths`, ready to be undone.
+fn replaced(paths: &[String]) -> Result<Finder, Box<dyn Error>> {
+    let files = paths.iter().map(|path| file(path, "1", &[3])).collect();
+    let mut finder = found(files)?;
+    finder.replace("s").ok_or("a replace")?;
+    let back = |path: &String| FileEdits {
+        path: path.clone(),
+        hash: Some("2".to_owned()),
+        edits: Vec::new(),
+    };
+    finder.changed(Ok(EditsResult {
+        files: (paths.iter())
+            .map(|path| stands(path, EditState::Made, ""))
+            .collect(),
+        undo: paths.iter().map(back).collect(),
+        ..EditsResult::default()
+    }));
+    Ok(finder)
+}
+
+/// Dies with one file that takes no edit in the way of every undo, or set aside and not named.
+#[test]
+fn an_undo_sets_aside_what_it_cannot_put_back_and_names_each() -> TestResult {
+    let paths = ["a.rs", "b.rs", "é.rs", "d.rs"].map(str::to_owned);
+    let mut finder = replaced(&paths)?;
+    let mut press = |files: Vec<EditedFile>| -> Result<(Vec<String>, String), Box<dyn Error>> {
+        let sent = finder.undo("s").ok_or("an undo")?;
+        finder.changed(Ok(EditsResult {
+            files,
+            ..EditsResult::default()
+        }));
+        let said = finder.said().ok_or("what came of it")?.text.clone();
+        Ok((sent.files.into_iter().map(|file| file.path).collect(), said))
+    };
+    let (sent, said) = press(vec![
+        stands("a.rs", EditState::Untouched, ""),
+        stands("b.rs", EditState::Refused, "Permission denied"),
+        stands("é.rs", EditState::Moved, ""),
+        stands("d.rs", EditState::Untouched, ""),
+    ])?;
+    assert_eq!(sent, paths);
+    assert_eq!(
+        said,
+        "Nothing was put back: b.rs stays as it is (Permission denied); é.rs changed since and stays as it is. Undo again puts back the others."
+    );
+    let (sent, _) = press(vec![
+        stands("a.rs", EditState::Failed, "the disk is full"),
+        stands("d.rs", EditState::Untouched, ""),
+    ])?;
+    assert_eq!(sent, ["a.rs", "d.rs"]);
+    let (sent, said) = press(vec![
+        stands("d.rs", EditState::Made, ""),
+        stands("a.rs", EditState::Made, ""),
+    ])?;
+    assert_eq!(sent, ["d.rs", "a.rs"], "one that failed never goes first");
+    assert_eq!(said, "Put back 2 in 2 files");
+    assert!(!finder.can_undo());
+    for (count, ends) in [
+        (10, "09.rs changed since and stays as it is"),
+        (
+            11,
+            "; [… 10 of 11 files named (SAID_FILES 10); search again to see them all]",
+        ),
+    ] {
+        let paths: Vec<String> = (0..count).map(|at| format!("{at:02}.rs")).collect();
+        let mut finder = replaced(&paths)?;
+        finder.undo("s").ok_or("an undo")?;
+        let files = (paths.iter()).map(|path| stands(path, EditState::Moved, ""));
+        finder.changed(Ok(EditsResult {
+            files: files.collect(),
+            ..EditsResult::default()
+        }));
+        let said = &finder.said().ok_or("what came of it")?.text;
+        assert!(said.ends_with(ends), "{said}");
+    }
+    Ok(())
+}
+
+/// Dies with a file whose every line was put back left out whole once it changes, or with the
+/// lines still to come of a file left out ticked.
+#[test]
+fn a_file_with_nothing_left_out_is_as_if_never_unticked() -> TestResult {
+    for lines in [vec![Some(3), Some(3)], vec![None, Some(3), Some(4)]] {
+        let mut finder = found(vec![file("a.rs", "1", &[3, 4])])?;
+        lines.iter().for_each(|line| finder.toggle("a.rs", *line));
+        assert_eq!(finder.chosen(), count(2, 1));
+        finder.again();
+        let (ask, _) = finder.ask("s").ok_or("a search")?;
+        finder.answered(ask, Ok(page(vec![file("a.rs", "2", &[5, 6])], None)));
+        assert_eq!(finder.chosen(), count(2, 1), "{lines:?}");
+        assert!(!finder.changed_since("a.rs"));
+    }
+    let mut finder = Finder::new("one".to_owned());
+    finder.want(typed("LIMIT", Some("CAP")));
+    let (first, _) = finder.ask("s").ok_or("a search")?;
+    let after = Some(SearchAfter::default());
+    finder.answered(first, Ok(page(vec![file("a.rs", "1", &[3])], after)));
+    finder.toggle("a.rs", None);
+    finder.toggle("a.rs", Some(3));
+    let (next, _) = finder.ask("s").ok_or("the next page")?;
+    finder.answered(next, Ok(page(vec![file("a.rs", "1", &[9])], None)));
+    assert_eq!(finder.chosen(), count(1, 1), "line 9 was left out unseen");
+    Ok(())
+}
+
 /// Dies with ticks lost each time a letter of the replacement is typed, or kept for other words.
 #[test]
 fn a_dropped_line_outlives_a_new_replacement_and_no_other_change() -> TestResult {

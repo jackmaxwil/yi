@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::edits::{Edit, EditState, EditsAsk, EditsParams, EditsResult, FileEdits};
+use crate::edits::{Edit, EditState, EditsAsk, EditsKind, EditsParams, EditsResult, FileEdits};
 
 pub const SEARCH_METHOD: &str = "_yi/search";
 /// Matches one page holds; a page ends between lines, so a line's own matches may pass it.
@@ -19,6 +19,12 @@ pub const SEARCH_LINE: usize = 400;
 pub const PATTERN_LINE: usize = 10_000;
 /// Bytes of the longest replacement: a page carries it once a match.
 pub const SEARCH_PUT: usize = 1_000;
+
+/// Bytes of matches and what they become in one search, so its answers, its replace and the undo
+/// each fit the 32 MiB line a client takes, where JSON writes a byte as six at worst.
+pub const SEARCH_BYTES: usize = 5 << 20;
+/// Files one undo names as set aside.
+const SAID_FILES: usize = 10;
 
 /// What a person asked for: the fields and switches of the search pane.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +77,9 @@ pub struct SearchAfter {
     /// Lines past [`PATTERN_LINE`], which no pattern was matched on.
     #[serde(skip_serializing_if = "is_zero")]
     pub long: usize,
+    /// Of [`SEARCH_BYTES`].
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bytes: usize,
 }
 
 #[expect(
@@ -146,6 +155,13 @@ pub enum Piece<'a> {
 }
 
 impl SearchHit {
+    /// What its matches take of [`SEARCH_BYTES`]; nothing where nothing is replaced.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let put = |range: &SearchRange| Some(range.put.as_ref()?.len().saturating_add(range.cut));
+        self.ranges.iter().filter_map(put).sum()
+    }
+
     /// The line cut at its matches, each followed by what it would become.
     #[must_use]
     pub fn pieces(&self) -> Vec<Piece<'_>> {
@@ -232,6 +248,8 @@ pub struct Finder {
     replaced: bool,
     undo: Vec<FileEdits>,
     said: Option<Said>,
+    /// What it changes the lines for, when that is no replace.
+    what: Option<EditsKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +264,22 @@ impl Finder {
     pub fn new(app: String) -> Self {
         Self {
             app,
+            ..Self::default()
+        }
+    }
+
+    /// Lines a person did not search for, to be changed all the same: a rename's, say.
+    #[must_use]
+    pub fn proposing(what: EditsKind, files: Vec<SearchFile>) -> Self {
+        let wanted = Query {
+            replace: Some(String::new()),
+            ..Query::default()
+        };
+        Self {
+            shown: Some(wanted.clone()),
+            wanted,
+            files,
+            what: Some(what),
             ..Self::default()
         }
     }
@@ -474,6 +508,13 @@ impl Finder {
             Some(line) => _ = left.but.insert(line),
             None => (left.all, left.but) = (true, BTreeSet::new()),
         }
+        // With all of it put back there is nothing to keep out should the file change. One left out
+        // whole may have lines still to come.
+        let whole = !left.all || !self.searching();
+        let file = self.files.iter().find(|file| file.path == path);
+        if whole && file.is_some_and(|file| self.tick(file) == Tick::All) {
+            self.left.remove(path);
+        }
     }
 
     /// The lines ticked, in the order shown.
@@ -527,6 +568,7 @@ impl Finder {
             session_id: session_id.to_owned(),
             files,
             ask: EditsAsk::Apply { keep: Some(keep) },
+            what: self.what.clone(),
         })
     }
 
@@ -544,6 +586,7 @@ impl Finder {
             session_id: session_id.to_owned(),
             files: self.undo.clone(),
             ask: EditsAsk::Apply { keep: None },
+            what: self.what.as_ref().map(|_| EditsKind::Undo),
         })
     }
 
@@ -578,42 +621,65 @@ impl Finder {
             }
         }
         let made = result.made();
-        let stopped: Vec<String> = (result.stopped())
+        let stopped: Vec<String> = (result.told())
             .map(|file| match (&file.state, &file.why) {
                 (EditState::Moved, _) if change == Change::Undo => {
                     format!("{} changed since and stays as it is", file.path)
                 }
                 (EditState::Moved, _) => format!("{} changed since", file.path),
+                (EditState::Refused, Some(why)) if change == Change::Undo => {
+                    format!("{} stays as it is ({why})", file.path)
+                }
                 (_, Some(why)) => format!("{}: {why}", file.path),
                 _ => format!("{} was not changed", file.path),
             })
             .collect();
-        let (did, none) = match change {
-            Change::Replace => ("Replaced", "Nothing was replaced"),
-            Change::Undo => ("Put back", "Nothing was put back"),
+        let (did, none) = match (change, &self.what) {
+            (Change::Undo, _) => ("Put back", "Nothing was put back"),
+            (_, None) => ("Replaced", "Nothing was replaced"),
+            (_, Some(EditsKind::Rename)) => ("Renamed", "Nothing was renamed"),
+            (_, Some(_)) => ("Changed", "Nothing was changed"),
         };
         let files = if made.1 == 1 { "file" } else { "files" };
         let mut text = match made.1 {
             0 => none.to_owned(),
             _ => format!("{did} {} in {} {files}", made.0, made.1),
         };
-        if let Some((first, rest)) = stopped.split_first() {
-            text = format!("{text}: {first}");
-            if !rest.is_empty() {
-                text = format!("{text}, and {} more", rest.len());
-            }
+        // An undo names each file it sets aside: no later press names it again.
+        let named = if change == Change::Undo {
+            SAID_FILES
+        } else {
+            1
+        };
+        for (at, stopped) in stopped.iter().take(named).enumerate() {
+            text.push_str(if at == 0 { ": " } else { "; " });
+            text.push_str(stopped);
+        }
+        let all = stopped.len();
+        if all > named {
+            text.push_str(&match change {
+                Change::Undo => format!(
+                    "; [… {named} of {all} files named (SAID_FILES {SAID_FILES}); search again to see them all]"
+                ),
+                Change::Replace => format!(", and {} more", all.saturating_sub(named)),
+            });
         }
         match change {
             Change::Undo => {
-                // One that changed since is never written over, and must not hold up the others.
-                let done = |path: &str| {
+                // One that changed since, or takes no edit, must not hold up the others.
+                let stands = |back: &FileEdits| {
                     let mut files = result.files.iter();
-                    files.any(|file| {
-                        file.path == path
-                            && matches!(file.state, EditState::Made | EditState::Moved)
-                    })
+                    Some(&files.find(|file| file.path == back.path)?.state)
                 };
-                self.undo.retain(|file| !done(&file.path));
+                self.undo.retain(|back| {
+                    let state = stands(back);
+                    !matches!(
+                        state,
+                        Some(EditState::Made | EditState::Moved | EditState::Refused)
+                    )
+                });
+                // A write that failed may do better next time, after the others.
+                (self.undo).sort_by_key(|back| stands(back) == Some(&EditState::Failed));
                 if !stopped.is_empty() && !self.undo.is_empty() {
                     text.push_str(". Undo again puts back the others.");
                 }

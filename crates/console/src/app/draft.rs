@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 
+use super::kind::DraftKind;
 use super::{App, Outbound, RequestKind};
 use crate::keys::Action;
 use crate::model::{Editor, PaneContent, SessionId};
@@ -18,6 +19,8 @@ const LEAVE_WAIT: Duration = Duration::from_secs(2);
 const LEAVE_ANYWAY: Duration = Duration::from_secs(5);
 /// Sessions asked about one file before the refusal is shown: each ask loads its session.
 const TRIES: usize = 3;
+
+pub(crate) mod settle;
 
 #[derive(Default)]
 pub(crate) struct Drafts {
@@ -148,7 +151,14 @@ impl App {
     pub(super) fn lose_drafts(&mut self) {
         self.searches().for_each(|pane| pane.finder.lost());
         let now = Instant::now();
-        self.editors().for_each(|editor| editor.draft.lost(now));
+        for editor in self.editors() {
+            editor.draft.lost(now);
+            if let Some(pane) = &mut editor.past {
+                pane.past.lost();
+            }
+        }
+        let diffs = self.state.diffs.values_mut();
+        diffs.for_each(|diff| diff.bring.lost());
     }
 
     pub(super) fn lose_draft(&mut self, id: u64) {
@@ -209,6 +219,7 @@ impl App {
             .filter(|editor| editor.draft.session.as_ref() == Some(session))
             .filter(|editor| editor.draft.place.as_ref() == place)
             .for_each(|editor| editor.draft.told(notice, now));
+        self.past_moved(session, notice);
     }
 
     /// The session's agent wrote `path`: a clash over it is the agent's, and it is read now.
@@ -230,6 +241,7 @@ impl App {
             });
         }
         self.send_drafts(outbound, now);
+        self.pump_pasts(outbound, now);
         let mut moved = false;
         for editor in self.editors() {
             let aside = editor.draft.aside(now);
@@ -259,12 +271,13 @@ impl App {
                 ask,
             };
             let params = serde_json::to_value(params).unwrap_or_default();
-            let kind = RequestKind::Draft(id);
+            let kind = RequestKind::Draft(DraftKind::Text(id));
             self.send_request(outbound, kind.clone(), DRAFT_METHOD, params);
             if !self.pending.values().any(|pending| pending.kind == kind) {
                 self.lose_draft(id);
             }
         }
+        self.send_settles(outbound);
         self.drafts.closing.retain_mut(Editor::owed);
     }
 

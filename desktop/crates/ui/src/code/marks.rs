@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
+use rune::Icon;
 use yd_core::row::Tone;
 
 use super::doc::{Cols, LineNo};
+use super::view::Gutter;
 
 /// A line's background and the 2 px bar at its left edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,17 +20,81 @@ pub enum Tint {
     Current,
 }
 
-/// A mark in the gutter's first column.
+/// A mark in the gutter's first column: what a breakpoint does there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GutterMark {
     Breakpoint,
+    /// Stops only when its condition is true.
+    Condition,
+    /// Prints a line and runs on.
+    Log,
+    Off,
 }
 
-/// A small glyph at the very start of a line, over the gutter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Glyph {
-    /// A fix is on offer for this line.
-    Fix,
+macro_rules! mark {
+    ($name:literal, $body:literal) => {
+        Icon {
+            name: $name,
+            view: 24.0,
+            body: concat!(r#"<g fill="currentColor">"#, $body, "</g>"),
+        }
+    };
+}
+
+static BREAKPOINT: Icon = mark!("breakpoint", r#"<circle cx="12" cy="12" r="7"/>"#);
+static CONDITION: Icon = mark!(
+    "breakpoint-condition",
+    r#"<path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM8 9h8v2H8zM8 13h8v2H8z"/>"#
+);
+static LOG: Icon = mark!("breakpoint-log", r#"<path d="M12 4l8 8-8 8-8-8z"/>"#);
+static OFF: Icon = mark!(
+    "breakpoint-off",
+    r#"<path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm0 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/>"#
+);
+
+/// The mark of a line with a problem. Not a dot, which is a breakpoint's in the next column.
+pub(super) static PROBLEM: Icon = mark!(
+    "problem",
+    r#"<path d="M10 3h4l-1 11h-2zM12 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>"#
+);
+
+/// How bad a wavy line of `tone` is: a line with several is marked by its worst.
+pub(super) fn grave(tone: Tone) -> u8 {
+    match tone {
+        Tone::Bad => 2,
+        Tone::Need => 1,
+        _ => 0,
+    }
+}
+
+impl GutterMark {
+    pub fn icon(self) -> &'static Icon {
+        match self {
+            Self::Breakpoint => &BREAKPOINT,
+            Self::Condition => &CONDITION,
+            Self::Log => &LOG,
+            Self::Off => &OFF,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Breakpoint => "Breakpoint",
+            Self::Condition => "Breakpoint with a condition",
+            Self::Log => "Prints a line and runs on",
+            Self::Off => "Breakpoint, off",
+        }
+    }
+
+    /// The same mark as a character, for a list of them.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Breakpoint => "●",
+            Self::Condition => "◐",
+            Self::Log => "◆",
+            Self::Off => "○",
+        }
+    }
 }
 
 /// Everything drawn on one line.
@@ -36,7 +102,6 @@ pub enum Glyph {
 pub struct LineMarks {
     pub(crate) tint: Option<Tint>,
     pub(crate) gutter: Option<GutterMark>,
-    pub(crate) glyph: Option<Glyph>,
     /// Wavy lines under source bytes, each in the colour of its tone.
     pub(crate) squiggles: Vec<(Cols, Tone)>,
     /// Labels put in before a source byte, in byte order.
@@ -86,11 +151,6 @@ impl Marks {
         self
     }
 
-    pub fn glyph(mut self, line: LineNo, glyph: Glyph) -> Marks {
-        self.lines.entry(line).or_default().glyph = Some(glyph);
-        self
-    }
-
     /// A wavy line under source bytes `cols` of `line` in the colour of `tone`: `Need` for a
     /// warning, `Bad` for an error.
     pub fn squiggle(mut self, line: LineNo, cols: Cols, tone: Tone) -> Marks {
@@ -100,6 +160,16 @@ impl Marks {
             .squiggles
             .push((cols, tone));
         self
+    }
+
+    /// The columns some line needs beside its number.
+    pub fn gutters(&self) -> Gutter {
+        let any = |has: fn(&LineMarks) -> bool| self.lines.values().any(has);
+        Gutter {
+            problems: any(|line| !line.squiggles.is_empty()),
+            marks: any(|line| line.gutter.is_some()),
+            ..Gutter::default()
+        }
     }
 
     /// A small label put in before source byte `before` of `line` (a type hint).

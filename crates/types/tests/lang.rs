@@ -5,7 +5,7 @@ use std::error::Error;
 use serde_json::json;
 use yi_types::acp_method::{AcpLspParams, AcpLspResult, LspEdit, LspItem, LspSpan};
 use yi_types::edits::EditsAsk;
-use yi_types::lang::{Ask, Help, Sent, bytes, place, rows};
+use yi_types::lang::{Ask, Help, SETTLE_FIRST, Sent, bytes, place, rows};
 use yi_types::search::{SearchFile, SearchHit};
 
 fn span(line: u32, col: u32, end_col: u32) -> LspSpan {
@@ -427,7 +427,7 @@ fn a_change_to_several_files_waits_for_a_word_and_is_made_whole() -> Result<(), 
     };
     help.change_done(Some(Ok(made("made"))));
     let said = |help: &Help| Some(help.change()?.said()?.text.clone());
-    assert_eq!(said(&help).as_deref(), Some("Replaced 2 in 2 files"));
+    assert_eq!(said(&help).as_deref(), Some("Renamed 2 in 2 files"));
     assert!(help.make("s", false).is_none(), "it is made once");
     assert!(help.make("s", true).is_some(), "and can be put back");
     help.change_done(Some(Err(json!({"code": -32000, "message": "swap"}))));
@@ -676,5 +676,39 @@ fn a_new_name_is_for_the_word_it_was_asked_for() -> Result<(), Box<dyn Error>> {
         let note = "The text changed meanwhile. Ask again.";
         assert_eq!(help.note() == Some(note), place.is_none(), "{now}");
     }
+    Ok(())
+}
+
+/// Dies with a text changed while its clashes or its timeline stand in its place: by a question
+/// asked then, or by the answer to one asked just before.
+#[test]
+fn a_covered_text_is_asked_about_and_never_changed() -> Result<(), Box<dyn Error>> {
+    let mut help = open("né one\n")?;
+    let format = |help: &mut Help| {
+        help.ask(Ask::Format(None), 0, 0);
+        help.next("s", 0)
+    };
+    let early = asked(&format(&mut help), "format")?;
+    help.shut(Some(SETTLE_FIRST.to_owned()));
+    let mut put = item("", span(1, 1, 2));
+    put.edits = vec![edit(span(1, 1, 3), "é")];
+    help.answered(ticket(&early), ready(&early, vec![put.clone()]), 0);
+    assert!(help.own_edits().is_none() && help.found().is_none());
+    assert_eq!(help.note(), Some(SETTLE_FIRST));
+    assert!(help.fix(&put, 0).is_none());
+    for ask in [
+        Ask::Format(None),
+        Ask::Rename("deux".to_owned()),
+        Ask::Fixes,
+    ] {
+        help.ask(ask, 0, 0);
+        assert_eq!(help.next("s", 0), []);
+        assert_eq!(help.note(), Some(SETTLE_FIRST));
+    }
+    help.ask(Ask::Hover, 0, 0);
+    asked(&help.next("s", 0), "hover")?;
+    help.shut(None);
+    asked(&format(&mut help), "format")?;
+    assert_eq!(help.fix(&put, 0), Some(("é one\n".to_owned(), 0)));
     Ok(())
 }

@@ -302,11 +302,12 @@ fn ask(
     let named = hub.as_ref().and_then(|hub| {
         let help = help_of(hub, pane)?;
         let at = word(help.text(), on.start);
-        Some((at.start, help.text().get(at)?.to_owned()))
+        let shut = hub.model.wire.lang_shut(&id_of(hub, pane)?).is_some();
+        Some((at.start, help.text().get(at)?.to_owned(), shut))
     });
     drop(hub);
     let refused = command == lsp::COMPLETE && many_carets(win, pane);
-    let Some((at, name)) = named.filter(|_| !refused) else {
+    let Some((at, name, shut)) = named.filter(|_| !refused) else {
         return false;
     };
     let does = match command {
@@ -318,6 +319,8 @@ fn ask(
         lsp::OUTLINE => Ask::Outline,
         lsp::PROBLEMS => Ask::Problems,
         lsp::FORMAT => Ask::Format((!on.is_empty()).then_some(on.end)),
+        // Asked with the name it has, it says why there is no field for a new one.
+        lsp::RENAME if shut => Ask::Rename(name),
         lsp::RENAME | lsp::SYMBOLS => {
             let (fill, words) = match command {
                 lsp::RENAME => (Fill::Rename(at), name),

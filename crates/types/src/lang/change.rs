@@ -5,14 +5,30 @@ use serde_json::Value;
 
 use super::{Ask, Found, Help};
 use crate::acp_method::LspItem;
-use crate::edits::EditsParams;
-use crate::search::{
-    BUSY, Finder, Query, RESTARTING, SearchFile, SearchHit, SearchResult, refusal,
-};
+use crate::edits::{EditsKind, EditsParams};
+use crate::search::{BUSY, Finder, RESTARTING, SearchFile, SearchHit, refusal};
 
 const LOST: &str = "No answer came. Look at the files to see what was changed.";
 
+/// What a file whose clashes or timeline stand where its text does is not changed for.
+pub const SETTLE_FIRST: &str = "Settle this file first, then ask again.";
+pub const UNDER_TIMELINE: &str = "Close the timeline first, then ask again.";
+
 impl Help {
+    /// Why the text may not be changed now, which the app says before each question it asks here:
+    /// what would change it says so in place of doing it.
+    pub fn shut(&mut self, why: Option<String>) {
+        self.shut = why;
+    }
+
+    /// Whether `ask` changes the text while it may not be; then the note says why.
+    pub(super) fn refuses(&mut self, ask: &Ask) -> bool {
+        let why = self.shut.clone().filter(|_| ask.changes());
+        let refused = why.is_some();
+        self.note = why.or_else(|| self.note.take());
+        refused
+    }
+
     /// The change waiting for a person's word, or what came of it.
     pub fn change(&self) -> Option<&Finder> {
         self.change.as_ref()
@@ -61,37 +77,28 @@ impl Help {
             self.ask(Ask::Fix(rest.clone()), 0, now);
             return None;
         }
-        if self.propose(item) {
+        if self.refuses(&Ask::Fixes) || self.propose(item, EditsKind::Fix) {
             return None;
         }
         self.with(&item.edits, self.caret)
     }
 
     pub(super) fn proposes(&mut self, found: &Found) -> bool {
-        let makes = matches!(found.ask, Ask::Rename(_) | Ask::Fix(_) | Ask::Format(_));
-        makes && found.items.first().is_some_and(|item| self.propose(item))
+        let what = match found.ask {
+            Ask::Rename(_) => EditsKind::Rename,
+            Ask::Fix(_) => EditsKind::Fix,
+            Ask::Format(_) => EditsKind::Format,
+            _ => return false,
+        };
+        let item = found.items.first();
+        item.is_some_and(|item| self.propose(item, what))
     }
 
-    fn propose(&mut self, item: &LspItem) -> bool {
+    fn propose(&mut self, item: &LspItem, what: EditsKind) -> bool {
         if item.files.is_empty() {
             return false;
         }
-        let mut change = Finder::new(String::new());
-        // The finder keeps ticks and sends edits for whatever was found; no search is ever sent.
-        change.want(Query {
-            query: "change".to_owned(),
-            replace: Some(String::new()),
-            ..Query::default()
-        });
-        if let Some((ask, _)) = change.ask("") {
-            let files = item.files.clone();
-            let found = SearchResult {
-                files,
-                ..SearchResult::default()
-            };
-            change.answered(ask, Ok(found));
-        }
-        self.change = Some(change);
+        self.change = Some(Finder::proposing(what, item.files.clone()));
         true
     }
 

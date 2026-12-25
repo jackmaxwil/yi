@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use tui_textarea::{CursorMove, TextArea};
-use yi_types::draft::{
-    Buffer, Clash, DraftAsk, DraftResult, Splice, changed_lines, changed_text_lines,
-};
+use tui_textarea::TextArea;
+use yi_types::draft::{BACK, Buffer, Clash, DraftAsk, DraftResult, Splice, changed_text_lines};
+use yi_types::lang::{SETTLE_FIRST, UNDER_TIMELINE};
 
-use crate::model::{Drawn, Editor, SessionId};
+use crate::editor_model::area;
+use crate::model::{Editor, SessionId};
+use crate::settle::Settling;
 
 /// An edit goes out this long after the last key, and never later than [`LONGEST`] after the first.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -19,14 +20,9 @@ const RETRY: Duration = Duration::from_secs(2);
 /// Invariant: a clash reads no key as its answer until it has stood, and no key has come, for this
 /// long, so an `r` meant as text never throws the text away.
 const SETTLE: Duration = Duration::from_millis(700);
+/// Replaced texts an undo reaches back through, each held whole.
+const REPLACED: usize = 50;
 const OLDER: &str = "this Yi server is older and cannot keep edits; restart it to edit";
-
-/// The two texts of a clash, shown in place of the file.
-#[derive(Default)]
-pub(crate) struct Compare {
-    pub top: usize,
-    pub drawn: Drawn<(u64, u16)>,
-}
 
 pub struct Draft {
     pub(crate) id: u64,
@@ -35,6 +31,8 @@ pub struct Draft {
     /// The path as the host spells it, which its notices carry.
     pub(crate) place: Option<String>,
     buffer: Buffer,
+    /// The texts replaced whole and those an undo took back out, each with its own edits.
+    replaced: [Vec<TextArea<'static>>; 2],
     /// Why nothing is asked of a host for this file.
     pub(crate) stopped: Option<String>,
     refusal: Option<String>,
@@ -47,7 +45,8 @@ pub struct Draft {
     /// The clash whose bar the person put away, by the file's hash.
     hidden: Option<Option<String>>,
     saving: bool,
-    pub(crate) compare: Option<Compare>,
+    /// The clashes are being settled in place of the text.
+    pub(crate) settling: Option<Settling>,
     now: String,
     seen: Option<u64>,
     view_seen: Option<u64>,
@@ -59,8 +58,6 @@ pub struct Draft {
     kept_at: Option<Instant>,
     pub(crate) turn: u64,
     pub(crate) said: String,
-    /// The texts, by hash, between a cut and what took its place: undo never stops at one.
-    halves: Vec<String>,
 }
 
 impl Draft {
@@ -71,6 +68,7 @@ impl Draft {
             tried: Vec::new(),
             place: None,
             buffer: Buffer::new(),
+            replaced: [Vec::new(), Vec::new()],
             stopped: None,
             refusal: None,
             due: None,
@@ -79,7 +77,7 @@ impl Draft {
             by_yi: false,
             hidden: None,
             saving: false,
-            compare: None,
+            settling: None,
             now: String::new(),
             seen: None,
             view_seen: None,
@@ -91,7 +89,6 @@ impl Draft {
             kept_at: None,
             turn: 0,
             said: String::new(),
-            halves: Vec::new(),
         }
     }
 
@@ -112,6 +109,10 @@ impl Draft {
         self.why_not().is_none() && self.buffer.ready()
     }
 
+    pub(crate) fn was(&self) -> &str {
+        self.buffer.was()
+    }
+
     pub(crate) fn marks(&self) -> &[Range<usize>] {
         &self.marks
     }
@@ -119,19 +120,29 @@ impl Draft {
     /// The clash whose bar is up.
     pub(crate) fn clash(&self) -> Option<&Clash> {
         let hidden = self.hidden.as_ref();
-        self.buffer
-            .clash()
-            .filter(|clash| hidden != Some(&clash.disk))
+        let clash = self.buffer.clash();
+        clash.filter(|clash| hidden != Some(&clash.disk) && self.settling.is_none())
+    }
+
+    /// Whether the clashes stand where the text does.
+    pub(crate) fn text_hidden(&self) -> bool {
+        self.settling.as_ref().is_some_and(|s| !s.writing)
+    }
+
+    pub(crate) fn merging(&self) -> Option<&str> {
+        self.buffer.merging()
     }
 
     pub(crate) fn told(&mut self, notice: &yi_types::draft::AcpDraftChanged, at: Instant) {
         if self.buffer.told(notice) {
             self.hurry(at);
         }
+        self.settling.iter_mut().for_each(|s| s.clashes.look());
     }
 
     pub(crate) fn lost(&mut self, at: Instant) {
         self.buffer.lost();
+        self.settling.iter_mut().for_each(|s| s.clashes.lost());
         self.hurry(at);
     }
 
@@ -142,6 +153,9 @@ impl Draft {
 
     /// What the pane's title says of the text.
     pub(crate) fn aside(&self, at: Instant) -> String {
+        if let Some(settling) = self.settling.as_ref().filter(|s| !s.writing) {
+            return settling.aside();
+        }
         if self.why_not().is_some() {
             return "read-only".to_owned();
         }
@@ -241,7 +255,7 @@ impl Editor {
         self.widest = None;
         self.primes.edited(row);
         self.draft.window = None;
-        self.found = None;
+        (self.found, self.wrote, self.wrote_row) = (None, None, None);
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
     }
@@ -263,6 +277,7 @@ impl Editor {
             return None;
         }
         self.sync();
+        self.save_settled();
         (self.draft.due, self.draft.since) = (None, None);
         self.draft.buffer.next(&self.draft.now)
     }
@@ -279,8 +294,7 @@ impl Editor {
             draft.place = Some(result.path.clone());
         }
         let ready = draft.buffer.ready();
-        let disk = |draft: &Draft| draft.clash().map(|clash| clash.disk.clone());
-        let bar = disk(draft);
+        let bar = draft.buffer.clash().map(|clash| clash.disk.clone());
         let answered = draft.buffer.answered(result, &draft.now);
         draft.seen = None;
         draft.view_seen = None;
@@ -311,11 +325,15 @@ impl Editor {
         }
         let draft = &mut self.draft;
         if draft.buffer.clash().is_none() {
-            (draft.hidden, draft.compare, draft.by_yi) = (None, None, false);
+            (draft.hidden, draft.by_yi) = (None, false);
         }
-        let now = disk(draft);
+        if answered.saved {
+            draft.settling = None;
+        }
+        let now = draft.buffer.clash().map(|clash| clash.disk.clone());
         if now.is_some() && now != bar {
             draft.last_key = Some(at);
+            draft.settling.iter_mut().for_each(|s| s.clashes.look());
         }
         self.sync();
         answered
@@ -333,13 +351,23 @@ impl Editor {
         self.draft.typable() && (self.draft.saving || !self.draft.kept)
     }
 
+    /// Whether the host has the text on screen, or this file has none to give it.
+    pub(crate) fn host_holds(&mut self) -> bool {
+        self.sync();
+        !self.draft.typable() || self.draft.buffer.settled(&self.draft.now)
+    }
+
     pub(crate) fn hurry(&mut self, at: Instant) {
         self.draft.hurry(at);
     }
 
     /// Asks the host to write the file; an unsettled clash is shown again and nothing is written.
     pub(crate) fn save(&mut self, at: Instant) {
-        if self.draft.typable() && self.draft.buffer.clash().is_none() {
+        if let Some(settling) = &mut self.draft.settling {
+            // The answers may still be on their way; what is open then is not saved.
+            settling.clashes.save();
+            self.draft.look(at);
+        } else if self.draft.typable() && self.draft.buffer.clash().is_none() {
             self.draft.buffer.save();
             self.draft.saving = true;
             self.draft.hurry(at);
@@ -348,8 +376,27 @@ impl Editor {
         }
     }
 
+    /// A save asked for among the clashes goes out once the host holds every answer.
+    fn save_settled(&mut self) {
+        let settling = self.draft.settling.as_mut();
+        if settling.is_some_and(|settling| settling.clashes.saves())
+            && self.draft.buffer.clash().is_none()
+        {
+            self.draft.buffer.save();
+            self.draft.saving = true;
+        }
+    }
+
     /// Whether the clash bar took the key.
     pub(crate) fn settle_key(&mut self, key: KeyEvent, at: Instant) -> bool {
+        if let Some(settling) = &self.draft.settling {
+            let back = settling.writing && key.code == KeyCode::Esc;
+            if back {
+                self.wrote();
+            }
+            return back;
+        }
+        let merging = self.draft.merging().is_some();
         let draft = &mut self.draft;
         let Some(disk) = draft.clash().map(|clash| clash.disk.clone()) else {
             draft.last_key = Some(at);
@@ -360,62 +407,83 @@ impl Editor {
             draft.last_key = Some(at);
             return false;
         }
-        let page = usize::from(self.room.height).saturating_sub(1).max(1);
-        let slide = match key.code {
-            KeyCode::Up => -1,
-            KeyCode::Down => 1,
-            KeyCode::PageUp => 0_isize.saturating_sub_unsigned(page),
-            KeyCode::PageDown => 0_isize.saturating_add_unsigned(page),
-            _ => 0,
-        };
-        match (key.code, &mut draft.compare) {
-            (KeyCode::Enter, Some(_)) => draft.compare = None,
-            (KeyCode::Enter, None) => draft.compare = Some(Compare::default()),
-            (KeyCode::Char(answer @ ('k' | 'r')), _) if key.modifiers.is_empty() => {
+        match key.code {
+            KeyCode::Enter => self.open_settling(),
+            KeyCode::Char(answer @ ('k' | 'r')) if key.modifiers.is_empty() && !merging => {
                 match answer {
                     'k' => draft.buffer.keep_mine(),
                     _ => draft.buffer.take_theirs(&self.text.lines().join("\n")),
                 }
-                draft.compare = None;
                 draft.hurry(at);
             }
-            (KeyCode::Esc, _) => (draft.hidden, draft.compare) = (Some(disk), None),
-            (_, Some(compare)) => compare.top = compare.top.saturating_add_signed(slide),
-            (KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Tab, None) => {}
-            (_, None) => return false,
+            KeyCode::Esc => draft.hidden = Some(disk),
+            KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Tab => {}
+            _ => return false,
         }
         true
     }
 
-    /// The clash as a patch from the file to the typed text; `None` while the file is being read.
-    pub(crate) fn clash_patch(&self) -> Option<String> {
-        let clash = self.draft.buffer.clash()?;
-        let theirs = match (&clash.text, &clash.disk) {
-            (Some(text), _) => text.as_str(),
-            (None, None) => "",
-            (None, Some(_)) => return None,
-        };
-        Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
-    }
-
-    fn held(&self) -> String {
-        yi_types::draft::hash(self.text.lines().join("\n").as_bytes())
-    }
-
-    /// Takes back the last change, or makes it again.
-    pub(crate) fn step(&mut self, back: bool) -> bool {
-        let mut moved = false;
-        loop {
-            let went = match back {
-                true => self.text.undo(),
-                false => self.text.redo(),
-            };
-            moved |= went;
-            let halves = &self.draft.halves;
-            if !went || halves.is_empty() || !halves.contains(&self.held()) {
-                return moved;
-            }
+    /// An older text of the file goes into the editor as one more edit, saved by nobody yet; says
+    /// what came of it.
+    pub(crate) fn put_back(&mut self, text: &str, at: Instant) -> String {
+        let (lines, cap) = (text.split('\n').count(), crate::app::MAX_EDITOR_LINES);
+        if lines > cap {
+            return format!(
+                "that version is {lines} lines; one past {cap} lines is not edited here"
+            );
         }
+        if let Some(why) = self.draft.buffer.settles_first(BACK) {
+            return why;
+        }
+        let back = self.draft.buffer.bring_back();
+        if !self.draft.typable() {
+            let why = self.draft.why_not().unwrap_or("it has not opened yet");
+            return format!("this file only shows here: {why}");
+        }
+        // Clashes all answered give way to the text that is there now.
+        (self.past, self.draft.settling) = (None, None);
+        if !back && self.text.lines().join("\n") == text {
+            return "the editor already holds that version".to_owned();
+        }
+        self.show(text);
+        self.touched(0, at);
+        "that version is in the editor, not saved yet · undo takes it back out".to_owned()
+    }
+
+    /// Whether a timeline or the clashes stand where the text does.
+    pub(crate) fn covered(&self) -> bool {
+        self.past.is_some() || self.draft.text_hidden()
+    }
+
+    /// Why nothing changes the text all over at once just now: it is covered, or clashes.
+    pub(crate) fn shut(&self) -> Option<String> {
+        let first = self.draft.buffer.settles_first("ask again");
+        match self.past {
+            Some(_) => Some(UNDER_TIMELINE.to_owned()),
+            None if self.draft.text_hidden() => first.or(Some(SETTLE_FIRST.to_owned())),
+            None => first,
+        }
+    }
+
+    /// One undo or redo. Past a text's own edits it is the replacement before or after them, so
+    /// no number of edits leaves half of one.
+    pub(crate) fn step_history(&mut self, undo: bool) -> bool {
+        let moved = match undo {
+            true => self.text.undo(),
+            false => self.text.redo(),
+        };
+        let [from, to] = &mut self.draft.replaced;
+        let (from, to) = if undo { (from, to) } else { (to, from) };
+        if let Some(text) = (!moved).then(|| from.pop()).flatten() {
+            to.push(std::mem::replace(&mut *self.text, text));
+            return true;
+        }
+        moved
+    }
+
+    pub(crate) fn edited(&mut self) {
+        let [_, undone] = &mut self.draft.replaced;
+        undone.clear();
     }
 
     /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
@@ -438,31 +506,15 @@ impl Editor {
         } else {
             from
         };
-        let small = |(row, col): (usize, usize)| {
-            Some(CursorMove::Jump(
-                u16::try_from(row).ok()?,
-                u16::try_from(col).ok()?,
-            ))
-        };
-        self.text.cancel_selection();
-        match (small(from), small(to)) {
-            // The text area drops a `\r` from what it inserts, so such a text is set whole.
-            (Some(from), Some(to)) if !put.contains('\r') => {
-                self.text.move_cursor(from);
-                if cut > 0 {
-                    self.text.start_selection();
-                    self.text.move_cursor(to);
-                    self.text.insert_str("");
-                    self.draft.halves.push(self.held());
-                }
-                self.text.insert_str(&put);
-                self.text.cancel_selection();
-            }
-            _ => {
-                let mut whole = TextArea::from(text.split('\n'));
-                whole.set_cursor_line_style(ratatui::style::Style::default());
-                *self.text = whole;
-            }
+        if now != text {
+            self.edited();
+            let mut shown = area(text);
+            shown.set_yank_text(self.text.yank_text());
+            self.text.cancel_selection();
+            let [replaced, _] = &mut self.draft.replaced;
+            replaced.push(std::mem::replace(&mut *self.text, shown));
+            let over = replaced.len().saturating_sub(REPLACED);
+            replaced.drain(..over);
         }
         self.jump(cursor.0, cursor.1);
         self.found = None;
@@ -481,62 +533,6 @@ pub(crate) fn place(text: &str, at: usize) -> (usize, usize) {
     let head = text.get(..at).unwrap_or(text);
     let col = head.chars().rev().take_while(|c| *c != '\n').count();
     (head.matches('\n').count(), col)
-}
-
-/// A unified patch from `old` to `new`, three lines of each side's own around a change.
-fn patch(path: &str, old: &str, new: &str) -> String {
-    const AROUND: usize = 3;
-    let (old, new) = match (old.strip_suffix('\n'), new.strip_suffix('\n')) {
-        (Some(old), Some(new)) => (old, new),
-        _ => (old, new),
-    };
-    let runs = changed_lines(old, new);
-    let mut runs = runs.iter().peekable();
-    let (mut rows, mut added) = (Vec::new(), Vec::new());
-    let mut left = old.split('\n');
-    for (at, line) in new.split('\n').enumerate() {
-        while runs.next_if(|run| run.end <= at).is_some() {}
-        if runs.peek().is_some_and(|run| run.contains(&at)) {
-            added.push(('+', line));
-            continue;
-        }
-        rows.extend(
-            left.by_ref()
-                .take_while(|gone| *gone != line)
-                .map(|gone| ('-', gone)),
-        );
-        rows.append(&mut added);
-        rows.push((' ', line));
-    }
-    rows.extend(left.map(|gone| ('-', gone)));
-    rows.append(&mut added);
-    let mut near = vec![false; rows.len()];
-    for (at, _) in rows
-        .iter()
-        .enumerate()
-        .filter(|(_, (mark, _))| *mark != ' ')
-    {
-        let around = at.saturating_sub(AROUND)..=at.saturating_add(AROUND);
-        around.for_each(|at| near.get_mut(at).into_iter().for_each(|near| *near = true));
-    }
-    let mut out = format!("--- a/{path}\n+++ b/{path}\n");
-    let (mut before, mut after) = (1_usize, 1_usize);
-    let paired: Vec<_> = rows.iter().zip(near).collect();
-    for hunk in paired.chunk_by(|a, b| a.1 == b.1) {
-        let count = |skip: char| hunk.iter().filter(|((mark, _), _)| *mark != skip).count();
-        let (olds, news) = (count('+'), count('-'));
-        if hunk.first().is_some_and(|(_, near)| *near) {
-            out.push_str(&format!("@@ -{before},{olds} +{after},{news} @@\n"));
-            for ((mark, line), _) in hunk {
-                out.push(*mark);
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-        before = before.saturating_add(olds);
-        after = after.saturating_add(news);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -591,5 +587,33 @@ mod tests {
             tabs.draft.now, "before\nline",
             "drawing copied the whole edited file"
         );
+    }
+
+    /// Dies with a breakpoint drawn over the bar of a line not saved, or the cursor and a press a
+    /// column off in a file that has one.
+    #[test]
+    fn a_breakpoint_and_an_unsaved_line_stand_side_by_side() {
+        let mut tabs = opened();
+        let plain = tabs.gutter();
+        tabs.text.insert_str("é");
+        tabs.touched(0, Instant::now());
+        tabs.debug = crate::app::FileMarks {
+            breakpoints: vec![yi_types::debug::Breakpoint {
+                line: 1,
+                ..Default::default()
+            }],
+            stopped: Some(2),
+        };
+        assert_eq!(tabs.gutter(), plain + 1);
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let area = Rect::new(0, 0, 80, 20);
+        let (_, rows, _) = crate::editor_view::view(&mut tabs, area, &theme, false);
+        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        for row in ["1●▎ébefore", "2▸ line"] {
+            assert!(
+                rows.iter().any(|drawn| drawn.trim_end() == row),
+                "{rows:#?}"
+            );
+        }
     }
 }

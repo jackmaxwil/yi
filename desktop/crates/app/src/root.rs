@@ -231,9 +231,6 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
     seen::poll(win);
     start::keep(win);
-    if win.window == MAIN {
-        start::share(win, tx);
-    }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
     let heard = heard || pointed || edited || orbed || written;
     heard || themed || scripted || bound || asked || watched || typed

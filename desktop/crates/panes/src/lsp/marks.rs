@@ -1,7 +1,5 @@
 //! Code marks from a language server: squiggles, hints, the hover card, the fix bar.
 
-use std::collections::BTreeSet;
-
 use rune::Tx;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -12,7 +10,7 @@ use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::row::{Row, Rows, Tone, Value};
 use yd_ui::code::doc::{Cols, Doc, LineNo};
-use yd_ui::code::marks::{Glyph, Marks};
+use yd_ui::code::marks::Marks;
 use yd_ui::code::pointer::{CodeEvent, Token};
 use yd_ui::theme::look::CODE_LINE;
 use yd_ui::win::{Win, dispatch};
@@ -145,15 +143,6 @@ pub fn counted(model: &Model, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Lines of `path` that have a fix row.
-fn fixed(table: &Table, path: &str) -> BTreeSet<usize> {
-    let spots = rows(table).filter_map(|row| spot_of(row.id.as_str(), "fix:"));
-    spots
-        .filter(|(found, _, _)| *found == path)
-        .map(|(_, line, _)| line)
-        .collect()
-}
-
 /// A problem's bytes in its line: a zero-width one takes the character it stands at, or the
 /// last one when it stands at the end.
 fn squiggle(text: &str, problem: &Problem<'_>) -> Option<Cols> {
@@ -182,7 +171,7 @@ pub fn wavy(tone: Tone) -> Tone {
 }
 
 /// What the `lsp` feed puts on the file at `path`: a wavy line under each problem by its
-/// severity, a fix glyph on lines with a fix, and the server's inline hints.
+/// severity and the server's inline hints.
 pub fn of(model: &Model, path: &str, doc: &Doc) -> Marks {
     onto(Marks::new(), model, path, doc)
 }
@@ -193,16 +182,12 @@ pub fn onto(mut marks: Marks, model: &Model, path: &str, doc: &Doc) -> Marks {
     let Some(table) = model.tables.get(LSP) else {
         return marks;
     };
-    let fixes = fixed(table, path);
     for problem in problems(table, path) {
         let line = LineNo::from_index(problem.line.saturating_sub(1));
         let Some(cols) = doc.line(line).and_then(|text| squiggle(text, &problem)) else {
             continue;
         };
         marks = marks.squiggle(line, cols, wavy(problem.tone()));
-        if fixes.contains(&problem.line) {
-            marks = marks.glyph(line, Glyph::Fix);
-        }
     }
     let hints = rows(table).filter_map(|row| Some((row, spot_of(row.id.as_str(), "hint:")?)));
     for (row, (_, line, col)) in hints.filter(|(_, (found, _, _))| *found == path) {

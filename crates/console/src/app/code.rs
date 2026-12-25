@@ -9,6 +9,7 @@ use yi_types::acp_method::{AcpLspChanged, AcpLspResult, LspItem};
 use yi_types::edits::EDITS_METHOD;
 use yi_types::lang::{Ask, Help, OLDER, Sent, rows, word};
 
+use super::editor::Show;
 use super::{App, Outbound, RequestKind};
 use crate::code::{Asked, What, byte};
 use crate::draft::place;
@@ -20,14 +21,13 @@ use crate::model::{Editor, Mode, PaneContent, SessionId};
 const UNKNOWN: i64 = -32601;
 
 impl Editor {
-    /// Its help, told of the text and the cursor where either moved. Invariant: this comes before
-    /// anything else is asked of help. Incident: a key and the Enter after it, read together, put
-    /// a completion over the key.
+    /// Its help, told of the text and the cursor before anything is asked of it. Incident: a key
+    /// and the Enter after it, read together, put a completion over the key.
     fn code_help(&mut self, now: u64) -> Option<&mut Help> {
         self.draft.session.as_ref()?;
         let path = self.draft.place.clone()?;
         let state = (self.rev, self.text.cursor());
-        let id = self.draft.id;
+        let (id, shut) = (self.draft.id, self.shut());
         if self.code.told != Some(state) {
             let text = self.words().to_owned();
             let caret = byte(&text, state.1);
@@ -42,7 +42,9 @@ impl Editor {
             (code.told, code.explained) = (Some(state), None);
             code.place();
         }
-        self.code.help.as_mut()
+        let help = self.code.help.as_mut()?;
+        help.shut(shut);
+        Some(help)
     }
 
     /// What help has to ask now.
@@ -234,7 +236,7 @@ impl App {
             return;
         };
         let row = usize::try_from(at.line).unwrap_or(1);
-        if let Err(error) = self.show_file(&path, workdir, Some(row), false) {
+        if let Err(error) = self.show_file(&path, workdir, Some(row), Show::default()) {
             return self.note(&error);
         }
         let col = usize::try_from(at.col).unwrap_or(1).saturating_sub(1);
@@ -264,6 +266,10 @@ impl App {
         let id = editor.draft.id;
         // What a server is started with is asked of one that does not answer too.
         let anyway = matches!(what, Code::Restart | Code::Trust(_));
+        let shut = editor.shut();
+        if let Some(why) = shut.filter(|_| changes || (editor.covered() && !anyway)) {
+            return self.note(&why);
+        }
         let help = editor.code.help.as_mut();
         let Some(help) = help.filter(|help| help.ready() || anyway) else {
             let help = editor.code.help.as_ref();
@@ -533,7 +539,7 @@ impl App {
             }
             self.state.mode = Mode::Normal;
             let editor = self.draft_editor(id);
-            if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+            if let Some(help) = editor.and_then(|editor| editor.code_help(ms)) {
                 help.ask(Ask::Rename(name), at, ms);
             }
             return;
@@ -700,6 +706,58 @@ mod tests {
         app.code_ask(Code::Explain, now);
         let said = app.state.banner.unwrap_or_default();
         assert!(said.contains("older and has no language help"), "{said}");
+        Ok(())
+    }
+
+    /// Dies with the margin's marks over each other or over the number, or with the text beside a
+    /// breakpoint drawn one column off once it is scrolled sideways.
+    #[test]
+    fn the_margin_holds_a_problem_a_breakpoint_and_an_unsaved_line_together() -> TestResult {
+        for lines in [9_usize, 999, 1_200] {
+            let text = vec!["let é = 1;"; lines].join("\n");
+            let mut app = open(&text)?;
+            let theme = app.theme;
+            let file = editor(&mut app)?;
+            file.jump(lines - 1, 0);
+            press(&mut app, KeyCode::Char('x'));
+            editor(&mut app)?.code.again = true;
+            let row = u32::try_from(lines)?;
+            let wrong =
+                json!([{"path": "a.rs", "at": span(row, 2, 5), "text": "no", "kind": "error"}]);
+            answer(&mut app, "diagnostics", &wrong)?;
+            let file = editor(&mut app)?;
+            let area = ratatui::layout::Rect::new(0, 0, 40, 1);
+            file.sync_view();
+            file.scroll_top = lines - 1;
+            let row = |file: &mut Editor| {
+                let drawn = crate::editor_view::body(file, area, &theme);
+                drawn.first().map(ToString::to_string).unwrap_or_default()
+            };
+            assert_eq!(row(file), format!("!{lines}▎xlet é = 1;"));
+            file.debug.breakpoints = vec![yi_types::debug::Breakpoint {
+                line: u64::try_from(lines)?,
+                ..Default::default()
+            }];
+            assert_eq!(row(file), format!("!{lines}●▎xlet é = 1;"));
+            file.scroll_left = 5;
+            assert_eq!(row(file), format!("!{lines}●▎é = 1;"));
+            assert_eq!(file.gutter(), format!("!{lines}●▎").chars().count());
+        }
+        Ok(())
+    }
+
+    /// Dies with a rename asked about words no one sees: the file's timeline covers them, or its
+    /// clashes do, and the line under the text does not say which.
+    #[test]
+    fn what_changes_a_covered_file_is_refused_in_words() -> TestResult {
+        let mut app = open("one\ntwo")?;
+        editor(&mut app)?.past = Some(Box::new(crate::past_view::PastPane::new("a.rs", None)));
+        app.code_ask(Code::Format, Instant::now());
+        let said = app.state.banner.take();
+        assert_eq!(said.as_deref(), Some(yi_types::lang::UNDER_TIMELINE));
+        let sent = editor(&mut app)?.code_due(60_000);
+        let sent = sent.into_iter().flat_map(|(_, asks)| asks);
+        assert!(!sent.into_iter().any(|(_, ask)| ask.operation == "format"));
         Ok(())
     }
 }

@@ -1,13 +1,14 @@
 ---
 issue: Closes #3205
-growth: +3143 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
-raise: crate acp +146
+growth: +3320 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
+raise: crate acp +208
 raise: crate console +1316
-raise: crate runtime +829
-raise: crate tools +60
-raise: crate types +792
-raise: comments +113
-raise: tests +1845
+raise: crate runtime +899
+raise: crate tools +61
+raise: crate types +836
+raise: comments +122
+raise: tests +2189
+cut: none crates/acp/src/daemon.rs
 cut: none crates/console/src/app/chat.rs
 cut: none crates/console/src/keys.rs
 cut: none crates/tools/src/grep.rs
@@ -24,9 +25,10 @@ before anything is written, and a tick leaves a line or a whole file out. If tha
 it comes back with nothing ticked and reads "changed · tick again". Replace checks every file first:
 if one changed since the search, nothing is written and the pane names it. A file with unsaved words
 is changed in those words, and the copy on disk waits for the save. If a write fails half way, the
-pane says which file it stopped at. Undo puts everything back under the same checks; a file that
-changed since is named and stays as it is, and a second Undo puts back the others. Add to chat
+pane says which file it stopped at. Yi does not restart a project's worker while a replace runs. Undo
+puts everything back under the same checks; each file that changed since, or can no longer be
+written, is named with the reason and stays as it is, and a second Undo puts back the others. Add to chat
 attaches the ticked lines to the next message. The model's own `grep` now shares the walk and the
-matcher and answers as before. A search lists 5,000 matches at most, and says so when there are
-more, as it does for files over 2 MiB, files that are not text and lines too long for a pattern. An
+matcher and answers as before. A search lists 5,000 matches at most, and 5 MiB of matches and
+their replacements, and says so when there are more, as it does for files over 2 MiB, files that are not text and lines too long for a pattern. An
 older Yi on the other end is named as too old to search.

@@ -5,7 +5,9 @@ pub mod edit;
 mod find;
 pub mod help;
 pub mod pane;
+pub mod past;
 pub mod refs;
+mod settle;
 pub mod states;
 
 pub use pane::DEF;

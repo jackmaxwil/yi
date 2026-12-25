@@ -88,6 +88,23 @@ fn shown(hub: &mut Hub, says: &str) -> Host {
     host
 }
 
+/// A warning on the line of a breakpoint and an error on one without, in the text of now.
+pub(in crate::code_view) fn wrong(hub: &mut Hub, host: &mut Host) {
+    let row = |line: usize, cols: (usize, usize), kind: &str| {
+        let (from, to) = cols;
+        format!(
+            r#"{{"at":{{"line":{line},"col":{from},"endLine":{line},"endCol":{to}}},"text":"now may be earlier","kind":"{kind}"}}"#
+        )
+    };
+    let rows = [row(14, (12, 15), "warning"), row(20, (25, 45), "error")];
+    host.find("diagnostics", &format!("[{}]", rows.join(",")));
+    host.find("hints", "[]");
+    let draft = hub.model.wire.drafts.get(&shown_file());
+    let text = draft.map_or_else(String::new, |draft| draft.text.clone());
+    acts(hub, LangAct::Look(text));
+    answered(hub, host);
+}
+
 fn warned(hub: &mut Hub) {
     let mut host = shown(hub, "[]");
     let row = r#"{"at":{"line":6,"col":31,"endLine":6,"endCol":45},"text":"the count can go no lower than zero","kind":"warning"}"#;

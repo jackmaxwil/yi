@@ -2,11 +2,13 @@
 //! file over the server's socket, one of them typing.
 use std::error::Error;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 use yi_types::lang::{Ask, Help};
 
+use crate::acp_protocol::git_in;
 use crate::daemon::spawn_daemon;
 use crate::scratch::Scratch;
 use crate::serve_daemon::DaemonClient;
@@ -30,7 +32,12 @@ impl App {
         let mut client = DaemonClient::connect(socket)?;
         let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
         client.request("hello", "initialize", hello)?;
-        let new = client.request("new", "session/new", json!({"cwd": root, "mcpServers": []}))?;
+        let new = json!({"cwd": root, "mcpServers": []});
+        Self::opens(client, new)
+    }
+
+    fn opens(mut client: DaemonClient, new: Value) -> Result<Self, Box<dyn Error>> {
+        let new = client.request("new", "session/new", new)?;
         let session = new["result"]["sessionId"].as_str().ok_or("no session")?;
         Ok(Self {
             client,
@@ -437,4 +444,108 @@ fn a_windows_file_keeps_its_line_ends_through_every_change() -> TestResult {
         "// é\r\nfn 总() {\r\n    one(\r\n    );\r\n    é();\r\n}\r\n"
     );
     Ok(())
+}
+
+/// Waits until the server that works in `root` was told that `name` changed, `times` times.
+fn told_of(root: &Path, name: &str, times: usize) -> TestResult {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let told = std::fs::read_to_string(root.join(".fake.requests")).unwrap_or_default();
+        if told.matches(name).count() >= times {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(format!("{name} was not told {times} times: {told}").into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Dies with a server that works from files another part of Yi wrote since. No question is asked
+/// after any of the writes, since a question would have the server told on its way.
+#[test]
+fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
+    let dir = Scratch::new("yi-lsp-hears")?;
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}],
+    });
+    let root = folder(&dir, script, "convenient")?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    let commit = |at: &Path| -> TestResult {
+        git_in(at, &["add", "."])?;
+        git_in(at, &[&who[..], &["commit", "-qm", "Work"]].concat())?;
+        Ok(())
+    };
+    std::fs::write(root.join(".gitignore"), ".fake.*\n")?;
+    std::fs::write(root.join("src/née.rs"), "fn née() {}\n")?;
+    git_in(&root, &["init", "-q", "-b", "main"])?;
+    commit(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut mac = App::join(&socket, &root)?;
+    let hover = json!({"operation": "hover", "line": 2, "col": 9});
+    assert_eq!(mac.lang(hover.clone())?["state"], "ready");
+    let lane = crate::settle_wire::lane(&root)?;
+
+    let named = json!({"do": "apply", "what": "rename", "files": [{
+        "path": "src/née.rs", "hash": hash("fn née() {}\n".as_bytes()),
+        "edits": [{"id": "1", "at": 3, "cut": 4, "put": "new"}],
+    }]});
+    let made = mac.with(named)?;
+    let made = mac.client.request("made", "_yi/edits", made)?;
+    assert_eq!(made["result"]["files"][0]["state"], "made", "{made}");
+    assert_eq!(
+        std::fs::read_to_string(lane.join("src/née.rs"))?,
+        "fn new() {}\n"
+    );
+    told_of(&lane, "n%C3%A9e.rs", 1)?;
+    let back = mac.with(json!({"do": "apply", "what": "undo", "files": made["result"]["undo"]}))?;
+    mac.client.request("back", "_yi/edits", back)?;
+    assert_eq!(
+        std::fs::read_to_string(lane.join("src/née.rs"))?,
+        "fn née() {}\n"
+    );
+    told_of(&lane, "n%C3%A9e.rs", 2)?;
+    let mut past = mac.with(json!({"do": "list"}))?;
+    past["path"] = json!("src/née.rs");
+    let past = mac.client.request("past", "_yi/history", past)?;
+    let rows = past["result"]["rows"].as_array().ok_or("no rows")?;
+    let titles: Vec<_> = rows
+        .iter()
+        .take(2)
+        .map(|row| row["title"].clone())
+        .collect();
+    let says = [
+        json!("Put back in an editor"),
+        json!("Renamed in an editor"),
+    ];
+    assert_eq!(titles, says, "{past}");
+
+    std::fs::write(root.join("src/theirs.rs"), "fn theirs() {}\n")?;
+    commit(&root)?;
+    let bring = mac.with(json!({"do": "start"}))?;
+    mac.client.request("bring", "_yi/bring", bring)?;
+    let bring = mac.with(json!({"do": "finish"}))?;
+    let bring = mac.client.request("finish", "_yi/bring", bring)?;
+    assert!(lane.join("src/theirs.rs").exists(), "{bring}");
+    told_of(&lane, "src/theirs.rs", 1)?;
+
+    // A session that works in the project folder itself, which has a server of its own.
+    let mut client = DaemonClient::connect(&socket)?;
+    let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
+    client.request("hello", "initialize", hello)?;
+    let here = json!({"yi": {"launch": {"here": true}}});
+    let mut there = App::opens(
+        client,
+        json!({"cwd": root, "mcpServers": [], "_meta": here}),
+    )?;
+    assert_eq!(there.lang(hover)?["state"], "ready");
+    std::fs::write(lane.join("src/ours.rs"), "fn ours() {}\n")?;
+    commit(&lane)?;
+    let merge = mac.with(json!({"dry": false}))?;
+    let merge = mac.client.request("merge", "_yi/merge", merge)?;
+    assert!(root.join("src/ours.rs").exists(), "{merge}");
+    told_of(&root, "src/ours.rs", 1)
 }

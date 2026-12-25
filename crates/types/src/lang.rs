@@ -13,7 +13,7 @@ mod ask;
 mod change;
 mod offer;
 mod text;
-pub use change::rows;
+pub use change::{SETTLE_FIRST, UNDER_TIMELINE, rows};
 pub use offer::Offer;
 use text::{Lines, call_at, in_word, put, shifted};
 pub use text::{bytes, place, rank, word, word_start};
@@ -134,6 +134,7 @@ pub struct Help {
     older: bool,
     /// The name a new one is being typed for, and where it is, none once it was typed through.
     renaming: Option<(Option<usize>, String)>,
+    shut: Option<String>,
 }
 
 impl Help {
@@ -169,6 +170,7 @@ impl Help {
             behind: CATCH_UP,
             older: false,
             renaming: None,
+            shut: None,
         }
     }
 
@@ -420,6 +422,9 @@ impl Help {
     pub fn ask(&mut self, ask: Ask, at: usize, now: u64) {
         if ask == Ask::Problems {
             return self.list_problems();
+        }
+        if self.refuses(&ask) {
+            return;
         }
         self.draws_hints |= ask == Ask::Hints;
         if ask.by_hand() {
@@ -708,15 +713,12 @@ impl Help {
                     None => {}
                 }
             }
+            ask if self.refuses(&ask) => self.found = None,
             ask => {
-                let edits = matches!(
-                    ask,
-                    Ask::Rename(_) | Ask::Fixes | Ask::Fix(_) | Ask::Format(_)
-                );
                 self.found = None;
                 if items.is_empty() {
                     self.note = Some(ask.none().to_owned());
-                } else if edits && !still {
+                } else if ask.changes() && !still {
                     self.note = Some(MOVED.to_owned());
                 } else {
                     let found = Found { ask, items, total };

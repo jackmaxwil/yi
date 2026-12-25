@@ -480,6 +480,7 @@ impl Supervisor {
             Some(trial) => drop(self.swap.trials.insert(root.to_owned(), trial)),
             None => drop(self.swap.trials.remove(root)),
         }
+        self.answer_open(root);
         let why = match self.spawn_worker(root) {
             Ok(()) if self.restore_root(root, said).await => return,
             Ok(()) => "the new worker exited before restoring".to_owned(),
@@ -676,6 +677,9 @@ impl AcpState {
             if !crate::update::queued(&handle.prompts).is_empty() {
                 blockers.push(format!("session {id} has a queued prompt"));
             }
+            if yi_runtime::debug::live(session.job_owner()) {
+                blockers.push(format!("session {id} is debugging a program"));
+            }
             if !carry && session.pending_count() > 0 {
                 blockers.push(format!("session {id} has pending session input"));
             }
@@ -699,6 +703,9 @@ impl AcpState {
         for job in yi_runtime::running_jobs() {
             blockers.push(format!("a job is running: {job}"));
         }
+        if Arc::strong_count(&self.changing) > 1 {
+            blockers.push("a replace or an undo over several files is running".to_owned());
+        }
         let asking = self
             .pending
             .lock()
@@ -706,6 +713,9 @@ impl AcpState {
             .unwrap_or(true);
         if asking {
             blockers.push("a permission ask is in flight".to_owned());
+        }
+        if Arc::strong_count(&self.merging) > 1 {
+            blockers.push("a merge is running".to_owned());
         }
         blockers
     }
@@ -886,6 +896,47 @@ impl AcpState {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::daemon::tests::{ask, supervisor_with_rows};
+
+    /// Dies with an app left waiting for good on what it asked of a worker a swap retired.
+    #[tokio::test]
+    async fn what_a_retired_worker_left_unanswered_is_answered_in_words() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (client, mut seen) = tokio::sync::mpsc::channel(8);
+        supervisor.clients.insert(7, client);
+        ask(&mut supervisor, 1, None, None);
+        let swap = Swap {
+            id: 1,
+            generation: 1,
+            binary: PathBuf::from("/nowhere/yi"),
+            client: 7,
+            request: Some(json!("w1")),
+            slash: false,
+            stage: Stage::Exiting,
+            sessions: Vec::new(),
+            retiring: None,
+            asked: AcpWorkerReplaceParams::default(),
+            label: String::new(),
+            trial: None,
+            superseded: None,
+            fell_back: None,
+        };
+        supervisor.swap.active.insert("/repo".to_owned(), swap);
+        supervisor.swap_exited("/repo").await;
+        let mut answers = Vec::new();
+        while let Ok(line) = seen.try_recv() {
+            let frame: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+            answers.push((frame["id"].clone(), frame["error"]["message"].clone()));
+        }
+        let words = "Yi stopped before it answered, so this may or may not have been done.";
+        assert!(
+            answers.contains(&(json!("r1"), json!(words))),
+            "{answers:?}"
+        );
+        Ok(())
+    }
+
     /// A state change or a rename relayed unparsed would never reach the supervisor's ledger, and
     /// a request would never be remembered for its answer.
     #[test]

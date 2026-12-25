@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use globset::{GlobBuilder, GlobMatcher};
@@ -12,8 +12,8 @@ use yi_permission::{CatastrophicContext, ReadGate};
 use yi_tools::search::{How, Opened, matcher, open, walk};
 use yi_types::draft::{MAX_DRAFT, StoredDraft, hash};
 use yi_types::search::{
-    PATTERN_LINE, Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT, SEARCH_TOTAL, SearchAfter,
-    SearchFile, SearchHit, SearchRange, SearchResult,
+    PATTERN_LINE, Query, SEARCH_BYTES, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT, SEARCH_TOTAL,
+    SearchAfter, SearchFile, SearchHit, SearchRange, SearchResult,
 };
 
 use crate::draft::{drafts, reads_as};
@@ -181,6 +181,8 @@ struct Asked<'a> {
 
 /// One file as the search left it.
 enum Read {
+    /// The files before it fill the page.
+    Unread,
     /// The hits, none where nothing matched, and the lines past [`PATTERN_LINE`] left out.
     Text(SearchFile, Vec<usize>),
     None,
@@ -190,6 +192,10 @@ enum Read {
 }
 
 impl Asked<'_> {
+    fn name<'p>(&self, path: &'p Path) -> Option<&'p str> {
+        path.strip_prefix(self.root).ok()?.to_str()
+    }
+
     fn read(&self, path: &Path, stop: &(dyn Fn() -> bool + Sync)) -> Read {
         let draft = self.drafts.get(path);
         let text = match draft {
@@ -206,7 +212,7 @@ impl Asked<'_> {
                 },
             },
         };
-        let Some(name) = path.strip_prefix(self.root).ok().and_then(Path::to_str) else {
+        let Some(name) = self.name(path) else {
             return Read::None;
         };
         let from = match name == self.after.path {
@@ -216,7 +222,8 @@ impl Asked<'_> {
         // A byte order mark is no part of the first line, and still counts in its offsets.
         let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let mut at = text.len().saturating_sub(body.len());
-        let (mut hits, mut long, mut held) = (Vec::new(), Vec::new(), 0_usize);
+        let (mut hits, mut long) = (Vec::new(), Vec::new());
+        let mut held = Held::default();
         for (index, line) in body.split('\n').enumerate() {
             if stop() {
                 break;
@@ -236,12 +243,13 @@ impl Asked<'_> {
             let ranges = ranges(&self.matcher, &self.put, line, begins);
             if !ranges.is_empty() {
                 // One line past a full page says that there are more, and the next page reads them.
-                let full = held >= SEARCH_PAGE;
-                held = held.saturating_add(ranges.len());
+                let full = held.matches >= SEARCH_PAGE;
                 let (at, text, cut) = shown(line, begins, &ranges);
                 #[rustfmt::skip]
-                hits.push(SearchHit { line: number, at, text, ranges, cut });
-                if full {
+                let hit = SearchHit { line: number, at, text, ranges, cut };
+                held.add(&hit);
+                hits.push(hit);
+                if full || self.spent(held.bytes) {
                     break;
                 }
             }
@@ -258,17 +266,39 @@ impl Asked<'_> {
         Read::Text(file, long)
     }
 
+    /// Whether `bytes` on this page pass what the pages before it left of [`SEARCH_BYTES`].
+    fn spent(&self, bytes: usize) -> bool {
+        self.after.bytes.saturating_add(bytes) > SEARCH_BYTES
+    }
+
     /// `files` read side by side, their answers in the order given.
     fn read_all(&self, files: &[PathBuf], stop: &(dyn Fn() -> bool + Sync)) -> Vec<Read> {
-        let next = AtomicUsize::new(0);
+        // The file to read next, and what those before it hold.
+        let taken = Mutex::new((0_usize, Held::default()));
+        let taken = || taken.lock().unwrap_or_else(PoisonError::into_inner);
         let reader = || {
             let mut mine = Vec::new();
             loop {
-                let at = next.fetch_add(1, Ordering::Relaxed);
+                let (at, before) = {
+                    let mut taken = taken();
+                    let now = *taken;
+                    taken.0 = now.0.saturating_add(1);
+                    now
+                };
                 let Some(file) = files.get(at).filter(|_| !stop()) else {
                     return mine;
                 };
-                mine.push((at, self.read(file, stop)));
+                // Incident: 512 files of a word that becomes 1,000 bytes held 2.8 GB for one page.
+                let full = before.matches >= SEARCH_PAGE || self.spent(before.bytes);
+                if full && self.name(file).is_some() {
+                    mine.push((at, Read::Unread));
+                    return mine;
+                }
+                let read = self.read(file, stop);
+                if let Read::Text(file, _) = &read {
+                    file.hits.iter().for_each(|hit| taken().1.add(hit));
+                }
+                mine.push((at, read));
             }
         };
         let mut read: Vec<(usize, Read)> = std::thread::scope(|scope| {
@@ -282,11 +312,26 @@ impl Asked<'_> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Held {
+    matches: usize,
+    bytes: usize,
+}
+
+impl Held {
+    fn add(&mut self, hit: &SearchHit) {
+        self.matches = self.matches.saturating_add(hit.ranges.len());
+        self.bytes = self.bytes.saturating_add(hit.bytes());
+    }
+}
+
 /// A page being filled from files in walk order.
 struct Page {
     files: Vec<SearchFile>,
     held: usize,
     after: SearchAfter,
+    /// The next match would pass [`SEARCH_BYTES`], so the list ends here.
+    spent: bool,
 }
 
 impl Page {
@@ -298,6 +343,12 @@ impl Page {
             if self.held >= SEARCH_PAGE || self.after.seen >= SEARCH_TOTAL {
                 break;
             }
+            let bytes = self.after.bytes.saturating_add(hit.bytes());
+            if bytes > SEARCH_BYTES {
+                self.spent = true;
+                break;
+            }
+            self.after.bytes = bytes;
             fits = fits.saturating_add(1);
             self.held = self.held.saturating_add(hit.ranges.len());
             self.after.seen = self.after.seen.saturating_add(hit.ranges.len());
@@ -391,15 +442,15 @@ pub fn search(
         files: Vec::new(),
         held: 0,
         after: after.clone(),
+        spent: false,
     };
     let (mut full, mut resumed) = (false, None);
-    // Begun after the walk, which in a huge folder alone outlasts a slice.
+    // A page walks the whole folder, so it then reads for as long at least.
+    let slice = SLICE.max(asked_at.elapsed());
     let began = Instant::now();
     for (at, batch) in left.chunks(BATCH).enumerate() {
-        let next = batch
-            .first()
-            .and_then(|file| file.strip_prefix(&root).ok()?.to_str());
-        if let Some(next) = next.filter(|_| at > 0 && began.elapsed() > SLICE) {
+        let next = batch.first().and_then(|file| asked.name(file));
+        if let Some(next) = next.filter(|_| at > 0 && began.elapsed() > slice) {
             resumed = Some(next.to_owned());
             break;
         }
@@ -407,9 +458,13 @@ pub fn search(
         if stop() {
             return Ok(stopped());
         }
-        for read in read {
+        for (read, file) in read.into_iter().zip(batch) {
             let after = &mut page.after;
             let count = match read {
+                Read::Unread => {
+                    resumed = Some(asked.name(file).unwrap_or_default().to_owned());
+                    break;
+                }
                 Read::None => continue,
                 Read::Binary => &mut after.binary,
                 Read::Large => &mut after.large,
@@ -424,12 +479,12 @@ pub fn search(
             };
             *count = count.saturating_add(1);
         }
-        if full {
+        if full || resumed.is_some() {
             break;
         }
     }
     let mut after = page.after;
-    let listed = full && after.seen >= SEARCH_TOTAL;
+    let listed = full && (page.spent || after.seen >= SEARCH_TOTAL);
     if let Some(path) = resumed {
         (after.path, after.line, full) = (path, 0, true);
     }
@@ -438,7 +493,7 @@ pub fn search(
         files: page.files,
         cut: match more {
             true => Vec::new(),
-            false => left_out(&after, listed, walked.stopped),
+            false => left_out(&after, listed, page.spent, walked.stopped),
         },
         next: more.then_some(after),
         ms: u64::try_from(asked_at.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -447,13 +502,19 @@ pub fn search(
 }
 
 /// A row for each reason the whole answer is not everything.
-fn left_out(after: &SearchAfter, listed: bool, unvisited: bool) -> Vec<String> {
+fn left_out(after: &SearchAfter, listed: bool, spent: bool, unvisited: bool) -> Vec<String> {
     let files = |count: usize| match count {
         1 => "1 file".to_owned(),
         _ => format!("{count} files"),
     };
     let mut rows = Vec::new();
-    if listed {
+    if spent {
+        rows.push(format!(
+            "[… the first {} matches are listed, and there are more: matches and what they become are listed up to {} MiB (SEARCH_BYTES {SEARCH_BYTES} bytes); shorten the replacement, or replace these and search again]",
+            after.seen,
+            SEARCH_BYTES >> 20
+        ));
+    } else if listed {
         rows.push(format!(
             "[… the first {} matches are listed, and there are more (SEARCH_TOTAL {SEARCH_TOTAL}); narrow the search with In or Skip]",
             after.seen

@@ -4,21 +4,25 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
-use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
-use yd_core::command::table::{Run, Target};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, Tx};
+use yd_core::command::table::Target;
 use yd_core::command::tools::debug;
-use yd_core::feed::{DEBUGGER, FILES, FeedEvent, SourceCmd};
-use yd_core::ids::{RowId, WindowId};
-use yd_core::msg::{Effect, Msg, step};
+use yd_core::ids::{CommandId, WindowId};
+use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
-use yd_core::row::{Row, Tone, Value};
+use yd_core::reduce::debug::{
+    AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugState, DebugStatus, stand_in,
+};
+use yd_core::reduce::drafts::DraftId;
+use yd_core::row::{Tone, Value};
 use yd_ui::grid_view::view::alone;
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneDef;
 use yd_ui::win::{Hub, Win};
 
-use super::session::{Control, Session, Status};
+use super::session::{Control, asks};
 use super::{DEF, scenes};
-use crate::debugger::desc::{self, variable_row};
+use crate::debugger::{desc, rows, source};
 use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -35,7 +39,16 @@ fn root(win: &Win, cx: &mut rune::Cx<Win>) -> rune::El {
     alone(win, &hub, cx, PaneKind::Debugger)
 }
 
+/// As each app's window does: the pane carries its own commands out.
+fn carried(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
+    super::carry(win, tx, command, target, |_, _, _| {})
+}
+
 fn scene(name: &str) -> Result<(Window, Sent), Box<dyn Error>> {
+    sized(name, (900.0, 700.0))
+}
+
+fn sized(name: &str, size: (f32, f32)) -> Result<(Window, Sent), Box<dyn Error>> {
     let scene = scenes::SCENES
         .iter()
         .find(|scene| scene.name == name)
@@ -44,17 +57,13 @@ fn scene(name: &str) -> Result<(Window, Sent), Box<dyn Error>> {
     let sent = Sent::default();
     {
         let mut hub = hub.try_borrow_mut()?;
+        command_box::install(&mut hub, &[], carried);
         hub.stage = scene.stage;
         (scene.setup)(&mut hub);
         let log = sent.clone();
         hub.set_sink(move |effect| log.borrow_mut().push(effect));
     }
-    let mut rt = Runtime::new(
-        Win::new(hub, WindowId(0)),
-        root,
-        (629.0, 700.0),
-        Env::new(true, 1.0),
-    );
+    let mut rt = Runtime::new(Win::new(hub, WindowId(0)), root, size, Env::new(true, 1.0));
     settle(&mut rt, 12, 1.0 / 60.0);
     Ok((rt, sent))
 }
@@ -136,26 +145,40 @@ fn press(rt: &mut Window, key: Key) {
     rt.frame(1.0 / 60.0);
 }
 
-/// The runs the pane has sent to the debugger source.
-fn runs(sent: &Sent) -> Vec<Run> {
-    let log = sent.borrow();
-    let runs = log.iter().filter_map(|effect| match effect {
-        Effect::Source(feed, SourceCmd::Run(run)) if *feed == DEBUGGER => Some(run.clone()),
-        _ => None,
-    });
-    runs.collect()
+/// What a hand has asked the debugger since the scene drew. The pane itself asks how it stands.
+fn asked(sent: &Sent) -> Vec<DebugAsk> {
+    let mut asked = stand_in::asks(&sent.borrow());
+    asked.retain(|ask| *ask != DebugAsk::Look);
+    asked
 }
 
-/// Folds events into the debugger feed as its source would, and lets the pane see them.
-fn feed(rt: &mut Window, events: Vec<FeedEvent>) {
+/// Changes the scene's stop and tells the pane, as the server would after another app's press.
+fn tell(rt: &mut Window, change: impl Fn(&mut DebugState)) {
+    let mut now = scenes::stop();
+    if let Some(state) = &mut now.state {
+        state.rev += 1;
+        change(state);
+    }
     rt.update(move |win, _| {
         if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            for event in events.clone() {
-                step(&mut hub.model, Msg::Feed(DEBUGGER, event));
-            }
+            stand_in::told(&mut hub.model, &scenes::thread(), &now);
         }
     });
     settle(rt, 12, 1.0 / 60.0);
+}
+
+/// How far down the pane the part keyed `end` is drawn.
+fn down(rt: &Window, end: &str) -> Result<f32, Box<dyn std::error::Error>> {
+    Ok(find(rt, &format!("{PANE}.{end}"))?.rect[1])
+}
+
+/// Types into the field `name` of the pane, and Return.
+fn typed(rt: &mut Window, name: &str, text: &str) -> Check {
+    tap(rt, &format!("{PANE}.{name}.input"))?;
+    press(rt, Key::Text(text.into()));
+    press(rt, Key::Enter);
+    settle(rt, 12, 1.0 / 60.0);
+    Ok(())
 }
 
 #[test]
@@ -163,7 +186,7 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
     let (rt, _) = scene("debugger/mockup")?;
     assert_eq!(
         words(&rt, &format!("{PANE}.pane-header"))?,
-        "LLDB GDB api debug build · pid 48213 · paused at breakpoint 2 ▶ ↷ ↓ ↑ ⟲ ■"
+        "LLDB api pid 48213 · paused at a breakpoint ▶ ↷ ↓ ↑ ⟲ ■"
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.footer"))?,
@@ -175,15 +198,17 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
     );
     assert_eq!(
         stacked(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?,
-        "Type u32 Now 0 Was 1, one stop ago Changed at rate_limit.rs:19 \
-         Stop when it changes Watch Attach"
+        "Type u32 Now 0 Was 1, one stop ago Watch Attach"
     );
     assert_eq!(
         words(&rt, &format!("{PANE}.stack.row.frame:3"))?,
-        "#3 axum::serve library"
+        "#3 axum::serve no source"
     );
     assert_eq!(
-        words(&rt, &format!("{PANE}.breakpoints.row.bp:3"))?,
+        words(
+            &rt,
+            &format!("{PANE}.breakpoints.row.bp:src/routes/upload.rs:31")
+        )?,
         "○ upload.rs:31 off"
     );
     assert_eq!(
@@ -196,22 +221,17 @@ fn the_paused_stop_shows_its_header_lists_console_and_the_rule() -> Check {
 }
 
 #[test]
-fn pressing_step_over_sends_the_command_and_a_running_program_cannot_be_stepped() -> Check {
+fn a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped() -> Check {
     let (mut rt, sent) = scene("debugger/mockup")?;
     tap(&mut rt, &format!("{PANE}.control.step-over"))?;
-    let step = runs(&sent);
-    assert_eq!(step.len(), 1, "one press, one command: {step:?}");
-    assert_eq!(step[0].command, debug::STEP_OVER);
+    assert_eq!(asked(&sent), [DebugAsk::Over], "one press, one ask");
 
-    let running = Row::new("state")
-        .text("status", "running")
-        .text("program", "api");
-    feed(&mut rt, vec![FeedEvent::Upsert(running)]);
+    tell(&mut rt, |state| state.status = DebugStatus::Running);
     tap(&mut rt, &format!("{PANE}.control.step-over"))?;
-    tap(&mut rt, &format!("{PANE}.control.continue"))?;
-    assert_eq!(runs(&sent).len(), 1, "a running program took a step");
+    assert_eq!(asked(&sent).len(), 1, "a running program took a step");
+    tap(&mut rt, &format!("{PANE}.control.pause"))?;
     tap(&mut rt, &format!("{PANE}.control.stop"))?;
-    assert_eq!(runs(&sent).last().map(|run| run.command), Some(debug::STOP));
+    assert_eq!(asked(&sent)[1..], [DebugAsk::Pause, DebugAsk::Stop]);
     Ok(())
 }
 
@@ -241,7 +261,7 @@ fn the_values_of_the_variables_on_the_stop_line_show_after_it() -> Check {
 }
 
 #[test]
-fn pressing_the_gutter_toggles_a_breakpoint_on_that_line() -> Check {
+fn pressing_the_gutter_sets_a_breakpoint_on_that_line_or_takes_the_one_there_away() -> Check {
     let (mut rt, sent) = scene("debugger/mockup")?;
     for (line, shown) in [(16, false), (14, true)] {
         let key = format!("{PANE}.source.L{line}");
@@ -254,20 +274,15 @@ fn pressing_the_gutter_toggles_a_breakpoint_on_that_line() -> Check {
         let [x, y, _, h] = find(&rt, &key)?.rect;
         tap_at(&mut rt, (x + 10.0, y + h / 2.0));
     }
-    let toggled: Vec<String> = runs(&sent)
-        .iter()
-        .map(|run| match &run.target {
-            Target::Thing(at) => format!("{} {at}", run.command.0),
-            other => format!("{} {other:?}", run.command.0),
-        })
-        .collect();
-    let file = "yi://lines/src/middleware/rate_limit.rs";
+    let path = "/work/atlas-api/src/middleware/rate_limit.rs".to_owned();
+    let set = Breakpoint {
+        path: path.clone(),
+        line: 16,
+        ..Breakpoint::default()
+    };
     assert_eq!(
-        toggled,
-        [
-            format!("debug.break {file}#L16"),
-            format!("debug.break {file}#L14")
-        ]
+        asked(&sent),
+        [DebugAsk::Break(set), DebugAsk::Unbreak { path, line: 14 }]
     );
     Ok(())
 }
@@ -304,122 +319,199 @@ fn a_changed_variable_is_marked_in_the_need_colour_with_what_it_was() -> Check {
     )?;
     assert_eq!(changed, need, "tokens changed from 1 to 0");
     assert_ne!(steady, need, "refill_at did not change");
-
-    let row = Row::new("var:n")
-        .text("name", "n")
-        .text("type", "u32")
-        .text("was", "1");
-    let row = variable_row(row.cell("changed", Value::Flag(true)));
-    assert_eq!(
-        (row.tone, row.words("shown_type")),
-        (Some(Tone::Need), Some("u32 · was 1"))
-    );
     Ok(())
 }
 
 #[test]
-fn pressing_a_frame_shows_that_frames_source() -> Check {
+fn pressing_a_frame_moves_every_app_there_and_the_source_follows() -> Check {
     let (mut rt, sent) = scene("debugger/mockup")?;
     assert_eq!(
         words(&rt, &format!("{PANE}.pane-tab-bar"))?,
         "Debugger rate_limit.rs pid 48213 · 5 threads"
     );
     tap(&mut rt, &format!("{PANE}.stack.row.frame:2"))?;
+    assert_eq!(asked(&sent), [DebugAsk::Frame { n: 2 }]);
+    tell(&mut rt, |state| state.frame = 2);
     assert_eq!(
         words(&rt, &format!("{PANE}.source.state"))?,
         "Reading src/routes/upload.rs"
     );
-    let asked = sent.borrow().iter().any(|effect| {
-        matches!(effect, Effect::Source(feed, SourceCmd::Read(path)) if *feed == FILES && path.ends_with("upload.rs"))
-    });
-    assert!(asked, "the files source was not asked for upload.rs");
+    let known = {
+        let hub = rt.state.hub.try_borrow()?;
+        let file = DraftId {
+            thread: scenes::thread(),
+            path: "/work/atlas-api/src/routes/upload.rs".to_owned(),
+        };
+        hub.model.wire.drafts.get(&file).is_some()
+    };
+    assert!(known, "the server is not asked for the text of upload.rs");
     assert_eq!(
         words(&rt, &format!("{PANE}.pane-tab-bar"))?,
         "Debugger upload.rs pid 48213 · 5 threads"
     );
+    Ok(())
+}
 
-    let read = Row::new("file:src/routes/upload.rs")
-        .text("path", "src/routes/upload.rs")
-        .text("text", "use axum::Router;\n\nfn upload() {}\n");
-    rt.update(move |win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            step(
-                &mut hub.model,
-                Msg::Feed(FILES, FeedEvent::Upsert(read.clone())),
+/// Dies with a program that stops out of sight: the line it stands on is drawn in the source,
+/// however far down the file, in a short window and on a phone.
+#[test]
+fn the_line_a_program_stands_on_is_brought_into_sight() -> Check {
+    for (name, size) in [
+        ("debugger/mockup", (900.0, 330.0)),
+        ("debugger/mockup-phone", (402.0, 874.0)),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        for (n, line) in [(1, 18), (2, 2), (3, 23)] {
+            tell(&mut rt, |state| {
+                state.rev += n;
+                if let Some(frame) = state.frames.first_mut() {
+                    frame.line = line;
+                }
+            });
+            settle(&mut rt, 90, 1.0 / 60.0);
+            let [_, top, _, tall] = find(&rt, &format!("{PANE}.source.code"))?.rect;
+            let [_, y, _, h] = find(&rt, &format!("{PANE}.source.L{line}"))?.rect;
+            assert!(
+                y >= top - 1.0 && y + h <= top + tall + 1.0,
+                "{name}: line {line} at {y} is not between {top} and {}",
+                top + tall
             );
         }
-    });
-    settle(&mut rt, 12, 1.0 / 60.0);
-    assert_eq!(
-        words(&rt, &format!("{PANE}.source.L3"))?,
-        "3 fn upload() {}"
-    );
+    }
     Ok(())
 }
 
 #[test]
-fn what_is_typed_in_the_console_is_sent_to_the_debugger() -> Check {
+fn what_is_typed_in_the_console_and_under_the_watches_goes_to_the_debugger() -> Check {
     let (mut rt, sent) = scene("debugger/mockup")?;
-    tap(&mut rt, &format!("{PANE}.console.input"))?;
-    press(&mut rt, Key::Text("p self.tokens".into()));
-    press(&mut rt, Key::Enter);
-    let eval = runs(&sent);
-    assert_eq!(eval.len(), 1, "{eval:?}");
-    assert_eq!(
-        (eval[0].command, eval[0].text.as_deref()),
-        (debug::EVAL, Some("p self.tokens"))
-    );
-    Ok(())
-}
-
-#[test]
-fn a_watch_is_added_by_typing_it() -> Check {
-    let (mut rt, sent) = scene("debugger/mockup")?;
-    tap(&mut rt, &format!("{PANE}.watch.add.input"))?;
-    press(&mut rt, Key::Text("self.tokens + 1".into()));
-    press(&mut rt, Key::Enter);
-    let added = runs(&sent);
-    assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(
-        (added[0].command, added[0].text.as_deref()),
-        (debug::WATCH, Some("self.tokens + 1"))
-    );
-    Ok(())
-}
-
-#[test]
-fn opening_a_variable_with_fields_asks_the_debugger_for_them() -> Check {
-    let (mut rt, sent) = scene("debugger/mockup")?;
-    // The source sends `self` before its fields, and a stop with none fetched yet.
-    let fields = ["var:self.tokens", "var:self.refill_at"];
-    feed(
-        &mut rt,
-        fields
-            .iter()
-            .map(|id| FeedEvent::Remove(RowId::new(*id)))
-            .collect(),
-    );
-    tap(&mut rt, &format!("{PANE}.variables.row.var:self"))?;
-    let asked = runs(&sent);
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    let aimed = match &asked[0].target {
-        Target::Thing(at) => at.to_string(),
-        other => format!("{other:?}"),
+    typed(&mut rt, "eval", "p größe")?;
+    typed(&mut rt, "watch", "self.tokens + 1")?;
+    let eval = DebugAsk::Eval {
+        text: "p größe".to_owned(),
     };
+    let watch = DebugAsk::Watch {
+        expression: "self.tokens + 1".to_owned(),
+        n: None,
+    };
+    assert_eq!(asked(&sent), [eval, watch]);
+    Ok(())
+}
+
+#[test]
+fn a_watch_is_changed_in_place_and_removed() -> Check {
+    let (mut rt, sent) = sized("debugger/mockup", (900.0, 1_400.0))?;
+    tap(&mut rt, &format!("{PANE}.watch.row.watch:1"))?;
+    tap(
+        &mut rt,
+        &format!("{PANE}.watch.detail.watch:1.debugger.edit-watch"),
+    )?;
+    press(&mut rt, Key::Text(" * 2".into()));
+    press(&mut rt, Key::Enter);
+    settle(&mut rt, 12, 1.0 / 60.0);
+    tap(
+        &mut rt,
+        &format!("{PANE}.watch.detail.watch:1.debugger.remove-watch"),
+    )?;
+    let changed = DebugAsk::Watch {
+        expression: "self.refill_at - now * 2".to_owned(),
+        n: Some(1),
+    };
+    assert_eq!(asked(&sent), [changed, DebugAsk::Unwatch { n: 1 }]);
+    Ok(())
+}
+
+#[test]
+fn a_breakpoint_gets_a_condition_a_line_to_print_and_is_turned_off() -> Check {
+    let (mut rt, sent) = sized("debugger/mockup", (900.0, 1_400.0))?;
+    let row = "breakpoints.row.bp:src/middleware/rate_limit.rs:14";
+    let button = |id: &str| {
+        format!("{PANE}.breakpoints.detail.bp:src/middleware/rate_limit.rs:14.debugger.{id}")
+    };
+    tap(&mut rt, &format!("{PANE}.{row}"))?;
+    for (id, text) in [("condition", "now > 3"), ("print", "left {left}")] {
+        tap(&mut rt, &button(id))?;
+        press(&mut rt, Key::Text(text.into()));
+        press(&mut rt, Key::Enter);
+        settle(&mut rt, 12, 1.0 / 60.0);
+    }
+    tap(&mut rt, &button("turn"))?;
+    let on = Breakpoint {
+        path: "/work/atlas-api/src/middleware/rate_limit.rs".to_owned(),
+        line: 14,
+        hits: 20,
+        ..Breakpoint::default()
+    };
+    let when = Breakpoint {
+        condition: Some("now > 3".to_owned()),
+        ..on.clone()
+    };
+    let print = Breakpoint {
+        log: Some("left {left}".to_owned()),
+        ..on.clone()
+    };
+    let off = Breakpoint { off: true, ..on };
+    assert_eq!(asked(&sent), [when, print, off].map(DebugAsk::Break));
+    Ok(())
+}
+
+#[test]
+fn opening_a_variable_asks_for_what_it_holds_and_only_when_it_is_not_shown() -> Check {
+    let (mut rt, sent) = scene("debugger/mockup")?;
+    tell(&mut rt, |state| {
+        state.variables.retain(|variable| variable.parent.is_none());
+    });
+    tap(&mut rt, &format!("{PANE}.variables.row.var:self"))?;
+    let expand = DebugAsk::Expand {
+        id: "self".to_owned(),
+    };
+    assert_eq!(asked(&sent), [expand]);
+    tell(&mut rt, |state| state.rev += 1);
+    tap(
+        &mut rt,
+        &format!("{PANE}.variables.detail.var:self.debug.fold"),
+    )?;
+    let fold = DebugAsk::Fold {
+        id: "self".to_owned(),
+    };
+    assert_eq!(asked(&sent).last(), Some(&fold));
+    Ok(())
+}
+
+#[test]
+fn a_list_that_was_cut_says_so_and_a_press_brings_the_next() -> Check {
+    // Tall enough that no list scrolls: a row out of sight is still counted among the words.
+    let (mut rt, sent) = sized("debugger/cut", (900.0, 1200.0))?;
+    let said = |n: &str| words(&rt, &format!("{PANE}.{n}"));
     assert_eq!(
-        (asked[0].command, aimed.as_str()),
-        (debug::EXPAND, "yi://variable/var:self")
+        said("variables.cut.0")?,
+        "[… 3 of 140 values (100 at a time); press for the next]"
+    );
+    assert_eq!(
+        said("variables.cut.1")?,
+        "[… 2 of 1000 values of self (100 at a time); press for the next]"
+    );
+    assert_eq!(
+        said("stack.cut.0")?,
+        "[… 4 of 250 frames (100 at a time); press for the next]"
+    );
+    tap(&mut rt, &format!("{PANE}.variables.cut.1"))?;
+    tap(&mut rt, &format!("{PANE}.stack.cut.0"))?;
+    let own = DebugAsk::Expand {
+        id: "self".to_owned(),
+    };
+    assert_eq!(asked(&sent), [own, DebugAsk::Frames]);
+    let cut = rt.elements().into_iter().filter_map(|e| e.text);
+    let cut = cut.filter(|text| text.starts_with("[… newest"));
+    assert_eq!(
+        cut.collect::<Vec<_>>(),
+        ["[… newest 500 of 9500 lines (MAX_LINES 500); older ones are not kept]"]
     );
     Ok(())
 }
 
 #[test]
-fn nothing_started_is_said_in_words_and_no_control_works() -> Check {
+fn a_line_typed_with_nothing_running_starts_it_and_a_bad_one_says_why() -> Check {
     let (mut rt, sent) = scene("debugger/not-started")?;
-    assert_eq!(
-        stacked(&rt, &format!("{PANE}.source.state"))?,
-        "Nothing is being debugged Launch a program from the command box: Launch in Debugger."
-    );
     for control in [
         "continue",
         "step-over",
@@ -430,56 +522,291 @@ fn nothing_started_is_said_in_words_and_no_control_works() -> Check {
     ] {
         tap(&mut rt, &format!("{PANE}.control.{control}"))?;
     }
-    assert!(
-        runs(&sent).is_empty(),
-        "a control worked with nothing started"
+    assert_eq!(asked(&sent), [], "a control worked with nothing started");
+    typed(&mut rt, "start", " \"open")?;
+    assert_eq!(asked(&sent), [], "a line with an open quote ran");
+    let said = stacked(&rt, &format!("{PANE}.source.state"))?;
+    assert!(said.contains("quote"), "{said}");
+
+    rt.update(|win, _| {
+        let start = win
+            .edits
+            .values_mut()
+            .find(|edit| edit.text.contains("open"));
+        if let Some(edit) = start {
+            edit.clear();
+        }
+    });
+    typed(&mut rt, "start", "cd tools && LEFT=3 seed.py --é 'a b'")?;
+    let asked = asked(&sent);
+    let [DebugAsk::Launch(launch)] = asked.as_slice() else {
+        return Err(format!("{asked:?}").into());
+    };
+    assert_eq!(
+        (
+            launch.program.as_str(),
+            launch.cwd.as_deref(),
+            launch.args.as_slice()
+        ),
+        (
+            "seed.py",
+            Some("tools"),
+            ["--é".to_owned(), "a b".to_owned()].as_slice()
+        )
     );
+    assert_eq!(launch.env.get("LEFT").map(String::as_str), Some("3"));
     Ok(())
 }
 
 #[test]
-fn a_missing_debugger_and_an_exited_program_say_so() {
-    let word = |status: &str, reason: &str| {
-        let row = Row::new("state")
-            .text("status", status)
-            .text("reason", reason);
-        crate::debugger::source::plain::words(Some(&Session::from(&row))).0
+fn a_missing_debugger_shows_the_command_that_installs_it_and_the_line_that_ran() -> Check {
+    let (rt, _) = scene("debugger/missing")?;
+    let said = stacked(&rt, &format!("{PANE}.source.state"))?;
+    assert!(
+        said.contains("This needs a debugger")
+            && said.contains(".venv/bin/python -m pip install debugpy"),
+        "{said}"
+    );
+    let line = rt.state.edits.values().map(|edit| edit.text.as_str());
+    assert_eq!(line.collect::<Vec<_>>(), ["tools/seed.py --left 3"]);
+    Ok(())
+}
+
+#[test]
+fn a_yi_with_no_debugger_says_to_update_it_and_offers_nothing_to_press() -> Check {
+    let (rt, sent) = scene("debugger/older")?;
+    assert_eq!(
+        stacked(&rt, &format!("{PANE}.state"))?,
+        "This Yi has no debugger Yi on this computer is older than this app: update it there to debug"
+    );
+    assert!(find(&rt, &format!("{PANE}.start.input")).is_err());
+    assert_eq!(stand_in::asks(&sent.borrow()), [], "it was asked again");
+    Ok(())
+}
+
+#[test]
+fn a_narrow_pane_holds_every_part_in_one_column_that_scrolls() -> Check {
+    let (mut rt, sent) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let [_, _, wide, _] = find(&rt, PANE)?.rect;
+    for part in ["controls", "source.code", "side", "console"] {
+        let [x, _, w, _] = find(&rt, &format!("{PANE}.{part}"))?.rect;
+        assert!(
+            x >= 0.0 && w <= wide && w > 300.0,
+            "{part} is {w} wide at {x}"
+        );
+    }
+    let [_, _, w, h] = find(&rt, &format!("{PANE}.control.step-in"))?.rect;
+    assert!(
+        w >= 44.0 && h >= 36.0,
+        "a finger needs more than {w} by {h}"
+    );
+    tap(&mut rt, &format!("{PANE}.control.step-in"))?;
+    assert_eq!(asked(&sent), [DebugAsk::Into]);
+    Ok(())
+}
+
+/// Dies with a phone's user scrolling past every thread to see one value.
+#[test]
+fn on_a_phone_the_values_follow_the_source_and_the_threads_come_last() -> Check {
+    let (rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let parts = ["variables", "stack", "watch", "breakpoints", "threads"];
+    let mut last = down(&rt, "source.code")?;
+    for part in parts {
+        let at = down(&rt, &format!("{part}.section"))?;
+        assert!(at > last, "{part} at {at} is not under {last}");
+        last = at;
+    }
+    Ok(())
+}
+
+/// Dies with a large empty space under an opened row, or its detail cut.
+#[test]
+fn a_list_is_as_tall_as_its_rows_and_what_is_open_under_one() -> Check {
+    for (name, size, next) in [
+        ("debugger/mockup", (1_400.0, 1_400.0), "watch"),
+        ("debugger/mockup-phone", (402.0, 874.0), "stack"),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        // The list springs to its height.
+        settle(&mut rt, 60, 1.0 / 60.0);
+        let rows = find(&rt, &format!("{PANE}.variables.stack"))?.rect;
+        let [_, y, _, h] = find(&rt, &format!("{PANE}.variables.detail.var:self.tokens"))?.rect;
+        let under = find(&rt, &format!("{PANE}.{next}.section"))?.rect[1];
+        assert!(
+            h > 40.0 && y + h <= under,
+            "{name}: {h} at {y}, {next} at {under}"
+        );
+        let empty = under - (rows[1] + rows[3]);
+        assert!(
+            (0.0..12.0).contains(&empty),
+            "{name}: {empty} empty over {next}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a breakpoint no program can stop at saying nothing until its row is opened, or
+/// nothing at all while no program runs.
+#[test]
+fn a_row_says_why_a_breakpoint_is_not_set() -> Check {
+    let (mut rt, _) = sized("debugger/mockup", (1_400.0, 1_400.0))?;
+    tell(&mut rt, |state| {
+        state.status = DebugStatus::Exited;
+        if let Some(mark) = state.breakpoints.iter_mut().find(|mark| mark.line == 14) {
+            (mark.hits, mark.condition) = (0, Some("n > 3".to_owned()));
+            mark.unbound = Some("no code on line 14".to_owned());
+        }
+    });
+    let shown = rt.state.hub.try_borrow()?;
+    let held = shown.model.wire.debugs.get(&scenes::thread());
+    let marks = rows::breakpoints(&held.ok_or("no debugger")?.view);
+    let id = "bp:src/middleware/rate_limit.rs:14";
+    let row = marks.find(&yd_core::ids::RowId::new(id));
+    let says = row.and_then(|row| row.words("says"));
+    assert_eq!(says, Some("when n > 3 · no code on line 14"));
+    Ok(())
+}
+
+/// Dies with an arrow on a line of a file that may be newer than the program, or no word of why
+/// there is none, on the Mac and on a phone.
+#[test]
+fn a_frame_with_no_known_line_draws_no_arrow_and_says_why_once() -> Check {
+    let why = "its file may be newer than the program; build or start it again";
+    for (name, size) in [
+        ("debugger/mockup", (1_400.0, 1_400.0)),
+        ("debugger/mockup-phone", (402.0, 1_400.0)),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        tell(&mut rt, |state| {
+            state.rev += 1;
+            for frame in state.frames.iter_mut().take(2) {
+                (frame.line, frame.unbound) = (0, Some(why.to_owned()));
+            }
+        });
+        settle(&mut rt, 60, 1.0 / 60.0);
+        assert_eq!(
+            stacked(&rt, &format!("{PANE}.source.state"))?,
+            format!("No known line in rate_limit.rs {why}"),
+            "{name}"
+        );
+        assert!(find(&rt, &format!("{PANE}.source.code")).is_err(), "{name}");
+        let row = words(&rt, &format!("{PANE}.stack.row.frame:0"))?;
+        assert!(row.ends_with(" rate_limit.rs"), "{name}: {row}");
+        let shown = rt.state.hub.try_borrow()?;
+        let held = shown.model.wire.debugs.get(&scenes::thread());
+        let view = &held.ok_or("no debugger")?.view;
+        let path = view
+            .state
+            .frames
+            .first()
+            .and_then(|frame| frame.path.as_deref());
+        assert_eq!(source::stopped(view, path.ok_or("no path")?), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_running_program_is_attached_to_from_the_pane() -> Check {
+    let (mut rt, sent) = scene("debugger/not-started")?;
+    tap(&mut rt, &format!("{PANE}.source.state.attach"))?;
+    settle(&mut rt, 12, 1.0 / 60.0);
+    press(&mut rt, Key::Text("4821".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(asked(&sent), [DebugAsk::Attach { pid: 4821 }]);
+    Ok(())
+}
+
+#[test]
+fn a_key_that_continues_starts_a_program_when_none_runs() -> Check {
+    let (mut rt, sent) = scene("debugger/not-started")?;
+    rt.update(|win, tx| {
+        carried(win, tx, debug::CONTINUE, &Target::App);
+    });
+    settle(&mut rt, 12, 1.0 / 60.0);
+    assert_eq!(asked(&sent), []);
+    assert!(
+        rt.state.edits.values().any(|edit| edit.focused),
+        "nothing to type in"
+    );
+    // Incident: the keyboard came first and the line stayed empty, so " --é" alone was run.
+    tell(&mut rt, |state| {
+        state.status = DebugStatus::Exited;
+        state.launch = Some(DebugLaunch {
+            program: "take.py".to_owned(),
+            ..DebugLaunch::default()
+        });
+    });
+    rt.update(|win, tx| {
+        win.edits.clear();
+        carried(win, tx, debug::CONTINUE, &Target::App);
+    });
+    settle(&mut rt, 12, 1.0 / 60.0);
+    press(&mut rt, Key::Text(" --é".into()));
+    press(&mut rt, Key::Enter);
+    let launch = DebugLaunch {
+        program: "take.py".to_owned(),
+        args: vec!["--é".to_owned()],
+        ..DebugLaunch::default()
     };
-    assert_eq!(word("not installed", ""), "No debugger found");
-    assert_eq!(word("exited", "exit code 0"), "The program exited");
-    assert_eq!(word("error", "adapter closed"), "The debugger stopped");
+    assert_eq!(asked(&sent), [DebugAsk::Launch(launch)]);
+    let (mut rt, sent) = scene("debugger/mockup")?;
+    rt.update(|win, tx| {
+        carried(win, tx, debug::CONTINUE, &Target::App);
+    });
+    assert_eq!(asked(&sent), [DebugAsk::Continue]);
+    Ok(())
 }
 
 #[test]
 fn only_a_paused_program_can_be_stepped_and_only_a_started_one_restarted() {
-    let state = |status: &str, program: &str| {
-        Session::from(
-            &Row::new("state")
-                .text("status", status)
-                .text("program", program),
-        )
-    };
-    let can = |session: &Session| -> Vec<bool> {
-        [
-            Control::Continue,
+    let can = |status: DebugStatus| {
+        let controls = [
+            Control::Go,
             Control::StepOver,
             Control::Restart,
             Control::Stop,
-        ]
-        .into_iter()
-        .map(|control| session.can(control))
-        .collect()
+        ];
+        controls.map(|control| asks(control, &status))
     };
-    assert_eq!(can(&state("paused", "api")), [true, true, true, true]);
-    assert_eq!(can(&state("running", "api")), [false, false, true, true]);
-    assert_eq!(can(&state("exited", "api")), [false, false, true, false]);
-    assert_eq!(can(&state("idle", "")), [false, false, false, false]);
+    let (on, over) = (Some(DebugAsk::Continue), Some(DebugAsk::Over));
+    let (again, stop) = (Some(DebugAsk::Restart), Some(DebugAsk::Stop));
     assert_eq!(
-        state("something new", "").status,
-        Status::Other("something new".into())
+        can(DebugStatus::Paused),
+        [on, over, again.clone(), stop.clone()]
     );
+    let running = [Some(DebugAsk::Pause), None, again.clone(), stop.clone()];
+    assert_eq!(can(DebugStatus::Running), running);
+    assert_eq!(can(DebugStatus::Exited), [None, None, again, None]);
+    assert_eq!(can(DebugStatus::Building), [None, None, None, stop]);
+    assert_eq!(can(DebugStatus::Idle), [None, None, None, None]);
+}
+
+#[test]
+fn every_row_of_the_stop_belongs_to_the_list_that_draws_it() -> Check {
+    let AcpDebugChanged { state, .. } = scenes::stop();
+    let mut view = yd_core::reduce::debug::DebugView::default();
+    view.state = *state.ok_or("no state")?;
+    for (id, kind) in [
+        ("var:self", yd_core::kind::Kind::Variable),
+        ("watch:1", yd_core::kind::Kind::Variable),
+        ("frame:0", yd_core::kind::Kind::StackFrame),
+        (
+            "bp:src/routes/upload.rs:31",
+            yd_core::kind::Kind::Breakpoint,
+        ),
+    ] {
+        assert!(
+            rows::find(&view, &yd_core::ids::RowId::new(id)).is_some(),
+            "{id}"
+        );
+        assert_eq!(desc::of_row(id).map(|desc| desc.kind), Some(kind));
+    }
+    let own = rows::find(&view, &yd_core::ids::RowId::new("var:self.tokens"));
+    let own = own.ok_or("no tokens")?;
+    assert_eq!(own.words("shown_type"), Some("u32 · was 1"));
     assert_eq!(
-        desc::of_row("watch:1").map(|d| d.kind),
-        Some(yd_core::kind::Kind::Variable)
+        (own.tone, own.get("open")),
+        (Some(Tone::Need), Some(&Value::Flag(false)))
     );
+    Ok(())
 }

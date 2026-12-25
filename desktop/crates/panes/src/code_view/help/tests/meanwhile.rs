@@ -334,3 +334,38 @@ fn a_second_caret_is_a_command_with_a_key() -> Check {
     assert_eq!(listed.len(), 1, "it is in the list of keys");
     Ok(())
 }
+
+/// Dies with a file changed all over while its timeline or an open clash stands where its text
+/// does, or with a command there that does nothing and says nothing.
+#[test]
+fn what_changes_a_covered_file_is_refused_in_words() -> Check {
+    let all = [lsp::FORMAT, lsp::RENAME, lsp::QUICK_FIX];
+    let never = |desk: &Desk| {
+        let changes = ["format", "rename", "codeActions"];
+        let asked = changes.map(|what| desk.asked(what));
+        assert_eq!(asked, [0; 3], "{:?}", desk.host.code_asks);
+    };
+    let mut desk = warned()?;
+    desk.press_line(3)?;
+    desk.tap("code-0.timeline")?;
+    for command in all {
+        desk.runs(command)?;
+        assert!(desk.says("Close the timeline first, then ask again."));
+        assert!(desk.rect("code-0.help.field").is_none());
+    }
+    never(&desk);
+
+    let mut desk = warned()?;
+    desk.press_line(3)?;
+    desk.typed("x");
+    desk.pass(600)?;
+    let theirs = desk.host.disk.replace("WINDOW: Duration", "SPAN: Duration");
+    desk.yi_writes(&theirs)?;
+    desk.pass(500)?;
+    for command in all {
+        desk.runs(command)?;
+        assert!(desk.says("Settle that first, then ask again."));
+    }
+    never(&desk);
+    Ok(())
+}

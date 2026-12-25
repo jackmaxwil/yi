@@ -128,7 +128,7 @@ pub(super) fn act(win: &mut Win, pane: PaneId, act: SearchAct) {
 }
 
 /// Shows a line in the viewer, which the next line shown takes over.
-pub(super) fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str, line: usize) {
+pub fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str, line: usize) {
     with(win, pane, |state| {
         state.picked = Some((path.to_owned(), line))
     });
@@ -142,6 +142,8 @@ pub(super) fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str, line: u
     let viewer = focused(&hub, win.window);
     if let Some(viewer) = viewer.filter(|id| hub.model.grid.kind(*id) == Some(PaneKind::Code)) {
         hub.model.reveal(viewer, line);
+        drop(hub);
+        crate::code_view::past::leave(win, viewer);
     }
 }
 
