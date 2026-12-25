@@ -902,7 +902,10 @@ fn leftovers(repo: &Repo) -> Result<Vec<String>, Box<dyn Error>> {
 }
 
 /// Waits for `done`, for as long as a loaded machine may need.
-fn wait(what: &str, mut done: impl FnMut() -> Result<bool, Box<dyn Error>>) -> TestResult {
+pub(crate) fn wait(
+    what: &str,
+    mut done: impl FnMut() -> Result<bool, Box<dyn Error>>,
+) -> TestResult {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(25);
     while !done()? {
         if std::time::Instant::now() > until {
@@ -1121,11 +1124,11 @@ pub(crate) fn seal(root: &Path, at: &Path) {
     sandbox.seal_git_files();
 }
 
-const AGAIN: &str = "COMMIT_AGAIN_PROBE";
+pub(crate) const AGAIN: &str = "COMMIT_AGAIN_PROBE";
 
-/// Runs `test` of this file again as `what`, every git of it doing the shell words `first` before;
+/// Runs the test `test` again as `what`, every git of it doing the shell words `first` before;
 /// `$real` is git itself.
-fn again_with_git(
+pub(crate) fn again_with_git(
     test: &str,
     first: &str,
     here: &Path,
@@ -1152,7 +1155,7 @@ fn again_with_git(
         reason = "another `git` is put in front for this test binary, run again"
     )]
     let ran = Command::new(std::env::current_exe()?)
-        .args([&format!("commit::{test}"), "--exact"])
+        .args([test, "--exact"])
         .env(AGAIN, format!("{what}:{}", here.display()))
         .env("PATH", std::env::join_paths(path)?)
         .output()?;
@@ -1233,7 +1236,7 @@ fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
             "case \" $* \" in *\"{question}\"*) [ ! -e '{0}/armed' ] || [ -L '{0}/other' ] || {{ mv '{0}/other' '{0}/moved'; ln -s moved '{0}/other'; echo x >> '{0}/moved/config'; }};; esac",
             here.display()
         );
-        let test = "a_setting_that_could_not_be_read_is_not_taken_as_unset";
+        let test = "commit::a_setting_that_could_not_be_read_is_not_taken_as_unset";
         let ran = again_with_git(test, &first, &here, what)?;
         let said = String::from_utf8_lossy(&ran.stdout).into_owned();
         assert!(
@@ -1298,7 +1301,7 @@ fn settings_changed_in_one_folder_leave_a_commit_in_another_alone() -> TestResul
         "[ ! -e '{0}/armed' ] || echo x > '{0}/läne/config'",
         here.display()
     );
-    let test = "settings_changed_in_one_folder_leave_a_commit_in_another_alone";
+    let test = "commit::settings_changed_in_one_folder_leave_a_commit_in_another_alone";
     let ran = again_with_git(test, &first, &here, "both")?;
     let said = String::from_utf8_lossy(&ran.stdout).into_owned();
     assert!(ran.status.success(), "{said}");
@@ -1331,7 +1334,7 @@ fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestRes
             "case \" $* \" in *\" --set-upstream-to=\"*) \"$real\" \"$@\"; echo x >> '{0}/other/config'; echo x > '{0}/repo/.git/hooks/evil'; touch '{0}/wrote'; n=0; until [ -e '{0}/looked' ] || [ $n -ge 20 ]; do sleep 0.05; n=$((n+1)); done; exit 0;; esac",
             here.display()
         );
-        let test = "what_a_pushed_branch_follows_outlives_a_look_from_another_folder";
+        let test = "commit::what_a_pushed_branch_follows_outlives_a_look_from_another_folder";
         let ran = again_with_git(test, &first, &here, "push")?;
         let said = String::from_utf8_lossy(&ran.stdout).into_owned();
         assert!(ran.status.success(), "{said}");
@@ -1389,7 +1392,7 @@ fn a_git_that_hangs_after_a_push_stops_no_other_folder() -> TestResult {
             here.display(),
             yi_tools::STARTED
         );
-        let test = "a_git_that_hangs_after_a_push_stops_no_other_folder";
+        let test = "commit::a_git_that_hangs_after_a_push_stops_no_other_folder";
         let ran = again_with_git(test, &first, &here, "hang")?;
         let said = String::from_utf8_lossy(&ran.stdout).into_owned();
         assert!(ran.status.success(), "{said}");
@@ -2027,7 +2030,7 @@ fn a_commit_is_told_though_settings_here_go_on_changing() -> TestResult {
         "[ ! -e '{0}/armed' ] || echo '[x]' >> '{0}/repo/.git/config'; case \" $* \" in *' commit '*) \"$real\" \"$@\"; exit 1;; esac",
         here.display()
     );
-    let test = "a_commit_is_told_though_settings_here_go_on_changing";
+    let test = "commit::a_commit_is_told_though_settings_here_go_on_changing";
     let ran = again_with_git(test, &first, &here, "on")?;
     let said = String::from_utf8_lossy(&ran.stdout).into_owned();
     assert!(ran.status.success(), "{said}");

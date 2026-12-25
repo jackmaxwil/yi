@@ -8,7 +8,7 @@ use yi_types::text::plural;
 use super::PROBE;
 use crate::commit::{steady, surely};
 use crate::lane::hostgit::identity;
-use crate::lane::hostgit::writes::{By, hold, stop};
+use crate::lane::hostgit::writes::{By, hold, holder, stop};
 use crate::lane::stage::merge_commits;
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
@@ -130,7 +130,7 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
     }
     let nothing = |why: String| format!("{why} Nothing was merged.");
     let home = steady(|| project(root)).map_err(nothing)??;
-    let held = hold(yi, &home, By::Merge)?.map_err(|by| {
+    let runs = |by: By| {
         let why = match by {
             By::Merge => "A merge is already running in the project folder.".to_owned(),
             by => format!(
@@ -143,12 +143,18 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             running: by == By::Merge,
             ..MergeResult::default()
         }))
-    })?;
-    // A look gives way at once, so that nobody's press finds it in the way.
-    let held = (!asked.dry).then_some(held);
+    };
+    let held = match asked.dry {
+        true => holder(yi, &home)?.map_or(Ok(None), |by| Err(runs(by)))?,
+        false => Some(hold(yi, &home, By::Merge)?.map_err(runs)?),
+    };
     let plan = steady(|| plan(root, &home)).map_err(nothing)??;
+    // Incident: a commit made as this ran was merged by the branch's name, unsaid, and wrote over a
+    // file git ignores. What is checked, told and merged is this one commit.
+    let goal = git(&home, &["rev-parse", &plan.branch])?;
+    let goal = goal.trim();
     // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
-    let found = merge_commits(&home, &plan.base, &plan.branch).ok();
+    let found = merge_commits(&home, &plan.base, goal).ok();
     let stages = found.iter().flat_map(|found| &found.stages);
     let names: Vec<String> = stages.map(|row| row.path.clone()).collect();
     if !names.is_empty() {
@@ -160,14 +166,14 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             ..MergeResult::default()
         });
     };
-    let goal = git(&home, &["rev-parse", &plan.branch])?;
-    let range = format!("HEAD...{}", plan.branch);
+    let range = format!("HEAD...{goal}");
     let diff = match &found {
         Some(found) => vec!["HEAD", &found.tree],
         None => vec![&*range],
     };
-    let incoming = held.incoming(goal.trim(), &diff);
+    let incoming = held.incoming(goal, &diff);
     let incoming = incoming.map_err(|why| format!("Nothing was merged: {why}"))?;
+    let words = format!("Merge branch '{}'", plan.branch);
     // Each names what `branch.<name>.mergeOptions` or `merge.autostash` could have turned around.
     let merge = [
         "merge",
@@ -175,8 +181,9 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         "--commit",
         "--no-squash",
         "--no-autostash",
-        "--no-edit",
-        &plan.branch,
+        "-m",
+        &words,
+        goal,
     ];
     let args = [&identity(&home)[..], &merge[..]].concat();
     let (branch, base) = (&plan.branch, &plan.base);

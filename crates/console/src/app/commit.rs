@@ -198,11 +198,23 @@ impl App {
         self.dirty = true;
     }
 
+    /// Whether a commit or push this app asked for has no answer yet. Incident: a look asked for
+    /// before the press said that nothing ran, and a second press sent a second commit.
+    fn commit_unanswered(&self, session: &SessionId) -> bool {
+        let writes = |ask: &Ask| matches!(ask, Ask::Commit(_) | Ask::Push);
+        let kept = self.state.diffs.get(session);
+        kept.is_some_and(|diff| diff.commit.asks.iter().any(|(ask, ..)| writes(ask)))
+            || self.pending.values().any(|pending| {
+                matches!(&pending.kind, RequestKind::Commit(at, ask) if at == session && writes(ask))
+            })
+    }
+
     fn changes(&mut self, session: &SessionId, answer: ChangesResult) {
+        let mine = self.commit_unanswered(session);
         let first = self.state.diffs.get(session);
         let first = first.is_none_or(|diff| diff.commit.shown.is_none());
         let commit = &mut self.state.diffs.entry(session.clone()).or_default().commit;
-        if commit.run.as_ref().is_some_and(|run| run.running) || answer.running.is_some() {
+        if answer.running.is_some() || !mine {
             self.dirty |= commit.run != answer.running;
             commit.run = answer.running.clone();
         }
@@ -242,8 +254,11 @@ impl App {
             self.refresh_branch(session);
             self.past_reread(session);
         }
+        let mine = self.commit_unanswered(session);
         let commit = self.commit_mut(session);
-        commit.run = run.running.then_some(run);
+        if run.running || !mine {
+            commit.run = run.running.then_some(run);
+        }
         self.dirty = true;
     }
 

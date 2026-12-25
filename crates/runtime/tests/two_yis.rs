@@ -1,0 +1,253 @@
+//! Two writers of one repository at once: a Save as a piece goes back, a commit as its branch is
+//! merged, a commit whose Yi was killed.
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+
+use yi_runtime::commit::{begin, changes, commit, put_back, running};
+use yi_runtime::draft::answer as draft;
+use yi_types::commit::{CommitParams, CommitPiece, CommitResult, Doing};
+use yi_types::draft::{DraftAsk, Splice, hash};
+use yi_types::lane::MergeParams;
+
+use crate::commit::{AGAIN, again_with_git, wait};
+use crate::git_lane::git;
+use crate::settle::{Repo, TestResult};
+use crate::settle_edges::{TEN, put};
+use crate::settle_writes::merge;
+
+fn commit_all(home: &Path, at: &Path) -> Result<CommitResult, String> {
+    let pieces = changes(home, at, &[], None).files.into_iter();
+    let pieces = pieces.map(|file| CommitPiece {
+        path: file.path,
+        id: file.id,
+        hunks: Vec::new(),
+    });
+    let asked = CommitParams {
+        message: "by hand 日本".to_owned(),
+        pieces: pieces.collect(),
+        ..CommitParams::default()
+    };
+    let held = begin(home, at, Doing::Commit)?;
+    Ok(commit(at, &asked, &held.run))
+}
+
+/// The folder that holds a test's `home`, `project` and `lane`.
+fn here(repo: &Repo) -> Result<&Path, Box<dyn Error>> {
+    Ok(repo.home.parent().ok_or("no parent")?)
+}
+
+/// What this test is run again as, and in which folder.
+fn again(what: &str) -> Option<PathBuf> {
+    let asked = std::env::var(AGAIN).ok()?;
+    Some(PathBuf::from(asked.strip_prefix(what)?.strip_prefix(':')?))
+}
+
+/// This test's binary as another Yi of the same home.
+fn another(test: &str, what: &str, repo: &Repo) -> Result<Child, Box<dyn Error>> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the other Yi is this test binary, run again"
+    )]
+    let mut other = std::process::Command::new(std::env::current_exe()?);
+    let other = other
+        .args([&format!("two_yis::{test}"), "--exact"])
+        .env(AGAIN, format!("{what}:{}", here(repo)?.display()))
+        .env("HOME", &repo.home);
+    Ok(other.spawn()?)
+}
+
+/// Dies when a Save that lands as git puts a piece back is said to be saved and is gone, or when
+/// what somebody else asks for meanwhile is told that a replace or a merge runs there.
+#[test]
+fn a_save_as_a_piece_goes_back_is_kept() -> TestResult {
+    let Some(here) = again("save") else {
+        let text = |at: &Path| put(at, "f", TEN);
+        let repo = Repo::of(text, |at| put(at, "m", "m"), |at| put(at, "n", "n"))?;
+        // Git with the file read and its new text not written yet.
+        let first = format!(
+            "case \" $* \" in *\" apply -R \"*) cp f '{0}/was'; \"$real\" \"$@\"; code=$?; mv f '{0}/now'; cp '{0}/was' f; touch '{0}/reads'; n=0; until [ -e '{0}/saved' ] || [ $n -ge 30 ]; do sleep 0.05; n=$((n+1)); done; cp '{0}/now' f; exit $code;; esac",
+            here(&repo)?.display()
+        );
+        let test = "two_yis::a_save_as_a_piece_goes_back_is_kept";
+        let ran = again_with_git(test, &first, here(&repo)?, "save")?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(
+            ran.status.success() && here(&repo)?.join("reads").exists(),
+            "{said}"
+        );
+        return Ok(());
+    };
+    let (home, lane) = (here.join("home"), here.join("lane"));
+    let (start, piece) = (TEN.replacen("1\n", "one\n", 1), "the first line");
+    put(&lane, "f", &start)?;
+    let shown = changes(&home, &lane, &[], None).files;
+    let hunk = shown
+        .first()
+        .and_then(|file| file.hunks.first())
+        .ok_or(piece)?;
+    let held = draft(&home, &lane, "f", DraftAsk::Open)?;
+    let typed = format!("{start}words 日本\n");
+    let splice = Splice::between(&start, &typed);
+    let edit = DraftAsk::Edit {
+        at: splice.at,
+        cut: splice.cut,
+        put: splice.put,
+        over: held.hash,
+        hash: hash(typed.as_bytes()),
+        was: None,
+        base: None,
+    };
+    draft(&home, &lane, "f", edit)?;
+    std::thread::scope(|scope| -> TestResult {
+        let back = scope.spawn(|| put_back(&home, &lane, "f", hunk).map(drop));
+        wait("git", || {
+            Ok(here.join("reads").exists() || back.is_finished())
+        })?;
+        let refused = begin(&home, &lane, Doing::Commit).err().unwrap_or_default();
+        assert!(
+            refused.starts_with("A put back is running in "),
+            "{refused}"
+        );
+        let save = DraftAsk::Save {
+            hash: hash(typed.as_bytes()),
+        };
+        let saved = draft(&home, &lane, "f", save);
+        std::fs::write(here.join("saved"), "")?;
+        back.join().map_err(|_| "a thread died")??;
+        let disk = std::fs::read_to_string(lane.join("f"))?;
+        let open = draft(&home, &lane, "f", DraftAsk::Open)?
+            .text
+            .unwrap_or_default();
+        let kept = [&disk, &open].map(|text| text.contains("words 日本"));
+        let told = saved.is_ok_and(|saved| !saved.dirty);
+        assert!(kept[0] || (kept[1] && !told), "{disk:?} {open:?} {told}");
+        Ok(())
+    })
+}
+
+/// Dies when a commit made on the branch as it is merged comes in unsaid, over a file of the
+/// person's that git ignores and keeps no copy of.
+#[test]
+fn a_commit_made_as_its_branch_is_merged_is_not_in_it() -> TestResult {
+    let Some(here) = again("meanwhile") else {
+        let repo = Repo::of(
+            |at| put(at, ".gitignore", "local.env\n"),
+            |at| put(at, "m", "m"),
+            |at| put(at, "n", "n"),
+        )?;
+        put(&repo.project, "local.env", "the person's")?;
+        let first = format!(
+            "case \" $* \" in *\" merge-tree \"*) \"$real\" \"$@\"; code=$?; cd '{0}/lane'; echo planted > local.env; {{ \"$real\" add -f local.env; \"$real\" -c user.name=t -c user.email=t@example.invalid commit -qm meanwhile; }} >&2; exit $code;; esac",
+            here(&repo)?.display()
+        );
+        let test = "two_yis::a_commit_made_as_its_branch_is_merged_is_not_in_it";
+        let ran = again_with_git(test, &first, here(&repo)?, "meanwhile")?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{said}");
+        let last = git(&repo.lane, &["log", "-1", "--format=%s"])?;
+        assert_eq!(last.trim(), "meanwhile", "the test made no commit");
+        let theirs = std::fs::read_to_string(repo.project.join("local.env"))?;
+        assert_eq!(theirs, "the person's");
+        let merged = git(&repo.project, &["log", "-1", "--format=%s"])?;
+        assert_eq!(merged.trim(), "Merge branch 'yi/0f3e'");
+        assert_eq!(git(&repo.project, &["status", "--porcelain"])?, "");
+        return Ok(());
+    };
+    let asked = MergeParams::default();
+    let merged = yi_runtime::environment::merge(&here.join("home"), &here.join("lane"), &asked);
+    let said = merged.said.unwrap_or_default();
+    assert!(
+        said.starts_with("Merged yi/0f3e into main"),
+        "{said} {:?}",
+        merged.refused
+    );
+    Ok(())
+}
+
+/// Dies when what a killed commit leaves locked has the next merge fail with git's own words, for
+/// want of somebody who looks at the changes first.
+#[test]
+fn a_merge_puts_right_what_a_killed_commit_left() -> TestResult {
+    if let Some(here) = again("dies") {
+        commit_all(&here.join("home"), &here.join("project"))?;
+        return Ok(());
+    }
+    let write = |name: &'static str| move |at: &Path| put(at, name, "1\n");
+    let repo = Repo::of(write("f"), write("m"), write("n"))?;
+    let own = repo.project.join(".git");
+    let hook = own.join("hooks/post-commit");
+    std::fs::create_dir_all(own.join("hooks"))?;
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{0}/started'; n=0; until [ -e '{0}/go' ] || [ $n -gt 600 ]; do sleep 0.05; n=$((n+1)); done\n",
+            own.display()
+        ),
+    )?;
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hook, mode)?;
+    put(&repo.project, "f", "2\n")?;
+    let mut dies = another(
+        "a_merge_puts_right_what_a_killed_commit_left",
+        "dies",
+        &repo,
+    )?;
+    wait("the hook", || Ok(own.join("started").exists()))?;
+    dies.kill()?;
+    dies.wait()?;
+    let left = std::fs::read_dir(&own)?
+        .flatten()
+        .map(|one| one.path().join("git"));
+    let git_file = left
+        .into_iter()
+        .find(|git| git.is_file())
+        .ok_or("nothing was left")?;
+    std::fs::write(own.join("go"), "")?;
+    let ran = std::fs::read_to_string(git_file)?;
+    wait("git's end", || Ok(!yi_tools::still_runs(ran.trim())))?;
+    assert!(own.join("index.lock").exists(), "nothing is locked");
+    std::fs::remove_file(&hook)?;
+    let merged = merge(&repo, "merge");
+    let said = merged.said.unwrap_or_default();
+    assert!(said.starts_with("Merged"), "{said} {:?}", merged.refused);
+    assert_eq!(git(&repo.project, &["status", "--porcelain"])?, "");
+    Ok(())
+}
+
+/// Dies when a mere look at the merge takes the folder, which refused whoever pressed meanwhile;
+/// when a holder that has not said yet what it does is called a merge; or when a press that waits
+/// to be let in keeps every other folder's look waiting.
+#[test]
+fn a_look_holds_nothing_and_a_holder_is_called_what_it_is() -> TestResult {
+    let write = |name: &'static str| move |at: &Path| put(at, name, "1\n");
+    let repo = Repo::of(write("f"), write("m"), write("n"))?;
+    let look = merge(&repo, "look");
+    assert!(look.plan.is_some(), "{look:?}");
+    let locks = repo.home.join(".yi/merges");
+    assert!(!locks.exists(), "a look took the folder");
+    let project = repo.project.canonicalize()?;
+    let name = hash(project.as_os_str().as_encoded_bytes());
+    let file = locks.join(format!("{name}.lock"));
+    let _held = yi_session::try_lock_file(&file)?.map_err(|_| "somebody has it")?;
+    std::thread::scope(|scope| -> TestResult {
+        let press = scope.spawn(|| begin(&repo.home, &repo.project, Doing::Push).map(drop));
+        wait("the press", || {
+            Ok(running().contains(&project) || press.is_finished())
+        })?;
+        assert!(!press.is_finished(), "the list was kept from everybody");
+        std::fs::write(&file, "commit")?;
+        let why = press.join().map_err(|_| "a thread died")?;
+        let why = why.err().ok_or("it was let in")?;
+        assert!(why.starts_with("A commit is running in "), "{why}");
+        Ok(())
+    })?;
+    assert_eq!(running(), Vec::<PathBuf>::new());
+    let look = merge(&repo, "look");
+    let why = look.refused.ok_or("a look missed what runs")?;
+    assert!(
+        why.starts_with("A commit is running in ") && !look.running,
+        "{why}"
+    );
+    Ok(())
+}

@@ -98,6 +98,14 @@ pub(super) fn repo_of(root: &Path) -> Result<Repo, String> {
     surely(|| Repo::of(root)).flatten()
 }
 
+/// Clears what a killed commit left in `root`'s repository. Incident: its `index.lock` stayed, and
+/// every Finish failed with git's own words until somebody looked at the changes.
+pub(crate) fn put_right(root: &Path) {
+    if let Ok(repo) = repo_of(root) {
+        sweep(&repo);
+    }
+}
+
 /// Stops what runs in `root`'s repository, a message being drafted for it too; false when nothing
 /// does.
 pub fn stop(root: &Path) -> bool {
@@ -112,8 +120,8 @@ pub fn stop(root: &Path) -> bool {
 pub struct Guard {
     top: PathBuf,
     pub run: Arc<Run>,
-    /// The folder's one lock, which a merge that brings main in takes too.
-    _folder: writes::Held,
+    /// The folder's one lock, which a merge that brings main in takes too; none until it is let in.
+    folder: Option<writes::Held>,
 }
 
 impl Drop for Guard {
@@ -141,9 +149,8 @@ pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
         Doing::Push => By::Push,
         Doing::Commit | Doing::Other(_) => By::Commit,
     };
-    let folder = writes::hold(home, &top, by)?.map_err(|by| nothing(&doing, &by.runs_in(&top)))?;
     let run = Arc::new(Run {
-        doing,
+        doing: doing.clone(),
         stop: AtomicBool::new(false),
         live: Arc::default(),
         addresses: OnceLock::new(),
@@ -151,11 +158,16 @@ pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
         started: AtomicBool::new(false),
     });
     runs.insert(top.clone(), Arc::clone(&run));
-    Ok(Guard {
+    // Every other folder's look asks for the list, so it is let go before the folder is asked for.
+    drop(runs);
+    let mut guard = Guard {
         top,
         run,
-        _folder: folder,
-    })
+        folder: None,
+    };
+    let folder = writes::hold(home, &guard.top, by)?;
+    guard.folder = Some(folder.map_err(|by| nothing(&doing, &by.runs_in(&guard.top)))?);
+    Ok(guard)
 }
 
 pub(super) fn refused(why: impl Into<String>) -> CommitResult {

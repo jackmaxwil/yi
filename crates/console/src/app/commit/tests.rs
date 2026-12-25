@@ -188,6 +188,37 @@ fn a_commit_is_sent_with_the_ticked_piece_and_the_typed_message() -> Result<(), 
     Ok(())
 }
 
+/// Dies when the answer to a look asked for before the press, on its way already, or another app's
+/// end clears what runs here, and a second press of `c` sends a second commit.
+#[test]
+fn a_look_on_its_way_lets_no_second_commit_in() -> Result<(), Box<dyn Error>> {
+    let (outbound, sent) = Outbound::capture();
+    let mut desk = Desk::told()?;
+    (desk.outbound, desk.app.state.link) = (outbound, crate::model::Link::Connected);
+    desk.press("eMine⎋c");
+    let mut ended: Value = serde_json::from_str(TOLD.lines().last().ok_or("no end")?)?;
+    ended["running"] = json!(false);
+    let ended = json!({"jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": "s-a", "update": ended}});
+    for _queued_then_sent in 0..2 {
+        desk.answer(Ask::Changes, &recorded("changes")?);
+        let frame = ClientEvent::Frame(ended.clone());
+        desk.app.reduce_client(&desk.outbound, frame);
+        assert!(desk.has("Committing…  x stop"), "{:#?}", desk.rows());
+        desk.press("c");
+        desk.app.ask_commits(&desk.outbound);
+    }
+    let commits = sent
+        .try_iter()
+        .filter(|frame| frame.contains(COMMIT_METHOD));
+    assert_eq!(commits.count(), 1);
+    // Its answer went missing, so the next look says again what runs.
+    desk.app.pending.clear();
+    desk.answer(Ask::Changes, &recorded("changes")?);
+    assert!(!desk.has("Committing…  x stop"));
+    Ok(())
+}
+
 /// Dies when a running hook's words or its Stop are missing from an app that did not start it, or
 /// a refused commit loses the message the person wrote.
 #[test]

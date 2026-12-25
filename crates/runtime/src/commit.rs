@@ -21,7 +21,7 @@ mod push;
 use ask::{OWN, asked, asking, common, git, git_upto, own_reason, own_words};
 pub(crate) use ask::{let_run, steady, surely};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
-pub(crate) use make::{changed_since, let_write};
+pub(crate) use make::{changed_since, let_write, put_right};
 use make::{kept, real, repo_of, running_in, sweep};
 pub use message::draft_message;
 pub use push::push;
@@ -841,10 +841,12 @@ pub fn put_back(
     id: &str,
 ) -> Result<Option<(PathBuf, Saved)>, String> {
     let top = Repo::of(root)?.top;
-    let _folder = writes::hold(home, &top, By::Replace)?.map_err(|by| {
+    let _folder = writes::hold(home, &top, By::PutBack)?.map_err(|by| {
         let runs = by.runs_in(&top);
         format!("{runs} Nothing was put back; try again once it is done.")
     })?;
+    // Incident: a Save that landed as git put the piece back was said to be saved, and was gone.
+    let _drafts = crate::draft::lock(home)?;
     let look = Look::at(root)?;
     let to = look.file(path).map(|found| top.join(os(&found.raw.to)));
     let read = || to.as_ref().and_then(|to| std::fs::read(to).ok());
