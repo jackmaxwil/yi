@@ -103,9 +103,6 @@ impl Editor {
             Some(undo) => self.step_history(undo),
             None => yi_tui::composer::edit_key(&mut self.text, key),
         };
-        if edited && step.is_none() && !moves(key.code) {
-            self.edited();
-        }
         if edited && !moves(key.code) {
             // An undo by its key may change rows above where it leaves the cursor.
             let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
@@ -136,7 +133,6 @@ impl Editor {
         let range = self.text.selection_range();
         let row = range.map_or(self.text.cursor().0, |(from, _)| from.0);
         if self.draft.typable() && self.text.insert_str(lines) {
-            self.edited();
             self.touched(row, at);
         }
     }

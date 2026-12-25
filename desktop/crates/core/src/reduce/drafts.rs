@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 pub use yi_types::draft::{Clash, GONE, Splice, changed_lines};
+use yi_types::edits::FileEdits;
 use yi_types::event::AgentEvent;
+pub use yi_types::steps::{Step, Swap, carry, follow, row_after};
 
 use crate::ids::{Millis, ThreadId};
 use crate::reduce::state::{Link, Wire};
@@ -77,6 +79,8 @@ pub struct Draft {
     pub text: String,
     /// Moves with every change of the text: an editor that has not made it takes it then.
     pub stamp: u64,
+    /// That change was the person's own, made another way than by typing, which undo takes back.
+    pub own: bool,
     /// When the server last said it holds what was typed.
     pub kept: Option<Millis>,
     /// Why the last ask was refused.
@@ -136,6 +140,7 @@ impl Draft {
 
     fn put(&mut self, text: String) {
         self.text = text;
+        self.own = false;
         self.stamp = self.stamp.saturating_add(1);
     }
 
@@ -201,6 +206,7 @@ impl Drafts {
         }
         if draft.writable() {
             draft.typed(text);
+            draft.own = true;
             return Ok(());
         }
         let why = draft.read_only().unwrap_or("it has not opened yet");
@@ -213,6 +219,16 @@ impl Drafts {
             draft.peeks = false;
             draft.buffer.look();
             draft.when = When::Now;
+        }
+    }
+
+    /// The person changed files of `thread` another way in this app, and `undo` puts them back.
+    pub(crate) fn mine(&mut self, thread: &ThreadId, undo: &[FileEdits]) {
+        for (id, draft) in &mut self.files {
+            let undo = undo.iter().filter(|_| id.thread == *thread);
+            if let Some(undo) = undo.into_iter().find(|undo| undo.path == draft.named) {
+                draft.buffer.mine(undo);
+            }
         }
     }
 
@@ -354,6 +370,7 @@ impl Wire {
         draft.by_yi &= !clashed || draft.clash().is_some();
         if let Some(text) = told.replace {
             draft.put(text);
+            draft.own = told.own;
         }
         if told.kept {
             draft.kept = Some(at);

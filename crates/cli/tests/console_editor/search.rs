@@ -210,3 +210,46 @@ fn a_line_of_thousands_of_matches_is_drawn_as_fast_as_one_of_one() -> TestResult
     );
     Ok(())
 }
+
+/// Dies with a replace this person made no step of their undo, another app's one of them, or words
+/// of another app's taken back with it.
+#[test]
+fn a_replace_is_a_step_of_the_undo_in_the_app_that_made_it() -> TestResult {
+    let text = "LIMIT 日本\nmid\nLIMIT\n";
+    let mut left = Desk::searching(text, "LIMIT")?;
+    let mut right = Desk::join(Rc::clone(&left.dir), "two.sock")?;
+    right.show(FILE)?;
+    right.rest()?;
+    left.play("key tab\ntype CAP")?;
+    left.rest()?;
+    left.find()?;
+    let replaced = |left: &mut Desk| -> TestResult {
+        left.play("key down\nkey r")?;
+        left.rest()?;
+        let change = left.asked("_yi/edits")?;
+        left.edit(&change)?;
+        left.rest()?;
+        left.find()
+    };
+    // As the pane's title is pressed: the keys go to the file.
+    let undone = |desk: &mut Desk| -> Result<String, Box<dyn Error>> {
+        let panes = &desk.app.state.panes;
+        let file = panes
+            .iter()
+            .find_map(|(id, pane)| matches!(pane.content, PaneContent::Editor(_)).then_some(*id));
+        let tab = desk.app.state.tab_mut().ok_or("no tab")?;
+        tab.layout.focus_pane(file.ok_or("no file")?);
+        desk.play("cmd-u")?;
+        desk.rest()?;
+        desk.text()
+    };
+    replaced(&mut left)?;
+    right.stir()?;
+    assert_eq!(right.text()?, "CAP 日本\nmid\nCAP\n");
+    assert_eq!(undone(&mut right)?, "CAP 日本\nmid\nCAP\n");
+    assert_eq!(right.says(), "nothing to undo");
+    assert_eq!(undone(&mut left)?, text);
+    let kept = answer(&left.dir.join("home"), &left.root(), FILE, DraftAsk::Open)?;
+    assert_eq!(kept.text.as_deref(), Some(text));
+    Ok(())
+}

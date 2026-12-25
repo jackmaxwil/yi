@@ -1,13 +1,13 @@
 ---
 issue: Closes #3205
-growth: +3320 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
+growth: +3392 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
 raise: crate acp +208
-raise: crate console +1316
-raise: crate runtime +899
+raise: crate console +1338
+raise: crate runtime +913
 raise: crate tools +61
-raise: crate types +836
-raise: comments +122
-raise: tests +2189
+raise: crate types +872
+raise: comments +126
+raise: tests +2293
 cut: none crates/acp/src/daemon.rs
 cut: none crates/console/src/app/chat.rs
 cut: none crates/console/src/keys.rs
@@ -25,9 +25,12 @@ before anything is written, and a tick leaves a line or a whole file out. If tha
 it comes back with nothing ticked and reads "changed · tick again". Replace checks every file first:
 if one changed since the search, nothing is written and the pane names it. A file with unsaved words
 is changed in those words, and the copy on disk waits for the save. If a write fails half way, the
-pane says which file it stopped at. Yi does not restart a project's worker while a replace runs. Undo
-puts everything back under the same checks; each file that changed since, or can no longer be
-written, is named with the reason and stays as it is, and a second Undo puts back the others. Add to chat
+pane says which file it stopped at. Yi does not restart a project's worker while a replace runs. What git
+keeps for itself is never changed, nor a file outside the project whose folder a link put in place of
+one inside. Undo puts everything back under the same checks; each file that changed since, or can no longer be
+written, is named with the reason and stays as it is, and a second Undo puts back the others. In a
+file open in the app that replaced it is also a step of that file's own undo; in any other app it
+is not. Add to chat
 attaches the ticked lines to the next message. The model's own `grep` now shares the walk and the
 matcher and answers as before. A search lists 5,000 matches at most, and 5 MiB of matches and
 their replacements, and says so when there are more, as it does for files over 2 MiB, files that are not text and lines too long for a pattern. An

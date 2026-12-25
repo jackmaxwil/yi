@@ -2,12 +2,12 @@
 issue: Closes #3207
 growth: +3918 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
 raise: crate acp +165
-raise: crate console +854
+raise: crate console +818
 raise: crate runtime +1996
 raise: crate tools +295
 raise: crate types +608
-raise: comments +228
-raise: tests +2954
+raise: comments +223
+raise: tests +2988
 cut: none crates/runtime/src/fetch/mod.rs
 cut: none crates/acp/src/daemon/blank.rs
 cut: none crates/acp/src/review.rs

@@ -1,6 +1,7 @@
 //! A file's timeline in the terminal: the console's own reducer over what the host's timeline of
 //! a real folder answers, and the built console against `yi serve`.
 use std::error::Error;
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -355,5 +356,38 @@ fn a_refused_restore_says_why_and_a_busy_server_is_asked_again() -> TestResult {
     desk.rest()?;
     let why = "this file only shows here: this file is not UTF-8 text";
     assert!(desk.says().starts_with(why), "{}", desk.says());
+    Ok(())
+}
+
+/// Dies with a version put back made no step of the undo in the app that did it, one of another
+/// app's undo, or a line put in since going with it.
+#[test]
+fn a_restore_is_undone_where_it_was_made_and_leaves_what_came_since() -> TestResult {
+    let two = "fn limit(n: u32) {\n    // 日本\n    n\n}\n";
+    let mut left = desk(&[Some(ONE), Some(two)])?;
+    let mut right = Desk::join(Rc::clone(&left.dir), "two.sock")?;
+    for desk in [&mut left, &mut right] {
+        desk.show(FILE)?;
+        desk.rest()?;
+    }
+    left.play("key alt-h")?;
+    left.rest()?;
+    left.play("key down\nkey enter")?;
+    left.rest()?;
+    assert_eq!(left.text()?, ONE);
+    // The version came with that answer; the edit it makes goes out after the pause.
+    left.rest()?;
+    right.stir()?;
+    assert_eq!(right.text()?, ONE);
+    right.play("cmd-u")?;
+    assert_eq!(
+        (right.text()?.as_str(), &*right.says()),
+        (ONE, "nothing to undo")
+    );
+    right.play("key down\nkey end\ntype  theirs")?;
+    right.rest()?;
+    left.stir()?;
+    left.play("cmd-u")?;
+    assert_eq!(left.text()?, two.replace("日本", "日本 theirs"));
     Ok(())
 }

@@ -25,6 +25,7 @@ pub struct Editor {
     pub wrote: Option<(usize, String)>,
     /// The timeline row that wrote it.
     pub(crate) wrote_row: Option<String>,
+    pub(crate) steps: crate::steps::Steps,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
     /// Where the last draw put the text, under the tabs and any bar.
@@ -43,23 +44,13 @@ pub struct Editor {
     pub workdir: String,
 }
 
-/// Edits one text takes back; the text area's own bound is 50.
-const UNDO: usize = 1_000;
-
-/// `source` with `\n` line ends, a final one being a last empty row, and no edit to take back.
-pub(crate) fn area(source: &str) -> tui_textarea::TextArea<'static> {
-    let mut text = tui_textarea::TextArea::from(source.split('\n'));
-    text.set_cursor_line_style(ratatui::style::Style::default());
-    text.set_max_histories(UNDO);
-    text
-}
-
 impl Editor {
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
         Self {
             path: path.to_owned(),
-            text: Box::new(area(source)),
+            text: Box::new(crate::steps::area(source)),
             draft: Draft::new(),
+            steps: crate::steps::Steps::default(),
             past: None,
             wrote: None,
             wrote_row: None,
