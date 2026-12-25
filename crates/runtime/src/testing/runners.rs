@@ -123,6 +123,18 @@ impl Marks<'_> {
         })
     }
 
+    /// The package `program` is built from: cargo names its first source in a `.d` file beside it.
+    pub(super) fn owner(&self, dir: &str, program: &str) -> Option<String> {
+        let notes = self.root.join(dir).join(program).with_extension("d");
+        let notes = std::fs::read_to_string(notes).ok()?;
+        // A space inside a name has a backslash before it, the next source has none.
+        let (_, sources) = notes.lines().next()?.split_once(".d: ")?;
+        let ends = |(at, _): &(usize, &str)| !sources.get(..*at).is_some_and(|s| s.ends_with('\\'));
+        let end = sources.match_indices(' ').find(ends);
+        let source = sources.get(..end.map_or(sources.len(), |(at, _)| at))?;
+        Some(self.package(&join(dir, &source.replace("\\ ", " ")))?.1)
+    }
+
     /// The runner of the test file `path`, none where nothing says how it is run.
     pub(super) fn unit(&self, path: &str) -> Option<Unit> {
         match path.rsplit_once('.')?.1 {

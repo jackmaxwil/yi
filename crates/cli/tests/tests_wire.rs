@@ -52,7 +52,8 @@ impl App {
         let mut client = Self::connect(socket)?;
         let new = json!({"cwd": root, "mcpServers": []});
         let new = client.request("new", "session/new", new)?;
-        let session = new["result"]["sessionId"].as_str().ok_or("no session")?;
+        let session = new["result"]["sessionId"].as_str();
+        let session = session.ok_or_else(|| new.to_string())?;
         Ok(Self {
             session: session.to_owned(),
             client,
@@ -282,6 +283,12 @@ fn rust_and_go_results_land_on_their_own_tests() -> TestResult {
         if !nextest {
             std::fs::remove_file(play.bin.join("cargo-nextest"))?;
         }
+        // Another package's test program of the same name, which `cargo test` does not tell apart.
+        let theirs = "rs/crates/b/tests/whole.rs";
+        write(&play.root.join(theirs), "#[test]\nfn from_outside() {}\n")?;
+        let notes = "rs/target/debug/deps/whole-3373056633c9fdf2.d";
+        let source = format!("/built/{notes}: crates/a/tests/whole.rs crates/a/tests/more.rs\n");
+        write(&play.root.join(notes), &source)?;
         let app = ran_all(&play, &dir)?;
         let lib = "rs/crates/a/src/lib.rs";
         let wanted = [
@@ -295,6 +302,8 @@ fn rust_and_go_results_land_on_their_own_tests() -> TestResult {
         assert_eq!(states(&app, "rs/crates/a/src/deep/mod.rs"), deep);
         let whole = [row("from_outside", Passed)];
         assert_eq!(states(&app, "rs/crates/a/tests/whole.rs"), whole);
+        let idle = [row("from_outside", TestState::Idle)];
+        assert_eq!(states(&app, theirs), idle, "nextest {nextest}");
         let beta = [row("tests::adds", Passed)];
         assert_eq!(states(&app, "rs/crates/b/src/lib.rs"), beta);
         let go = [

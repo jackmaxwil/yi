@@ -49,8 +49,10 @@ pub(super) enum Event {
     Said(String),
 }
 
-pub(super) struct Reader {
+pub(super) struct Reader<'a> {
     kind: Kind,
+    /// The package a program of cargo's is built from, which `cargo test` does not print.
+    owner: &'a dyn Fn(&str) -> Option<String>,
     /// Go's module path, which its package names begin with.
     module: String,
     /// The binary whose results follow, for `cargo test`.
@@ -134,10 +136,15 @@ fn rust_message(output: &str) -> Option<String> {
     Some(error.to_owned())
 }
 
-impl Reader {
-    pub(super) fn new(kind: Kind, module: String) -> Self {
+impl<'a> Reader<'a> {
+    pub(super) fn new(
+        kind: Kind,
+        module: String,
+        owner: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Self {
         Self {
             kind,
+            owner,
             module,
             binary: None,
             failing: None,
@@ -217,7 +224,7 @@ impl Reader {
             let binary = last.rsplit_once('-').map_or(last, |(name, _)| name);
             let library = what.starts_with("unittests src/lib.rs");
             self.binary = Some(Suite::Binary {
-                package: library.then(|| binary.to_owned()),
+                package: (self.owner)(file).or_else(|| library.then(|| binary.to_owned())),
                 binary: binary.to_owned(),
                 program: Some(file.to_owned()),
             });

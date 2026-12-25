@@ -169,6 +169,7 @@ fn opening_the_list_reads_the_files_and_starts_nothing() -> TestResult {
     )?;
     desk.app.want();
     desk.send();
+    assert!(!live(desk.owner), "opening the list began a run");
     assert_eq!(desk.play.ran(), "", "a runner was started");
     assert_eq!(
         desk.test("py/tests/test_calc.py", "TestGroup::test_inside")?
@@ -898,6 +899,13 @@ fn a_run_with_too_many_to_name_or_list_says_so() -> TestResult {
 #[ignore = "tier-2 journey: `just journeys`"]
 fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
     let mut desk = Desk::new(&["rs"])?;
+    // A test binary of the same name in the other package, which only its package tells apart.
+    let beta = desk.play.root.join("rs/crates/b/tests/whole.rs");
+    std::fs::create_dir_all(beta.parent().ok_or("no folder")?)?;
+    std::fs::write(
+        &beta,
+        "#[test]\nfn from_outside() {\n    panic!(\"beta\");\n}\n",
+    )?;
     desk.run(TestsOf::All)?;
     assert_eq!(desk.play.ran(), "", "a stand-in ran");
     let lib = [
@@ -909,6 +917,8 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
     assert_eq!(desk.states("rs/crates/a/src/lib.rs"), stated(&lib));
     let whole = [("from_outside", Passed)];
     assert_eq!(desk.states("rs/crates/a/tests/whole.rs"), stated(&whole));
+    let beta = [("from_outside", Failed)];
+    assert_eq!(desk.states("rs/crates/b/tests/whole.rs"), stated(&beta));
     let one = TestsOf::One {
         path: "rs/crates/a/src/deep/mod.rs".to_owned(),
         name: "tests::adds".to_owned(),

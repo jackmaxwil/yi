@@ -121,6 +121,10 @@ fn only_a_test_the_debugger_took_counts_as_debugged() {
     };
     assert_eq!(press(Err("no debugger".to_owned())), 0);
     assert_eq!(press(Ok(AcpTestsChanged::default())), 1);
+    assert!(bench.press(TestsAsk::Run(TestsOf::All)));
+    let (ask, _) = bench.ask("s").unwrap();
+    bench.answered(ask, Ok(AcpTestsChanged::default()));
+    assert_eq!(bench.debugs(), 1, "a run is no debugged test");
     let building = |rev, log: &str| {
         let mut news = moved(rev, TestState::Idle);
         let run = news.run.as_mut().unwrap();

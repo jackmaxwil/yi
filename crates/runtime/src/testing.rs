@@ -24,7 +24,7 @@ use yi_types::testing::{
 use book::{Book, Folder, Moved, OUTPUT, resolve};
 pub use one::Launch;
 use read::{Event, Reader};
-use runners::{Kind, NAMED, Pick, Unit};
+use runners::{Kind, Marks, NAMED, Pick, Unit};
 use scan::{Placed, Places, Scan, scan};
 
 /// How often a run's output is read and the apps are told what moved in it.
@@ -438,7 +438,7 @@ impl Bench {
                 ..unit.clone()
             };
             let places = Places::new(scan, &marks, step.unit, &unit);
-            if !self.step(root, &places, step, begun) || stop.load(Ordering::SeqCst) {
+            if !self.step(&marks, &places, step, begun) || stop.load(Ordering::SeqCst) {
                 return false;
             }
         }
@@ -475,9 +475,11 @@ impl Bench {
     }
 
     /// One runner from its start to its end; false when something else ended it.
-    fn step(&self, root: &Path, places: &Places, step: &Step, begun: &Begun) -> bool {
+    fn step(&self, marks: &Marks<'_>, places: &Places, step: &Step, begun: &Begun) -> bool {
+        let root = marks.root;
         let (dir, stop, begun) = (&begun.dir, &begun.stop, begun.at);
         let unit = &places.unit;
+        let owner = |program: &str| marks.owner(&unit.dir, program);
         let output = dir.join(OUTPUT);
         if let Some(run) = &mut locked(&self.book).run {
             run.command.clone_from(&step.command);
@@ -500,7 +502,7 @@ impl Bench {
             }
         };
         let mut tail = Tail::new(output, from);
-        let mut reader = Reader::new(unit.kind, unit.module.clone());
+        let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner);
         let said = |book: &Book| {
             (
                 book.results,

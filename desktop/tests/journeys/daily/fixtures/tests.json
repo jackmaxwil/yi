@@ -48,12 +48,12 @@
      "key": "tests-9.run-all"
     },
     {
-     "t": 10,
+     "t": 13,
      "type": "tap",
      "key": "tests-9.test.src/calc.test.ts.日本 > is off by one"
     },
     {
-     "t": 11.5,
+     "t": 15,
      "type": "mark",
      "name": "end"
     }
@@ -88,7 +88,7 @@
      "key": "tests-9.debug"
     },
     {
-     "t": 12,
+     "t": 15,
      "type": "mark",
      "name": "end"
     }
