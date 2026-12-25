@@ -190,6 +190,10 @@ impl Frame {
         self.cursor.as_ref() == Some(row)
     }
 
+    pub(super) fn row<'a>(&'a self, hub: &'a Hub, id: &RowId) -> Option<&'a Row> {
+        self.source.table(&hub.model)?.find(id)
+    }
+
     /// The row drawn at `slot` and its depth in the tree.
     pub(super) fn at<'a>(&'a self, hub: &'a Hub, slot: usize) -> Option<(&'a Row, u8)> {
         self.order.at(self.source.table(&hub.model)?, slot)

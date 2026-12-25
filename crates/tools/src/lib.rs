@@ -52,7 +52,7 @@ pub use process::{
     group_signal, host_command, keyless_command, person_git, quoted, run_captured,
     run_captured_until, run_locked, run_told, spill_path, still_runs,
 };
-pub use redact::{Redactor, SecretHit, find_secrets};
+pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
     PutBack, Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, host_writes,

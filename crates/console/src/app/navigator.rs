@@ -32,6 +32,7 @@ impl App {
                 let taken = self.settings_paste(&text)
                     || self.editor_paste(&text)
                     || self.search_paste(&text)
+                    || self.debug_paste(&text)
                     || self.commit_paste(&text);
                 if !taken {
                     self.chat_event(CtEvent::Paste(text));
@@ -104,6 +105,10 @@ impl App {
                 };
                 if let Some(tab) = tab {
                     self.open_settings(outbound, tab);
+                    self.dirty = true;
+                    return;
+                }
+                if self.debug_command(outbound, query.trim()) {
                     self.dirty = true;
                     return;
                 }

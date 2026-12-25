@@ -1,11 +1,13 @@
 //! Arrows move rows, Return opens one and closes it again, Esc closes it; a press does both.
 
 use rune::{Key, KeyEvent, Tx};
+use yd_core::command::table::{Run, Target};
 use yd_core::ids::RowId;
 
-use super::row;
+use super::row::{self, thing};
 use super::state::{ListState, Lists};
 use super::view::Frame;
+use crate::menu::command_box;
 use crate::overlay::peek;
 use crate::win::Win;
 
@@ -23,11 +25,27 @@ fn closed(frame: &Frame, to_tail: bool, tx: &mut Tx) {
     }
 }
 
+/// Runs what the row's detail runs as it opens.
+fn opens(frame: &Frame, win: &mut Win, row: &RowId, tx: &mut Tx) {
+    let run = win.hub.try_borrow().ok().and_then(|hub| {
+        let row = frame.row(&hub, row)?;
+        let run = Run::new((frame.desc.detail)(row).opens?);
+        let own = thing(&frame.desc, row).map(|thing| thing.address);
+        Some(run.on(own.map_or(Target::Pane(frame.pane), Target::Thing)))
+    });
+    if let Some(run) = run {
+        command_box::run(win, tx, run);
+    }
+}
+
 /// A press on a row: it is selected, and opens unless it was the open row, which closes.
 pub(super) fn press(frame: &Frame, win: &mut Win, row: &RowId, slot: usize, tx: &mut Tx) {
     let pressed = |state: &mut ListState| (state.press(row, slot), state.open().is_some());
     match frame.change(win, pressed) {
-        Some((_, true)) => reveal(frame, row, tx),
+        Some((_, true)) => {
+            reveal(frame, row, tx);
+            opens(frame, win, row, tx);
+        }
         Some((to_tail, false)) => closed(frame, to_tail, tx),
         None => {}
     }
@@ -85,6 +103,7 @@ pub(super) fn key(frame: &Frame, win: &mut Win, event: &KeyEvent, tx: &mut Tx) -
         Key::Enter => match frame.change(win, ListState::toggle_cursor).flatten() {
             Some(Ok(row)) => {
                 reveal(frame, &row, tx);
+                opens(frame, win, &row, tx);
                 true
             }
             Some(Err(to_tail)) => {

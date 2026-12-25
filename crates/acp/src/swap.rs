@@ -677,6 +677,9 @@ impl AcpState {
             if !crate::update::queued(&handle.prompts).is_empty() {
                 blockers.push(format!("session {id} has a queued prompt"));
             }
+            if yi_runtime::debug::live(session.job_owner()) {
+                blockers.push(format!("session {id} is debugging a program"));
+            }
             if !carry && session.pending_count() > 0 {
                 blockers.push(format!("session {id} has pending session input"));
             }

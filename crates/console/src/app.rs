@@ -20,7 +20,7 @@ use crate::model::{
     ConsoleState, Link, Mode, PaneContent, RequestId, SessionId, SessionRow, SessionStatus, Zone,
     now_ms,
 };
-use crate::notify::{NoteQueue, OscFlavor, escape};
+use crate::notify::{NoteQueue, OscFlavor};
 use port::EventSeq;
 
 pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -69,6 +69,7 @@ pub struct App {
     pub(crate) version: String,
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
+    pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -139,6 +140,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            debugs: Default::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -264,6 +266,8 @@ impl App {
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
         self.pump_searches(outbound, now);
+        let wall = Duration::from_micros(yi_types::trace::now_us());
+        self.pump_debug(outbound, wall);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -285,64 +289,6 @@ impl App {
         }
         self.send_request(outbound, RequestKind::Shutdown, "_yi/shutdown", json!({}));
         self.shutdown_at = Some(Instant::now());
-    }
-
-    fn tick_animations(&mut self, now: Instant) {
-        self.dirty |= self.state.tick_names(now);
-        let mut index = 0;
-        while index < self.animations.len() {
-            let Some(anim) = self.animations.get(index) else {
-                break;
-            };
-            let t =
-                now.saturating_duration_since(anim.start).as_secs_f32() / SPLIT_ANIM.as_secs_f32();
-            let inverse = 1.0 - t.clamp(0.0, 1.0);
-            let ratio = SPLIT_FROM + (anim.to - SPLIT_FROM) * (1.0 - inverse * inverse * inverse);
-            let (tab, path) = (anim.tab, anim.path.clone());
-            if let Some(tab) = self.state.tabs.get_mut(tab) {
-                tab.layout.set_ratio_at(&path, ratio);
-            }
-            self.dirty = true;
-            if t >= 1.0 {
-                self.animations.remove(index);
-            } else {
-                index = index.saturating_add(1);
-            }
-        }
-    }
-
-    /// Delay then re-validate: a note fires only when the session still
-    /// holds the armed status and is not the pane the user is looking at.
-    fn tick_notes(&mut self, now: Instant) {
-        if self.notes.is_empty() {
-            return;
-        }
-        let focused = self.state.focused_session();
-        for note in self.notes.due(now) {
-            if focused.as_ref() == Some(&note.session) {
-                continue;
-            }
-            let still = self
-                .state
-                .sessions
-                .get(&note.session)
-                .is_some_and(|row| row.status == note.status);
-            if !still {
-                continue;
-            }
-            let SessionStatus::Blocked = note.status else {
-                continue;
-            };
-            let short = self.state.sessions.get(&note.session).map_or_else(
-                || note.session.0.chars().take(12).collect(),
-                SessionRow::label,
-            );
-            let body = "needs your approval";
-            self.note(&format!("{short} {body}"));
-            if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
-                self.osc_out.push(seq);
-            }
-        }
     }
 
     pub fn reduce_client(&mut self, outbound: &Outbound, event: ClientEvent) {
@@ -489,6 +435,7 @@ impl App {
             | RequestKind::Watch(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
+            | RequestKind::Debug(..)
             | RequestKind::History(_)
             | RequestKind::WhoWrote(..)
             | RequestKind::Search(..)
@@ -758,6 +705,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Search => self.open_search(),
+            Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
             Action::WhoWrote => self.ask_who_wrote(outbound),
@@ -880,6 +828,9 @@ impl App {
         if self.state.zone == Zone::Panes && (self.browser_key(&key) || self.terminal_key(&key)) {
             return;
         }
+        if self.state.zone == Zone::Panes && self.debug_key(outbound, &key) {
+            return;
+        }
         let on_chat = self.state.zone == Zone::Panes && self.on_chat();
         let multi = self
             .state
@@ -967,7 +918,9 @@ mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+mod clock;
 mod commit;
+mod debug;
 mod diffs;
 pub(crate) mod draft;
 mod editor;
@@ -995,6 +948,7 @@ mod suggest;
 mod terminal;
 mod watch;
 
+pub use debug::FileMarks;
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
 pub(crate) use remote::settings_title;

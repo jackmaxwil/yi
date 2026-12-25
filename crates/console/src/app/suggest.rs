@@ -42,6 +42,10 @@ impl App {
         if self.search_answered(kind, Some(reply)) {
             return true;
         }
+        if let RequestKind::Debug(session, look) = kind {
+            self.debug_answered(session, *look, reply);
+            return true;
+        }
         if let RequestKind::Commit(session, ask) = kind {
             self.commit_answered(session, ask, reply);
             return true;

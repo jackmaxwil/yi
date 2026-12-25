@@ -174,7 +174,7 @@ impl App {
                     line,
                     super::editor::Show {
                         quiet: !front,
-                        gone: false,
+                        ..Default::default()
                     },
                 ) {
                     return refused(&error);

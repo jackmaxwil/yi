@@ -62,6 +62,7 @@ fn the_header_buttons_and_terminal_keep_chords_the_terminal_leaves_alone() {
         (KeyModifiers::SUPER, 'y', Action::OpenTerminal),
         (shifted, 'B', Action::OpenBrowser),
         (KeyModifiers::ALT, 'w', Action::OpenBrowser),
+        (KeyModifiers::ALT, 'd', Action::OpenDebugger),
         (KeyModifiers::SUPER, 'o', Action::OpenEditor),
         (shifted, 'R', Action::ToggleDiff),
     ];

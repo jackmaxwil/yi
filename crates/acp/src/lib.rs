@@ -8,6 +8,7 @@ mod check;
 pub mod client_tools;
 mod commit;
 pub mod daemon;
+mod debug;
 mod draft;
 mod fork;
 mod forward;
@@ -917,6 +918,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
+                        yi_types::debug::DEBUG_METHOD => state.debug(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
                         yi_types::search::SEARCH_METHOD => state.search(id.clone(), &params),
                         yi_types::edits::EDITS_METHOD => state.edits(id.clone(), &params),
@@ -949,9 +951,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None if method == "session/cancel" => {
                     let _ = state.handle("session/cancel", &params);
                 }
-                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => {
-                    state.withdraw(&params);
-                }
+                None if method == yi_types::acp::TOOLS_WITHDRAWN_METHOD => state.withdraw(&params),
                 None if method == yi_types::acp_method::HOST_RELEASE_METHOD => {
                     state.host_requests.release(&params, &sink);
                 }

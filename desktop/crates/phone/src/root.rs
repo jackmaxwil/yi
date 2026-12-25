@@ -99,6 +99,7 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         || yd_panes::code_view::edit::carry(win, tx, command, target)
         || yd_panes::code_view::past::carry(win, tx, command, target)
         || yd_panes::search::pane::carry(win, tx, command, compact::show)
+        || yd_panes::debugger::pane::carry(win, tx, command, target, compact::show)
         || yd_panes::design::pane::carry(win, tx, command, target)
         || yd_panes::agents::pane::carry(win, tx, command, target)
         || yd_panes::chat::pane::child::carry(win, tx, command, target)

@@ -83,7 +83,7 @@ impl Tabs {
     }
 
     pub fn find(&self, path: &str) -> Option<usize> {
-        self.files().position(|file| file.path == path)
+        self.files().position(|file| file.is(path))
     }
 
     /// Bring tab `index` forward; the order of the strip does not change.
@@ -581,20 +581,27 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
         .skip(editor.scroll_top)
         .take(height)
     {
-        let number = format!(
-            "{:>width$} ",
-            index.saturating_add(1),
-            width = gutter.saturating_sub(1)
-        );
         let run = runs.partition_point(|run| run.end <= index);
         let changed = runs.get(run).is_some_and(|run| run.contains(&index));
-        let (number, bar) = match changed {
-            true => (number.trim_end().to_owned(), "▎"),
-            false => (number, ""),
+        let at = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
+        let marks = &editor.debug.breakpoints;
+        let mark = match marks.iter().find(|mark| mark.line == at) {
+            Some(mark) => Some(crate::debugger::glyph(mark, theme)),
+            None if editor.debug.stopped == Some(at) => {
+                Some(("▸", Style::default().fg(theme.warning)))
+            }
+            None => None,
         };
+        let marked = usize::from(!editor.debug.is_empty());
+        let width = gutter.saturating_sub(marked.saturating_add(1));
+        let (glyph, style) = mark.unwrap_or((" ", theme.dim_style()));
         let mut spans = vec![
-            Span::styled(number, theme.dim_style()),
-            Span::styled(bar, Style::default().fg(theme.accent)),
+            Span::styled(format!("{at:>width$}"), style),
+            Span::styled(if marked == 0 { "" } else { glyph }, style),
+            match changed {
+                true => Span::styled("▎", Style::default().fg(theme.accent)),
+                false => Span::raw(" "),
+            },
         ];
         let selected = selection.and_then(|(start, end)| {
             let from = if index == start.0 { start.1 } else { 0 };
@@ -629,7 +636,13 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
         }
         let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
-        out.push(Line::from(spans));
+        let mut line = Line::from(spans);
+        if editor.debug.stopped == Some(at) {
+            let pad = usize::from(inner.width).saturating_sub(line.width());
+            line.push_span(" ".repeat(pad));
+            line = line.style(Style::default().bg(theme.selection_bg()));
+        }
+        out.push(line);
     }
     out
 }

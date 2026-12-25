@@ -17,7 +17,6 @@ const REWRITE_DEADLINE: Duration = Duration::from_secs(30);
 const LOCAL_DEADLINE: Duration = Duration::from_secs(60 * 60);
 /// A drafted commit message has 60 s on the host, and a big folder's changes take their time.
 const DRAFT_DEADLINE: Duration = Duration::from_secs(90);
-const HOOK_DEADLINE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub(super) fn trace_answered(pending: &super::Pending) {
     if yi_types::trace::enabled() {
@@ -28,17 +27,16 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-/// None for what writes a folder: it ends when it is done, whether or not anybody waits, and only
-/// its answer says what it did.
+/// None for what writes a folder, starts a program or runs a hook: it ends when it
+/// is done, whether or not anybody waits, and only its answer says what it did.
 pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
     Some(match kind {
-        RequestKind::Edits(_) | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => {
-            return None;
-        }
+        RequestKind::Edits(_)
+        | RequestKind::Debug(..)
+        | RequestKind::Commit(_, Ask::Commit(_) | Ask::Push)
+        | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,
-        // A hook runs for as long as it runs; Stop is the person's.
-        RequestKind::Commit(_, Ask::Commit(_) | Ask::Push) => HOOK_DEADLINE,
         RequestKind::Commit(..) => DRAFT_DEADLINE,
         _ => super::REQUEST_DEADLINE,
     })

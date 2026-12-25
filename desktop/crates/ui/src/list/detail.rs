@@ -180,8 +180,14 @@ pub(super) fn block(frame: &Rc<Frame>, hub: &Hub, item: &Row) -> El {
     });
     let acts = (!detail.commands.is_empty() || detail.note.is_some())
         .then(|| buttons(frame, hub, item, &key, &detail));
+    let measured = Rc::clone(frame);
     col()
         .key(key)
+        .on_layout_tx(
+            move |win: &mut Win, [_, _, _, tall]: [f32; 4], _: &mut Tx| {
+                measured.change(win, |state| state.set_detail(tall));
+            },
+        )
         .w_full()
         .pt(3.0)
         .pr(look.gutter)

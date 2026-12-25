@@ -255,6 +255,35 @@ fn a_piece_that_moved_since_it_was_shown_is_refused_and_its_neighbour_is_not() -
     Ok(())
 }
 
+/// Dies when a long rewrite is shown as one piece with the small edits beside it, or committed
+/// other than shown: 2,200 lines written anew between two edits of one line.
+#[test]
+fn a_long_rewrite_is_committed_and_refused_as_its_pieces_are_shown() -> TestResult {
+    let text = |new: &dyn Fn(usize) -> bool| -> String {
+        let line = |n: usize| match (new(n), n % 3) {
+            (true, _) => format!("neu {n} 日本\n"),
+            (_, 0) => "}\n".to_owned(),
+            _ => format!("é{n}\n"),
+        };
+        (0..3_000).map(line).collect()
+    };
+    let (small, long) = (|n| n == 5 || n == 2_990, |n| (500..2_700).contains(&n));
+    let repo = Repo::with("yi-commit-long", &[("a.rs", &text(&|_| false))])?;
+    let edited = text(&|n| small(n) || long(n));
+    repo.put("a.rs", &edited)?;
+    let seen = repo.file("a.rs")?;
+    assert_eq!(seen.lines(), [6, 501, 2_991]);
+    repo.put("a.rs", edited.replace("neu 1600 ", "neu 1600, "))?;
+    let refused = repo.commit(vec![hunk(&seen, 1)?])?.refused;
+    let why = "a.rs changed since it was shown. Nothing was committed; look at it again.";
+    assert_eq!(refused.as_deref(), Some(why));
+    repo.put("a.rs", &edited)?;
+    made(&repo.commit(vec![hunk(&seen, 1)?])?)?;
+    assert_eq!(repo.git(&["show", "HEAD:a.rs"])?, text(&long));
+    assert_eq!(repo.file("a.rs")?.lines(), [6, 2_991]);
+    Ok(())
+}
+
 /// Dies when one kind of change is taken wrongly: each is ticked whole and `git status` must then
 /// have nothing left, with the mode, the link and the bytes as they are on disk.
 #[test]

@@ -23,7 +23,7 @@ signed yet. What follows is the record as of 2026-11-16, before the import.
 | Area | Panes and features |
 |---|---|
 | The conversation | Chat with streamed answers, every turn open under a line that folds it, tool steps, an approval card with a queue ("1 of N"), Return to allow once, ⌘Return for Yi's narrowest standing yes; a composer with `@` files, attachments, model and effort; prompts typed mid-turn held and sent when the turn ends; Stop; full-screen Just chat; New chat on a chosen project (chip, ⌘O, or a dropped folder) |
-| The code | Files, Changes (a diff against the branch the agent's checkout came from, revert and comment per hunk, "Merge into main" as a local merge that is never pushed), a code viewer with rust-analyzer hover, definitions, references and errors, a debugger over LLDB or GDB |
+| The code | Files, Changes (a diff against the branch the agent's checkout came from, revert and comment per hunk, "Merge into main" as a local merge that is never pushed), a code viewer with rust-analyzer hover, definitions, references and errors, the host's debugger for Rust, C, C++, Python, JavaScript and TypeScript |
 | Running things | A real terminal per thread (shells survive a thread switch), the agent's commands in a read-only tab, a Browser pane on Chrome with pick mode and a design mode, a Report pane for pages the agent writes |
 | Watching the work | Agents, Trace, Logs, Findings (a view over what Yi records, with local triage) |
 | This Mac | Containers (Docker), Daemons (launchd), VMs, Assets and a remote screen behind one machines adapter; all read-only in tests |

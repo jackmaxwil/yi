@@ -38,6 +38,8 @@ pub enum RequestKind {
     Recap(SessionId),
     Watch(PaneId),
     Handoff,
+    /// Whether it asks how the debugger stands, or something of it.
+    Debug(SessionId, bool),
     Draft(DraftKind),
     /// The editor whose timeline it is, by its draft's id.
     History(u64),

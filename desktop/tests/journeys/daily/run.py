@@ -3,7 +3,8 @@
 
 Usage: run.py [NAME ...] (default: every tests/journeys/daily/fixtures/*.json). Each journey runs in
 target/journey/daily-<name>/ with its own HOME, socket and git project, on the offline
-faux/faux-1 model. A journey is `seed` (threads made over the wire before the app starts),
+faux/faux-1 model. A journey is `project` (files the project begins with, `{ROOT}` in one standing
+for the desktop folder; one that begins with #! may be run), `seed` (threads made over the wire before the app starts),
 `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
 run a command), and `runs`: one app launch each, after the files it `writes`, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
@@ -108,16 +109,20 @@ def idle(frame):
     return update.get("sessionUpdate") == "state_update" and update.get("state") == "idle"
 
 
-def project(work):
+def project(work, files={}):
     folder = work / "project"
     folder.mkdir()
     git = ["git", "-C", str(folder)]
     subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
     (folder / "README").write_text("seed\n")
+    for path, text in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text.replace("{ROOT}", str(ROOT)))
+        (folder / path).chmod(0o755 if text.startswith("#!") else 0o644)
     # In the repository: a commit made in the app finds no other name under this HOME.
     subprocess.run(git + ["config", "user.name", "journey"], check=True)
     subprocess.run(git + ["config", "user.email", "journey@example.invalid"], check=True)
-    subprocess.run(git + ["add", "README"], check=True)
+    subprocess.run(git + ["add", "README", *files], check=True)
     subprocess.run(git + ["commit", "-qm", "Seed"], check=True)
     return folder
 
@@ -217,7 +222,7 @@ def run(name):
         shutil.rmtree(work)
     home = work / "home"
     home.mkdir(parents=True)
-    folder = project(work)
+    folder = project(work, journey.get("project", {}))
     sock = home / "yi.sock"
     server = serve(work, home, sock, journey.get("serve", ["--confirm"]))
     problems = []

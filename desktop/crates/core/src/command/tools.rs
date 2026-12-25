@@ -14,13 +14,14 @@ pub mod lsp {
     pub const RESTART: CommandId = CommandId("lsp.restart");
 }
 
-/// The `dap` source's commands.
+/// What a person asks of the thread's debugger.
 pub mod debug {
     use crate::ids::CommandId;
 
     pub const LAUNCH: CommandId = CommandId("debug.launch");
     pub const ATTACH: CommandId = CommandId("debug.attach");
     pub const CONTINUE: CommandId = CommandId("debug.continue");
+    pub const PAUSE: CommandId = CommandId("debug.pause");
     pub const STEP_OVER: CommandId = CommandId("debug.step-over");
     pub const STEP_IN: CommandId = CommandId("debug.step-in");
     pub const STEP_OUT: CommandId = CommandId("debug.step-out");
@@ -29,8 +30,11 @@ pub mod debug {
     pub const BREAK: CommandId = CommandId("debug.break");
     pub const WATCH: CommandId = CommandId("debug.watch");
     pub const EVAL: CommandId = CommandId("debug.eval");
-    /// Fetches a `var:` row's children; aimed at its `variable` address.
+    /// Shows what a variable holds under it, or takes it away again; aimed at its row.
     pub const EXPAND: CommandId = CommandId("debug.expand");
+    pub const FOLD: CommandId = CommandId("debug.fold");
+    /// Moves every app to the frame or the thread of a row.
+    pub const STAND: CommandId = CommandId("debug.stand");
 }
 
 /// The `git` source's commands.

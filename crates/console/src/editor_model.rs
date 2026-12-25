@@ -17,6 +17,9 @@ pub struct RowsKey {
 }
 pub struct Editor {
     pub path: String,
+    /// `path` with its links followed, as the host names the file.
+    pub real: String,
+    pub debug: crate::app::FileMarks,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
     /// Its timeline, shown in place of the text while it is open.
@@ -58,6 +61,11 @@ impl Editor {
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
         Self {
             path: path.to_owned(),
+            real: std::fs::canonicalize(path).map_or_else(
+                |_| path.to_owned(),
+                |real| real.to_string_lossy().into_owned(),
+            ),
+            debug: Default::default(),
             text: Box::new(area(source)),
             draft: Draft::new(),
             past: None,
@@ -79,6 +87,11 @@ impl Editor {
         }
     }
 
+    /// Whether this is the file at `path`, by the name it was opened by or its real one.
+    pub fn is(&self, path: &str) -> bool {
+        self.path == path || self.real == path
+    }
+
     pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {
         let Editor {
             primes,
@@ -91,6 +104,8 @@ impl Editor {
         primes.seek(text.lines(), *scroll_top, fresh)
     }
 
+    /// The columns before the text: its number, the debugger's mark in a file that has one, and the
+    /// bar of a line that is not saved.
     pub fn gutter(&self) -> usize {
         self.text
             .lines()
@@ -99,5 +114,6 @@ impl Editor {
             .to_string()
             .len()
             .saturating_add(1)
+            .saturating_add(usize::from(!self.debug.is_empty()))
     }
 }

@@ -96,6 +96,8 @@ pub mod commit;
 pub mod compaction;
 pub mod compress;
 pub mod config;
+pub mod dap;
+pub mod debug;
 pub mod desktop;
 pub mod diff;
 pub mod draft;

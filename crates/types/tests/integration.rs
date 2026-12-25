@@ -9,6 +9,7 @@ mod client_spans;
 mod commit_picks;
 mod config_migrate;
 mod contract;
+mod debug;
 mod diff;
 mod discovered_reasoning;
 mod effort;

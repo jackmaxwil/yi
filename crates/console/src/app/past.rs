@@ -101,7 +101,10 @@ impl App {
             path,
             workdir,
             None,
-            super::editor::Show { quiet: false, gone },
+            super::editor::Show {
+                gone,
+                ..Default::default()
+            },
         ) {
             return self.note(&error);
         }
