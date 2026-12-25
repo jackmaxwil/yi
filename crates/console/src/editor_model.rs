@@ -34,6 +34,7 @@ pub struct Editor {
     /// 20,000 rows; checkpoints make a seek replay at most one stride.
     pub primes: Primes,
     pub last_cursor: (usize, usize),
+    pub(crate) code: crate::code::Code,
     pub workdir: String,
 }
 
@@ -58,6 +59,7 @@ impl Editor {
             drawn: None,
             primes: Primes::default(),
             last_cursor: (0, 0),
+            code: crate::code::Code::default(),
             workdir,
         }
     }

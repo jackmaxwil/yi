@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 
@@ -24,6 +26,10 @@ impl App {
     pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
         if let RequestKind::Draft(id) = kind {
             self.draft_answered(*id, reply);
+            return true;
+        }
+        if let RequestKind::Code(id, ticket) = kind {
+            self.code_answered(*id, ticket, reply, Instant::now());
             return true;
         }
         if let RequestKind::Rewrite(session, ask) = kind {
@@ -64,6 +70,9 @@ impl App {
         }
         if let RequestKind::Draft(id) = kind {
             return self.lose_draft(*id);
+        }
+        if let RequestKind::Code(id, ticket) = kind {
+            return self.code_lost(*id, ticket, Instant::now());
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

@@ -1,11 +1,29 @@
+use ratatui::crossterm::event::Event as CtEvent;
 use yi_tui::Command;
+use yi_tui::input::handle_terminal_event;
 
 use super::App;
 use crate::client::Outbound;
 use crate::layout::PaneId;
-use crate::model::{SessionId, SessionRow, SessionStatus};
+use crate::model::{PaneContent, SessionId, SessionRow, SessionStatus};
 
 impl App {
+    /// The screen's new size, for the chat of every pane.
+    pub(super) fn resized(&mut self, cols: u16, rows: u16) {
+        for pane in self.state.panes.values_mut() {
+            if let PaneContent::Session {
+                chat: Some(chat), ..
+            } = &mut pane.content
+            {
+                let resized = CtEvent::Resize(cols, rows);
+                handle_terminal_event(&mut chat.app, &chat.commands.0, resized);
+            }
+        }
+        self.avatars.forget();
+        self.pending_clear = true;
+        self.dirty = true;
+    }
+
     pub(crate) fn open_session_action(
         &mut self,
         outbound: &Outbound,

@@ -1,0 +1,194 @@
+//! `_yi/lsp` through the built binary and a scripted language server: two apps on one folder's
+//! file over the server's socket, one of them typing.
+use std::error::Error;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use yi_types::draft::hash;
+
+use crate::daemon::spawn_daemon;
+use crate::scratch::Scratch;
+use crate::serve_daemon::DaemonClient;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const FAKE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../lsp/tests/fixtures/fake/server.py"
+);
+const FILE: &str = "src/lib.rs";
+const TEXT: &str = "fn main() {\n    let 日本 = \"🦀\"; val\n}\n";
+
+struct App {
+    client: DaemonClient,
+    session: String,
+}
+
+impl App {
+    fn join(socket: &Path, root: &Path) -> Result<Self, Box<dyn Error>> {
+        let mut client = DaemonClient::connect(socket)?;
+        let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
+        client.request("hello", "initialize", hello)?;
+        let new = client.request("new", "session/new", json!({"cwd": root, "mcpServers": []}))?;
+        let session = new["result"]["sessionId"].as_str().ok_or("no session")?;
+        Ok(Self {
+            client,
+            session: session.to_owned(),
+        })
+    }
+
+    fn with(&self, ask: Value) -> Result<Value, Box<dyn Error>> {
+        let mut params = json!({"sessionId": self.session, "path": FILE});
+        let ask = ask.as_object().cloned().unwrap_or_default();
+        params.as_object_mut().ok_or("params")?.extend(ask);
+        Ok(params)
+    }
+
+    /// Asks until the server is up: it starts with the first question.
+    fn lang(&mut self, ask: Value) -> Result<Value, Box<dyn Error>> {
+        let params = self.with(ask)?;
+        loop {
+            let said = self.client.request("lang", "_yi/lsp", params.clone())?;
+            if said["result"]["state"] != "starting" {
+                return Ok(said["result"].clone());
+            }
+        }
+    }
+}
+
+pub(crate) fn folder(
+    dir: &Scratch,
+    script: Value,
+    trust: &str,
+) -> Result<std::path::PathBuf, Box<dyn Error>> {
+    dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(root.join(FILE), TEXT)?;
+    let at = dir.join("script.json");
+    std::fs::write(&at, script.to_string())?;
+    let mut config = json!({"lsp": {"servers": [{
+        "name": "fake", "language": "Rust", "id": "rust", "extensions": ["rs"],
+        "program": "python3", "args": [FAKE, at],
+    }]}});
+    if !trust.is_empty() {
+        config["lsp"]["trust"] = json!(trust);
+    }
+    std::fs::create_dir_all(dir.join("home/.yi"))?;
+    std::fs::write(dir.join("home/.yi/config.json"), config.to_string())?;
+    Ok(root)
+}
+
+/// Dies with an answer about the text on disk while an app shows a draft, a column counted in the
+/// protocol's units, a question that holds up the other app's, or a cancel that waits its turn.
+#[test]
+fn two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question() -> TestResult {
+    let dir = Scratch::new("yi-lsp-wire")?;
+    let root = folder(
+        &dir,
+        json!({
+            "initialize": [{"result": {"capabilities": {
+                "textDocumentSync": 1, "hoverProvider": true,
+                "completionProvider": {"triggerCharacters": ["."]},
+            }}}],
+            "textDocument/hover": [{"ignore": true}],
+            "textDocument/completion": [{"record": true, "result": [
+                {"label": "valet", "kind": 6, "detail": "i32", "textEdit": {
+                    "newText": "valet",
+                    "range": {"start": {"line": 1, "character": 19}, "end": {"line": 1, "character": 23}},
+                }},
+            ]}],
+        }),
+        "convenient",
+    )?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let (mut mac, mut phone) = (App::join(&socket, &root)?, App::join(&socket, &root)?);
+    let typed = TEXT.replace("val\n", "vale\n");
+    let held = hash(typed.as_bytes());
+    let place = TEXT.find("val\n").ok_or("the word")?;
+    let edit = mac.with(json!({
+        "do": "edit", "at": place, "cut": 3, "put": "vale",
+        "over": hash(TEXT.as_bytes()), "hash": held,
+    }))?;
+    mac.client.request("edit", "_yi/draft", edit)?;
+    let asked = json!({"operation": "completion", "line": 2, "col": 23, "over": held});
+    for app in [&mut mac, &mut phone] {
+        let said = app.lang(asked.clone())?;
+        assert_eq!(
+            (&said["state"], &said["hash"]),
+            (&json!("ready"), &json!(held)),
+            "{said}"
+        );
+        let item = &said["items"][0];
+        assert_eq!(
+            (&item["text"], &item["detail"]),
+            (&json!("valet"), &json!("i32"))
+        );
+        let put = &item["edits"][0]["at"];
+        // The crab is two of the protocol's units and one character.
+        assert_eq!(
+            (&put["line"], &put["col"], &put["endCol"]),
+            (&json!(2), &json!(19), &json!(23)),
+            "{said}"
+        );
+    }
+    let sent = std::fs::read_to_string(root.join(".fake.requests"))?;
+    let sent: Value = serde_json::from_str(sent.lines().next().ok_or("no request")?)?;
+    assert_eq!(
+        sent["params"]["position"],
+        json!({"line": 1, "character": 23})
+    );
+
+    // The other app's text never arrives here: an answer for it would be misplaced.
+    let other = phone
+        .lang(json!({"operation": "completion", "line": 2, "col": 23, "over": hash(b"else")}))?;
+    assert_eq!(other["state"], "stale", "{other}");
+
+    // The hover is never answered; a completion is, and the cancel ends the hover at once.
+    let hover = mac.with(json!({"operation": "hover", "line": 2, "col": 9, "ticket": "h"}))?;
+    mac.client.send("hover", "_yi/lsp", hover)?;
+    assert_eq!(mac.lang(asked)?["state"], "ready");
+    let cancel = mac.with(json!({"operation": "", "ticket": "h"}))?;
+    mac.client.send("cancel", "_yi/lsp_cancel", cancel)?;
+    let frames = mac.client.read_until(|frame| frame["id"] == "hover")?;
+    let ended = frames.last().ok_or("no answer")?;
+    assert_eq!(ended["result"]["state"], "cancelled", "{ended}");
+    Ok(())
+}
+
+/// Dies with the question about a folder asked again in every app, or with a yes that does not
+/// outlast the server, or one given before anybody was asked.
+#[test]
+fn one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer() -> TestResult {
+    let dir = Scratch::new("yi-lsp-trust")?;
+    dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    let trust = |app: &mut App, ask: Value| {
+        let params = app.with(ask)?;
+        let said = app.client.request("trust", "_yi/lsp", params)?;
+        Ok::<_, Box<dyn Error>>(said["result"]["trust"].clone())
+    };
+    {
+        let (daemon, socket) = spawn_daemon(&dir)?;
+        let _daemon = crate::reaped::Reaped(daemon);
+        let (mut mac, mut phone) = (App::join(&socket, &root)?, App::join(&socket, &root)?);
+        let seen = trust(&mut mac, json!({"operation": "servers"}))?;
+        assert_eq!(seen, "unasked");
+        let given = trust(&mut mac, json!({"operation": "trust", "trusted": true}))?;
+        assert_eq!(given, "trusted");
+        assert_eq!(
+            trust(&mut phone, json!({"operation": "servers"}))?,
+            "trusted"
+        );
+    }
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut later = App::join(&socket, &root)?;
+    assert_eq!(
+        trust(&mut later, json!({"operation": "servers"}))?,
+        "trusted"
+    );
+    Ok(())
+}

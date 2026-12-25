@@ -1,0 +1,475 @@
+//! Language help over the wire and by the keys: what each file shown asks its server, where the
+//! answers go, and what a person asks of the word at the cursor.
+
+use std::time::Instant;
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde_json::Value;
+use yi_types::acp_method::{AcpLspChanged, AcpLspResult, LspItem};
+use yi_types::lang::{Ask, Help, Sent, word};
+
+use super::{App, Outbound, RequestKind};
+use crate::code::{Asked, What, byte};
+use crate::draft::place;
+use crate::keys::Code;
+use crate::layout::PaneId;
+use crate::model::{Editor, Mode, PaneContent, SessionId};
+
+const OLDER: &str = "this Yi server is older and has no code help; restart it to get it";
+/// The JSON-RPC code of a method the host does not know.
+const UNKNOWN: i64 = -32601;
+
+impl Editor {
+    /// Tells help of the text and the cursor where either moved; gives back what it asks.
+    fn code_due(&mut self, now: u64) -> Option<(SessionId, Vec<Sent>)> {
+        let session = self.draft.session.clone()?;
+        let path = self.draft.place.clone()?;
+        let state = (self.rev, self.text.cursor());
+        let id = self.draft.id;
+        if self.code.told != Some(state) {
+            let text = self.words().to_owned();
+            let caret = byte(&text, state.1);
+            let code = &mut self.code;
+            let help = code.help.get_or_insert_with(|| {
+                Help::new(&path, &format!("console-{}-{id}", std::process::id()))
+            });
+            if code.told.is_none() {
+                help.look(&text, now);
+            }
+            help.typed(&text, caret, now);
+            (code.told, code.explained) = (Some(state), None);
+            code.place();
+        }
+        let help = self.code.help.as_mut()?;
+        if std::mem::take(&mut self.code.again) {
+            help.again(now);
+        }
+        (help.due(now) == Some(0)).then(|| (session.clone(), help.next(&session.0, now)))
+    }
+
+    /// Puts a text help made in place of what is shown, as one step to undo.
+    fn code_put(&mut self, (text, caret): (String, usize), now: Instant) {
+        self.show(&text);
+        let (row, col) = place(&text, caret);
+        self.jump(row, col);
+        self.touched(0, now);
+        self.hurry(now);
+    }
+
+    /// Makes `item`'s own edits here, or asks for them first.
+    fn code_fix(&mut self, item: &LspItem, ms: u64, now: Instant) {
+        let Some(help) = &mut self.code.help else {
+            return;
+        };
+        match &item.id {
+            Some(id) if item.edits.is_empty() => help.ask(Ask::Fix(id.clone()), 0, ms),
+            _ => {
+                if let Some(put) = help.with(&item.edits, help.caret()) {
+                    help.look(&put.0, ms);
+                    self.code_put(put, now);
+                }
+            }
+        }
+    }
+}
+
+impl App {
+    fn code_ms(&self, now: Instant) -> u64 {
+        let since = now.saturating_duration_since(self.code_from);
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Sends what the files on screen have to ask. Invariant: an answer is about the text on
+    /// screen, so the words the host has yet to hold go first.
+    pub(super) fn pump_code(&mut self, outbound: &Outbound, now: Instant) {
+        if !self.connected() {
+            return;
+        }
+        let ms = self.code_ms(now);
+        let mut asks = Vec::new();
+        for pane in self.state.panes.values_mut() {
+            let PaneContent::Editor(tabs) = &mut pane.content else {
+                continue;
+            };
+            if let Some((_, sent)) = tabs.code_due(ms) {
+                if tabs.owed() {
+                    tabs.hurry(now);
+                }
+                asks.extend(sent.into_iter().map(|sent| (tabs.draft.id, sent)));
+            }
+        }
+        if asks.is_empty() {
+            return;
+        }
+        self.send_drafts(outbound, now);
+        for (id, (method, params)) in asks {
+            let ticket = params.ticket.clone().unwrap_or_default();
+            let params = serde_json::to_value(params).unwrap_or_default();
+            let kind = RequestKind::Code(id, ticket.clone());
+            self.send_request(outbound, kind.clone(), method, params);
+            if !self.pending.values().any(|pending| pending.kind == kind) {
+                self.code_lost(id, &ticket, now);
+            }
+        }
+    }
+
+    pub(super) fn code_lost(&mut self, id: u64, ticket: &str, now: Instant) {
+        let ms = self.code_ms(now);
+        let help = self
+            .draft_editor(id)
+            .and_then(|editor| editor.code.help.as_mut());
+        if let Some(help) = help {
+            help.refused(ticket, None, false, ms);
+        }
+    }
+
+    pub(super) fn code_told(&mut self, session: &SessionId, notice: &AcpLspChanged, now: Instant) {
+        let ms = self.code_ms(now);
+        let editors = self.editors();
+        for editor in editors.filter(|editor| editor.draft.session.as_ref() == Some(session)) {
+            if let Some(help) = &mut editor.code.help {
+                help.told(notice.path.as_deref(), ms);
+            }
+        }
+    }
+
+    pub(super) fn code_answered(&mut self, id: u64, ticket: &str, reply: &Value, now: Instant) {
+        let ms = self.code_ms(now);
+        let Some(editor) = self.draft_editor(id) else {
+            return;
+        };
+        let Some(help) = &mut editor.code.help else {
+            return;
+        };
+        let waited = help.waiting();
+        let error = reply.pointer("/error/message").and_then(Value::as_str);
+        if let Some(why) = error {
+            let older = reply.pointer("/error/code").and_then(Value::as_i64) == Some(UNKNOWN);
+            let why = if older { OLDER } else { why };
+            help.refused(ticket, Some(why.to_owned()), older, ms);
+        } else {
+            let result = reply.get("result").cloned().unwrap_or_default();
+            match serde_json::from_value::<AcpLspResult>(result) {
+                Ok(result) => _ = help.answered(ticket, result, ms),
+                Err(why) => help.refused(ticket, Some(why.to_string()), false, ms),
+            }
+        }
+        let late = help.late(ms);
+        let edits = help.own_edits();
+        let put = edits.and_then(|edits| help.with(&edits, help.caret()));
+        if let Some(put) = &put {
+            help.look(&put.0, ms);
+        }
+        let answered = waited && !help.waiting();
+        let found = help.finding().filter(|_| answered);
+        let one = found.and_then(|found| match (&found.ask, found.items.as_slice()) {
+            (Ask::Definition, [one]) => Some(one.clone()),
+            _ => None,
+        });
+        let list = found.is_some() && one.is_none();
+        for put in late.into_iter().chain(put) {
+            editor.code_put(put, now);
+        }
+        editor.code.place();
+        self.dirty = true;
+        let here = self
+            .editor_mut()
+            .is_some_and(|editor| editor.draft.id == id);
+        if let Some(one) = one.filter(|_| here) {
+            self.code_close(id);
+            self.code_go(id, &one);
+        } else if list && here && matches!(self.state.mode, Mode::Normal) {
+            self.code_box(id, What::Found, String::new());
+        }
+    }
+
+    fn code_box(&mut self, editor: u64, what: What, words: String) {
+        self.state.mode = Mode::Code(Asked {
+            editor,
+            what,
+            words,
+            selected: 0,
+        });
+        self.dirty = true;
+    }
+
+    fn code_close(&mut self, id: u64) {
+        let editor = self.draft_editor(id);
+        if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+            help.close();
+        }
+        self.dirty = true;
+    }
+
+    /// Takes the person to `item`, the file in front with the keys.
+    fn code_go(&mut self, id: u64, item: &LspItem) {
+        let Some(at) = item.at else {
+            return;
+        };
+        let Some(editor) = self.draft_editor(id) else {
+            return;
+        };
+        let (session, workdir) = (editor.draft.session.clone(), editor.workdir.clone());
+        // One the person has open keeps the path it was opened by.
+        let place = Some(&item.path);
+        let open = self
+            .editors()
+            .find(|editor| editor.draft.place.as_ref() == place && editor.draft.session == session);
+        let open = open.map(|editor| editor.path.clone());
+        let path = open.or_else(|| {
+            let folder = self.folder_of(session.as_ref()?)?;
+            Some(folder.join(&item.path).to_string_lossy().into_owned())
+        });
+        let Some(path) = path else {
+            return;
+        };
+        let row = usize::try_from(at.line).unwrap_or(1);
+        if let Err(error) = self.show_file(&path, workdir, Some(row), false) {
+            return self.note(&error);
+        }
+        let col = usize::try_from(at.col).unwrap_or(1).saturating_sub(1);
+        if let Some(editor) = self.editor_mut() {
+            editor.jump(row.saturating_sub(1), col);
+        }
+    }
+
+    /// Asks `what` of the word at the cursor of the file in front.
+    pub(super) fn code_ask(&mut self, what: Code, now: Instant) {
+        let ms = self.code_ms(now);
+        self.dirty = true;
+        let Some(editor) = self.editor_mut() else {
+            return self.note("open a file first: code help is about the file you are in");
+        };
+        // Its help is told of the text and the cursor before it is asked about them.
+        if let Some((_, sent)) = editor.code_due(u64::MIN) {
+            debug_assert!(sent.is_empty());
+        }
+        let picked = editor.text.selection_range();
+        let changes = matches!(what, Code::Rename | Code::Fixes | Code::Format);
+        let why = editor
+            .draft
+            .why_not()
+            .filter(|_| changes)
+            .map(str::to_owned);
+        if let Some(why) = why {
+            return self.note(&format!("this file is read-only here: {why}"));
+        }
+        let id = editor.draft.id;
+        let Some(help) = editor.code.help.as_mut().filter(|help| help.ready()) else {
+            let help = editor.code.help.as_ref();
+            let why = help.and_then(Help::note).map(str::to_owned);
+            let why = why.unwrap_or_else(|| "code help is not ready for this file yet".to_owned());
+            return self.note(&why);
+        };
+        let named = word(help.text(), help.caret());
+        let name = help
+            .text()
+            .get(named.clone())
+            .unwrap_or_default()
+            .to_owned();
+        let (at, caret) = (named.start, help.caret());
+        let ask = match what {
+            Code::Complete => Ask::Complete(None),
+            Code::Explain => Ask::Hover,
+            Code::Definition => Ask::Definition,
+            Code::References => Ask::References,
+            Code::Fixes => Ask::Fixes,
+            Code::Outline => Ask::Outline,
+            Code::Trust(yes) => Ask::Trust(yes),
+            Code::Format => {
+                let picked = picked.filter(|(from, to)| from != to);
+                let ends =
+                    picked.map(|(from, to)| (byte(help.text(), from), byte(help.text(), to)));
+                let start = ends.map_or(0, |(from, _)| from);
+                return help.ask(Ask::Format(ends.map(|(_, to)| to)), start, ms);
+            }
+            Code::Rename if name.is_empty() => {
+                return self.note("put the cursor on a name to rename it");
+            }
+            Code::Rename => return self.code_box(id, What::Rename(at), name),
+            Code::Symbols => {
+                help.close();
+                return self.code_box(id, What::Symbols, String::new());
+            }
+        };
+        let at = match ask {
+            Ask::Complete(_) | Ask::Fixes => caret,
+            _ => at,
+        };
+        editor.code.explained = (what == Code::Explain).then_some(at);
+        if let Some(help) = &mut editor.code.help {
+            help.ask(ask, at, ms);
+        }
+    }
+
+    /// Whether Tab puts a completion in, which one that was chosen does.
+    pub(super) fn code_takes_tab(&self) -> bool {
+        let pane = self.state.focused_pane();
+        pane.is_some_and(|pane| match &pane.content {
+            PaneContent::Editor(tabs) => {
+                let offer = tabs.code.offer();
+                offer.is_some_and(|offer| offer.chosen.is_some())
+            }
+            _ => false,
+        })
+    }
+
+    /// The keys help takes before the text does. Invariant: Enter and Tab are the text's until a
+    /// completion was chosen, and a clash's bar comes before both.
+    pub(super) fn code_key(&mut self, key: &KeyEvent, now: Instant) -> bool {
+        let ms = self.code_ms(now);
+        if key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL {
+            self.code_ask(Code::Complete, now);
+            return true;
+        }
+        let Some(editor) = self.editor_mut() else {
+            return false;
+        };
+        if editor.draft.clash().is_some() {
+            return false;
+        }
+        let explained = editor.code.explained.take().is_some();
+        let Some(help) = &mut editor.code.help else {
+            return false;
+        };
+        if key.code == KeyCode::Esc {
+            return help.close() | explained;
+        }
+        let Some(offer) = help.offer().filter(|_| key.modifiers.is_empty()) else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Down => help.choose(false, ms),
+            KeyCode::Up => help.choose(true, ms),
+            KeyCode::Enter | KeyCode::Tab if offer.chosen.is_some() => self.code_take(None),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Puts the chosen completion in, or the one on `row`.
+    pub(crate) fn code_take(&mut self, row: Option<usize>) {
+        let now = Instant::now();
+        let ms = self.code_ms(now);
+        self.dirty = true;
+        let Some(editor) = self.editor_mut() else {
+            return;
+        };
+        let Some(help) = &mut editor.code.help else {
+            return;
+        };
+        if let Some(row) = row {
+            help.choose_row(row, ms);
+        }
+        if let Some(put) = help.accept(ms) {
+            editor.code_put(put, now);
+        }
+    }
+
+    /// A right press puts the cursor under it, so the menu's rows are about that word.
+    pub(super) fn code_point(&mut self, pane: PaneId, x: u16, y: u16) {
+        if let Some((row, col)) = self.editor_cell(pane, x, y)
+            && let Some(tabs) = self.tabs_of(pane)
+            && tabs.text.selection_range().is_none()
+        {
+            tabs.jump(row, col);
+        }
+    }
+
+    /// The words in the box changed: a symbol is looked for as its name is typed.
+    pub(super) fn code_words(&mut self) {
+        let ms = self.code_ms(Instant::now());
+        self.dirty = true;
+        let Mode::Code(asked) = &mut self.state.mode else {
+            return;
+        };
+        asked.selected = 0;
+        if asked.what != What::Symbols {
+            return;
+        }
+        let (id, words) = (asked.editor, asked.words.clone());
+        let editor = self.draft_editor(id);
+        if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+            help.ask(Ask::Symbols(words), 0, ms);
+        }
+    }
+
+    pub(super) fn code_box_key(&mut self, key: &KeyEvent) {
+        self.dirty = true;
+        let Mode::Code(asked) = &mut self.state.mode else {
+            return;
+        };
+        let typed = asked.what != What::Found;
+        let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        match key.code {
+            KeyCode::Esc => {
+                let id = asked.editor;
+                self.state.mode = Mode::Normal;
+                self.code_close(id);
+            }
+            KeyCode::Up => asked.selected = asked.selected.saturating_sub(1),
+            KeyCode::Down => {
+                let (id, next) = (asked.editor, asked.selected.saturating_add(1));
+                let found = self.code_help(id).and_then(Help::finding);
+                let last = found.map_or(0, |found| found.items.len().saturating_sub(1));
+                if let Mode::Code(asked) = &mut self.state.mode {
+                    asked.selected = next.min(last);
+                }
+            }
+            KeyCode::Enter => self.code_pick(),
+            KeyCode::Backspace if typed => {
+                asked.words.pop();
+                self.code_words();
+            }
+            KeyCode::Char('u') if typed && key.modifiers == KeyModifiers::CONTROL => {
+                asked.words.clear();
+                self.code_words();
+            }
+            KeyCode::Char(c) if typed && plain => {
+                asked.words.push(c);
+                self.code_words();
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter in the box: renames, goes to the row, or makes its fix.
+    fn code_pick(&mut self) {
+        let now = Instant::now();
+        let ms = self.code_ms(now);
+        let Mode::Code(asked) = &self.state.mode else {
+            return;
+        };
+        let asked = asked.clone();
+        let id = asked.editor;
+        if let What::Rename(at) = asked.what {
+            let name = asked.words.trim().to_owned();
+            if name.is_empty() {
+                return;
+            }
+            self.state.mode = Mode::Normal;
+            let editor = self.draft_editor(id);
+            if let Some(help) = editor.and_then(|editor| editor.code.help.as_mut()) {
+                help.ask(Ask::Rename(name), at, ms);
+            }
+            return;
+        }
+        let found = self.code_help(id).and_then(Help::finding);
+        let item = found.and_then(|found| {
+            let item = found.items.get(asked.selected)?.clone();
+            Some((found.ask == Ask::Fixes, item))
+        });
+        let Some((fixes, item)) = item else {
+            return;
+        };
+        self.state.mode = Mode::Normal;
+        self.code_close(id);
+        if fixes {
+            if let Some(editor) = self.draft_editor(id) {
+                editor.code_fix(&item, ms, now);
+            }
+        } else {
+            self.code_go(id, &item);
+        }
+    }
+}

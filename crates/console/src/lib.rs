@@ -9,6 +9,7 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+mod code;
 mod draft;
 mod editor_model;
 mod editor_view;

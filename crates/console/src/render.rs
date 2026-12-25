@@ -651,7 +651,14 @@ pub fn render(app: &mut App, frame: &mut Frame<'_>, view: &mut ViewState, theme:
             }
             None
         }
-        Mode::Normal | Mode::Prefix => None,
+        Mode::Code(asked) => crate::code::asked(app, asked, frame, view, theme),
+        Mode::Normal | Mode::Prefix => {
+            let hung = crate::code::hung(app, frame.buffer_mut(), view, theme);
+            if let Some(hits) = app.hits.as_mut() {
+                hits.overlays.extend(hung);
+            }
+            None
+        }
     };
     if let (Some(popup), Some(hits)) = (popup, app.hits.as_mut()) {
         hits.overlays = vec![popup];

@@ -37,4 +37,6 @@ pub enum RequestKind {
     Handoff,
     /// The editor, by its draft's id: its tab may have moved since the ask.
     Draft(u64),
+    /// Language help for that editor, by the question's ticket.
+    Code(u64, String),
 }

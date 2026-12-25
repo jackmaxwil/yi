@@ -59,6 +59,8 @@ pub struct Draft {
     kept_at: Option<Instant>,
     pub(crate) turn: u64,
     pub(crate) said: String,
+    /// The texts, by hash, between a cut and what took its place: undo never stops at one.
+    halves: Vec<String>,
 }
 
 impl Draft {
@@ -89,6 +91,7 @@ impl Draft {
             kept_at: None,
             turn: 0,
             said: String::new(),
+            halves: Vec::new(),
         }
     }
 
@@ -206,6 +209,12 @@ impl Editor {
         }
         draft.view_seen = Some(self.rev);
         draft.turn = draft.turn.wrapping_add(1);
+    }
+
+    /// The typed text whole, as the host is told it.
+    pub(crate) fn words(&mut self) -> &str {
+        self.sync();
+        &self.draft.now
     }
 
     /// Reads the typed text once per change, as nothing else here may join it.
@@ -384,8 +393,28 @@ impl Editor {
         Some(patch(&self.path, theirs, &self.text.lines().join("\n")))
     }
 
+    fn held(&self) -> String {
+        yi_types::draft::hash(self.text.lines().join("\n").as_bytes())
+    }
+
+    /// Takes back the last change, or makes it again.
+    pub(crate) fn step(&mut self, back: bool) -> bool {
+        let mut moved = false;
+        loop {
+            let went = match back {
+                true => self.text.undo(),
+                false => self.text.redo(),
+            };
+            moved |= went;
+            let halves = &self.draft.halves;
+            if !went || halves.is_empty() || !halves.contains(&self.held()) {
+                return moved;
+            }
+        }
+    }
+
     /// Puts `text` in place of what is shown as one more edit, so undo still reaches past it.
-    fn show(&mut self, text: &str) {
+    pub(crate) fn show(&mut self, text: &str) {
         let now = self.text.lines().join("\n");
         let Splice { at, cut, put } = Splice::between(&now, text);
         let end = at.saturating_add(cut);
@@ -418,6 +447,8 @@ impl Editor {
                 if cut > 0 {
                     self.text.start_selection();
                     self.text.move_cursor(to);
+                    self.text.insert_str("");
+                    self.draft.halves.push(self.held());
                 }
                 self.text.insert_str(&put);
                 self.text.cancel_selection();
@@ -441,7 +472,7 @@ impl Editor {
 }
 
 /// The row and column, in characters, of byte `at` of `text`.
-fn place(text: &str, at: usize) -> (usize, usize) {
+pub(crate) fn place(text: &str, at: usize) -> (usize, usize) {
     let head = text.get(..at).unwrap_or(text);
     let col = head.chars().rev().take_while(|c| *c != '\n').count();
     (head.matches('\n').count(), col)

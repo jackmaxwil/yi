@@ -153,7 +153,9 @@ impl App {
         multi: bool,
     ) -> bool {
         match action {
-            Action::ToggleZone => on_chat && self.tab_stays_in_chat(),
+            Action::ToggleZone => (on_chat && self.tab_stays_in_chat()) || self.code_takes_tab(),
+            // The composer has its own ⌥ keys; code help is asked of a file.
+            Action::Code(_) => on_chat,
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
@@ -332,6 +334,7 @@ impl App {
                 }
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Code(notice) => self.code_told(id, &notice, std::time::Instant::now()),
             Decoded::Replaced => {
                 self.look_session(id);
                 let pane = self

@@ -62,6 +62,10 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
+        let code = match &target {
+            Target::Pane(pane) => self.tabs_of(*pane).and_then(|tabs| tabs.code.offers()),
+            _ => None,
+        };
         let tab = self.state.tab();
         let facts = Facts {
             cmd: self.cmd_hints,
@@ -70,6 +74,7 @@ impl App {
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
+            code,
         };
         self.state.mode = Mode::Menu(Menu::new(target, at, &facts));
         self.dirty = true;
@@ -106,6 +111,9 @@ impl App {
 
     pub(super) fn right_click(&mut self, x: u16, y: u16) {
         if let Some(target) = self.target_at(x, y) {
+            if let Target::Pane(pane) = &target {
+                self.code_point(*pane, x, y);
+            }
             self.open_menu(target, (x, y));
         }
     }
@@ -561,6 +569,7 @@ mod tests {
             last_pane: false,
             zoomed: false,
             pinned: false,
+            code: None,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));
         app.activate(&outbound);

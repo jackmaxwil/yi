@@ -14,6 +14,7 @@ mod daemon;
 mod gateway;
 #[path = "../../types/tests/support/loopback.rs"]
 mod loopback;
+mod lsp_wire;
 #[path = "support/prompt_slots.rs"]
 mod prompt_slots_support;
 #[path = "support/pty.rs"]
@@ -52,6 +53,7 @@ mod browser;
 mod catalog_live;
 mod cli_surfaces;
 mod config_shadow;
+mod console_code;
 mod console_drive;
 mod console_editor;
 mod container_root;

@@ -9,7 +9,7 @@ use yi_tui::colors::Theme;
 use yi_tui::transcript::Said;
 use yi_types::entry::Entry;
 
-use crate::keys::{Action, chord_for};
+use crate::keys::{Action, Code, chord_for};
 use crate::layout::PaneId;
 
 pub enum Target {
@@ -88,21 +88,28 @@ pub struct Facts {
     pub last_pane: bool,
     pub zoomed: bool,
     pub pinned: bool,
+    /// A language server helps with the file in the pane, and whether the folder is asked about.
+    pub code: Option<bool>,
 }
 
 pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     let act = |label, action| item(label, Verb::Act(action), chord_for(action, facts.cmd));
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
-        Target::Pane(_) => vec![
-            Item {
-                blocked: facts.last_pane.then_some("last pane"),
-                ..act("Close pane", Action::ClosePane)
-            },
-            act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
-            act("Split right", Action::SplitRight),
-            act("Split down", Action::SplitDown),
-        ],
+        Target::Pane(_) => {
+            let code = facts.code.map(|asks| code_items(asks, facts.cmd));
+            let mut rows = code.unwrap_or_default();
+            rows.extend([
+                Item {
+                    blocked: facts.last_pane.then_some("last pane"),
+                    ..act("Close pane", Action::ClosePane)
+                },
+                act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
+                act("Split right", Action::SplitRight),
+                act("Split down", Action::SplitDown),
+            ]);
+            rows
+        }
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
@@ -118,6 +125,29 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
             ),
         ],
     }
+}
+
+fn code_items(asks: bool, cmd: bool) -> Vec<Item> {
+    let act = |(label, ask)| {
+        let action = Action::Code(ask);
+        item(label, Verb::Act(action), chord_for(action, cmd))
+    };
+    let trust = [
+        ("Run this folder's code for more help", Code::Trust(true)),
+        ("Keep this folder's code off", Code::Trust(false)),
+    ];
+    let help = [
+        ("Show what it is", Code::Explain),
+        ("Go to definition", Code::Definition),
+        ("Find references", Code::References),
+        ("Rename…", Code::Rename),
+        ("Quick fix…", Code::Fixes),
+        ("Outline", Code::Outline),
+        ("Go to symbol…", Code::Symbols),
+        ("Format", Code::Format),
+    ];
+    let trust = trust.into_iter().filter(|_| asks);
+    trust.chain(help).map(act).collect()
 }
 
 fn parent(label: &str, children: Vec<Item>) -> Item {
@@ -351,6 +381,7 @@ mod tests {
             last_pane: false,
             zoomed: false,
             pinned: false,
+            code: None,
         }
     }
 

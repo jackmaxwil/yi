@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use yi_tui::colors::Theme;
 use yi_tui::markdown::{cell_width, expand_tabs_at as expand};
+use yi_types::lang::Help;
 
 use crate::model::Editor;
 use yi_tui::diffview::{self, DiffBudget};
@@ -321,7 +322,11 @@ pub(crate) fn widest(editor: &mut Editor) -> usize {
 }
 
 pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
-    let editor = &tabs.shown;
+    cell(&tabs.shown, area, tabs.shown.text.cursor())
+}
+
+/// Where the character at a row and column is drawn; none where it is scrolled away.
+pub(crate) fn cell(editor: &Editor, area: Rect, at: (usize, usize)) -> Option<(u16, u16)> {
     if editor.draft.compare.is_some() {
         return None;
     }
@@ -329,7 +334,7 @@ pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
         x: area.x,
         ..editor.room
     };
-    let (row, col) = editor.text.cursor();
+    let (row, col) = at;
     let line = editor.text.lines().get(row)?;
     // Incident: an emoji with VS16 draws two cells where its chars sum to one; take the drawn
     // prefix's width, as the buffer does.
@@ -521,6 +526,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
     }
     let width = usize::from(area.width);
     let mut rows = vec![Line::styled("─".repeat(width), theme.dim_style())];
+    rows.extend(editor.code.lines(editor.text.cursor().0, width, theme));
     if let Some((pattern, at)) = &editor.found {
         rows.push(Line::from(vec![
             Span::styled("find ", theme.muted_style()),
@@ -529,9 +535,14 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
         ]));
     }
     let edits = editor.draft.why_not().is_none();
+    let helped = editor.code.help.as_ref().is_some_and(Help::ready);
     let keys: Vec<(&str, &str)> = crate::keys::EDITOR
         .iter()
-        .filter(|(_, _, what)| edits || *what == "find")
+        .filter(|(_, _, what)| match *what {
+            "code help" => helped,
+            "find" => true,
+            _ => edits,
+        })
         .map(|(with, without, what)| (if cmd { *with } else { *without }, *what))
         .collect();
     rows.extend(hints(&keys, width, theme));

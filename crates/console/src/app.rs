@@ -9,7 +9,6 @@ use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifier
 use ratatui::layout::Direction;
 use serde_json::{Value, json};
 use yi_tui::colors::Theme;
-use yi_tui::input::handle_terminal_event;
 use yi_tui::{Reply, UiEvent};
 use yi_types::entry::Entry;
 
@@ -68,6 +67,8 @@ pub struct App {
     pub(crate) version: String,
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
+    /// When language help counts its milliseconds from.
+    code_from: Instant,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -138,6 +139,7 @@ impl App {
             version: String::new(),
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
+            code_from: Instant::now(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -262,6 +264,7 @@ impl App {
         self.close_idle_notebooks(now);
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
+        self.pump_code(outbound, now);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -483,7 +486,8 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
-            | RequestKind::Draft(_) => {}
+            | RequestKind::Draft(_)
+            | RequestKind::Code(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -755,6 +759,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
+            Action::Code(ask) => self.code_ask(ask, Instant::now()),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -825,38 +830,9 @@ impl App {
                 }
                 self.handle_key(outbound, key);
             }
-            CtEvent::Resize(cols, rows) => {
-                for pane in self.state.panes.values_mut() {
-                    if let PaneContent::Session {
-                        chat: Some(chat), ..
-                    } = &mut pane.content
-                    {
-                        handle_terminal_event(
-                            &mut chat.app,
-                            &chat.commands.0,
-                            CtEvent::Resize(cols, rows),
-                        );
-                    }
-                }
-                self.avatars.forget();
-                self.pending_clear = true;
-                self.dirty = true;
-            }
+            CtEvent::Resize(cols, rows) => self.resized(cols, rows),
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) || self.editor_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
             _ => {}
         }
     }
@@ -868,6 +844,7 @@ impl App {
         match self.state.mode {
             Mode::Navigator { .. } => return self.handle_navigator_key(outbound, key),
             Mode::Menu(_) => return self.menu_key(outbound, key),
+            Mode::Code(_) => return self.code_box_key(&key),
             Mode::Normal if self.keys_held() => return self.held_key(outbound, key),
             Mode::Normal | Mode::Prefix => {}
         }
@@ -970,6 +947,7 @@ mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+mod code;
 mod diffs;
 mod draft;
 mod editor;

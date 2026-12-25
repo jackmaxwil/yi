@@ -226,6 +226,7 @@ pub struct Config {
 
 pub enum Decoded {
     Draft(yi_types::draft::AcpDraftChanged),
+    Code(yi_types::acp_method::AcpLspChanged),
     Event {
         seq: EventSeq,
         child: Option<String>,
@@ -407,6 +408,11 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
         yi_types::draft::DRAFT_CHANGED => {
             serde_json::from_value(Value::Object(fields.into_iter().collect()))
                 .map(Decoded::Draft)
+                .map_err(|_| Malformed)
+        }
+        yi_types::acp_method::LSP_CHANGED => {
+            serde_json::from_value(Value::Object(fields.into_iter().collect()))
+                .map(Decoded::Code)
                 .map_err(|_| Malformed)
         }
         "_yi/subagent_update" => {
