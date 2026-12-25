@@ -588,5 +588,12 @@ mod tests {
                 "{rows:#?}"
             );
         }
+        // Slid under a long line, the margin stays.
+        tabs.scroll_left = 3;
+        let (_, rows, _) = crate::editor_view::view(&mut tabs, area, &theme, false);
+        let slid = rows
+            .iter()
+            .any(|row| row.to_string().starts_with("1●▎fore"));
+        assert!(slid, "{rows:#?}");
     }
 }

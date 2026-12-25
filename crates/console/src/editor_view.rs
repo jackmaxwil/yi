@@ -634,7 +634,7 @@ pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<
             }
             (None, None) => spans.push(Span::styled(expand(line, 0), base)),
         }
-        let content = spans.split_off(2);
+        let content = spans.split_off(3);
         spans.extend(crop(content, editor.scroll_left));
         let mut line = Line::from(spans);
         if editor.debug.stopped == Some(at) {

@@ -334,7 +334,7 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
 /// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
 #[cfg(unix)]
-fn descendants(root: u32) -> Result<Vec<u32>, String> {
+pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
     let table = process_table()?;
     let mut found = Vec::new();
     let mut frontier = vec![root];
