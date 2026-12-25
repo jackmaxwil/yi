@@ -242,6 +242,15 @@ impl App {
     }
 }
 
+/// The review's keys. A git too old to bring main in is not offered it: its own row says what `b`
+/// does then.
+pub(crate) fn review_keys(bring: Option<&Bring>) -> String {
+    let old = bring.and_then(|bring| bring.stands.as_ref());
+    let old = old.is_some_and(|stands| stands.old_git);
+    let bring = if old { "" } else { "b bring main in · " };
+    format!("s scope · ↑/↓ file · w why each hunk · {bring}l land under the session's title")
+}
+
 /// The review's rows about bringing main in.
 pub(crate) fn bring_rows(bring: &Bring) -> Vec<String> {
     let Some(stands) = &bring.stands else {

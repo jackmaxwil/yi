@@ -586,33 +586,94 @@ pub(crate) fn brings(repo: &Repo) -> Result<bool, Box<dyn Error>> {
     if (major, minor) >= (2, 38) {
         return Ok(true);
     }
+    if std::fs::read(crate::support::real_git()?)?.starts_with(b"#!") {
+        return Err("another test's git is on PATH: run these with nextest".into());
+    }
+    refused_for_age(repo, &format!("{major}.{minor}"))?;
+    Ok(false)
+}
+
+fn too_old(has: &str) -> String {
+    format!(
+        "Bringing main into this chat needs git 2.38 or newer, and the computer Yi runs on has {has}. Update git there, or ask the agent to merge main into this chat."
+    )
+}
+
+fn refused_for_age(repo: &Repo, has: &str) -> TestResult {
     let before = git(&repo.lane, &["status", "--porcelain=v2", "--branch"])?;
     for ask in [BringAsk::Look, BringAsk::Start] {
         let told = repo.bring(ask)?;
         assert!(told.old_git && !told.active, "{told:?}");
-        assert_eq!(
-            told.refused,
-            Some(format!(
-                "Bringing main into this chat needs git 2.38 or newer, and the computer Yi runs on has {major}.{minor}. Update git there, or ask the agent to merge main into this chat."
-            ))
-        );
+        assert_eq!(told.refused, Some(too_old(has)));
     }
     assert_eq!(
         git(&repo.lane, &["status", "--porcelain=v2", "--branch"])?,
         before
     );
-    Ok(false)
+    Ok(())
+}
+
+/// Runs the test `name` again in a process of its own, whose git is 2.34 while a file `old` stands
+/// beside it. That process gets the folder of both; no other test's git changes.
+fn on_an_old_git(name: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    if let Some(dir) = std::env::var_os("OLD_GIT_TEST") {
+        return Ok(Some(dir.into()));
+    }
+    let dir = Scratch::new("yi-old-git")?;
+    let script = format!(
+        "[ -e '{}/old' ] && case \"$*\" in *--version) echo 'git version 2.34.1'; exit 0;; *--write-tree*) echo 'usage: git merge-tree <base-tree> <branch1> <branch2>' >&2; exit 129;; *ls-tree*--format*) exit 129;; esac",
+        dir.display()
+    );
+    let path = crate::support::stand_in_git(&dir, &script)?;
+    let again = yi_tools::command(std::env::current_exe()?)
+        .args(["--exact", name, "--nocapture"])
+        .env("PATH", path)
+        .env("OLD_GIT_TEST", &*dir)
+        .output()?;
+    let said = [again.stdout, again.stderr].map(|out| String::from_utf8_lossy(&out).into_owned());
+    assert!(
+        again.status.success() && said[0].contains("1 passed"),
+        "{said:?}"
+    );
+    Ok(None)
 }
 
 /// Dies with an old git said to be something else, or not until main is asked for.
 #[test]
 fn an_old_git_is_named_before_a_press_and_after_it() -> TestResult {
+    let Some(dir) = on_an_old_git("settle::an_old_git_is_named_before_a_press_and_after_it")?
+    else {
+        return Ok(());
+    };
+    std::fs::write(dir.join("old"), "")?;
+    refused_for_age(&Repo::new()?, "2.34")
+}
+
+/// Dies with git's own usage text shown, or an answer lost, where the git under a merge being
+/// settled is an old one by the time the chat has a new commit.
+#[test]
+fn a_git_that_is_old_by_the_finish_is_named_and_the_answers_stay() -> TestResult {
     let repo = Repo::new()?;
-    crate::support::shim_git(
-        &repo.home.join("shim"),
-        "case \"$*\" in *--version) echo 'git version 2.34.1'; exit 0;; *--write-tree*) echo 'usage: git merge-tree <base-tree> <branch1> <branch2>' >&2; exit 129;; esac",
-    )?;
-    assert!(!brings(&repo)?);
+    if std::env::var_os("OLD_GIT_TEST").is_none() && !brings(&repo)? {
+        return Ok(());
+    }
+    let name = "settle::a_git_that_is_old_by_the_finish_is_named_and_the_answers_stay";
+    let Some(dir) = on_an_old_git(name)? else {
+        return Ok(());
+    };
+    repo.bring(BringAsk::Start)?;
+    repo.all(FILE, &Side::Theirs)?;
+    std::fs::write(repo.lane.join("new.txt"), "new\n")?;
+    repo.commit(&repo.lane, "The chat goes on")?;
+    std::fs::write(dir.join("old"), "")?;
+    for ask in [BringAsk::Start, BringAsk::Finish] {
+        assert_eq!(repo.bring(ask).err(), Some(too_old("2.34")));
+    }
+    std::fs::remove_file(dir.join("old"))?;
+    repo.bring(BringAsk::Start)?;
+    let done = repo.bring(BringAsk::Finish)?;
+    let said = done.said.unwrap_or_default();
+    assert_eq!(said, "main is in this chat now, 1 file settled.");
     Ok(())
 }
 
