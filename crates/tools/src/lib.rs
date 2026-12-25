@@ -55,10 +55,10 @@ pub use process::{
 pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
-    PutBack, Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, host_writes,
-    kernel_cell_note, nested_sandbox_note, put_back_words, read_walk_row, refusal_rows, reseal,
-    restore_sealed, restored_since, sandbox_refusal, set_wrapper, verify_seal, walk_row,
-    writes_sealed,
+    HOST_NOTES, PutBack, Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note,
+    host_adds, host_changes, host_writes, kernel_cell_note, nested_sandbox_note, put_back_words,
+    read_walk_row, refusal_rows, reseal, restore_sealed, restored_since, sandbox_refusal,
+    set_wrapper, verify_seal, walk_row, writes_sealed,
 };
 pub use spawn::{FirstUse, Spawn, SpawnFn, SpawnRefused, forget_first_use, register_first_use};
 pub use spill::private_dir;

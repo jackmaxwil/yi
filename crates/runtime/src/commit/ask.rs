@@ -171,11 +171,7 @@ pub(super) fn git(
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
-pub(super) fn asking(
-    cwd: &Path,
-    index: Option<&Path>,
-    args: &[impl AsRef<OsStr>],
-) -> Result<Command, String> {
+fn asking(cwd: &Path, index: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Result<Command, String> {
     let mut command = crate::lane::hostgit::host_git(cwd)?;
     command.args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.

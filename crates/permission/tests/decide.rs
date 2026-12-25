@@ -856,3 +856,42 @@ fn network_policy_and_auto_public_rules_match_the_design() -> TestResult {
     }
     Ok(())
 }
+
+/// Dies with a tool of the model's let near what a Yi notes of its own writes to git's settings:
+/// a line put there would have every other Yi take a planted config for Yi's own. Yolo, which walls
+/// off nothing, writes git's settings themselves.
+#[test]
+fn what_yi_notes_of_its_own_writes_is_out_of_every_tools_reach() {
+    let (context, session) = (context(), SessionRules::new());
+    let targets = [PathBuf::from("/home/user/.yi/seals/0f3e")];
+    let write = ToolCall {
+        tool_name: "write",
+        reads_only: false,
+        canonical: "write-canonical",
+        display: "write file",
+        ..read_call(&targets)
+    };
+    let remove = bash_call("rm -r ~/.yi/seals", "c1");
+    let modes = [
+        PermissionMode::Ask,
+        PermissionMode::Auto,
+        PermissionMode::NoClip,
+    ];
+    for (mode, call) in modes
+        .iter()
+        .flat_map(|mode| [(mode, &write), (mode, &remove)])
+    {
+        let decision = decide(call, *mode, &[], &session, &[], &context);
+        assert!(
+            matches!(decision, Decision::Deny { .. }),
+            "{mode:?} {}: {decision:?}",
+            call.display
+        );
+    }
+    for command in ["cat ~/.yi/seals/0f3e", "echo x > ~/.yi/seals/0f3e"] {
+        assert!(
+            command_reads_credentials(command, &context).is_some(),
+            "{command}"
+        );
+    }
+}

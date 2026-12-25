@@ -1,12 +1,12 @@
-//! Two writers of one repository at once: a Save as a piece goes back, a commit as its branch is
-//! merged, a commit whose Yi was killed.
+//! Two writers of one repository at once: another Yi with a seal of its own, a Save as a piece goes
+//! back, a commit as its branch is merged, a commit whose Yi was killed.
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
-use yi_runtime::commit::{begin, changes, commit, put_back, running};
+use yi_runtime::commit::{begin, changes, commit, push, put_back, running};
 use yi_runtime::draft::answer as draft;
-use yi_types::commit::{CommitParams, CommitPiece, CommitResult, Doing};
+use yi_types::commit::{CommitParams, CommitPiece, CommitResult, Doing, PushParams};
 use yi_types::draft::{DraftAsk, Splice, hash};
 use yi_types::lane::MergeParams;
 
@@ -55,6 +55,97 @@ fn another(test: &str, what: &str, repo: &Repo) -> Result<Child, Box<dyn Error>>
         .env(AGAIN, format!("{what}:{}", here(repo)?.display()))
         .env("HOME", &repo.home);
     Ok(other.spawn()?)
+}
+
+fn seal_both(here: &Path) {
+    let home = here.join("home");
+    for at in ["project", "lane"] {
+        yi_tools::Sandbox::for_workspace(&here.join(at), &home, None).seal_git_files();
+    }
+}
+
+/// Dies when one of two Yis on a repository takes the other's push of a new branch, the worktree it
+/// makes or the branch it drops for a stranger's change: it then refused every look, commit and
+/// merge, put the settings back, and the other did the same to it, without end.
+#[test]
+fn two_yis_on_one_repository_leave_each_others_settings_alone() -> TestResult {
+    if let Some(here) = again("other") {
+        return the_other_yi(&here);
+    }
+    let write = |name: &'static str| move |at: &Path| put(at, name, TEN);
+    let repo = Repo::of(write("f"), write("m"), write("n"))?;
+    let far = repo.home.join("far.git");
+    let far = far.to_str().ok_or("a path that is not text")?;
+    git(&repo.home, &["init", "-q", "--bare", far])?;
+    git(&repo.project, &["remote", "add", "origin", far])?;
+    git(&repo.project, &["push", "-q", "origin", "main"])?;
+    git(&repo.project, &["remote", "set-head", "origin", "main"])?;
+    seal_both(here(&repo)?);
+    let test = "two_yis_on_one_repository_leave_each_others_settings_alone";
+    let mut other = another(test, "other", &repo)?;
+    for step in ["pushed", "claimed", "dropped"] {
+        wait(step, || {
+            let ended = other.try_wait()?;
+            let there = here(&repo)?.join(step).exists();
+            ended.filter(|_| !there).map_or(Ok(there), |ended| {
+                Err(format!("the other Yi ended before {step}: {ended}").into())
+            })
+        })?;
+        put(&repo.lane, "k", step)?;
+        let look = changes(&repo.home, &repo.lane, &[], None);
+        assert_eq!((look.refused, look.note), (None, None), "{step}");
+        let made = commit_all(&repo.home, &repo.lane)?;
+        assert!(
+            made.sha.is_some() && made.note.is_none(),
+            "{step}: {made:?}"
+        );
+        std::fs::write(here(&repo)?.join(format!("{step}-seen")), "")?;
+    }
+    assert!(other.wait()?.success());
+    let merged = merge(&repo, "merge").said.unwrap_or_default();
+    assert!(merged.starts_with("Merged"), "{merged}");
+    assert!(!merged.contains("put back"), "{merged}");
+    assert_eq!(yi_tools::restore_sealed()?, []);
+    let upstream = git(&repo.lane, &["rev-parse", "--abbrev-ref", "@{u}"])?;
+    assert_eq!(upstream.trim(), "origin/yi/0f3e");
+    let kept = std::fs::read_dir(repo.project.join(".git"))?.flatten();
+    let copies = kept.filter(|one| one.file_name().to_string_lossy().contains("yi-changed"));
+    assert_eq!(copies.count(), 0);
+    Ok(())
+}
+
+fn the_other_yi(here: &Path) -> TestResult {
+    let (home, lane) = (here.join("home"), here.join("lane"));
+    seal_both(here);
+    let config = here.join("project/.git/config");
+    let push_from = |at: &Path| -> TestResult {
+        let held = begin(&home, at, Doing::Push)?;
+        let pushed = push(at, &PushParams::default(), &held.run);
+        assert!(
+            pushed.pushed.is_some() && pushed.note.is_none(),
+            "{pushed:?}"
+        );
+        Ok(())
+    };
+    let tell = |step: &str| -> TestResult {
+        std::fs::write(here.join(step), "")?;
+        wait(step, || Ok(here.join(format!("{step}-seen")).exists()))?;
+        assert_eq!(yi_tools::restore_sealed()?, [], "{step}");
+        Ok(())
+    };
+    push_from(&lane)?;
+    tell("pushed")?;
+    let pool = yi_runtime::lane::Pool::open(&home, &here.join("project"), 2)?;
+    let claimed = pool.claim("beef", yi_runtime::lane::ClaimBase::Main)?;
+    push_from(claimed.path())?;
+    let settings = std::fs::read_to_string(&config)?;
+    assert!(settings.contains("[branch \"yi/beef\"]"), "{settings}");
+    tell("claimed")?;
+    git(claimed.path(), &["status"])?;
+    claimed.discard()?;
+    let settings = std::fs::read_to_string(&config)?;
+    assert!(!settings.contains("yi/beef"), "{settings}");
+    tell("dropped")
 }
 
 /// Dies when a Save that lands as git puts a piece back is said to be saved and is gone, or when

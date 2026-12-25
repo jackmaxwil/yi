@@ -18,7 +18,7 @@ mod make;
 mod message;
 mod push;
 
-use ask::{OWN, asked, asking, common, git, git_upto, own_reason, own_words};
+use ask::{OWN, asked, common, git, git_upto, own_reason, own_words};
 pub(crate) use ask::{let_run, steady, surely};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
 pub(crate) use make::{changed_since, let_write, put_right};

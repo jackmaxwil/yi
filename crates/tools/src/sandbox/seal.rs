@@ -7,6 +7,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use super::notes::{HOST_NOTES, added, follows, note};
+
 const ROOTS_MAX: usize = 8_192;
 const ROOT_FILES_MAX: usize = 1_024;
 const ROOT_BYTES_MAX: u64 = 16 << 20;
@@ -34,7 +36,7 @@ impl SealBroken {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Saved {
+pub(super) enum Saved {
     Absent,
     File {
         bytes: Vec<u8>,
@@ -56,6 +58,14 @@ struct Root {
     /// A planted link at a git dir would send the restore elsewhere.
     parent_real: Option<PathBuf>,
     saved: Saved,
+    /// Where other Yis note what they wrote; None unless the profile keeps its process out of there.
+    notes: Option<PathBuf>,
+}
+
+impl Root {
+    fn real(&self, path: &Path) -> Option<PathBuf> {
+        (self.parent_real.as_deref().zip(path.file_name())).map(|(dir, name)| dir.join(name))
+    }
 }
 
 #[derive(Default)]
@@ -136,6 +146,10 @@ fn save(path: &Path, budget: &mut Budget, depth: usize) -> Saved {
     Saved::Dir { mode, entries }
 }
 
+pub(super) fn saved(path: &Path) -> Saved {
+    save(path, &mut Budget::default(), 0)
+}
+
 fn names(dir: &Path) -> BTreeSet<OsString> {
     let read = std::fs::read_dir(dir).into_iter().flatten().flatten();
     read.map(|entry| entry.file_name()).collect()
@@ -177,7 +191,7 @@ fn move_aside(path: &Path, saved: &Saved) -> std::io::Result<Option<PathBuf>> {
             _ => std::fs::rename(path, &aside)?,
         }
         // Whatever writes the same again and again leaves one copy of it.
-        let whole = |at: &Path| save(at, &mut Budget::default(), 0);
+        let whole = |at: &Path| self::saved(at);
         let kept = whole(&aside);
         let twin = (1..n).rev().map(name).find(|twin| whole(twin) == kept);
         let Some(twin) = twin.filter(|_| kept != Saved::TooLarge) else {
@@ -219,32 +233,49 @@ fn current(path: &Path, like: &Saved) -> Saved {
                 false => Saved::Names(found),
             }
         }
-        _ => save(path, &mut Budget::default(), 0),
+        _ => saved(path),
     }
 }
 
-fn root_of(path: &Path, saved: Saved) -> Root {
-    let parent_real = path.parent().and_then(|up| up.canonicalize().ok());
-    Root { parent_real, saved }
+fn parent_of(path: &Path) -> Option<PathBuf> {
+    path.parent().and_then(|up| up.canonicalize().ok())
 }
 
 /// Files and links saved whole; `names` directories by their listing. A path already sealed keeps
-/// what it holds: only a host writer moves it, by [`reseal`].
-pub(super) fn seal(files: &[PathBuf], listed: &[PathBuf]) {
+/// what it holds: only a host writer moves it, by [`reseal`] or by a note in `notes`.
+pub(super) fn seal(files: &[PathBuf], listed: &[PathBuf], notes: Option<&Path>) {
     let Ok(mut held) = roots().lock() else {
         return;
     };
-    let fresh = |held: &BTreeMap<PathBuf, Root>, path: &PathBuf| !held.contains_key(path);
+    let root = |path: &Path, saved: Saved| Root {
+        parent_real: parent_of(path),
+        saved,
+        notes: notes.map(Path::to_path_buf),
+    };
     for path in files {
-        if fresh(&held, path) {
-            let saved = save(path, &mut Budget::default(), 0);
-            held.insert(path.clone(), root_of(path, saved));
-        }
+        (held.entry(path.clone())).or_insert_with(|| root(path, saved(path)));
     }
     for path in listed {
-        if fresh(&held, path) {
-            held.insert(path.clone(), root_of(path, Saved::Names(names(path))));
-        }
+        (held.entry(path.clone())).or_insert_with(|| root(path, Saved::Names(names(path))));
+    }
+}
+
+/// Seals anew what another Yi of this home wrote itself on top of what is sealed here.
+fn take_in(path: &Path, root: &mut Root) {
+    let Some((notes, real)) = root.notes.clone().zip(root.real(path)) else {
+        return;
+    };
+    if parent_of(path) != root.parent_real {
+        return;
+    }
+    if let Saved::Names(listed) = &mut root.saved {
+        let new = names(path).into_iter();
+        listed.extend(new.filter(|name| added(&notes, &real.join(name))));
+        return;
+    }
+    let now = saved(path);
+    if follows(&notes, &real, &root.saved, &now) {
+        root.saved = now;
     }
 }
 
@@ -281,7 +312,7 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
     }
     held.retain(|path, _| path.parent().is_some_and(Path::exists));
     let mut changed = Vec::new();
-    for (path, root) in held.iter() {
+    for (path, root) in held.iter_mut() {
         let stuck = |changed: &[PutBack], why: &str| SealBroken {
             words: format!("{} {why}", path.display()),
             put_back: changed.to_vec(),
@@ -296,8 +327,11 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
         if current(path, &root.saved) == root.saved {
             continue;
         }
-        let parent_now = path.parent().and_then(|up| up.canonicalize().ok());
-        if parent_now != root.parent_real {
+        take_in(path, root);
+        if current(path, &root.saved) == root.saved {
+            continue;
+        }
+        if parent_of(path) != root.parent_real {
             let why = "moved since this session sealed it, so no host git runs here";
             return Err(stuck(&changed, why));
         }
@@ -333,28 +367,85 @@ pub fn reseal() {
 fn again(path: &Path, root: &mut Root) {
     root.saved = match root.saved {
         Saved::Names(_) => Saved::Names(names(path)),
-        _ => save(path, &mut Budget::default(), 0),
+        _ => saved(path),
     };
 }
 
-/// Seals `file` as `write`, a git of the host's, leaves it: a look between the two once undid it.
-/// Invariant: every git of this process waits for `write`, so it has a limit of its own.
-pub fn host_writes<T>(file: &Path, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let mut held = (roots().lock()).map_err(|_| "the seal's lock is poisoned".to_owned())?;
-    let is_it = |(path, root): &(&PathBuf, &mut Root)| {
-        let real = (root.parent_real.as_deref()).zip(path.file_name());
-        real.is_some_and(|(dir, name)| dir.join(name) == file)
+/// Notes what the host is about to make of the sealed `file`, whose text `change` turns into
+/// another; None where it makes nothing of it, or where something else changed it.
+fn noted(
+    held: &mut BTreeMap<PathBuf, Root>,
+    home: &Path,
+    file: &Path,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Result<Option<Saved>, String> {
+    for (path, root) in held.iter_mut() {
+        if root.real(path).as_deref() == Some(file) && current(path, &root.saved) != root.saved {
+            take_in(path, root);
+            // What a process wrote meanwhile is not the host's.
+            if current(path, &root.saved) != root.saved {
+                return Err("git's settings changed just now".to_owned());
+            }
+        }
+    }
+    let was = saved(file);
+    let Saved::File { bytes, mode } = &was else {
+        return Err("git's settings here are no plain file".to_owned());
     };
-    let mut its: Vec<_> = held.iter_mut().filter(is_it).collect();
-    // What a process wrote before `write` began is not the host's either.
-    if (its.iter()).any(|(path, root)| current(path, &root.saved) != root.saved) {
-        return Err("git's settings changed just now".to_owned());
+    let now = change(bytes).map(|bytes| Saved::File { bytes, mode: *mode });
+    if let Some(now) = &now {
+        note(&home.join(HOST_NOTES), file, &was, now)?;
     }
-    let wrote = write()?;
-    for (path, root) in &mut its {
-        again(path, root);
+    Ok(now)
+}
+
+/// Notes what a git of the host's is about to make of `file`, for this home's other Yis.
+pub fn host_changes(
+    home: &Path,
+    file: &Path,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Result<(), String> {
+    let mut held = (roots().lock()).map_err(|_| "the seal's lock is poisoned".to_owned())?;
+    noted(&mut held, home, file, change).map(drop)
+}
+
+/// Rewrites git's `file` as `change` says, under git's own lock. Invariant: what is sealed and noted
+/// is what `change` made, never what is on disk after.
+pub fn host_writes(
+    home: &Path,
+    file: &Path,
+    change: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Result<(), String> {
+    let mut held = (roots().lock()).map_err(|_| "the seal's lock is poisoned".to_owned())?;
+    let mut lock = file.as_os_str().to_owned();
+    lock.push(".lock");
+    let failed = |error: std::io::Error| {
+        format!(
+            "error: could not lock config file {}: {error}",
+            file.display()
+        )
+    };
+    let mut out = std::fs::File::create_new(&lock).map_err(failed)?;
+    let wrote = noted(&mut held, home, file, change).and_then(|now| {
+        let Some(Saved::File { bytes, mode }) = &now else {
+            return Ok(None);
+        };
+        std::io::Write::write_all(&mut out, bytes)
+            .and_then(|()| out.set_permissions(std::fs::Permissions::from_mode(*mode)))
+            .and_then(|()| std::fs::rename(&lock, file))
+            .map_err(failed)?;
+        Ok(now)
+    });
+    if !matches!(wrote, Ok(Some(_))) {
+        let _another_git_says_it_is_held = std::fs::remove_file(&lock);
     }
-    Ok(wrote)
+    let Some(now) = wrote? else { return Ok(()) };
+    for (path, root) in held.iter_mut() {
+        if root.real(path).as_deref() == Some(file) {
+            root.saved = now.clone();
+        }
+    }
+    Ok(())
 }
 
 /// `git <verb>` that writes a sealed file when the host itself runs it.

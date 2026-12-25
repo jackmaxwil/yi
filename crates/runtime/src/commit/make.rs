@@ -27,6 +27,8 @@ const LOCK_TRIES: u32 = 50;
 /// One commit or push on its way, for as long as a [`Guard`] holds it.
 pub struct Run {
     doing: Doing,
+    /// Where Yi keeps its own files.
+    pub(super) home: PathBuf,
     stop: AtomicBool,
     pub(super) live: Arc<LiveOutput>,
     /// The addresses of the remote a push goes to, whose keys no output shows.
@@ -151,6 +153,7 @@ pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
     };
     let run = Arc::new(Run {
         doing: doing.clone(),
+        home: home.to_path_buf(),
         stop: AtomicBool::new(false),
         live: Arc::default(),
         addresses: OnceLock::new(),

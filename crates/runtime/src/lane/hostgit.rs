@@ -163,6 +163,46 @@ pub(super) fn whole(
     }
 }
 
+/// Tells this home's other Yis of the tree a `git worktree add` in `repo` is about to make.
+pub(super) fn adds(home: &Path, repo: &Path, tree: &Path) {
+    if let Some(common) = yi_permission::git_dirs(repo).last() {
+        let _another_yi_puts_it_aside_then = yi_tools::host_adds(home, common, tree);
+    }
+}
+
+/// `config` without what it says of the branch `name`, as `git branch -D` leaves it; None where it
+/// says nothing.
+fn without_branch(config: &[u8], name: &str) -> Option<Vec<u8>> {
+    let head = format!("[branch \"{name}\"]");
+    let mut its = false;
+    let lines = config.split_inclusive(|byte| *byte == b'\n');
+    let kept: Vec<&[u8]> = lines
+        .filter(|line| {
+            let line = line.trim_ascii();
+            its = match line.starts_with(b"[") {
+                true => line == head.as_bytes(),
+                false => its,
+            };
+            !its
+        })
+        .collect();
+    let kept = kept.concat();
+    (kept.len() < config.len()).then_some(kept)
+}
+
+/// Tells this home's other Yis what a git with `args` is about to take out of the settings.
+fn tells(repo: &Path, args: &[&str]) {
+    let ["branch", "-q", "-D", name] = args else {
+        return;
+    };
+    let config = yi_permission::git_dirs(repo).pop();
+    let config = config.and_then(|common| Some(common.canonicalize().ok()?.join("config")));
+    if let Some((config, home)) = config.zip(yi_tools::plugin::home()) {
+        let _another_yi_puts_it_back_then =
+            yi_tools::host_changes(&home, &config, |text| without_branch(text, name));
+    }
+}
+
 pub(crate) fn git_capture(
     cwd: &Path,
     args: &[&str],
@@ -176,6 +216,7 @@ pub(crate) fn git_capture(
         .checked_add(Duration::from_millis(GIT_TIMEOUT_MS))
         .unwrap_or_else(Instant::now);
     let until = deadline.map_or(own, |at| own.min(at));
+    tells(cwd, args);
     let capture = run(
         cwd,
         "git",
@@ -372,5 +413,33 @@ mod tests {
     fn output_past_the_cap_is_an_error_naming_it() {
         let cut = super::git_capped(Path::new("."), &["--version"], None, 8);
         assert!(matches!(cut, Err(LaneError::Cut { cap: 8, .. })), "{cut:?}");
+    }
+
+    /// Dies when what another Yi is told a dropped branch leaves is not what git leaves: it puts
+    /// the settings back then, and the branch's own section with them.
+    #[test]
+    fn a_dropped_branch_leaves_what_git_leaves() -> Result<(), Box<dyn std::error::Error>> {
+        let at = std::env::temp_dir().join(format!("yi-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&at)?;
+        let config = at.join(".git/config");
+        git(&at, &["init", "-q"])?;
+        let own = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let first = [&own[..], &["commit", "-q", "--allow-empty", "-m", "1"]].concat();
+        git(&at, &first)?;
+        for name in ["yi/läne", "yi/läne-2"] {
+            git(&at, &["branch", name])?;
+            let mut text = std::fs::read(&config)?;
+            let section = format!("[branch \"{name}\"]\n\tremote = origin\n\tmerge = x\n");
+            text.extend_from_slice(section.as_bytes());
+            std::fs::write(&config, text)?;
+        }
+        let was = std::fs::read(&config)?;
+        let told = without_branch(&was, "yi/läne").ok_or("nothing to say")?;
+        assert_eq!(without_branch(&told, "yi/läne"), None);
+        git(&at, &["branch", "-q", "-D", "yi/läne"])?;
+        let left = std::fs::read(&config)?;
+        std::fs::remove_dir_all(&at)?;
+        assert_eq!(String::from_utf8(told)?, String::from_utf8(left)?);
+        Ok(())
     }
 }

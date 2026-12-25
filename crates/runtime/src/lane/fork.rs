@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use yi_types::lane::SlotState;
 
-use super::hostgit::{candidate_of, git, git_capped};
+use super::hostgit::{adds, candidate_of, git, git_capped};
 use super::settle::{Candidate, Quiescence};
 use super::{BranchName, LIST_BUDGET, LaneError, PLUMBING_CAP, Pool, Sha, io_error};
 
@@ -246,6 +246,7 @@ impl ChildTree {
         ];
         let mut args: Vec<&str> = add.to_vec();
         args.extend([branch.as_str(), &text, base.as_str()]);
+        adds(pool.home(), pool.repo(), &path);
         git(pool.repo(), &args)?;
         let tree = Self {
             path,

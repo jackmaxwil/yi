@@ -2,12 +2,11 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
 use super::make::{Run, refused, told, with_put_back};
-use super::{Repo, asked, asking, common, steady, surely};
+use super::{Repo, asked, common, steady, surely};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
 pub(super) fn hidden(text: &str, address: &str) -> String {
@@ -93,33 +92,32 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
     }))
 }
 
-/// How long the git that writes what a branch follows may take: every other folder's git waits
-/// for it. Incident: with no limit, one on a disk that did not answer stopped them all.
-const FOLLOW_LIMIT: Duration = Duration::from_secs(10);
+/// What `git push -u` writes for the branch `on`. In quotes, as `#` begins a comment there and
+/// may be in a name.
+fn follows(name: &str, on: &str, rebase: bool) -> String {
+    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    let (section, name) = (quoted(on), quoted(name));
+    let merge = quoted(&format!("refs/heads/{on}"));
+    let rebase = if rebase { "\trebase = true\n" } else { "" };
+    format!("[branch {section}]\n\tremote = {name}\n\tmerge = {merge}\n{rebase}")
+}
 
 /// Makes the branch `on` follow the one it was pushed to, where it follows none; or why not.
-fn follow(repo: &Repo, name: &str, on: &str) -> Result<(), String> {
-    let merge = format!("branch.{on}.merge");
-    if surely(|| asked(&repo.top, &["config", "--get", &merge]))?.is_some() {
+fn follow(repo: &Repo, home: &Path, name: &str, on: &str) -> Result<(), String> {
+    let config = |key: &str| surely(|| asked(&repo.top, &["config", "--get", key]));
+    if config(&format!("branch.{on}.merge"))?.is_some() {
         return Ok(());
     }
-    let config = common(&repo.top)
-        .ok_or("the folder is gone")?
-        .join("config");
-    // Its own git, so that the config it writes is told from one a hook wrote.
-    let upstream = format!("--set-upstream-to={name}/{on}");
-    let git = asking(&repo.top, None, &["branch", &upstream, on])?;
-    yi_tools::host_writes(&config, || {
-        let ran =
-            yi_tools::run_captured_until(git, None, None, FOLLOW_LIMIT, yi_tools::OUTPUT_CAP)?;
-        match (ran.exit_code, ran.cancelled) {
-            (Some(0), _) => Ok(()),
-            (_, true) => Err(format!(
-                "git was stopped after {} seconds",
-                FOLLOW_LIMIT.as_secs()
-            )),
-            _ => Err(ran.stderr.trim().to_owned()),
-        }
+    let rebase = config("branch.autoSetupRebase")?;
+    let rebase = matches!(rebase.as_deref(), Some("always" | "remote"));
+    let common = common(&repo.top).ok_or("the folder is gone")?;
+    yi_tools::host_writes(home, &common.join("config"), |text| {
+        let end: &[u8] = if text.ends_with(b"\n") || text.is_empty() {
+            b""
+        } else {
+            b"\n"
+        };
+        Some([text, end, follows(name, on, rebase).as_bytes()].concat())
     })
 }
 
@@ -153,7 +151,7 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
     let ran = told(&repo.top, run, &[], &push)?;
     let (output, there) = (run.printed(), to.name());
     if ran.code == Some(0) {
-        let unset = follow(&repo, name, &on).err();
+        let unset = follow(&repo, &run.home, name, &on).err();
         return Ok(CommitResult {
             note: unset.map(|why| {
                 format!("{there} has the commits, but what {on} follows was not set; the next push tries again. ({why})")

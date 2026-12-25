@@ -1,20 +1,23 @@
 ---
 issue: Closes #3204
-growth: +5344 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +5638 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 220 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +212
 raise: crate console +1850
-raise: crate runtime +2559
-raise: crate tools +205
+raise: crate permission +2
+raise: crate runtime +2638
+raise: crate tools +418
 raise: crate types +518
-raise: comments +327
-raise: tests +3821
+raise: comments +352
+raise: tests +4129
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
+cut: none crates/runtime/src/lane/hostgit.rs
 cut: none crates/tools/src/lib.rs
 cut: none crates/tools/src/sandbox/seal.rs
 cut: none crates/types/tests/acp_methods.rs
 cut: none desktop/crates/panes/src/changes/pane.rs
 cut: none desktop/crates/panes/src/changes/pane/lines.rs
+cut: none docs/YI_DESIGN.md
 decision: a person's commit is made by the host from the pieces they ticked, in an index of its own, with the repository's hooks and signing as if typed by hand, and only the committed paths are reset in the real index; it never forces a push, and a push to the main branch is asked for twice by its name | the owner, 2026-12-23, of the approved screens: "Approve, start building"; committing from each app's own git would be written three times, and could take what an agent or another terminal had staged | delete `_yi/changes`, `_yi/commit`, `_yi/push` and `runtime/src/commit.rs`, and commit from a terminal
 ledger+: console editor and viewers | a review opens on the folder's uncommitted work, where space ticks a piece, `e` writes the message, `d` has Yi draft it, `c` commits, `p` commits and pushes and `u` puts a piece back, with a running hook's words and its Stop on show (`commit_console::the_keys_alone_commit_a_ticked_piece_and_push_it`, T2)
 ledger+: desktop app | Changes opens on the folder's uncommitted work with a box on every file and piece, the message under it typed or drafted by Yi, Commit and Commit and push, a running hook's words and its Stop, and Put back by piece, asked first; a phone ticks the same rows and commits from a sheet that stays up on a refusal (`a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses`, `tests/journeys/daily/fixtures/commit.json`, T2)
@@ -45,3 +48,8 @@ it: the others say what runs there and write nothing. Bringing main in is offere
 uncommitted files too. A commit made here is in each file's timeline as the person's, and an open
 timeline is read again when one ends. A Save that lands as a piece goes back is kept, what is merged
 is the very commit that was checked, and a merge first clears what a killed commit left.
+
+Two Yis open on one repository no longer undo each other's git settings. A Yi that is about to write
+what a pushed branch follows, add a worktree or drop a branch notes it under `~/.yi/seals`, where no
+walled command and no file tool reaches, and another Yi follows from the text it sealed itself to the
+last one noted and nowhere else.
