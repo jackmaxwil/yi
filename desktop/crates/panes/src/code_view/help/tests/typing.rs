@@ -46,7 +46,7 @@ fn offered(names: &[&str]) -> Result<Desk, Box<dyn std::error::Error>> {
 }
 
 impl Desk {
-    fn runs(&mut self, command: CommandId) -> Check {
+    pub(super) fn runs(&mut self, command: CommandId) -> Check {
         self.rt.update(move |win, tx| {
             _ = super::super::carry(win, tx, command, &Target::App);
         });
@@ -290,7 +290,7 @@ fn a_rename_over_two_files_is_seen_line_by_line_first() -> Check {
     press(&mut desk.rt, Key::Enter, false);
     desk.pass(200)?;
     assert_eq!(desk.text(), was, "nothing is made unseen");
-    assert!(desk.says("2 of 2 in 2 files"));
+    assert!(desk.says("2 of 2 in 2 files · space leaves one out"));
     assert!(desk.says("src/menü.rs"));
 
     press(&mut desk.rt, Key::Down, false);

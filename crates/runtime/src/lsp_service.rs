@@ -580,6 +580,20 @@ impl LspService {
         }
     }
 
+    /// Tells every server that a person saved `file`; one that does not have it open pays no heed.
+    pub fn saved(&self, file: &Path) {
+        let slots: Vec<_> = locked(&self.shared.slots).values().cloned().collect();
+        for slot in slots {
+            if let Ok(slot) = slot.try_lock()
+                && let Some(handle) = &slot.handle
+            {
+                let _full = handle
+                    .to
+                    .try_send(Event::Cmd(Cmd::Saved(file.to_path_buf())));
+            }
+        }
+    }
+
     /// The file as the asker reads it; `over` waits for the text on their screen to arrive.
     fn subject(&self, query: &Query, root: &Path, view: &View) -> Result<Subject, Refusal> {
         let path = &query.path;

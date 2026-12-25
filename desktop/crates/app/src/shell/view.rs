@@ -69,6 +69,7 @@ pub const WINDOWED: &[CommandId] = &[
     yd_panes::chat::pane::environment::TOGGLE,
     yd_panes::code_view::edit::SAVE,
     yd_panes::code_view::edit::FIND,
+    yd_panes::code_view::edit::CARET,
 ];
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.

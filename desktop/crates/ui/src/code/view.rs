@@ -609,9 +609,8 @@ impl CodeView {
         });
         Pointer {
             line,
-            col: on
-                .and_then(|at| shown.to_source(at))
-                .unwrap_or(source.len()),
+            // On a hint it is where the hint stands, which the file does not hold.
+            col: on.map_or(source.len(), |at| shown.source_before(at)),
             token: (!gutter)
                 .then(|| self.token_at(line, x - self.geo.code_x))
                 .flatten(),

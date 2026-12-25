@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use yi_types::acp_method::{AcpLspChanged, AcpLspResult, LspItem};
 use yi_types::edits::EDITS_METHOD;
-use yi_types::lang::{Ask, Help, Sent, rows, word};
+use yi_types::lang::{Ask, Help, OLDER, Sent, rows, word};
 
 use super::{App, Outbound, RequestKind};
 use crate::code::{Asked, What, byte};
@@ -16,7 +16,6 @@ use crate::keys::Code;
 use crate::layout::PaneId;
 use crate::model::{Editor, Mode, PaneContent, SessionId};
 
-const OLDER: &str = "this Yi server is older and has no code help; restart it to get it";
 /// The JSON-RPC code of a method the host does not know.
 const UNKNOWN: i64 = -32601;
 
@@ -99,6 +98,8 @@ impl App {
                 continue;
             };
             if let Some((_, sent)) = tabs.code_due(ms) {
+                // What is not asked after all says why.
+                self.dirty = true;
                 if tabs.owed() {
                     tabs.hurry(now);
                 }
@@ -267,7 +268,11 @@ impl App {
         let Some(help) = help.filter(|help| help.ready() || anyway) else {
             let help = editor.code.help.as_ref();
             let why = help.and_then(Help::note).map(str::to_owned);
-            let why = why.unwrap_or_else(|| "code help is not ready for this file yet".to_owned());
+            let none = match editor.draft.older() {
+                true => OLDER,
+                false => "code help is not ready for this file yet",
+            };
+            let why = why.unwrap_or_else(|| none.to_owned());
             return self.note(&why);
         };
         let named = word(help.text(), help.caret());
@@ -304,7 +309,10 @@ impl App {
             Code::Rename if name.is_empty() => {
                 return self.note("put the cursor on a name to rename it");
             }
-            Code::Rename => return self.code_box(id, What::Rename(at), name),
+            Code::Rename => {
+                help.renames(at);
+                return self.code_box(id, What::Rename(at), name);
+            }
             Code::Symbols => {
                 help.close();
                 return self.code_box(id, What::Symbols, String::new());
@@ -650,6 +658,48 @@ mod tests {
             note.is_some_and(|note| note.contains("changed")),
             "{note:?}"
         );
+        Ok(())
+    }
+
+    /// Dies with the name above the one asked about changed, once another app added a line while
+    /// the new name was typed in the box.
+    #[test]
+    fn a_rename_keeps_to_its_word_while_another_app_types() -> TestResult {
+        for (theirs, line) in [("// é\none\ntwo", Some(3)), ("one\nother", None)] {
+            let mut app = open("one\ntwo")?;
+            editor(&mut app)?.jump(1, 0);
+            app.code_ask(Code::Rename, Instant::now());
+            editor(&mut app)?.show(theirs);
+            let (outbound, _sent) = Outbound::capture();
+            for code in [KeyCode::Char('é'), KeyCode::Enter] {
+                app.code_box_key(&outbound, &KeyEvent::from(code));
+            }
+            let (_, sent) = editor(&mut app)?.code_due(60_000).ok_or("nothing due")?;
+            let asks = sent.into_iter().map(|(_, one)| one);
+            let asked: Vec<_> = asks.filter(|one| one.operation == "rename").collect();
+            assert_eq!(asked.first().and_then(|one| one.line), line, "{asked:?}");
+            let help = editor(&mut app)?.code.help.as_ref();
+            let note = help.and_then(Help::note).unwrap_or_default();
+            assert_eq!(note.contains("changed meanwhile"), line.is_none(), "{note}");
+        }
+        Ok(())
+    }
+
+    /// Dies with a person on an older host told that help is "not ready", as if it would come.
+    #[test]
+    fn an_older_host_is_said_to_have_no_language_help() -> TestResult {
+        let mut app = open("one")?;
+        let mut file = Editor::new("/repo/b.rs", "é", "/repo".to_owned());
+        let now = Instant::now();
+        file.draft.session = serde_json::from_value(json!("s"))?;
+        file.hurry(now);
+        file.next_ask(now).ok_or("the text is not asked for")?;
+        file.answered(Err("unknown method: _yi/draft".to_owned()), now);
+        let pane = app.state.focused_pane_mut().ok_or("no pane")?;
+        pane.content = PaneContent::Editor(Box::new(Tabs::new(file)));
+        app.code_ask(Code::Explain, now);
+        let said = app.state.banner.unwrap_or_default();
+        assert!(said.contains("older and has no language help"), "{said}");
         Ok(())
     }
 }

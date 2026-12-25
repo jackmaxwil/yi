@@ -6,18 +6,20 @@ use rune::{Cx, El, Tx, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::ASK;
 use yd_core::command::table::{Run, Target};
+use yd_core::command::tools::lsp::RESTART;
 use yd_core::feed::LSP;
 use yd_core::ids::RowId;
 use yd_core::kind::Kind;
 use yd_core::row::{Dot, Value};
 use yd_ui::code::doc::{Lang, LineNo};
 use yd_ui::code::hover::{self, Card, Link, Press};
+use yd_ui::code::state;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::status::{badge, dot};
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{LABEL, colour};
-use yd_ui::theme::scale::{CARD, RADIUS_CARD};
+use yd_ui::theme::scale::{CARD, RADIUS_CARD, touch};
 use yd_ui::win::{Hub, Win};
 
 use super::{
@@ -99,9 +101,9 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
     }
     let said = told.and_then(|row| row.words("text")).unwrap_or_default();
     let (origin, markdown) = origin_of(said);
-    let known = format!("ref:{id}:");
-    let known = rows(table)
-        .filter(|row| row.id.as_str().starts_with(&known))
+    let referred = format!("ref:{id}:");
+    let referred = rows(table)
+        .filter(|row| row.id.as_str().starts_with(&referred))
         .count();
     let places = |label: String, id: &'static str, command| {
         let (owned, at) = (path.to_owned(), lines_at(path, line, col)?);
@@ -115,11 +117,25 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
             press: Some(press),
         })
     };
-    let references = match known {
+    let references = match referred {
         0 => "Find references".to_owned(),
         n => format!("{n} references"),
     };
-    let links: Vec<Link> = told
+    // The card lies over the bar with the fix, so it has the fix too.
+    let fix = format!("fix:{path}:{line}:");
+    let fix = problem.as_ref().and_then(|_| {
+        let row = rows(table).find(|row| row.id.as_str().starts_with(&fix))?;
+        let at = Address::new(Kind::Problem, row.id.as_str()).ok()?;
+        let press: Press = Rc::new(move |win: &mut Win, _: &mut Tx| {
+            ask(win, APPLY_FIX, at.clone());
+        });
+        Some(Link {
+            id: "fix",
+            label: "Quick fix".to_owned(),
+            press: Some(press),
+        })
+    });
+    let known: Vec<Link> = told
         .map(|_| {
             let found = [
                 places("Go to definition".to_owned(), "definition", DEFINITION),
@@ -133,17 +149,22 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
         (problem.words(), problem.tone(), message)
     });
     let key = format!("{surface}.hover");
+    let fixed = fix.is_some();
     let shown = Card {
         problem,
         markdown: &markdown,
-        links,
-        origin: origin.as_deref(),
+        links: fix.into_iter().chain(known).collect(),
+        // The fix link takes the room the origin had.
+        origin: origin.as_deref().filter(|_| !fixed),
     };
     let anchor = format!("{surface}.row.L{}", resting.line.get());
     let room = cx
         .layout_size(&format!("{surface}.code"))
         .map(|[width, _]| width);
-    let card = hover::card(&hub.model.tokens, &key, &shown);
+    let own = surface.to_owned();
+    let card = hover::card(&hub.model.tokens, &key, &shown).on_hover_change(
+        move |win: &mut Win, over: bool, tx: &mut Tx| state::hold(win, &own, over, tx),
+    );
     Some(hover::under(card, &anchor, resting.shift, room))
 }
 
@@ -183,7 +204,16 @@ pub fn server(hub: &Hub, key: &str, path: &str) -> Vec<El> {
     // A server that is not running says why on the line, not only in its tooltip.
     let why = text(status).font(LABEL).color(colour(tokens.faint));
     let why = (!running).then(|| why.truncate().grow(1.0).min_w(0.0));
-    state.into_iter().chain([name]).chain(why).collect()
+    // A finger has no menu for it here; elsewhere the menus have it.
+    let again = Address::new(Kind::LanguageServer, server.id.as_str()).ok();
+    let again = again.filter(|_| touch(tokens)).map(|at| {
+        button(tokens, Button::Ghost, "Restart", None)
+            .key(format!("{key}.breadcrumb.restart"))
+            .label("Restart the language server")
+            .on_press(move |win: &mut Win, _: &mut Tx| ask(win, RESTART, at.clone()))
+    });
+    let shown = state.into_iter().chain([name]).chain(why);
+    shown.chain(again).collect()
 }
 
 /// The first line of `path` with a problem that has a fix: where the bar goes.

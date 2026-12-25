@@ -31,6 +31,8 @@ pub(super) enum Cmd {
     Ask(Box<Job>),
     /// Files of the project that changed outside the open ones, as the protocol numbers it.
     Changed(Vec<(PathBuf, u8)>),
+    /// A person saved this file.
+    Saved(PathBuf),
     /// A question may have been cancelled.
     Look,
     Stop,
@@ -169,6 +171,7 @@ impl Actor {
                     });
                 }
                 Ok(Event::Cmd(Cmd::Changed(files))) => self.changed(&files),
+                Ok(Event::Cmd(Cmd::Saved(file))) => self.saved(&file),
                 Ok(Event::Cmd(Cmd::Look)) => {}
                 Ok(Event::Cmd(Cmd::Stop) | Event::Done) | Err(RecvTimeoutError::Disconnected) => {
                     break None;
@@ -396,21 +399,28 @@ impl Actor {
         self.server
             .docs
             .insert(path.to_owned(), Doc { version, text });
-        // A check that runs on a save reads the disk, so it is told only of a text that is there.
-        if version.0 > 1
-            && crate::draft::file_text(abs).is_ok_and(|disk| disk == self.text_of(path))
-        {
-            self.server.note(
-                "textDocument/didSave",
-                json!({"textDocument": {"uri": uri}}),
-            )?;
+        match version.0 > 1 {
+            true => self.on_disk(path, abs),
+            false => Ok(()),
         }
-        Ok(())
     }
 
-    fn text_of(&self, path: &str) -> &str {
-        let doc = self.server.docs.get(path);
-        doc.map_or("", |doc| &doc.text)
+    /// A check that runs on a save reads the disk, so it is told only of a text that is there.
+    fn on_disk(&mut self, path: &str, abs: &Path) -> Result<(), String> {
+        let stands = |doc: &Doc| crate::draft::file_text(abs).is_ok_and(|disk| disk == doc.text);
+        if !self.server.docs.get(path).is_some_and(stands) {
+            return Ok(());
+        }
+        let saved = json!({"textDocument": {"uri": protocol::uri_of(abs)}});
+        self.server.note("textDocument/didSave", saved)
+    }
+
+    /// Incident: a server that had heard every word as it was typed was never told of the save,
+    /// so what it checks on a save did not run.
+    fn saved(&mut self, file: &Path) {
+        if let Some(path) = super::files::rel_of(&self.root, file) {
+            let _full = self.on_disk(&path, file);
+        }
     }
 
     fn shut(&mut self, path: &str) -> Result<(), String> {

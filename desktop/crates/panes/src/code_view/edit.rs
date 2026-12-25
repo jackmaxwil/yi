@@ -33,6 +33,7 @@ pub(super) mod tests;
 
 pub const SAVE: CommandId = CommandId("code.save");
 pub const FIND: CommandId = CommandId("code.find");
+pub const CARET: CommandId = CommandId("code.caret-below");
 
 const fn command(
     id: CommandId,
@@ -52,6 +53,13 @@ const fn command(
 
 pub const SAVE_COMMAND: Command = command(SAVE, "Save", "cmd+s", "File");
 pub const FIND_COMMAND: Command = command(FIND, "Find in File…", "cmd+f", "Edit");
+/// Its title is where a person learns of the click.
+pub const CARET_COMMAND: Command = command(
+    CARET,
+    "Add a Caret Below, or ⌥-Click",
+    "alt+cmd+down",
+    "Edit",
+);
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
@@ -204,7 +212,7 @@ pub fn start(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, look: boo
         stamp,
     };
     // A fix made while the file was only read: the editor begins before it, so undo finds it.
-    let helped = on.draft.as_ref().filter(|id| hub.model.wire.langs.puts(id));
+    let helped = on.draft.as_ref().filter(|id| hub.model.wire.lang_puts(id));
     let before = helped.and_then(|id| hub.model.wire.drafts.get(id));
     let before = before.map(|draft| draft.was().to_owned());
     let Some(state) = hub.panes.get_mut::<Editor>(Some(pane)) else {
@@ -364,9 +372,9 @@ pub(super) fn panes(win: &Win) -> Vec<PaneId> {
     panes
 }
 
-/// Save and Find, for the file shown where the person is.
+/// Save, Find and a second caret, for the file shown where the person is.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
-    if command != SAVE && command != FIND {
+    if ![SAVE, FIND, CARET].contains(&command) {
         return false;
     }
     let pane = match target {
@@ -375,6 +383,12 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     };
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
+        Some(pane) if command == CARET => {
+            if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+                edit.add_caret_below(None);
+            }
+            help::look(win, pane, tx);
+        }
         Some(pane) => find::open(win, pane, tx),
         None => {}
     }

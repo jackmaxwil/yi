@@ -193,7 +193,7 @@ fn taking_a_completion_hands_the_editor_its_text_and_caret_once() -> Check {
     desk.pass(50);
     desk.act(LangAct::Take(None));
     assert_eq!(
-        desk.model.wire.langs.put(&desk.id),
+        desk.model.wire.lang_put(&desk.id),
         None,
         "nothing was chosen"
     );
@@ -203,8 +203,8 @@ fn taking_a_completion_hands_the_editor_its_text_and_caret_once() -> Check {
     desk.act(LangAct::Take(Some(0)));
     let want = TEXT.replace("b.", "b.clone()");
     let caret = want.len() - 1;
-    assert_eq!(desk.model.wire.langs.put(&desk.id), Some((want, caret)));
-    assert_eq!(desk.model.wire.langs.put(&desk.id), None);
+    assert_eq!(desk.model.wire.lang_put(&desk.id), Some((want, caret)));
+    assert_eq!(desk.model.wire.lang_put(&desk.id), None);
     Ok(())
 }
 
@@ -227,7 +227,7 @@ fn a_fix_in_a_row_changes_the_draft_and_nothing_on_disk() -> Check {
     assert_eq!(desk.host.disk, TEXT, "it is saved by the person");
     assert!(desk.row(&fix).is_none(), "the fix is spent");
     assert_eq!(
-        desk.model.wire.langs.put(&desk.id).map(|(text, _)| text),
+        desk.model.wire.lang_put(&desk.id).map(|(text, _)| text),
         Some(want)
     );
     Ok(())
@@ -367,7 +367,7 @@ fn a_host_without_the_verb_is_told_of_once_and_left_alone() -> Check {
     desk.pass(5_000);
     assert_eq!(desk.host.code_asks, [""; 0], "it is not asked again");
     let help = desk.model.wire.langs.get(&desk.id).ok_or("no help")?;
-    let note = "Yi on this computer is older than this app: update it there for code help";
+    let note = "This host is older and has no language help. Update Yi there.";
     assert_eq!(help.note(), Some(note));
     let status = desk
         .model

@@ -49,6 +49,7 @@ pub const DEF: PaneDef = PaneDef {
         crate::starts::PICK_FILE_COMMAND,
         edit::SAVE_COMMAND,
         edit::FIND_COMMAND,
+        edit::CARET_COMMAND,
         help::COMMANDS[0],
         help::COMMANDS[1],
         help::COMMANDS[2],
@@ -512,7 +513,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(crumb)
         .children(bars::clash(pane, &key).or_else(|| bars::why_not(pane, &key)))
         .children(found)
-        .children(help::view::bars(pane, &key))
+        .children(help::view::bars(pane, cx, &key))
         .children(cut)
         .child(body)
         .children(bars::keys(pane, &key))

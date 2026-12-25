@@ -129,7 +129,7 @@ pub(super) fn tell(win: &mut Win, pane: PaneId, act: LangAct, tx: &mut Tx) {
 pub(super) fn hand(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     let put_in = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
         let id = held(&hub, pane)?.draft.clone()?;
-        hub.model.wire.langs.put(&id)
+        hub.model.wire.lang_put(&id)
     });
     let Some(((text, caret), edit)) = put_in.zip(win.edits.get_mut(&text_of(pane))) else {
         return false;
@@ -328,6 +328,9 @@ fn ask(
             win.edits.insert(filled(pane), edit);
             with(win, pane, |shows| shows.fill = Some(fill));
             tell(win, pane, LangAct::Close, tx);
+            if command == lsp::RENAME {
+                tell(win, pane, LangAct::Renames(at), tx);
+            }
             tx.focus_when_shown(view::field_key(&key_of(pane)), false);
             return true;
         }
@@ -539,6 +542,24 @@ pub(super) fn take(win: &mut Win, pane: PaneId, row: usize, tx: &mut Tx) {
             go(win, pane, &place, tx);
         }
         None => {}
+    }
+}
+
+/// Puts in the completion `word` that was pressed on row `row`. Invariant: letters still being
+/// composed are typed first, so the word replaces them; the list may be in another order then.
+pub(super) fn take_row(win: &mut Win, pane: PaneId, (row, word): (usize, &str), tx: &mut Tx) {
+    let edit = win.edits.get_mut(&text_of(pane));
+    if edit.is_some_and(TextEdit::finish_composition) {
+        typed(win, pane, tx);
+        look(win, pane, tx);
+    }
+    let row = win.hub.try_borrow().ok().and_then(|hub| {
+        let rows: Vec<_> = help_of(&hub, pane)?.offer()?.rows().collect();
+        let is = |row: &usize| rows.get(*row).is_some_and(|item| item.text == word);
+        Some(row).filter(is).or_else(|| (0..rows.len()).find(is))
+    });
+    if row.is_some() {
+        tell(win, pane, LangAct::Take(row), tx);
     }
 }
 

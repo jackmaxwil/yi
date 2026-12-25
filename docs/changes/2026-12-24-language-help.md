@@ -1,15 +1,16 @@
 ---
 issue: Closes #3210
-growth: +4716 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +4863 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate acp +7
 raise: crate lsp +43
 raise: crate cli +7
 raise: over-cap +1
-raise: crate console +1715
-raise: crate runtime +1495
+raise: crate console +1773
+raise: crate runtime +1520
 raise: crate tools +19
-raise: crate types +1538
-raise: comments +298
-raise: tests +2850
+raise: crate types +1595
+raise: comments +304
+raise: tests +3054
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -53,7 +54,10 @@ ending the server. One that is still starting after half a minute says so, with 
 Every app has the same commands: completions by hand, what a name is, definition, references,
 rename, quick fix, format, outline, symbols by name, the problems of the file as a list, and
 restarting the servers. The phone has them in the row over its keyboard and in the menu of a long
-press. ⌘-click in the Mac's editor now follows a name, so a second caret is added with ⌥-click.
+press. ⌘-click in the Mac's editor now follows a name, so a second caret is added with ⌥-click,
+which the Edit menu says beside its own command for it. A rename stays with its word while another
+app types, and asks again if the word is gone. Saving a file tells its server, so what a server
+checks on a save runs. A host too old for language help says so and what to do.
 
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
 One that reaches other files is shown first, every line with a tick, and is made through the edit

@@ -9,7 +9,7 @@ use yi_types::acp_method::{
     AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspItem, LspSpan,
 };
 use yi_types::edits::EDITS_METHOD;
-pub use yi_types::lang::{Ask, Found, Help, MAY_IT_RUN, Offer, rows, word};
+pub use yi_types::lang::{Ask, Found, Help, LEAVES_OUT, MAY_IT_RUN, OLDER, Offer, rows, word};
 
 use crate::command::table::{Run, Target};
 use crate::command::tools::lsp;
@@ -38,9 +38,11 @@ pub enum LangAct {
     Typed(String, usize),
     /// Asks by hand about a byte of the text.
     Ask(Ask, usize),
+    /// A new name is typed for the one at this byte.
+    Renames(usize),
     /// Chooses the next completion, or the one before.
     Choose { back: bool },
-    /// Takes the completion on a row, or the chosen one: [`Langs::put`] is the text then.
+    /// Takes the completion on a row, or the chosen one: [`Wire::lang_put`] is the text then.
     Take(Option<usize>),
     /// Takes the fix on a row of the ones found.
     Pick(usize),
@@ -98,16 +100,6 @@ pub struct Langs {
 impl Langs {
     pub fn get(&self, id: &DraftId) -> Option<&Help> {
         self.files.get(id).map(|file| &file.help)
-    }
-
-    /// The text help made of the file and the caret in it, for the editor to take once.
-    pub fn put(&mut self, id: &DraftId) -> Option<(String, usize)> {
-        self.files.get_mut(id)?.put.take()
-    }
-
-    /// Whether [`Langs::put`] has one.
-    pub fn puts(&self, id: &DraftId) -> bool {
-        self.files.get(id).is_some_and(|file| file.put.is_some())
     }
 
     /// Whether a server helps with the file an address names.
@@ -175,6 +167,22 @@ impl Langs {
 }
 
 impl Wire {
+    /// The text help made of the file and the caret in it, for the editor to take once: none when
+    /// the draft was typed into since, by another app too, which it would take back.
+    pub fn lang_put(&mut self, id: &DraftId) -> Option<(String, usize)> {
+        let stands = self.lang_puts(id);
+        let put = self.langs.files.get_mut(id)?.put.take();
+        put.filter(|_| stands)
+    }
+
+    /// Whether [`Wire::lang_put`] has one.
+    pub fn lang_puts(&self, id: &DraftId) -> bool {
+        let put = self.langs.files.get(id).and_then(|file| file.put.as_ref());
+        let draft = self.drafts.get(id);
+        put.zip(draft)
+            .is_some_and(|((text, _), draft)| *text == draft.text)
+    }
+
     pub(crate) fn lang(&mut self, msg: LangMsg, out: &mut Vec<Request>) {
         let (id, act) = match msg {
             LangMsg::Act(id, act) => (id, act),
@@ -212,12 +220,15 @@ impl Wire {
                 file.row = None;
                 help.ask(ask, at, now);
             }
+            LangAct::Renames(at) => _ = help.renames(at),
             LangAct::Choose { back } => help.choose(back, now),
             LangAct::Take(row) => {
                 if let Some(row) = row {
                     help.choose_row(row, now);
                 }
-                file.put = help.accept(now);
+                if let Some(made) = help.accept(now) {
+                    self.lang_edit(&id, made);
+                }
             }
             LangAct::Pick(row) => {
                 let found = help.found();
@@ -338,7 +349,10 @@ impl Wire {
         let Some(file) = self.langs.files.get_mut(id) else {
             return;
         };
-        file.help.look(&text, self.langs.now.max(self.seen).0);
+        // A completion is in help's own text already.
+        if file.help.text() != text {
+            file.help.look(&text, self.langs.now.max(self.seen).0);
+        }
         file.fixes.clear();
         file.put = Some((text.clone(), caret));
         self.langs.stale.insert(id.clone());
@@ -431,8 +445,6 @@ impl Wire {
             }
             return self.send_langs(at, out);
         }
-        let host = self.host.as_deref().unwrap_or("this computer");
-        let older = format!("Yi on {host} is older than this app: update it there for code help");
         let Some(id) = self.langs.asked.remove(ticket) else {
             return;
         };
@@ -446,7 +458,7 @@ impl Wire {
             Ok(Ok(result)) => _ = help.answered(ticket, result, at.0),
             Ok(Err(why)) => help.refused(ticket, Some(why.to_string()), false, at.0),
             Err(Refusal::Server { code: UNKNOWN, .. }) => {
-                help.refused(ticket, Some(older), true, at.0);
+                help.refused(ticket, Some(OLDER.to_owned()), true, at.0);
             }
             Err(Refusal::Server { message, .. }) => {
                 help.refused(ticket, Some(message.clone()), false, at.0);
@@ -455,9 +467,7 @@ impl Wire {
         }
         self.langs.list |= before != stood(help);
         if let Some(put) = help.late(at.0) {
-            file.put = Some(put.clone());
-            let typed = DraftAct::Type(put.0);
-            self.draft(DraftMsg::Act(id.clone(), typed), &mut Vec::new());
+            self.lang_edit(&id, put);
         }
         // A fix that was picked and a formatted file are made at once: undo takes them back.
         let put = self.langs.files.get_mut(&id).and_then(|file| {

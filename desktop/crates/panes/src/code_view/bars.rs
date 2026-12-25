@@ -11,7 +11,7 @@ use yd_core::command::tools::lsp;
 use yd_core::ids::{CommandId, Millis};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Clash, Draft, DraftAct, changed_lines};
-use yd_core::reduce::langs::{Help, LangAct};
+use yd_core::reduce::langs::Help;
 use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
@@ -530,7 +530,8 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         let rows = offer.rows().take(help::view::CHIPS).enumerate();
         let caps = rows.map(|(row, item)| {
             let key = format!("{key}.keys.offer-{row}");
-            let shown = text(item.text.clone()).font(CODE_LINE);
+            let word = item.text.clone();
+            let shown = text(word.clone()).font(CODE_LINE);
             press(
                 tokens,
                 key,
@@ -539,9 +540,7 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
                 shown.color(colour(tokens.fg)),
             )
             .fill(colour(tokens.accent.alpha(0.18)))
-            .on_press(move |win: &mut Win, tx: &mut Tx| {
-                help::tell(win, id, LangAct::Take(Some(row)), tx);
-            })
+            .on_press(move |win: &mut Win, tx: &mut Tx| help::take_row(win, id, (row, &word), tx))
         });
         let left = offer.cut(help::view::CHIPS);
         let left = left.map(|left| text(left).font(META).color(colour(tokens.faint)));

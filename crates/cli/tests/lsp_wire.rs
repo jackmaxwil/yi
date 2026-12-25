@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use yi_types::draft::hash;
+use yi_types::lang::{Ask, Help};
 
 use crate::daemon::spawn_daemon;
 use crate::scratch::Scratch;
@@ -297,6 +298,143 @@ fn an_app_hears_what_is_missing_in_words_a_person_can_act_on() -> TestResult {
     assert_eq!(
         said["error"]["message"],
         "This project needs a first commit before its chats get their own copy: commit once, then start a new chat [refusal:lane]"
+    );
+    Ok(())
+}
+
+/// Asks as an app does, and has the answer read by the part the apps share.
+fn helped(app: &mut App, help: &mut Help, ask: Ask, at: usize) -> TestResult {
+    let mut ask = Some(ask);
+    for now in (0..100).map(|n| n * 60_000) {
+        if let Some(ask) = ask.take_if(|_| help.ready()) {
+            help.ask(ask, at, now);
+        }
+        for (method, params) in help.next(&app.session, now) {
+            let ticket = params.ticket.clone().unwrap_or_default();
+            let params = serde_json::to_value(params)?;
+            let said = app.client.request("help", method, params)?;
+            help.answered(
+                &ticket,
+                serde_json::from_value(said["result"].clone())?,
+                now,
+            );
+        }
+        if help.finding().is_some() || help.offer().is_some() {
+            return Ok(());
+        }
+    }
+    Err(format!("no answer: {:?}", help.note()).into())
+}
+
+/// Dies with a Windows file whose line ends a completion, a fix, a rename or a format changed, or
+/// with a rename lost or misplaced because the file was saved while its answer was on the way.
+#[test]
+fn a_windows_file_keeps_its_line_ends_through_every_change() -> TestResult {
+    let dir = Scratch::new("yi-lsp-crlf")?;
+    let edit = |line: u32, from: u32, to: u32, put: &str| {
+        json!({"newText": put, "range": {"start": {"line": line, "character": from},
+            "end": {"line": line, "character": to}}})
+    };
+    let here = |edit: Value| json!({"changes": {format!("$ROOT/{FILE}"): [edit]}});
+    let clean = json!([{"notify": [{
+        "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": format!("$ROOT/{FILE}"), "diagnostics": []},
+    }]}]);
+    let root = folder(
+        &dir,
+        json!({
+            "initialize": [{"result": {"capabilities": {
+                "textDocumentSync": 1, "completionProvider": {}, "codeActionProvider": true,
+                "renameProvider": true, "documentFormattingProvider": true,
+            }}}],
+            "textDocument/didOpen": clean,
+            "textDocument/didChange": clean,
+            "textDocument/completion": [{"result": [{"label": "one", "insertText": "one(\r\n)"}]}],
+            "textDocument/codeAction": [{"result": [
+                {"title": "Say it", "edit": here(edit(0, 0, 0, "// é\r\n"))},
+            ]}],
+            "textDocument/rename": [{"hold": true}],
+            "textDocument/didSave": [{"release": here(edit(1, 3, 7, "总"))}],
+            "textDocument/formatting": [{"result": [edit(3, 0, 1, "    );\r\n    é();")]}],
+        }),
+        "convenient",
+    )?;
+    std::fs::write(root.join(FILE), "fn main() {\r\n    on\r\n}\r\n")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut app = App::join(&socket, &root)?;
+    let read = app.with(json!({"do": "open"}))?;
+    let read = app.client.request("open", "_yi/draft", read)?;
+    let mut text = read["result"]["text"].as_str().ok_or("no text")?.to_owned();
+    assert_eq!(text, "fn main() {\n    on\n}\n");
+    let mut help = Help::new(FILE, "app");
+    let keep = |app: &mut App, text: &mut String, made: String| -> TestResult {
+        let edit = app.with(
+            json!({"do": "edit", "at": 0, "cut": text.len(), "put": made,
+            "over": hash(text.as_bytes()), "hash": hash(made.as_bytes())}),
+        )?;
+        let kept = app.client.request("edit", "_yi/draft", edit)?;
+        assert_eq!(kept["result"]["hash"], hash(made.as_bytes()), "{kept}");
+        *text = made;
+        Ok(())
+    };
+    let save = |app: &mut App, text: &str| -> TestResult {
+        let save = app.with(json!({"do": "save", "hash": hash(text.as_bytes())}))?;
+        let saved = app.client.request("save", "_yi/draft", save)?;
+        assert_eq!(saved["result"]["dirty"], Value::Null, "{saved}");
+        Ok(())
+    };
+
+    let at = text.find("on\n").ok_or("the word")? + 2;
+    help.look(&text, 0);
+    help.typed(&text, at, 0);
+    helped(&mut app, &mut help, Ask::Complete(None), at)?;
+    help.choose(false, 0);
+    let made = help.accept(0).ok_or("not taken")?.0;
+    keep(&mut app, &mut text, made)?;
+
+    helped(&mut app, &mut help, Ask::Fixes, 0)?;
+    let fix = help.found().ok_or("no fix")?.items.remove(0);
+    let made = help.fix(&fix, 0).ok_or("not made")?.0;
+    keep(&mut app, &mut text, made)?;
+
+    // The save lands while the rename's answer is on the way.
+    help.look(&text, 0);
+    let at = text.find("main").ok_or("the name")?;
+    help.ask(Ask::Rename("总".to_owned()), at, 0);
+    let sent = help.next(&app.session, 0);
+    let mut rename = sent
+        .into_iter()
+        .filter(|(_, one)| one.operation == "rename");
+    let (method, asked) = rename.next().ok_or("not asked")?;
+    app.client
+        .send("rename", method, serde_json::to_value(&asked)?)?;
+    let asked_it = || {
+        let methods = std::fs::read_to_string(root.join(".fake.methods"));
+        methods.is_ok_and(|all| all.contains("rename"))
+    };
+    assert!((0..1000).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        asked_it()
+    }));
+    save(&mut app, &text)?;
+    let frames = app.client.read_until(|frame| frame["id"] == "rename")?;
+    let said = frames.last().ok_or("no answer")?["result"].clone();
+    let ticket = asked.ticket.unwrap_or_default();
+    help.answered(&ticket, serde_json::from_value(said.clone())?, 0);
+    let edits = help.own_edits().ok_or_else(|| said.to_string())?;
+    let made = help.with(&edits, 0).ok_or("not made")?.0;
+    keep(&mut app, &mut text, made)?;
+
+    help.look(&text, 0);
+    helped(&mut app, &mut help, Ask::Format(None), 0)?;
+    let edits = help.own_edits().ok_or("no edits")?;
+    let made = help.with(&edits, 0).ok_or("not made")?.0;
+    keep(&mut app, &mut text, made)?;
+    save(&mut app, &text)?;
+    assert_eq!(
+        std::fs::read_to_string(root.join(FILE))?,
+        "// é\r\nfn 总() {\r\n    one(\r\n    );\r\n    é();\r\n}\r\n"
     );
     Ok(())
 }

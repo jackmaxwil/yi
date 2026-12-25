@@ -654,3 +654,27 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+/// Dies with a new name given to the word on the line above once another app added a line while it
+/// was typed, or to a word that is no longer the one asked about.
+#[test]
+fn a_new_name_is_for_the_word_it_was_asked_for() -> Result<(), Box<dyn Error>> {
+    let text = "let one = 1;\nlet é = one;\n";
+    for (now, place) in [
+        ("// é\nlet one = 1;\nlet é = one;\n", Some((3, 5))),
+        ("let one = 1;\nlet éa = one;\n", None),
+        ("let one = 1;\n", None),
+    ] {
+        let mut help = open(text)?;
+        let at = bytes(text, span(2, 5, 6)).start;
+        assert_eq!(help.renames(at).as_deref(), Some("é"));
+        help.look(now, 10);
+        help.ask(Ask::Rename("total".to_owned()), at, 20);
+        let one = asked(&help.next("s", 20), "rename").ok();
+        let asked = one.and_then(|one| one.line.zip(one.col));
+        assert_eq!(asked, place, "{now}");
+        let note = "The text changed meanwhile. Ask again.";
+        assert_eq!(help.note() == Some(note), place.is_none(), "{now}");
+    }
+    Ok(())
+}

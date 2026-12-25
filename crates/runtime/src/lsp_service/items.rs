@@ -514,7 +514,8 @@ impl Texts<'_> {
                     end_line: line,
                     end_col: col(query.col),
                 },
-                put: word(item, "insertText").unwrap_or_else(|| label.clone()),
+                put: (word(item, "insertText"))
+                    .map_or_else(|| label.clone(), |put| put.replace("\r\n", "\n")),
                 ..LspEdit::default()
             }
         });

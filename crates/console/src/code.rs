@@ -601,8 +601,11 @@ fn changes(
         Some(said) => said.text.clone(),
         None => cut.unwrap_or_else(|| {
             format!(
-                "{} of {} in {} file{s} · space leaves one out · ↵ changes them",
-                chosen.matches, found.matches, chosen.files
+                "{} of {} in {} file{s} · {} · ↵ changes them",
+                chosen.matches,
+                found.matches,
+                chosen.files,
+                lang::LEAVES_OUT
             )
         }),
     };

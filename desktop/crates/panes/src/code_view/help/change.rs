@@ -6,19 +6,20 @@ use std::rc::Rc;
 
 use rune::{Cursor, El, GrowthSpec, KeyEvent, ScrollSpec, Tx, col, row, spacer, text};
 use yd_core::ids::PaneId;
-use yd_core::reduce::langs::{LangAct, rows};
+use yd_core::reduce::langs::{LEAVES_OUT, LangAct, rows};
 use yd_core::reduce::searches::{Finder, Tick};
 use yd_ui::a11y;
 use yd_ui::kit::button::{Button, button, finger};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{LABEL, META, colour, white};
+use yd_ui::theme::scale::touch;
 use yd_ui::win::Win;
 
-use super::view::{LIST_HIGH, list_key};
+use super::view::list_key;
 use super::{Shows, close, help_of, list_keys, tell};
 use crate::search::pane::rows::{file_line, hit_line, square};
 
-pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder) -> El {
+pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder, high: f32) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let own = list_key(key);
     let name: Rc<str> = own.as_str().into();
@@ -36,7 +37,7 @@ pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder) -> El {
     let list = a11y::list(col(), "Lines that change")
         .key(format!("{own}.rows"))
         .w_full()
-        .max_h(LIST_HIGH)
+        .max_h(high)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
@@ -58,8 +59,12 @@ pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder) -> El {
         None => {
             let s = if chosen.files == 1 { "" } else { "s" };
             let (some, all) = (chosen.matches, found.matches);
+            let leaves = match touch(tokens) {
+                true => "a tap leaves one out",
+                false => LEAVES_OUT,
+            };
             (
-                format!("{some} of {all} in {} file{s}", chosen.files),
+                format!("{some} of {all} in {} file{s} · {leaves}", chosen.files),
                 tokens.faint,
             )
         }

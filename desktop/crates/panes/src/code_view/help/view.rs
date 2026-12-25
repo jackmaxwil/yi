@@ -23,7 +23,9 @@ use yd_ui::win::Win;
 
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, text_of, typing};
-use super::{Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, tell};
+use super::{
+    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, tell,
+};
 use crate::lsp::marks::{origin_of, wavy};
 
 /// Rows of a list that are drawn; the row under them says when there are more.
@@ -37,7 +39,12 @@ const OFFER_ROW: f32 = 18.0;
 const OFFER_SEEN: f32 = 8.0;
 /// A chosen completion's notes; the rest scrolls.
 const DOCS_HIGH: f32 = 90.0;
-pub(super) const LIST_HIGH: f32 = 190.0;
+
+/// The room a list over the text may take of its pane, so the file is never pushed out of sight.
+fn list_high(cx: &Cx<Win>, key: &str) -> f32 {
+    let pane = cx.layout_size(key).map_or(460.0, |[_, high]| high);
+    pane * 0.4
+}
 
 pub(super) fn list_key(key: &str) -> String {
     format!("{key}.found")
@@ -137,6 +144,7 @@ fn offered(tokens: &Tokens, id: PaneId, key: &str, offer: &Offer) -> El {
     let rows = offer.rows().take(MOST).enumerate().map(|(n, item)| {
         let kind = item.kind.as_deref().unwrap_or_default();
         let detail = item.detail.as_deref().unwrap_or_default();
+        let word = item.text.clone();
         let line = row()
             .key(format!("{own}.{n}"))
             .w_full()
@@ -161,9 +169,7 @@ fn offered(tokens: &Tokens, id: PaneId, key: &str, offer: &Offer) -> El {
                     .min_w(0.0)
                     .shrink(),
             )
-            .on_press(move |win: &mut Win, tx: &mut Tx| {
-                tell(win, id, LangAct::Take(Some(n)), tx);
-            });
+            .on_press(move |win: &mut Win, tx: &mut Tx| take_row(win, id, (n, &word), tx));
         match offer.chosen == Some(n) {
             true => line.fill(colour(tokens.accent.alpha(0.18))),
             false => line,
@@ -284,26 +290,29 @@ pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
     // What is slow to start or has no answer says so here; a server that is not there says why
     // beside its name.
-    let help = Some(help).filter(|help| help.ready() || help.state() == "starting")?;
+    let help =
+        Some(help).filter(|help| help.ready() || help.older() || help.state() == "starting")?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
     let said = said.font(META).color(colour(pane.tokens().faint));
     Some(said.truncate().min_w(0.0).shrink())
 }
 
 /// The bars of help above the text.
-pub fn bars(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
+pub fn bars(pane: &PaneCx<'_>, cx: &Cx<Win>, key: &str) -> Vec<El> {
     let Some(help) = help_of(pane.hub, pane.pane) else {
         return Vec::new();
     };
+    let high = list_high(cx, key);
     let shows = pane.state::<Shows>();
     let trust = help.asks_trust().then(|| trust(pane, key, help.lacks()));
     let field = shows.and_then(|shows| shows.fill);
     let field = field.map(|fill| fill_bar(pane, key, fill));
     let found = help.finding().map(|found| {
         let at = shows.map_or(0, |shows| shows.at);
-        listed(pane, key, found, at)
+        listed(pane, key, found, at, high)
     });
-    let change = help.change().map(|it| super::change::listed(pane, key, it));
+    let change = help.change();
+    let change = change.map(|it| super::change::listed(pane, key, it, high));
     let bars = trust.into_iter().chain(field).chain(found);
     bars.chain(change).collect()
 }
@@ -384,7 +393,7 @@ fn told(found: &Found) -> (&'static str, bool) {
 }
 
 /// What was found, to pick from with the keys or a press.
-fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize) -> El {
+fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize, most: f32) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let own = list_key(key);
     let (head, places) = told(found);
@@ -437,7 +446,7 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize) -> El {
     let list = col()
         .key(format!("{own}.rows"))
         .w_full()
-        .max_h(LIST_HIGH)
+        .max_h(most)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })

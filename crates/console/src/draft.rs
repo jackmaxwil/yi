@@ -103,6 +103,11 @@ impl Draft {
         self.stopped.as_deref().or_else(|| self.buffer.read_only())
     }
 
+    /// The host predates edits kept there, and language help with them.
+    pub(crate) fn older(&self) -> bool {
+        self.stopped.as_deref() == Some(OLDER)
+    }
+
     pub(crate) fn typable(&self) -> bool {
         self.why_not().is_none() && self.buffer.ready()
     }

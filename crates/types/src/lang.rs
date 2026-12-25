@@ -11,8 +11,10 @@ use crate::search::Finder;
 
 mod ask;
 mod change;
+mod offer;
 mod text;
 pub use change::rows;
+pub use offer::Offer;
 use text::{Lines, call_at, in_word, put, shifted};
 pub use text::{bytes, place, rank, word, word_start};
 
@@ -30,6 +32,11 @@ const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// The one question about a folder, in every app's words.
 pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help?";
+
+/// Under a change to several files, where a person looks for what a tick does.
+pub const LEAVES_OUT: &str = "space leaves one out";
+/// For a host that predates language help.
+pub const OLDER: &str = "This host is older and has no language help. Update Yi there.";
 
 /// What is asked of a file's language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,100 +75,6 @@ pub struct Found {
     pub items: Vec<LspItem>,
     /// How many there were, when `items` holds fewer.
     pub total: Option<u64>,
-}
-
-/// Completions at the caret. Invariant: nothing is chosen until the person chooses, so a key that
-/// ends a line or indents it keeps doing that.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Offer {
-    /// The byte the word being typed starts at.
-    pub from: usize,
-    pub chosen: Option<usize>,
-    items: Vec<LspItem>,
-    /// Which of `items` fit what is typed, the best first.
-    rows: Vec<usize>,
-    word: String,
-    /// How many the server knows, when it sent fewer.
-    total: Option<u64>,
-    /// The text the answer was about, and the byte in it that was asked about.
-    over: Arc<str>,
-    at: usize,
-    /// What was done to that text since.
-    since: Vec<Splice>,
-}
-
-impl Offer {
-    /// Where bytes of the text the answer was about are now; none once a change went through them.
-    fn now(&self, at: Range<usize>) -> Option<Range<usize>> {
-        self.since
-            .iter()
-            .try_fold(at, |at, splice| shifted(&at, splice))
-    }
-
-    /// The bytes `main` replaces now, letters typed since too. Incident: an end counted from the
-    /// end of the text ate what another app, or a second caret, had written after the word.
-    fn replaced(&self, main: Range<usize>, text: &str, caret: usize) -> Option<Range<usize>> {
-        let word = word_start(self.over.get(..self.at)?);
-        let start = self.now(main.start..main.start)?.start;
-        let end = match main.end > self.at {
-            true => {
-                self.now(self.at..main.end)
-                    .filter(|rest| rest.start == caret)?
-                    .end
-            }
-            false => caret,
-        };
-        let same =
-            main.start >= word || self.over.get(main.start..word) == text.get(start..self.from);
-        (same && start <= caret).then_some(start..end)
-    }
-
-    pub fn rows(&self) -> impl Iterator<Item = &LspItem> {
-        self.rows.iter().filter_map(|at| self.items.get(*at))
-    }
-
-    /// How many [`Offer::rows`] there are.
-    pub fn count(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// What the server, the host or an app that draws `most` rows leaves out, in words.
-    pub fn cut(&self, most: usize) -> Option<String> {
-        let fit = self.count();
-        let (kept, limit) = match fit > most {
-            true => (most, most),
-            false => (fit, self.items.len()),
-        };
-        let all = match self.total {
-            Some(all) => all,
-            None => u64::try_from(fit).ok().filter(|_| fit > most)?,
-        };
-        Some(format!(
-            "[…] {kept} of {all} completions shown (limit {limit}); type more for the others"
-        ))
-    }
-
-    fn picked(&self) -> Option<&LspItem> {
-        self.items.get(*self.rows.get(self.chosen?)?)
-    }
-
-    fn fit(&mut self, word: &str) {
-        word.clone_into(&mut self.word);
-        let ranks = self.items.iter().enumerate().filter_map(|(at, item)| {
-            let by = item.filter.as_deref().unwrap_or(&item.text);
-            Some((rank(by, word)?, at))
-        });
-        let mut ranks: Vec<_> = ranks.collect();
-        ranks.sort_unstable();
-        self.rows = ranks.into_iter().map(|(_, at)| at).collect();
-        self.chosen = None;
-        // A list of one that is what stands there already offers nothing.
-        if let [only] = self.rows.as_slice()
-            && self.items.get(*only).is_some_and(|item| item.text == word)
-        {
-            self.rows.clear();
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +132,8 @@ pub struct Help {
     behind: u64,
     /// The host predates language help: nothing more is asked of it.
     older: bool,
+    /// The name a new one is being typed for, and where it is, none once it was typed through.
+    renaming: Option<(Option<usize>, String)>,
 }
 
 impl Help {
@@ -253,11 +168,29 @@ impl Help {
             serial: 0,
             behind: CATCH_UP,
             older: false,
+            renaming: None,
         }
     }
 
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// The name at the byte `at`, which a person now types a new one for: kept in sight, since
+    /// other words may go in before it until [`Ask::Rename`] is asked.
+    pub fn renames(&mut self, at: usize) -> Option<String> {
+        let at = word(&self.text, at);
+        let name = self.text.get(at.clone()).filter(|name| !name.is_empty())?;
+        self.renaming = Some((Some(at.start), name.to_owned()));
+        self.renaming.as_ref().map(|(_, name)| name.clone())
+    }
+
+    /// Where the name to change is, asked at `at`; none when another word stands there now.
+    fn renamed(&mut self, at: usize) -> Option<usize> {
+        let Some((at, name)) = self.renaming.take() else {
+            return Some(at);
+        };
+        at.filter(|at| self.text.get(word(&self.text, *at)) == Some(&*name))
     }
 
     pub fn caret(&self) -> usize {
@@ -327,6 +260,11 @@ impl Help {
 
     pub fn ready(&self) -> bool {
         self.state == "ready"
+    }
+
+    /// The host predates language help.
+    pub fn older(&self) -> bool {
+        self.older
     }
 
     /// Nobody has said yet whether this folder's own code may run.
@@ -518,6 +456,14 @@ impl Help {
         self.wants = later;
         let due: Vec<(u64, Ask, usize)> = due;
         for (_, ask, at) in due {
+            let at = match ask {
+                Ask::Rename(_) => self.renamed(at),
+                _ => Some(at),
+            };
+            let Some(at) = at else {
+                self.note = Some(MOVED.to_owned());
+                continue;
+            };
             self.serial = self.serial.saturating_add(1);
             let ticket = format!("{}-{}", self.who, self.serial);
             sent.push((LSP_METHOD, self.params(&ask, at, named(ticket.clone()))));
@@ -956,6 +902,7 @@ impl Help {
         // Reading a long text through for every key costs a frame, so only for what stands on it.
         let stands = self.offer.is_some()
             || self.signature.is_some()
+            || self.renaming.is_some()
             || !(self.problems.is_empty() && self.hints.is_empty() && self.taken.is_empty());
         if stands {
             let splice = Splice::between(&self.text, text);
@@ -970,6 +917,9 @@ impl Help {
             // One that was undone is cut through, and its imports are not put in after it.
             for (id, at) in std::mem::take(&mut self.taken) {
                 self.taken.extend(shifted(&at, &splice).map(|at| (id, at)));
+            }
+            if let Some((at, _)) = &mut self.renaming {
+                *at = at.and_then(now);
             }
             let call = self.signature.take();
             self.signature = call.and_then(|(at, item)| Some((now(at)?, item)));
