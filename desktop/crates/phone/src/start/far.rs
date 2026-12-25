@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE as MERGE_COMMAND};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
     ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FOLDERS, FeedEvent, FeedStatus, LSP,
     REMOTE, REPORT, SourceCmd, VMS, WEB,
@@ -40,6 +40,7 @@ use yd_core::wire::request::{
 use yd_sources::fs::{MAX_TEXT, Mirror, keep, moved, shown};
 use yd_sources::git::commits::{self, Commits, of_host};
 use yd_ui::screen::surface::Screen;
+use yi_types::settle::{BRING_METHOD, BringResult};
 
 /// One page of a file: the host's own cap on a read nobody paged, so a file is read in the
 /// pieces the model would see it in.
@@ -285,7 +286,6 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
     let mut commits = Commits::default();
-    let mut said = Said::default();
     while let Ok(first) = cmds.recv() {
         let mut read = false;
         for ask in std::iter::once(first).chain(cmds.try_iter()) {
@@ -294,7 +294,6 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                     if moved(&mut root, folder) {
                         mirror.clear(&out)?;
                         commits = Commits::default();
-                        said = Said::default();
                         read = true;
                     }
                 }
@@ -330,23 +329,6 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                         Err(why) => refused(host, &out, &why)?,
                     }
                 }
-                SourceCmd::Run(run) if run.command == MERGE_COMMAND => {
-                    let Some(session) = host.session() else {
-                        continue;
-                    };
-                    said.done = said.done.saturating_add(1);
-                    match host.call(&session, MERGE, json!({"dry": false})) {
-                        Ok(answer) => {
-                            said.words = serde_json::from_value::<Option<MergeResult>>(answer)
-                                .ok()
-                                .flatten()
-                                .and_then(|result| result.said)
-                                .unwrap_or_default();
-                            read = true;
-                        }
-                        Err(why) => refused(host, &out, &why)?,
-                    }
-                }
                 _ => {}
             }
         }
@@ -357,7 +339,10 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
             Ok(answer) => match serde_json::from_value::<Option<BranchDiff>>(answer) {
                 Ok(Some(answer)) => {
                     let mut rows = diff::rows(root, &answer);
-                    rows.extend(merge_row(host, &session, &said));
+                    if let Some(repo) = rows.first_mut() {
+                        let told = std::mem::replace(repo, Row::new("repo"));
+                        *repo = checkout(host, &session, told);
+                    }
                     rows.extend(listed(host, &session, &commits));
                     mirror.publish(&out, rows)?;
                 }
@@ -373,35 +358,29 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
     Ok(())
 }
 
-/// What the phone asked the host's `_yi/merge` to do: how many times and the host's words of the
-/// last, as the Changes pane reads them off the `merge` row.
-#[derive(Default)]
-struct Said {
-    done: u32,
-    words: String,
-}
-
-/// What merging this checkout's branch into its project folder would take, from the host's dry
-/// `_yi/merge`: the plan the pane's button reads, or why not.
-fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
-    let answer = host.call(session, MERGE, json!({"dry": true})).ok()?;
-    let result = serde_json::from_value::<Option<MergeResult>>(answer).ok()??;
-    let row = Row::new("merge")
-        .text("said", said.words.as_str())
-        .text("done", said.done.to_string());
-    match (result.plan, result.refused) {
-        (Some(plan), _) => Some(
-            row.text("branch", plan.branch)
-                .text("base", plan.base)
-                .text("home", plan.home)
-                .text("commits", plan.commits.to_string())
-                .text("files", plan.files.to_string()),
-        ),
-        (None, Some(why)) if !why.contains("is not a Yi checkout's branch") => Some(
-            row.text("refused", why)
-                .text("uncommitted", if result.uncommitted { "1" } else { "0" }),
-        ),
-        _ => None,
+/// The `repo` row with the branch the session works on, and `moved` where its base has commits
+/// that lacks or is being brought into it. That base is named, where the diff has only a commit.
+fn checkout(host: &Host, session: &ThreadId, repo: Row) -> Row {
+    let look = host.call(session, BRING_METHOD, json!({"do": "look"})).ok();
+    let Some(stands) = look.and_then(|told| serde_json::from_value::<BringResult>(told).ok())
+    else {
+        // A host that cannot bring still merges, and names the branch once it is all committed.
+        let plan = host.call(session, MERGE, json!({"dry": true})).ok();
+        let plan = plan.and_then(|told| serde_json::from_value::<Option<MergeResult>>(told).ok());
+        return match plan.flatten().and_then(|result| result.plan) {
+            Some(plan) => repo.text("branch", plan.branch).text("base", plan.base),
+            None => repo.text("branch", ""),
+        };
+    };
+    let offered = stands.refused.is_none() && !stands.from.is_empty();
+    let repo = match stands.from.as_str() {
+        "" => repo,
+        from => repo.text("base", from),
+    };
+    let repo = repo.text("branch", stands.into);
+    match stands.active || offered {
+        true => repo.text("moved", "1"),
+        false => repo,
     }
 }
 

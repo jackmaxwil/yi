@@ -1,16 +1,13 @@
-mod hits;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::builtins::walk_files;
 use crate::hashline::normalize::{Endings, split};
 use crate::hashline::types::BlockResolverRequest;
+use crate::search::{How, Opened, hits_in};
 use crate::tool::{
     RootedGlob, Tool, ToolContext, ToolKind, ToolOutput, error_output_kind, resolve_path,
     rooted_glob, text_output,
 };
-use hits::hits_in;
 use serde_json::{Map, Value, json};
 
 const PAGE_CAP: usize = 200;
@@ -132,32 +129,13 @@ fn pattern_matcher(
     input: &Map<String, Value>,
     options: &Options,
 ) -> Result<regex::Regex, Box<ToolOutput>> {
-    let alternatives: Vec<String> = patterns(input)?
-        .into_iter()
-        .map(|pattern| {
-            if options.literal {
-                regex::escape(&pattern)
-            } else {
-                format!("(?:{pattern})")
-            }
-        })
-        .collect();
-    let source = alternatives.join("|");
-    let matcher = regex::RegexBuilder::new(&source)
-        .case_insensitive(options.ignore_case)
-        .multi_line(options.multiline)
-        .dot_matches_new_line(options.multiline)
-        .build()
-        .map_err(|error| {
-            let error = error.to_string();
-            let unlinked = if error.contains("Unicode property") {
-                "\n[… this build links Unicode categories and scripts; Age and the grapheme, word and sentence break properties are not linked]"
-            } else {
-                ""
-            };
-            invalid(format!("invalid regex pattern: {error}{unlinked}"))
-        })?;
-    Ok(matcher)
+    let how = How {
+        literal: options.literal,
+        ignore_case: options.ignore_case,
+        multiline: options.multiline,
+        ..How::default()
+    };
+    crate::search::matcher(&patterns(input)?, how).map_err(invalid)
 }
 
 fn build_matchers(
@@ -322,12 +300,13 @@ fn collect(
         if include.is_some_and(|include| !include.matches(path)) {
             return true;
         }
-        let opened = gate.open(path, deny).and_then(crate::tool::read_all);
-        let Ok(bytes) = opened else {
-            refused += usize::from(
-                opened.is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied),
-            );
-            return true;
+        let bytes = match crate::search::open(&gate, path, deny) {
+            Opened::Bytes(bytes) => bytes,
+            Opened::Refused => {
+                refused += 1;
+                return true;
+            }
+            Opened::Gone => return true,
         };
         let converted = match documents.as_mut() {
             Some(search) if crate::document::could_be_document(&bytes) => {
@@ -396,7 +375,7 @@ fn collect(
         search_file(root);
         crate::builtins::Walked::default()
     } else {
-        walk_files(root, deny, &mut search_file)
+        crate::search::walk(root, deny, &mut search_file)
     };
     Collected {
         files,

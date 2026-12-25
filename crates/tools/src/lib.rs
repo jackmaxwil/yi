@@ -10,6 +10,7 @@ pub mod hashline;
 pub mod ignore;
 mod ipython;
 pub mod jobs;
+mod objects;
 mod orient;
 pub mod plugin;
 #[cfg(test)]
@@ -23,6 +24,7 @@ pub mod sandbox;
 #[cfg(test)]
 #[path = "../../types/tests/support/scratch.rs"]
 mod scratch;
+pub mod search;
 mod spawn;
 pub mod spell;
 mod spill;
@@ -43,11 +45,12 @@ pub use grep::{GrepTool, line_matcher};
 pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOutcome};
 pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, LiveOutput, MAX_TIMEOUT_SECS, Run, run_or_background};
+pub use objects::{Object, objects as repo_objects};
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, STARTED, command, cwds_of, edit_file, git_root,
-    host_command, keyless_command, person_git, quoted, run_captured, run_captured_until, run_told,
-    spill_path, still_runs,
+    group_signal, host_command, keyless_command, person_git, quoted, run_captured,
+    run_captured_until, run_locked, run_told, spill_path, still_runs,
 };
 pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};

@@ -221,6 +221,14 @@ pub const SCENES: &[Scene] = &[
         setup: phone_changes,
     },
     Scene {
+        name: "shell/narrow-bring",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| {
+            phone_changes(hub);
+            yd_panes::changes::pane::scenes::brings(hub, 3);
+        },
+    },
+    Scene {
         name: "shell/narrow-commit",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_commit,

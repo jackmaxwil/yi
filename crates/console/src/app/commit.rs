@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesResult,
@@ -35,14 +35,7 @@ impl App {
         }
     }
 
-    /// A paste into the focused pane: what is typed into there takes it, else its chat.
-    pub(super) fn pane_paste(&mut self, text: String) {
-        if !(self.settings_paste(&text) || self.editor_paste(&text) || self.commit_paste(&text)) {
-            self.chat_event(CtEvent::Paste(text));
-        }
-    }
-
-    fn commit_paste(&mut self, text: &str) -> bool {
+    pub(super) fn commit_paste(&mut self, text: &str) -> bool {
         let Some(session) = self.on_commit() else {
             return false;
         };
@@ -247,6 +240,7 @@ impl App {
     pub(super) fn commit_changed(&mut self, session: &SessionId, run: CommitRun) {
         if !run.running {
             self.refresh_branch(session);
+            self.past_reread(session);
         }
         let commit = self.commit_mut(session);
         commit.run = run.running.then_some(run);

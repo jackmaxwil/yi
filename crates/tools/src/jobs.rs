@@ -688,7 +688,7 @@ fn start(
     if !crate::builtins::read_only_command(shell_command) {
         first_rows = crate::spawn::run_first_use(cwd);
     }
-    let (child, program) = spawn_captured(process, false)?;
+    let (child, program) = spawn_captured(process, std::process::Stdio::null())?;
     let id = registry().insert(
         shell_command,
         (cwd, spill_dir),

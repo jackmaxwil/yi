@@ -1,14 +1,19 @@
 //! Every git the host runs on a tree a contained process wrote: the one runner, the commit that
 //! turns a child's work into a candidate, and which branch is trunk.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
+use yi_tools::Object;
 use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
+
+pub(crate) mod writes;
 
 /// Plumbing a caller parses is read whole: past this the runner errors rather than cut its middle.
 pub(crate) const PLUMBING_CAP: usize = 8 << 20;
@@ -75,7 +80,7 @@ pub(super) fn run(
     cap: usize,
 ) -> Result<yi_tools::CommandCapture, String> {
     let _span = yi_types::trace::span("lane.capture").arg("program", program);
-    let mut command = yi_tools::host_command(program, cwd).map_err(|error| error.to_string())?;
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command(program, cwd))?;
     // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, program);
@@ -88,6 +93,23 @@ pub(super) fn run(
         .unwrap_or_else(std::time::Instant::now);
     let cancelled: yi_tools::CancelFlag = Arc::new(move || std::time::Instant::now() >= deadline);
     yi_tools::run_captured(command, None, &cancelled, cap)
+}
+
+/// A git of the host's in `cwd`, under the rule of [`crate::commit::let_run`].
+pub(crate) fn host_git(cwd: &Path) -> Result<Command, String> {
+    let mut command = crate::commit::let_run(cwd, || yi_tools::host_command("git", cwd))?;
+    command.current_dir(cwd);
+    Ok(command)
+}
+
+/// Many of git's objects by name, read by one git.
+pub(crate) fn objects(
+    cwd: &Path,
+    names: &[String],
+    whole: bool,
+) -> Result<HashMap<String, Object>, String> {
+    let found = yi_tools::repo_objects(host_git(cwd)?, names, whole);
+    found.map_err(|error| error.to_string())
 }
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
@@ -107,9 +129,8 @@ pub(crate) fn git_fed(
         exit_code,
         output,
     };
-    let mut command =
-        yi_tools::host_command("git", cwd).map_err(|e| failed(None, e.to_string()))?;
-    command.current_dir(cwd).args(args);
+    let mut command = host_git(cwd).map_err(|output| failed(None, output))?;
+    command.args(args);
     let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
     let until = until.unwrap_or_else(Instant::now);
     let until = deadline.map_or(until, |at| until.min(at));
@@ -174,10 +195,13 @@ pub(crate) fn git_capture(
     if capture.exit_code == Some(0) {
         return Ok(capture);
     }
+    // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
+    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
-        exit_code: capture.exit_code,
-        output: format!("{}{}", capture.stdout, capture.stderr),
+        exit_code,
+        output: format!("{stdout}{stderr}"),
     })
 }
 
@@ -191,7 +215,7 @@ pub(crate) fn git_by(
     git_capped(cwd, args, deadline, PLUMBING_CAP)
 }
 
-pub(super) fn git_capped(
+pub(crate) fn git_capped(
     cwd: &Path,
     args: &[&str],
     deadline: Option<Instant>,

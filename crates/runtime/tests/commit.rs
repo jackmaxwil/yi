@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use yi_runtime::commit::{
-    FILE_CAP, MAX_FILES, PATCH_CAP, begin, changes, commit, push, put_back, stop,
+    FILE_CAP, Guard, MAX_FILES, PATCH_CAP, changes, commit, push, put_back, stop,
 };
 use yi_types::commit::{
     ChangedFile, ChangesResult, CommitParams, CommitPiece, CommitResult, Doing, FileState, Picks,
@@ -20,6 +20,11 @@ type TestResult = Result<(), Box<dyn Error>>;
 /// Thirty numbered lines, so two edits far apart are two pieces.
 fn numbered() -> String {
     (1..=30).map(|n| format!("line {n}\n")).collect()
+}
+
+/// Its lock is kept beside the folder, as each test's own home is.
+fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
+    yi_runtime::commit::begin(&root.with_file_name("home"), root, doing)
 }
 
 struct Repo {
@@ -662,15 +667,23 @@ fn a_piece_goes_back_to_the_last_commit_alone() -> TestResult {
     std::fs::remove_file(repo.root.join("gone.txt"))?;
     let seen = repo.file("a.txt")?;
     let second = seen.hunks.get(1).ok_or("one hunk")?;
-    put_back(&repo.root, "a.txt", second)?;
+    put_back(&repo.home, &repo.root, "a.txt", second)?;
     let one = [
         numbered().replace("line 9\n", "line 9\nadded\n"),
         numbered(),
     ]
     .concat();
     assert_eq!(std::fs::read_to_string(repo.root.join("a.txt"))?, one);
-    assert!(put_back(&repo.root, "a.txt", second).is_err(), "it is gone");
-    put_back(&repo.root, "gone.txt", &repo.file("gone.txt")?.id)?;
+    assert!(
+        put_back(&repo.home, &repo.root, "a.txt", second).is_err(),
+        "it is gone"
+    );
+    put_back(
+        &repo.home,
+        &repo.root,
+        "gone.txt",
+        &repo.file("gone.txt")?.id,
+    )?;
     assert_eq!(repo.git(&["status", "--porcelain"])?, " M a.txt\n");
     Ok(())
 }
@@ -1072,7 +1085,7 @@ fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
 }
 
 /// Yi's own seal over the file `at`, as a contained command starts one.
-fn seal(root: &Path, at: &Path) {
+pub(crate) fn seal(root: &Path, at: &Path) {
     let mut sandbox = yi_tools::Sandbox::for_workspace(root, root, None);
     sandbox.deny_write = vec![at.to_path_buf()];
     sandbox.sealed = Vec::new();
@@ -1561,7 +1574,7 @@ fn a_staged_removal_is_shown_though_the_file_is_still_there() -> TestResult {
     ];
     assert_eq!(shown, want);
     let key = repo.file("key 日本.env")?;
-    let refused = put_back(&repo.root, &key.path, &key.id).err();
+    let refused = put_back(&repo.home, &repo.root, &key.path, &key.id).err();
     let why = "Only its staged removal would be put back: the file itself is still here. `git reset -- 'key 日本.env'` does that.";
     assert_eq!(refused.as_deref(), Some(why));
     made(&repo.commit(look.files.iter().map(whole).collect())?)?;
@@ -1599,7 +1612,7 @@ fn a_file_and_a_folder_that_change_places_are_committed_together() -> TestResult
             shown.sort_by_key(|(path, _)| *path != was);
             assert_eq!(shown, [(was, FileState::Deleted), (is, FileState::New)]);
             let gone = repo.file(was)?;
-            let refused = put_back(&repo.root, was, &gone.id).err();
+            let refused = put_back(&repo.home, &repo.root, was, &gone.id).err();
             let why = "x is in its place now. Move that first; nothing was put back.";
             assert_eq!(refused.as_deref(), Some(why));
             assert_eq!(std::fs::read_to_string(repo.root.join(is))?, text("b"));

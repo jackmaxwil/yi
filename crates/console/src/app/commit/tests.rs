@@ -565,3 +565,66 @@ fn a_host_that_came_back_is_asked_again() {
     desk.app.reduce_client(&desk.outbound, up);
     assert!(!older(&desk));
 }
+
+/// Dies with main's way in shown in every view of a review but the first one, whose uncommitted
+/// files are what holds it back, or with a commit's keys taking the key it names.
+#[test]
+fn main_moving_on_is_told_over_the_uncommitted_files() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    let up = ClientEvent::Connected;
+    desk.app.reduce_client(&desk.outbound, up);
+    desk.app.diff_mut(&desk.session).bring.stands = Some(yi_types::settle::BringResult {
+        from: "main".to_owned(),
+        into: "yi/1".to_owned(),
+        ..Default::default()
+    });
+    let moved = "main has moved on · b bring it into this chat";
+    let rows = desk.rows();
+    let at = |words: &str| rows.iter().position(|row| row.contains(words));
+    let (told, file) = (at(moved).ok_or("not told")?, at("src/limit 日本.rs"));
+    assert!(told < file.ok_or("no file")?, "{rows:#?}");
+    let narrow = desk.rows_in(34, 60);
+    assert!(
+        narrow.iter().any(|row| row.ends_with("chat")),
+        "{narrow:#?}"
+    );
+    desk.press("b");
+    let (outbound, sent) = Outbound::capture();
+    desk.app.send_brings(&outbound);
+    let ask: Value = serde_json::from_str(&sent.try_recv()?)?;
+    assert_eq!(
+        (&ask["method"], &ask["params"]["do"]),
+        (&json!("_yi/bring"), &json!("start"))
+    );
+    Ok(())
+}
+
+/// Dies with a commit, which moves no file on disk, missing from a timeline that is open.
+#[test]
+fn a_commit_that_ended_has_an_open_timeline_read_again() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    desk.app
+        .reduce_client(&desk.outbound, ClientEvent::Connected);
+    desk.app.open_timeline("/r/a é.txt", "/r".to_owned());
+    let editor = desk.app.editors().next().ok_or("no editor")?;
+    editor.draft.session = Some(desk.session.clone());
+    editor.draft.stopped = None;
+    let id = editor.draft.id;
+    let (outbound, sent) = Outbound::capture();
+    let lists = |desk: &mut Desk| {
+        desk.app.pump_pasts(&outbound, std::time::Instant::now());
+        sent.try_iter().count()
+    };
+    assert_eq!(lists(&mut desk), 1, "it opens");
+    desk.app
+        .past_answered(id, &json!({"result": {"rows": [], "total": 0}}));
+    let run = |running: bool| yi_types::commit::CommitRun {
+        running,
+        ..Default::default()
+    };
+    desk.app.commit_changed(&desk.session.clone(), run(true));
+    assert_eq!(lists(&mut desk), 0, "nothing is made yet");
+    desk.app.commit_changed(&desk.session.clone(), run(false));
+    assert_eq!(lists(&mut desk), 1);
+    Ok(())
+}

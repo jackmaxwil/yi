@@ -6,11 +6,12 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use yi_tools::{CancelFlag, LiveOutput, OUTPUT_CAP};
+use yi_tools::{CancelFlag, HostRefused, LiveOutput, OUTPUT_CAP};
 use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, FileState};
 
 use super::push::hidden;
@@ -18,6 +19,7 @@ use super::{
     Found, Look, OWN, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold, let_run,
     list, lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
 };
+use crate::lane::hostgit::writes::{self, By};
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
 const LOCK_TRIES: u32 = 50;
@@ -110,6 +112,8 @@ pub fn stop(root: &Path) -> bool {
 pub struct Guard {
     top: PathBuf,
     pub run: Arc<Run>,
+    /// The folder's one lock, which a merge that brings main in takes too.
+    _folder: writes::Held,
 }
 
 impl Drop for Guard {
@@ -118,8 +122,9 @@ impl Drop for Guard {
     }
 }
 
-/// Takes `root`'s repository for one commit or push; a second is refused while the first runs.
-pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
+/// Takes `root`'s repository for one commit or push, refused while anything else writes it: a
+/// second of these, a replace or a merge, whichever app or host began it. `home` keeps the lock.
+pub fn begin(home: &Path, root: &Path, doing: Doing) -> Result<Guard, String> {
     let before = yi_tools::restored_since(0).len();
     let repo = repo_of(root);
     changed_since(root, before).map_or(Ok(()), |why| Err(nothing(&doing, &why)))?;
@@ -132,6 +137,11 @@ pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
         };
         return Err(format!("{what} is already running in this folder."));
     }
+    let by = match doing {
+        Doing::Push => By::Push,
+        Doing::Commit | Doing::Other(_) => By::Commit,
+    };
+    let folder = writes::hold(home, &top, by)?.map_err(|by| nothing(&doing, &by.runs_in(&top)))?;
     let run = Arc::new(Run {
         doing,
         stop: AtomicBool::new(false),
@@ -141,7 +151,11 @@ pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
         started: AtomicBool::new(false),
     });
     runs.insert(top.clone(), Arc::clone(&run));
-    Ok(Guard { top, run })
+    Ok(Guard {
+        top,
+        run,
+        _folder: folder,
+    })
 }
 
 pub(super) fn refused(why: impl Into<String>) -> CommitResult {
@@ -200,9 +214,7 @@ pub(super) fn told(
     envs: &[(&str, &OsStr)],
     args: &[&str],
 ) -> Result<Ran, String> {
-    let mut command = let_run(top, || yi_tools::person_git(top))?;
-    // Another folder's git may have put them back, and whatever changed them may do so again.
-    changed_since(top, run.before).map_or(Ok(()), Err)?;
+    let mut command = let_write(top, run.before, || yi_tools::person_git(top))?;
     run.started.store(true, Ordering::SeqCst);
     command
         .current_dir(top)
@@ -216,9 +228,21 @@ pub(super) fn told(
     Ok(Ran { code, stopped })
 }
 
+/// [`let_run`] for the git that writes what a person pressed for: refused too when this repository's
+/// own settings were put back since `before`, as whatever changed them may do so again.
+pub(crate) fn let_write(
+    top: &Path,
+    before: usize,
+    git: impl Fn() -> Result<Command, HostRefused>,
+) -> Result<Command, String> {
+    let command = let_run(top, git)?;
+    // Another folder's git may have put them back.
+    changed_since(top, before).map_or(Ok(command), Err)
+}
+
 /// The settings of `root`'s repository put back after the first `before` times, whichever folder's
 /// git found them changed.
-fn changed_since(root: &Path, before: usize) -> Option<String> {
+pub(crate) fn changed_since(root: &Path, before: usize) -> Option<String> {
     own_words(root, &yi_tools::restored_since(before))
 }
 

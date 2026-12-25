@@ -38,7 +38,7 @@ thread_local! {
 }
 
 /// Incident: a git the seal refused read as "not set", and a push went to another remote.
-pub(super) fn steady<T>(read: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn steady<T>(read: impl FnOnce() -> T) -> Result<T, String> {
     let before = REFUSED.with_borrow(|(n, _)| *n);
     let answer = read();
     REFUSED.with_borrow(|(n, why)| match *n == before {
@@ -49,7 +49,7 @@ pub(super) fn steady<T>(read: impl FnOnce() -> T) -> Result<T, String> {
 
 /// [`steady`], its gits asked for again though this repository's own settings were put back too.
 /// Invariant: only for a git that runs no program a setting names, such as `rev-parse`.
-pub(super) fn surely<T>(read: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn surely<T>(read: impl FnOnce() -> T) -> Result<T, String> {
     let was = SURELY.replace(true);
     let answer = steady(read);
     SURELY.set(was);
@@ -108,7 +108,26 @@ const TRIES: u64 = 10;
 
 /// A git of the host's for the repository `at` is in, asked for again while what the seal put back
 /// is all of others. Incident: asked for again after a change here, it ran a stranger's hook.
-pub(super) fn let_run(
+pub(crate) fn let_run(
+    at: &Path,
+    git: impl Fn() -> Result<Command, HostRefused>,
+) -> Result<Command, String> {
+    let mut command = let_run_within(at, git).inspect_err(|why| {
+        REFUSED.with_borrow_mut(|(n, last)| {
+            *n = n.saturating_add(1);
+            last.clone_from(why);
+        });
+    })?;
+    if SURELY.get() {
+        // To fetch what a partial clone lacks, git runs `core.sshCommand`; one before 2.45 knows
+        // only the second of these.
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
+    }
+    Ok(command)
+}
+
+fn let_run_within(
     at: &Path,
     git: impl Fn() -> Result<Command, HostRefused>,
 ) -> Result<Command, String> {
@@ -157,21 +176,10 @@ pub(super) fn asking(
     index: Option<&Path>,
     args: &[impl AsRef<OsStr>],
 ) -> Result<Command, String> {
-    let mut command = let_run(cwd, || yi_tools::host_command("git", cwd)).inspect_err(|why| {
-        REFUSED.with_borrow_mut(|(n, last)| {
-            *n = n.saturating_add(1);
-            last.clone_from(why);
-        });
-    })?;
-    command.current_dir(cwd).args(PLAIN).args(args);
+    let mut command = crate::lane::hostgit::host_git(cwd)?;
+    command.args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.
     command.env("LC_ALL", "C");
-    if SURELY.get() {
-        // To fetch what a partial clone lacks, git runs `core.sshCommand`; one before 2.45 knows
-        // only the second of these.
-        command.env("GIT_NO_LAZY_FETCH", "1");
-        command.env("GIT_ALLOW_PROTOCOL", "");
-    }
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }

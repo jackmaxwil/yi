@@ -11,6 +11,7 @@ pub mod daemon;
 mod draft;
 mod fork;
 mod forward;
+mod history;
 pub mod host;
 mod launch;
 pub use launch::{Admit, Admitted};
@@ -24,6 +25,8 @@ pub mod replay;
 mod resident;
 pub mod review;
 mod rewrite;
+mod search;
+mod settle;
 pub mod show;
 mod stop;
 mod suggest;
@@ -182,7 +185,12 @@ struct AcpState {
     initialized: bool,
     cwd: PathBuf,
     home: PathBuf,
+    sessions_dir: PathBuf,
     prompt_serial: u64,
+    /// Held by each merge that may write a folder, until what it did is recorded.
+    merging: Arc<()>,
+    /// Held so by each change to several files.
+    changing: Arc<()>,
 }
 
 impl AcpState {
@@ -619,10 +627,6 @@ impl AcpState {
                     &asked.paths,
                 )))
             }
-            "_yi/why" => {
-                let (session, _) = found?;
-                Ok(crate::review::why(&session, &self.cwd, params))
-            }
             yi_types::acp::JOB_OUTPUT_METHOD => {
                 let (session, _) = found?;
                 let asked: yi_types::acp::AcpJobOutputParams = method::parse(params);
@@ -642,12 +646,6 @@ impl AcpState {
                 Ok(method::empty())
             }
             "_yi/branch_diff" => Ok(crate::review::branch_diff(&found?.0, &self.cwd, params)),
-            yi_types::lane::MERGE_METHOD => {
-                let asked: yi_types::lane::MergeParams = method::parse(params);
-                let root = crate::review::root(&found?.0, &self.cwd);
-                let merged = yi_runtime::environment::merge(&root, asked.dry);
-                Ok(serde_json::to_value(merged).unwrap_or(Value::Null))
-            }
             yi_types::lane::REVERT_HUNK_METHOD => {
                 let asked: yi_types::lane::RevertHunkParams = method::parse(params);
                 let root = crate::review::root(&found?.0, &self.cwd);
@@ -826,6 +824,7 @@ fn read_stdin(line_tx: tokio::sync::mpsc::UnboundedSender<attach::Incoming>, pen
 
 pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
     let schedules_root = yi_runtime::schedule::schedules_root(&options.session_dir);
+    let sessions_dir = options.session_dir.clone();
     let repo = JsonlRepo::new(options.session_dir, options.cwd.display().to_string());
     let sink = stdout_sink();
     let pending: PendingAsks = Arc::new(Mutex::new(Some(HashMap::new())));
@@ -849,6 +848,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         build: options.build,
         admit: options.admit,
         home: options.home,
+        sessions_dir,
         launched: HashMap::new(),
         replay_to: None,
         sink: Arc::clone(&sink),
@@ -858,6 +858,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
         initialized: false,
         cwd: options.cwd,
         prompt_serial: 0,
+        merging: Arc::default(),
+        changing: Arc::default(),
     };
     let code = runtime.block_on(async move {
         read_stdin(line_tx, pending);
@@ -875,11 +877,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 }
             };
             let frame = serde_json::from_str::<Value>(&line).ok();
-            let Some(method) = frame
-                .as_ref()
-                .and_then(|frame| frame.get("method")?.as_str())
-                .map(str::to_owned)
-            else {
+            let taken = |key: &str| frame.as_ref()?.get(key).cloned();
+            let Some(Value::String(method)) = taken("method") else {
                 respond(
                     &sink,
                     Value::Null,
@@ -887,15 +886,8 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 );
                 continue;
             };
-            let params = frame
-                .as_ref()
-                .and_then(|frame| frame.get("params").cloned())
-                .unwrap_or(Value::Null);
-            let id = frame
-                .as_ref()
-                .and_then(|frame| frame.get("id").cloned())
-                .filter(|id| !id.is_null());
-            match id {
+            let params = taken("params").unwrap_or(Value::Null);
+            match taken("id").filter(|id| !id.is_null()) {
                 Some(id) => {
                     if let Some(refused) = launch::refused_request(&method, &line, &params) {
                         respond(&sink, id, Err((INVALID_PARAMS, refused)));
@@ -926,7 +918,14 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
                         yi_types::draft::DRAFT_METHOD => state.draft(id.clone(), &params),
+                        yi_types::search::SEARCH_METHOD => state.search(id.clone(), &params),
+                        yi_types::edits::EDITS_METHOD => state.edits(id.clone(), &params),
                         yi_types::lane::COMMITS_METHOD => state.commits(id.clone(), &params),
+                        yi_types::settle::SETTLE_METHOD => state.settle_file(id.clone(), &params),
+                        yi_types::settle::BRING_METHOD => state.bring(id.clone(), &params),
+                        yi_types::lane::MERGE_METHOD => state.merge(id.clone(), &params),
+                        yi_types::history::HISTORY_METHOD => state.history(id.clone(), &params),
+                        "_yi/why" => state.why(id.clone(), &params),
                         yi_types::commit::CHANGES_METHOD
                         | yi_types::commit::COMMIT_METHOD
                         | yi_types::commit::COMMIT_MESSAGE_METHOD

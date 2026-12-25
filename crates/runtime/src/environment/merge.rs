@@ -2,9 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
-use yi_types::lane::{MergePlan, MergeResult};
+use yi_types::lane::{MergeParams, MergePlan, MergeResult};
+use yi_types::text::plural;
 
 use super::PROBE;
+use crate::commit::{steady, surely};
+use crate::lane::hostgit::identity;
+use crate::lane::hostgit::writes::{By, hold, stop};
+use crate::lane::stage::merge_commits;
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
 const UNCOMMITTED: &str =
@@ -14,59 +19,70 @@ fn git(at: &Path, args: &[&str]) -> Result<String, String> {
     crate::lane::capture(at, "git", args, PROBE)
 }
 
-/// What merging the checkout at `root` would take, or why the project folder must not take it.
-fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
-    let refuse = |why: String| (why, false);
-    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).map_err(refuse)?;
+/// Why no merge is made, as the words alone or as the answer that says more.
+struct Refused(Box<MergeResult>);
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Self(Box::new(MergeResult {
+            refused: Some(why),
+            ..MergeResult::default()
+        }))
+    }
+}
+
+/// The folder of the repository's main checkout.
+fn project(root: &Path) -> Result<PathBuf, String> {
+    let listed = git(root, &["worktree", "list", "--porcelain"])?;
+    let first = listed.lines().next();
+    let first = first.and_then(|line| line.strip_prefix("worktree "));
+    first
+        .map(PathBuf::from)
+        .ok_or_else(|| "the project folder of this checkout was not found".to_owned())
+}
+
+/// What merging the checkout at `root` into `home` would take, or why `home` must not take it.
+fn plan(root: &Path, home: &Path) -> Result<MergePlan, Refused> {
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let branch = branch.trim();
     if !branch.starts_with("yi/") {
-        return Err(refuse(format!(
-            "{branch} is not a Yi checkout's branch: nothing to merge."
-        )));
+        return Err(format!("{branch} is not a Yi checkout's branch: nothing to merge.").into());
     }
     let base = crate::lane::hostgit::trunk(root).to_string();
-    let listed = git(root, &["worktree", "list", "--porcelain"]).map_err(refuse)?;
-    let home = listed
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("worktree "))
-        .map(PathBuf::from)
-        .ok_or_else(|| refuse("the project folder of this checkout was not found".to_owned()))?;
-    let on = git(&home, &["rev-parse", "--abbrev-ref", "HEAD"]).map_err(refuse)?;
+    let on = git(home, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if on.trim() != base {
         let on = on.trim();
-        return Err(refuse(format!(
-            "The project folder is on {on}, not {base}: nothing was merged."
-        )));
-    }
-    let changed = git(&home, &["status", "--porcelain", "--untracked-files=no"]).map_err(refuse)?;
-    let changed = changed.lines().count() as u64;
-    if changed > 0 {
-        let n = format!(
-            "{changed} {}",
-            yi_types::text::plural(changed as usize, "uncommitted change")
+        return Err(
+            format!("The project folder is on {on}, not {base}: nothing was merged.").into(),
         );
-        return Err(refuse(format!(
-            "The project folder has {n}: commit or stash them first."
-        )));
     }
-    let pending = git(root, &["status", "--porcelain"]).map_err(refuse)?;
-    if !pending.trim().is_empty() {
-        return Err((UNCOMMITTED.to_owned(), true));
+    if git(home, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
+        let why =
+            "The project folder has a merge of its own under way: finish or stop that one first.";
+        return Err(why.to_owned().into());
+    }
+    let changed = git(home, &["status", "--porcelain", "--untracked-files=no"])?;
+    let changed = changed.lines().count();
+    if changed > 0 {
+        let n = format!("{changed} {}", plural(changed, "uncommitted change"));
+        return Err(format!("The project folder has {n}: commit or stash them first.").into());
+    }
+    let pending = ["status", "--porcelain", "--untracked-files=normal"];
+    if !git(root, &pending)?.trim().is_empty() {
+        return Err(Refused(Box::new(MergeResult {
+            refused: Some(UNCOMMITTED.to_owned()),
+            uncommitted: true,
+            ..MergeResult::default()
+        })));
     }
     let range = format!("{base}..{branch}");
-    let commits = git(root, &["rev-list", "--count", &range]).map_err(refuse)?;
+    let commits = git(root, &["rev-list", "--count", &range])?;
     let commits = commits.trim().parse::<u64>().unwrap_or(0);
     if commits == 0 {
-        return Err(refuse(format!(
-            "{branch} has no commit that {base} lacks: nothing to merge."
-        )));
+        return Err(format!("{branch} has no commit that {base} lacks: nothing to merge.").into());
     }
-    let files = git(
-        root,
-        &["diff", "--name-only", &format!("{base}...{branch}")],
-    )
-    .map_err(refuse)?;
+    let range = format!("{base}...{branch}");
+    let files = git(root, &["diff", "--name-only", &range])?;
     Ok(MergePlan {
         branch: branch.to_owned(),
         base,
@@ -76,60 +92,115 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
     })
 }
 
-/// The plan for the checkout at `root`, merged into its project folder unless `dry`; a conflict
-/// is left as git left it, and named.
-pub fn merge(root: &Path, dry: bool) -> MergeResult {
-    let plan = match plan(root) {
-        Ok(plan) => plan,
-        Err((why, uncommitted)) => {
-            return MergeResult {
-                refused: Some(why),
-                uncommitted,
-                ..MergeResult::default()
-            };
-        }
-    };
-    if dry {
-        return MergeResult {
+fn clashed(plan: MergePlan, mut clashes: Vec<String>) -> Refused {
+    clashes.dedup();
+    let base = &plan.base;
+    let files = plural(clashes.len(), "file");
+    let why = format!(
+        "{base} and this chat changed the same lines in {} {files}, so nothing was merged. Bring {base} into this chat first and settle them there.",
+        clashes.len()
+    );
+    Refused(Box::new(MergeResult {
+        plan: Some(plan),
+        refused: Some(why),
+        clashes,
+        ..MergeResult::default()
+    }))
+}
+
+/// The plan for the checkout at `root`, merged into its project folder unless `dry`; with `stop`
+/// the merge under way there is ended. `home` is where Yi keeps its own files.
+pub fn merge(home: &Path, root: &Path, asked: &MergeParams) -> MergeResult {
+    merged(home, root, asked).unwrap_or_else(|Refused(why)| *why)
+}
+
+fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Refused> {
+    if asked.stop {
+        let home = surely(|| project(root)).flatten()?;
+        let (held, was) = stop(yi, &home)?;
+        let said = match was {
+            Some(was) if held.done(was.goal()) => "It was done before it could be stopped.".into(),
+            Some(was) => format!("Stopped. {}", held.left(&was, "")),
+            None => "No merge is running in the project folder.".to_owned(),
+        };
+        return Ok(MergeResult {
+            said: Some(said),
+            ..MergeResult::default()
+        });
+    }
+    let nothing = |why: String| format!("{why} Nothing was merged.");
+    let home = steady(|| project(root)).map_err(nothing)??;
+    let held = hold(yi, &home, By::Merge)?.map_err(|by| {
+        let why = match by {
+            By::Merge => "A merge is already running in the project folder.".to_owned(),
+            by => format!(
+                "{} Nothing was merged; try again once it is done.",
+                by.runs_in(&home)
+            ),
+        };
+        Refused(Box::new(MergeResult {
+            refused: Some(why),
+            running: by == By::Merge,
+            ..MergeResult::default()
+        }))
+    })?;
+    // A look gives way at once, so that nobody's press finds it in the way.
+    let held = (!asked.dry).then_some(held);
+    let plan = steady(|| plan(root, &home)).map_err(nothing)??;
+    // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
+    let found = merge_commits(&home, &plan.base, &plan.branch).ok();
+    let stages = found.iter().flat_map(|found| &found.stages);
+    let names: Vec<String> = stages.map(|row| row.path.clone()).collect();
+    if !names.is_empty() {
+        return Err(clashed(plan, names));
+    }
+    let Some(held) = held else {
+        return Ok(MergeResult {
             plan: Some(plan),
             ..MergeResult::default()
-        };
-    }
-    let home = Path::new(&plan.home);
-    let merge = ["merge", "--no-ff", "--no-edit", &plan.branch];
-    let args = [&crate::lane::hostgit::identity(home)[..], &merge[..]].concat();
-    let merged = git(home, &args);
+        });
+    };
+    let goal = git(&home, &["rev-parse", &plan.branch])?;
+    let range = format!("HEAD...{}", plan.branch);
+    let diff = match &found {
+        Some(found) => vec!["HEAD", &found.tree],
+        None => vec![&*range],
+    };
+    let incoming = held.incoming(goal.trim(), &diff);
+    let incoming = incoming.map_err(|why| format!("Nothing was merged: {why}"))?;
+    // Each names what `branch.<name>.mergeOptions` or `merge.autostash` could have turned around.
+    let merge = [
+        "merge",
+        "--no-ff",
+        "--commit",
+        "--no-squash",
+        "--no-autostash",
+        "--no-edit",
+        &plan.branch,
+    ];
+    let args = [&identity(&home)[..], &merge[..]].concat();
     let (branch, base) = (&plan.branch, &plan.base);
-    let files = format!(
-        "{} {}",
-        plan.files,
-        yi_types::text::plural(plan.files as usize, "file")
-    );
-    let said = match merged {
-        Ok(_) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
+    let files = format!("{} {}", plan.files, plural(plan.files as usize, "file"));
+    let said = match held.run(&incoming, &args) {
+        Ok(()) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
         Err(why) => {
-            let unmerged = git(home, &["diff", "--name-only", "--diff-filter=U"]);
-            let names: Vec<String> = unmerged
-                .unwrap_or_default()
-                .lines()
-                .map(str::to_owned)
-                .collect();
-            match names.is_empty() {
-                true => format!(
-                    "git could not merge {branch}: {why}. {} is as git left it.",
-                    plan.home
-                ),
-                false => format!(
-                    "The merge stopped on a conflict in {}; {} is left as git left it.",
-                    names.join(", "),
-                    plan.home
-                ),
+            let unmerged = ["-c", "core.quotePath=false", "diff", "--name-only"];
+            let unmerged = git(&home, &[&unmerged[..], &["--diff-filter=U"]].concat());
+            let names = unmerged.unwrap_or_default();
+            let names: Vec<String> = names.lines().map(str::to_owned).collect();
+            let left = held.left(&incoming, &why);
+            if !names.is_empty() && left.starts_with("Nothing") {
+                return Err(clashed(plan, names));
             }
+            format!("{branch} was not merged. {left}")
         }
     };
-    MergeResult {
+    // A failure names it already where it is what stopped the merge.
+    let put_back = held.put_back().filter(|why| !said.contains(why));
+    let said = [Some(said), put_back].into_iter().flatten();
+    Ok(MergeResult {
         plan: Some(plan),
-        said: Some(said),
+        said: Some(said.collect::<Vec<_>>().join(" ")),
         ..MergeResult::default()
-    }
+    })
 }

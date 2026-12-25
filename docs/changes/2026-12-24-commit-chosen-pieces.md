@@ -1,13 +1,13 @@
 ---
 issue: Closes #3204
-growth: +5017 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
-raise: crate acp +216
-raise: crate console +1735
-raise: crate runtime +2330
-raise: crate tools +218
+growth: +5242 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+raise: crate acp +214
+raise: crate console +1806
+raise: crate runtime +2499
+raise: crate tools +205
 raise: crate types +518
-raise: comments +292
-raise: tests +3186
+raise: comments +313
+raise: tests +3535
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/tools/src/lib.rs
@@ -39,3 +39,8 @@ its own name, which is shown before the press. A part that takes the place of ot
 says so, and so does a folder whose git settings Yi put back, for as long as the changed ones are
 kept. Settings changed in the same folder just before a press stop it, so that nobody else's hook
 runs, and the next press goes through; those changed in another person's folder leave it alone.
+
+One commit, push, put back, replace or merge runs in a folder at a time, whichever app or Yi began
+it: the others say what runs there and write nothing. Bringing main in is offered over the
+uncommitted files too. A commit made here is in each file's timeline as the person's, and an open
+timeline is read again when one ends.

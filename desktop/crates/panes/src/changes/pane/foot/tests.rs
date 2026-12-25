@@ -15,7 +15,7 @@ use yd_ui::grid_view::view::{alone, narrow};
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::win::{Hub, Win};
 
-use super::super::scenes::{session, uncommitted};
+use super::super::scenes::{brings, session, uncommitted};
 use super::super::{DEF, State};
 use super::{follow, sheet};
 use crate::test_support::{press, tap};
@@ -423,6 +423,32 @@ fn a_picked_view_stays() -> Check {
     let (_, asked) = desk.asked("_yi/changes")?;
     desk.answer(asked, r#"{"id": "2", "files": [{"path": "new.rs", "state": "new", "id": "n", "added": 1, "removed": 0, "patch": ""}]}"#)?;
     assert_eq!(scope(&desk)?, Some((id, super::Scope::Turn)));
+    Ok(())
+}
+
+/// Dies with main's way in shown in one of the scopes alone, twice in it, or in place of what a
+/// commit is made with, at a window's width or a phone's.
+#[test]
+fn main_is_brought_in_from_every_scope() -> Check {
+    for phone in [false, true] {
+        let mut desk = if phone { Desk::phone()? } else { Desk::mac()? };
+        let id = desk.thread()?;
+        brings(&mut *desk.rt.state.hub.try_borrow_mut()?, 3);
+        for scope in super::super::SCOPES {
+            {
+                let mut hub = desk.rt.state.hub.try_borrow_mut()?;
+                let state = hub.panes.get_mut::<State>(Some(SCENE_PANE)).ok_or("none")?;
+                state.scope = Some((id.clone(), scope));
+            }
+            desk.rt.invalidate();
+            desk.pass();
+            let words = desk.words();
+            let told = words.matches("main clashes in 3 files, 2 to settle.");
+            assert_eq!(told.count(), 1, "{phone} {scope:?}: {words}");
+            assert_eq!(words.matches("src/part_1.rs").count(), 1, "{words}");
+            assert_eq!(desk.has("foot"), scope == super::Scope::Uncommitted);
+        }
+    }
     Ok(())
 }
 

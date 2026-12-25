@@ -388,7 +388,17 @@ impl Wire {
     }
 
     /// The host's word on a commit or push in the thread's folder, whichever app asked for it.
-    pub(crate) fn commit_told(&mut self, thread: &ThreadId, run: CommitRun) {
+    pub(crate) fn commit_told(
+        &mut self,
+        thread: &ThreadId,
+        run: CommitRun,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        if !run.running {
+            // It moves no file on disk, so nothing else says that a timeline has a new row.
+            self.look_pasts(Some(thread), at, out);
+        }
         if let Some(commit) = self.commits.0.get_mut(thread) {
             commit.asked = None;
             if run.running || !commit.mine {

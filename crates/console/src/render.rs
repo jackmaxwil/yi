@@ -282,12 +282,14 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         });
         let aside = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
             Some(PaneContent::Editor(editor)) => editor.draft.said.clone(),
+            Some(PaneContent::Search(search)) => crate::search_view::aside(search),
             _ => String::new(),
         };
         if pane_rect.focused && panes_zone {
             editor_cursor = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
                 Some(PaneContent::Editor(editor)) => crate::editor_view::cursor_cell(editor, inner),
                 Some(PaneContent::Terminal(pty)) => pty.cursor(inner),
+                Some(PaneContent::Search(search)) => crate::search_view::cursor(search),
                 _ => editor_cursor,
             };
         }
@@ -335,6 +337,8 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     });
     crate::editor_view::offer_tabs(app);
     crate::panes::offer_review(app);
+    crate::past_view::offer(app);
+    crate::search_view::offer(app);
 
     ViewState {
         sidebar,
@@ -524,6 +528,7 @@ fn pane_view_content(
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
         PaneContent::Editor(editor) => crate::editor_view::view(editor, inner, theme, view.cmd),
+        PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)

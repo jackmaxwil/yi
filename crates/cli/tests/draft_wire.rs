@@ -15,13 +15,16 @@ type TestResult = Result<(), Box<dyn Error>>;
 const FILE: &str = "src/limit.rs";
 const TEXT: &str = "fn limit() {\n    // 日本\n}\n";
 
-struct App {
-    client: DaemonClient,
-    session: String,
+pub(crate) struct App {
+    pub(crate) client: DaemonClient,
+    pub(crate) session: String,
 }
 
 impl App {
-    fn join(socket: &std::path::Path, root: &std::path::Path) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn join(
+        socket: &std::path::Path,
+        root: &std::path::Path,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut client = DaemonClient::connect(socket)?;
         let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
         client.request("hello", "initialize", hello)?;
@@ -35,14 +38,36 @@ impl App {
     }
 
     fn draft(&mut self, id: &str, ask: Value) -> Result<Value, Box<dyn Error>> {
-        let mut params = json!({"sessionId": self.session, "path": FILE});
-        let ask = ask.as_object().cloned().unwrap_or_default();
-        params.as_object_mut().ok_or("params")?.extend(ask);
-        self.client.request(id, "_yi/draft", params)
+        self.ask(id, "_yi/draft", ask)
+    }
+
+    /// `method` asked of [`FILE`] in this app's session.
+    pub(crate) fn ask(
+        &mut self,
+        id: &str,
+        method: &str,
+        mut ask: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        ask["path"] = json!(FILE);
+        self.verb(id, method, ask)
+    }
+
+    /// `method` asked of this app's session.
+    pub(crate) fn verb(
+        &mut self,
+        id: &str,
+        method: &str,
+        mut ask: Value,
+    ) -> Result<Value, Box<dyn Error>> {
+        ask["sessionId"] = json!(self.session);
+        self.client.request(id, method, ask)
     }
 
     /// The next notice that the draft or its file moved, for which `wanted` holds.
-    fn told(&mut self, wanted: impl Fn(&Value) -> bool) -> Result<Value, Box<dyn Error>> {
+    pub(crate) fn told(
+        &mut self,
+        wanted: impl Fn(&Value) -> bool,
+    ) -> Result<Value, Box<dyn Error>> {
         let is = |frame: &Value| {
             let update = &frame["params"]["update"];
             update["sessionUpdate"] == "_yi/draft_changed" && wanted(update)

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::draft::Saved;
+use crate::lane::hostgit::writes::{self, By};
 use yi_types::commit::{ChangedFile, ChangesResult, CommitPiece, FileState};
 use yi_types::draft::{draft_file, hash};
 
@@ -16,10 +18,10 @@ mod make;
 mod message;
 mod push;
 
-use ask::{
-    OWN, asked, asking, common, git, git_upto, let_run, own_reason, own_words, steady, surely,
-};
+use ask::{OWN, asked, asking, common, git, git_upto, own_reason, own_words};
+pub(crate) use ask::{let_run, steady, surely};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
+pub(crate) use make::{changed_since, let_write};
 use make::{kept, real, repo_of, running_in, sweep};
 pub use message::draft_message;
 pub use push::push;
@@ -831,9 +833,28 @@ fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesR
 }
 
 /// Puts one piece back to what the last commit holds, in the working tree alone: a hunk by its
-/// id, or a file's whole change by the file's.
-pub fn put_back(root: &Path, path: &str, id: &str) -> Result<(), String> {
+/// id, or a file's whole change by the file's; with what the file became, for its timeline.
+pub fn put_back(
+    home: &Path,
+    root: &Path,
+    path: &str,
+    id: &str,
+) -> Result<Option<(PathBuf, Saved)>, String> {
+    let top = Repo::of(root)?.top;
+    let _folder = writes::hold(home, &top, By::Replace)?.map_err(|by| {
+        let runs = by.runs_in(&top);
+        format!("{runs} Nothing was put back; try again once it is done.")
+    })?;
     let look = Look::at(root)?;
+    let to = look.file(path).map(|found| top.join(os(&found.raw.to)));
+    let read = || to.as_ref().and_then(|to| std::fs::read(to).ok());
+    let was = read();
+    undo(&look, path, id)?;
+    let (now, at) = (read(), yi_session::now_ms());
+    Ok(to.clone().zip(now.map(|now| Saved { was, now, at })))
+}
+
+fn undo(look: &Look, path: &str, id: &str) -> Result<(), String> {
     let moved = "It changed since it was shown, so nothing was put back. Look at it again.";
     let found = look.file(path).ok_or(moved)?;
     if found.file.fixed {

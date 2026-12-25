@@ -12,7 +12,7 @@ use yi_tui::composer::Composer;
 use yi_tui::diffview::{self, DiffBudget};
 use yi_types::commit::{ChangedFile, ChangesResult, CommitRun, Doing, Picks, PushTo, Tick};
 
-use crate::model::{ReviewScope, SessionDiff};
+use crate::model::SessionDiff;
 use crate::panes::{Review, ReviewPick, scope_count};
 
 /// Rows of a piece shown until → opens it.
@@ -49,6 +49,35 @@ pub(crate) enum Armed {
 pub(crate) struct Stop {
     pub(crate) file: usize,
     pub(crate) hunk: Option<usize>,
+}
+
+/// What a review shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReviewScope {
+    #[default]
+    Branch,
+    Turn,
+    Session,
+    Uncommitted,
+}
+
+impl ReviewScope {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Branch => Self::Turn,
+            Self::Turn => Self::Session,
+            Self::Session | Self::Uncommitted => Self::Branch,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Branch => "branch",
+            Self::Turn => "turn",
+            Self::Session => "session",
+            Self::Uncommitted => "uncommitted",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -558,6 +587,21 @@ fn place(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>
     rows
 }
 
+/// Main on its way in: over every scope, since what is uncommitted is what holds it back.
+pub(crate) fn bringing(
+    diff: Option<&SessionDiff>,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let rows = diff.map(|diff| crate::app::draft::settle::bring_rows(&diff.bring));
+    let rows = rows.into_iter().flatten().enumerate();
+    rows.flat_map(|(at, row)| {
+        let color = if at == 0 { theme.warning } else { theme.text };
+        wrapped(&row, "", width, Style::default().fg(color))
+    })
+    .collect()
+}
+
 /// The scope chips: each scope and how many files it holds, the live one lit; the uncommitted one
 /// is there once the host has told of it.
 pub(crate) fn chips(
@@ -619,6 +663,7 @@ pub(crate) fn review(diff: &mut SessionDiff, note: &str, width: usize, theme: &T
     let (chips, scopes) = chips(Some(diff), scope, sums, width, theme);
     let mut head = vec![chips];
     head.extend(place(&diff.commit, width, theme));
+    head.extend(bringing(Some(diff), width, theme));
     let noun = if files.len() == 1 { "file" } else { "files" };
     let (added, removed) = sums;
     Review {

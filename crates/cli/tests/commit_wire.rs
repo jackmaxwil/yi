@@ -195,6 +195,10 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
     let back = json!({"path": FILE, "id": left[0]});
     phone.ask("back", "_yi/revert_hunk", &back)?;
     assert_eq!(std::fs::read_to_string(here.join(FILE))?, inside);
+    let past = mac.ask("past", "_yi/history", &json!({"path": FILE, "do": "list"}))?;
+    let rows = past["rows"].as_array().ok_or("no timeline")?.iter();
+    let kinds: Vec<&Value> = rows.map(|row| &row["kind"]).collect();
+    assert_eq!(kinds, ["save", "commit", "commit"], "{past}");
 
     let bare = dir.join("far.git");
     let bare = bare.to_str().ok_or("path")?;

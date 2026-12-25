@@ -495,7 +495,7 @@ fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
 /// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
 /// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
 #[cfg(unix)]
-fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
+pub fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
     let status = command("/bin/sh")
         .args([
             "-c",
@@ -601,7 +601,7 @@ pub fn run_told(
     cancelled: &CancelFlag,
     live: &Arc<LiveOutput>,
 ) -> Result<(Option<i32>, bool), String> {
-    let (mut child, _) = spawn_captured(command, false)?;
+    let (mut child, _) = spawn_captured(command, Stdio::null())?;
     let (reading, drained) = std::sync::mpsc::channel::<()>();
     let out = child.stdout.take().map(|pipe| Box::new(pipe) as Box<_>);
     let err = child.stderr.take().map(|pipe| Box::new(pipe) as Box<_>);
@@ -675,13 +675,39 @@ pub(crate) fn run_captured_live(
     live: Option<Arc<LiveOutput>>,
     spill_dir: Option<&std::path::Path>,
 ) -> Result<CommandCapture, String> {
-    let (child, program) = spawn_captured(command, stdin.is_some())?;
+    let input = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let (child, program) = spawn_captured(command, input)?;
     run_child_captured_live(child, &program, stdin, cancelled, cap, live, spill_dir)
 }
 
-pub(crate) fn spawn_captured(mut command: Command, stdin: bool) -> Result<(Child, String), String> {
+/// Runs `command` to its end with `lock` as its stdin, so the lock outlives a host that dies, and
+/// with its pid and `note` in that file meanwhile, for [`group_signal`] from any host.
+pub fn run_locked(
+    command: Command,
+    mut lock: &std::fs::File,
+    note: &str,
+    cap: usize,
+) -> Result<CommandCapture, String> {
+    use std::io::Seek as _;
+    let held = lock.try_clone().map_err(|error| error.to_string())?;
+    let (child, program) = spawn_captured(command, Stdio::from(held))?;
+    let _only_a_stop_reads_it = lock
+        .rewind()
+        .and_then(|()| lock.write_all(format!("{}\0{note}", child.id()).as_bytes()));
+    let never: CancelFlag = Arc::new(|| false);
+    run_child_captured_live(child, &program, None, &never, cap, None, None)
+}
+
+pub(crate) fn spawn_captured(
+    mut command: Command,
+    stdin: Stdio,
+) -> Result<(Child, String), String> {
     command
-        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // The group `kill_tree` signals: descendants inherit it, and killing the

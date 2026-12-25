@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod bring;
 mod edits;
 pub mod foot;
 mod lines;
@@ -115,9 +116,10 @@ pub struct State {
     pub confirm: Option<(String, usize)>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
-    pub merge: Option<(Option<ThreadId>, merge::Merge)>,
+    pub merge: Option<ThreadId>,
     /// The commit whose diff is open under it, by its hash.
     pub commit: Option<String>,
+    pub bring: bring::Seen,
     /// Which changes show, once a person or the first uncommitted work picked, and the thread it
     /// was picked for.
     pub scope: Option<(ThreadId, Scope)>,
@@ -337,12 +339,16 @@ fn summed(files: &Files) -> String {
 /// A bar narrower than this has no room for its controls and says what it compares with.
 const CONTROLS_FROM: f32 = 420.0;
 
+/// A cell of the `repo` row that is there and not empty.
+fn repo<'a>(table: Option<&'a Table>, cell: &str) -> Option<&'a str> {
+    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
+    repo.words(cell).filter(|word| !word.is_empty())
+}
+
 /// "vs main · a1b9f3e": what the changes are measured against, as the git feed's row says;
 /// a thread's own checkout is named first, since its edits are not in the project's folder.
 fn against(table: Option<&Table>) -> Option<String> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    let word = |cell: &str| repo.words(cell).filter(|word| !word.is_empty());
-    let (base, commit) = (word("base")?, word("commit")?);
+    let (base, commit) = (repo(table, "base")?, repo(table, "commit")?);
     Some(match lane(table) {
         Some(branch) => format!("checkout {branch} vs {base} · {commit}"),
         None => format!("vs {base} · {commit}"),
@@ -351,9 +357,7 @@ fn against(table: Option<&Table>) -> Option<String> {
 
 /// The branch of the checkout Yi gave the thread, `yi/<session id>`, when it works in one.
 fn lane(table: Option<&Table>) -> Option<&str> {
-    let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
-    repo.words("branch")
-        .filter(|branch| branch.starts_with("yi/"))
+    repo(table, "branch").filter(|branch| branch.starts_with("yi/"))
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
@@ -467,8 +471,21 @@ fn scoped(
         .h_full()
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
+        .children(merging(pane, key, state))
         .child(body)
         .children(foot)
+}
+
+/// Under the pane's bar, whichever changes show: how a merge into the project stands, and the
+/// base on its way in.
+fn merging(pane: &PaneCx<'_>, key: &str, state: &State) -> Vec<El> {
+    let shown = pane.thread().map(|thread| thread.id.clone());
+    let shown = shown.filter(|shown| state.merge.as_ref() == Some(shown));
+    let made = shown.and_then(|id| pane.model().wire.merges.get(&id));
+    let made = made.map(|made| merge::line(pane.tokens(), key, pane.pane, made));
+    let table = pane.model().tables.get(FEED);
+    let base = bring::rows(pane, key, table, &state.bring);
+    [made, base].into_iter().flatten().collect()
 }
 
 /// The pane's own body before scopes, and the Branch scope's: `scoped` drops the key, the ground
@@ -479,17 +496,25 @@ fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
     let empty = State::default();
     let state = pane.state::<State>().unwrap_or(&empty);
     let table = pane.model().tables.get(FEED);
-    let shown = pane.thread().map(|thread| thread.id.clone());
-    let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
-    let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
+    let said = match scoped {
+        true => Vec::new(),
+        false => merging(pane, &key, state),
+    };
     let ours = pane.thread().map(edits::edits);
     let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
     let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
         _ if made => "Commits in this chat".to_owned(),
+        // By its name alone: the whole path ran past the pane's edge.
         Some(cwd) if !cwd.is_empty() => {
-            format!("Recent commits in {}", crate::new_chat::view::tilde(cwd))
+            let name = cwd.trim_end_matches('/').rsplit('/').next();
+            format!("Recent commits in {}", name.unwrap_or(cwd))
         }
         _ => "Recent commits".to_owned(),
+    };
+    // A checkout is read against where it left its base, so its own commits are in there too.
+    let rest = match lane(table).and(repo(table, "base")) {
+        Some(base) => format!("All changes since {base}"),
+        None => "Uncommitted in the working folder".to_owned(),
     };
     let open = state.commit.as_ref();
     let open = open.and_then(|sha| commits.iter().position(|c| &c.sha == sha));
@@ -510,9 +535,9 @@ fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
     if files.is_empty() && commits.is_empty() {
         let status = Status::of_table(table).unwrap_or(Status::Empty);
         let body = state_body(pane, PaneKind::Changes, &status, &WORDS);
-        return match said {
-            Some(said) => col().w_full().h_full().child(said).child(body),
-            None => body,
+        return match said.is_empty() {
+            false => col().w_full().h_full().children(said).child(body),
+            true => body,
         };
     }
     let on = state
@@ -543,8 +568,11 @@ fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
     let bar = if narrow || lane(table).is_some() {
         let base = against(table).unwrap_or_default();
         let base = text(base).font(META).color(colour(tokens.faint));
-        bar.child(base.truncate().shrink().min_w(0.0))
-            .children(merge::button_of(tokens, &key, pane.pane, table))
+        bar.child(base.truncate().shrink().min_w(0.0)).children(
+            lane(table)
+                .and(repo(table, "base"))
+                .map(|base| merge::button_of(tokens, &key, pane.pane, base)),
+        )
     } else if scoped {
         bar
     } else {
@@ -564,6 +592,7 @@ fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
         ours: parts.ours,
         commits,
         heading,
+        rest,
         ..Shown::of(files, state)
     };
     let body = listing(pane, &key, items, shown);
@@ -618,6 +647,7 @@ struct Shown<'a> {
     ours: usize,
     commits: Vec<Commit>,
     heading: String,
+    rest: String,
     ticked: Vec<pieces::Ticked>,
     cut: String,
     narrow: bool,
@@ -633,6 +663,7 @@ impl Shown<'_> {
             state,
             commits: Vec::new(),
             heading: String::new(),
+            rest: String::new(),
             ticked: Vec::new(),
             cut: String::new(),
             narrow: false,
@@ -646,6 +677,7 @@ fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'
     let mut version = DefaultHasher::new();
     (&items, &state.draft, &state.confirm, &state.put_back).hash(&mut version);
     (&shown.ticked, shown.narrow).hash(&mut version);
+    (&shown.heading, &shown.rest).hash(&mut version);
     for comment in &state.comments {
         comment.id.hash(&mut version);
     }
@@ -662,11 +694,16 @@ fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'
         open: state.commit.clone().unwrap_or_default(),
         commits: shown.commits,
         heading: shown.heading,
+        rest: shown.rest,
         now,
         ticked: shown.ticked,
         cut: shown.cut,
         narrow: shown.narrow,
     });
+    rows(tokens, key, draw, version.finish())
+}
+
+fn rows(tokens: &Tokens, key: &str, draw: Rc<Draw>, version: u64) -> El {
     let (keyed, built) = (draw.clone(), draw.clone());
     let stack = col()
         .key(format!("{key}.stack"))
@@ -678,7 +715,7 @@ fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'
             move |_: &Win, at| Cow::Owned(keyed.key_at(at)),
             move |_: &Win, at| built.row_at(at),
         )
-        .virtual_rows_version(version.finish());
+        .virtual_rows_version(version);
     col()
         .key(format!("{key}.rows"))
         .w_full()
@@ -688,6 +725,46 @@ fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'
             stick_bottom: false,
         })
         .child(stack)
+}
+
+/// One patch as this pane draws a file's lines, for a timeline: read only, on virtual rows.
+pub(crate) fn patch_rows(tokens: &Tokens, key: &str, pane: PaneId, patch: &str) -> El {
+    let files = parsed(("past", patch), || {
+        parse(patch).into_iter().map(File::of).collect()
+    });
+    let mut items = Vec::new();
+    for (file, hunks) in files.iter().enumerate() {
+        let hunks = hunks.diff.iter().flat_map(|diff| &diff.hunks).enumerate();
+        for (hunk, hunk_lines) in hunks {
+            items.extend((0..hunk_lines.lines.len()).map(|line| lines::Item::Line {
+                file,
+                hunk,
+                line,
+            }));
+        }
+    }
+    let draw = Rc::new(Draw {
+        tokens: tokens.clone(),
+        key: key.to_owned(),
+        pane,
+        fixed: files.len(),
+        ours: files.len(),
+        files: files.to_vec(),
+        items,
+        comments: Vec::new(),
+        draft: None,
+        commits: Vec::new(),
+        heading: String::new(),
+        rest: String::new(),
+        open: String::new(),
+        now: yd_core::ids::Millis(0),
+        ticked: Vec::new(),
+        cut: String::new(),
+        narrow: false,
+    });
+    let mut version = DefaultHasher::new();
+    patch.hash(&mut version);
+    rows(tokens, key, draw, version.finish())
 }
 
 /// Changes this pane's state from a handler.

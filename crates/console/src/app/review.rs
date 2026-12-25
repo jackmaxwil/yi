@@ -1,7 +1,8 @@
 use agent_client_protocol_schema::v2 as acp;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use yi_tui::port::SessionPort;
+use yi_types::history::HistoryRow;
 
 use crate::layout::PaneId;
 use crate::model::{PaneContent, ReviewScope, SessionId};
@@ -65,7 +66,13 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        if key.code != KeyCode::Char('B') {
+            self.diff_mut(&session).bring.armed = false;
+        }
         if self.commit_key(key) {
+            return;
+        }
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return;
         }
         let next = self
@@ -110,6 +117,9 @@ impl App {
                     self.diff_mut(&session).why_due = Some((path, lines));
                 }
             }
+            KeyCode::Char('b' | 'B') => {
+                self.bring_key(&session, key.code == KeyCode::Char('B'));
+            }
             KeyCode::Char('l') => match armed {
                 Some(title) => {
                     let chat = self.state.chats_mut(&session).into_iter().next();
@@ -149,10 +159,25 @@ impl App {
         self.dirty = true;
     }
 
+    /// The file a review of `session` has picked, by the name its patch gives it.
+    pub(super) fn reviewed(&mut self, session: &SessionId) -> Option<String> {
+        let Some(PaneContent::SessionDiff { scope, .. }) =
+            self.state.focused_pane().map(|pane| &pane.content)
+        else {
+            return None;
+        };
+        let scope = *scope;
+        let diff = self.diff_mut(session);
+        let files = crate::render::review_files(diff, scope);
+        let at = diff.selected.min(files.len().saturating_sub(1));
+        files.into_iter().nth(at).map(|(path, _)| path)
+    }
+
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
         let diff = self.diff_mut(session);
         diff.branch_due = true;
         diff.commit.ask(crate::commit::Ask::Changes);
+        self.look_bring(session);
     }
 
     pub(super) fn ask_branches(&mut self, outbound: &crate::client::Outbound) {
@@ -176,6 +201,7 @@ impl App {
             .iter_mut()
             .filter_map(|(id, diff)| std::mem::take(&mut diff.branch_due).then(|| id.clone()))
             .collect();
+        self.send_brings(outbound);
         for session in due {
             self.send_request(
                 outbound,
@@ -210,7 +236,12 @@ impl App {
                 let line = answer.get("line").and_then(Value::as_u64).unwrap_or(0);
                 let text = |key: &str| answer.get(key).and_then(Value::as_str).unwrap_or("");
                 if answer.get("uncommitted").is_some() {
-                    return format!("  ↳ L{line} not committed yet, so no chain");
+                    let by = answer.get("by").cloned();
+                    let by = by.and_then(|by| serde_json::from_value::<HistoryRow>(by).ok());
+                    let by = by
+                        .map(|by| format!(" · {}", by.wrote()))
+                        .unwrap_or_default();
+                    return format!("  ↳ L{line} not committed yet, so no chain{by}");
                 }
                 if let Some(error) = answer.get("error").and_then(Value::as_str) {
                     let first = error.lines().next().unwrap_or(error);
@@ -256,6 +287,7 @@ impl App {
                 if reviewing {
                     self.refresh_branch(session);
                 }
+                self.past_reread(session);
             }
             acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate {
                 title: agent_client_protocol_schema::MaybeUndefined::Value(title),

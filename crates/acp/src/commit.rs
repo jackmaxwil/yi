@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use yi_runtime::commit as work;
+use yi_runtime::timeline::record_save;
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesParams,
     CommitParams, CommitResult, CommitRun, Doing, PUSH_METHOD, PushParams,
@@ -35,13 +36,13 @@ fn tell(sink: &LineSink, sessions: &[String], run: CommitRun) {
 async fn told(
     sink: LineSink,
     sessions: Vec<String>,
-    root: PathBuf,
+    (home, root): (PathBuf, PathBuf),
     doing: Doing,
     work: impl FnOnce(&Path, &work::Guard) -> CommitResult + Send + 'static,
 ) -> Answer {
     let failed = |error: tokio::task::JoinError| (INTERNAL_ERROR, format!("it failed: {error}"));
     let (at, what) = (root.clone(), doing.clone());
-    let begun = tokio::task::spawn_blocking(move || work::begin(&at, what)).await;
+    let begun = tokio::task::spawn_blocking(move || work::begin(&home, &at, what)).await;
     let held = match begun.map_err(failed)? {
         Ok(held) => held,
         Err(why) => {
@@ -144,7 +145,7 @@ impl AcpState {
                 let work =
                     move |root: &Path, held: &work::Guard| work::push(root, &asked, &held.run);
                 tokio::spawn(async move {
-                    respond(told(sink, sessions, root, Doing::Push, work).await);
+                    respond(told(sink, sessions, (home, root), Doing::Push, work).await);
                 });
             }
             COMMIT_METHOD => {
@@ -157,7 +158,7 @@ impl AcpState {
                 let work =
                     move |root: &Path, held: &work::Guard| work::commit(root, &asked, &held.run);
                 tokio::spawn(async move {
-                    respond(told(sink, sessions, root, Doing::Commit, work).await);
+                    respond(told(sink, sessions, (home, root), Doing::Commit, work).await);
                 });
             }
             COMMIT_MESSAGE_METHOD => {
@@ -178,9 +179,16 @@ impl AcpState {
             }
             REVERT_HUNK_METHOD => {
                 let asked: RevertHunkParams = crate::method::parse(params);
+                let store = session.store();
                 let work = move || {
                     let id = asked.id.as_deref().unwrap_or_default();
-                    work::put_back(&root, &asked.path, id).map_err(|why| (INVALID_PARAMS, why))?;
+                    let done = work::put_back(&home, &root, &asked.path, id);
+                    let done = done.map_err(|why| (INVALID_PARAMS, why))?;
+                    if let Some((store, (file, saved))) = store.zip(done) {
+                        // The piece is back by now, so a record that fails is only not listed.
+                        let _unlisted =
+                            record_save(&home, &root, &store, &file.to_string_lossy(), &saved);
+                    }
                     Ok(crate::method::empty())
                 };
                 tokio::spawn(async move { respond(blocking(Box::new(work)).await) });

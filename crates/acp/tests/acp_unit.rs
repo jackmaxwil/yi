@@ -809,27 +809,29 @@ fn a_reply_without_usage_reports_no_context_figure() -> TestResult {
     Ok(())
 }
 
+fn git_in(root: &std::path::Path, args: &[&str]) -> TestResult {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture is a real repository, which `git blame` reads"
+    )]
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
+        .arg(root)
+        .args(args)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("git {args:?} failed").into())
+    }
+}
+
 /// Dies with every unanswerable line called uncommitted and the hunks past the cap dropped
 /// unnamed: a stale patch or a non-repo read as work not yet committed.
 #[test]
 fn why_names_an_uncommitted_line_the_real_error_and_the_lines_past_its_cap() -> TestResult {
     let repo = scratch::Scratch::new("yi-acp-why")?;
-    let git = |args: &[&str]| -> Result<(), Box<dyn Error>> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the fixture is a real repository, which `git blame` reads"
-        )]
-        let status = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"])
-            .arg(&*repo)
-            .args(args)
-            .status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("git {args:?} failed").into())
-        }
-    };
+    let git = |args: &[&str]| git_in(&repo, args);
     let text: String = (1..=10).map(|n| format!("line {n}\n")).collect();
     std::fs::write(repo.join("a.rs"), &text)?;
     git(&["init", "-q"])?;
@@ -837,7 +839,8 @@ fn why_names_an_uncommitted_line_the_real_error_and_the_lines_past_its_cap() -> 
     git(&["commit", "-q", "-m", "Add a"])?;
     std::fs::write(repo.join("a.rs"), format!("{text}línea once\n"))?;
     let asked = [11, 1, 40, 2, 3, 4, 5, 6, 7, 8];
-    let reply = yi_acp::review::why_answers(&repo, "a.rs", &asked);
+    let nobody = |_: u32| Ok(None);
+    let reply = yi_acp::review::why_answers(&repo, "a.rs", &asked, &nobody);
     let answers = reply["answers"].as_array().ok_or("no answers")?;
     assert_eq!(answers.len(), yi_acp::review::WHY_LINES);
     assert_eq!(answers[0]["uncommitted"], true, "{reply}");
@@ -846,11 +849,43 @@ fn why_names_an_uncommitted_line_the_real_error_and_the_lines_past_its_cap() -> 
     assert!(!error.contains("not committed"), "{error}");
     assert_eq!(reply["unasked"], json!([7, 8]));
     let outside = scratch::Scratch::new("yi-acp-why-bare")?;
-    let bare = yi_acp::review::why_answers(&outside, "a.rs", &[1]);
+    let bare = yi_acp::review::why_answers(&outside, "a.rs", &[1], &nobody);
     let error = bare["answers"][0]["error"]
         .as_str()
         .ok_or("a bare dir answered")?;
     assert!(error.contains("not a git repository"), "{error}");
+    Ok(())
+}
+
+/// Dies with a file no commit holds answered by git's own failure and its timeline never asked:
+/// one not told to git, one it ignores, one in a repository with no commit, and one in no
+/// repository.
+#[test]
+fn who_wrote_a_file_git_does_not_hold_is_asked_of_its_timeline() -> TestResult {
+    let dir = scratch::Scratch::new("yi-acp-why-unheld")?;
+    for case in ["untracked", "ignored", "no-commit", "no-repository"] {
+        let root = dir.join(case);
+        std::fs::create_dir_all(&root)?;
+        if case != "no-repository" {
+            git_in(&root, &["init", "-q"])?;
+        }
+        if matches!(case, "untracked" | "ignored") {
+            std::fs::write(root.join(".gitignore"), "ignored\n")?;
+            git_in(&root, &["add", "."])?;
+            git_in(&root, &["commit", "-q", "-m", "Start"])?;
+        }
+        std::fs::write(root.join(case), "one\n")?;
+        let known = |line: u32| match line {
+            1 => Ok(Some(yi_types::history::HistoryRow::default())),
+            _ => Err("Not known: looked back 200 changes (WHY_ROWS 200)".to_owned()),
+        };
+        let reply = yi_acp::review::why_answers(&root, case, &[1, 2], &known);
+        let answers = &reply["answers"];
+        assert_eq!(answers[0]["uncommitted"], true, "{case}: {reply}");
+        assert!(answers[0]["by"].is_object(), "{case}: {reply}");
+        let note = answers[1]["note"].as_str().unwrap_or_default();
+        assert!(note.starts_with("Not known"), "{case}: {reply}");
+    }
     Ok(())
 }
 

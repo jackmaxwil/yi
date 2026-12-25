@@ -31,7 +31,7 @@ use yd_ui::theme::scale::HIT;
 /// One drawn row. Lines are found by file, hunk and index in the hunk.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Item {
-    /// A section's heading: 0 the chat's own edits, 1 its commits, 2 what is uncommitted.
+    /// A section's heading: 0 the chat's own edits, 1 its commits, 2 the rest.
     Section(u8),
     /// A commit, by its place in the commits listed.
     Commit(usize),
@@ -206,6 +206,8 @@ pub struct Draw {
     pub commits: Vec<Commit>,
     /// What the commits are: the chat's own, or the folder's recent ones when it made none.
     pub heading: String,
+    /// What the files past the chat's edits and commits are.
+    pub rest: String,
     /// The open commit's hash, which its files' keys carry.
     pub open: String,
     pub now: Millis,
@@ -294,7 +296,7 @@ impl Draw {
         let words = match n {
             0 => "This chat's edits",
             1 => self.heading.as_str(),
-            _ => "Uncommitted in the working folder",
+            _ => self.rest.as_str(),
         };
         row()
             .key(key)
@@ -302,7 +304,7 @@ impl Draw {
             .h(24.0)
             .px(8.0)
             .center_y()
-            .child(faint(&self.tokens, words))
+            .child(faint(&self.tokens, words).truncate().min_w(0.0))
     }
 
     /// A commit: its subject, then its hash, files and age; a press opens its diff under it, or

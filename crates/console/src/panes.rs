@@ -273,6 +273,7 @@ pub fn review_parts(
             Style::default().fg(theme.warning),
         ));
     }
+    head.extend(crate::commit::bringing(diff, width, theme));
     let selected = diff.map_or(0, |diff| diff.selected.min(patches.len().saturating_sub(1)));
     let shown = room.clamp(1, FILE_ROWS).min(patches.len().max(1));
     let first = selected
@@ -355,7 +356,7 @@ pub fn review_parts(
         ));
     }
     head.push(Line::styled(
-        "s scope · ↑/↓ file · w why each hunk · l land under the session's title",
+        "s scope · ↑/↓ file · w why each hunk · b bring main in · l land under the session's title",
         theme.dim_style(),
     ));
     let mut body: Vec<Line<'static>> = Vec::new();

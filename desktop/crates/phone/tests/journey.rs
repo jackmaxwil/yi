@@ -19,6 +19,8 @@ use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::commits::Uncommitted;
 use yd_core::reduce::drafts::{Draft, DraftId};
+use yd_core::reduce::past::Past;
+use yd_core::reduce::searches::Finder;
 use yd_core::reduce::state::Link;
 use yd_core::reduce::step::commands::{ALLOW, NEW};
 use yd_core::reduce::threads::Run;
@@ -294,12 +296,20 @@ impl Hop {
 /// The file of the project a journey types into.
 const FILE: &str = "limit.rs";
 
-fn draft(model: &Model) -> Option<&Draft> {
+fn id(model: &Model) -> Option<DraftId> {
     let thread = model.wire.threads.values().next()?;
-    model.wire.drafts.get(&DraftId {
+    Some(DraftId {
         thread: thread.id.clone(),
         path: format!("{}/{FILE}", thread.cwd),
     })
+}
+
+fn draft(model: &Model) -> Option<&Draft> {
+    model.wire.drafts.get(&id(model)?)
+}
+
+fn past(model: &Model) -> Option<&Past> {
+    Some(&model.wire.pasts.get(&id(model)?)?.past)
 }
 
 struct Phone {
@@ -382,6 +392,14 @@ impl Phone {
         Ok(())
     }
 
+    /// Lets what just appeared move into its place: until then a press lands where it was.
+    fn rests(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn typed(&mut self, field: &str, words: &str) -> Check {
         self.press(field)?;
         self.runtime.key(KeyEvent::from(Key::Text(words.into())));
@@ -446,6 +464,19 @@ impl Phone {
         self.until("the file may be typed into", |_, model| {
             draft(model).is_some_and(Draft::writable)
         })
+    }
+
+    /// Opens [`FILE`]'s timeline and, in it, its newest change, which `title` names.
+    fn change(&mut self, title: &str) -> Check {
+        self.press(".timeline")?;
+        self.until("the change is read", |_, model| {
+            past(model).is_some_and(|past| past.patch().is_some_and(|patch| patch.is_ok()))
+        })?;
+        let row = past(&self.runtime.state.hub.try_borrow()?.model)
+            .and_then(|past| past.rows().first().cloned());
+        let row = row.ok_or("no change listed")?;
+        assert_eq!(row.title, title);
+        self.press(&format!(".past.row.{}", row.id))
     }
 
     /// Goes back, from a session or New chat, until the thread list's `end` is shown.
@@ -668,10 +699,7 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
         draft(model).is_some_and(|draft| draft.clash().is_some())
     })?;
     next.press(".save")?;
-    for _ in 0..60 {
-        next.frame();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    next.rests();
     assert_eq!(std::fs::read_to_string(&file)?, theirs, "never overwritten");
     next.press(".keep")?;
     next.until("the clash is settled", |_, model| {
@@ -683,6 +711,159 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
+}
+
+/// Dies with a clash a phone cannot settle, the change nobody clashed over lost, or the settled
+/// text not what the host writes.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_clash_is_settled_on_a_phone_and_saved_by_the_host() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let was = "// 日本\n\n\n\nlet limit = 20;\n";
+    std::fs::write(&file, was)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    std::fs::write(&file, was.replace("//", "/// of").replace("20", "25"))?;
+    phone.until("the changed file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.clash().is_some())
+    })?;
+    phone.rests();
+    phone.press(".compare")?;
+    let left = |model: &Model| {
+        let settling = draft(model)?.settling()?;
+        Some(settling.screen.as_ref()?.left())
+    };
+    phone.until("the clash is shown", |_, model| left(model) == Some(1))?;
+    phone.rests();
+    phone.press(".settle.both")?;
+    phone.until("the clash is settled", |_, model| left(model) == Some(0))?;
+    phone.rests();
+    phone.press(".save")?;
+    phone.until("the save is told", |_, model| {
+        draft(model).is_some_and(|draft| !draft.dirty())
+    })?;
+    assert_eq!(
+        std::fs::read_to_string(&file)?,
+        "mine // 日本\n/// of 日本\n\n\n\nlet limit = 25;\n"
+    );
+    Ok(())
+}
+
+/// Dies with a phone's save missing from the file's timeline, a version that writes the file
+/// before Save does, or a file deleted on the computer that the phone cannot bring back.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let first = "// 日本\nlet limit = 20;\n";
+    std::fs::write(&file, first)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.opened()?;
+    phone.press(".begin")?;
+    phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
+    phone.until("the host keeps the words", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
+    })?;
+    let saved = |phone: &mut Phone| -> Check {
+        phone.press(".save")?;
+        phone.until("the save is told", |_, model| {
+            draft(model).is_some_and(|draft| !draft.dirty())
+        })
+    };
+    saved(&mut phone)?;
+    let mine = std::fs::read_to_string(&file)?;
+    assert!(mine.contains("mine "));
+
+    phone.change("Saved in an editor")?;
+    phone.press(".past.before")?;
+    phone.until("the first text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, mine, "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+
+    std::fs::remove_file(&file)?;
+    phone.until("the deleted file is told", |_, model| {
+        draft(model).is_some_and(|draft| draft.read_only().is_some())
+    })?;
+    phone.change("Saved in an editor")?;
+    phone.press(".past.restore")?;
+    phone.until("its text is back, unsaved", |_, model| {
+        draft(model).is_some_and(|draft| draft.dirty() && draft.safe() && draft.text == first)
+    })?;
+    assert!(!file.exists(), "not written yet");
+    saved(&mut phone)?;
+    assert_eq!(std::fs::read_to_string(&file)?, first);
+    Ok(())
+}
+
+/// Dies with a phone that cannot find a word in the host's folder, replaces the line it was told
+/// to leave, or cannot put the files back as they were.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_word_found_from_the_phone_is_replaced_but_for_a_line_and_put_back() -> Check {
+    let host = Host::start()?;
+    let file = PathBuf::from(host.project()).join(FILE);
+    let (before, after) = (
+        "// 日本 limit\nlet limit = 20;\nuse(limit);\n",
+        "// 日本 limit\nlet cap = 20;\nuse(cap);\n",
+    );
+    std::fs::write(&file, before)?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.search")?;
+    phone.until("the Search panel is up", |win, _| {
+        win.edits.keys().any(|(_, name)| *name == "find")
+    })?;
+    phone.typed(".find", "limit")?;
+    phone.typed(".replace", "cap")?;
+    phone.until("the lines are found", |_, model| found(model) == (3, 3))?;
+    phone.press(".hit.limit.rs:1.tick")?;
+    phone.until("the first is left out", |_, model| found(model) == (2, 3))?;
+    phone.press(".replace.press")?;
+    phone.until("the replacement is told", |_, model| {
+        finder(model).is_some_and(|finder| finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, after);
+    phone.frame();
+    phone.press(".undo")?;
+    phone.until("the undo is told", |_, model| {
+        finder(model).is_some_and(|finder| !finder.can_undo())
+    })?;
+    assert_eq!(std::fs::read_to_string(&file)?, before);
+    Ok(())
+}
+
+fn finder(model: &Model) -> Option<&Finder> {
+    let thread = model.wire.threads.values().next()?;
+    model.wire.searches.get(&thread.id)
+}
+
+/// How many of the matches found are chosen, and how many were found.
+fn found(model: &Model) -> (usize, usize) {
+    finder(model).map_or((0, 0), |finder| {
+        (finder.chosen().matches, finder.found().matches)
+    })
 }
 
 /// What the shown session has uncommitted, once its host has said.

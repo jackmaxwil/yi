@@ -24,6 +24,7 @@ pub mod ext;
 pub mod family;
 pub mod fetch;
 mod file_cache;
+pub mod find;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
@@ -93,6 +94,7 @@ pub mod telemetry;
 #[cfg(test)]
 #[path = "../tests/support/archive.rs"]
 mod test_archive;
+pub mod timeline;
 pub mod title;
 pub mod todo;
 pub mod tools;

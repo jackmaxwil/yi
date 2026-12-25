@@ -278,8 +278,10 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Search(Box<crate::search_view::SearchPane>),
 }
 
+pub use crate::commit::ReviewScope;
 pub use crate::editor_model::{Editor, RowsKey};
 
 pub struct FileDiff {
@@ -289,34 +291,6 @@ pub struct FileDiff {
     pub tracked: bool,
     pub serving: Option<String>,
     pub turn: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReviewScope {
-    #[default]
-    Branch,
-    Turn,
-    Session,
-    Uncommitted,
-}
-
-impl ReviewScope {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Branch => Self::Turn,
-            Self::Turn => Self::Session,
-            Self::Session | Self::Uncommitted => Self::Branch,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Branch => "branch",
-            Self::Turn => "turn",
-            Self::Session => "session",
-            Self::Uncommitted => "uncommitted",
-        }
-    }
 }
 
 #[derive(Default)]
@@ -332,6 +306,7 @@ pub struct SessionDiff {
     pub why_due: Option<(String, Vec<u32>)>,
     /// The title a second `l` lands under; any other key clears it.
     pub land_armed: Option<String>,
+    pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
 }
@@ -420,7 +395,8 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Browser(_)
+            | PaneContent::Search(_) => None,
         }
     }
 

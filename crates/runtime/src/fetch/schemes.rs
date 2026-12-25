@@ -573,6 +573,45 @@ impl Resolver {
         Ok((contents, format!("mcp-server {server}")))
     }
 
+    /// `git://<commit>/<path in the repository>`: a file as one commit holds it.
+    pub(super) fn resolve_git(&self, url: &Url) -> Result<Served, FetchError> {
+        let named = url.path().split_once('/');
+        let Some((commit, path)) = named.filter(|(commit, _)| is_git_object_id(commit)) else {
+            return Err(FetchError::External {
+                url: url.to_string(),
+                scheme: url.scheme().to_string(),
+            });
+        };
+        // Invariant: a wall judges the path from the repository's top, and git reads a `./` or `../`
+        // from the session's own folder.
+        let mut parts = std::path::Path::new(path).components();
+        if !parts.all(|part| matches!(part, std::path::Component::Normal(_))) {
+            return Err(FetchError::BadAddress {
+                url: url.to_string(),
+                detail: format!(
+                    "write the path from the repository's top, as in git://{commit}/src/main.rs, with no ./ or ../ in it"
+                ),
+            });
+        }
+        // Invariant: only a commit's paths are the ones a wall judged, not a folder's by its own id.
+        let name = [format!("{commit}^{{commit}}:{path}")];
+        let found = crate::lane::hostgit::objects(&self.workspace, &name, true);
+        let mut found = found.map_err(|message| FetchError::Backend {
+            url: url.to_string(),
+            message,
+        })?;
+        let [name] = &name;
+        let Some(object) = found.remove(name).filter(|object| !object.folder) else {
+            return Err(FetchError::NotFound {
+                url: url.to_string(),
+                what: format!("{path} in commit {commit}"),
+            });
+        };
+        let raw = String::from_utf8_lossy(&object.bytes);
+        let text = normalize_to_lf(strip_bom(&raw).text);
+        Ok((text, format!("git-commit {commit}")))
+    }
+
     pub(super) fn resolve_checkpoint(&self, url: &Url) -> Result<Served, FetchError> {
         let Some((tree, path)) = url.path().split_once('/') else {
             return Err(FetchError::BadAddress {
