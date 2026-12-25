@@ -824,9 +824,7 @@ impl Supervisor {
     }
 
     fn handle_worker_closed(&mut self, root: String) {
-        if let Some(mut worker) = self.workers.remove(&root) {
-            let _reap = worker.child.start_kill();
-        }
+        let gone = self.end_worker(&root);
         let dead: Vec<u64> = self
             .requests
             .iter()
@@ -841,6 +839,7 @@ impl Supervisor {
         }
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
+        self.tell_crashed(&root, gone);
         let sessions = &self.sessions;
         (self.lenders).retain(|id, _| sessions.get(id).is_some_and(|entry| entry.root != root));
         // Invariant: a pin outlives its worker, or the next persist writes the ledger without it.
@@ -1085,6 +1084,31 @@ mod tests {
         }
         supervisor
     }
+    /// Dies with an app left showing what a dead worker was doing, or a worker that dies as it loads
+    /// started again and again by its own apps.
+    #[test]
+    fn a_worker_that_died_is_told_to_its_apps_once_a_minute() -> Result<(), String> {
+        let mut supervisor = supervisor_with_rows();
+        let (sink, mut seen) = mpsc::channel(8);
+        supervisor.clients.insert(7, sink);
+        supervisor.tell_crashed("/repo", Some((1, None)));
+        supervisor.tell_crashed("/repo", Some((2, None)));
+        let mut told = Vec::new();
+        while let Ok(line) = seen.try_recv() {
+            let frame: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+            let update = &frame["params"]["update"];
+            let said = (&update["sessionUpdate"], &update["generation"]);
+            told.push(format!(
+                "{} {} {}",
+                frame["params"]["sessionId"], said.0, said.1
+            ));
+        }
+        told.sort();
+        let wanted = ["loose", "pinned"].map(|id| format!("\"{id}\" \"_yi/worker_replaced\" 1"));
+        assert_eq!(told, wanted);
+        Ok(())
+    }
+
     async fn failure_letter(channels: &std::path::Path, request: &str) -> Result<Value, String> {
         let mailbox = yi_runtime::schedule::channel::Channel::at(channels.join("mail-asker.jsonl"));
         tokio::time::timeout(std::time::Duration::from_secs(5), async {

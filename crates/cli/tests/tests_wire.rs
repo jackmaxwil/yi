@@ -12,13 +12,26 @@ use crate::daemon::spawn_daemon_from;
 use crate::play::{Play, alive, write};
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
-use crate::serve_daemon::DaemonClient;
+use crate::serve_daemon::{DaemonClient, worker_pids};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The session the exchange was recorded in.
 const RECORDED: &str = "01a2a40c-14c4-794b-9873-1f6b523be3ab";
 const GO: &str = "go/calc/calc_test.go";
+/// The longest any wait here lasts; each ends as its state comes, on a slow machine too.
+const LONGEST: Duration = Duration::from_secs(50);
+
+fn wait(what: &str, mut there: impl FnMut() -> bool) -> TestResult {
+    let begun = Instant::now();
+    while !there() {
+        if begun.elapsed() > LONGEST {
+            return Err(what.to_owned().into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
 
 /// A server that finds the stand-ins and no runner of this machine's own.
 fn serve(dir: &Scratch, play: &Play) -> Result<(Reaped, PathBuf), Box<dyn Error>> {
@@ -26,6 +39,8 @@ fn serve(dir: &Scratch, play: &Play) -> Result<(Reaped, PathBuf), Box<dyn Error>
     let home = dir.join("home");
     let mut command = crate::yi_bin::yi_command(&home);
     command.env("PATH", format!("{}:/usr/bin:/bin", play.bin.display()));
+    std::fs::create_dir_all(dir.join("tmp"))?;
+    command.env("TMPDIR", dir.join("tmp"));
     let (daemon, socket) = spawn_daemon_from(command, dir, &home, &["--model", "faux/faux-1"])?;
     Ok((Reaped(daemon), socket))
 }
@@ -34,6 +49,7 @@ fn serve(dir: &Scratch, play: &Play) -> Result<(Reaped, PathBuf), Box<dyn Error>
 struct App {
     client: DaemonClient,
     session: String,
+    root: PathBuf,
     bench: Bench,
     /// The last command line its debugger was told of.
     launch: Option<DebugLaunch>,
@@ -57,6 +73,7 @@ impl App {
         Ok(Self {
             session: session.to_owned(),
             client,
+            root: root.to_path_buf(),
             bench: Bench::default(),
             launch: None,
             sent: 0,
@@ -72,6 +89,7 @@ impl App {
         Ok(Self {
             session: on.session.clone(),
             client,
+            root: root.to_path_buf(),
             bench: Bench::default(),
             launch: None,
             sent: 0,
@@ -101,6 +119,14 @@ impl App {
             let frames = self.client.read_until(|_| true)?;
             for frame in frames {
                 let update = &frame["params"]["update"];
+                if update["sessionUpdate"] == "_yi/worker_replaced" {
+                    let resume =
+                        json!({"sessionId": self.session, "cwd": self.root, "mcpServers": []});
+                    self.client.request("again", "session/resume", resume)?;
+                    self.bench.lost();
+                    out.clear();
+                    continue;
+                }
                 if update["sessionUpdate"] == "_yi/tests_changed" {
                     let mut body = update.clone();
                     body.as_object_mut()
@@ -151,7 +177,7 @@ fn stuck(play: &Play) -> Result<PathBuf, Box<dyn Error>> {
     let said = |action: &str, test: &str| {
         json!({"Action": action, "Package": "example.com/shop/calc", "Test": test}).to_string()
     };
-    let deep = r#"sh -c "trap '' TERM; echo \$\$ >> '$PIDS'; while :; do sleep 1; done" &"#;
+    let deep = r#"sh -c "trap '' TERM; echo \$\$ >> '$PIDS'; exec sleep 600" &"#;
     let script = format!(
         "export PIDS='{}'\necho $$ >> \"$PIDS\"\necho '{}'\necho '{}'\necho '{}'\n{deep}\nset -m\n{deep}\nwait",
         pids.display(),
@@ -168,18 +194,30 @@ fn started(pids: &Path) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-fn ended(pids: &Path) -> TestResult {
-    let begun = Instant::now();
-    loop {
-        let left: Vec<String> = started(pids).into_iter().filter(|pid| alive(pid)).collect();
-        if left.is_empty() {
-            return Ok(());
-        }
-        if begun.elapsed() > Duration::from_secs(20) {
-            return Err(format!("still running: {left:?}").into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// The three processes [`stuck`] starts are there.
+fn begun(pids: &Path) -> TestResult {
+    wait("the run never began", || started(pids).len() == 3)
+}
+
+/// None of them is left, nor the folder of the run they were of.
+fn ended(dir: &Scratch, pids: &Path) -> TestResult {
+    let left = || started(pids).into_iter().any(|pid| alive(&pid));
+    wait("a process of the run is still there", || !left())?;
+    let folder =
+        |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with("yi-tests-");
+    wait("the run's folder is still there", || {
+        let entries = std::fs::read_dir(dir.join("tmp")).into_iter().flatten();
+        !entries.flatten().any(folder)
+    })
+}
+
+fn signal(pid: &str, name: &str) -> TestResult {
+    let sent = yi_tools::keyless_command("kill")
+        .args([name, pid])
+        .status()?;
+    sent.success()
+        .then_some(())
+        .ok_or_else(|| format!("no {pid} to end").into())
 }
 
 /// Dies with a run one app cannot see or stop in another's, a second begun over it, or a process
@@ -206,11 +244,7 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
         app.until(at_work)?;
         assert_eq!(app.state("TestAdd"), Some(TestState::Passed));
     }
-    let begun = Instant::now();
-    while started(&pids).len() < 3 && begun.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(started(&pids).len(), 3);
+    begun(&pids)?;
     // Both apps press at once in the field: the one that comes second is told, whatever it holds.
     let second = json!({"sessionId": phone.session, "do": "run", "what": "all"});
     let refused = phone.client.request("second", "_yi/tests", second)?;
@@ -228,12 +262,92 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
         assert_eq!(app.state("TestAdd"), Some(TestState::Passed));
         assert_eq!(app.state("TestAddWrong"), Some(TestState::Idle));
     }
-    ended(&pids)?;
+    let left: Vec<String> = started(&pids)
+        .into_iter()
+        .filter(|pid| alive(pid))
+        .collect();
+    assert_eq!(left, Vec::<String>::new(), "still running after Stop");
     assert_eq!(play.ran().lines().count(), 1, "{}", play.ran());
     Ok(())
 }
 
-/// Dies with a run left behind by the server that started it.
+/// Dies with a run shown as going for good in every app, or its processes and its folder left,
+/// once the worker that had it was killed.
+#[test]
+fn a_worker_that_is_killed_leaves_no_run_behind() -> TestResult {
+    let dir = Scratch::new("yi-tests-dead")?;
+    let play = Play::new(&dir, &["go"])?;
+    let pids = stuck(&play)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut mac = App::new(&socket, &play.root)?;
+    let mut phone = App::beside(&mac, &socket, &play.root)?;
+    phone.until(Bench::synced)?;
+    mac.press(TestsAsk::Run(TestsOf::All))?;
+    begun(&pids)?;
+    phone.until(Bench::going)?;
+    let workers = worker_pids(&play.root)?;
+    let [worker] = workers.as_slice() else {
+        return Err(format!("not one worker: {workers:?}").into());
+    };
+    signal(worker, "-KILL")?;
+    for app in [&mut mac, &mut phone] {
+        app.until(|bench| bench.synced() && !bench.going())?;
+        assert_eq!(app.state("TestAddWrong"), Some(TestState::Idle));
+    }
+    ended(&dir, &pids)
+}
+
+/// Dies with the terminal showing a run, and a Stop that does nothing, of a worker that was killed.
+#[test]
+fn the_terminal_lets_go_of_a_run_whose_worker_was_killed() -> TestResult {
+    let dir = Scratch::new("yi-tests-pane-dead")?;
+    let play = Play::new(&dir, &["go"])?;
+    let pids = stuck(&play)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let script = "wait-frame 30000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 30000 ask below, or start with\n\
+         key alt-shift-t\n\
+         wait-frame 30000 4 tests in 1 file\n\
+         key a\n\
+         wait-frame 30000 ■ Stop\n\
+         wait-frame 30000 4 tests in 1 file\n\
+         snap free\n\
+         quit\n";
+    let frames = dir.join("frames").display().to_string();
+    let extra = ["--frames", &frames, "--size", "150x46"];
+    std::thread::scope(|scope| -> TestResult {
+        let killed = scope.spawn(|| -> Result<(), String> {
+            let kill = || -> TestResult {
+                begun(&pids)?;
+                let workers = worker_pids(&play.root)?;
+                signal(workers.first().ok_or("no worker")?, "-KILL")
+            };
+            kill().map_err(|error| error.to_string())
+        });
+        crate::console_drive::run_console(&dir, &socket, &play.root, script, &extra)?;
+        Ok(killed.join().map_err(|_| "the killer died")??)
+    })?;
+    ended(&dir, &pids)
+}
+
+/// Dies with a run going on after the chat it was started in is closed.
+#[test]
+fn a_run_ends_with_the_chat_it_was_started_in() -> TestResult {
+    let dir = Scratch::new("yi-tests-chat")?;
+    let play = Play::new(&dir, &["go"])?;
+    let pids = stuck(&play)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut mac = App::new(&socket, &play.root)?;
+    mac.press(TestsAsk::Run(TestsOf::All))?;
+    begun(&pids)?;
+    let close = json!({"sessionId": mac.session});
+    let closed = mac.client.request("close", "session/close", close)?;
+    assert!(closed.get("error").is_none(), "{closed}");
+    ended(&dir, &pids)
+}
+
+/// Dies with a run, or its folder, left behind by the server that started it.
 #[test]
 fn a_run_ends_with_the_server_that_started_it() -> TestResult {
     let dir = Scratch::new("yi-tests-end")?;
@@ -242,16 +356,9 @@ fn a_run_ends_with_the_server_that_started_it() -> TestResult {
     let (daemon, socket) = serve(&dir, &play)?;
     let mut mac = App::new(&socket, &play.root)?;
     mac.press(TestsAsk::Run(TestsOf::All))?;
-    let begun = Instant::now();
-    while started(&pids).len() < 3 && begun.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(started(&pids).len(), 3);
-    let term = yi_tools::keyless_command("kill")
-        .args(["-TERM", &daemon.0.id().to_string()])
-        .status()?;
-    assert!(term.success());
-    ended(&pids)
+    begun(&pids)?;
+    signal(&daemon.0.id().to_string(), "-TERM")?;
+    ended(&dir, &pids)
 }
 
 /// The state of every test of `path`, in the order the list has them.
@@ -440,6 +547,123 @@ fn a_list_and_a_run_are_answered_as_recorded() -> TestResult {
     Ok(())
 }
 
+fn problems(app: &App) -> Vec<&str> {
+    let run = app.bench.run().into_iter();
+    run.flat_map(|run| &run.problems)
+        .map(|problem| problem.text.as_str())
+        .collect()
+}
+
+/// Dies with a Go test that ends its program read as a run that went well, or with words a Rust
+/// test printed read as the results of others.
+#[test]
+fn a_go_run_cut_short_and_a_rust_test_that_prints_results_are_told_right() -> TestResult {
+    use TestState::{Failed, Idle, Passed};
+    let row = |name: &str, state| (name.to_owned(), state);
+    let dir = Scratch::new("yi-tests-half")?;
+    let play = Play::new(&dir, &["rs", "go"])?;
+    std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+    let (half, beta) = ("go/half/half_test.go", "rs/crates/b/src/lib.rs");
+    let text = "package half\nfunc TestOne(t *testing.T) {}\nfunc TestTwo(t *testing.T) { os.Exit(0) }\n\
+                func TestThree(t *testing.T) {}\n";
+    write(&play.root.join(half), text)?;
+    let text = "mod tests {\n    #[test]\n    fn prints() {}\n    #[test]\n    fn adds() {}\n}\n";
+    write(&play.root.join(beta), text)?;
+    play.replay("go", "go-half.txt", "", 1)?;
+    play.replay("cargo", "cargo-prints.txt", "", 101)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    let mut run = |path: &str| -> TestResult {
+        let path = path.to_owned();
+        let last = app.bench.run().map(|run| run.id);
+        app.press(TestsAsk::Run(TestsOf::File { path }))?;
+        app.until(|bench| {
+            bench
+                .run()
+                .is_some_and(|run| Some(run.id) != last && !run.going())
+        })
+    };
+    run(half)?;
+    run(beta)?;
+    let wanted = [
+        row("TestOne", Passed),
+        row("TestTwo", Failed),
+        row("TestThree", Idle),
+    ];
+    assert_eq!(states(&app, half), wanted);
+    let wanted = [row("tests::prints", Failed), row("tests::adds", Passed)];
+    assert_eq!(states(&app, beta), wanted);
+    app.press(TestsAsk::Run(TestsOf::File {
+        path: half.to_owned(),
+    }))?;
+    app.until(|bench| bench.run().is_some_and(|run| run.id == 3 && !run.going()))?;
+    let said = "1 test gave no result: go test ended with exit code 1";
+    assert_eq!(problems(&app), [said]);
+    Ok(())
+}
+
+/// Dies with Run all of a workspace whose root is a package too leaving out every other package.
+#[test]
+fn a_workspace_whose_root_is_a_package_is_run_whole() -> TestResult {
+    let dir = Scratch::new("yi-tests-top")?;
+    let play = Play::new(&dir, &["rs"])?;
+    let root = play.root.join("rs");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml"))?;
+    let package = "[package]\nname = \"top\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    write(&root.join("Cargo.toml"), &format!("{manifest}{package}"))?;
+    let text = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn at_the_top() {}\n}\n";
+    write(&root.join("src/lib.rs"), text)?;
+    let nextest = play.bin.join("cargo-nextest");
+    for (said, code, to) in [
+        ("nextest-top.txt", 0, "top"),
+        ("nextest-workspace.txt", 100, "whole"),
+    ] {
+        play.replay("cargo-nextest", said, "", code)?;
+        std::fs::rename(&nextest, play.bin.join(to))?;
+    }
+    let bin = play.bin.display().to_string();
+    let script =
+        format!("case \" $* \" in *' --workspace '*) exec '{bin}/whole';; esac\nexec '{bin}/top'");
+    play.stand_in(&nextest, &script)?;
+    let app = ran_all(&play, &dir)?;
+    assert_eq!(app.state("tests::at_the_top"), Some(TestState::Passed));
+    assert_eq!(app.state("tests::adds_wrong"), Some(TestState::Failed));
+    assert_eq!(problems(&app), Vec::<&str>::new());
+    std::fs::remove_file(&nextest)?;
+    let _app = ran_all(&play, &dir)?;
+    let ran = play.ran();
+    assert!(ran.ends_with(" --workspace\n"), "{ran}");
+    Ok(())
+}
+
+/// Dies with the result of a test that printed more than a line may hold lost with what it printed.
+#[test]
+fn a_failure_that_printed_megabytes_keeps_its_result() -> TestResult {
+    let dir = Scratch::new("yi-tests-loud")?;
+    let play = Play::new(&dir, &["rs"])?;
+    let said = dir.join("said/nextest.txt");
+    let text = std::fs::read_to_string(&said)?;
+    let printed = "\"stdout\":\"printed";
+    let loud = format!("\"stdout\":\"{}printed", "été \\\"\\n".repeat(2_000_000));
+    write(&said, &text.replace(printed, &loud))?;
+    let app = ran_all(&play, &dir)?;
+    let mut tests = app.bench.files().iter().flat_map(|file| &file.tests);
+    let wrong = tests.find(|test| test.name == "tests::adds_wrong");
+    let wrong = wrong.ok_or("no test")?;
+    let at = wrong.at.as_ref().map(|at| at.line);
+    assert_eq!((&wrong.state, at), (&TestState::Failed, Some(21)));
+    let output = wrong.output.as_deref().unwrap_or_default();
+    let all = output.strip_prefix("[… the last ").ok_or(output)?;
+    let all = all
+        .split(" of ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next());
+    let all: usize = all.unwrap_or_default().parse()?;
+    assert!(all >= 16_000_000, "{all} bytes are not all it printed");
+    assert_eq!(app.state("from_outside"), Some(TestState::Passed));
+    Ok(())
+}
+
 /// How long a run took and the count its host is at are the parts no two share.
 fn timeless(mut frame: Value) -> Value {
     for (part, fixed) in [("/result/run/ms", 0), ("/result/rev", 1)] {
@@ -451,7 +675,8 @@ fn timeless(mut frame: Value) -> Value {
 }
 
 /// Dies with the terminal's pane running on its own, its keys running another test than the one
-/// picked, a failure without its reason, or a chat without the test added to it.
+/// picked, a failure without its reason, a chat without the test added to it, or a result that
+/// stands as before once its file was edited.
 #[test]
 fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
     let dir = Scratch::new("yi-tests-pane")?;
@@ -462,6 +687,7 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
          wait-frame 30000 ask below, or start with\n\
          key alt-shift-t\n\
          wait-frame 30000 12 tests in 3 files\n\
+         wait-frame 30000 ≡ Build, import and list\n\
          snap listed\n\
          key a\n\
          wait-frame 30000 TestTable/two_words\n\
@@ -476,12 +702,25 @@ fn the_terminal_lists_runs_shows_and_adds_to_the_chat() -> TestResult {
          key @\n\
          wait-frame 30000 test TestAddWrong failed\n\
          snap added\n\
+         wait-frame 30000 edited since\n\
+         snap edited\n\
          key r\n\
          wait-frame 30000 s  TestAddWrong\n\
          quit\n";
     let frames = dir.join("frames").display().to_string();
     let extra = ["--frames", &frames, "--size", "150x46"];
-    crate::console_drive::run_console(&dir, &socket, &play.root, script, &extra)?;
+    let shown = dir.join("frames/snap-added.txt");
+    std::thread::scope(|scope| -> TestResult {
+        let edited = scope.spawn(|| -> Result<(), String> {
+            wait("no test came to the message box", || shown.exists())
+                .map_err(|e| e.to_string())?;
+            let file = play.root.join(GO);
+            let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            std::fs::write(&file, format!("{text}// été\n")).map_err(|e| e.to_string())
+        });
+        crate::console_drive::run_console(&dir, &socket, &play.root, script, &extra)?;
+        Ok(edited.join().map_err(|_| "the editor died")??)
+    })?;
     let ran = play.ran();
     let last = ran.lines().last().unwrap_or_default();
     assert!(last.contains("^(TestAddWrong)$"), "{ran}");

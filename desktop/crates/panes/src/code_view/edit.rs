@@ -554,11 +554,15 @@ pub(super) fn surface(
 
 /// The tests in the words as they are typed, by their 0-based lines.
 fn tests(pane: &PaneCx<'_>, editor: &Editor, draft: &Draft) -> Vec<(usize, String, Sign)> {
-    let at = Text::Draft(draft.stamp);
+    let at = Text::Draft(draft.stamp, draft.dirty());
     let marks = signs::marks(pane.hub, pane.pane, &editor.signs, at, &draft.text);
     let sign = |mark: &Mark| {
         let line = mark.found.line.saturating_sub(1);
-        (line, mark.found.name.clone(), Sign::of(&mark.state))
+        (
+            line,
+            mark.found.name.clone(),
+            Sign::of(&mark.state, mark.old),
+        )
     };
     marks.iter().map(sign).collect()
 }

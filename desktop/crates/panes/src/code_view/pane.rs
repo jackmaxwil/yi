@@ -410,7 +410,8 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
     let line = |test: &Mark| LineNo::from_index(test.found.line.saturating_sub(1));
     let mut marked = shown.marks(pane.hub, id, viewer);
     if !tests.is_empty() {
-        let sign = |marks: Marks, test: &Mark| marks.test(line(test), Sign::of(&test.state));
+        let sign =
+            |marks: Marks, test: &Mark| marks.test(line(test), Sign::of(&test.state, test.old));
         marked = Rc::new(tests.iter().fold((*marked).clone(), sign));
     }
     let open = Open {

@@ -3,7 +3,7 @@
 use crate::draft::Draft;
 use crate::model::Drawn;
 use crate::primes::Primes;
-use yi_types::testing::{Bench, Mark, TestState, may_test, outline};
+use yi_types::testing::{Bench, Mark, may_test, outline};
 
 /// What an editor panel's drawn rows depend on: nothing else redraws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,8 @@ pub struct Signs {
     /// How many lines the text had when `marks` were put on them.
     lines: usize,
     list: u64,
+    /// Whether the words on screen were unsaved then, which leaves every result behind them.
+    unsaved: bool,
     marks: Vec<Mark>,
 }
 
@@ -56,13 +58,11 @@ impl Signs {
         !self.marks.is_empty()
     }
 
-    pub(crate) fn on(&self, line: usize) -> Option<&TestState> {
+    pub(crate) fn on(&self, line: usize) -> Option<&Mark> {
         let at = self
             .marks
             .binary_search_by_key(&line, |mark| mark.found.line);
-        at.ok()
-            .and_then(|at| self.marks.get(at))
-            .map(|mark| &mark.state)
+        at.ok().and_then(|at| self.marks.get(at))
     }
 }
 
@@ -156,7 +156,8 @@ impl Editor {
         let Some(place) = place.filter(|place| may_test(place)) else {
             return;
         };
-        if read && self.signs.list == list {
+        let unsaved = self.draft.dirty;
+        if read && (self.signs.list, self.signs.unsaved) == (list, unsaved) {
             return;
         }
         let found = if read {
@@ -168,10 +169,10 @@ impl Editor {
             outline(place, &self.text.lines().join("\n"))
         };
         self.signs.marks = match bench {
-            Some(bench) => bench.marks(place, found),
-            None => Bench::default().marks(place, found),
+            Some(bench) => bench.marks(place, found, unsaved),
+            None => Bench::default().marks(place, found, unsaved),
         };
-        self.signs.list = list;
+        (self.signs.list, self.signs.unsaved) = (list, unsaved);
         self.signs.turn = self.signs.turn.wrapping_add(1);
     }
 
@@ -271,5 +272,37 @@ mod tests {
         assert_eq!(signs(&mut editor), at(&[("one", 2)]));
         editor.next_ask(now + Duration::from_secs(1));
         assert_eq!(signs(&mut editor), at(&[("été", 2)]));
+    }
+    /// Dies with a sign still green over words that were typed after its test ran.
+    #[test]
+    fn a_sign_is_of_an_earlier_text_from_the_first_unsaved_key() {
+        use yi_types::testing::{AcpTestsChanged, Test, TestFile, TestState};
+        let mut editor = Editor::new("src/a.rs", "#[test]\nfn one() {}\n", "/repo".to_owned());
+        editor.draft.place = Some("src/a.rs".to_owned());
+        let mut bench = Bench::default();
+        bench.want();
+        let test = Test {
+            name: "one".to_owned(),
+            state: TestState::Failed,
+            ..Test::default()
+        };
+        let list = AcpTestsChanged {
+            full: true,
+            files: vec![TestFile {
+                path: "src/a.rs".to_owned(),
+                tests: vec![test],
+                ..TestFile::default()
+            }],
+            ..AcpTestsChanged::default()
+        };
+        if let Some((ask, _)) = bench.ask("s") {
+            bench.answered(ask, Ok(list));
+        }
+        for unsaved in [false, true, false] {
+            editor.draft.dirty = unsaved;
+            editor.sign(Some(&bench));
+            let mark = editor.signs.on(2).map(|mark| (&mark.state, mark.old));
+            assert_eq!(mark, Some((&TestState::Failed, unsaved)));
+        }
     }
 }

@@ -357,6 +357,9 @@ impl App {
             Decoded::Replaced => {
                 self.look_debug(Some(id));
                 self.look_session(id);
+                if let Some(bench) = self.tests.benches.get_mut(id) {
+                    bench.lost();
+                }
                 let pane = self
                     .state
                     .panes

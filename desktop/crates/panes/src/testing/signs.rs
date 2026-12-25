@@ -15,11 +15,18 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::code_view::edit::id_of;
 
-/// The text the tests were read from: the file as it was read, or a draft by its stamp.
+/// The text the tests were read from: the file as it was read, or a draft by its stamp and
+/// whether it is unsaved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Text {
     Disk(u64),
-    Draft(u64),
+    Draft(u64, bool),
+}
+
+impl Text {
+    fn unsaved(self) -> bool {
+        matches!(self, Text::Draft(_, true))
+    }
 }
 
 /// The tests of the text a pane showed last, read again once it moves, and their states as the
@@ -60,7 +67,9 @@ pub(crate) fn marks(hub: &Hub, pane: PaneId, signs: &Signs, at: Text, text: &str
             None => outline(&path, text),
         };
         let blank = Bench::default();
-        let marks = bench.unwrap_or(&blank).marks(&path, found.clone());
+        let marks = bench
+            .unwrap_or(&blank)
+            .marks(&path, found.clone(), at.unsaved());
         let marks = Rc::new(marks);
         *kept = Some(Kept {
             path,

@@ -1,13 +1,13 @@
 //! What is known of a session's tests: the rows every app shows, and the run they are of.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use yi_types::testing::{
-    AcpTestsChanged, TEST_LOG, TEST_MESSAGE, TEST_PROBLEMS, Test, TestFile, TestPlace, TestProblem,
-    TestRun, TestRunner, TestState, TestsOf,
+    AcpTestsChanged, RunState, TEST_LOG, TEST_MESSAGE, TEST_PROBLEMS, Test, TestFile, TestPlace,
+    TestProblem, TestRun, TestRunner, TestState, TestsOf,
 };
 
 use super::read::{self, Done};
@@ -15,6 +15,33 @@ use super::runners::{Pick, Unit, join};
 use super::scan::{Known, Placed, Scan};
 
 pub(super) const OUTPUT: &str = "output.txt";
+/// Holds the process id of the job out now, while there is one.
+pub(super) const JOB: &str = "job";
+
+/// Where the folders of a host's runs are, and what their names begin with.
+fn runs_of(host: u32) -> (PathBuf, String) {
+    // nosemgrep: yi-rust-temp-dir the pid and a counter name one, and it is made private or refused.
+    (std::env::temp_dir(), format!("yi-tests-{host}-"))
+}
+
+/// A host was killed: ends the runner it left and removes the folders of its runs.
+pub fn orphaned(host: u32) {
+    let (all, stem) = runs_of(host);
+    for entry in std::fs::read_dir(all).into_iter().flatten().flatten() {
+        use std::os::unix::fs::MetadataExt;
+        let named = entry.file_name().to_string_lossy().starts_with(&stem);
+        // Anyone may make a folder there, and name a program of ours in it.
+        let own = |meta: std::fs::Metadata| meta.uid() == rustix::process::geteuid().as_raw();
+        if !named || !entry.metadata().is_ok_and(own) {
+            continue;
+        }
+        let dir = Folder(entry.path());
+        let job = std::fs::read_to_string(dir.0.join(JOB)).ok();
+        if let Some(job) = job.and_then(|pid| pid.trim().parse().ok()) {
+            yi_tools::end_orphan(job);
+        }
+    }
+}
 
 /// A folder of one run's own for its output and its report, gone with the value.
 pub(super) struct Folder(pub PathBuf);
@@ -23,9 +50,8 @@ impl Folder {
     pub(super) fn new() -> std::io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("yi-tests-{}-{next}", std::process::id());
-        // nosemgrep: yi-rust-temp-dir the pid and a counter name it, and it is made private or refused.
-        let dir = std::env::temp_dir().join(name);
+        let (all, stem) = runs_of(std::process::id());
+        let dir = all.join(format!("{stem}{next}"));
         // A host that was killed leaves its folder, and a container gives the next host its pid.
         let _stale = std::fs::remove_dir_all(&dir);
         yi_tools::private_dir(&dir)?;
@@ -60,10 +86,17 @@ pub(super) struct Book {
     pub logged: usize,
     /// Where the last run's whole output is, until the next one.
     pub kept: Option<Folder>,
+    /// What the run is of: the tests named, the files run whole, or everything where none is said.
+    named: Moved,
+    whole: Option<BTreeSet<String>>,
+    /// What each file said as each run began.
+    texts: BTreeMap<u64, HashMap<String, u64>>,
+    /// Rows went away since the apps were told.
+    pub dropped: bool,
 }
 
 /// The names of the rows of each file that moved.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Moved(BTreeMap<String, HashSet<String>>);
 
 impl Moved {
@@ -71,8 +104,14 @@ impl Moved {
         self.0.is_empty()
     }
 
-    pub(super) fn get(&self, path: &str) -> Option<&HashSet<String>> {
-        self.0.get(path)
+    fn has(&self, path: &str, name: &str) -> bool {
+        self.0.get(path).is_some_and(|names| names.contains(name))
+    }
+
+    /// Whether it has `test`, or the test it is a case of.
+    fn holds(&self, path: &str, test: &Test) -> bool {
+        let of = test.of.as_deref();
+        self.has(path, &test.name) || of.is_some_and(|of| self.has(path, of))
     }
 
     pub(super) fn add(&mut self, path: String, name: String) {
@@ -92,6 +131,65 @@ impl Book {
 
     pub(super) fn going(&self) -> bool {
         self.stop.is_some()
+    }
+
+    /// Run `id` is of the tests `named`, and of every test of the files `whole`.
+    pub(super) fn ask(
+        &mut self,
+        id: u64,
+        named: Moved,
+        whole: Option<BTreeSet<String>>,
+        scan: &Scan,
+    ) {
+        let mut runs = BTreeSet::from([id]);
+        for (path, file) in &mut self.files {
+            for test in &mut file.tests {
+                if named.holds(path, test) {
+                    *test = Test {
+                        name: std::mem::take(&mut test.name),
+                        line: test.line,
+                        of: test.of.take(),
+                        state: TestState::Queued,
+                        run: id,
+                        ..Test::default()
+                    };
+                    self.moved.add(path.clone(), test.name.clone());
+                }
+                runs.insert(test.run);
+            }
+        }
+        (self.named, self.whole) = (named, whole);
+        self.texts.retain(|run, _| runs.contains(run));
+        self.texts.insert(id, scan.texts.clone());
+    }
+
+    /// Whether the run is of the test `at`: a runner names those beside it too, and what a test
+    /// printed may read as a result.
+    pub(super) fn asked(&self, at: &Placed) -> bool {
+        let whole = |files: &BTreeSet<String>| files.contains(&at.path);
+        self.whole.as_ref().is_none_or(whole) || self.named.holds(&at.path, &at.test)
+    }
+
+    pub(super) fn finished(&self) -> Vec<String> {
+        let known =
+            |file: &&TestFile| !file.loose && file.tests.iter().any(|test| test.state.finished());
+        let files = self.files.values().filter(known);
+        files.map(|file| file.path.clone()).collect()
+    }
+
+    /// Marks each result by whether its file says now, in `texts`, what it said as its run began.
+    pub(super) fn age(&mut self, texts: &HashMap<String, u64>) {
+        for (path, now) in texts {
+            let tests = self.files.get_mut(path).map(|file| &mut file.tests);
+            for test in tests.into_iter().flatten() {
+                let then = self.texts.get(&test.run).and_then(|then| then.get(path));
+                let old = test.state.finished() && then.is_some_and(|then| then != now);
+                if test.old != old {
+                    test.old = old;
+                    self.moved.add(path.clone(), test.name.clone());
+                }
+            }
+        }
     }
 
     /// Takes a new reading of the files, every result it still has a test for kept.
@@ -144,9 +242,11 @@ impl Book {
             .collect();
         self.known
             .retain(|(path, name), _| held.contains(&(path, name)));
-        if files != self.files || scan.units != self.units || scan.cut != self.cut {
+        let aged = std::mem::replace(&mut self.files, files);
+        self.age(&scan.texts);
+        if aged != self.files || scan.units != self.units || scan.cut != self.cut {
             self.rev = self.rev.saturating_add(1);
-            (self.files, self.cut) = (files, scan.cut.clone());
+            self.cut.clone_from(&scan.cut);
             self.units.clone_from(&scan.units);
         }
     }
@@ -204,23 +304,27 @@ impl Book {
     }
 
     /// The tests an ask names, and their names as a command takes them.
-    pub(super) fn picked(&self, of: &TestsOf) -> Vec<(String, Pick)> {
+    pub(super) fn picked(&self, asked: &TestsOf) -> Vec<(String, Pick)> {
         let mut picks = Vec::new();
         for (path, file) in &self.files {
             let cased: HashSet<&str> = (file.tests.iter())
                 .filter_map(|test| test.of.as_deref())
                 .collect();
             for test in &file.tests {
-                let is = match of {
+                let is = match asked {
                     TestsOf::All => true,
-                    TestsOf::File { path: asked } => asked == path,
-                    TestsOf::One { path: asked, name } => asked == path && *name == test.name,
+                    TestsOf::File { path: file } => file == path,
+                    TestsOf::One { path: file, name } => file == path && *name == test.name,
                     TestsOf::Failed => {
                         test.state == TestState::Failed && !cased.contains(&*test.name)
                     }
                 };
                 if is {
-                    let known = self.known.get(&(path.clone(), test.name.clone()));
+                    // A case of a file edited since may be there no more, and its test is.
+                    let of = test.of.as_ref();
+                    let of = of.filter(|_| test.old && matches!(asked, TestsOf::Failed));
+                    let name = of.unwrap_or(&test.name);
+                    let known = self.known.get(&(path.clone(), name.clone()));
                     let known = known.cloned().unwrap_or_default();
                     let at = if file.loose {
                         join(path, "")
@@ -229,7 +333,7 @@ impl Book {
                     };
                     let pick = Pick {
                         path: at,
-                        name: test.name.clone(),
+                        name: name.clone(),
                         full: known.full,
                         package: known.package,
                     };
@@ -266,8 +370,8 @@ impl Book {
             .for_each(|known| known.program = None);
     }
 
-    /// Puts what a runner said of a test in its row. A finished result of this run stays unless the
-    /// runner itself says another.
+    /// Puts what a runner said of a test in its row. Of two results of one run the worst stays,
+    /// unless one is the last word.
     pub(super) fn put(
         &mut self,
         at: Placed,
@@ -303,8 +407,16 @@ impl Book {
         if begins && (test.run != run || test.state != TestState::Queued) {
             return;
         }
-        (test.state, test.run) = (state.clone(), run);
+        let last = done.as_ref().is_some_and(|done| done.last);
+        let held = test.run == run && test.state.finished();
+        if held && !last && state < test.state {
+            return;
+        }
+        (test.state, test.run, test.old) = (state.clone(), run, false);
         if let Some(done) = done {
+            if !held || last {
+                (test.message, test.output) = (None, None);
+            }
             test.ms = done.ms.or(test.ms);
             test.message = done.message.map(|text| short(&text)).or(test.message);
             test.output = done.output.or(test.output);
@@ -335,22 +447,103 @@ impl Book {
         }
     }
 
+    pub(super) fn said(&self) -> (usize, usize) {
+        let problems = self.run.as_ref().map_or(0, |run| run.problems.len());
+        (self.results, problems)
+    }
+
+    /// A runner is over: says how many tests it gave no result of, and fails the one it was in.
+    /// `clean` is whether it says itself that all went well, none where it wrote no report.
+    pub(super) fn over(
+        &mut self,
+        own: impl Fn(&str) -> bool,
+        ended: &str,
+        clean: Option<bool>,
+        before: (usize, usize),
+    ) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        let (id, lists) = (run.id, run.state == RunState::Listing);
+        let (answered, quiet) = (self.results > before.0, run.problems.len() == before.1);
+        // Why a file that did not load gave no result is said already.
+        let broken = run.problems.iter().flat_map(|problem| &problem.at);
+        let broken: HashSet<String> = broken.map(|at| at.path.clone()).collect();
+        let mut files: Vec<&mut TestFile> = (self.files.values_mut())
+            .filter(|file| own(&file.path))
+            .collect();
+        let has = |files: &[&mut TestFile], state: TestState| {
+            files.iter().any(|file| {
+                let cased = file.cased();
+                let is = |test: &Test| test.run == id && test.state == state;
+                let own = |test: &&Test| is(test) && !cased.contains(test.name.as_str());
+                file.tests.iter().any(|test| own(&test))
+            })
+        };
+        let failed = has(&files, TestState::Failed);
+        let died = has(&files, TestState::Running) || clean.is_none_or(|clean| !clean && !failed);
+        let mut left = 0_usize;
+        for file in &mut files {
+            let done = file
+                .tests
+                .iter()
+                .filter(|test| test.run == id && test.state.finished());
+            let done = done.flat_map(|test| test.of.iter().chain([&test.name]));
+            let done: HashSet<String> = done.cloned().collect();
+            let held = file.tests.len();
+            // A case with no result, of a test that has one, is of a parameter that is there no more.
+            let gone = |test: &Test| {
+                let of = test.of.as_ref().is_some_and(|of| done.contains(of));
+                of && test.run == id && test.state.waits()
+            };
+            file.tests.retain(|test| died || !gone(test));
+            self.dropped |= file.tests.len() < held;
+            let cased: HashSet<String> = file.cased().into_iter().map(str::to_owned).collect();
+            for test in &mut file.tests {
+                let own = test.run == id && !cased.contains(&test.name);
+                if !own || !test.state.waits() || broken.contains(&file.path) {
+                    continue;
+                }
+                left = left.saturating_add(1);
+                if test.state == TestState::Running {
+                    test.state = TestState::Failed;
+                    test.message = Some(format!("{ended} while this test was running."));
+                    self.moved.add(file.path.clone(), test.name.clone());
+                }
+            }
+        }
+        let below = "What it printed is below.";
+        let text = match (left, answered) {
+            (_, false) if !quiet => return,
+            (0, _) if clean == Some(true) || failed || !quiet || (lists && answered) => return,
+            (_, false) => format!("{ended} and no result. {below}"),
+            (0, true) => format!("{ended} and no test failed. {below}"),
+            (1, true) => format!("1 test gave no result: {ended}"),
+            (_, true) => format!("{left} tests gave no result: {ended}"),
+        };
+        self.problem(TestProblem { text, at: None });
+    }
+
     /// The run is over: a test it never came to is as if it was not asked for, and one with cases
-    /// stands as the worst of them.
+    /// stands as the worst of them, those of an earlier run too.
     pub(super) fn settle(&mut self) {
         let run = self.run.as_ref().map_or(0, |run| run.id);
         for (path, file) in &mut self.files {
             let mut worst: HashMap<String, TestState> = HashMap::new();
-            for case in file.tests.iter().filter(|case| case.run == run) {
-                if let Some(of) = case.of.clone().filter(|_| case.state.finished()) {
+            for case in file.tests.iter().filter(|case| case.state.finished()) {
+                if let Some(of) = case.of.clone() {
                     let held = worst.entry(of).or_default();
                     *held = case.state.clone().max(held.clone());
                 }
             }
-            let waits = |test: &&mut Test| test.run == run && test.state.waits();
-            for test in file.tests.iter_mut().filter(waits) {
-                test.state = worst.remove(&test.name).unwrap_or_default();
-                self.moved.add(path.clone(), test.name.clone());
+            for test in file.tests.iter_mut().filter(|test| test.run == run) {
+                let own = Some(test.state.clone()).filter(TestState::finished);
+                let cases = worst.remove(&test.name).unwrap_or_default();
+                let state = own.unwrap_or_default().max(cases);
+                if test.state != state {
+                    test.state = state;
+                    self.moved.add(path.clone(), test.name.clone());
+                }
             }
         }
     }
@@ -375,8 +568,10 @@ impl Book {
         true
     }
 
-    pub(super) fn say(&mut self, line: &str) {
-        self.logged = self.logged.saturating_add(line.len()).saturating_add(1);
+    /// Takes one line for the log, `gone` bytes of it left out.
+    pub(super) fn say(&mut self, line: &str, gone: usize) {
+        let whole = line.len().saturating_add(gone).saturating_add(1);
+        self.logged = self.logged.saturating_add(whole);
         self.log.push_str(line);
         self.log.push('\n');
         // Cut back only at twice the length, so a line does not move the whole of it.

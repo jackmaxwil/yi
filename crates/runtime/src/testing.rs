@@ -6,33 +6,36 @@ mod one;
 mod read;
 mod runners;
 mod scan;
+mod tail;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use yi_tools::jobs::{JobOwner, JobState, Outcome, registry, spawn_job};
 use yi_types::testing::{
-    AcpTestsChanged, RunState, TEST_DETAILS, Test, TestPlace, TestProblem, TestRun, TestState,
-    TestsAsk, TestsOf, outline,
+    AcpTestsChanged, RunState, TEST_DETAILS, TestPlace, TestProblem, TestRun, TestState, TestsAsk,
+    TestsOf, outline,
 };
 
-use book::{Book, Folder, Moved, OUTPUT, resolve};
+pub use book::orphaned;
+use book::{Book, Folder, JOB, Moved, OUTPUT, resolve};
 pub use one::Launch;
 use read::{Event, Reader};
 use runners::{Kind, Marks, NAMED, Pick, Unit};
 use scan::{Placed, Places, Scan, scan};
+use tail::Tail;
 
 /// How often a run's output is read and the apps are told what moved in it.
 const TICK: Duration = Duration::from_millis(200);
-/// Bytes of one line of output read as one; a longer one is shown in pieces.
-const LINE: usize = 16 << 20;
-/// Bytes of output taken in before the apps are told, so a loud run is never held whole.
+/// Bytes of output taken in before the apps are told, so a loud run is told of as it goes.
 const PASS: usize = 4 << 20;
+/// Bytes of output a run may print, all of it on the disk; one that prints more is stopped.
+const PRINTED: u64 = 256 << 20;
+/// How often the files with results are looked at for an edit.
+const EDITED: Duration = Duration::from_secs(2);
 
 pub type Tell = Arc<dyn Fn(AcpTestsChanged) + Send + Sync>;
 /// Starts the session's debugger on one test.
@@ -55,6 +58,7 @@ pub fn of(owner: JobOwner, home: &Path, tell: Tell, start: Start) -> Arc<Bench> 
             tell,
             start,
             book: Mutex::new(Book::new()),
+            seen: Mutex::default(),
         })
     }))
 }
@@ -79,11 +83,30 @@ pub(crate) fn retire(owner: JobOwner) {
     }
 }
 
+/// The host is ending: every run is stopped, and [`tidy`] follows once their jobs are over.
+pub(crate) fn halt() {
+    let benches = locked(&BENCHES);
+    for bench in benches.iter().flat_map(HashMap::values) {
+        if let Some(stop) = &locked(&bench.book).stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Removes what the runs left on the disk, those of a session that is over too.
+pub(crate) fn tidy() {
+    if locked(&BENCHES).is_some() {
+        orphaned(std::process::id());
+    }
+}
+
 pub struct Bench {
     home: PathBuf,
     tell: Tell,
     start: Start,
     book: Mutex<Book>,
+    /// When each file with a result was last written, as it was last looked at.
+    seen: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
 }
 
 /// One program to run, for one of the scan's units.
@@ -107,11 +130,14 @@ enum Goal<'a> {
 struct Plan {
     steps: Vec<Step>,
     picked: Moved,
+    /// Files run whole; none is every file.
+    whole: Option<BTreeSet<String>>,
     problems: Vec<TestProblem>,
 }
 
 /// An ask under way: what its thread needs to carry it to the end.
 struct Begun {
+    id: u64,
     rev: u64,
     scan: Scan,
     steps: Vec<Step>,
@@ -162,6 +188,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
     Ok(Plan {
         steps: package.map(step).into_iter().collect(),
         picked: Moved::default(),
+        whole: None,
         problems: Vec::new(),
     })
 }
@@ -175,6 +202,8 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
     let marks = scan.marks(root);
     let picks = of.map(|of| book.picked(of)).unwrap_or_default();
     let all = matches!(of, None | Some(TestsOf::All));
+    let file = matches!(of, Some(TestsOf::File { .. }));
+    let mut whole = BTreeSet::new();
     if picks.is_empty() && !all {
         return Err(match of {
             Some(TestsOf::One { path, name }) => unknown(path, name),
@@ -182,7 +211,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             _ => "No test has failed.".to_owned(),
         });
     }
-    let mut by_unit: BTreeMap<usize, Vec<Pick>> = BTreeMap::new();
+    let mut by_unit: BTreeMap<usize, Vec<(String, Pick)>> = BTreeMap::new();
     let mut names = Vec::new();
     for (path, pick) in picks {
         // A loose test is one its runner named: the unit whose package or folder it is in.
@@ -195,8 +224,8 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
                 })
         };
         if let Some(unit) = scan.unit_of.get(&path).copied().or_else(loose) {
-            names.push((path, pick.name.clone(), unit));
-            by_unit.entry(unit).or_default().push(pick);
+            names.push((path.clone(), pick.name.clone(), unit));
+            by_unit.entry(unit).or_default().push((path, pick));
         }
     }
     if all {
@@ -213,6 +242,10 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
             problems.push(TestProblem { text, at: None });
             continue;
         }
+        if file || picks.len() > NAMED {
+            whole.extend(picks.iter().map(|(path, _)| path.clone()));
+        }
+        let picks: Vec<Pick> = picks.into_iter().map(|(_, pick)| pick).collect();
         if picks.len() > NAMED {
             let text = format!(
                 "[… {NAMED} names fit one command (NAMED {NAMED}), so the {} picked run with every test of their files; press one to run it alone]",
@@ -222,7 +255,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         }
         let report = dir.join(format!("report-{at}"));
         let command = match of {
-            Some(_) => runners::run(&marks, unit, Some(&picks), &report),
+            Some(_) => runners::run(&marks, unit, &picks, file, &report),
             None => runners::list(unit, &report),
         };
         if let Some(command) = command {
@@ -252,6 +285,7 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
     Ok(Plan {
         steps,
         picked,
+        whole: (!all).then_some(whole),
         problems,
     })
 }
@@ -297,10 +331,17 @@ impl Bench {
     /// A run or a list, on a thread of its own.
     fn go(self: &Arc<Self>, root: PathBuf, goal: Goal<'_>) -> Result<AcpTestsChanged, String> {
         let begun = self.begin(&root, goal)?;
-        let (bench, rev) = (Arc::clone(self), begun.rev);
+        let (bench, rev, id) = (Arc::clone(self), begun.rev, begun.id);
         std::thread::spawn(move || {
             let whole = bench.drive(&root, &begun);
             bench.end(&begun, whole, None);
+            let bench = Arc::downgrade(&{ bench });
+            while let Some(bench) = bench.upgrade()
+                && bench.look(&root, id)
+            {
+                drop(bench);
+                std::thread::sleep(EDITED);
+            }
         });
         Ok(only(rev))
     }
@@ -365,24 +406,7 @@ impl Bench {
         book.unbuilt();
         let plan = plan(&book, &scan, root, goal, &dir.0)?;
         let id = book.run.as_ref().map_or(1, |run| run.id.saturating_add(1));
-        for (path, file) in &mut book.files {
-            let Some(names) = plan.picked.get(path) else {
-                continue;
-            };
-            for test in file.tests.iter_mut() {
-                if names.contains(&test.name) {
-                    *test = Test {
-                        name: std::mem::take(&mut test.name),
-                        line: test.line,
-                        of: test.of.take(),
-                        state: TestState::Queued,
-                        run: id,
-                        ..Test::default()
-                    };
-                }
-            }
-        }
-        book.moved = plan.picked;
+        book.ask(id, plan.picked, plan.whole, &scan);
         let at = dir.0.clone();
         book.kept = Some(dir);
         let stop = Arc::new(AtomicBool::new(false));
@@ -416,6 +440,7 @@ impl Bench {
         (self.tell)(news);
         drop(book);
         Ok(Begun {
+            id,
             rev,
             scan,
             steps: plan.steps,
@@ -438,7 +463,7 @@ impl Bench {
                 ..unit.clone()
             };
             let places = Places::new(scan, &marks, step.unit, &unit);
-            if !self.step(&marks, &places, step, begun) || stop.load(Ordering::SeqCst) {
+            if !self.step(&marks, &places, step, begun) {
                 return false;
             }
         }
@@ -472,6 +497,53 @@ impl Bench {
         book.stop = None;
         let news = book.news();
         (self.tell)(news);
+        // A row that is gone is told by a gap, over which an app asks for the whole list.
+        if std::mem::take(&mut book.dropped) {
+            book.rev = book.rev.saturating_add(2);
+            (self.tell)(only(book.rev));
+        }
+    }
+
+    /// Marks each result whose file says something else by now than when run `id` ended; false
+    /// once that is no more the last run.
+    fn look(&self, root: &Path, id: u64) -> bool {
+        let last = |book: &Book| !book.going() && book.run.as_ref().is_some_and(|run| run.id == id);
+        let paths = {
+            let book = locked(&self.book);
+            if !last(&book) {
+                return false;
+            }
+            book.finished()
+        };
+        let edited = |path: &String| {
+            let meta = std::fs::metadata(root.join(path)).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        };
+        let stamps: Vec<_> = paths
+            .into_iter()
+            .map(|path| (edited(&path), path))
+            .collect();
+        let mut seen = locked(&self.seen);
+        let moved = stamps
+            .into_iter()
+            .filter(|(at, path)| seen.insert(path.clone(), *at) != Some(*at));
+        let texts: HashMap<String, u64> = moved
+            .map(|(_, path)| {
+                let text = scan::text(root, &path).map_or(0, |text| scan::hash(&text));
+                (path, text)
+            })
+            .collect();
+        drop(seen);
+        let mut book = locked(&self.book);
+        if !last(&book) {
+            return false;
+        }
+        book.age(&texts);
+        if !book.moved.is_empty() {
+            let news = book.news();
+            (self.tell)(news);
+        }
+        true
     }
 
     /// One runner from its start to its end; false when something else ended it.
@@ -484,16 +556,21 @@ impl Bench {
         if let Some(run) = &mut locked(&self.book).run {
             run.command.clone_from(&step.command);
         }
-        let from = std::fs::metadata(&output).map_or(0, |meta| meta.len());
+        let printed = || std::fs::metadata(&output).map_or(0, |meta| meta.len());
         // Into a file and not the job's own pipe, which keeps the last 30,000 bytes: a result
         // printed faster than it is read must not be lost.
+        let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
+        let pid = dir.join(JOB);
         let command = format!(
-            "export NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
+            "echo $$ > {}\nexport NO_COLOR=1 CARGO_TERM_COLOR=never PYTHONUNBUFFERED=1\n{{ {}; }} >> {} 2>&1",
+            quoted(&pid),
             step.command,
-            yi_tools::quoted(&output.to_string_lossy())
+            quoted(&output)
         );
         let flag = Arc::clone(stop);
         let cancelled: yi_tools::CancelFlag = Arc::new(move || flag.load(Ordering::SeqCst));
+        let mut tail = Tail::new(output.clone(), printed());
+        let before = locked(&self.book).said();
         let job = match spawn_job(&command, &root.join(&unit.dir), &cancelled, None, None) {
             Ok(job) => job,
             Err(why) => {
@@ -501,15 +578,7 @@ impl Bench {
                 return true;
             }
         };
-        let mut tail = Tail::new(output, from);
         let mut reader = Reader::new(unit.kind, unit.module.clone(), &owner);
-        let said = |book: &Book| {
-            (
-                book.results,
-                book.run.as_ref().map(|run| run.problems.len()),
-            )
-        };
-        let before = said(&locked(&self.book));
         let mut behind = false;
         let ended = loop {
             if !behind {
@@ -517,16 +586,32 @@ impl Bench {
             }
             // Asked before the read, so what was printed up to the end is read after it.
             let state = registry().report(job).map(|report| report.state);
+            if printed() > PRINTED {
+                if !stop.swap(true, Ordering::SeqCst) {
+                    let text = format!(
+                        "[… the run was stopped at {PRINTED} bytes of output (PRINTED {PRINTED}); run {} in a terminal for the whole]",
+                        unit.kind.name()
+                    );
+                    self.problem(text);
+                }
+                // It prints on until it is gone.
+                let file = std::fs::File::options().write(true).open(&output);
+                let _full_disk_or_not = file.and_then(|file| file.set_len(PRINTED));
+            }
+            // What a stopped run printed and nobody read yet is not waited for.
+            if stop.load(Ordering::SeqCst) && state != Some(JobState::Running) {
+                break state;
+            }
             let mut events = Vec::new();
             let mut raw = Vec::new();
             let mut read = 0_usize;
             while read < PASS
-                && let Some(line) = tail.line()
+                && let Some((line, gone)) = tail.line()
             {
                 read = read.saturating_add(line.len()).saturating_add(1);
                 let line = yi_tools::reduce::strip_ansi(&line);
-                if !reader.line(&line, &mut events) {
-                    raw.push(line);
+                if !reader.line(&line, gone, &mut events) {
+                    raw.push((line, gone));
                 }
             }
             reader.partial(&tail.left(), &mut events);
@@ -536,32 +621,32 @@ impl Bench {
                 break state;
             }
         };
-        let mut events = Vec::new();
-        let rest = tail.left();
-        if !rest.is_empty() && !reader.line(&rest, &mut events) {
-            locked(&self.book).say(&rest);
-        }
-        reader.end(&mut events);
-        let report = std::fs::read(dir.join(format!("report-{}", step.unit)));
-        if let Ok(report) = report {
-            events.extend(reader.report(&String::from_utf8_lossy(&report)));
-        }
-        self.heard(root, places, events, &[], begun);
+        // Its number may be another program's from here on.
+        let _never_begun = std::fs::remove_file(&pid);
         let _gone_with_the_session = registry().release(job);
         let code = match ended {
-            Some(JobState::Settled(Outcome::Exited { code })) => code,
+            Some(JobState::Settled(Outcome::Exited { code })) if !stop.load(Ordering::SeqCst) => {
+                code
+            }
             _ => return false,
         };
-        if said(&locked(&self.book)) == before && code != Some(0) {
-            let code = code.map_or_else(
-                || "no exit code".to_owned(),
-                |code| format!("exit code {code}"),
-            );
-            self.problem(format!(
-                "{} ended with {code} and no result. What it printed is below.",
-                unit.kind.name()
-            ));
+        let mut events = Vec::new();
+        let rest = tail.left();
+        if !rest.is_empty() && !reader.line(&rest, 0, &mut events) {
+            locked(&self.book).say(&rest, 0);
         }
+        reader.end(&mut events);
+        let report = reader.report(&dir.join(format!("report-{}", step.unit)));
+        let wrote = report.is_some();
+        events.extend(report.into_iter().flatten());
+        self.heard(root, places, events, &[], begun);
+        let code = code.map_or_else(
+            || "no exit code".to_owned(),
+            |code| format!("exit code {code}"),
+        );
+        let ended = format!("{} ended with {code}", unit.kind.name());
+        let clean = wrote.then_some(code == "exit code 0");
+        locked(&self.book).over(|path| places.holds(path), &ended, clean, before);
         true
     }
 
@@ -575,7 +660,7 @@ impl Bench {
         root: &Path,
         places: &Places,
         events: Vec<Event>,
-        raw: &[String],
+        raw: &[(String, usize)],
         begun: Instant,
     ) {
         if events.is_empty() && raw.is_empty() {
@@ -593,7 +678,7 @@ impl Bench {
             })
             .collect();
         let mut book = locked(&self.book);
-        raw.iter().for_each(|line| book.say(line));
+        raw.iter().for_each(|(line, gone)| book.say(line, *gone));
         let mut told = !raw.is_empty();
         let (id, lists) = book
             .run
@@ -609,6 +694,9 @@ impl Bench {
                     book.put(at, Some(TestState::Running), None, id);
                 }
                 (Event::Done(mut done), Some(at)) => {
+                    if !book.asked(&at) {
+                        continue;
+                    }
                     book.results = book.results.saturating_add(1);
                     if done.output.is_some() {
                         book.detailed = book.detailed.saturating_add(1);
@@ -622,7 +710,7 @@ impl Bench {
                     book.put(at, Some(state), Some(done), id);
                 }
                 (Event::Said(line), _) => {
-                    book.say(&line);
+                    book.say(&line, 0);
                     told = true;
                 }
                 (Event::Problem(mut problem), _) => {
@@ -643,74 +731,5 @@ impl Bench {
         }
         let news = book.news();
         (self.tell)(news);
-    }
-}
-
-/// The lines a file grows by, read as they come.
-struct Tail {
-    path: PathBuf,
-    file: Option<File>,
-    from: u64,
-    held: Vec<u8>,
-    /// Bytes of `held` handed out already.
-    read: usize,
-}
-
-impl Tail {
-    fn new(path: PathBuf, from: u64) -> Self {
-        Self {
-            path,
-            file: None,
-            from,
-            held: Vec::new(),
-            read: 0,
-        }
-    }
-
-    /// The next whole line, with no newline; reads on when none is held.
-    fn line(&mut self) -> Option<String> {
-        loop {
-            let left = self.held.get(self.read..).unwrap_or_default();
-            if let Some(end) = left.iter().position(|byte| *byte == b'\n') {
-                let line = String::from_utf8_lossy(left.get(..end)?).into_owned();
-                self.read = self.read.saturating_add(end).saturating_add(1);
-                return Some(line.trim_end_matches('\r').to_owned());
-            }
-            if left.len() >= LINE {
-                let line = String::from_utf8_lossy(left).into_owned();
-                self.read = self.held.len();
-                return Some(line);
-            }
-            if !self.more() {
-                return None;
-            }
-        }
-    }
-
-    fn more(&mut self) -> bool {
-        use std::io::{Seek, SeekFrom};
-        self.held.drain(..self.read);
-        self.read = 0;
-        if self.file.is_none() {
-            self.file = File::open(&self.path).ok();
-            let sought = self
-                .file
-                .as_mut()
-                .map(|file| file.seek(SeekFrom::Start(self.from)));
-            if !matches!(sought, Some(Ok(_))) {
-                self.file = None;
-                return false;
-            }
-        }
-        let Some(file) = &self.file else {
-            return false;
-        };
-        let mut chunk = file.take(1 << 20);
-        chunk.read_to_end(&mut self.held).is_ok_and(|read| read > 0)
-    }
-
-    /// The line being printed, not ended yet.
-    fn left(&self) -> String {
-        String::from_utf8_lossy(self.held.get(self.read..).unwrap_or_default()).into_owned()
     }
 }

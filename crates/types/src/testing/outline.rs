@@ -1,6 +1,8 @@
 //! The tests a file declares, read line by line. A test a macro writes is not seen, and neither is
 //! one in a doc comment: the runner's own list has those.
 
+use std::ops::RangeInclusive;
+
 /// A test in a file: its name there, and its line counted from 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -28,14 +30,131 @@ pub fn may_test(path: &str) -> bool {
 /// The tests in `text`, by what `path` is named; none in a file its runner would not read.
 #[must_use]
 pub fn outline(path: &str, text: &str) -> Vec<Found> {
-    let lines = text.lines().zip(1..);
-    match path.rsplit_once('.').map_or("", |(_, kind)| kind) {
-        _ if !may_test(path) => Vec::new(),
+    if !may_test(path) {
+        return Vec::new();
+    }
+    let kind = path.rsplit_once('.').map_or("", |(_, kind)| kind);
+    let mut inside = hidden(kind, text).into_iter().peekable();
+    let lines = text.lines().zip(1..).filter(move |(_, line)| {
+        while inside.next_if(|lines| lines.end() < line).is_some() {}
+        !inside.peek().is_some_and(|lines| lines.contains(line))
+    });
+    match kind {
         "rs" => rust(lines),
         "py" => python(lines),
         "go" => go(lines),
         _ => script(lines),
     }
+}
+
+/// The lines that begin inside a comment or a string. One that nothing closes, as while it is
+/// typed, hides nothing.
+fn hidden(kind: &str, text: &str) -> Vec<RangeInclusive<usize>> {
+    let (bytes, mut found) = (text.as_bytes(), Vec::new());
+    let (mut at, mut line) = (0_usize, 1_usize);
+    while let Some(long) = token(kind, bytes, at) {
+        let end = at.saturating_add(long);
+        let token = bytes.get(at..end).unwrap_or_default();
+        let breaks = token.iter().filter(|byte| **byte == b'\n').count();
+        let last = line.saturating_add(breaks);
+        if long > 1 && breaks > 0 {
+            found.push(line.saturating_add(1)..=last);
+        }
+        (at, line) = (end, last);
+    }
+    found
+}
+
+/// How long the comment or string at `at` is, 1 where neither begins; none for one with no end.
+fn token(kind: &str, bytes: &[u8], at: usize) -> Option<usize> {
+    let (before, rest) = bytes.split_at_checked(at)?;
+    let first = *rest.first()?;
+    if !matches!(first, b'"' | b'\'' | b'`' | b'/' | b'#') {
+        return Some(1);
+    }
+    let next = |by: usize| rest.get(by).copied();
+    let until = |from: usize, close: &[u8], escapes: bool, one_line: bool| {
+        past(rest, from, close, escapes, one_line)
+    };
+    let to_the_end = || rest.iter().position(|byte| *byte == b'\n');
+    match (kind, first) {
+        ("py", b'#') => to_the_end(),
+        ("py", b'"' | b'\'') if rest.starts_with(&[first; 3]) => until(3, &[first; 3], true, false),
+        ("py", b'`' | b'/') | (_, b'#') => Some(1),
+        (_, b'/') if next(1) == Some(b'/') => to_the_end(),
+        ("rs", b'/') if next(1) == Some(b'*') => nested(rest),
+        (_, b'/') if next(1) == Some(b'*') => until(2, b"*/", false, false),
+        ("rs", b'"') => match raw(before) {
+            Some(hashes) => until(1, &[b"\"", &*vec![b'#'; hashes]].concat(), false, false),
+            None => until(1, b"\"", true, false),
+        },
+        ("rs" | "go", b'\'') if next(1) == Some(b'\\') => until(3, b"'", false, true),
+        // A lifetime has no second quote.
+        ("rs" | "go", b'\'') => {
+            let after = (2..=5).find(|by| next(*by).is_none_or(|byte| byte.is_ascii()));
+            let quoted = after.filter(|by| next(*by) == Some(b'\''));
+            Some(quoted.map_or(1, |by| by.saturating_add(1)))
+        }
+        ("rs", _) | ("go", b'/') => Some(1),
+        (_, b'`') => until(1, b"`", kind != "go", false),
+        // A pattern may hold a quote; where a value has ended, it is a division.
+        (_, b'/') => {
+            let last = before.iter().rfind(|byte| !matches!(byte, b' ' | b'\t'));
+            let begins = last.is_none_or(|last| b"(,=:[!&|?{};\n".contains(last));
+            if begins {
+                until(1, b"/", true, true)
+            } else {
+                Some(1)
+            }
+        }
+        _ => until(1, &[first], true, true),
+    }
+}
+
+/// How long `text` is through the first `close` after `from`, or to the end of a `one_line` one.
+fn past(text: &[u8], from: usize, close: &[u8], escapes: bool, one_line: bool) -> Option<usize> {
+    let mut at = from;
+    loop {
+        let rest = text.get(at..)?;
+        if rest.starts_with(close) {
+            return at.checked_add(close.len());
+        }
+        at = match rest.first()? {
+            b'\n' if one_line => return Some(at),
+            b'\\' if escapes => at.checked_add(2)?,
+            _ => at.checked_add(1)?,
+        };
+    }
+}
+
+/// How long the block comment `text` begins with is: Rust's hold others.
+fn nested(text: &[u8]) -> Option<usize> {
+    let (mut at, mut deep) = (0_usize, 0_usize);
+    loop {
+        let rest = text.get(at..)?;
+        let (long, now) = match rest.first()? {
+            b'/' if rest.starts_with(b"/*") => (2, deep.checked_add(1)?),
+            b'*' if rest.starts_with(b"*/") => (2, deep.checked_sub(1)?),
+            _ => (1, deep),
+        };
+        (at, deep) = (at.checked_add(long)?, now);
+        if deep == 0 {
+            return Some(at);
+        }
+    }
+}
+
+/// The hashes of the raw string whose quote comes after `before`: `r#"`, `br"`.
+fn raw(before: &[u8]) -> Option<usize> {
+    let hashes = before.iter().rev().take_while(|byte| **byte == b'#');
+    let hashes = hashes.count();
+    let mut word = before.iter().rev().skip(hashes);
+    let begins = |byte: Option<&u8>| !byte.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let is = word.next() == Some(&b'r') && {
+        let next = word.next();
+        begins(next) || (matches!(next, Some(b'b' | b'c')) && begins(word.next()))
+    };
+    is.then_some(hashes)
 }
 
 /// The names a line stands under, each with the column its block began at.
@@ -87,39 +206,54 @@ fn rust<'a>(lines: impl Iterator<Item = (&'a str, usize)>) -> Vec<Found> {
         "unsafe ",
     ];
     for (line, number) in lines {
-        let code = line.trim_start();
+        let (mut code, mut column) = (line.trim_start(), column(line));
+        // `#[cfg(test)] mod tests { use super::*;`
+        loop {
+            if let Some((attribute, rest)) = attribute(code) {
+                let path = attribute.split(['(', ' ', '=']).next().unwrap_or_default();
+                let last = path.rsplit("::").next().unwrap_or(path);
+                marked |= matches!(last, "test" | "rstest" | "test_case" | "wasm_bindgen_test");
+                code = rest;
+            } else if let Some((name, rest)) = after(code, &BEFORE, "mod")
+                .and_then(|name| name.split_once('{'))
+                .filter(|(name, _)| word(name) == name.trim_end())
+            {
+                under.at(column);
+                under.0.push((column, Some(word(name).to_owned())));
+                marked = false;
+                (code, column) = (rest.trim_start(), column.saturating_add(1));
+            } else {
+                break;
+            }
+        }
         if code.is_empty() || code.starts_with("//") {
             continue;
         }
-        if let Some(attribute) = code.strip_prefix("#[") {
-            let path = attribute
-                .split(['(', ']', ' ', '='])
-                .next()
-                .unwrap_or_default();
-            let last = path.rsplit("::").next().unwrap_or(path);
-            marked |= matches!(last, "test" | "rstest" | "test_case" | "wasm_bindgen_test");
-            // `#[test] fn short() {}`
-            if !code.contains("] fn ") {
-                continue;
-            }
-        }
-        let code = code.rsplit_once("] fn ").map_or(code, |(_, name)| name);
-        let one_line = code.len() < line.trim_start().len();
-        under.at(column(line));
-        if let Some(name) = after(code, &BEFORE, "fn").or(Some(code).filter(|_| one_line)) {
-            if std::mem::take(&mut marked)
-                && let Some(name) = under.named(word(name), "::")
-            {
-                found.push(Found { name, line: number });
-            }
-        } else if let Some(name) = after(code, &BEFORE, "mod")
-            && code.trim_end().ends_with('{')
+        under.at(column);
+        if let Some(name) = after(code, &BEFORE, "fn")
+            && std::mem::take(&mut marked)
+            && let Some(name) = under.named(word(name), "::")
         {
-            under.0.push((column(line), Some(word(name).to_owned())));
-            marked = false;
+            found.push(Found { name, line: number });
         }
     }
     found
+}
+
+/// The attribute `code` begins with, and what comes after it on its line.
+fn attribute(code: &str) -> Option<(&str, &str)> {
+    let inner = code.strip_prefix("#[")?;
+    let mut deep = 1_usize;
+    let end = inner.find(|c: char| {
+        match c {
+            '[' => deep = deep.saturating_add(1),
+            ']' => deep = deep.saturating_sub(1),
+            _ => {}
+        }
+        deep == 0
+    });
+    let (inner, rest) = end.map_or((inner, "]"), |end| inner.split_at(end));
+    Some((inner, rest.strip_prefix(']')?.trim_start()))
 }
 
 fn python<'a>(lines: impl Iterator<Item = (&'a str, usize)>) -> Vec<Found> {
@@ -131,7 +265,11 @@ fn python<'a>(lines: impl Iterator<Item = (&'a str, usize)>) -> Vec<Found> {
         }
         if let Some(name) = after(code, &[], "class") {
             under.at(column(line));
-            under.0.push((column(line), Some(word(name).to_owned())));
+            // What pytest takes by default: a class named so, or one of unittest's.
+            let own = word(name);
+            let bases = name.split_once('(').map_or("", |(_, bases)| bases);
+            let is = own.starts_with("Test") || bases.contains("Test");
+            under.0.push((column(line), is.then(|| own.to_owned())));
         } else if let Some(name) = after(code, &["async "], "def") {
             under.at(column(line));
             let name = word(name);

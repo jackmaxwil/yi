@@ -3,6 +3,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -35,7 +36,15 @@ pub(super) struct Scan {
     pub marks: BTreeMap<String, String>,
     pub units: Vec<Unit>,
     pub unit_of: HashMap<String, usize>,
+    /// What each file of tests says, by its hash.
+    pub texts: HashMap<String, u64>,
     pub cut: Vec<String>,
+}
+
+pub(super) fn hash(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// A file under `root` as a reader may have it.
@@ -67,6 +76,7 @@ pub(super) fn scan(root: &Path) -> Scan {
         path.split('/').any(|part| kept.contains(&part))
     };
     let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
+    let mut texts = HashMap::new();
     let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
     for path in paths.into_iter().filter(|path| !foreign(path)) {
         let name = path.rsplit('/').next().unwrap_or(&path);
@@ -108,6 +118,7 @@ pub(super) fn scan(root: &Path) -> Scan {
             }
         }
         if !tests.is_empty() {
+            texts.insert(path.clone(), hash(&text));
             files.insert(
                 path.clone(),
                 TestFile {
@@ -129,6 +140,7 @@ pub(super) fn scan(root: &Path) -> Scan {
         marks,
         units: Vec::new(),
         unit_of: HashMap::new(),
+        texts,
         cut,
     };
     let marks = scan.marks(root);
@@ -248,6 +260,11 @@ impl Places {
         }
     }
 
+    /// Whether the file `path` is one of the unit's.
+    pub(super) fn holds(&self, path: &str) -> bool {
+        self.by_path.contains_key(path)
+    }
+
     fn named(&self, last: &str) -> impl Iterator<Item = &Place> {
         let own = self.by_name.get(last).into_iter().flatten();
         own.filter_map(|at| self.places.get(*at))
@@ -340,10 +357,20 @@ impl Places {
                 };
             }
             Suite::File(file) => {
-                let path = Path::new(file).strip_prefix(root).map_or_else(
-                    |_| join(&self.unit.dir, file),
-                    |path| path.to_string_lossy().into_owned(),
-                );
+                // Where the runner is started, or a folder over it: pytest names a file by the
+                // folder its settings are in.
+                let from = root.join(&self.unit.dir);
+                let there = |dir: &Path| {
+                    let whole = dir.join(file);
+                    let path = whole
+                        .strip_prefix(root)
+                        .ok()?
+                        .to_string_lossy()
+                        .into_owned();
+                    (self.holds(&path) || whole.is_file()).then_some(path)
+                };
+                let path = from.ancestors().find_map(there);
+                let path = path.unwrap_or_else(|| join(&self.unit.dir, file));
                 let held = self.by_path.get(&path).cloned();
                 let held = held.and_then(|held| self.places.get(held));
                 let held = || held.into_iter().flatten();

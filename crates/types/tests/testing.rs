@@ -1,8 +1,8 @@
 //! The one client side of a folder's tests, fed the frames a host sends, and the tests read off
 //! a file's own text.
 use yi_types::testing::{
-    AcpTestsChanged, Bench, Row, RunState, Test, TestFile, TestPlace, TestRun, TestState, TestsAsk,
-    TestsOf, outline, refusal, took,
+    AcpTestsChanged, Bench, Found, Row, RunState, Test, TestFile, TestPlace, TestRun, TestRunner,
+    TestState, TestsAsk, TestsOf, outline, refusal, took,
 };
 
 const ONE: &str = "src/été.rs";
@@ -294,4 +294,131 @@ fn the_tests_of_a_file_are_read_as_their_runners_name_them() {
         read("a.test.ts", script),
         named(&[("outer > it's", 2), ("outer > n %i > deep", 4), ("last", 8)])
     );
+}
+
+/// Dies with a sign put on words in a comment or a string, whose press runs nothing, or with the
+/// tests after them unseen: a quote, a lifetime or a comment being typed must not hide the rest.
+#[test]
+fn text_that_is_no_test_has_no_sign_and_hides_none() {
+    let read = |path: &str, text: &str| -> Vec<(String, usize)> {
+        let found = outline(path, text).into_iter();
+        found.map(|test| (test.name, test.line)).collect()
+    };
+    for (path, text, wanted) in [
+        (
+            "src/a.rs",
+            "/* outer /* inner */\n#[test]\nfn in_comment() {}\n*/\nconst KEPT: &str = r#\"\n#[test]\n\
+             fn in_raw() {}\n\"\n\"#;\nconst SAID: &str = \"a \\\" b\n#[test]\nfn in_text() {}\n\";\n\
+             fn split<'a>(quote: char, r: &'a str) -> bool { quote == '\"' || quote == '\\'' || quote == 'é' }\n\
+             #[test]\nfn after() {}\n",
+            &[("after", 16)][..],
+        ),
+        (
+            "src/b.rs",
+            "#[cfg(test)] mod t { use super::*;\n    #[test]\n    fn a() {}\n}\nmod u { #[test] fn b() {} }\n\
+             #[test]\nfn c() {}\n/* typed now\n#[test]\nfn d() {}\n",
+            &[("t::a", 3), ("u::b", 5), ("c", 7), ("d", 10)],
+        ),
+        (
+            "test_a.py",
+            "\"\"\"Notes\ndef test_in_notes():\n\"\"\"\nKEPT = \'\'\'\ndef test_in_text(): it's\n\'\'\'\n\
+             class FakeClient:\n    def test_connection(self): ...\nclass Sums(unittest.TestCase):\n    \
+             def test_adds(self): ...\ndef test_last(): ...  # it's\n",
+            &[("Sums::test_adds", 10), ("test_last", 11)],
+        ),
+        (
+            "a_test.go",
+            "package a\n/*\nfunc TestNo(t *testing.T) {}\n*/\nvar kept = `\nfunc TestText(t *testing.T) {}\n\\`\n\
+             var quote = '`'\nfunc TestAdd(t *testing.T) {}\n",
+            &[("TestAdd", 9)],
+        ),
+        (
+            "a.test.js",
+            "/*\nit('no', f)\n*/\nconst kept = `\nit('text', f)\n`\nconst quotes = text.split(/[`'\"]/)\n\
+             const half = all / 2, more = `a`\n// don't\nit(\"adds\", f)\n",
+            &[("adds", 10)],
+        ),
+    ] {
+        let wanted = wanted
+            .iter()
+            .map(|(name, line)| ((*name).to_owned(), *line));
+        assert_eq!(read(path, text), wanted.collect::<Vec<_>>(), "{path}");
+    }
+}
+
+/// Dies with a result green over words its test was never run on: edited on the disk, or typed
+/// and not saved.
+#[test]
+fn a_result_from_before_an_edit_says_so() {
+    let mut bench = opened();
+    bench.changed(moved(4, TestState::Passed));
+    let marked = |bench: &Bench, unsaved: bool| {
+        let name = "tests::takes".to_owned();
+        let mut marks = bench.marks(ONE, vec![Found { name, line: 9 }], unsaved);
+        marks.pop().map(|mark| (mark.state, mark.old))
+    };
+    assert_eq!(marked(&bench, false), Some((TestState::Passed, false)));
+    assert_eq!(marked(&bench, true), Some((TestState::Passed, true)));
+    let mut edited = moved(5, TestState::Passed);
+    (edited.files[0].tests[0].old, edited.files[0].tests[0].ms) = (true, Some(400));
+    bench.changed(edited);
+    assert_eq!(marked(&bench, false), Some((TestState::Passed, true)));
+    bench.go(ONE, "tests::takes");
+    let (_, row) = bench.picked().unwrap();
+    let (file, test) = bench.test(row).unwrap();
+    assert!(file.old());
+    assert_eq!(test.aside(), "edited since");
+    assert_eq!(
+        bench.for_chat(row).unwrap(),
+        "src/été.rs#L9 test tests::takes passed, edited since\n"
+    );
+    bench.changed(moved(6, TestState::Running));
+    assert_eq!(marked(&bench, true), Some((TestState::Running, false)));
+}
+
+/// Dies with a run shown as running for good, its Stop doing nothing: the host that had it died,
+/// and the one that answers knows no such run.
+#[test]
+fn a_stop_answered_while_the_run_shows_brings_the_list() {
+    let mut bench = opened();
+    bench.changed(moved(4, TestState::Running));
+    assert!(bench.press(TestsAsk::Stop { run: 1 }));
+    let (ask, _) = bench.ask("s").unwrap();
+    bench.answered(ask, Ok(AcpTestsChanged::default()));
+    let (ask, params) = bench.ask("s").unwrap();
+    assert_eq!(params.ask, TestsAsk::Open);
+    bench.answered(ask, Ok(listed(9)));
+    assert!(!bench.going());
+}
+
+/// Dies with a press that builds or imports the project under a button that does not say so.
+#[test]
+fn the_list_button_says_what_it_starts() {
+    let asks = |names: &[(&str, bool)]| {
+        let runner = |(name, there): &(&str, bool)| TestRunner {
+            name: (*name).to_owned(),
+            missing: (!there).then(|| "install it".to_owned()),
+            ..TestRunner::default()
+        };
+        let mut bench = Bench::default();
+        bench.want();
+        let (ask, _) = bench.ask("s").unwrap();
+        let runners = names.iter().map(runner).collect();
+        bench.answered(
+            ask,
+            Ok(AcpTestsChanged {
+                runners,
+                ..listed(3)
+            }),
+        );
+        bench.asks()
+    };
+    assert_eq!(
+        asks(&[("cargo nextest", true), ("pytest", false)]),
+        "Build and list"
+    );
+    assert_eq!(asks(&[("pytest", true)]), "Import and list");
+    let both = [("go test", true), ("vitest", true)];
+    assert_eq!(asks(&both), "Build, import and list");
+    assert_eq!(asks(&[("jest", true)]), "List");
 }

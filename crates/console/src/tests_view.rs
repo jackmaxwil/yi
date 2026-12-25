@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::Theme;
 use yi_tui::wrap::{fit, wrap_line};
-use yi_types::testing::{Bench, Row, RunState, TestFile, TestState, TestsAsk, TestsOf, took};
+use yi_types::testing::{Bench, Row, RunState, TestFile, TestState, TestsAsk, TestsOf};
 
 use crate::model::SessionId;
 
@@ -55,16 +55,18 @@ pub struct TestsPane {
     pub(crate) drawn: Vec<(Rect, Spot)>,
 }
 
-/// The sign and colour of a state; each reads without its colour.
-pub(crate) fn sign(state: &TestState, theme: &Theme) -> (&'static str, Color) {
-    match state {
+/// The sign and colour of a state; each reads without its colour, and one of an earlier text has
+/// none.
+pub(crate) fn sign(state: &TestState, old: bool, theme: &Theme) -> (&'static str, Color) {
+    let (sign, ink) = match state {
         TestState::Idle | TestState::Other(_) => ("▷", theme.muted),
         TestState::Queued => ("◌", theme.muted),
         TestState::Running => ("◐", theme.accent),
         TestState::Passed => ("✓", theme.success),
         TestState::Failed => ("✕", theme.error),
         TestState::Skipped => ("–", theme.muted),
-    }
+    };
+    (sign, if old { theme.muted } else { ink })
 }
 
 impl TestsPane {
@@ -194,10 +196,11 @@ impl Page<'_> {
         let debug = bench
             .picked()
             .is_some_and(|(_, row)| bench.debug(row).is_some());
+        let list = format!(" ≡ {} ", bench.asks());
         let buttons: &[(&str, Act, bool)] = &[
             (" ▷ Run all ", Act::RunAll, !going),
             (" ↻ Run failed ", Act::RunFailed, !going && failed),
-            (" ≡ List ", Act::List, !going),
+            (&list, Act::List, !going),
             (" ◉ Debug test ", Act::Debug, !going && debug),
             (" ■ Stop ", Act::Stop, going),
         ];
@@ -325,15 +328,15 @@ impl Page<'_> {
             let left = Line::from(vec![Span::styled("! ", error), Span::styled(text, bold)]);
             return (beside(left, at, width, theme), None);
         }
-        let signed = |state: &TestState| {
-            let (sign, ink) = sign(state, theme);
+        let signed = |state: &TestState, old: bool| {
+            let (sign, ink) = sign(state, old, theme);
             Span::styled(format!("{sign} "), Style::default().fg(ink))
         };
         if let Some(file) = bench.file(row) {
             let fold = if bench.open(file) { "▾ " } else { "▸ " };
             let left = Line::from(vec![
                 Span::styled(fold, theme.muted_style()),
-                signed(&file.worst()),
+                signed(&file.worst(), file.old()),
                 Span::styled(file.path.clone(), bold),
             ]);
             return (beside(left, counted(file), width, theme), Some(2));
@@ -349,12 +352,11 @@ impl Page<'_> {
         };
         let left = Line::from(vec![
             Span::raw(" ".repeat(indent)),
-            signed(&test.state),
+            signed(&test.state, test.old),
             Span::styled(test.name.clone(), Style::default().fg(ink)),
         ]);
-        let took = test.ms.map(took).unwrap_or_default();
         let indent = u16::try_from(indent).ok();
-        (beside(left, took, width, theme), indent)
+        (beside(left, test.aside(), width, theme), indent)
     }
 }
 
@@ -597,4 +599,65 @@ pub(crate) fn offer(app: &mut crate::app::App) {
         }
     }
     crate::hit::offer(app, found);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yi_types::testing::{AcpTestsChanged, Test};
+
+    /// Dies with a result of an earlier text drawn as one of the text on the disk, in its row or in
+    /// its file's.
+    #[test]
+    fn a_result_from_before_an_edit_is_drawn_without_its_colour() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let drawn = |old: bool| -> Vec<(String, Option<Color>)> {
+            let test = Test {
+                name: "été".to_owned(),
+                state: TestState::Passed,
+                run: 1,
+                ms: Some(400),
+                old,
+                ..Test::default()
+            };
+            let mut bench = Bench::default();
+            bench.want();
+            let list = AcpTestsChanged {
+                rev: 1,
+                full: true,
+                files: vec![TestFile {
+                    path: "src/a.rs".to_owned(),
+                    tests: vec![test],
+                    ..TestFile::default()
+                }],
+                ..AcpTestsChanged::default()
+            };
+            if let Some((ask, _)) = bench.ask("s") {
+                bench.answered(ask, Ok(list));
+            }
+            let mut pane = TestsPane::new(SessionId("s".to_owned()), "/repo".to_owned());
+            let (_, lines, _) = view(&mut pane, Some(&bench), Rect::new(0, 0, 60, 30), &theme);
+            let rows = lines.into_iter().filter_map(|line| {
+                let sign = line.spans.iter().find(|span| span.content == "✓ ")?;
+                Some((line.to_string(), sign.style.fg))
+            });
+            rows.collect()
+        };
+        let row = |left: &str, right: &str| {
+            let gap = 60_usize.saturating_sub(left.chars().count() + right.len());
+            format!("{left}{}{right}", " ".repeat(gap))
+        };
+        let green = Some(theme.success);
+        let wanted = [
+            (row("▾ ✓ src/a.rs", "1 passed"), green),
+            (row("    ✓ été", "0.4 s"), green),
+        ];
+        assert_eq!(drawn(false), wanted);
+        let grey = Some(theme.muted);
+        let wanted = [
+            (row("▾ ✓ src/a.rs", "1 passed"), grey),
+            (row("    ✓ été", "edited since"), grey),
+        ];
+        assert_eq!(drawn(true), wanted);
+    }
 }

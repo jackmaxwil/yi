@@ -161,7 +161,9 @@ pub use yi_session::replace_file;
 
 /// Stops shell jobs whose reaper would otherwise end with this process.
 pub fn kill_running_jobs() {
+    testing::halt();
     yi_tools::jobs::registry().kill_running();
+    testing::tidy();
 }
 
 /// None where the platform has no sandbox: a contained decision then degrades

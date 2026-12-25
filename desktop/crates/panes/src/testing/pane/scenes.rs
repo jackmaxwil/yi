@@ -23,6 +23,8 @@ pub const SCENES: &[Scene] = &[
     scene("tests/running", running),
     scene("tests/failed", |hub| _ = failed(hub)),
     scene("tests/broken", broken),
+    scene("tests/edited", |hub| _ = edited(hub)),
+    scene("tests/cut-short", cut_short),
     scene("tests/failed-phone", |hub| {
         failed(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
@@ -154,8 +156,8 @@ fn running(hub: &mut Hub) {
     host.tell(&mut hub.model, moved(CALC, queued.to_vec()));
 }
 
-pub(super) fn failed(hub: &mut Hub) -> Host {
-    let mut host = begun(hub);
+/// What a run said of the Rust file: one of three failed.
+fn results() -> Vec<Test> {
     let wrong = Test {
         message: Some(
             "assertion `left == right` failed: the third call\n  left: 200\n right: 429".to_owned(),
@@ -167,12 +169,16 @@ pub(super) fn failed(hub: &mut Hub) -> Host {
         }),
         ..done("tests::refuses_past_it", 52, TestState::Failed, 48)
     };
-    let tests = vec![
+    vec![
         done("tests::allows_the_burst", 41, TestState::Passed, 12),
         wrong,
         done("tests::refills", 66, TestState::Passed, 1_204),
-    ];
-    host.tell(&mut hub.model, moved(LIMIT, tests));
+    ]
+}
+
+pub(super) fn failed(hub: &mut Hub) -> Host {
+    let mut host = begun(hub);
+    host.tell(&mut hub.model, moved(LIMIT, results()));
     let tests = vec![
         done("test_日本", 4, TestState::Passed, 3),
         done("test_adds", 9, TestState::Failed, 7),
@@ -190,6 +196,41 @@ pub(super) fn failed(hub: &mut Hub) -> Host {
     let name = "tests::refuses_past_it".to_owned();
     told(hub, &mut host, TestsAct::Go(path, name));
     host
+}
+
+/// As [`failed`], and then the Rust file was edited.
+pub(super) fn edited(hub: &mut Hub) -> Host {
+    let mut host = failed(hub);
+    let mut tests = results();
+    tests.iter_mut().for_each(|test| test.old = true);
+    host.tell(&mut hub.model, moved(LIMIT, tests));
+    host
+}
+
+/// The program ended in the middle of its second test.
+fn cut_short(hub: &mut Hub) {
+    let mut host = begun(hub);
+    let tests = vec![
+        done("test_日本", 4, TestState::Passed, 3),
+        done("test_adds", 9, TestState::Failed, 0),
+        done("test_offline", 15, TestState::Idle, 0),
+    ];
+    host.tell(&mut hub.model, moved(CALC, tests));
+    let text = "2 tests gave no result: pytest ended with exit code 3";
+    let run = TestRun {
+        problems: vec![TestProblem {
+            text: text.to_owned(),
+            at: None,
+        }],
+        ..run(RunState::Done, 310)
+    };
+    host.tell(
+        &mut hub.model,
+        AcpTestsChanged {
+            run: Some(run),
+            ..AcpTestsChanged::default()
+        },
+    );
 }
 
 fn broken(hub: &mut Hub) {

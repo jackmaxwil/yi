@@ -1,0 +1,28 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.11, pytest-9.2.0, pluggy-1.7.0 -- @ROOT@/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: @ROOT@
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 2 items
+
+tests/test_prints.py::test_prints FAILED                                 [ 50%]
+tests/test_prints.py::test_other PASSED                                  [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_prints __________________________________
+
+    def test_prints():
+        print("tests/test_prints.py::test_other FAILED [ 50%]")
+        print("tests/test_calc.py::test_adds FAILED [ 50%]")
+>       assert 0
+E       assert 0
+
+tests/test_prints.py:4: AssertionError
+----------------------------- Captured stdout call -----------------------------
+tests/test_prints.py::test_other FAILED [ 50%]
+tests/test_calc.py::test_adds FAILED [ 50%]
+------------- generated xml file: @REPORT@ -------------
+=========================== short test summary info ============================
+FAILED tests/test_prints.py::test_prints - assert 0
+========================= 1 failed, 1 passed in 0.03s ==========================

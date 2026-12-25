@@ -10,6 +10,9 @@ use yi_tools::quoted;
 /// Tests named one by one in a command; past it their whole files or packages are run.
 pub(super) const NAMED: usize = 400;
 
+/// Else cargo takes only the package at the root of a workspace that has one there.
+const WORKSPACE: &str = " --workspace";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Kind {
     Nextest,
@@ -370,27 +373,31 @@ pub(super) fn titled(name: &str) -> String {
     template(&titles).unwrap_or_else(|| escaped(&titles))
 }
 
-/// What a run is of in one unit: all of it, or the tests picked.
-pub(super) type Picks<'a> = Option<&'a [Pick]>;
-
-/// The command that runs `picks` in `unit`, its report going to `report`.
+/// The command that runs `picks` in `unit`, or all of it for none, its report going to `report`.
+/// With `whole` they are every test of their file.
 pub(super) fn run(
     marks: &Marks<'_>,
     unit: &Unit,
-    picks: Picks<'_>,
+    picks: &[Pick],
+    whole: bool,
     report: &Path,
 ) -> Option<String> {
     let program = unit.shell()?;
     let report = quoted(&report.to_string_lossy());
-    let picks = picks.unwrap_or_default();
     let named = picks.len() <= NAMED;
+    // pytest runs nothing at all when one name is none it finds, so a file goes by its path.
+    let whole = whole || !named;
     let list = |items: BTreeSet<String>| -> String {
         items
             .iter()
             .map(|item| format!(" {}", quoted(item)))
             .collect()
     };
-    let file = |pick: &Pick| under(&unit.dir, &pick.path).to_owned();
+    let file = |pick: &Pick| match under(&unit.dir, &pick.path) {
+        // Else it is read as an option.
+        path if path.starts_with('-') => ["./", path].concat(),
+        path => path.to_owned(),
+    };
     Some(match unit.kind {
         Kind::Nextest | Kind::Cargo => {
             let package = |pick: &Pick| {
@@ -398,10 +405,13 @@ pub(super) fn run(
                 pick.package.clone().or_else(own)
             };
             let packages: BTreeSet<String> = picks.iter().filter_map(package).collect();
-            let packages: String = packages
+            let mut packages: String = packages
                 .iter()
                 .map(|name| format!(" -p {}", quoted(name)))
                 .collect();
+            if picks.is_empty() {
+                packages.push_str(WORKSPACE);
+            }
             if unit.kind == Kind::Nextest {
                 let patterns: Vec<String> =
                     picks.iter().map(|pick| rust_pattern(marks, pick)).collect();
@@ -426,9 +436,9 @@ pub(super) fn run(
             }
         }
         Kind::Pytest => {
-            let ids = picks.iter().map(|pick| match named {
-                true => format!("{}::{}", file(pick), pick.name),
-                false => file(pick),
+            let ids = picks.iter().map(|pick| match whole {
+                true => file(pick),
+                false => format!("{}::{}", file(pick), pick.name),
             });
             format!(
                 "{program} -v --color=no --continue-on-collection-errors -o junit_family=xunit1 -o junit_logging=all -o junit_log_passing_tests=false --junitxml={report}{}",
@@ -438,7 +448,7 @@ pub(super) fn run(
         Kind::Vitest | Kind::Jest => {
             let files = list(picks.iter().map(file).collect());
             let titles: Vec<String> = picks.iter().map(|pick| titled(&pick.name)).collect();
-            let filter = match picks.is_empty() || !named {
+            let filter = match picks.is_empty() || whole {
                 true => String::new(),
                 false => format!(" -t {}", quoted(&format!("^({})$", titles.join("|")))),
             };
@@ -495,8 +505,10 @@ pub(super) fn run(
 pub(super) fn list(unit: &Unit, report: &Path) -> Option<String> {
     let program = unit.shell()?;
     Some(match unit.kind {
-        Kind::Nextest => format!("{program} nextest list --color never --message-format json"),
-        Kind::Cargo => format!("{program} test --color never -- --list --format terse"),
+        Kind::Nextest => {
+            format!("{program} nextest list --color never --message-format json{WORKSPACE}")
+        }
+        Kind::Cargo => format!("{program} test --color never{WORKSPACE} -- --list --format terse"),
         Kind::Pytest => format!("{program} --collect-only -q --color=no"),
         Kind::Vitest => format!(
             "{program} list --json={}",

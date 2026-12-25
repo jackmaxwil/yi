@@ -515,7 +515,7 @@ fn asking_the_runner_adds_the_names_it_alone_knows() -> TestResult {
 fn stop_ends_every_process_of_the_run() -> TestResult {
     let mut desk = Desk::new(&["py"])?;
     let pids = desk.play.root.with_file_name("pids");
-    let deep = "trap '' TERM; echo $$ >> \"$PIDS\"; while :; do sleep 1; done";
+    let deep = "trap '' TERM; echo $$ >> \"$PIDS\"; exec sleep 600";
     let script = format!(
         r#"export PIDS='{pids}'
 echo $$ >> "$PIDS"
@@ -890,6 +890,250 @@ fn a_run_with_too_many_to_name_or_list_says_so() -> TestResult {
         let rows = rows.iter().filter(|text| text.starts_with(&named));
         assert_eq!(rows.count(), said, "{count}");
     }
+    Ok(())
+}
+
+fn one(path: &str, name: &str) -> TestsOf {
+    TestsOf::One {
+        path: path.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+fn file(path: &str) -> TestsOf {
+    TestsOf::File {
+        path: path.to_owned(),
+    }
+}
+
+fn problems(desk: &Desk) -> Vec<&str> {
+    let run = desk.app.run().into_iter();
+    run.flat_map(|run| &run.problems)
+        .map(|problem| problem.text.as_str())
+        .collect()
+}
+
+/// Dies with a runner a test ended half way, with an exit code of 0 even, read as a run that went
+/// well, or with the test it was in left without a word.
+#[test]
+fn a_run_that_ends_half_way_says_which_tests_have_no_result() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let py = "py/tests/test_half.py";
+    let text = "import os\ndef test_one(): pass\ndef test_two(): os._exit(0)\ndef test_three(): assert 0\n";
+    write(&desk.play.root.join(py), text)?;
+    desk.play.replay("python", "pytest-half.txt", "", 0)?;
+    desk.run(file(py))?;
+    let wanted = [
+        ("test_one", Passed),
+        ("test_two", Failed),
+        ("test_three", Idle),
+    ];
+    assert_eq!(desk.states(py), stated(&wanted));
+    let ended = "pytest ended with exit code 0";
+    assert_eq!(
+        problems(&desk),
+        [format!("2 tests gave no result: {ended}")]
+    );
+    let two = desk.test(py, "test_two")?.message.as_deref();
+    assert_eq!(two, Some(&*format!("{ended} while this test was running.")));
+    Ok(())
+}
+
+/// Dies with one test pressed marking the others of its file skipped, their failures gone.
+#[test]
+fn one_test_pressed_leaves_the_others_as_they_stood() -> TestResult {
+    let mut desk = Desk::new(&["js", "jest"])?;
+    desk.run(TestsOf::All)?;
+    desk.play
+        .replay("vitest", "vitest-one.txt", "vitest-one.json", 0)?;
+    desk.play.replay("jest", "", "jest-one.json", 0)?;
+    for path in ["js/src/calc.test.ts", "jest/src/calc.test.js"] {
+        let stood = desk.states(path);
+        assert!(stood.contains(&("sums (all) > is off by one".to_owned(), Failed)));
+        desk.run(one(path, "adds"))?;
+        assert_eq!(desk.app.counts().words(), "1 passed");
+        assert_eq!(desk.states(path), stood, "{path}");
+        let wrong = desk.test(path, "sums (all) > is off by one")?;
+        assert!(wrong.message.is_some() && wrong.at.is_some(), "{wrong:?}");
+    }
+    Ok(())
+}
+
+/// Dies with a row put on a test by words another test printed.
+#[test]
+fn what_a_test_prints_is_no_result() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let prints = "py/tests/test_prints.py";
+    let text = "def test_prints(): ...\ndef test_other(): ...\n";
+    write(&desk.play.root.join(prints), text)?;
+    desk.play
+        .replay("python", "pytest-prints.txt", "pytest-prints.xml", 1)?;
+    desk.run(file(prints))?;
+    let wanted = [("test_prints", Failed), ("test_other", Passed)];
+    assert_eq!(desk.states(prints), stated(&wanted));
+    assert_eq!(desk.test("py/tests/test_calc.py", "test_adds")?.state, Idle);
+    // With no report, what it prints is all there is.
+    desk.play.replay("python", "pytest-prints.txt", "", 1)?;
+    desk.run(file(prints))?;
+    assert_eq!(desk.states(prints), stated(&wanted));
+    Ok(())
+}
+
+/// Dies with a failure hidden by a test of the same title that passed after it.
+#[test]
+fn of_two_tests_with_one_title_the_worst_shows() -> TestResult {
+    let mut desk = Desk::new(&["js"])?;
+    let path = "js/src/twice.test.ts";
+    let text = "test('same', () => expect(1).toBe(2))\ntest('same', () => expect(1).toBe(1))\n";
+    write(&desk.play.root.join(path), text)?;
+    desk.play
+        .replay("vitest", "vitest-twice.txt", "vitest-twice.json", 1)?;
+    desk.run(file(path))?;
+    let same = desk.test(path, "same")?;
+    assert_eq!(same.state, Failed);
+    let said = same.message.as_deref().unwrap_or_default();
+    assert!(said.contains("expected 1 to be 2"), "{said}");
+    Ok(())
+}
+
+/// Dies with a test green over a failed case because another of its cases passed, or with a case
+/// of a parameter that is gone listed for good.
+#[test]
+fn a_test_stands_as_the_worst_of_the_cases_it_has() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let calc = "py/tests/test_calc.py";
+    let python = desk.play.root.join("py/.venv/bin/python");
+    let passes = |name: &str| {
+        format!(
+            "echo 'tests/test_calc.py::{name} PASSED [100%]'\n\
+             for a in \"$@\"; do case \"$a\" in --junitxml=*) echo '<testsuites></testsuites>' > \"${{a#*=}}\";; esac; done"
+        )
+    };
+    desk.run(TestsOf::All)?;
+    desk.play.stand_in(&python, &passes("test_each[1]"))?;
+    desk.run(one(calc, "test_each[1]"))?;
+    assert_eq!(desk.test(calc, "test_each[1]")?.state, Passed);
+    assert_eq!(desk.test(calc, "test_each")?.state, Failed);
+    desk.play.stand_in(&python, &passes("test_each[3]"))?;
+    desk.run(one(calc, "test_each"))?;
+    desk.until(|app| {
+        let mut tests = app.files().iter().flat_map(|file| &file.tests);
+        app.synced() && !tests.any(|test| test.name == "test_each[2]")
+    })?;
+    let cases: Vec<(String, TestState)> = (desk.states(calc).into_iter())
+        .filter(|(name, _)| name.starts_with("test_each"))
+        .collect();
+    assert_eq!(
+        cases,
+        stated(&[("test_each", Passed), ("test_each[3]", Passed)])
+    );
+    Ok(())
+}
+
+/// Dies with a file run by the names read off it, of which one that is no test runs none, or with
+/// a path a runner reads as an option of its own.
+#[test]
+fn a_file_is_run_by_its_path_alone() -> TestResult {
+    let mut desk = Desk::new(&["py", "js", "jest"])?;
+    let odd = "py/-k.d/test_odd.py";
+    write(&desk.play.root.join(odd), "def test_x(): pass\n")?;
+    for (path, ends) in [
+        ("py/tests/test_calc.py", "/report-2 tests/test_calc.py\n"),
+        (odd, "/report-2 ./-k.d/test_odd.py\n"),
+        ("js/src/calc.test.ts", "/report-1 src/calc.test.ts\n"),
+        (
+            "jest/src/calc.test.js",
+            "/report-0 --runTestsByPath src/calc.test.js\n",
+        ),
+    ] {
+        desk.run(file(path))?;
+        let ran = desk.play.ran();
+        assert!(ran.ends_with(ends), "{ran}");
+        assert!(!ran.contains(" -t "), "{ran}");
+    }
+    desk.run(one(odd, "test_x"))?;
+    let ran = desk.play.ran();
+    assert!(ran.ends_with(" ./-k.d/test_odd.py::test_x\n"), "{ran}");
+    Ok(())
+}
+
+/// Dies with each test listed twice, by the folder of a `pytest.ini` over the project and by the
+/// project's own.
+#[test]
+fn a_pytest_ini_above_the_project_gives_each_test_one_row() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    write(&desk.play.root.join("pytest.ini"), "[pytest]\n")?;
+    desk.play
+        .replay("python", "pytest-above.txt", "pytest-above.xml", 1)?;
+    desk.run(TestsOf::All)?;
+    let files = desk.app.files().iter().map(|file| file.path.as_str());
+    let files: Vec<&str> = files.collect();
+    assert_eq!(files, ["py/tests/test_bad.py", "py/tests/test_calc.py"]);
+    let calc = desk.states("py/tests/test_calc.py");
+    assert_eq!(calc.len(), 9, "{calc:?}");
+    assert!(calc.contains(&("TestGroup::test_inside".to_owned(), Passed)));
+    assert!(calc.contains(&("test_adds_wrong".to_owned(), Failed)));
+    assert!(!desk.play.ran().contains("rootdir"), "{}", desk.play.ran());
+    Ok(())
+}
+
+/// Dies with a result still green over a file edited after it, or grey after the test ran again.
+#[test]
+fn a_result_is_marked_once_its_file_was_edited() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    let calc = "py/tests/test_calc.py";
+    desk.run(TestsOf::All)?;
+    let old = |app: &Bench| -> Vec<bool> {
+        let files = app.files().iter().filter(|file| file.path == calc);
+        files
+            .flat_map(|file| &file.tests)
+            .map(|test| test.old)
+            .collect()
+    };
+    assert_eq!(old(&desk.app), [false; 9]);
+    let at = desk.play.root.join(calc);
+    let text = std::fs::read_to_string(&at)?;
+    write(&at, &format!("{text}\n# été\n"))?;
+    desk.until(|app| old(app) == [true; 9])?;
+    // Put back as it was, the result is of this text again.
+    write(&at, &text)?;
+    desk.until(|app| old(app) == [false; 9])?;
+    write(&at, &format!("{text}\n# été\n"))?;
+    desk.until(|app| old(app) == [true; 9])?;
+    desk.run(TestsOf::All)?;
+    assert_eq!(old(&desk.app), [false; 9]);
+    Ok(())
+}
+
+/// Dies with a run that prints without end filling the disk, or going on after it was stopped to
+/// read what it printed.
+#[test]
+fn a_run_that_prints_past_the_limit_is_stopped_and_says_so() -> TestResult {
+    const PRINTED: u64 = 256 << 20;
+    let mut desk = Desk::new(&["py"])?;
+    let python = desk.play.root.join("py/.venv/bin/python");
+    // Incident: a program without an end of its own filled the disk while this limit was out.
+    let loud = format!(
+        "echo 'tests/test_calc.py::test_adds PASSED [ 12%]'\nyes 'a loud line' | head -c {}",
+        PRINTED + (64 << 20)
+    );
+    desk.play.stand_in(&python, &loud)?;
+    desk.run(TestsOf::All)?;
+    let run = desk.app.run().ok_or("no run")?;
+    assert_eq!(run.state, RunState::Stopped);
+    let said = problems(&desk);
+    let named = format!(
+        "[… the run was stopped at {PRINTED} bytes of output (PRINTED {PRINTED}); run pytest"
+    );
+    assert!(said.iter().any(|text| text.starts_with(&named)), "{said:?}");
+    assert_eq!(
+        desk.test("py/tests/test_calc.py", "test_adds")?.state,
+        Passed
+    );
+    let kept =
+        (run.log.split(" is in ").nth(1)).and_then(|rest| rest.split(" on the machine").next());
+    let kept = std::fs::metadata(kept.ok_or("no path")?)?.len();
+    assert!(kept <= PRINTED, "{kept} bytes are kept");
     Ok(())
 }
 

@@ -263,6 +263,17 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     shell
 }
 
+/// Kills what the shell `pid`, a job of a host that is no more, still has running.
+pub fn end_orphan(pid: u32) {
+    #[cfg(unix)]
+    {
+        // Walked first: a killed shell's children have another parent.
+        let tree = descendants(pid).unwrap_or_default();
+        let _gone_already = group_signal("KILL", pid);
+        let _gone_already = pid_signal("KILL", &tree);
+    }
+}
+
 /// True when the group is gone: it and each walked pid were asked to stop and given the grace.
 /// A group that could not be asked is not waited on, and its kill reports why.
 #[cfg(unix)]

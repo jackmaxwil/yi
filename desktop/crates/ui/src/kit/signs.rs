@@ -16,6 +16,10 @@ pub enum Sign {
     Passed,
     Failed,
     Skipped,
+    /// As the three before, of a text that was edited since.
+    OldPassed,
+    OldFailed,
+    OldSkipped,
 }
 
 static QUEUED: Icon = line_icon!(
@@ -30,8 +34,11 @@ static PASSED: Icon = line_icon!("test-passed", r#"<path d="M5 12.5l4.5 4.5L19 7
 static SKIPPED: Icon = line_icon!("test-skipped", r#"<path d="M6 12h12"/>"#);
 
 impl Sign {
-    pub fn of(state: &TestState) -> Sign {
+    pub fn of(state: &TestState, old: bool) -> Sign {
         match state {
+            TestState::Passed if old => Sign::OldPassed,
+            TestState::Failed if old => Sign::OldFailed,
+            TestState::Skipped if old => Sign::OldSkipped,
             TestState::Idle | TestState::Other(_) => Sign::Run,
             TestState::Queued => Sign::Queued,
             TestState::Running => Sign::Running,
@@ -50,6 +57,9 @@ impl Sign {
             Sign::Passed => "Run this test, passed",
             Sign::Failed => "Run this test, failed",
             Sign::Skipped => "Run this test, skipped",
+            Sign::OldPassed => "Run this test, passed, edited since",
+            Sign::OldFailed => "Run this test, failed, edited since",
+            Sign::OldSkipped => "Run this test, skipped, edited since",
         }
     }
 
@@ -58,16 +68,16 @@ impl Sign {
             Sign::Run => &PLAY,
             Sign::Queued => &QUEUED,
             Sign::Running => &RUNNING,
-            Sign::Passed => &PASSED,
-            Sign::Failed => &X,
-            Sign::Skipped => &SKIPPED,
+            Sign::Passed | Sign::OldPassed => &PASSED,
+            Sign::Failed | Sign::OldFailed => &X,
+            Sign::Skipped | Sign::OldSkipped => &SKIPPED,
         }
     }
 
     pub fn tone(self) -> Tone {
         match self {
             Sign::Run | Sign::Queued => Tone::Dim,
-            Sign::Skipped => Tone::Faint,
+            Sign::Skipped | Sign::OldPassed | Sign::OldFailed | Sign::OldSkipped => Tone::Faint,
             Sign::Running => Tone::Accent,
             Sign::Passed => Tone::Ok,
             Sign::Failed => Tone::Bad,

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,6 +34,7 @@ pub(crate) struct Swaps {
     pub(crate) next_generation: u64,
     next_id: u64,
     active: HashMap<String, Swap>,
+    crashed: HashMap<String, Instant>,
     pub(crate) image: crate::daemon::handover::Image,
     /// The file a handover onto failed; a connect does not try that same file again.
     pub(crate) upgrade_failed: Option<yi_runtime::image::Stamp>,
@@ -628,6 +629,33 @@ impl Supervisor {
                 Err((code, why)) => error_frame(id, code, &why),
             },
         );
+    }
+
+    /// The generation and the process of the worker `root` had, which is ended if it is there yet.
+    pub(crate) fn end_worker(&mut self, root: &str) -> Option<(u64, Option<u32>)> {
+        let mut worker = self.workers.remove(root)?;
+        let pid = worker.child.id();
+        let _reap = worker.child.start_kill();
+        Some((worker.generation, pid))
+    }
+
+    /// A worker died with nobody asking for it: what its tests had running is ended, and its apps
+    /// resume as after a swap, or each would show for good what it was doing.
+    pub(crate) fn tell_crashed(&mut self, root: &str, gone: Option<(u64, Option<u32>)>) {
+        let Some((generation, pid)) = gone else {
+            return;
+        };
+        if let Some(pid) = pid {
+            let _ends = std::thread::spawn(move || yi_runtime::testing::orphaned(pid));
+        }
+        // A worker that dies as it loads would else be started again by its own apps without end.
+        const APART: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let last = self.swap.crashed.insert(root.to_owned(), now);
+        if last.is_none_or(|last| now.duration_since(last) >= APART) {
+            let binary = self.swap.image.spawned().to_path_buf();
+            let _sessions = self.notify_replaced(root, generation, &binary);
+        }
     }
 
     /// Tells every attached client its session must resume from the ledger, and answers the

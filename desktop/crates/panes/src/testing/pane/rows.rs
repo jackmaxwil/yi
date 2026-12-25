@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use rune::{Cursor, El, GrowthSpec, ScrollSpec, Tx, col, row, spacer, text};
 use yd_core::ids::PaneId;
-use yd_core::reduce::benches::{Bench, Row, TestState, TestsAct, TestsAsk, took};
+use yd_core::reduce::benches::{Bench, Row, TestsAct, TestsAsk, stood};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::kit::button::finger;
@@ -35,8 +35,7 @@ pub(super) fn list(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
     });
     let total = bench.rows().len().saturating_add(bench.cut().len());
     if total == 0 && bench.synced() {
-        let words = "Tests in Rust, Python, JavaScript, TypeScript and Go files show here. \
-                     List asks the runners themselves, which builds the project.";
+        let words = "Tests in Rust, Python, JavaScript, TypeScript and Go files show here.";
         return col()
             .w_full()
             .grow(1.0)
@@ -159,13 +158,20 @@ impl Rows {
                 .pl(tokens.gutter)
                 .fill(colour(ground))
                 .child(fold.color(colour(tokens.faint)))
-                .child(self.sign(tokens, &key, &state, bench, row, &file.path))
+                .child(self.sign(
+                    tokens,
+                    &key,
+                    Sign::of(&state, file.old()),
+                    bench,
+                    row,
+                    &file.path,
+                ))
                 .child(name(&file.path))
                 .child(spacer())
                 .child(side(words));
             let path = file.path.clone();
             let line = a11y::item(line, tokens, on)
-                .label(format!("{path}, {}", state.word()))
+                .label(format!("{path}, {}", stood(&state, file.old())))
                 .cursor(Cursor::Pointer)
                 .on_press(move |win: &mut Win, _: &mut Tx| {
                     act(win, pane, TestsAct::Pick(at));
@@ -178,11 +184,18 @@ impl Rows {
         let line = line
             .pl(tokens.gutter + deep)
             .fill(colour(if on { tokens.selected } else { NONE }))
-            .child(self.sign(tokens, &key, &test.state, bench, row, &test.name))
+            .child(self.sign(
+                tokens,
+                &key,
+                Sign::of(&test.state, test.old),
+                bench,
+                row,
+                &test.name,
+            ))
             .child(name(&test.name))
             .child(spacer())
-            .children(test.ms.map(|ms| side(took(ms))));
-        let label = format!("{}, {}", test.name, test.state.word());
+            .child(side(test.aside()));
+        let label = format!("{}, {}", test.name, stood(&test.state, test.old));
         let line = a11y::item(line, tokens, on).label(label);
         Some(self.picks(line, pane, at))
     }
@@ -196,12 +209,11 @@ impl Rows {
         &self,
         tokens: &Tokens,
         key: &str,
-        state: &TestState,
+        sign: Sign,
         bench: &Bench,
         row: Row,
         name: &str,
     ) -> El {
-        let sign = Sign::of(state);
         let mark = self::row()
             .key(format!("{key}.run"))
             .w(14.0)

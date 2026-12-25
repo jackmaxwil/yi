@@ -638,9 +638,9 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
         let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
         if editor.signs.any() {
-            let state = editor.signs.on(index.saturating_add(1));
-            let (sign, ink) = state.map_or((" ", theme.muted), |state| {
-                crate::tests_view::sign(state, theme)
+            let mark = editor.signs.on(index.saturating_add(1));
+            let (sign, ink) = mark.map_or((" ", theme.muted), |mark| {
+                crate::tests_view::sign(&mark.state, mark.old, theme)
             });
             spans.insert(
                 0,

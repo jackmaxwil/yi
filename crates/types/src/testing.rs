@@ -138,6 +138,9 @@ pub struct Test {
     /// Where it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<TestPlace>,
+    /// Its file was edited since: the result is of an earlier text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old: bool,
 }
 
 #[expect(
@@ -421,7 +424,11 @@ impl Bench {
                 self.said = None;
                 self.rebuild();
             }
-            Ok(_) => self.debugs += u64::from(matches!(asked, TestsAsk::Debug { .. })),
+            Ok(_) => {
+                self.debugs += u64::from(matches!(asked, TestsAsk::Debug { .. }));
+                // A host that began again knows no run to stop, and its list says so.
+                self.due |= matches!(asked, TestsAsk::Stop { .. }) && self.going();
+            }
             Err(why) => {
                 // A list the host cannot give is asked for by the next press, not in a loop.
                 self.wanted &= asked != TestsAsk::Open;
@@ -762,18 +769,37 @@ impl Bench {
         }
     }
 
-    /// Each test `found` in the text of `path` on screen with the state the list has for it.
+    /// The words on the button that asks for the runners' own lists: what that does of the project's.
     #[must_use]
-    pub fn marks(&self, path: &str, found: Vec<Found>) -> Vec<Mark> {
+    pub fn asks(&self) -> &'static str {
+        let there = self.runners.iter().filter(|one| one.missing.is_none());
+        let builds = |one: &TestRunner| matches!(one.name.split(' ').next(), Some("cargo" | "go"));
+        let (built, read): (Vec<_>, Vec<_>) = there
+            .filter(|one| one.name != "jest")
+            .partition(|one| builds(one));
+        match (built.is_empty(), read.is_empty()) {
+            (true, true) => "List",
+            (false, true) => "Build and list",
+            (true, false) => "Import and list",
+            (false, false) => "Build, import and list",
+        }
+    }
+
+    /// Each test `found` in the text of `path` on screen with the state the list has for it, that
+    /// of an earlier text where this one is `unsaved`.
+    #[must_use]
+    pub fn marks(&self, path: &str, found: Vec<Found>, unsaved: bool) -> Vec<Mark> {
         let file = (self.files).binary_search_by(|file| file.path.as_str().cmp(path));
         let file = file.ok().and_then(|at| self.files.get(at));
-        let states: BTreeMap<&str, &TestState> = (file.iter().flat_map(|file| &file.tests))
-            .map(|test| (test.name.as_str(), &test.state))
+        let held: BTreeMap<&str, &Test> = (file.iter().flat_map(|file| &file.tests))
+            .map(|test| (test.name.as_str(), test))
             .collect();
         (found.into_iter())
-            .map(|found| Mark {
-                state: (states.get(found.name.as_str())).map_or(TestState::Idle, |s| (*s).clone()),
-                found,
+            .map(|found| {
+                let test = held.get(found.name.as_str());
+                let state = test.map(|test| test.state.clone()).unwrap_or_default();
+                let old = test.is_some_and(|test| test.old) || (unsaved && state.finished());
+                Mark { found, state, old }
             })
             .collect()
     }
@@ -796,7 +822,7 @@ impl Bench {
             0 => file.path.clone(),
             line => format!("{}#L{line}", file.path),
         };
-        let mut text = format!("{at} test {} {}\n", test.name, test.state.word());
+        let mut text = format!("{at} test {} {}\n", test.name, stood(&test.state, test.old));
         if let Some(failed) = &test.at {
             text.push_str(&format!("failed at {}\n", place(failed)));
         }
@@ -814,6 +840,7 @@ impl Bench {
 pub struct Mark {
     pub found: Found,
     pub state: TestState,
+    pub old: bool,
 }
 
 impl TestFile {
@@ -824,8 +851,15 @@ impl TestFile {
         states.max().cloned().unwrap_or_default()
     }
 
+    /// Whether a result here is of an earlier text.
+    #[must_use]
+    pub fn old(&self) -> bool {
+        self.tests.iter().any(|test| test.old)
+    }
+
     /// The names of the tests that have cases here.
-    fn cased(&self) -> BTreeSet<&str> {
+    #[must_use]
+    pub fn cased(&self) -> BTreeSet<&str> {
         self.tests
             .iter()
             .filter_map(|test| test.of.as_deref())
@@ -870,12 +904,32 @@ impl TestFile {
 }
 
 impl Test {
+    /// What stands at the end of its row: how long it took, or that this was before an edit.
+    #[must_use]
+    pub fn aside(&self) -> String {
+        match self.old {
+            true => EDITED.to_owned(),
+            false => self.ms.map(took).unwrap_or_default(),
+        }
+    }
+
     /// Its line, which a case shares with its test; one with no line goes last.
     fn place(&self) -> usize {
         match self.line {
             0 => usize::MAX,
             line => line,
         }
+    }
+}
+
+const EDITED: &str = "edited since";
+
+/// `passed`, or `passed, edited since` for a result of an earlier text.
+#[must_use]
+pub fn stood(state: &TestState, old: bool) -> String {
+    match old {
+        true => format!("{}, {EDITED}", state.word()),
+        false => state.word().to_owned(),
     }
 }
 

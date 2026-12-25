@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 pub use yi_types::testing::{
     AcpTestsChanged, Bench, Found, Mark, Row, RunState, Test, TestFile, TestPlace, TestProblem,
-    TestRun, TestRunner, TestState, TestsAsk, TestsOf, may_test, outline, took,
+    TestRun, TestRunner, TestState, TestsAsk, TestsOf, may_test, outline, stood,
 };
 use yi_types::testing::{TESTS_METHOD, refusal};
 

@@ -277,7 +277,7 @@ fn presses(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
             run(TestsOf::All),
         ))
         .children(failed)
-        .child(press(Button::Plain, "list", "List", list))
+        .child(press(Button::Plain, "list", bench.asks(), list))
         .child(spacer())
         .children(only)
 }

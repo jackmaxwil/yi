@@ -23,7 +23,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::DEF;
 use super::rows::test_key;
-use super::scenes::{CALC, LIMIT, failed, folder, moved, opened};
+use super::scenes::{CALC, LIMIT, edited, failed, folder, moved, opened};
 use crate::code_view;
 use crate::code_view::edit::scenes::signed;
 use crate::test_support::tap;
@@ -130,6 +130,7 @@ fn at(path: &str, name: &str) -> String {
 fn nothing_runs_until_a_press_and_each_press_runs_what_it_names() -> Check {
     let mut desk = Desk::open(|hub| opened(hub, folder()))?;
     assert!(desk.says("7 tests in 3 files"));
+    assert!(desk.says("Build, import and list"), "a build is not named");
     assert!(desk.says("vitest is not installed for web. To install it: pnpm install"));
     assert_eq!(desk.host.asked, [], "asked on its own");
     assert!(desk.rect("tests-0.run-failed").is_none(), "none failed yet");
@@ -143,7 +144,9 @@ fn nothing_runs_until_a_press_and_each_press_runs_what_it_names() -> Check {
     desk.tap(&sign)?;
     assert_eq!(desk.host.asked.len(), 1, "run twice");
     desk.tap("tests-0.stop")?;
-    assert_eq!(desk.host.asked.last(), Some(&TestsAsk::Stop { run: 1 }));
+    // The run still showed as going when the Stop was answered, so the list is asked for after it.
+    let stop = TestsAsk::Stop { run: 1 };
+    assert_eq!(desk.host.asked.get(1..), Some(&[stop, TestsAsk::Open][..]));
     Ok(())
 }
 
@@ -165,6 +168,25 @@ fn a_failure_shows_what_it_said_and_opens_its_line() -> Check {
     assert!(shown.is_some_and(|path| path.ends_with(LIMIT)));
     desk.tap("tests-0.run-failed")?;
     assert_eq!(desk.host.asked, [TestsAsk::Run(TestsOf::Failed)]);
+    Ok(())
+}
+
+/// Dies with a result of an earlier text that reads, or sounds, as one of the text on the disk.
+#[test]
+fn a_result_from_before_an_edit_reads_as_one() -> Check {
+    let desk = Desk::open(edited)?;
+    let label = |path: &str, name: &str| {
+        let key = at(path, name);
+        let all = desk.rt.elements();
+        let sign = (all.iter()).find(|e| !e.exiting && e.key.as_ref() == Some(&key));
+        sign.and_then(|sign| sign.label.clone()).unwrap_or_default()
+    };
+    let refills = label(LIMIT, "tests::refills");
+    assert!(refills.ends_with("passed, edited since"), "{refills}");
+    let adds = label(CALC, "test_adds");
+    assert!(adds.ends_with("failed"), "{adds}");
+    assert!(desk.says("edited since"));
+    assert!(!desk.says("1.2 s"), "its time is of the earlier text");
     Ok(())
 }
 

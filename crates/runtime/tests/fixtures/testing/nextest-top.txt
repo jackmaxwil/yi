@@ -1,0 +1,11 @@
+   Compiling top v0.1.0 (@ROOT@)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s
+────────────
+ Nextest run ID d980f22c-f25b-43aa-a59c-00e6e44a8514 with nextest profile: default
+    Starting 1 test across 1 binary
+{"type":"suite","event":"started","test_count":1,"nextest":{"crate":"top","test_binary":"top","kind":"lib"}}
+{"type":"test","event":"started","name":"top::top$tests::at_the_top"}
+{"type":"test","event":"ok","name":"top::top$tests::at_the_top","exec_time":0.009242208}
+{"type":"suite","event":"ok","passed":1,"failed":0,"ignored":0,"measured":0,"filtered_out":0,"exec_time":0.009242208,"nextest":{"crate":"top","test_binary":"top","kind":"lib"}}
+────────────
+     Summary [   0.010s] 1 test run: 1 passed, 0 skipped

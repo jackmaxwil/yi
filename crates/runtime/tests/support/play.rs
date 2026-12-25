@@ -41,20 +41,7 @@ impl Play {
             bin: dir.join("bin"),
         };
         for (name, list, run, report) in RUNNERS {
-            // Where each finds itself: Python and the scripts in the project, the others on PATH.
-            let at = match name {
-                "python" => play.root.join("py/.venv/bin/python"),
-                "vitest" => play.root.join("js/node_modules/.bin/vitest"),
-                "jest" => play.root.join("jest/node_modules/.bin/jest"),
-                name => play.bin.join(name),
-            };
-            let under = match name {
-                "python" => "py",
-                "vitest" => "js",
-                "jest" => "jest",
-                "go" => "go",
-                _ => "rs",
-            };
+            let (at, under) = play.place(name);
             if !kept.contains(&under) {
                 continue;
             }
@@ -90,6 +77,50 @@ exit 1"#,
             write(&play.root.join("py/.venv/bin/pytest"), "")?;
         }
         Ok(play)
+    }
+
+    /// Where a runner is found, and the folder of the project it is of: Python and the scripts in the
+    /// project, the others on `PATH`.
+    fn place(&self, name: &str) -> (PathBuf, &'static str) {
+        match name {
+            "python" => (self.root.join("py/.venv/bin/python"), "py"),
+            "vitest" => (self.root.join("js/node_modules/.bin/vitest"), "js"),
+            "jest" => (self.root.join("jest/node_modules/.bin/jest"), "jest"),
+            "go" => (self.bin.join(name), "go"),
+            name => (self.bin.join(name), "rs"),
+        }
+    }
+
+    /// From here on `name` prints the recorded `run`, writes `report` where it is asked for one,
+    /// and ends with `code`.
+    pub fn replay(
+        &self,
+        name: &str,
+        run: &str,
+        report: &str,
+        code: u8,
+    ) -> Result<(), Box<dyn Error>> {
+        let (at, under) = self.place(name);
+        let whole = self.root.join(under).display().to_string();
+        let said = |name: &str| -> Result<String, Box<dyn Error>> {
+            let to = self.root.with_file_name("said").join(name);
+            if name.is_empty() {
+                return Ok("/dev/null".to_owned());
+            }
+            let text = std::fs::read_to_string(format!("{FIXTURES}/{name}"))?;
+            write(&to, &text.replace("@ROOT@", &whole))?;
+            Ok(to.display().to_string())
+        };
+        let script = format!(
+            r#"for arg in "$@"; do case "$arg" in
+  --junitxml=*|--outputFile*=*) [ -s '{report}' ] && cat '{report}' > "${{arg#*=}}";;
+esac; done
+cat '{run}'
+exit {code}"#,
+            run = said(run)?,
+            report = said(report)?,
+        );
+        self.stand_in(&at, &script)
     }
 
     /// Puts `script` at `at`, each start of it a row of [`Play::ran`].
