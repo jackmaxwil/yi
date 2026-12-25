@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
 use yd_core::command::run::shown_path;
-use yd_core::ids::Millis;
+use yd_core::command::table::Target;
+use yd_core::command::tools::lsp;
+use yd_core::ids::{CommandId, Millis};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Clash, Draft, DraftAct, changed_lines};
 use yd_core::reduce::langs::{Help, LangAct};
@@ -50,6 +52,22 @@ const KEYS: [(&str, &str); 8] = [
     ("semi", ";"),
     ("equal", "="),
     ("quote", "\""),
+];
+
+/// What a finger asks of language help there, by the words on its key.
+const HELPS: [(&str, &str, &str, CommandId); 7] = [
+    ("complete", "Show completions", "Complete", lsp::COMPLETE),
+    ("define", "Go to definition", "Definition", lsp::DEFINITION),
+    ("rename", "Rename", "Rename", lsp::RENAME),
+    ("fix", "Quick fix", "Fix", lsp::QUICK_FIX),
+    ("outline", "Outline of the file", "Outline", lsp::OUTLINE),
+    ("symbols", "Go to symbol", "Symbols", lsp::SYMBOLS),
+    (
+        "problems",
+        "Problems in the file",
+        "Problems",
+        lsp::PROBLEMS,
+    ),
 ];
 
 /// `2 s ago`, and by the minute once it is that old.
@@ -495,7 +513,19 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         press(tokens, format!("{key}.keys.{part}"), name, false, shown).fill(colour(tokens.raised))
     };
     // What fits the word being typed takes the place of the keys: a touch takes it.
-    let offer = help_of(pane.hub, id).and_then(Help::offer);
+    let about = help_of(pane.hub, id).filter(|help| help.ready());
+    let offer = about.and_then(Help::offer);
+    let asks = HELPS.iter().filter(|_| about.is_some());
+    let asks = asks.map(|(part, name, shown, command)| {
+        cap(part, name, shown).on_press(move |win: &mut Win, tx: &mut Tx| {
+            _ = help::carry(win, tx, *command, &Target::App);
+        })
+    });
+    let shut = offer.map(|_| {
+        cap("shut", "Close the completions", "✕").on_press(move |win: &mut Win, tx: &mut Tx| {
+            _ = help::close(win, id, tx);
+        })
+    });
     let fits = offer.map(|offer| {
         let rows = offer.rows().take(help::view::CHIPS).enumerate();
         let caps = rows.map(|(row, item)| {
@@ -513,7 +543,7 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
                 help::tell(win, id, LangAct::Take(Some(row)), tx);
             })
         });
-        let left = help::view::cut(offer.count(), help::view::CHIPS, offer.part());
+        let left = offer.cut(help::view::CHIPS);
         let left = left.map(|left| text(left).font(META).color(colour(tokens.faint)));
         caps.chain(left).collect::<Vec<El>>()
     });
@@ -539,6 +569,7 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
                     step("undo", "Undo", "↶", false),
                     step("redo", "Redo", "↷", true),
                 ])
+                .chain(asks)
                 .collect(),
         });
     // Outside the row that scrolls, so it is always in reach.
@@ -550,6 +581,7 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .px(8.0)
             .py(6.0)
             .child(scrolls)
+            .children(shut)
             .child(hide),
     )
 }

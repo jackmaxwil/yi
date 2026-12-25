@@ -328,6 +328,7 @@ pub(super) fn insert(win: &mut Win, pane: PaneId, words: &str, tx: &mut Tx) {
 
 /// The keys the editor gives up before it takes the rest: Esc leaves the find bar, then the file.
 fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
+    help::hand(win, pane, tx);
     // A key goes over the words the draft has now, never over ones another window or app changed.
     if behind(win, pane) {
         start(win, pane, None, true);

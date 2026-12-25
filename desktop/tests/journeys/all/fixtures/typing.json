@@ -3,7 +3,9 @@
  "serve": [
   "--yolo"
  ],
- "empty": true,
+ "seed": [
+  "hello"
+ ],
  "project": {
   "src/lib.rs": "// 日本\npub fn add(first: i32, x: i32) -> i32 {\n    first + x\n}\n"
  },
@@ -31,22 +33,22 @@
      "key": "files-1.row.src/lib.rs"
     },
     {
-     "t": 11,
+     "t": 14,
      "type": "tap",
      "key": "code-7.L3"
     },
     {
-     "t": 12,
+     "t": 15,
      "type": "type",
      "text": "."
     },
     {
-     "t": 14,
+     "t": 17,
      "type": "key",
      "name": "Down"
     },
     {
-     "t": 16,
+     "t": 19,
      "type": "mark",
      "name": "end"
     }
@@ -84,43 +86,44 @@
      "key": "files-1.row.src/lib.rs"
     },
     {
-     "t": 11,
-     "type": "tap",
-     "key": "code-7.L3"
-    },
-    {
-     "t": 12,
-     "type": "key",
-     "name": "Backspace"
-    },
-    {
-     "t": 12.6,
-     "type": "type",
-     "text": "."
-    },
-    {
-     "t": 14.6,
-     "type": "key",
-     "name": "Down"
+     "t": 14,
+     "type": "click",
+     "x": 600,
+     "y": 143
     },
     {
      "t": 15,
      "type": "key",
+     "name": "Backspace"
+    },
+    {
+     "t": 15.6,
+     "type": "type",
+     "text": "."
+    },
+    {
+     "t": 17.6,
+     "type": "key",
      "name": "Down"
     },
     {
-     "t": 15.4,
+     "t": 18,
+     "type": "key",
+     "name": "Down"
+    },
+    {
+     "t": 18.4,
      "type": "key",
      "name": "Enter"
     },
     {
-     "t": 16.4,
+     "t": 19.4,
      "type": "key",
      "name": "s",
      "cmd": true
     },
     {
-     "t": 18.4,
+     "t": 21.4,
      "type": "mark",
      "name": "end"
     }

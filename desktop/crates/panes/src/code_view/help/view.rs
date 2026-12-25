@@ -14,7 +14,7 @@ use yd_core::reduce::langs::{Ask, Found, Help, Item, LangAct, Offer, tone};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::code::edit::mark as mark_key;
-use yd_ui::code::hover::{Card, Link, Press, card, sheet};
+use yd_ui::code::hover::{Card, FADE, Link, Press, card, sheet};
 use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
@@ -35,6 +35,8 @@ const OFFER_WIDE: f32 = 360.0;
 const OFFER_ROW: f32 = 18.0;
 /// Rows seen at once; the rest scroll.
 const OFFER_SEEN: f32 = 8.0;
+/// A chosen completion's notes; the rest scrolls.
+const DOCS_HIGH: f32 = 90.0;
 pub(super) const LIST_HIGH: f32 = 190.0;
 
 pub(super) fn list_key(key: &str) -> String {
@@ -49,18 +51,6 @@ pub(super) fn field_key(key: &str) -> String {
 pub(super) fn reveal(tx: &mut Tx, key: &str, at: usize) {
     for list in [format!("{key}.offer"), list_key(key)] {
         tx.scroll_center_in(format!("{list}.rows"), format!("{list}.{at}"));
-    }
-}
-
-/// The words for rows left out: `all` were found and `most` are drawn.
-pub fn cut(all: usize, most: usize, part: bool) -> Option<String> {
-    let shown = all.min(most);
-    match (all > most, part) {
-        (true, _) => Some(format!(
-            "[…] {shown} of {all} shown (limit {most}); type more"
-        )),
-        (false, true) => Some(format!("[…] the best {shown} shown; type more for others")),
-        (false, false) => None,
     }
 }
 
@@ -189,22 +179,25 @@ fn offered(tokens: &Tokens, id: PaneId, key: &str, offer: &Offer) -> El {
         .child(col().w_full().children(rows));
     let chosen = offer.chosen.and_then(|at| offer.rows().nth(at));
     let docs = chosen.and_then(|item| item.docs.as_deref()).map(|docs| {
-        let docs = docs.split("\n\n").next().unwrap_or(docs);
         let docs = text(docs).font(LABEL).color(colour(tokens.dim)).wrap();
-        row()
+        col()
+            .key(format!("{own}.docs"))
             .w_full()
             .px(6.0)
             .py(2.0)
-            .max_h(48.0)
-            .clip_rounded(0.0)
+            .max_h(DOCS_HIGH)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .scroll_edge_fade(FADE)
             .child(docs)
     });
     let hint = match chosen {
         Some(_) => "Return or Tab puts it in",
         None => "↓ chooses, then Return",
     };
-    let hint = cut(offer.count(), MOST, offer.part()).unwrap_or_else(|| hint.to_owned());
-    let hint = text(hint).font(META).color(colour(tokens.faint));
+    let hint = offer.cut(MOST).unwrap_or_else(|| hint.to_owned());
+    let hint = text(hint).font(META).color(colour(tokens.faint)).wrap();
     sheet(tokens)
         .key(own)
         .w(OFFER_WIDE)
@@ -288,7 +281,10 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 
 /// What help says of itself after a question found nothing, or while it lacks something.
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
-    let help = help_of(pane.hub, pane.pane).filter(|help| help.ready())?;
+    let help = help_of(pane.hub, pane.pane)?;
+    // What is slow to start or has no answer says so here; a server that is not there says why
+    // beside its name.
+    let help = Some(help).filter(|help| help.ready() || help.state() == "starting")?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
     let said = said.font(META).color(colour(pane.tokens().faint));
     Some(said.truncate().min_w(0.0).shrink())
@@ -300,7 +296,7 @@ pub fn bars(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
         return Vec::new();
     };
     let shows = pane.state::<Shows>();
-    let trust = help.asks_trust().then(|| trust(pane, key));
+    let trust = help.asks_trust().then(|| trust(pane, key, help.lacks()));
     let field = shows.and_then(|shows| shows.fill);
     let field = field.map(|fill| fill_bar(pane, key, fill));
     let found = help.finding().map(|found| {
@@ -313,10 +309,12 @@ pub fn bars(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
 }
 
 /// The one question about a folder, answered for every app.
-fn trust(pane: &PaneCx<'_>, key: &str) -> El {
+fn trust(pane: &PaneCx<'_>, key: &str, limits: Option<&str>) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let what = "Some help needs to run this folder’s own code, such as its build scripts. Run it?";
     let words = text(what).font(WORDS).color(colour(tokens.fg)).wrap();
+    // Where the machine cannot box the server the host says so, and the answer hangs on it.
+    let limits = limits.map(|said| text(said).font(LABEL).color(colour(tokens.dim)).wrap());
     let answer = |name: &str, kind, label, yes| {
         button(tokens, kind, label, None)
             .key(format!("{key}.trust.{name}"))
@@ -326,7 +324,7 @@ fn trust(pane: &PaneCx<'_>, key: &str) -> El {
             })
     };
     bar(tokens, format!("{key}.trust"))
-        .child(col().grow(1.0).min_w(200.0).child(words))
+        .child(col().grow(1.0).min_w(200.0).child(words).children(limits))
         .child(answer("no", Button::Plain, "Keep it off", false))
         .child(answer("yes", Button::Plain, "Run it", true))
 }
@@ -380,6 +378,7 @@ fn told(found: &Found) -> (&'static str, bool) {
         Ask::References => ("References", true),
         Ask::Symbols(_) => ("Symbols", true),
         Ask::Outline => ("Outline", false),
+        Ask::Problems => ("Problems", false),
         Ask::Fixes => ("Quick fixes", false),
         _ => ("Changes", true),
     }
@@ -397,13 +396,13 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize) -> El {
         let line = item.at.map(|at| at.line);
         let place = match (places, line) {
             (true, Some(line)) => format!("{}:{line}", item.path),
-            (false, Some(line)) if found.ask == Ask::Outline => line.to_string(),
+            (false, Some(line)) if found.ask != Ask::Fixes => line.to_string(),
             _ => String::new(),
         };
         let kind = item
             .kind
             .as_deref()
-            .filter(|_| matches!(found.ask, Ask::Outline | Ask::Symbols(_)));
+            .filter(|_| matches!(found.ask, Ask::Outline | Ask::Symbols(_) | Ask::Problems));
         let kind = kind.map(|kind| text(kind).font(META).color(colour(tokens.faint)));
         let place = text(place)
             .font(META)
@@ -420,7 +419,7 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize) -> El {
             .radius(RADIUS_CHIP.of(tokens))
             .cursor(Cursor::Pointer)
             .child(
-                text(item.text.trim())
+                text(item.text.trim().replace('\n', " "))
                     .font(CODE_LINE)
                     .color(colour(tokens.fg))
                     .truncate()
@@ -449,15 +448,8 @@ fn listed(pane: &PaneCx<'_>, key: &str, found: &Found, at: usize) -> El {
         .total
         .and_then(|all| usize::try_from(all).ok())
         .unwrap_or(all);
-    let shown = all.min(MOST);
-    let rest = match found.ask {
-        Ask::Symbols(_) => "type more of the name",
-        _ => "search for the name to see the rest",
-    };
-    let left =
-        (known > shown).then(|| format!("[…] {shown} of {known} shown (limit {shown}); {rest}"));
-    let left = left.map(|left| {
-        let left = text(left).font(META).color(colour(tokens.faint));
+    let left = found.cut(MOST).map(|left| {
+        let left = text(left).font(META).color(colour(tokens.faint)).wrap();
         row().px(6.0).py(2.0).child(left)
     });
     let titled = row()

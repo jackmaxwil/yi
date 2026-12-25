@@ -10,16 +10,18 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
-use yi_tui::colors::{DiffRowKind, Theme};
+use yi_tui::colors::Theme;
+use yi_tui::wrap::wrap_line;
 use yi_types::acp_method::LspItem;
 use yi_types::lang::{self, Ask, Found, Help, Offer};
-use yi_types::search::{Finder, Piece, SearchFile, SearchHit, Tick};
+use yi_types::search::Finder;
 
 use crate::app::App;
 use crate::editor_view::{Tabs, cell, cursor_cell};
 use crate::model::{Editor, Mode, PaneContent};
 use crate::palette::{DISMISS, popup_in};
 use crate::render::ViewState;
+use crate::search_view::{file_line, gutter, hit_line, picked_row};
 
 /// Completions seen at once; the rest scroll.
 const SEEN: usize = 8;
@@ -105,9 +107,10 @@ impl Code {
         self.again = true;
     }
 
-    /// Whether help answers for the file, and with that whether its folder is asked about.
+    /// Whether the file has a language server, and with that whether its folder is asked about.
     pub(crate) fn offers(&self) -> Option<bool> {
-        let help = self.help.as_ref().filter(|help| help.ready())?;
+        let help = self.help.as_ref();
+        let help = help.filter(|help| !matches!(help.state(), "" | "off"))?;
         Some(help.asks_trust())
     }
 
@@ -164,7 +167,7 @@ impl Code {
         };
         let counts = [count("error"), count("warning")];
         let counts: Vec<String> = counts.into_iter().flatten().collect();
-        let (said, style) = match (here, help.note()) {
+        let (said, style) = match (here, help.note().or(help.lacks())) {
             (Some(mark), _) => {
                 let says = mark.says.lines().next().unwrap_or_default();
                 let style = Style::default().fg(ink(&mark.kind, theme));
@@ -294,43 +297,86 @@ fn hang(tabs: &mut Tabs, area: Rect, buffer: &mut Buffer, theme: &Theme) -> Opti
         ..tabs.room
     };
     let wide = WIDE.min(room.width);
+    let tall = |lines: usize| u16::try_from(lines.saturating_add(2)).unwrap_or(u16::MAX);
+    let inside = |rect: Rect| usize::from(rect.height.saturating_sub(2));
     let (rect, lines, first) = if let Some(offer) = tabs.code.offer() {
-        let (lines, first) = offered(offer, usize::from(wide.saturating_sub(2)), theme);
-        let tall = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(2);
-        (beside(room, at, (wide, tall), false)?, lines, Some(first))
-    } else if let Some(lines) = carded(tabs, usize::from(wide.saturating_sub(4)), theme) {
-        let tall = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(2);
-        (beside(room, at, (wide, tall), false)?, lines, None)
+        let width = usize::from(wide.saturating_sub(2));
+        let (all, _) = offered(offer, width, usize::MAX, theme);
+        let rect = beside(room, at, (wide, tall(all.len())), false)?;
+        let (lines, first) = offered(offer, width, inside(rect), theme);
+        (rect, lines, Some(first))
     } else {
-        let call = tabs.code.help.as_ref()?.signature()?;
-        let line = called(call, theme);
-        let lines = yi_tui::wrap::wrap_line(&line, usize::from(wide.saturating_sub(4)), "  ");
-        let tall = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(2);
-        (beside(room, at, (wide, tall), true)?, lines, None)
+        let width = usize::from(wide.saturating_sub(4));
+        let (lines, above, rest) = match carded(tabs, width, theme) {
+            Some(lines) => (lines, false, "⌥o opens it"),
+            None => {
+                let line = called(tabs.code.help.as_ref()?.signature()?, theme);
+                let rest = "a taller pane shows the rest";
+                (wrap_line(&line, width, "  "), true, rest)
+            }
+        };
+        let most = lines.len().min(CARD.saturating_add(1));
+        let rect = beside(room, at, (wide, tall(most)), above)?;
+        (rect, cut(lines, width, inside(rect), rest, theme), None)
     };
     let inset = Padding::horizontal(u16::from(first.is_none()));
     let block = boxed(theme).padding(inset);
     Clear.render(rect, buffer);
     Paragraph::new(lines).block(block).render(rect, buffer);
-    let rows = rect.height.saturating_sub(3);
-    let listed = Rect::new(rect.x, rect.y.saturating_add(1), rect.width, rows);
+    let (y, rows) = (rect.y.saturating_add(1), rect.height.saturating_sub(2));
+    let listed = Rect::new(rect.x, y, rect.width, rows);
     tabs.code.offered = first.map(|first| (listed, first));
     Some(rect)
 }
 
+/// The rows a list of `all` has room for in `tall` lines over its foot: the one picked in sight,
+/// and a name given up before a word of the foot.
+fn seen(all: usize, picked: usize, tall: usize, foot: usize) -> Range<usize> {
+    let most = tall.saturating_sub(foot);
+    let first = picked.saturating_add(1).saturating_sub(most);
+    first..first.saturating_add(most).min(all)
+}
+
+/// A card's lines in the room for them, the last one saying what is left out.
+fn cut(
+    mut lines: Vec<Line<'static>>,
+    width: usize,
+    tall: usize,
+    rest: &str,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let all = lines.len();
+    if all <= tall.min(CARD) {
+        return lines;
+    }
+    let says = |kept: usize| {
+        let says = format!("[…] {kept} of {all} lines shown (limit {kept}); {rest}");
+        wrap_line(&Line::styled(says, theme.muted_style()), width, "")
+    };
+    let kept = tall.saturating_sub(says(CARD).len()).min(CARD);
+    lines.truncate(kept);
+    lines.extend(says(kept));
+    lines
+}
+
 /// The completions around the chosen one, a line on how to take it last.
-fn offered(offer: &Offer, width: usize, theme: &Theme) -> (Vec<Line<'static>>, usize) {
-    let first = offer
-        .chosen
-        .unwrap_or(0)
-        .saturating_sub(SEEN.saturating_sub(1));
-    let rows = offer.rows().enumerate().skip(first).take(SEEN);
+fn offered(offer: &Offer, width: usize, tall: usize, theme: &Theme) -> (Vec<Line<'static>>, usize) {
+    let all = offer.count();
+    let how = match offer.chosen {
+        Some(at) => format!(" {} of {all} · ↵ or tab puts it in", at.saturating_add(1)),
+        None => format!(" {all} · ↓ chooses, then ↵"),
+    };
+    let cut = offer.cut(usize::MAX);
+    // Without room for it the word on the keys goes, never the one on what is left out.
+    let foot = match &cut {
+        None if tall < 2 => Vec::new(),
+        None => vec![Line::raw(clip(&how, width, ""))],
+        Some(cut) => wrap_line(&Line::raw(format!(" {cut}")), width, " "),
+    };
+    let most = tall.min(SEEN.saturating_add(foot.len()));
+    let seen = seen(all, offer.chosen.unwrap_or(0), most, foot.len());
+    let first = seen.start;
+    let rows = offer.rows().enumerate().skip(first).take(seen.len());
     let mut lines: Vec<Line<'static>> = rows
         .map(|(n, item)| {
             let chosen = offer.chosen == Some(n);
@@ -361,16 +407,7 @@ fn offered(offer: &Offer, width: usize, theme: &Theme) -> (Vec<Line<'static>>, u
             }
         })
         .collect();
-    let all = offer.count();
-    let how = match offer.chosen {
-        Some(at) => format!(" {} of {all} · ↵ or tab puts it in", at.saturating_add(1)),
-        None => format!(" {all} · ↓ chooses, then ↵"),
-    };
-    let left = match offer.part() {
-        true => format!(" […] the best {all} shown; type more for others"),
-        false => how,
-    };
-    lines.push(Line::styled(clip(&left, width, ""), theme.muted_style()));
+    lines.extend(foot.into_iter().map(|line| line.style(theme.muted_style())));
     (lines, first)
 }
 
@@ -389,19 +426,13 @@ fn carded(editor: &Editor, width: usize, theme: &Theme) -> Option<Vec<Line<'stat
                 .says
                 .lines()
                 .map(|says| Line::styled(says.to_owned(), style));
-            lines.extend(says.flat_map(|line| yi_tui::wrap::wrap_line(&line, width, "")));
+            lines.extend(says.flat_map(|line| wrap_line(&line, width, "")));
         }
     }
     if let Some(said) = said {
         lines.extend(yi_tui::markdown::render(said, width, theme));
     }
-    let all = lines.len();
-    if all > CARD {
-        lines.truncate(CARD);
-        let cut = format!("[…] {CARD} of {all} lines shown (limit {CARD}); ⌥o opens it");
-        lines.push(Line::styled(cut, theme.muted_style()));
-    }
-    (all > 0).then_some(lines)
+    (!lines.is_empty()).then_some(lines)
 }
 
 /// The call being typed, its next part in bold.
@@ -426,6 +457,7 @@ fn head(found: &Found) -> (&'static str, bool) {
         Ask::Symbols(_) => ("Symbols", true),
         Ask::Outline => ("Outline", false),
         Ask::Fixes => ("Quick fixes", false),
+        Ask::Problems => ("Problems", false),
         _ => ("Changes", true),
     }
 }
@@ -460,9 +492,7 @@ pub(crate) fn asked(
         ]));
     }
     let height = area.height.saturating_sub(4).clamp(4, 24).min(area.height);
-    let visible = usize::from(height)
-        .saturating_sub(lines.len().saturating_add(3))
-        .max(1);
+    let tall = usize::from(height).saturating_sub(lines.len().saturating_add(2));
     match (asked.what, found) {
         (What::Rename(_), _) => {
             lines.push(Line::styled(
@@ -472,15 +502,16 @@ pub(crate) fn asked(
         }
         (What::Change, _) => {
             let change = help.and_then(Help::change);
-            let shown = change.map(|it| changes(it, asked.selected, inner, visible, theme));
+            let shown = change.map(|it| changes(it, asked.selected, inner, tall, theme));
             lines.extend(shown.into_iter().flatten());
         }
-        (_, Some(found)) => lines.extend(rows(found, asked.selected, inner, visible, theme)),
+        (_, Some(found)) => lines.extend(rows(found, asked.selected, inner, tall, theme)),
         (_, None) => {
             let waits = help.is_some_and(Help::waiting);
             let said = help.and_then(Help::note).filter(|_| !waits);
             let said = said.unwrap_or(if waits { "looking…" } else { "type its name" });
-            lines.push(Line::styled(format!(" {said}"), theme.muted_style()));
+            let said = Line::styled(format!(" {said}"), theme.muted_style());
+            lines.extend(wrap_line(&said, inner, " ").into_iter().take(tall));
         }
     }
     let tall = u16::try_from(lines.len())
@@ -499,14 +530,25 @@ fn rows(
     found: &Found,
     selected: usize,
     width: usize,
-    visible: usize,
+    tall: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let (_, places) = head(found);
     let all = found.items.len();
     let picked = selected.min(all.saturating_sub(1));
-    let first = picked.saturating_sub(visible.saturating_sub(1));
-    let rows = found.items.iter().enumerate().skip(first).take(visible);
+    let foot = found.cut(usize::MAX).unwrap_or_else(|| {
+        let at = picked.saturating_add(1);
+        format!("{at} of {all} · ↵ takes it")
+    });
+    let foot = Line::styled(format!(" {foot}"), theme.muted_style());
+    let foot = wrap_line(&foot, width, " ");
+    let seen = seen(all, picked, tall, foot.len());
+    let rows = found
+        .items
+        .iter()
+        .enumerate()
+        .skip(seen.start)
+        .take(seen.len());
     let mut lines: Vec<Line<'static>> = rows
         .map(|(n, item)| {
             let line = item.at.map(|at| at.line);
@@ -536,17 +578,7 @@ fn rows(
             }
         })
         .collect();
-    let known = found
-        .total
-        .and_then(|all| usize::try_from(all).ok())
-        .unwrap_or(all);
-    let end = match known > all {
-        true => {
-            format!(" […] {all} of {known} shown (limit {all}); ask for a rarer name for the rest")
-        }
-        false => format!(" {} of {all} · ↵ takes it", picked.saturating_add(1)),
-    };
-    lines.push(Line::styled(clip(&end, width, ""), theme.muted_style()));
+    lines.extend(foot);
     lines
 }
 
@@ -555,61 +587,11 @@ fn changes(
     change: &Finder,
     selected: usize,
     width: usize,
-    visible: usize,
+    tall: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let all: Vec<_> = lang::rows(change).collect();
     let picked = selected.min(all.len().saturating_sub(1));
-    let first = picked.saturating_sub(visible.saturating_sub(1));
-    let gutter = (all.iter().filter_map(|(_, hit)| *hit))
-        .map(|hit| hit.line.to_string().len())
-        .max()
-        .unwrap_or(1);
-    let row = |(n, (file, hit)): (usize, &(&SearchFile, Option<&SearchHit>))| {
-        let tick = match hit {
-            Some(hit) if change.keeps(&file.path, hit.line) => Tick::All,
-            Some(_) => Tick::None,
-            None => change.tick(file),
-        };
-        let mark = match tick {
-            Tick::All => "[x] ",
-            Tick::Some => "[-] ",
-            Tick::None => "[ ] ",
-        };
-        let on = if n == picked { " ▸ " } else { "   " };
-        let mut spans = vec![Span::styled(on, Style::default().fg(theme.text))];
-        let marked = match tick {
-            Tick::None => theme.muted_style(),
-            _ => Style::default().fg(theme.warning),
-        };
-        match hit {
-            None => {
-                let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
-                spans.push(Span::styled(mark, marked));
-                spans.push(Span::styled(file.path.clone(), bold));
-                if file.unsaved {
-                    spans.push(Span::styled("  its unsaved text", theme.muted_style()));
-                }
-            }
-            Some(hit) => {
-                spans.push(Span::styled(format!("  {mark}"), marked));
-                let line = format!("{:>gutter$}  ", hit.line);
-                spans.push(Span::styled(line, theme.dim_style()));
-                spans.extend(becomes(hit, tick == Tick::All, width / 2, theme));
-            }
-        }
-        let line = yi_tui::wrap::fit(Line::from(spans), width);
-        match n == picked {
-            true => line.style(
-                Style::default()
-                    .bg(theme.selection_bg())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            false => line,
-        }
-    };
-    let rows = all.iter().enumerate().skip(first).take(visible);
-    let mut lines: Vec<Line<'static>> = rows.map(row).collect();
     let (chosen, found) = (change.chosen(), change.found());
     let cut = all
         .get(picked)
@@ -631,40 +613,30 @@ fn changes(
         true => Style::default().fg(theme.error),
         false => theme.muted_style(),
     };
-    let end = Line::styled(format!(" {end}"), style);
-    lines.extend(yi_tui::wrap::wrap_line(&end, width, " "));
-    lines
-}
-
-/// The line with what goes struck and what comes beside it; one left out stays as it is.
-fn becomes(hit: &SearchHit, kept: bool, room: usize, theme: &Theme) -> Vec<Span<'static>> {
-    let plain = match kept {
-        true => Style::default().fg(theme.text),
-        false => theme.muted_style(),
+    let foot = wrap_line(&Line::styled(format!(" {end}"), style), width, " ");
+    let gutter = gutter(change);
+    // The rows, and none where one file's lines end and the next one starts.
+    let gap = |at: usize| at > 0 && all.get(at).is_some_and(|(_, hit)| hit.is_none());
+    let shown: Vec<Option<usize>> = (0..all.len())
+        .flat_map(|at| gap(at).then_some(None).into_iter().chain([Some(at)]))
+        .collect();
+    let here = shown.iter().position(|at| *at == Some(picked)).unwrap_or(0);
+    let row = |at: &Option<usize>| {
+        let Some((n, (file, hit))) = at.and_then(|at| Some((at, all.get(at)?))) else {
+            return Line::default();
+        };
+        let line = match hit {
+            Some(hit) => hit_line(change, file, hit, gutter, width, theme),
+            None => file_line(change, file, width, theme),
+        };
+        match n == picked {
+            true => picked_row(line, width, theme),
+            false => line,
+        }
     };
-    let gone = Style::default()
-        .fg(theme.error)
-        .add_modifier(Modifier::CROSSED_OUT);
-    let come = theme.diff_row(DiffRowKind::Added).content;
-    let words = |text: &str| text.replace('\n', "⏎").replace('\t', " ");
-    let pieces = hit.pieces();
-    let pieces = pieces.iter().enumerate().filter_map(|(at, piece)| {
-        Some(match piece {
-            // An edit far along a line would be off the box, so what is before it is cut.
-            Piece::Plain(text) if at == 0 && text.chars().count() > room => {
-                let past = text.chars().count().saturating_sub(room / 2);
-                Span::styled(
-                    format!("…{}", words(text).chars().skip(past).collect::<String>()),
-                    plain,
-                )
-            }
-            Piece::Plain(text) => Span::styled(words(text), plain),
-            Piece::Match(text) => Span::styled(words(text), if kept { gone } else { plain }),
-            Piece::Put(text) if kept && !text.is_empty() => Span::styled(words(text), come),
-            Piece::Put(_) => return None,
-        })
-    });
-    pieces.collect()
+    let seen = seen(shown.len(), here, tall, foot.len());
+    let rows = shown.iter().skip(seen.start).take(seen.len()).map(row);
+    rows.chain(foot).collect()
 }
 
 impl App {
@@ -759,15 +731,38 @@ mod tests {
     #[test]
     fn a_long_card_says_what_it_leaves_out() -> Result<(), Box<dyn std::error::Error>> {
         let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-        for (lines, last) in [
-            (CARD, "14 é"),
-            (CARD + 1, "[…] 14 of 15 lines shown (limit 14); ⌥o opens it"),
+        let rest = "⌥o opens it";
+        // The lines there are, the room for them, how wide, and the last of what is shown.
+        for (all, tall, width, last) in [
+            (CARD, 99, 60, &["14 é"][..]),
+            (
+                CARD + 1,
+                99,
+                60,
+                &["[…] 14 of 15 lines shown (limit 14); ⌥o opens it"],
+            ),
+            (3, 3, 60, &["3 é"]),
+            (
+                4,
+                3,
+                60,
+                &["2 é", "[…] 2 of 4 lines shown (limit 2); ⌥o opens it"],
+            ),
+            (
+                9,
+                4,
+                26,
+                &["2 é", "[…] 2 of 9 lines shown", "(limit 2); ⌥o opens it"],
+            ),
         ] {
-            let said: Vec<String> = (1..=lines).map(|n| format!("{n} é  ")).collect();
+            let said: Vec<String> = (1..=all).map(|n| format!("{n} é  ")).collect();
             let mut editor = Editor::new("a.rs", TEXT, "/repo".to_owned());
             editor.code.help = Some(answered(Ask::Hover, 4, vec![says(&said.join("\n"))], None));
-            let card = carded(&editor, 60, &theme).ok_or("no card")?;
-            assert_eq!(words(&card).last().map(|row| row.trim()), Some(last));
+            let card = carded(&editor, width, &theme).ok_or("no card")?;
+            let card = words(&cut(card, width, tall, rest, &theme));
+            let card: Vec<_> = card.iter().map(|row| row.trim()).collect();
+            assert!(card.ends_with(last), "{card:?}");
+            assert!(card.len() <= tall);
         }
         Ok(())
     }
@@ -777,16 +772,41 @@ mod tests {
     fn a_cut_list_of_completions_says_so() -> Result<(), Box<dyn std::error::Error>> {
         let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         let end = TEXT.len() - 1;
-        for (total, last) in [
-            (None, " 2 · ↓ chooses, then ↵"),
-            (Some(9), " […] the best 2 shown; type more for others"),
+        // How many the server knows, the room, how wide, and all that is shown.
+        let keys = " 2 · ↓ chooses, then ↵";
+        for (total, tall, width, shown) in [
+            (None, 9, 60, &["   né", "   漢字", keys][..]),
+            (None, 2, 60, &["   né", keys]),
+            (None, 1, 60, &["   né"]),
+            (
+                Some(9),
+                9,
+                60,
+                &[
+                    "   né",
+                    "   漢字",
+                    " […] 2 of 9 completions shown (limit 2); type more for the",
+                    " others",
+                ],
+            ),
+            (
+                Some(9),
+                4,
+                34,
+                &[
+                    "   né",
+                    " […] 2 of 9 completions shown",
+                    " (limit 2); type more for the",
+                    " others",
+                ],
+            ),
         ] {
             let items = vec![says("né"), says("漢字")];
             let help = answered(Ask::Complete(None), end, items, total);
-            let (lines, _) = offered(help.offer().ok_or("no list")?, 60, &theme);
+            let (lines, _) = offered(help.offer().ok_or("no list")?, width, tall, &theme);
             let rows = words(&lines);
-            assert_eq!(rows.last().map(String::as_str), Some(last));
-            assert_eq!(rows[1].trim(), "漢字");
+            let rows: Vec<_> = rows.iter().map(|row| row.trim_end()).collect();
+            assert_eq!(rows, shown);
         }
         Ok(())
     }
@@ -795,18 +815,25 @@ mod tests {
     #[test]
     fn a_cut_list_names_its_limit() -> Result<(), Box<dyn std::error::Error>> {
         let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
-        for (total, last) in [
-            (None, " 3 of 3 · ↵ takes it"),
+        for (total, width, foot) in [
+            (None, 70, &[" 3 of 3 · ↵ takes it"][..]),
             (
                 Some(1001),
-                " […] 3 of 1001 shown (limit 3); ask for a rarer name for the rest",
+                40,
+                &[
+                    " […] 3 of 1001 references shown (limit",
+                    " 3); Search finds the others as text",
+                ],
             ),
         ] {
             let items = vec![says("a"), says("é"), says("日本")];
             let help = answered(Ask::References, 4, items, total);
-            let lines = rows(help.finding().ok_or("no list")?, 2, 70, 2, &theme);
+            let tall = foot.len() + 2;
+            let lines = rows(help.finding().ok_or("no list")?, 2, width, tall, &theme);
             let rows = words(&lines);
-            assert_eq!(rows.last().map(String::as_str), Some(last));
+            assert_eq!(rows.len(), tall);
+            let told: Vec<_> = rows[2..].iter().map(|row| row.trim_end()).collect();
+            assert_eq!(told, foot);
             assert!(rows[1].starts_with(" ▸ 日本"), "{rows:?}");
         }
         Ok(())

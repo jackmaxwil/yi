@@ -21,9 +21,11 @@ const OLDER: &str = "this Yi server is older and has no code help; restart it to
 const UNKNOWN: i64 = -32601;
 
 impl Editor {
-    /// Tells help of the text and the cursor where either moved; gives back what it asks.
-    fn code_due(&mut self, now: u64) -> Option<(SessionId, Vec<Sent>)> {
-        let session = self.draft.session.clone()?;
+    /// Its help, told of the text and the cursor where either moved. Invariant: this comes before
+    /// anything else is asked of help. Incident: a key and the Enter after it, read together, put
+    /// a completion over the key.
+    fn code_help(&mut self, now: u64) -> Option<&mut Help> {
+        self.draft.session.as_ref()?;
         let path = self.draft.place.clone()?;
         let state = (self.rev, self.text.cursor());
         let id = self.draft.id;
@@ -41,8 +43,15 @@ impl Editor {
             (code.told, code.explained) = (Some(state), None);
             code.place();
         }
-        let help = self.code.help.as_mut()?;
-        if std::mem::take(&mut self.code.again) {
+        self.code.help.as_mut()
+    }
+
+    /// What help has to ask now.
+    fn code_due(&mut self, now: u64) -> Option<(SessionId, Vec<Sent>)> {
+        let session = self.draft.session.clone()?;
+        let again = std::mem::take(&mut self.code.again);
+        let help = self.code_help(now)?;
+        if again {
             help.again(now);
         }
         (help.due(now) == Some(0)).then(|| (session.clone(), help.next(&session.0, now)))
@@ -59,7 +68,7 @@ impl Editor {
 
     /// Makes `item`'s edits here or asks for them first; true when they wait to be looked at.
     fn code_fix(&mut self, item: &LspItem, ms: u64, now: Instant) -> bool {
-        let Some(help) = &mut self.code.help else {
+        let Some(help) = self.code_help(ms) else {
             return false;
         };
         if let Some(put) = help.fix(item, ms) {
@@ -136,7 +145,7 @@ impl App {
         let Some(editor) = self.draft_editor(id) else {
             return;
         };
-        let Some(help) = &mut editor.code.help else {
+        let Some(help) = editor.code_help(ms) else {
             return;
         };
         let waited = help.waiting();
@@ -240,10 +249,7 @@ impl App {
         let Some(editor) = self.editor_mut() else {
             return self.note("open a file first: code help is about the file you are in");
         };
-        // Its help is told of the text and the cursor before it is asked about them.
-        if let Some((_, sent)) = editor.code_due(u64::MIN) {
-            debug_assert!(sent.is_empty());
-        }
+        editor.code_help(ms);
         let picked = editor.text.selection_range();
         let changes = matches!(what, Code::Rename | Code::Fixes | Code::Format);
         let why = editor
@@ -255,7 +261,10 @@ impl App {
             return self.note(&format!("this file is read-only here: {why}"));
         }
         let id = editor.draft.id;
-        let Some(help) = editor.code.help.as_mut().filter(|help| help.ready()) else {
+        // What a server is started with is asked of one that does not answer too.
+        let anyway = matches!(what, Code::Restart | Code::Trust(_));
+        let help = editor.code.help.as_mut();
+        let Some(help) = help.filter(|help| help.ready() || anyway) else {
             let help = editor.code.help.as_ref();
             let why = help.and_then(Help::note).map(str::to_owned);
             let why = why.unwrap_or_else(|| "code help is not ready for this file yet".to_owned());
@@ -276,6 +285,15 @@ impl App {
             Code::Fixes => Ask::Fixes,
             Code::Outline => Ask::Outline,
             Code::Trust(yes) => Ask::Trust(yes),
+            Code::Restart => Ask::Restart,
+            Code::Problems => {
+                help.ask(Ask::Problems, 0, ms);
+                let why = help.note().map(str::to_owned);
+                return match help.finding() {
+                    Some(_) => self.code_box(id, What::Found, String::new()),
+                    None => self.note(&why.unwrap_or_default()),
+                };
+            }
             Code::Format => {
                 let picked = picked.filter(|(from, to)| from != to);
                 let ends =
@@ -302,14 +320,11 @@ impl App {
         }
     }
 
-    /// Whether Tab puts a completion in, which one that was chosen does.
+    /// Whether Tab is the text's: a list is open under it, and Tab puts a chosen row in.
     pub(super) fn code_takes_tab(&self) -> bool {
         let pane = self.state.focused_pane();
         pane.is_some_and(|pane| match &pane.content {
-            PaneContent::Editor(tabs) => {
-                let offer = tabs.code.offer();
-                offer.is_some_and(|offer| offer.chosen.is_some())
-            }
+            PaneContent::Editor(tabs) => tabs.code.offer().is_some(),
             _ => false,
         })
     }
@@ -328,6 +343,7 @@ impl App {
         if editor.draft.clash().is_some() {
             return false;
         }
+        editor.code_help(ms);
         let explained = editor.code.explained.take().is_some();
         let Some(help) = &mut editor.code.help else {
             return false;
@@ -355,7 +371,7 @@ impl App {
         let Some(editor) = self.editor_mut() else {
             return;
         };
-        let Some(help) = &mut editor.code.help else {
+        let Some(help) = editor.code_help(ms) else {
             return;
         };
         if let Some(row) = row {
@@ -532,5 +548,108 @@ impl App {
         } else {
             self.code_go(id, &item);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use yi_types::draft::DraftResult;
+
+    use super::*;
+    use crate::editor_view::Tabs;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn editor(app: &mut App) -> Result<&mut Editor, &'static str> {
+        app.editor_mut().ok_or("no editor")
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.editor_key(KeyEvent::from(code));
+    }
+
+    /// An app on `text`, typed into since the host said it may be.
+    fn open(text: &str) -> Result<App, Box<dyn std::error::Error>> {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let now = Instant::now();
+        let mut file = Editor::new("/repo/a.rs", text, "/repo".to_owned());
+        file.draft.session = serde_json::from_value(json!("s"))?;
+        file.draft.place = Some("a.rs".to_owned());
+        file.hurry(now);
+        file.next_ask(now).ok_or("the text is not asked for")?;
+        let read = DraftResult {
+            text: Some(text.to_owned()),
+            ..DraftResult::default()
+        };
+        file.answered(Ok(read), now);
+        let pane = app.state.focused_pane_mut().ok_or("no pane")?;
+        pane.content = PaneContent::Editor(Box::new(Tabs::new(file)));
+        answer(&mut app, "diagnostics", &json!([]))?;
+        Ok(app)
+    }
+
+    /// Answers what is asked with nothing, and `operation` with `items`.
+    fn answer(app: &mut App, operation: &str, items: &Value) -> TestResult {
+        let file = editor(app)?;
+        let (id, sent) = (file.draft.id, file.code_due(60_000).ok_or("nothing asked")?);
+        let mut found = false;
+        for (_, one) in sent.1 {
+            let mine = one.operation == operation;
+            found |= mine;
+            let items = if mine { items.clone() } else { json!([]) };
+            let said = json!({"result": {"operation": one.operation, "state": "ready",
+                "hash": one.over, "items": items}});
+            let ticket = one.ticket.unwrap_or_default();
+            app.code_answered(id, &ticket, &said, Instant::now());
+        }
+        Ok(found.then_some(()).ok_or(operation.to_owned())?)
+    }
+
+    fn span(line: u32, from: u32, to: u32) -> Value {
+        json!({"line": line, "col": from, "endLine": line, "endCol": to})
+    }
+
+    /// Dies with a letter lost because the Enter after it was read in the same batch, before help
+    /// was told of it.
+    #[test]
+    fn a_key_read_together_with_the_one_after_it_is_kept() -> TestResult {
+        let mut app = open("")?;
+        press(&mut app, KeyCode::Char('é'));
+        let put = json!([{"path": "a.rs", "at": span(1, 1, 2), "text": "étage",
+            "edits": [{"path": "a.rs", "at": span(1, 1, 2), "put": "étage"}]}]);
+        answer(&mut app, "completion", &put)?;
+        press(&mut app, KeyCode::Down);
+        for code in [KeyCode::Char('('), KeyCode::Enter, KeyCode::Char('x')] {
+            press(&mut app, code);
+        }
+        assert_eq!(editor(&mut app)?.text.lines(), ["é(", "x"]);
+        Ok(())
+    }
+
+    /// Dies with a letter lost because the file's new shape came in the same batch as the key.
+    #[test]
+    fn a_key_read_together_with_an_answer_that_changes_the_file_is_kept() -> TestResult {
+        let mut app = open("fn é() {\nx\n}")?;
+        app.code_ask(Code::Format, Instant::now());
+        let file = editor(&mut app)?;
+        let (id, sent) = (file.draft.id, file.code_due(60_000).ok_or("nothing asked")?);
+        let mut one = sent.1.into_iter().map(|(_, one)| one);
+        let one = one.rfind(|one| one.operation == "format");
+        let one = one.ok_or("not asked")?;
+        press(&mut app, KeyCode::Char('Q'));
+        let said = json!({"result": {"operation": "format", "state": "ready", "hash": one.over,
+            "items": [{"path": "a.rs", "text": "", "edits": [
+                {"path": "a.rs", "at": span(2, 1, 1), "put": "    "}]}]}});
+        let ticket = one.ticket.unwrap_or_default();
+        app.code_answered(id, &ticket, &said, Instant::now());
+        assert_eq!(editor(&mut app)?.text.lines(), ["Qfn é() {", "x", "}"]);
+        let note = editor(&mut app)?.code.help.as_ref().and_then(Help::note);
+        assert!(
+            note.is_some_and(|note| note.contains("changed")),
+            "{note:?}"
+        );
+        Ok(())
     }
 }

@@ -53,6 +53,13 @@ impl Desk {
         self.pass(300)
     }
 
+    /// Scrolls the row over a phone's keyboard as far as `key`.
+    fn key_in_reach(&mut self, key: &'static str) -> Check {
+        self.rt
+            .update(move |_, tx| tx.scroll_center_in("code-0.keys", key));
+        self.pass(500)
+    }
+
     fn line(&self, n: usize) -> &str {
         self.text().lines().nth(n - 1).unwrap_or_default()
     }
@@ -135,14 +142,15 @@ fn enter_is_a_new_line_until_a_completion_is_chosen() -> Check {
         press(&mut desk.rt, Key::Down, false);
         press(&mut desk.rt, Key::Down, false);
         press(&mut desk.rt, taken, false);
-        desk.pass(100)?;
-        assert!(desk.line(3).ends_with(" é.tally"), "{}", desk.line(3));
-        assert!(desk.rect("code-0.offer").is_none());
+        // The next keys come before any frame, as a quick typist's do.
         desk.typed("()");
-        assert!(
-            desk.line(3).ends_with(" é.tally()"),
-            "the caret is after it"
-        );
+        press(&mut desk.rt, Key::Enter, false);
+        desk.typed(";");
+        desk.pass(100)?;
+        assert!(desk.line(3).ends_with(" é.tally()"), "{}", desk.line(3));
+        assert_eq!(desk.line(4).trim(), ";", "{}", desk.text());
+        assert!(desk.rect("code-0.offer").is_none());
+        desk.tap("code-0.undo")?;
         desk.tap("code-0.undo")?;
     }
     Ok(())
@@ -171,7 +179,7 @@ fn a_long_list_says_what_it_leaves_out() -> Check {
         let names: Vec<String> = (0..n).map(|n| format!("take_{n}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let desk = offered(&names)?;
-        let cut = format!("[…] {MOST} of {n} shown (limit {MOST}); type more");
+        let cut = format!("[…] {MOST} of {n} completions shown (limit {MOST}); type more");
         assert_eq!(desk.says(&cut), said, "{n}");
     }
     Ok(())
@@ -330,7 +338,7 @@ fn the_outline_goes_to_a_row_with_the_keys() -> Check {
         "{:?}",
         desk.host.code_asks
     );
-    assert!(desk.says("[…] 2 of 900 shown (limit 2)"));
+    assert!(desk.says("[…] 2 of 900 symbols shown (limit 2)"));
     press(&mut desk.rt, Key::Down, false);
     press(&mut desk.rt, Key::Enter, false);
     desk.pass(200)?;
@@ -483,13 +491,24 @@ fn a_phone_offers_the_words_over_its_keyboard() -> Check {
                 desk.rect("code-0.keys.tab").is_none(),
                 "in place of the keys"
             );
-            let cut = format!("[…] {CHIPS} of {n} shown (limit {CHIPS}); type more");
+            let cut = format!("[…] {CHIPS} of {n} completions shown (limit {CHIPS}); type more");
             assert_eq!(desk.says(&cut), said);
             let [_, _, _, h] = desk.rect("code-0.keys.offer-0").ok_or("no word")?;
             assert!(h * k >= 43.9, "{h} is short for a finger");
             desk.tap("code-0.keys.offer-0")?;
             assert!(desk.text().contains("é.take_0"), "{}", desk.line(line));
             assert!(desk.rect("code-0.keys.tab").is_some(), "the keys come back");
+            desk.typed(".");
+            desk.pass(100)?;
+            desk.tap("code-0.keys.shut")?;
+            assert!(desk.rect("code-0.keys.tab").is_some(), "closed by a finger");
+            desk.key_in_reach("code-0.keys.complete")?;
+            desk.tap("code-0.keys.complete")?;
+            assert!(desk.rect("code-0.keys.offer-0").is_some(), "and asked for");
+            desk.tap("code-0.keys.shut")?;
+            desk.key_in_reach("code-0.keys.problems")?;
+            desk.tap("code-0.keys.problems")?;
+            assert!(desk.says("No problems in this file."));
         }
     }
     Ok(())
@@ -504,5 +523,117 @@ fn completions_come_back_when_asked_for() -> Check {
     assert!(desk.rect("code-0.offer").is_none());
     desk.runs(lsp::COMPLETE)?;
     assert!(desk.rect("code-0.offer").is_some());
+    Ok(())
+}
+
+/// Dies with a completion put in at one caret of two, over the words of the other.
+#[test]
+fn two_carets_are_offered_no_completion() -> Check {
+    let mut desk = offered(&["take", "tally"])?;
+    let was = desk.text().to_owned();
+    let edits = &mut desk.rt.state.edits;
+    let edit = edits.get_mut(&super::super::text_of(SCENE_PANE));
+    let edit = edit.ok_or("no text")?;
+    let nine: usize = edit.text.split_inclusive('\n').take(8).map(str::len).sum();
+    edit.add_caret(nine);
+    desk.typed("t");
+    press(&mut desk.rt, Key::Down, false);
+    desk.pass(100)?;
+    assert!(desk.rect("code-0.offer").is_none());
+    desk.runs(lsp::COMPLETE)?;
+    assert!(desk.rect("code-0.offer").is_none(), "nor by hand");
+    assert_eq!(desk.text().lines().count(), was.lines().count());
+    assert!(desk.line(3).ends_with(" é.t"), "{}", desk.line(3));
+    assert!(desk.line(9).starts_with('t'), "{}", desk.line(9));
+    Ok(())
+}
+
+/// Dies with a fix made at a place that moved while its row was still shown.
+#[test]
+fn a_list_of_fixes_goes_as_the_text_is_typed_into() -> Check {
+    let mut desk = super::warned()?;
+    desk.press_line(LINE.try_into()?)?;
+    let (x, y) = desk.over_word()?;
+    desk.press_at(x, y)?;
+    desk.runs(lsp::QUICK_FIX)?;
+    assert!(desk.rect("code-0.found.0").is_some());
+    desk.host.finds.remove("codeActions");
+    desk.press_at(x + 60.0, y)?;
+    desk.typed("x");
+    desk.pass(50)?;
+    assert!(desk.rect("code-0.found").is_none());
+    Ok(())
+}
+
+/// Dies with a card that runs past the pane, or whose links go out of reach under its words.
+#[test]
+fn a_long_card_scrolls_over_its_links() -> Check {
+    let mut desk = Desk::open(|_, host| {
+        let docs: Vec<String> = (0..150)
+            .map(|n| format!("Paragraph {n} é of the docs."))
+            .collect();
+        host.find("diagnostics", "[]");
+        host.find(
+            "hover",
+            &format!(r#"[{{"text":"{}"}}]"#, docs.join("\\n\\n")),
+        );
+    })?;
+    desk.press_line(3)?;
+    desk.runs(lsp::EXPLAIN)?;
+    let [_, y, _, h] = desk.rect("code-0.hover").ok_or("no card")?;
+    let [_, link, _, tall] = desk
+        .rect("code-0.hover.link-definition")
+        .ok_or("no links")?;
+    assert!(h < 260.0, "{h} high");
+    assert!(link > y && link + tall <= y + h, "the links stay");
+    assert!(desk.says("Paragraph 149"), "nothing is cut");
+    Ok(())
+}
+
+/// Dies with a chosen completion's notes cut after their first paragraph in silence.
+#[test]
+fn a_completions_notes_are_whole() -> Check {
+    let mut desk = Desk::open(|_, host| {
+        let item = r#"[{"text":"take","docs":"Takes one.\n\nNever more, é."}]"#;
+        host.find("diagnostics", "[]");
+        host.find("completion", item);
+    })?;
+    desk.press_line(3)?;
+    desk.typed(" é.");
+    desk.pass(100)?;
+    press(&mut desk.rt, Key::Down, false);
+    desk.pass(50)?;
+    assert!(desk.says("Never more, é."), "{:?}", desk.host.code_asks);
+    Ok(())
+}
+
+/// Dies with a file whose problems a person without the Problems panel can only find by reading.
+#[test]
+fn the_files_problems_are_a_list_to_go_through() -> Check {
+    let mut desk = super::warned()?;
+    desk.press_line(3)?;
+    desk.runs(lsp::PROBLEMS)?;
+    assert!(desk.says("Problems") && desk.says("this can panic"));
+    press(&mut desk.rt, Key::Enter, false);
+    desk.pass(200)?;
+    desk.typed("x");
+    assert!(desk.line(LINE).contains("xself"), "{}", desk.line(LINE));
+    Ok(())
+}
+
+/// Dies with a trust question that does not say what this machine cannot hold back, or gives a
+/// word on something else as such a limit.
+#[test]
+fn the_question_about_a_folder_says_what_the_machine_cannot_hold() -> Check {
+    let says = r#"{"items":[],"trust":"unasked","lacks":"no sandbox","note":"still checking"}"#;
+    let desk = Desk::open(|_, host| host.find("diagnostics", says))?;
+    let all = desk.rt.elements();
+    let [_, y, _, h] = desk.rect("code-0.trust").ok_or("no question")?;
+    let under = |e: &&rune::ElementInfo| e.rect[1] >= y && e.rect[1] < y + h;
+    let said: Vec<&str> = (all.iter().filter(under))
+        .filter_map(|e| e.text.as_deref())
+        .collect();
+    assert!(said.contains(&"no sandbox"), "{said:?}");
+    assert!(!said.contains(&"still checking"), "{said:?}");
     Ok(())
 }

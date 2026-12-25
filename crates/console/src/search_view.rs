@@ -536,6 +536,13 @@ fn push_toggles(
     }
 }
 
+/// The room the line numbers take.
+pub(crate) fn gutter(finder: &Finder) -> usize {
+    let widest = finder.files().iter().filter_map(|file| file.hits.last());
+    let widest = widest.map(|hit| hit.line).max().unwrap_or(0);
+    widest.to_string().len().max(3)
+}
+
 /// The window of the found lines that keeps the picked one in sight.
 fn list(
     pane: &mut SearchPane,
@@ -575,18 +582,7 @@ fn list(
         .min(rows.len().saturating_sub(height))
         .min(pane.row)
         .max(pane.row.saturating_add(1).saturating_sub(height));
-    let widest = pane
-        .finder
-        .files()
-        .iter()
-        .filter_map(|file| file.hits.last());
-    let gutter = widest
-        .map(|hit| hit.line)
-        .max()
-        .unwrap_or(0)
-        .to_string()
-        .len()
-        .max(3);
+    let gutter = gutter(&pane.finder);
     for (at, row) in rows.iter().enumerate().skip(pane.top).take(height) {
         let y = row_at(area, out.len());
         let mut line = row_line(pane, *row, gutter, usize::from(area.width), theme);
@@ -630,39 +626,13 @@ fn row_line(
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let accent = Style::default().fg(theme.accent);
     let named = |at: usize| pane.finder.files().get(at);
     match row {
         Row::Gap => Line::default(),
         Row::Cut(at) => pane.cuts.get(at).cloned().unwrap_or_default(),
         Row::File(at) => {
-            let Some(file) = named(at) else {
-                return Line::default();
-            };
-            let (mark, style) = match pane.finder.tick(file) {
-                Tick::All => ("[x] ", accent),
-                Tick::Some => ("[-] ", accent),
-                Tick::None => ("[ ] ", theme.muted_style()),
-            };
-            let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
-            let count: usize = file.hits.iter().map(|hit| hit.ranges.len()).sum();
-            let count = count.to_string();
-            let mut line = Line::from(vec![
-                Span::styled(mark, style),
-                Span::styled(file.path.clone(), bold),
-            ]);
-            if pane.finder.changed_since(&file.path) {
-                let warning = Style::default().fg(theme.warning);
-                line.push_span(Span::styled("  changed · tick again", warning));
-            }
-            if file.unsaved {
-                line.push_span(Span::styled("  unsaved text included", theme.muted_style()));
-            }
-            let room = width.saturating_sub(count.len().saturating_add(2));
-            let mut line = yi_tui::wrap::fit(line, room);
-            line.push_span(" ".repeat(room.saturating_sub(line.width()).saturating_add(1)));
-            line.push_span(Span::styled(count, theme.muted_style()));
-            line
+            let line = |file| file_line(&pane.finder, file, width, theme);
+            named(at).map(line).unwrap_or_default()
         }
         Row::Short(at, hit, part) => {
             let hit = named(at).and_then(|file| file.hits.get(hit));
@@ -670,24 +640,69 @@ fn row_line(
             row.unwrap_or_default().patch_style(theme.muted_style())
         }
         Row::Hit(at, hit) => {
-            let Some((file, hit)) = named(at).and_then(|file| Some((file, file.hits.get(hit)?)))
-            else {
-                return Line::default();
-            };
-            let keeps = pane.finder.keeps(&file.path, hit.line);
-            let (mark, style) = match keeps {
-                true => ("  [x] ", accent),
-                false => ("  [ ] ", theme.muted_style()),
-            };
-            let mut line = Line::from(vec![
-                Span::styled(mark, style),
-                Span::styled(format!("{:>gutter$}  ", hit.line), theme.muted_style()),
-            ]);
-            let room = width.saturating_sub(line.width());
-            line.spans.extend(hit_spans(hit, keeps, room, theme));
-            yi_tui::wrap::fit(line, width)
+            let hit = named(at).and_then(|file| Some((file, file.hits.get(hit)?)));
+            let line = |(file, hit)| hit_line(&pane.finder, file, hit, gutter, width, theme);
+            hit.map(line).unwrap_or_default()
         }
     }
+}
+
+/// A file of a change or a search, its tick and how many places it has.
+pub(crate) fn file_line(
+    finder: &Finder,
+    file: &SearchFile,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let accent = Style::default().fg(theme.accent);
+    let (mark, style) = match finder.tick(file) {
+        Tick::All => ("[x] ", accent),
+        Tick::Some => ("[-] ", accent),
+        Tick::None => ("[ ] ", theme.muted_style()),
+    };
+    let bold = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+    let count: usize = file.hits.iter().map(|hit| hit.ranges.len()).sum();
+    let count = count.to_string();
+    let mut line = Line::from(vec![
+        Span::styled(mark, style),
+        Span::styled(file.path.clone(), bold),
+    ]);
+    if finder.changed_since(&file.path) {
+        let warning = Style::default().fg(theme.warning);
+        line.push_span(Span::styled("  changed · tick again", warning));
+    }
+    if file.unsaved {
+        line.push_span(Span::styled("  unsaved text included", theme.muted_style()));
+    }
+    let room = width.saturating_sub(count.len().saturating_add(2));
+    let mut line = yi_tui::wrap::fit(line, room);
+    line.push_span(" ".repeat(room.saturating_sub(line.width()).saturating_add(1)));
+    line.push_span(Span::styled(count, theme.muted_style()));
+    line
+}
+
+/// A line of that file with its tick and its number.
+pub(crate) fn hit_line(
+    finder: &Finder,
+    file: &SearchFile,
+    hit: &SearchHit,
+    gutter: usize,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let accent = Style::default().fg(theme.accent);
+    let keeps = finder.keeps(&file.path, hit.line);
+    let (mark, style) = match keeps {
+        true => ("  [x] ", accent),
+        false => ("  [ ] ", theme.muted_style()),
+    };
+    let mut line = Line::from(vec![
+        Span::styled(mark, style),
+        Span::styled(format!("{:>gutter$}  ", hit.line), theme.muted_style()),
+    ]);
+    let room = width.saturating_sub(line.width());
+    line.spans.extend(hit_spans(hit, keeps, room, theme));
+    yi_tui::wrap::fit(line, width)
 }
 
 /// The line with each match struck and what it would become beside it; a dropped line stays as it is.
@@ -703,6 +718,7 @@ fn hit_spans(hit: &SearchHit, keeps: bool, room: usize, theme: &Theme) -> Vec<Sp
         true => Style::default().fg(theme.text),
         false => theme.muted_style(),
     };
+    let shown = |text: &str| expand_tabs_at(&text.replace('\n', "⏎"), 0);
     let mut spans = Vec::new();
     let mut first = true;
     let pieces = hit.pieces();
@@ -727,11 +743,11 @@ fn hit_spans(hit: &SearchHit, keeps: bool, room: usize, theme: &Theme) -> Vec<Sp
                     (true, true) => gone,
                     (true, false) => found,
                 };
-                spans.push(Span::styled(expand_tabs_at(text, 0), style));
+                spans.push(Span::styled(shown(text), style));
             }
             Piece::Put(text) if keeps && !text.is_empty() => {
                 spans.push(Span::raw(" "));
-                spans.push(Span::styled(expand_tabs_at(text, 0), new));
+                spans.push(Span::styled(shown(text), new));
             }
             Piece::Put(_) => {}
         }
@@ -816,7 +832,7 @@ fn preview(pane: &mut SearchPane, area: Rect, theme: &Theme) -> Option<Vec<Line<
 
 /// The row the cursor is on, its ground across the pane. Ink the colour of the ground, as a
 /// 16-colour terminal has for punctuation, is drawn as plain text.
-fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'static> {
+pub(crate) fn picked_row(mut line: Line<'static>, width: usize, theme: &Theme) -> Line<'static> {
     let ground = theme.selection_bg();
     for span in &mut line.spans {
         if span.style.fg == Some(ground) {

@@ -137,41 +137,9 @@ impl Rows {
     fn file(&self, tokens: &Tokens, finder: &Finder, file: &SearchFile) -> El {
         let key = format!("{}.file.{}", self.key, file.path);
         let (pane, path) = (self.pane, file.path.clone());
-        let short = phone(tokens);
-        let count: usize = file.hits.iter().map(|hit| hit.ranges.len()).sum();
-        let count = text(count.to_string())
-            .font(META)
-            .color(colour(tokens.faint));
-        let changed = finder.changed_since(&file.path);
-        let state = match (changed, file.unsaved, short) {
-            (true, ..) => Some("changed · tick again"),
-            (false, true, true) => Some("unsaved text"),
-            (false, true, false) => Some("unsaved text included"),
-            (false, false, _) => None,
-        };
-        let ink = if changed { tokens.warn } else { tokens.faint };
-        let state = state.map(|words| text(words).font(META).color(colour(ink)));
-        let name = text(file.path.as_str())
-            .font(CODE_LINE)
-            .color(colour(tokens.fg))
-            .truncate()
-            .min_w(0.0)
-            .shrink();
-        let line = row()
-            .key(key.clone())
-            .w_full()
-            .min_h(tokens.row)
-            .px(tokens.gutter)
-            .gap(6.0)
-            .center_y()
-            .fill(colour(FILE_HEAD.of(tokens)))
-            .child(self.tick(tokens, &key, finder.tick(file), &file.path, None))
-            .child(name);
-        let line = match short {
-            true => line.child(spacer()).children(state),
-            false => line.children(state).child(spacer()),
-        };
-        a11y::item(line.child(count), tokens, false)
+        let tick = self.tick(tokens, &key, finder.tick(file), &file.path, None);
+        let line = file_line(tokens, finder, file, tick).key(key);
+        a11y::item(line, tokens, false)
             .label(file.path.clone())
             .cursor(Cursor::Pointer)
             .on_press(move |win: &mut Win| {
@@ -190,45 +158,9 @@ impl Rows {
         let key = hit_key(&self.key, &file.path, hit.line);
         let kept = finder.keeps(&file.path, hit.line);
         let tick = if kept { Tick::All } else { Tick::None };
-        let face = code_line(tokens);
-        let number = text(hit.line.to_string())
-            .font(face)
-            .color(colour(tokens.faint));
-        let pieces = hit.pieces();
-        let swaps = kept && pieces.iter().any(|piece| matches!(piece, Piece::Put(_)));
-        let ink = if on || kept { tokens.fg } else { tokens.dim };
-        let words = match (swaps, phone(tokens)) {
-            (false, _) => shown(tokens, &pieces, Shown::Found).color(colour(ink)),
-            (true, false) => shown(tokens, &pieces, Shown::Both).color(colour(ink)),
-            (true, true) => col()
-                .child(shown(tokens, &pieces, Shown::Before).color(colour(tokens.faint)))
-                .child(shown(tokens, &pieces, Shown::After).color(colour(ink))),
-        };
-        let cut = hit.cut.as_deref().map(|cut| {
-            let cut = text(cut.to_owned()).font(META).color(colour(tokens.faint));
-            cut.truncate().min_w(0.0)
-        });
+        let tick = self.tick(tokens, &key, tick, &file.path, Some(hit.line));
         let (pane, path, at) = (self.pane, file.path.clone(), hit.line);
-        let line = row()
-            .key(key.clone())
-            .w_full()
-            .min_h(tokens.row)
-            .pl(tokens.gutter + 14.0)
-            .pr(tokens.gutter)
-            .gap(7.0)
-            .center_y()
-            .fill(colour(if on { tokens.selected } else { NONE }))
-            .child(self.tick(tokens, &key, tick, &file.path, Some(hit.line)))
-            .child(row().w(26.0).justify_end().child(number))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .py(2.0)
-                    .child(words)
-                    .children(cut),
-            );
-        let line = if kept { line } else { line.opacity(0.55) };
+        let line = hit_line(tokens, hit, kept, on, tick).key(key);
         let (keys, toggled) = (path.clone(), at);
         a11y::item(line, tokens, on)
             .label(format!("Line {at}: {}", hit.text))
@@ -251,23 +183,7 @@ impl Rows {
 
     /// The box that keeps or drops a line, or a whole file with none named.
     fn tick(&self, tokens: &Tokens, key: &str, tick: Tick, path: &str, line: Option<usize>) -> El {
-        let on = tick != Tick::None;
-        let drawing = match tick {
-            Tick::All => Some(&CHECK),
-            Tick::Some => Some(&DASH),
-            Tick::None => None,
-        };
-        let (fill, edge) = match on {
-            true => (tokens.accent, tokens.accent),
-            false => (NONE, LINE_TREE.of(tokens)),
-        };
-        let square = row()
-            .size(13.0, 13.0)
-            .center()
-            .radius(RADIUS_BADGE.of(tokens))
-            .fill(colour(fill))
-            .border(1.0, colour(edge))
-            .children(drawing.map(|drawing| glyph(drawing, 9.0, ON_ACCENT.of(tokens))));
+        let (on, square) = (tick != Tick::None, square(tokens, tick));
         let (pane, path) = (self.pane, path.to_owned());
         let name = match (line, on) {
             (Some(line), true) => format!("Leave line {line} out"),
@@ -293,6 +209,104 @@ pub(super) fn hit_key(key: &str, path: &str, line: usize) -> String {
     format!("{key}.hit.{path}:{line}")
 }
 
+/// The box of a line or a file that can be left out.
+pub(crate) fn square(tokens: &Tokens, tick: Tick) -> El {
+    let drawing = match tick {
+        Tick::All => Some(&CHECK),
+        Tick::Some => Some(&DASH),
+        Tick::None => None,
+    };
+    let (fill, edge) = match drawing {
+        Some(_) => (tokens.accent, tokens.accent),
+        None => (NONE, LINE_TREE.of(tokens)),
+    };
+    row()
+        .size(13.0, 13.0)
+        .center()
+        .radius(RADIUS_BADGE.of(tokens))
+        .fill(colour(fill))
+        .border(1.0, colour(edge))
+        .children(drawing.map(|drawing| glyph(drawing, 9.0, ON_ACCENT.of(tokens))))
+}
+
+/// A file over its lines, behind its box `tick`: here, and over a change of several files.
+pub(crate) fn file_line(tokens: &Tokens, finder: &Finder, file: &SearchFile, tick: El) -> El {
+    let short = phone(tokens);
+    let count: usize = file.hits.iter().map(|hit| hit.ranges.len()).sum();
+    let count = text(count.to_string())
+        .font(META)
+        .color(colour(tokens.faint));
+    let changed = finder.changed_since(&file.path);
+    let state = match (changed, file.unsaved, short) {
+        (true, ..) => Some("changed · tick again"),
+        (false, true, true) => Some("unsaved text"),
+        (false, true, false) => Some("unsaved text included"),
+        (false, false, _) => None,
+    };
+    let ink = if changed { tokens.warn } else { tokens.faint };
+    let state = state.map(|words| text(words).font(META).color(colour(ink)));
+    let name = text(file.path.as_str())
+        .font(CODE_LINE)
+        .color(colour(tokens.fg))
+        .truncate()
+        .min_w(0.0)
+        .shrink();
+    let line = row()
+        .w_full()
+        .min_h(tokens.row)
+        .px(tokens.gutter)
+        .gap(6.0)
+        .center_y()
+        .fill(colour(FILE_HEAD.of(tokens)))
+        .child(tick)
+        .child(name);
+    let line = match short {
+        true => line.child(spacer()).children(state),
+        false => line.children(state).child(spacer()),
+    };
+    line.child(count)
+}
+
+/// A line of a file as it is, and what it becomes where it is `kept`, behind its box `tick`.
+pub(crate) fn hit_line(tokens: &Tokens, hit: &SearchHit, kept: bool, on: bool, tick: El) -> El {
+    let number = text(hit.line.to_string())
+        .font(code_line(tokens))
+        .color(colour(tokens.faint));
+    let pieces = hit.pieces();
+    let swaps = kept && pieces.iter().any(|piece| matches!(piece, Piece::Put(_)));
+    let ink = if on || kept { tokens.fg } else { tokens.dim };
+    let words = match (swaps, phone(tokens)) {
+        (false, _) => shown(tokens, &pieces, Shown::Found).color(colour(ink)),
+        (true, false) => shown(tokens, &pieces, Shown::Both).color(colour(ink)),
+        (true, true) => col()
+            .child(shown(tokens, &pieces, Shown::Before).color(colour(tokens.faint)))
+            .child(shown(tokens, &pieces, Shown::After).color(colour(ink))),
+    };
+    let cut = hit.cut.as_deref().map(|cut| {
+        let cut = text(cut.to_owned()).font(META).color(colour(tokens.faint));
+        cut.truncate().min_w(0.0)
+    });
+    let line = row()
+        .w_full()
+        .min_h(tokens.row)
+        .pl(tokens.gutter + 14.0)
+        .pr(tokens.gutter)
+        .gap(7.0)
+        .center_y()
+        .fill(colour(if on { tokens.selected } else { NONE }))
+        .child(tick)
+        .child(row().w(26.0).justify_end().child(number))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .py(2.0)
+                .child(words)
+                .children(cut),
+        );
+    if kept { line } else { line.opacity(0.55) }
+}
+
 /// Which of a line's two readings is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shown {
@@ -311,10 +325,10 @@ fn shown(tokens: &Tokens, pieces: &[Piece<'_>], shown: Shown) -> El {
     for piece in pieces {
         let from = words.len();
         match piece {
-            Piece::Plain(plain) => words.push_str(plain),
+            Piece::Plain(plain) => words.push_str(&one_row(plain)),
             Piece::Match(_) if shown == Shown::After => {}
             Piece::Match(found) => {
-                words.push_str(found);
+                words.push_str(&one_row(found));
                 let span = Span::new(from, words.len());
                 spans.push(match shown {
                     Shown::Found => span.bg(colour(CODE_MATCH.of(tokens).alpha(0.32)), 2.0),
@@ -328,7 +342,7 @@ fn shown(tokens: &Tokens, pieces: &[Piece<'_>], shown: Shown) -> El {
                 }
             }
             Piece::Put(put) if matches!(shown, Shown::Both | Shown::After) => {
-                words.push_str(put);
+                words.push_str(&one_row(put));
                 let span = Span::new(from, words.len());
                 spans.push(
                     span.bg(colour(tokens.ok.alpha(MARK)), 2.0)
@@ -342,4 +356,9 @@ fn shown(tokens: &Tokens, pieces: &[Piece<'_>], shown: Shown) -> El {
         .strikes(struck)
         .font(code_line(tokens))
         .truncate_fade_width(0.0)
+}
+
+/// `words` on one row: a change can hold whole lines.
+fn one_row(words: &str) -> String {
+    words.replace('\n', "⏎")
 }

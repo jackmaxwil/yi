@@ -186,6 +186,9 @@ pub struct AcpLspResult {
     /// `restricted`, `trusted`, or `unasked` while nobody has said for this folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust: Option<String>,
+    /// What this machine cannot keep a server of an unanswered folder from, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks: Option<String>,
     #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]
     pub provenance: String,
     #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]

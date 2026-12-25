@@ -64,7 +64,10 @@ pub enum Code {
     Fixes,
     Outline,
     Symbols,
+    Problems,
     Format,
+    /// Ends the folder's servers; the next question starts them again.
+    Restart,
     /// The person's answer to whether the folder's own code may run for it.
     Trust(bool),
 }
@@ -269,7 +272,7 @@ const fn code(what: &'static str, key: &'static str, ask: Code) -> Chord {
     chord(what, key, key, "", Some(Action::Code(ask)))
 }
 
-pub const CHORDS: [Chord; 42] = [
+pub const CHORDS: [Chord; 44] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -398,6 +401,8 @@ pub const CHORDS: [Chord; 42] = [
     code("code: quick fix", "⌥.", Code::Fixes),
     code("code: outline of the file", "⌥a", Code::Outline),
     code("code: go to a symbol by name", "⌥m", Code::Symbols),
+    code("code: problems of the file", "", Code::Problems),
+    code("code: restart language servers", "", Code::Restart),
     code("code: completions", "ctrl+space", Code::Complete),
     code("code: format the file or selection", "", Code::Format),
     code(

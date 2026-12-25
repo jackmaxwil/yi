@@ -232,18 +232,17 @@ fn answer(
         Ok(told) => told,
         Err(why) => return Ok(trust(refused(asked, &why), service)),
     };
-    let lacks = answer.confined.lacks().map(str::to_owned);
-    let note = Vec::from_iter(typed.note.into_iter().chain(lacks)).join(" ");
     let result = AcpLspResult {
         operation: asked.operation.clone(),
         state: "ready".to_owned(),
-        note: Some(note).filter(|note| !note.is_empty()),
+        note: typed.note,
         items: typed.items,
         total: typed
             .total
             .map(|total| u64::try_from(total).unwrap_or(u64::MAX)),
         hash: Some(yi_types::draft::hash(answer.text.as_bytes())),
         server: Some(answer.server.clone()),
+        lacks: answer.confined.lacks().map(str::to_owned),
         ..AcpLspResult::default()
     };
     Ok(trust(result, service))

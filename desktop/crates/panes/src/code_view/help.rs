@@ -47,7 +47,7 @@ const fn command(
 }
 
 /// What a person asks of the file they are in, from its menu, the command box or a key.
-pub const COMMANDS: [Command; 8] = [
+pub const COMMANDS: [Command; 9] = [
     command(lsp::COMPLETE, "Show Completions", Some("ctrl+space"), &[]),
     command(lsp::EXPLAIN, "Show What It Is", Some("ctrl+cmd+i"), &[]),
     command(lsp::DEFINITION, "Go to Definition", Some("ctrl+cmd+j"), &[]),
@@ -56,6 +56,7 @@ pub const COMMANDS: [Command; 8] = [
     command(lsp::OUTLINE, "Outline of the File", Some("ctrl+6"), &[]),
     command(lsp::SYMBOLS, "Go to Symbol…", Some("cmd+shift+o"), &[]),
     command(lsp::FORMAT, "Format", Some("ctrl+alt+f"), &[]),
+    command(lsp::PROBLEMS, "Problems in the File", None, &[]),
 ];
 
 /// The rows the menu of the text typed into has besides Copy and Paste.
@@ -119,7 +120,24 @@ pub(super) fn tell(win: &mut Win, pane: PaneId, act: LangAct, tx: &mut Tx) {
     if let Some(id) = id {
         dispatch(win, Msg::Lang(LangMsg::Act(id, act)));
         tx.wake_after(Duration::ZERO);
+        hand(win, pane, tx);
     }
+}
+
+/// Puts a text help made into the editor. Invariant: this comes before the next key, which would
+/// else go into the old text and be lost with it.
+pub(super) fn hand(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
+    let put_in = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
+        let id = held(&hub, pane)?.draft.clone()?;
+        hub.model.wire.langs.put(&id)
+    });
+    let Some(((text, caret), edit)) = put_in.zip(win.edits.get_mut(&text_of(pane))) else {
+        return false;
+    };
+    put(edit, &text);
+    edit.set_caret(caret);
+    typed(win, pane, tx);
+    true
 }
 
 /// Tells language help the text the pane shows, and the caret in it, where either moved.
@@ -153,21 +171,23 @@ pub(super) fn look(win: &mut Win, pane: PaneId, tx: &mut Tx) {
             shows.hover = Hover::Idle;
         });
         tell(win, pane, act, tx);
+        // Invariant: a completion replaces words at one caret, so none is offered at two.
+        if many_carets(win, pane) {
+            tell(win, pane, LangAct::Close, tx);
+        }
     }
+}
+
+fn many_carets(win: &Win, pane: PaneId) -> bool {
+    let edit = win.edits.get(&text_of(pane));
+    edit.is_some_and(TextEdit::has_extra_carets)
 }
 
 /// Takes what help has for the pane: a text it made, a place to go to, a list to pick from.
 /// Called from the window's poll; true when what shows changed.
 pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     let rested = rest(win, pane, tx);
-    let put_in = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
-        let id = held(&hub, pane)?.draft.clone()?;
-        hub.model.wire.langs.put(&id)
-    });
-    if let Some(((text, caret), edit)) = put_in.zip(win.edits.get_mut(&text_of(pane))) {
-        put(edit, &text);
-        edit.set_caret(caret);
-        typed(win, pane, tx);
+    if hand(win, pane, tx) {
         return true;
     }
     look(win, pane, tx);
@@ -285,7 +305,8 @@ fn ask(
         Some((at.start, help.text().get(at)?.to_owned()))
     });
     drop(hub);
-    let Some((at, name)) = named else {
+    let refused = command == lsp::COMPLETE && many_carets(win, pane);
+    let Some((at, name)) = named.filter(|_| !refused) else {
         return false;
     };
     let does = match command {
@@ -295,6 +316,7 @@ fn ask(
         lsp::REFERENCES | by_kind::REFERENCES => Ask::References,
         lsp::QUICK_FIX => Ask::Fixes,
         lsp::OUTLINE => Ask::Outline,
+        lsp::PROBLEMS => Ask::Problems,
         lsp::FORMAT => Ask::Format((!on.is_empty()).then_some(on.end)),
         lsp::RENAME | lsp::SYMBOLS => {
             let (fill, words) = match command {
@@ -438,6 +460,7 @@ pub(super) fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -
     if mods.cmd || mods.ctrl || mods.alt || mods.shift {
         return false;
     }
+    look(win, pane, tx);
     let hub = win.hub.try_borrow().ok();
     let offer = hub.as_ref().and_then(|hub| help_of(hub, pane)?.offer());
     let Some(chosen) = offer.map(|offer| offer.chosen.is_some()) else {

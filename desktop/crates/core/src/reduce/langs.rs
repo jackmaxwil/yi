@@ -9,7 +9,6 @@ use yi_types::acp_method::{
     AcpLspChanged, AcpLspParams, AcpLspResult, LSP_METHOD, LspItem, LspSpan,
 };
 use yi_types::edits::EDITS_METHOD;
-use yi_types::lang::place;
 pub use yi_types::lang::{Ask, Found, Help, Offer, rows, word};
 
 use crate::command::table::{Run, Target};
@@ -613,11 +612,10 @@ fn at_cells(row: Row, path: &str, at: LspSpan) -> Row {
 
 /// What stands on a file: its problems, its hints and the card under the pointer.
 fn standing(help: &Help, path: &str) -> Vec<Row> {
-    let text = help.text();
     let mut on_line: BTreeMap<u32, usize> = BTreeMap::new();
     let mut rows = Vec::new();
     for (at, item) in help.problems() {
-        let ((line, col), (end_line, end_col)) = (place(text, at.start), place(text, at.end));
+        let ((line, col), (end_line, end_col)) = (help.place(at.start), help.place(at.end));
         let nth = on_line.entry(line).or_default();
         let id = format!("problem:{path}:{line}:{nth}");
         *nth = nth.saturating_add(1);
@@ -647,11 +645,11 @@ fn standing(help: &Help, path: &str) -> Vec<Row> {
         rows.push(at_cells(row, path, span));
     }
     rows.extend(help.hints().iter().map(|(at, words)| {
-        let (line, col) = place(text, *at);
+        let (line, col) = help.place(*at);
         Row::new(format!("hint:{path}:{line}:{col}")).text("text", words.clone())
     }));
     rows.extend(help.card().map(|(at, said)| {
-        let (line, col) = place(text, at);
+        let (line, col) = help.place(at);
         Row::new(format!("hover:{path}:{line}:{col}")).text("text", said)
     }));
     rows

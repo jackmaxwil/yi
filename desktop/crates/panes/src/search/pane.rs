@@ -1,7 +1,7 @@
 //! Search pane: the fields and switches, and what they do. The lines found are in [`rows`]; what
 //! was found, ticked and replaced is the wire's own [`Finder`], one a session.
 
-mod rows;
+pub(crate) mod rows;
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;

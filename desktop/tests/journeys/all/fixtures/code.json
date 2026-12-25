@@ -1,6 +1,8 @@
 {
  "about": "A fake rust-analyzer (the scripted server of crates/lsp) is put first on the PATH of `yi serve`: opening src/lib.rs in the Code layout starts it, its warning is a squiggle under x with a Fix button when the pointer rests there, the hover card holds the server's answer with Go to definition and Find references, an inlay hint shows, and Language servers lists the server and the problem. The debugger half is crates/app/tests/journeys.rs.",
- "empty": true,
+ "seed": [
+  "hello"
+ ],
  "project": {
   "src/lib.rs": "// the library\npub fn add(first: i32,   x: i32) -> i32 {\n    first + x\n}\n"
  },
@@ -11,74 +13,81 @@
   {
    "size": "1800x1100",
    "nudge": [
-    1090,
-    91
+    398,
+    127
    ],
    "steps": [
     {
-     "t": 6,
-     "type": "tap",
-     "key": "files-1.row.src"
-    },
-    {
-     "t": 7.5,
-     "type": "tap",
-     "key": "files-1.row.src/lib.rs"
-    },
-    {
-     "t": 9,
+     "t": 5,
      "type": "key",
      "name": "4",
      "cmd": true,
      "alt": true
     },
     {
+     "t": 8,
+     "type": "tap",
+     "key": "files-1.row.src"
+    },
+    {
+     "t": 9.5,
+     "type": "tap",
+     "key": "files-1.row.src/lib.rs"
+    },
+    {
      "t": 11,
+     "type": "key",
+     "name": "4",
+     "cmd": true,
+     "alt": true
+    },
+    {
+     "t": 13,
      "type": "tap",
      "key": "shell.command-box"
     },
     {
-     "t": 11.3,
+     "t": 13.3,
      "type": "type",
      "text": "Show Language servers"
     },
     {
-     "t": 12,
+     "t": 14,
      "type": "key",
      "name": "Enter"
     },
     {
-     "t": 14,
+     "t": 16,
      "type": "move",
-     "x": 1070,
+     "x": 378,
      "y": 160
     },
     {
-     "t": 14.5,
+     "t": 16.5,
      "type": "move",
-     "x": 1089,
-     "y": 91
+     "x": 397,
+     "y": 127
     },
     {
-     "t": 15.3,
+     "t": 17.3,
      "type": "move",
-     "x": 1090,
-     "y": 91
+     "x": 398,
+     "y": 127
     },
     {
-     "t": 16.1,
+     "t": 18.1,
      "type": "move",
-     "x": 1089,
-     "y": 91
-    },
-    {
-     "t": 17,
-     "type": "move",
-     "x": 1090,
-     "y": 91
+     "x": 397,
+     "y": 127
     },
     {
      "t": 19,
+     "type": "move",
+     "x": 398,
+     "y": 127
+    },
+    {
+     "t": 21,
      "type": "mark",
      "name": "end"
     }

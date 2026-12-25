@@ -161,3 +161,20 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     assert_eq!(filled, Some(PaneKind::Files));
     Ok(())
 }
+
+/// Dies with a language command that no finger's press carries out.
+#[test]
+fn the_phone_carries_every_language_command() -> Check {
+    let mut phone = opened(ALLOWED, THREAD)?;
+    let missed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let into = missed.clone();
+    phone.runtime.update(move |win, tx| {
+        for command in yd_panes::code_view::help::COMMANDS {
+            if !super::super::carry(win, tx, command.id, &Target::App) {
+                into.borrow_mut().push(command.title);
+            }
+        }
+    });
+    assert!(missed.borrow().is_empty(), "{:?}", missed.borrow());
+    Ok(())
+}

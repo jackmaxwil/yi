@@ -17,6 +17,20 @@
    }
   }
  ],
+ "initialized": [
+  {
+   "notify": [
+    {
+     "jsonrpc": "2.0",
+     "method": "experimental/serverStatus",
+     "params": {
+      "health": "ok",
+      "quiescent": true
+     }
+    }
+   ]
+  }
+ ],
  "textDocument/completion": [
   {
    "result": [

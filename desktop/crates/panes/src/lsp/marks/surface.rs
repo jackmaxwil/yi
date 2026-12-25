@@ -121,16 +121,11 @@ pub fn card(hub: &Hub, cx: &Cx<Win>, surface: &str) -> Option<El> {
     };
     let links: Vec<Link> = told
         .map(|_| {
-            let rename = Link {
-                id: "rename",
-                label: "Rename".to_owned(),
-                press: None,
-            };
             let found = [
                 places("Go to definition".to_owned(), "definition", DEFINITION),
                 places(references, "references", REFERENCES),
             ];
-            found.into_iter().flatten().chain([rename]).collect()
+            found.into_iter().flatten().collect()
         })
         .unwrap_or_default();
     let problem = problem.map(|problem| {

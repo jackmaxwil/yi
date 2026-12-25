@@ -9,8 +9,12 @@ use crate::acp_method::{LspEdit, LspItem, LspSpan};
 use crate::draft::{Splice, hash};
 use crate::search::Finder;
 
+mod ask;
 mod change;
+mod text;
 pub use change::rows;
+use text::{Lines, call_at, in_word, put, shifted};
+pub use text::{bytes, place, rank, word, word_start};
 
 /// Milliseconds typing rests before the file's problems are asked again, and an unready server is
 /// left alone.
@@ -20,6 +24,9 @@ const AGAIN: u64 = 1_000;
 /// each time after, up to [`SLOWEST`]: a file the app never reads afresh is not asked for ever.
 const CATCH_UP: u64 = 150;
 const SLOWEST: u64 = 10_000;
+/// A server that has said nothing but "starting" for this long is called slow.
+const PATIENT: u64 = 30_000;
+const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// What is asked of a file's language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +34,8 @@ pub enum Ask {
     Problems,
     /// Completions, and the character that opened them.
     Complete(Option<char>),
-    /// The rest of a completion; `true` once it was taken, so its imports still land.
-    Rest(String, bool),
+    /// The rest of a completion.
+    Rest(String),
     Signature(char),
     /// The types and names a server would write into the lines, for an app that draws them.
     Hints,
@@ -47,54 +54,8 @@ pub enum Ask {
     Symbols(String),
     /// The person's answer for this folder.
     Trust(bool),
-}
-
-impl Ask {
-    fn operation(&self) -> &'static str {
-        match self {
-            Self::Problems => "diagnostics",
-            Self::Complete(_) => "completion",
-            Self::Rest(..) | Self::Fix(_) => "resolve",
-            Self::Signature(_) => "signature",
-            Self::Hints => "hints",
-            Self::Hover | Self::Point => "hover",
-            Self::Definition => "definition",
-            Self::References => "references",
-            Self::Rename(_) => "rename",
-            Self::Fixes => "codeActions",
-            Self::Format(_) => "format",
-            Self::Outline => "outline",
-            Self::Symbols(_) => "symbols",
-            Self::Trust(_) => "trust",
-        }
-    }
-
-    /// Whether a person waits for it; the rest is asked as they type and look.
-    fn by_hand(&self) -> bool {
-        !matches!(
-            self,
-            Self::Problems
-                | Self::Complete(_)
-                | Self::Rest(..)
-                | Self::Signature(_)
-                | Self::Hints
-                | Self::Point
-        )
-    }
-
-    /// What an empty answer means.
-    fn none(&self) -> &'static str {
-        match self {
-            Self::Hover => "Nothing is known about this.",
-            Self::Definition => "No definition found.",
-            Self::References => "No references found.",
-            Self::Rename(_) => "This cannot be renamed.",
-            Self::Fixes | Self::Fix(_) => "No quick fix here.",
-            Self::Format(_) => "Already formatted.",
-            Self::Outline | Self::Symbols(_) => "No symbols found.",
-            _ => "",
-        }
-    }
+    /// Ends this folder's servers; the next question starts them again.
+    Restart,
 }
 
 /// What a question asked by hand found, for the app to show or go to.
@@ -116,12 +77,42 @@ pub struct Offer {
     items: Vec<LspItem>,
     /// Which of `items` fit what is typed, the best first.
     rows: Vec<usize>,
-    part: bool,
-    /// The text the answer was about.
+    word: String,
+    /// How many the server knows, when it sent fewer.
+    total: Option<u64>,
+    /// The text the answer was about, and the byte in it that was asked about.
     over: Arc<str>,
+    at: usize,
+    /// What was done to that text since.
+    since: Vec<Splice>,
 }
 
 impl Offer {
+    /// Where bytes of the text the answer was about are now; none once a change went through them.
+    fn now(&self, at: Range<usize>) -> Option<Range<usize>> {
+        self.since
+            .iter()
+            .try_fold(at, |at, splice| shifted(&at, splice))
+    }
+
+    /// The bytes `main` replaces now, letters typed since too. Incident: an end counted from the
+    /// end of the text ate what another app, or a second caret, had written after the word.
+    fn replaced(&self, main: Range<usize>, text: &str, caret: usize) -> Option<Range<usize>> {
+        let word = word_start(self.over.get(..self.at)?);
+        let start = self.now(main.start..main.start)?.start;
+        let end = match main.end > self.at {
+            true => {
+                self.now(self.at..main.end)
+                    .filter(|rest| rest.start == caret)?
+                    .end
+            }
+            false => caret,
+        };
+        let same =
+            main.start >= word || self.over.get(main.start..word) == text.get(start..self.from);
+        (same && start <= caret).then_some(start..end)
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = &LspItem> {
         self.rows.iter().filter_map(|at| self.items.get(*at))
     }
@@ -131,9 +122,20 @@ impl Offer {
         self.rows.len()
     }
 
-    /// The server knows more than it sent: more letters bring them.
-    pub fn part(&self) -> bool {
-        self.part
+    /// What the server, the host or an app that draws `most` rows leaves out, in words.
+    pub fn cut(&self, most: usize) -> Option<String> {
+        let fit = self.count();
+        let (kept, limit) = match fit > most {
+            true => (most, most),
+            false => (fit, self.items.len()),
+        };
+        let all = match self.total {
+            Some(all) => all,
+            None => u64::try_from(fit).ok().filter(|_| fit > most)?,
+        };
+        Some(format!(
+            "[…] {kept} of {all} completions shown (limit {limit}); type more for the others"
+        ))
     }
 
     fn picked(&self) -> Option<&LspItem> {
@@ -141,6 +143,7 @@ impl Offer {
     }
 
     fn fit(&mut self, word: &str) {
+        word.clone_into(&mut self.word);
         let ranks = self.items.iter().enumerate().filter_map(|(at, item)| {
             let by = item.filter.as_deref().unwrap_or(&item.text);
             Some((rank(by, word)?, at))
@@ -177,22 +180,33 @@ pub struct Help {
     /// Told apart from every other asker of the session, so a cancel ends only its own.
     who: String,
     text: Arc<str>,
+    /// Where its lines start. Incident: counting them from the top for each of a thousand
+    /// problems took longer than the next key.
+    starts: Arc<[usize]>,
     caret: usize,
     problems: Vec<(Range<usize>, LspItem)>,
+    /// How many problems there are, when the host sent fewer.
+    all_problems: Option<u64>,
     hints: Vec<(usize, String)>,
     /// The app draws hints: they are asked again whenever the problems are.
     draws_hints: bool,
     offer: Option<Offer>,
-    signature: Option<LspItem>,
+    /// The call being typed, by the byte it opens at.
+    signature: Option<(usize, LspItem)>,
     card: Option<(usize, String)>,
     found: Option<Found>,
     change: Option<Finder>,
     /// Edits to the text that came after what they belong to was taken.
     late: Vec<(Range<usize>, String)>,
+    /// Completions taken before the rest of them came, and where the words put in stand.
+    taken: Vec<(String, Range<usize>)>,
+    /// When the server was first said to be starting.
+    starting: Option<u64>,
     state: String,
     note: Option<String>,
     server: Option<String>,
     trust: Option<String>,
+    lacks: Option<String>,
     out: Vec<Out>,
     /// Asked at this time of the app's clock, about this byte.
     wants: Vec<(u64, Ask, usize)>,
@@ -211,8 +225,10 @@ impl Help {
             path: path.to_owned(),
             who: who.to_owned(),
             text: Arc::from(""),
+            starts: Arc::from([0]),
             caret: 0,
             problems: Vec::new(),
+            all_problems: None,
             hints: Vec::new(),
             draws_hints: false,
             offer: None,
@@ -221,10 +237,13 @@ impl Help {
             found: None,
             change: None,
             late: Vec::new(),
+            taken: Vec::new(),
+            starting: None,
             state: String::new(),
             note: None,
             server: None,
             trust: None,
+            lacks: None,
             out: Vec::new(),
             wants: Vec::new(),
             cancels: Vec::new(),
@@ -249,7 +268,19 @@ impl Help {
 
     /// The byte a line and column name, both from 1.
     pub fn byte(&self, line: u32, col: u32) -> usize {
-        Lines::of(&self.text).byte(line, col)
+        self.lines().byte(line, col)
+    }
+
+    /// The line and column of a byte, both from 1.
+    pub fn place(&self, at: usize) -> (u32, u32) {
+        self.lines().place(at)
+    }
+
+    fn lines(&self) -> Lines<'_> {
+        Lines {
+            text: &self.text,
+            starts: Arc::clone(&self.starts),
+        }
     }
 
     /// The problems by the bytes of the text they stand at.
@@ -269,7 +300,7 @@ impl Help {
 
     /// The call being typed, the part typed next in its `mark`.
     pub fn signature(&self) -> Option<&LspItem> {
-        self.signature.as_ref()
+        self.signature.as_ref().map(|(_, item)| item)
     }
 
     /// What hover said, and the byte it was asked about.
@@ -300,9 +331,43 @@ impl Help {
         self.trust.as_deref() == Some("unasked") && matches!(&*self.state, "ready" | "starting")
     }
 
+    /// What the host's machine cannot keep the server from while the folder is not answered for.
+    pub fn lacks(&self) -> Option<&str> {
+        self.lacks.as_deref().filter(|_| self.asks_trust())
+    }
+
     pub fn waiting(&self) -> bool {
         self.out.iter().any(|out| out.ask.by_hand())
             || self.wants.iter().any(|(_, ask, _)| ask.by_hand())
+    }
+
+    /// Makes a list of the file's problems, for an app with no room beside the lines.
+    fn list_problems(&mut self) {
+        let lines = self.lines();
+        let place = |(at, item): &(Range<usize>, LspItem)| {
+            let ((line, col), (end_line, end_col)) = (lines.place(at.start), lines.place(at.end));
+            let at = LspSpan {
+                line,
+                col,
+                end_line,
+                end_col,
+            };
+            LspItem {
+                path: self.path.clone(),
+                at: Some(at),
+                ..item.clone()
+            }
+        };
+        let items: Vec<_> = self.problems.iter().map(place).collect();
+        self.close();
+        self.note = (items.is_empty()).then(|| Ask::Problems.none().to_owned());
+        self.found = Some(items)
+            .filter(|items| !items.is_empty())
+            .map(|items| Found {
+                ask: Ask::Problems,
+                items,
+                total: self.all_problems,
+            });
     }
 
     /// What a question by hand found, left for whoever takes it.
@@ -337,6 +402,7 @@ impl Help {
     /// The connection or the worker started over: what was out is lost.
     pub fn again(&mut self, now: u64) {
         self.out.clear();
+        self.starting = None;
         self.lose_change();
         self.older = false;
         self.want(Ask::Problems, 0, now);
@@ -352,8 +418,6 @@ impl Help {
     /// The text and the caret are now these: a key was pressed, or the caret moved.
     pub fn typed(&mut self, text: &str, caret: usize, now: u64) {
         let grew = text.len().checked_sub(self.text.len());
-        let line = |text: &str, at: usize| text.get(..at).map(|head| head.matches('\n').count());
-        let same_line = line(&self.text, self.caret) == line(text, caret);
         let changed = self.moved(text);
         if changed {
             self.want(Ask::Problems, 0, now.saturating_add(REST));
@@ -367,12 +431,12 @@ impl Help {
         let from = word_start(head);
         let word = head.get(from..).unwrap_or_default();
         match &mut self.offer {
+            // Another app's words elsewhere leave the choice as it is.
+            Some(offer) if offer.from == from && changed && offer.word == word => {}
             Some(offer) if offer.from == from && changed => offer.fit(word),
             _ => self.offer = None,
         }
-        if !same_line {
-            self.signature = None;
-        }
+        self.signature.take_if(|(at, _)| *at != call_at(head));
         // One character more, and the caret right after it: a key, not a paste or an undo.
         let key = head.chars().next_back();
         let key = key.filter(|key| changed && grew == Some(key.len_utf8()));
@@ -395,7 +459,10 @@ impl Help {
                 self.drop_asks(|ask| matches!(ask, Ask::Signature(_)));
             }
             _ if in_word(key) && !word.starts_with(char::is_numeric) => {
-                let whole = self.offer.as_ref().is_some_and(|offer| !offer.part);
+                let whole = self
+                    .offer
+                    .as_ref()
+                    .is_some_and(|offer| offer.total.is_none());
                 let same_word = |out: &Out| {
                     let head = out.over.get(..out.at).unwrap_or_default();
                     asked(&out.ask) && word_start(head) == from
@@ -410,6 +477,9 @@ impl Help {
 
     /// A question asked by hand, about the byte `at`.
     pub fn ask(&mut self, ask: Ask, at: usize, now: u64) {
+        if ask == Ask::Problems {
+            return self.list_problems();
+        }
         self.draws_hints |= ask == Ask::Hints;
         if ask.by_hand() {
             // The symbols found stay while the next letter's are looked for.
@@ -460,13 +530,13 @@ impl Help {
     }
 
     fn params(&self, ask: &Ask, at: usize, named: AcpLspParams) -> AcpLspParams {
-        let (line, col) = place(&self.text, at);
+        let (line, col) = self.place(at);
         let whole = matches!(
             ask,
             Ask::Problems | Ask::Hints | Ask::Outline | Ask::Format(None)
         );
         let end = match ask {
-            Ask::Format(Some(end)) => Some(place(&self.text, *end)),
+            Ask::Format(Some(end)) => Some(self.place(*end)),
             _ => None,
         };
         AcpLspParams {
@@ -487,7 +557,7 @@ impl Help {
                 _ => None,
             },
             id: match ask {
-                Ask::Rest(id, _) | Ask::Fix(id) => Some(id.clone()),
+                Ask::Rest(id) | Ask::Fix(id) => Some(id.clone()),
                 _ => None,
             },
             trusted: match ask {
@@ -495,8 +565,11 @@ impl Help {
                 _ => None,
             },
             // The rest of an item is asked by its id, and a folder has no text.
-            over: (!matches!(ask, Ask::Rest(..) | Ask::Fix(_) | Ask::Trust(_)))
-                .then(|| hash(self.text.as_bytes())),
+            over: (!matches!(
+                ask,
+                Ask::Rest(_) | Ask::Fix(_) | Ask::Trust(_) | Ask::Restart
+            ))
+            .then(|| hash(self.text.as_bytes())),
             ..named
         }
     }
@@ -528,12 +601,40 @@ impl Help {
                 return false;
             }
             "starting" => {
+                let waited = now.saturating_sub(*self.starting.get_or_insert(now));
+                let slow = waited >= PATIENT;
+                let again = if slow { SLOWEST } else { AGAIN };
                 (self.state, self.note) = (result.state, result.note);
-                self.again_at(out, now.saturating_add(AGAIN));
+                if slow {
+                    let said = self
+                        .note
+                        .as_deref()
+                        .unwrap_or("The language server is starting");
+                    let seconds = waited.checked_div(1000).unwrap_or_default();
+                    let how = "Restart Language Servers starts it again.";
+                    self.note = Some(format!("{said}: no answer for {seconds} s. {how}"));
+                }
+                self.again_at(out, now.saturating_add(again));
                 return true;
             }
-            "ready" => {}
+            "ready" => self.starting = None,
+            // This one question has no answer; the server works.
+            "unanswered" => {
+                self.starting = None;
+                let problems = out.ask == Ask::Problems;
+                if problems {
+                    "ready".clone_into(&mut self.state);
+                }
+                if problems || out.ask.by_hand() {
+                    self.note = result.note;
+                }
+                if problems && self.draws_hints {
+                    self.want(Ask::Hints, 0, now);
+                }
+                return true;
+            }
             state => {
+                self.starting = None;
                 // One question a working server cannot answer does not end its help.
                 if out.ask == Ask::Problems || !self.ready() {
                     state.clone_into(&mut self.state);
@@ -542,11 +643,11 @@ impl Help {
                 return true;
             }
         }
-        if let Ask::Trust(_) = out.ask {
+        if matches!(out.ask, Ask::Trust(_) | Ask::Restart) {
             self.want(Ask::Problems, 0, now);
             return true;
         }
-        (self.state, self.note) = (result.state, result.note);
+        (self.state, self.note, self.lacks) = (result.state, result.note, result.lacks);
         self.server = result.server.or_else(|| self.server.take());
         // Invariant: an answer about a text is read in that text, then moved with what was typed
         // since; one about a text this app never had is asked again.
@@ -575,6 +676,7 @@ impl Help {
                     Some((shifted(&at, &since)?, item))
                 });
                 self.problems = placed.collect();
+                self.all_problems = total;
             }
             Ask::Hints => {
                 let placed = items.into_iter().filter_map(|item| {
@@ -590,25 +692,28 @@ impl Help {
                 if word_start(head) != from || !(still || inside) {
                     return;
                 }
-                let part = total.is_some();
                 let word = head.get(from..).unwrap_or_default().to_owned();
-                let (rows, over) = (Vec::new(), out.over);
                 let mut offer = Offer {
                     from,
                     chosen: None,
                     items,
-                    rows,
-                    part,
-                    over,
+                    rows: Vec::new(),
+                    word: String::new(),
+                    total,
+                    over: out.over,
+                    at: out.at,
+                    since: if still { Vec::new() } else { vec![since] },
                 };
                 offer.fit(&word);
                 self.offer = Some(offer);
             }
-            Ask::Rest(id, taken) => {
+            Ask::Rest(id) => {
                 let Some(item) = items.into_iter().next() else {
                     return;
                 };
-                if taken {
+                let taken = self.taken.iter().position(|(taken, _)| *taken == id);
+                if let Some(taken) = taken {
+                    self.taken.remove(taken);
                     let more = item.edits.iter().skip(1);
                     let more = more.filter_map(|edit| {
                         Some((shifted(&lines.bytes(edit.at), &since)?, edit.put.clone()))
@@ -632,7 +737,12 @@ impl Help {
             }
             Ask::Signature(_) => {
                 let best = items.iter().position(|item| item.preferred).unwrap_or(0);
-                self.signature = items.into_iter().nth(best);
+                let head = |text: &str, at: usize| call_at(text.get(..at).unwrap_or_default());
+                let at = head(&out.over, out.at);
+                let at = shifted(&(at..at), &since).map(|at| at.start);
+                // The caret may have left the call while its answer was on the way.
+                let at = at.filter(|at| *at == head(&self.text, self.caret));
+                self.signature = at.zip(items.into_iter().nth(best));
             }
             ask @ (Ask::Hover | Ask::Point) => {
                 let said = items.into_iter().next().map(|item| item.text);
@@ -651,7 +761,7 @@ impl Help {
                 if items.is_empty() {
                     self.note = Some(ask.none().to_owned());
                 } else if edits && !still {
-                    self.note = Some("The text changed meanwhile. Ask again.".to_owned());
+                    self.note = Some(MOVED.to_owned());
                 } else {
                     let found = Found { ask, items, total };
                     self.found = Some(found).filter(|found| !self.proposes(found));
@@ -688,9 +798,13 @@ impl Help {
         let Some(id) = picked.and_then(|item| item.id.clone()) else {
             return;
         };
-        self.drop_asks(|ask| matches!(ask, Ask::Rest(_, false)));
+        let taken = std::mem::take(&mut self.taken);
+        self.drop_asks(
+            |ask| matches!(ask, Ask::Rest(id) if taken.iter().all(|(taken, _)| taken != id)),
+        );
+        self.taken = taken;
         let from = self.offer.as_ref().map_or(0, |offer| offer.from);
-        self.want(Ask::Rest(id, false), from, now);
+        self.want(Ask::Rest(id), from, now);
     }
 
     /// Takes the chosen completion: the text with it in place, and the caret after it.
@@ -699,27 +813,26 @@ impl Help {
         let item = offer.picked()?.clone();
         let (main, more) = item.edits.split_first()?;
         let lines = Lines::of(&offer.over);
-        let since = Splice::between(&offer.over, &self.text);
-        // The word is replaced from where the server said to the caret, letters typed since too.
-        let main_at = lines.bytes(main.at);
-        let rest = offer.over.len().saturating_sub(main_at.end);
-        let end = self.text.len().checked_sub(rest)?;
-        let mut edits = vec![(main_at.start..end.max(main_at.start), main.put.clone())];
+        let Some(at) = offer.replaced(lines.bytes(main.at), &self.text, self.caret) else {
+            self.note = Some(MOVED.to_owned());
+            return None;
+        };
+        let caret = at.start.saturating_add(main.put.len());
+        let mut edits = vec![(at, main.put.clone())];
         edits.extend(
-            more.iter().filter_map(|edit| {
-                Some((shifted(&lines.bytes(edit.at), &since)?, edit.put.clone()))
-            }),
+            more.iter()
+                .filter_map(|edit| Some((offer.now(lines.bytes(edit.at))?, edit.put.clone()))),
         );
-        let caret = main_at.start.saturating_add(main.put.len());
-        for ask in (self.out.iter_mut().map(|out| &mut out.ask))
-            .chain(self.wants.iter_mut().map(|(_, ask, _)| ask))
-        {
-            if let Ask::Rest(id, taken) = ask {
-                *taken |= item.id.as_ref() == Some(id);
-            }
-        }
         let put = put(&self.text, &edits, caret, true)?;
-        Some(self.made(put, now))
+        let made = self.made(put, now);
+        let mut asks =
+            (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|(_, ask, _)| ask));
+        let rest = item
+            .id
+            .filter(|id| asks.any(|ask| matches!(ask, Ask::Rest(rest) if rest == id)));
+        let from = made.1.saturating_sub(main.put.len());
+        self.taken.extend(rest.map(|id| (id, from..made.1)));
+        Some(made)
     }
 
     /// A change of its own making is no key: it must not open a list again.
@@ -739,7 +852,7 @@ impl Help {
 
     /// The text with `edits` to this file made, and where `caret` is in it then.
     pub fn with(&self, edits: &[LspEdit], caret: usize) -> Option<(String, usize)> {
-        let lines = Lines::of(&self.text);
+        let lines = self.lines();
         let here = edits.iter().filter(|edit| edit.path == self.path);
         let here: Vec<_> = here
             .map(|edit| (lines.bytes(edit.at), edit.put.clone()))
@@ -831,150 +944,79 @@ impl Help {
             return false;
         }
         // Reading a long text through for every key costs a frame, so only for what stands on it.
-        if !(self.problems.is_empty() && self.hints.is_empty()) {
+        let stands = self.offer.is_some()
+            || self.signature.is_some()
+            || !(self.problems.is_empty() && self.hints.is_empty() && self.taken.is_empty());
+        if stands {
             let splice = Splice::between(&self.text, text);
+            let now = |byte: usize| Some(shifted(&(byte..byte), &splice)?.start);
             for (at, item) in std::mem::take(&mut self.problems) {
                 self.problems
                     .extend(shifted(&at, &splice).map(|at| (at, item)));
             }
             for (at, words) in std::mem::take(&mut self.hints) {
-                let at = shifted(&(at..at), &splice);
-                self.hints.extend(at.map(|at| (at.start, words)));
+                self.hints.extend(now(at).map(|at| (at, words)));
+            }
+            // One that was undone is cut through, and its imports are not put in after it.
+            for (id, at) in std::mem::take(&mut self.taken) {
+                self.taken.extend(shifted(&at, &splice).map(|at| (id, at)));
+            }
+            let call = self.signature.take();
+            self.signature = call.and_then(|(at, item)| Some((now(at)?, item)));
+            if let Some(mut offer) = self.offer.take()
+                && let Some(from) = now(offer.from)
+            {
+                offer.from = from;
+                offer.since.push(splice);
+                self.offer = Some(offer);
             }
         }
+        // These name places in the text that was: a fix picked from them now would miss.
+        let placed = |found: &mut Found| matches!(found.ask, Ask::Fixes | Ask::Problems);
+        self.found.take_if(placed);
         self.text = Arc::from(text);
+        self.starts = Lines::of(text).starts;
         self.behind = CATCH_UP;
         true
     }
 }
 
-/// Where `at` is after `splice`; none when the change went through it.
-fn shifted(at: &Range<usize>, splice: &Splice) -> Option<Range<usize>> {
-    let end = splice.at.saturating_add(splice.cut);
-    if at.end <= splice.at {
-        return Some(at.clone());
-    }
-    let moved = |byte: usize| {
-        let after = byte.checked_sub(splice.cut)?;
-        after.checked_add(splice.put.len())
-    };
-    (at.start >= end).then(|| Some(moved(at.start)?..moved(at.end)?))?
-}
+#[cfg(test)]
+mod tests {
+    use super::text::COUNTED;
+    use super::*;
 
-/// `text` with every edit made, all of them on the text as it was; none when two overlap. The
-/// caret stands at the same word after them, or is already `placed` where the first edit puts it.
-fn put(
-    text: &str,
-    edits: &[(Range<usize>, String)],
-    caret: usize,
-    placed: bool,
-) -> Option<(String, usize)> {
-    let first = edits.first().map(|(at, _)| at.start);
-    let mut caret = caret;
-    let mut sorted: Vec<&(Range<usize>, String)> = edits.iter().collect();
-    sorted.sort_by_key(|(at, _)| (at.start, at.end));
-    let (mut made, mut from) = (String::with_capacity(text.len()), 0_usize);
-    let was = caret;
-    for (at, new) in sorted {
-        made.push_str(text.get(from..at.start)?);
-        made.push_str(new);
-        from = at.end;
-        let before = if placed {
-            Some(at.end) <= first && Some(at.start) != first
-        } else {
-            at.end <= was
+    /// Dies with the lines of a file counted from its top for every problem in it, at every key.
+    #[test]
+    fn a_key_counts_the_lines_of_a_file_once() {
+        let text = "let x = é;\n".repeat(10_000);
+        let mut help = Help::new("a.rs", "app");
+        help.look(&text, 0);
+        let problem = |line| LspItem {
+            at: Some(LspSpan {
+                line,
+                col: 9,
+                end_line: line,
+                end_col: 10,
+            }),
+            ..LspItem::default()
         };
-        if before {
-            caret = caret.saturating_add(new.len()).saturating_sub(at.len());
+        let sent = help.next("s", 0);
+        let said = AcpLspResult {
+            state: "ready".to_owned(),
+            items: (1..=1_000).map(|n| problem(n * 10)).collect(),
+            ..AcpLspResult::default()
+        };
+        let asked = sent.first().and_then(|(_, one)| one.ticket.clone());
+        help.answered(&asked.unwrap_or_default(), said, 0);
+
+        COUNTED.set(0);
+        help.typed(&format!("a{text}"), 1, 10);
+        let last = help.problems().last().map(|(at, _)| help.place(at.start));
+        for (at, _) in help.problems() {
+            help.place(at.start);
         }
+        assert_eq!(last, Some((10_000, 9)));
+        assert_eq!(COUNTED.get(), 1);
     }
-    made.push_str(text.get(from..)?);
-    let caret = caret.min(made.len());
-    let caret = (0..=caret).rev().find(|at| made.is_char_boundary(*at))?;
-    Some((made, caret))
-}
-
-/// Where each line of a text starts, for places counted in lines and characters.
-struct Lines<'a> {
-    text: &'a str,
-    starts: Vec<usize>,
-}
-
-impl<'a> Lines<'a> {
-    fn of(text: &'a str) -> Self {
-        let starts = text.match_indices('\n').map(|(at, _)| at.saturating_add(1));
-        let starts = std::iter::once(0).chain(starts).collect();
-        Self { text, starts }
-    }
-
-    fn byte(&self, line: u32, col: u32) -> usize {
-        let nth = |n: u32| usize::try_from(n).unwrap_or(usize::MAX).saturating_sub(1);
-        let Some(start) = self.starts.get(nth(line)) else {
-            return self.text.len();
-        };
-        let rest = self.text.get(*start..).unwrap_or_default();
-        let rest = rest.split('\n').next().unwrap_or_default();
-        let into = rest.char_indices().nth(nth(col));
-        start.saturating_add(into.map_or(rest.len(), |(at, _)| at))
-    }
-
-    fn bytes(&self, span: LspSpan) -> Range<usize> {
-        let start = self.byte(span.line, span.col);
-        start..self.byte(span.end_line, span.end_col).max(start)
-    }
-}
-
-/// The bytes of `text` a span names.
-#[must_use]
-pub fn bytes(text: &str, span: LspSpan) -> Range<usize> {
-    Lines::of(text).bytes(span)
-}
-
-/// The line and column of a byte, both from 1, the column in characters.
-#[must_use]
-pub fn place(text: &str, at: usize) -> (u32, u32) {
-    let head = text.get(..at).unwrap_or(text);
-    let line = head.rsplit('\n').next().unwrap_or_default();
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).saturating_add(1);
-    (
-        count(head.matches('\n').count()),
-        count(line.chars().count()),
-    )
-}
-
-fn in_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Where the word that ends `head` starts.
-#[must_use]
-pub fn word_start(head: &str) -> usize {
-    let word = head.chars().rev().take_while(|c| in_word(*c));
-    head.len().saturating_sub(word.map(char::len_utf8).sum())
-}
-
-/// The word `text` has at the byte `at`, or that ends there; empty when there is none.
-#[must_use]
-pub fn word(text: &str, at: usize) -> Range<usize> {
-    let (head, tail) = text.split_at_checked(at).unwrap_or((text, ""));
-    let rest = tail.chars().take_while(|c| in_word(*c));
-    let end = head.len().saturating_add(rest.map(char::len_utf8).sum());
-    word_start(head)..end
-}
-
-/// How well a completion fits what is typed, the best first: its start, its start in any case,
-/// then its letters in order.
-#[must_use]
-pub fn rank(by: &str, typed: &str) -> Option<u8> {
-    if by.starts_with(typed) {
-        return Some(0);
-    }
-    let (by, typed) = (by.to_lowercase(), typed.to_lowercase());
-    if by.starts_with(&typed) {
-        return Some(1);
-    }
-    let mut letters = by.chars();
-    (typed.chars())
-        .all(|wanted| letters.any(|letter| letter == wanted))
-        .then_some(2)
 }

@@ -204,6 +204,9 @@ pub const HELP: &[Item] = &[
     plain(lsp::DEFINITION, "Go to definition", Icon::File),
     plain(lsp::RENAME, "Rename…", Icon::Edit),
     plain(lsp::QUICK_FIX, "Quick fix…", Icon::Check),
+    plain(lsp::OUTLINE, "Outline of the file", Icon::Panel),
+    plain(lsp::SYMBOLS, "Go to symbol…", Icon::Search),
+    plain(lsp::PROBLEMS, "Problems in the file", Icon::Shield),
 ];
 
 pub const ENDS: &[&[Item]] = &[

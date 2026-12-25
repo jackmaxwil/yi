@@ -4,30 +4,19 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{
-    Cursor, El, GrowthSpec, Icon, KeyEvent, ScrollSpec, Span, Tx, col, rich, row, spacer, text,
-};
+use rune::{Cursor, El, GrowthSpec, KeyEvent, ScrollSpec, Tx, col, row, spacer, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::langs::{LangAct, rows};
-use yd_core::reduce::searches::{Finder, Piece, SearchFile, SearchHit, Tick};
-use yd_core::tokens::Tokens;
+use yd_core::reduce::searches::{Finder, Tick};
 use yd_ui::a11y;
 use yd_ui::kit::button::{Button, button, finger};
-use yd_ui::kit::icons::glyph;
-use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{CODE_LINE, LABEL, META, NONE, colour, white};
-use yd_ui::theme::scale::{LINE_TREE, ON_ACCENT, RADIUS_BADGE, touch};
+use yd_ui::theme::look::{LABEL, META, colour, white};
 use yd_ui::win::Win;
 
 use super::view::{LIST_HIGH, list_key};
 use super::{Shows, close, help_of, list_keys, tell};
-
-static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7"/>"#);
-static DASH: Icon = line_icon!("dash", r#"<path d="M6 12h12"/>"#);
-
-/// How strong the red under what goes and the green under what comes are.
-const MARK: f32 = 0.22;
+use crate::search::pane::rows::{file_line, hit_line, square};
 
 pub(super) fn listed(pane: &PaneCx<'_>, key: &str, change: &Finder) -> El {
     let (tokens, id) = (pane.tokens(), pane.pane);
@@ -144,129 +133,17 @@ fn line(win: &Win, pane: PaneId, own: &str, at: usize) -> Option<El> {
         }
         tell(win, pane, LangAct::Tick(at), tx);
     };
-    let shown = row()
+    let square = square(tokens, tick);
+    let shown = match hit {
+        Some(hit) => hit_line(tokens, hit, tick == Tick::All, on, square),
+        None if on => file_line(tokens, change, file, square).fill(colour(tokens.selected)),
+        None => file_line(tokens, change, file, square),
+    };
+    let shown = shown
         .key(format!("{own}.{at}"))
         .role("checkbox")
         .label(format!("{verb} {what}"))
-        .w_full()
-        .min_h(tokens.row)
-        .pl(if hit.is_some() { 20.0 } else { 6.0 })
-        .pr(6.0)
-        .gap(7.0)
-        .center_y()
-        .radius(RADIUS_BADGE.of(tokens))
         .cursor(Cursor::Pointer)
-        .child(ticked(tokens, tick))
-        .children(hit.map(|hit| {
-            let number = text(hit.line.to_string()).font(META);
-            row()
-                .w(26.0)
-                .justify_end()
-                .child(number.color(colour(tokens.faint)))
-        }))
-        .child(match hit {
-            Some(hit) => hit_words(tokens, hit, tick == Tick::All),
-            None => file_words(tokens, file),
-        })
         .on_press(press);
-    let shown = match on {
-        true => shown.fill(colour(tokens.accent.alpha(0.18))),
-        false => shown,
-    };
-    let shown = if tick == Tick::None {
-        shown.opacity(0.55)
-    } else {
-        shown
-    };
     Some(finger(shown, tokens))
-}
-
-fn ticked(tokens: &Tokens, tick: Tick) -> El {
-    let drawing = match tick {
-        Tick::All => Some(&CHECK),
-        Tick::Some => Some(&DASH),
-        Tick::None => None,
-    };
-    let (fill, edge) = match drawing {
-        Some(_) => (tokens.accent, tokens.accent),
-        None => (NONE, LINE_TREE.of(tokens)),
-    };
-    row()
-        .size(13.0, 13.0)
-        .center()
-        .radius(RADIUS_BADGE.of(tokens))
-        .fill(colour(fill))
-        .border(1.0, colour(edge))
-        .children(drawing.map(|drawing| glyph(drawing, 9.0, ON_ACCENT.of(tokens))))
-}
-
-fn file_words(tokens: &Tokens, file: &SearchFile) -> El {
-    let name = text(file.path.as_str())
-        .font(CODE_LINE)
-        .color(colour(tokens.fg));
-    let unsaved = file.unsaved.then(|| {
-        text("its unsaved text")
-            .font(META)
-            .color(colour(tokens.faint))
-    });
-    row()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(8.0)
-        .center_y()
-        .child(name.truncate().min_w(0.0).shrink())
-        .children(unsaved)
-}
-
-fn hit_words(tokens: &Tokens, hit: &SearchHit, kept: bool) -> El {
-    let pieces = hit.pieces();
-    let part = |before: bool, after: bool| {
-        let (mut words, mut spans, mut struck) = (String::new(), Vec::new(), Vec::new());
-        for piece in &pieces {
-            let from = words.len();
-            let (said, ink) = match piece {
-                Piece::Plain(said) => (*said, None),
-                Piece::Match(said) if before => (*said, Some(tokens.bad)),
-                Piece::Put(said) if after => (*said, Some(tokens.ok)),
-                Piece::Match(_) | Piece::Put(_) => continue,
-            };
-            words.push_str(&said.replace('\n', "⏎"));
-            let Some(ink) = ink.filter(|_| kept) else {
-                continue;
-            };
-            let span = Span::new(from, words.len());
-            spans.push(span.bg(colour(ink.alpha(MARK)), 2.0).color(colour(ink)));
-            if matches!(piece, Piece::Match(_)) && after {
-                struck.push((from, words.len(), Some(colour(ink))));
-            }
-        }
-        rich(words, spans)
-            .strikes(struck)
-            .font(CODE_LINE)
-            .color(colour(tokens.fg))
-            .truncate_fade_width(0.0)
-    };
-    // A finger's screen has no room for both beside each other.
-    let words = match (kept, touch(tokens)) {
-        (false, _) => vec![part(true, false)],
-        (true, false) => vec![part(true, true)],
-        (true, true) => vec![
-            part(true, false).color(colour(tokens.faint)),
-            part(false, true),
-        ],
-    };
-    let cut = hit.cut.as_deref();
-    let cut = cut.map(|cut| {
-        text(cut)
-            .font(META)
-            .color(colour(tokens.faint))
-            .truncate()
-            .min_w(0.0)
-    });
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .py(2.0)
-        .children(words)
-        .children(cut)
 }

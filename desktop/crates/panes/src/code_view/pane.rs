@@ -9,7 +9,7 @@ use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, OPEN_FILE, Route, Run, Target};
-use yd_core::command::tools::lsp::REFERENCES;
+use yd_core::command::tools::lsp::{REFERENCES, RESTART};
 use yd_core::feed::{FILES, FeedEvent, FeedStatus, OPEN_FILES, SourceCmd, Table};
 use yd_core::ids::{PaneId, RowId, TabId};
 use yd_core::kind::Kind;
@@ -57,6 +57,15 @@ pub const DEF: PaneDef = PaneDef {
         help::COMMANDS[5],
         help::COMMANDS[6],
         help::COMMANDS[7],
+        help::COMMANDS[8],
+        Command {
+            id: RESTART,
+            title: "Restart Language Servers",
+            key: None,
+            menu: None,
+            kinds: &[],
+            route: Route::Wire,
+        },
         Command {
             id: OPEN_FILE,
             title: "Open in Code Viewer",

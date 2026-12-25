@@ -379,6 +379,25 @@ impl Phone {
         Ok(())
     }
 
+    /// Scrolls to a language help key of the row over the keyboard, and presses it.
+    fn help_key(&mut self, part: &str) -> Check {
+        let shown = self.runtime.elements();
+        let mut rows = shown.iter().filter_map(|e| e.key.as_deref());
+        let row = rows.find(|key| key.ends_with(".keys")).ok_or("no keys")?;
+        let (row, key) = (row.to_owned(), format!("{row}.{part}"));
+        self.runtime
+            .update(move |_, tx| tx.scroll_center_in(row, key));
+        self.settle();
+        self.press(&format!(".keys.{part}"))
+    }
+
+    /// Half a second of frames: a thing that has just come up takes a press once it is drawn.
+    fn settle(&mut self) {
+        for _ in 0..30 {
+            self.frame();
+        }
+    }
+
     fn typed(&mut self, field: &str, words: &str) -> Check {
         self.press(field)?;
         self.runtime.key(KeyEvent::from(Key::Text(words.into())));
@@ -682,19 +701,28 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     Ok(())
 }
 
-/// Dies with a phone that has no language help over the relay, puts a completion in the wrong place
-/// after a letter of two bytes, or never offers one above its keyboard.
+/// Dies with a phone that puts a completion in the wrong place after a letter of two bytes, or whose
+/// keys for the outline, a rename and a definition do nothing.
 #[test]
 #[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
-fn a_completion_is_taken_from_the_row_above_the_phones_keyboard() -> Check {
+fn language_help_is_in_reach_above_the_phones_keyboard() -> Check {
     let fake = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../crates/lsp/tests/fixtures/fake/"
     );
     let script = std::env::temp_dir().join(format!("yp-lsp-{}.json", std::process::id()));
     let says = r#"{"initialize": [{"result": {"capabilities": {"textDocumentSync": 1,
-        "completionProvider": {"triggerCharacters": ["."]}}}}],
-        "textDocument/completion": [{"result": [{"label": "último"}, {"label": "take"}]}]}"#;
+        "completionProvider": {"triggerCharacters": ["."]}, "documentSymbolProvider": true,
+        "renameProvider": true, "definitionProvider": true}}}],
+        "textDocument/completion": [{"result": [{"label": "último"}, {"label": "take"}]}],
+        "textDocument/documentSymbol": [{"result": [{"name": "日本", "kind": 12,
+            "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 5}},
+            "selectionRange": {"start": {"line": 1, "character": 3},
+                "end": {"line": 1, "character": 5}}}]}],
+        "textDocument/rename": [{"result": {"changes": {"$ROOT/limit.rs": [{"newText": "né",
+            "range": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 5}}}]}}}],
+        "textDocument/definition": [{"result": [{"uri": "$ROOT/limit.rs",
+            "range": {"start": {"line": 0, "character": 2}, "end": {"line": 0, "character": 8}}}]}]}"#;
     std::fs::write(&script, says)?;
     let servers = format!(
         r#"{{"servers": [{{"name": "fake", "language": "Rust", "id": "rust", "extensions": ["rs"],
@@ -732,6 +760,30 @@ fn a_completion_is_taken_from_the_row_above_the_phones_keyboard() -> Check {
         draft(model).is_some_and(|draft| !draft.dirty())
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, "é.último\n// 日本\n");
+
+    let caret = |win: &Win| {
+        let edit = win.edits.values().find(|edit| edit.text.contains("último"));
+        edit.map(|edit| edit.focus)
+    };
+    phone.help_key("outline")?;
+    phone.until("the outline comes", |_, model| {
+        help(model).is_some_and(|help| help.finding().is_some())
+    })?;
+    phone.settle();
+    phone.press(".found.0")?;
+    let symbol = "é.último\n// ".len();
+    phone.until("the symbol is gone to", |win, _| caret(win) == Some(symbol))?;
+    phone.help_key("rename")?;
+    phone.settle();
+    phone.typed(".help.field", "né")?;
+    phone.press(".help.rename")?;
+    phone.until("the name is changed", |_, model| {
+        draft(model).is_some_and(|draft| draft.text == "é.último\n// né\n")
+    })?;
+    phone.help_key("define")?;
+    phone.until("the definition is gone to", |win, _| {
+        caret(win) == Some("é.".len())
+    })?;
     std::fs::remove_file(&script)?;
     Ok(())
 }

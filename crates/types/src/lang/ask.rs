@@ -1,0 +1,76 @@
+//! What a question to a language server is called, and what its answer leaves unsaid.
+
+use super::{Ask, Found};
+
+impl Ask {
+    pub(super) fn operation(&self) -> &'static str {
+        match self {
+            Self::Problems => "diagnostics",
+            Self::Complete(_) => "completion",
+            Self::Rest(_) | Self::Fix(_) => "resolve",
+            Self::Signature(_) => "signature",
+            Self::Hints => "hints",
+            Self::Hover | Self::Point => "hover",
+            Self::Definition => "definition",
+            Self::References => "references",
+            Self::Rename(_) => "rename",
+            Self::Fixes => "codeActions",
+            Self::Format(_) => "format",
+            Self::Outline => "outline",
+            Self::Symbols(_) => "symbols",
+            Self::Trust(_) => "trust",
+            Self::Restart => "restart",
+        }
+    }
+
+    /// Whether a person waits for it; the rest is asked as they type and look.
+    pub(super) fn by_hand(&self) -> bool {
+        !matches!(
+            self,
+            Self::Problems
+                | Self::Complete(_)
+                | Self::Rest(..)
+                | Self::Signature(_)
+                | Self::Hints
+                | Self::Point
+        )
+    }
+
+    /// What an empty answer means.
+    pub(super) fn none(&self) -> &'static str {
+        match self {
+            Self::Hover => "Nothing is known about this.",
+            Self::Definition => "No definition found.",
+            Self::References => "No references found.",
+            Self::Rename(_) => "This cannot be renamed.",
+            Self::Fixes | Self::Fix(_) => "No quick fix here.",
+            Self::Format(_) => "Already formatted.",
+            Self::Outline | Self::Symbols(_) => "No symbols found.",
+            Self::Problems => "No problems in this file.",
+            _ => "",
+        }
+    }
+}
+
+impl Found {
+    /// What the host or an app that draws `most` rows leaves out of the list, in words.
+    pub fn cut(&self, most: usize) -> Option<String> {
+        let kept = self.items.len().min(most);
+        let all = self
+            .total
+            .or_else(|| u64::try_from(self.items.len()).ok())?;
+        if u64::try_from(kept).ok()? >= all {
+            return None;
+        }
+        let (what, rest) = match self.ask {
+            Ask::Symbols(_) => ("symbols", "type more of the name for the others"),
+            Ask::Outline => ("symbols", "Go to Symbol finds the others by name"),
+            Ask::References => ("references", "Search finds the others as text"),
+            Ask::Problems => ("problems", "the others come as these are fixed"),
+            _ => ("places", "Search finds the others as text"),
+        };
+        Some(format!(
+            "[…] {kept} of {all} {what} shown (limit {kept}); {rest}"
+        ))
+    }
+}

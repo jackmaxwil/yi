@@ -2,18 +2,24 @@
 
 use std::rc::Rc;
 
-use rune::{Align, Color, Cursor, El, Shadow, Side, TextStyle, Tx, col, el, row, spacer, text};
+use rune::{
+    Align, Color, Cursor, El, ScrollSpec, Shadow, Side, TextStyle, Tx, col, el, row, spacer, text,
+};
 use rune_kit::{Markdown, MarkdownStyle};
 use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 
 use crate::kit::status::badge;
 use crate::theme::look::{CODE, LABEL, META, colour};
-use crate::theme::scale::{CARD, LINE_SOFT, RADIUS_CARD, RING_CARD, SHADOW_MENU};
+use crate::theme::scale::{LINE_SOFT, POPOVER, RADIUS_CARD, RING_CARD, SHADOW_MENU};
 use crate::win::Win;
 
 /// The card is 266 wide (record 6.4.2).
 pub const WIDTH: f32 = 266.0;
+/// The words of a card higher than this scroll, over links that stay.
+const HIGH: f32 = 200.0;
+/// How far words that go on past an edge fade out at it.
+pub const FADE: f32 = 18.0;
 const PROSE: TextStyle = LABEL.lh(14.7);
 const SIGNATURE: TextStyle = LABEL.lh(15.0).family(CODE);
 
@@ -104,22 +110,30 @@ pub fn card(tokens: &Tokens, key: &str, card: &Card<'_>) -> El {
                     .map(|origin| text(origin).font(META).color(colour(tokens.faint))),
             )
     });
+    let words = col().w_full().gap(4.0).children(problem).children(said);
+    let words = col()
+        .w_full()
+        .max_h(HIGH)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .scroll_edge_fade(FADE)
+        .child(words);
     sheet(tokens)
         .key(key)
         .w(WIDTH)
         .px(8.0)
         .py(6.0)
         .gap(4.0)
-        .children(problem)
-        .children(said)
+        .child(words)
         .children(links)
 }
 
-/// What a card over the code stands on.
+/// What a card over the code stands on. The code under it must not show through.
 pub fn sheet(tokens: &Tokens) -> El {
     col()
         .radius(RADIUS_CARD.of(tokens))
-        .fill(colour(CARD.of(tokens)))
+        .fill(colour(POPOVER.of(tokens)))
         .box_shadow(Shadow {
             spread: 1.0,
             color: colour(RING_CARD.of(tokens)),

@@ -439,3 +439,195 @@ fn a_fix_that_reaches_another_file_is_seen_first() -> Result<(), Box<dyn Error>>
     assert!(help.change().is_some());
     Ok(())
 }
+
+/// A help over `text`, which starts with `a.f`, and the list the `f` opened.
+fn offered(text: &str) -> Result<Help, String> {
+    let mut help = open(&text.replacen('f', "", 1))?;
+    help.typed(text, 3, 10);
+    let one = asked(&help.next("s", 10), "completion")?;
+    let list = vec![completion("first", span(1, 3, 4), "1:0")];
+    help.answered(ticket(&one), ready(&one, list), 10);
+    Ok(help)
+}
+
+/// Dies with a completion that eats what a second caret or another app wrote below it: its end was
+/// counted from the end of the text.
+#[test]
+fn a_completion_replaces_its_word_and_nothing_written_elsewhere() -> Result<(), Box<dyn Error>> {
+    // The text the list was about, the text and caret when it is taken, and what that gives.
+    let cases = [
+        ("a.f\nb.\n", ("a.fi\nb.i\n", 4), "a.first\nb.i\n"),
+        (
+            "a.f\nkeep\n",
+            ("a.f\nkeep and more\n", 3),
+            "a.first\nkeep and more\n",
+        ),
+        (
+            "a.f\nkeep and more\n",
+            ("a.f\nkeep\n", 3),
+            "a.first\nkeep\n",
+        ),
+        ("a.f\nkeep\n", ("é\na.f\nkeep\n", 6), "é\na.first\nkeep\n"),
+    ];
+    for (over, (now, caret), taken) in cases {
+        let mut help = offered(over)?;
+        help.typed(now, caret, 30);
+        help.choose(false, 40);
+        let took = help.accept(50).map(|(text, _)| text);
+        assert_eq!(took.as_deref(), Some(taken), "{now:?}");
+    }
+    Ok(())
+}
+
+/// Dies with a quick fix written to the place its words had before the person typed on.
+#[test]
+fn a_list_of_fixes_closes_when_the_text_moves() -> Result<(), Box<dyn Error>> {
+    let mut help = open("let x = val;\n")?;
+    help.ask(Ask::Fixes, 8, 10);
+    let one = asked(&help.next("s", 10), "codeActions")?;
+    let fix = LspItem {
+        edits: vec![edit(span(1, 9, 12), "vol")],
+        ..item("rename to vol", span(1, 9, 12))
+    };
+    help.answered(ticket(&one), ready(&one, vec![fix]), 20);
+    assert!(help.finding().is_some());
+    help.typed("// hello\nlet x = val;\n", 9, 30);
+    assert_eq!(help.finding(), None);
+    Ok(())
+}
+
+/// Dies with an import left in a file whose completion was undone before the import came.
+#[test]
+fn an_import_of_an_undone_completion_never_lands() -> Result<(), Box<dyn Error>> {
+    for (after, caret, lands) in [("pr\n", 2, false), ("print(\n", 6, true)] {
+        let mut help = open("p\n")?;
+        help.typed("pr\n", 2, 10);
+        let one = asked(&help.next("s", 10), "completion")?;
+        let list = vec![completion("print", span(1, 1, 3), "1:0")];
+        help.answered(ticket(&one), ready(&one, list), 20);
+        help.choose(false, 30);
+        let rest = asked(&help.next("s", 30), "resolve")?;
+        assert_eq!(help.accept(40), Some(("print\n".to_owned(), 5)));
+        help.typed(after, caret, 50);
+        let mut more = completion("print", span(1, 1, 3), "1:0");
+        more.edits.push(edit(span(1, 1, 1), "import print\n"));
+        help.answered(ticket(&rest), ready(&rest, vec![more]), 60);
+        assert_eq!(help.late(70).is_some(), lands, "{after:?}");
+    }
+    Ok(())
+}
+
+/// Dies with a call's parameters over a word that is not in the call.
+#[test]
+fn a_calls_parameters_go_when_the_caret_leaves_the_call() -> Result<(), Box<dyn Error>> {
+    // Where the caret goes, and whether that is still in the call.
+    let text = "g(f(1, x), 2)\nother\n";
+    for (caret, within) in [(8, true), (4, true), (9, false), (1, false), (16, false)] {
+        for early in [true, false] {
+            let mut help = open("g(f(1 x), 2)\nother\n")?;
+            help.typed(text, 6, 10);
+            let one = asked(&help.next("s", 10), "signature")?;
+            let said = ready(&one, vec![item("f(a, b)", span(1, 1, 2))]);
+            if early {
+                help.answered(ticket(&one), said.clone(), 20);
+                assert!(help.signature().is_some());
+            }
+            help.typed(text, caret, 30);
+            help.answered(ticket(&one), said, 40);
+            assert_eq!(help.signature().is_some(), within, "{caret}, early {early}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with "starting" shown for ever: after a while it is said how long, and what to do.
+#[test]
+fn a_server_that_goes_on_starting_is_called_slow_and_asked_less() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("x\n", 0);
+    let (mut asks, mut last) = (0, None);
+    for now in (0..600_000).step_by(100) {
+        for (_, one) in help.next("s", now) {
+            asks += 1;
+            let said = AcpLspResult {
+                state: "starting".to_owned(),
+                note: Some("fake is starting".to_owned()),
+                ..ready(&one, Vec::new())
+            };
+            help.answered(ticket(&one), said, now);
+            last = Some(one);
+        }
+        if now == 29_000 {
+            assert_eq!(help.note(), Some("fake is starting"));
+        }
+    }
+    assert!(asks < 100, "{asks} questions in ten minutes");
+    let slow = "no answer for 59[0-9] s. Restart Language Servers starts it again.";
+    let note = help.note().unwrap_or_default();
+    let (head, tail) = slow.split_once("9[0-9]").ok_or("a pattern")?;
+    assert!(
+        note.starts_with(&format!("fake is starting: {head}")) && note.ends_with(tail),
+        "{note}"
+    );
+    // It is still listened to.
+    let one = last.ok_or("never asked")?;
+    help.told(None, 600_000);
+    let one = asked(&help.next("s", 600_000), "diagnostics").unwrap_or(one);
+    help.answered(ticket(&one), ready(&one, Vec::new()), 600_000);
+    assert_eq!((help.state(), help.note()), ("ready", None));
+    Ok(())
+}
+
+/// Dies with all help off because one kind of question has no answer: gopls 0.19 and its problems.
+#[test]
+fn one_question_without_an_answer_leaves_the_rest_working() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.go", "app");
+    help.look("f\n", 0);
+    help.ask(Ask::Hints, 0, 0);
+    let sent = help.next("s", 0);
+    let failed = |one: &AcpLspParams| AcpLspResult {
+        state: "unanswered".to_owned(),
+        note: Some("gopls: no reading of it".to_owned()),
+        ..ready(one, Vec::new())
+    };
+    let problems = asked(&sent, "diagnostics")?;
+    help.answered(ticket(&problems), failed(&problems), 10);
+    assert!(help.ready());
+    assert_eq!(help.note(), Some("gopls: no reading of it"));
+    // What is asked in passing is not a person's news.
+    let hints = asked(&help.next("s", 10), "hints")?;
+    let quiet = AcpLspResult {
+        note: Some("no hints".to_owned()),
+        ..failed(&hints)
+    };
+    help.answered(ticket(&hints), quiet, 20);
+    assert_eq!(help.note(), Some("gopls: no reading of it"));
+    help.typed("f.\n", 2, 30);
+    asked(&help.next("s", 30), "completion")?;
+    Ok(())
+}
+
+/// Dies with an app that has no room beside its lines showing no list of the problems, or one that
+/// names their places in a text that is gone.
+#[test]
+fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("x é y\n", 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    let mut said = ready(&one, vec![item("no y", span(1, 5, 6))]);
+    said.total = Some(1200);
+    help.answered(ticket(&one), said, 0);
+    help.typed("// a\nx é y\n", 5, 10);
+    help.ask(Ask::Problems, 0, 0);
+    let found = help.found().ok_or("no list")?;
+    assert_eq!((&found.ask, found.total), (&Ask::Problems, Some(1200)));
+    let places: Vec<_> = found.items.iter().map(|item| item.at).collect();
+    assert_eq!(places, [Some(span(2, 5, 6))]);
+    let mut clean = open("x\n")?;
+    clean.ask(Ask::Problems, 0, 0);
+    assert_eq!(
+        (clean.finding(), clean.note()),
+        (None, Some("No problems in this file."))
+    );
+    Ok(())
+}

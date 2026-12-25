@@ -146,6 +146,8 @@ Every row is a `Show` or an existing grid message. Nothing here needs a new idea
 | Click a thing (chat, Environment, Files) | Preview tab in its place | ✓ a file in Files (`preview_file`, the `preview` cell of the open-files table); ✚ the rest, with Show |
 | Double-click | Keeps the tab | ✓ a file's row in Files; a press on the preview tab while it shows keeps it too |
 | ⌘-click | Opens beside, as a split | ✓ a file, wherever one is pressed: a code pane about it right of the viewer (`GridMsg::Beside`); ✚ other things |
+| ⌘-click on a name in the text typed into | Goes to where it is defined | ✓ `code_view::help::press` |
+| ⌥-click in the text typed into | Adds a caret there; it was ⌘-click until a name could be followed. With more than one caret no completion is offered | ✓ Rune's `MultiCaretClick::Alt`, `code_view::help::look` |
 | ⌥⌘-click | Opens in its own window | ✓ a file: the same pane, shown as a tab and then `Leave`; ✚ other things |
 | Space on the thing under the pointer | Peek: a card over the window, no pane; in a list, with the pointer on none, the row the arrow keys stand on | ✓ `overlay::peek`, the command `thing.peek` |
 | Drag a thing onto a pane's edge or middle | Places it there. As built: a file dragged out of the Files pane; its name goes with the pointer and the place it would land is marked, as for a carried pane | ✓ `grid_view::carried`, `GridMsg::Put`, `Windows::zone_for` |

@@ -16,6 +16,7 @@ pub mod lsp {
     pub const QUICK_FIX: CommandId = CommandId("lsp.quick-fix");
     pub const OUTLINE: CommandId = CommandId("lsp.outline");
     pub const SYMBOLS: CommandId = CommandId("lsp.symbols");
+    pub const PROBLEMS: CommandId = CommandId("lsp.problems");
     pub const FORMAT: CommandId = CommandId("lsp.format");
     pub const RESTART: CommandId = CommandId("lsp.restart");
 }

@@ -137,14 +137,17 @@ fn code_items(asks: bool, cmd: bool) -> Vec<Item> {
         ("Keep this folder's code off", Code::Trust(false)),
     ];
     let help = [
+        ("Show completions", Code::Complete),
         ("Show what it is", Code::Explain),
         ("Go to definition", Code::Definition),
         ("Find references", Code::References),
         ("Rename…", Code::Rename),
         ("Quick fix…", Code::Fixes),
+        ("Problems", Code::Problems),
         ("Outline", Code::Outline),
         ("Go to symbol…", Code::Symbols),
         ("Format", Code::Format),
+        ("Restart language servers", Code::Restart),
     ];
     let trust = trust.into_iter().filter(|_| asks);
     trust.chain(help).map(act).collect()

@@ -96,7 +96,7 @@ fn seen<'a>(screens: &'a [Vec<String>], what: &str) -> Option<(usize, &'a Vec<St
 }
 
 /// Dies with Enter taken from the text before a completion is chosen, with the list over the line
-/// being typed, or with Escape closing nothing.
+/// being typed, with Escape closing nothing, or with Tab taking the keys out of the text.
 #[test]
 fn enter_is_the_texts_until_a_completion_is_chosen() -> TestResult {
     let screens = play(
@@ -111,6 +111,10 @@ fn enter_is_the_texts_until_a_completion_is_chosen() -> TestResult {
          wait-frame 8000 !second\n\
          wait-frame 8000 4 }\n\
          key backspace\nkey backspace\ntype .\n\
+         wait-frame 8000 3 · ↓ chooses, then ↵\n\
+         key tab\ntype 7\n\
+         wait-frame 8000 val.   7\n\
+         key ctrl-backspace\nkey backspace\ntype .\n\
          wait-frame 8000 3 · ↓ chooses, then ↵\n\
          key down\nkey down\n\
          wait-frame 8000 2 of 3\n\
