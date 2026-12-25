@@ -200,9 +200,6 @@ pub fn review_parts(
     theme: &Theme,
 ) -> Review {
     use crate::model::ReviewScope;
-    if let (ReviewScope::Uncommitted, Some(diff)) = (scope, diff) {
-        return crate::commit::review(diff, note, width, theme);
-    }
     let unbased = scope == ReviewScope::Branch && diff.is_none_or(|diff| diff.branch.is_none());
     let scope = if unbased { ReviewScope::Session } else { scope };
     let patches: Vec<(String, String)> =
@@ -499,6 +496,17 @@ pub(crate) fn windowed(
     visible: usize,
 ) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
     let total = all.len();
+    let top = window(total, from_bottom, visible);
+    let rows = all.get(top..total.min(top.saturating_add(visible)));
+    let extent = (total > visible).then_some((total, top));
+    (
+        rows.map(<[Line<'static>]>::to_vec).unwrap_or_default(),
+        extent,
+    )
+}
+
+/// The first of the `visible` rows in view among `total`, `from_bottom` kept within them.
+pub(crate) fn window(total: usize, from_bottom: &mut usize, visible: usize) -> usize {
     let highest = total.saturating_sub(visible);
     // Scrolling past the top would bank rows a later scroll down must first spend.
     match down_from_top(*from_bottom) {
@@ -506,13 +514,7 @@ pub(crate) fn windowed(
         Some(down) => *from_bottom = highest.saturating_sub(down),
         None => *from_bottom = (*from_bottom).min(highest),
     }
-    let top = highest.saturating_sub((*from_bottom).min(highest));
-    let rows = all.get(top..total.min(top.saturating_add(visible)));
-    let extent = (total > visible).then_some((total, top));
-    (
-        rows.map(<[Line<'static>]>::to_vec).unwrap_or_default(),
-        extent,
-    )
+    highest.saturating_sub((*from_bottom).min(highest))
 }
 
 const CODE_ROWS: usize = 24;

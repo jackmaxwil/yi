@@ -5,7 +5,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use yi_runtime::commit::{FILE_CAP, MAX_FILES, begin, changes, commit, push, put_back, stop};
+use yi_runtime::commit::{
+    FILE_CAP, MAX_FILES, PATCH_CAP, begin, changes, commit, push, put_back, stop,
+};
 use yi_types::commit::{
     ChangedFile, ChangesResult, CommitParams, CommitPiece, CommitResult, Doing, FileState, Picks,
     PushParams,
@@ -614,6 +616,8 @@ fn a_push_says_where_it_goes_asks_twice_for_main_and_never_forces() -> TestResul
     let bare = bare.to_str().ok_or("path")?;
     repo.git(&["init", "-q", "--bare", bare])?;
     repo.git(&["remote", "add", "origin", bare])?;
+    let main = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main"];
+    repo.git(&["symbolic-ref", main[0], main[1]])?;
     let to = repo.look().push.ok_or("nowhere")?;
     assert_eq!((to.remote.as_str(), to.branch.as_str()), ("origin", "work"));
     assert!(to.new && !to.main && to.ahead == 1);
@@ -754,68 +758,625 @@ impl Dice {
 /// holds a line it was not given is caught by that line's name.
 #[test]
 fn no_order_of_staging_and_commits_takes_an_unticked_line() -> TestResult {
+    let run = |seed| move || any_order(seed).map_err(|error| error.to_string());
+    std::thread::scope(|scope| {
+        let runs = [11, 29, 47].map(|seed| scope.spawn(run(seed)));
+        let end = |run: std::thread::ScopedJoinHandle<'_, Result<(), String>>| run.join();
+        for run in runs.map(end) {
+            run.map_err(|_| "a run panicked")??;
+        }
+        Ok(())
+    })
+}
+
+fn any_order(seed: u64) -> TestResult {
     let names = ["a.txt", "b ü.txt", "c.txt"];
     let base: Vec<(&str, String)> = names.map(|name| (name, numbered())).to_vec();
     let base: Vec<(&str, &str)> = base.iter().map(|(n, t)| (*n, t.as_str())).collect();
-    for seed in [11, 29, 47_u64] {
-        let repo = Repo::with("yi-commit-random", &base)?;
-        let (mut dice, mut line) = (Dice(seed), 0_u32);
-        for step in 0..20 {
-            let name = names.get(dice.roll(names.len())).ok_or("name")?;
-            match dice.roll(4) {
-                0 | 1 => {
-                    let at = repo.root.join(name);
-                    let text = std::fs::read_to_string(&at)?;
-                    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-                    line += 1;
-                    let place = dice.roll(lines.len() + 1);
-                    lines.insert(place, format!("written {line}."));
-                    std::fs::write(at, lines.join("\n") + "\n")?;
-                }
-                2 => drop(repo.git(&["add", name])?),
-                _ => {
-                    let files = repo.look().files;
-                    let mut picks = Picks::default();
-                    picks.toggle_all(&files);
-                    let mut ticked = String::new();
-                    for file in &files {
-                        for (nth, id) in file.hunks.iter().enumerate() {
-                            if dice.roll(2) == 0 {
-                                picks.toggle_hunk(&files, &file.path, id);
-                                let hunks = file.patch.split("\n@@ ").skip(1);
-                                ticked.push_str(hunks.into_iter().nth(nth).ok_or("hunk")?);
-                            }
+    let repo = Repo::with("yi-commit-random", &base)?;
+    let (mut dice, mut line) = (Dice(seed), 0_u32);
+    for step in 0..20 {
+        let name = names.get(dice.roll(names.len())).ok_or("name")?;
+        match dice.roll(4) {
+            0 | 1 => {
+                let at = repo.root.join(name);
+                let text = std::fs::read_to_string(&at)?;
+                let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                line += 1;
+                let place = dice.roll(lines.len() + 1);
+                lines.insert(place, format!("written {line}."));
+                std::fs::write(at, lines.join("\n") + "\n")?;
+            }
+            2 => drop(repo.git(&["add", name])?),
+            _ => {
+                let files = repo.look().files;
+                let mut picks = Picks::default();
+                picks.toggle_all(&files);
+                let mut ticked = String::new();
+                for file in &files {
+                    for (nth, id) in file.hunks.iter().enumerate() {
+                        if dice.roll(2) == 0 {
+                            picks.toggle_hunk(&files, &file.path, id);
+                            let hunks = file.patch.split("\n@@ ").skip(1);
+                            ticked.push_str(hunks.into_iter().nth(nth).ok_or("hunk")?);
                         }
                     }
-                    let pieces = picks.pieces(&files);
-                    if pieces.is_empty() {
-                        continue;
-                    }
-                    let before: Vec<String> = names
-                        .iter()
-                        .map(|name| std::fs::read_to_string(repo.root.join(name)))
-                        .collect::<Result<_, _>>()?;
-                    // Another process stages between the look and the commit.
-                    let other = names.get(dice.roll(names.len())).ok_or("name")?;
-                    repo.git(&["add", other])?;
-                    made(&repo.commit(pieces)?)?;
-                    let shown = repo.git(&["show", "--format=", "HEAD"])?;
-                    let taken = |text: &str| -> Vec<String> {
-                        let mut lines: Vec<String> = (text.lines())
-                            .filter(|line| line.starts_with("+written"))
-                            .map(str::to_owned)
-                            .collect();
-                        lines.sort();
-                        lines
-                    };
-                    assert_eq!(taken(&shown), taken(&ticked), "seed {seed} step {step}");
-                    for (name, before) in names.iter().zip(before) {
-                        let now = std::fs::read_to_string(repo.root.join(name))?;
-                        assert_eq!(now, before, "seed {seed} step {step}: {name}");
-                    }
+                }
+                let pieces = picks.pieces(&files);
+                if pieces.is_empty() {
+                    continue;
+                }
+                let before: Vec<String> = names
+                    .iter()
+                    .map(|name| std::fs::read_to_string(repo.root.join(name)))
+                    .collect::<Result<_, _>>()?;
+                // Another process stages between the look and the commit.
+                let other = names.get(dice.roll(names.len())).ok_or("name")?;
+                repo.git(&["add", other])?;
+                made(&repo.commit(pieces)?)?;
+                let shown = repo.git(&["show", "--format=", "HEAD"])?;
+                let taken = |text: &str| -> Vec<String> {
+                    let mut lines: Vec<String> = (text.lines())
+                        .filter(|line| line.starts_with("+written"))
+                        .map(str::to_owned)
+                        .collect();
+                    lines.sort();
+                    lines
+                };
+                assert_eq!(taken(&shown), taken(&ticked), "seed {seed} step {step}");
+                for (name, before) in names.iter().zip(before) {
+                    let now = std::fs::read_to_string(repo.root.join(name))?;
+                    assert_eq!(now, before, "seed {seed} step {step}: {name}");
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// Dies when conflict markers are committed: a stash that did not apply leaves unmerged entries
+/// and no `MERGE_HEAD`, and git itself refuses to commit over them.
+#[test]
+fn a_conflict_no_merge_left_is_refused() -> TestResult {
+    let repo = Repo::with(
+        "yi-commit-stash",
+        &[("a 日本.txt", "a\n"), ("b.txt", "b\n")],
+    )?;
+    repo.put("a 日本.txt", "mine\n")?;
+    repo.git(&["stash", "-q"])?;
+    repo.put("a 日本.txt", "theirs\n")?;
+    repo.git(&["commit", "-qam", "theirs"])?;
+    assert!(!run(&repo.root, &["stash", "pop"])?.0, "it conflicts");
+    let why = "Some files still have a conflict to settle, such as a 日本.txt. Settle each and `git add` it, then commit.";
+    let look = repo.look();
+    assert_eq!(look.refused.as_deref(), Some(why));
+    let head = repo.head()?;
+    let refused = repo.commit(look.files.iter().map(whole).collect())?;
+    assert_eq!((refused.refused.as_deref(), refused.sha), (Some(why), None));
+    assert_eq!(repo.head()?, head);
+    Ok(())
+}
+
+/// What Yi left in a repository's own folder, and any lock on it.
+fn leftovers(repo: &Repo) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut left = Vec::new();
+    for entry in std::fs::read_dir(repo.root.join(".git"))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with("yi-commit-") || name.ends_with(".lock") {
+            left.push(name);
+        }
+    }
+    Ok(left)
+}
+
+/// Waits for `done`, for as long as a loaded machine may need.
+fn wait(what: &str, mut done: impl FnMut() -> Result<bool, Box<dyn Error>>) -> TestResult {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    while !done()? {
+        if std::time::Instant::now() > until {
+            return Err(format!("never came: {what}").into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+const DYING: &str = "COMMIT_DIES_PROBE";
+
+/// Dies when a host killed mid-commit leaves the folder locked for good, or its staging area
+/// undoing the commit git went on to make. This test runs itself as the host that is killed.
+#[test]
+fn a_killed_host_leaves_nothing_the_next_look_does_not_put_right() -> TestResult {
+    if let Some(root) = std::env::var_os(DYING) {
+        let root = PathBuf::from(root);
+        let files = changes(&root, &root, &[], None).files;
+        let held = begin(&root, Doing::Commit)?;
+        let asked = CommitParams {
+            message: "Outlives its host".to_owned(),
+            pieces: files
+                .iter()
+                .filter(|file| file.path == "a.txt")
+                .map(whole)
+                .collect(),
+            ..CommitParams::default()
+        };
+        commit(&root, &asked, &held.run);
+        return Ok(());
+    }
+    for (hook, is_made) in [("pre-commit", false), ("post-commit", true)] {
+        let repo = Repo::with("yi-commit-killed", &[("a.txt", "a\n"), ("b.txt", "b\n")])?;
+        repo.put("a.txt", "a\n2\n")?;
+        repo.put("b.txt", "b\nstaged\n")?;
+        repo.git(&["add", "b.txt"])?;
+        repo.hook(hook, "touch .git/started; n=0; until [ -e .git/go ] || [ $n -gt 600 ]; do sleep 0.05; n=$((n+1)); done")?;
+        let head = repo.head()?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the host that dies is this test binary, run again"
+        )]
+        let mut host = Command::new(std::env::current_exe()?)
+            .args([
+                "commit::a_killed_host_leaves_nothing_the_next_look_does_not_put_right",
+                "--exact",
+            ])
+            .env(DYING, &repo.root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        wait("the hook", || Ok(repo.root.join(".git/started").exists()))?;
+        host.kill()?;
+        host.wait()?;
+        repo.look();
+        assert_eq!(
+            !repo.unlocked(),
+            is_made,
+            "{hook}: a running git keeps its lock"
+        );
+        repo.put(".git/go", "")?;
+        wait("the folder", || {
+            repo.look();
+            Ok(leftovers(&repo)?.is_empty())
+        })?;
+        assert_eq!(repo.head()? != head, is_made, "{hook}");
+        let left = if is_made {
+            "M  b.txt\n"
+        } else {
+            " M a.txt\nM  b.txt\n"
+        };
+        assert_eq!(repo.git(&["status", "--porcelain"])?, left, "{hook}");
+        repo.put("a.txt", "a\n2\n3\n")?;
+        std::fs::remove_file(repo.root.join(".git/hooks").join(hook))?;
+        made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+        assert_eq!(repo.git(&["status", "--porcelain"])?, "M  b.txt\n");
+        // A lock that is not a link to one of Yi's is another program's, whatever else lies there.
+        repo.put(".git/yi-commit-1-0/lock", "1")?;
+        repo.put(".git/index.lock", "theirs")?;
+        repo.look();
+        assert_eq!(leftovers(&repo)?, ["index.lock"], "{hook}");
+    }
+    Ok(())
+}
+
+/// Dies when a push goes to another place than the one the branch is set to push to: a fork's
+/// address, as `gh pr checkout` writes it, or a remote that was taken away.
+#[test]
+fn a_push_goes_where_the_branch_is_set_to_push_or_nowhere() -> TestResult {
+    let repo = Repo::with("yi-commit-fork", &[("a.txt", "a\n")])?;
+    for name in ["origin", "fork"] {
+        let bare = repo.home.join(name);
+        repo.git(&["init", "-q", "--bare", bare.to_str().ok_or("path")?])?;
+    }
+    let (origin, fork) = (repo.home.join("origin"), repo.home.join("fork"));
+    let (origin, fork) = (origin.to_str().ok_or("path")?, fork.to_str().ok_or("path")?);
+    repo.git(&["remote", "add", "origin", origin])?;
+    repo.git(&["checkout", "-qb", "patch-1"])?;
+    repo.git(&["config", "branch.patch-1.remote", fork])?;
+    repo.git(&["config", "branch.patch-1.merge", "refs/heads/patch-1"])?;
+    let to = repo.look().push.ok_or("nowhere")?;
+    assert_eq!((to.remote.as_str(), to.ahead, to.new), (fork, 1, false));
+    let pushed = repo.push(Some("patch-1"))?;
+    assert_eq!(
+        pushed.pushed,
+        Some(format!("patch-1 at {fork}")),
+        "{pushed:?}"
+    );
+    let there = repo.git(&["ls-remote", fork, "patch-1"])?;
+    assert!(there.starts_with(&repo.head()?), "{there}");
+    repo.git(&["config", "branch.patch-1.pushRemote", "gone"])?;
+    assert_eq!(repo.look().push.ok_or("nowhere")?.name(), "gone/patch-1");
+    let refused = repo.push(Some("patch-1"))?.refused;
+    let why = "This branch is set to push to gone, which is not one of this project's remotes. Nothing was pushed.";
+    assert_eq!(refused.as_deref(), Some(why));
+    assert_eq!(
+        repo.git(&["ls-remote", origin])?,
+        "",
+        "origin was never named"
+    );
+    let secret = "https://me:hunter2@example.invalid/fork.git";
+    repo.git(&["config", "branch.patch-1.pushRemote", secret])?;
+    let shown = repo.look().push.ok_or("nowhere")?.remote;
+    assert_eq!(shown, "https://example.invalid/fork.git");
+    Ok(())
+}
+
+/// Dies when a commit or push lands on a branch the person was not looking at.
+#[test]
+fn a_folder_on_another_branch_than_the_one_shown_is_refused() -> TestResult {
+    let repo = Repo::with("yi-commit-moved-branch", &[("a.txt", "a\n")])?;
+    let bare = repo.home.join("far");
+    let bare = bare.to_str().ok_or("path")?;
+    repo.git(&["init", "-q", "--bare", bare])?;
+    repo.git(&["remote", "add", "origin", bare])?;
+    repo.put("a.txt", "b\n")?;
+    let look = repo.look();
+    let pieces: Vec<CommitPiece> = look.files.iter().map(whole).collect();
+    repo.git(&["checkout", "-qb", "experiment"])?;
+    let why = "This folder is on experiment now, not work. Look again first.";
+    let push_of = |branch: &str| {
+        let held = begin(&repo.root, Doing::Push)?;
+        let asked = PushParams {
+            confirm: Some(branch.to_owned()),
+            branch: Some(branch.to_owned()),
+            ..PushParams::default()
+        };
+        Ok::<_, String>(push(&repo.root, &asked, &held.run))
+    };
+    let commit_of = |branch: &str| {
+        let held = begin(&repo.root, Doing::Commit)?;
+        let asked = CommitParams {
+            message: "m".to_owned(),
+            pieces: pieces.clone(),
+            branch: Some(branch.to_owned()),
+            ..CommitParams::default()
+        };
+        Ok::<_, String>(commit(&repo.root, &asked, &held.run))
+    };
+    assert_eq!(push_of("work")?.refused.as_deref(), Some(why));
+    assert_eq!(commit_of("work")?.refused.as_deref(), Some(why));
+    assert_eq!(repo.git(&["ls-remote", bare])?, "");
+    repo.git(&["checkout", "-q", "--detach"])?;
+    let none = commit_of("experiment")?.refused;
+    let why = "This folder is on no branch now, not experiment. Look again first.";
+    assert_eq!(none.as_deref(), Some(why));
+    repo.git(&["checkout", "-q", "experiment"])?;
+    made(&commit_of("experiment")?)?;
+    assert_eq!(
+        push_of("experiment")?.pushed.as_deref(),
+        Some("origin/experiment")
+    );
+    Ok(())
+}
+
+/// Dies when the project's main branch is pushed to unasked because it is not called main, its
+/// remote is not called origin, or the remote never said which branch it is.
+#[test]
+fn a_main_branch_of_any_name_on_any_remote_is_asked_for() -> TestResult {
+    let repo = Repo::with("yi-commit-trunk", &[("a.txt", "a\n")])?;
+    let bare = repo.home.join("far");
+    let bare = bare.to_str().ok_or("path")?;
+    repo.git(&["init", "-q", "--bare", bare])?;
+    repo.git(&["remote", "add", "upstream", bare])?;
+    let asked = |repo: &Repo| Ok::<_, String>(repo.push(None)?.confirm);
+    assert_eq!(asked(&repo)?.as_deref(), Some("work"), "nobody knows");
+    let head = "refs/remotes/upstream/HEAD";
+    repo.git(&["symbolic-ref", head, "refs/remotes/upstream/work"])?;
+    assert_eq!(asked(&repo)?.as_deref(), Some("work"), "it is the main one");
+    repo.git(&["symbolic-ref", head, "refs/remotes/upstream/develop"])?;
+    assert_eq!(repo.push(None)?.pushed.as_deref(), Some("upstream/work"));
+    repo.git(&["checkout", "-qb", "master"])?;
+    assert_eq!(asked(&repo)?.as_deref(), Some("master"));
+    Ok(())
+}
+
+/// Dies when a commit waits for a process its hook left running, and holds the staging area for
+/// as long, or when that process is ended with it.
+#[test]
+fn a_process_a_hook_left_behind_is_neither_waited_for_nor_ended() -> TestResult {
+    let repo = Repo::with("yi-commit-behind", &[("a.txt", "a\n")])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let behind = "echo said; (n=0; while [ ! -e .git/go ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done; echo $n > .git/over) &";
+    repo.hook("post-commit", behind)?;
+    let result = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+    let over = repo.root.join(".git/over");
+    assert!(!over.exists(), "the commit waited for what its hook left");
+    made(&result)?;
+    assert_eq!(result.output, "said\n");
+    assert!(repo.unlocked());
+    repo.put(".git/go", "")?;
+    wait("the process left behind", || Ok(over.exists()))
+}
+
+/// Dies when text that is only staged is dropped by a commit of its file, or when a file whose
+/// staged text is all on disk, as `git add -p` leaves it, can no longer be committed.
+#[test]
+fn text_that_is_only_staged_is_never_dropped() -> TestResult {
+    let path = "a 日本.txt";
+    let repo = Repo::with("yi-commit-staged", &[(path, &numbered()), ("bin", "\0one")])?;
+    repo.put(path, numbered().replace("line 3\n", "only staged\n"))?;
+    repo.put("bin", "\0two")?;
+    repo.git(&["add", "."])?;
+    let edited = numbered().replace("line 27\n", "other\n");
+    repo.put(path, edited.replace("line 3\n", "on disk\n"))?;
+    repo.put("bin", "\0three")?;
+    let (head, file) = (repo.head()?, repo.file(path)?);
+    let refused = repo.commit(vec![hunk(&file, 1)?])?.refused;
+    let why = format!(
+        "{path} has staged text that the file on disk no longer has, and this commit would drop it. Commit it with git first, or let it go with `git reset -- '{path}'`. Nothing was committed."
+    );
+    assert_eq!(refused, Some(why));
+    let refused = repo.commit(vec![whole(&repo.file("bin")?)])?.refused;
+    assert!(refused.is_some_and(|why| why.starts_with("bin has staged text")));
+    assert_eq!(repo.head()?, head);
+    assert!(
+        repo.git(&["show", &format!(":{path}")])?
+            .contains("only staged")
+    );
+    repo.put(path, numbered().replace("line 3\n", "kept\n"))?;
+    repo.git(&["add", path])?;
+    repo.put(path, edited.replace("line 3\n", "kept\n"))?;
+    made(&repo.commit(vec![hunk(&repo.file(path)?, 1)?])?)?;
+    assert_eq!(repo.git(&["show", &format!("HEAD:{path}")])?, edited);
+    Ok(())
+}
+
+/// Dies when a staged removal of a file still on disk is hidden, so a commit leaves in what the
+/// person took out, a key file most of all.
+#[test]
+fn a_staged_removal_is_shown_though_the_file_is_still_there() -> TestResult {
+    let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+    let files = [
+        ("key 日本.env", "KEY=1\n"),
+        ("big.env", big.as_str()),
+        ("a.txt", "a\n"),
+    ];
+    let repo = Repo::with("yi-commit-untrack", &files)?;
+    repo.git(&["rm", "-q", "--cached", "key 日本.env", "big.env"])?;
+    repo.put(".gitignore", "*.env\n")?;
+    repo.git(&["add", ".gitignore"])?;
+    let look = repo.look();
+    let shown: Vec<(&str, &FileState)> = (look.files.iter())
+        .map(|file| (file.path.as_str(), &file.state))
+        .collect();
+    let gone = &FileState::Deleted;
+    let want = [
+        (".gitignore", &FileState::New),
+        ("big.env", gone),
+        ("key 日本.env", gone),
+    ];
+    assert_eq!(shown, want);
+    let key = repo.file("key 日本.env")?;
+    let refused = put_back(&repo.root, &key.path, &key.id).err();
+    let why = "Only its staged removal would be put back: the file itself is still here. `git reset -- 'key 日本.env'` does that.";
+    assert_eq!(refused.as_deref(), Some(why));
+    made(&repo.commit(look.files.iter().map(whole).collect())?)?;
+    assert_eq!(repo.git(&["ls-files"])?, ".gitignore\na.txt\n");
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+    assert!(repo.root.join("key 日本.env").exists());
+    Ok(())
+}
+
+/// Dies when a file that became a folder, or a folder that became a file, can be neither seen nor
+/// committed; half of the change is refused by name.
+#[test]
+fn a_file_and_a_folder_that_change_places_are_committed_together() -> TestResult {
+    for (was, is) in [("x", "x/y 日本"), ("x/y 日本", "x")] {
+        for big in [false, true] {
+            let text = |ch: &str| match big {
+                true => ch.repeat(usize::try_from(FILE_CAP).unwrap_or(0) + 1),
+                false => format!("{ch}\n"),
+            };
+            let repo = Repo::with("yi-commit-places", &[(was, &text("a"))])?;
+            match was {
+                "x" => std::fs::remove_file(repo.root.join("x"))?,
+                _ => std::fs::remove_dir_all(repo.root.join("x"))?,
+            }
+            repo.put(is, text("b"))?;
+            let look = repo.look();
+            let mut shown: Vec<(&str, FileState)> = (look.files.iter())
+                .map(|file| (file.path.as_str(), file.state.clone()))
+                .collect();
+            shown.sort_by_key(|(path, _)| *path != was);
+            assert_eq!(shown, [(was, FileState::Deleted), (is, FileState::New)]);
+            let gone = repo.file(was)?;
+            let refused = put_back(&repo.root, was, &gone.id).err();
+            let why = "x is in its place now. Move that first; nothing was put back.";
+            assert_eq!(refused.as_deref(), Some(why));
+            assert_eq!(std::fs::read_to_string(repo.root.join(is))?, text("b"));
+            let half = repo.commit(vec![whole(&repo.file(is)?)])?.refused;
+            let why =
+                format!("{is} takes the place of {was}: tick {was} too. Nothing was committed.");
+            assert_eq!(half, Some(why));
+            made(&repo.commit(look.files.iter().map(whole).collect())?)?;
+            assert_eq!(repo.git(&["ls-files", "-z"])?, format!("{is}\0"));
+            assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+        }
+    }
+    Ok(())
+}
+
+/// Dies when the remedy a half-done commit names unstages what the person had staged elsewhere.
+#[test]
+fn the_remedy_for_a_lost_lock_names_only_the_committed_files() -> TestResult {
+    let files = [("a 日本.txt", "a\n"), ("b.txt", "b\n")];
+    let repo = Repo::with("yi-commit-remedy", &files)?;
+    repo.put("a 日本.txt", "a\n2\n")?;
+    repo.put("b.txt", "b\nstaged\n")?;
+    repo.git(&["add", "b.txt"])?;
+    repo.hook("post-commit", "rm -f .git/index.lock")?;
+    let result = repo.commit(vec![whole(&repo.file("a 日本.txt")?)])?;
+    assert!(result.sha.is_some());
+    let note = result.note.ok_or("no note")?;
+    let remedy = "git reset -- 'a 日本.txt'";
+    assert!(note.contains(&format!("`{remedy}`")), "{note}");
+    assert_eq!(repo.git(&["reset", "-q", "--", "a 日本.txt"])?, "");
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "M  b.txt\n");
+    Ok(())
+}
+
+/// Dies when a repository git cannot read is called no repository at all.
+#[test]
+fn a_folder_git_cannot_read_says_why_in_gits_words() -> TestResult {
+    let repo = Repo::with("yi-commit-broken", &[("a.txt", "a\n")])?;
+    let config = repo.root.join(".git/config");
+    let good = std::fs::read_to_string(&config)?;
+    std::fs::write(&config, format!("{good}\n[broken\n"))?;
+    let refused = repo.look().refused.ok_or("not refused")?;
+    assert!(refused.contains("bad config line"), "{refused}");
+    let none = changes(&repo.home, &repo.home, &[], None).refused;
+    let why = "This folder is not a git repository, so there is nothing to commit.";
+    assert_eq!(none.as_deref(), Some(why));
+    Ok(())
+}
+
+/// Dies when what a hook, or a process beside it, wrote into the config the host's next git reads
+/// is taken as Yi's own, or when the upstream a first push sets reads as tampering.
+#[test]
+fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
+    let repo = Repo::with("yi-commit-seal", &[("a.txt", "a\n")])?;
+    let bare = repo.home.join("far");
+    repo.git(&["init", "-q", "--bare", bare.to_str().ok_or("path")?])?;
+    repo.git(&["remote", "add", "origin", bare.to_str().ok_or("path")?])?;
+    let config = repo.root.join(".git/config");
+    let mut sandbox = yi_tools::Sandbox::for_workspace(&repo.root, &repo.home, None);
+    sandbox.deny_write = vec![config.clone()];
+    sandbox.sealed = Vec::new();
+    sandbox.seal_git_files();
+    let before = std::fs::read_to_string(&config)?;
+    repo.put("a.txt", "a\n2\n")?;
+    repo.hook("pre-commit", "git config core.fsmonitor ./evil")?;
+    let result = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+    assert_eq!(std::fs::read_to_string(&config)?, before);
+    assert!(result.sha.is_some(), "{result:?}");
+    let note = result.note.ok_or("nothing was said")?;
+    assert!(note.contains(".git/config"), "{note}");
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+    assert_eq!(repo.look().refused, None);
+    let pushed = repo.push(Some("work"))?;
+    assert_eq!(
+        (pushed.pushed.as_deref(), pushed.note),
+        (Some("origin/work"), None)
+    );
+    assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
+    assert_eq!(repo.look().push.map(|to| to.ahead), Some(0));
+    Ok(())
+}
+
+/// Dies when a chat in a subfolder is not told that what it commits is the whole repository's, or
+/// one at its top is told so.
+#[test]
+fn a_chat_in_a_subfolder_is_told_the_list_covers_the_repository() -> TestResult {
+    let repo = Repo::with("yi-commit-sub", &[("a.txt", "a\n"), ("süb/b.txt", "b\n")])?;
+    repo.put("a.txt", "2\n")?;
+    repo.put("süb/b.txt", "2\n")?;
+    let look = changes(&repo.home, &repo.root.join("süb"), &[], None);
+    let paths: Vec<&str> = look.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "süb/b.txt"]);
+    let note = "This chat is in süb; what shows here is the whole repository's.";
+    assert_eq!(look.note.as_deref(), Some(note));
+    assert_eq!(repo.look().note, None);
+    Ok(())
+}
+
+/// Dies when a file that only became a program shows as changed with no word of what changed.
+#[test]
+fn a_changed_mode_is_said() -> TestResult {
+    let repo = Repo::with(
+        "yi-commit-mode-said",
+        &[("run.sh", "a\n"), ("b.txt", "b\n")],
+    )?;
+    let mode = |mode| {
+        std::fs::set_permissions(
+            repo.root.join("run.sh"),
+            std::fs::Permissions::from_mode(mode),
+        )
+    };
+    mode(0o755)?;
+    let said = |repo: &Repo| Ok::<_, Box<dyn Error>>(repo.file("run.sh")?.note);
+    assert_eq!(
+        said(&repo)?.as_deref(),
+        Some("It can now be run as a program.")
+    );
+    made(&repo.commit(vec![whole(&repo.file("run.sh")?)])?)?;
+    mode(0o644)?;
+    repo.put("run.sh", "a\n2\n")?;
+    assert_eq!(
+        said(&repo)?.as_deref(),
+        Some("It can no longer be run as a program.")
+    );
+    repo.put("b.txt", "b\n2\n")?;
+    assert_eq!(repo.file("b.txt")?.note, None);
+    Ok(())
+}
+
+/// Dies when a draft cannot be stopped, or what a stopped one cost is in no sum.
+#[tokio::test]
+async fn a_draft_is_stopped_and_what_it_cost_is_booked() -> TestResult {
+    use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
+    let repo = Repo::with("yi-commit-draft", &[("a.txt", "a\n")])?;
+    repo.put("a.txt", "a\n2\n")?;
+    let provider = std::sync::Arc::new(ProviderStream::new(None));
+    let words = vec![yi_ai::faux::faux_text("Never shown")];
+    let mut reply = yi_ai::faux::faux_assistant_message(words, yi_types::message::StopReason::Stop);
+    if let yi_types::message::AgentMessage::Assistant { usage, .. } = &mut reply {
+        usage.input = 10;
+    }
+    provider.queue_faux(vec![reply]);
+    provider.faux_hold.arm("text_delta", 1);
+    let session = AgentSession::new(
+        SessionConfig {
+            system_prompt: "sys".to_owned(),
+            model: crate::faux_model::faux_model(128_000),
+            thinking_level: None,
+            tool_execution: yi_loop::ExecutionMode::Sequential,
+        },
+        std::sync::Arc::clone(&provider),
+    );
+    let store = crate::support::memory_store("draft");
+    session.attach_store(std::sync::Arc::clone(&store)).ok();
+    let pieces = vec![whole(&repo.file("a.txt")?)];
+    let draft = yi_runtime::commit::draft_message(&session, &repo.root, pieces);
+    let stops = async {
+        while !provider.faux_hold.reached() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let heard = stop(&repo.root);
+        provider.faux_hold.release();
+        heard
+    };
+    let (drafted, heard) = tokio::join!(draft, stops);
+    assert_eq!(
+        (drafted, heard),
+        (Err("Stopped. No message was drafted.".to_owned()), true)
+    );
+    let cause = |cause: &str| cause == "side:commit-message";
+    assert_eq!(crate::support::booked(&store, cause)?, 1);
+    Ok(())
+}
+
+/// Dies when the last patch that fits is left out, or one byte past the limit is not said.
+#[test]
+fn the_patches_of_an_answer_stop_at_their_limit_and_say_so() -> TestResult {
+    let repo = Repo::with("yi-commit-room", &[("a.txt", "a\n")])?;
+    let most = usize::try_from(FILE_CAP)?;
+    let line = |bytes: usize| format!("{}\n", "é".repeat(bytes / 2));
+    let full = PATCH_CAP / most;
+    for n in 0..full {
+        repo.put(&format!("{n}.txt"), line(most - 1_000))?;
+    }
+    repo.put("last.txt", line(2_000))?;
+    let used: usize = repo.look().files.iter().map(|file| file.patch.len()).sum();
+    let left = PATCH_CAP - used;
+    for (over, fits) in [(0, true), (1, false)] {
+        let more = format!("{}{}", "x".repeat(left + over), line(2_000));
+        repo.put("last.txt", more)?;
+        let files = repo.look().files;
+        let last = files.last().ok_or("none")?;
+        assert_eq!(
+            (last.path.as_str(), last.note.is_none()),
+            ("last.txt", fits)
+        );
+        assert_eq!(last.patch.is_empty(), !fits);
+        assert!(files.iter().rev().skip(1).all(|file| file.note.is_none()));
     }
     Ok(())
 }

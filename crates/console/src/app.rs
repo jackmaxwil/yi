@@ -348,6 +348,9 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.route = None;
+                // Whoever answers now may be a newer Yi than the one that could not commit.
+                let diffs = self.state.diffs.values_mut();
+                diffs.for_each(|diff| diff.commit.older = false);
                 self.state.banner = None;
                 self.park_prompts();
                 self.send_request(

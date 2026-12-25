@@ -2,19 +2,24 @@
 //! of its own, so what anyone has staged is neither read nor moved.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yi_types::commit::{ChangedFile, ChangesResult, CommitPiece, FileState, PushTo};
+use yi_types::commit::{ChangedFile, ChangesResult, CommitPiece, FileState};
 use yi_types::draft::{draft_file, hash};
 
 mod make;
 mod message;
+mod push;
+mod share;
 
-use make::running_in;
-pub use make::{Guard, Run, TOLD_EVERY, begin, commit, push, running, stop};
+pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
+use make::{running_in, sweep};
 pub use message::draft_message;
+pub use push::push;
+use push::{branch, push_to};
 
 /// Files one answer lists; one more is counted in its `[…]` row.
 pub const MAX_FILES: usize = 500;
@@ -24,29 +29,47 @@ pub const FILE_CAP: u64 = 1 << 20;
 pub const PATCH_CAP: usize = 4 << 20;
 
 const SUBMODULE: &str = "160000";
+/// How the folders of [`Scratch`] are named in a repository's own folder.
+const SCRATCH: &str = "yi-commit-";
 
-/// A folder that goes with whoever holds it: an index beside what is fed to git.
-struct Scratch(PathBuf);
+/// A folder that goes with whoever holds it: an index beside what is fed to git. Its file `held`
+/// is locked for as long as its process lives, so one a dead process left is told from this one's.
+struct Scratch {
+    at: PathBuf,
+    _held: std::fs::File,
+}
+
+/// The lock on a scratch folder's `held`, or none while the process that made the folder lives.
+fn hold(at: &Path) -> Option<std::fs::File> {
+    yi_session::try_lock_file(&at.join("held")).ok()?.ok()
+}
 
 impl Scratch {
     fn new(parent: &Path) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let at = parent.join(format!("yi-commit-{}-{n}", std::process::id()));
-        let _left_by_a_dead_process = std::fs::remove_dir_all(&at);
-        yi_session::create_owner_only_dir(&at)
-            .map_err(|error| format!("{}: {error}", at.display()))?;
-        Ok(Self(at))
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let at = parent.join(format!("{SCRATCH}{}-{n}", std::process::id()));
+            if at.exists() {
+                continue;
+            }
+            yi_session::create_owner_only_dir(&at)
+                .map_err(|error| format!("{}: {error}", at.display()))?;
+            // One a look elsewhere took for a dead one's before it was locked is made again.
+            if let Some(held) = hold(&at).filter(|_| at.join("held").exists()) {
+                return Ok(Self { at, _held: held });
+            }
+        }
     }
 
     fn at(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.at.join(name)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _nothing_reads_it = std::fs::remove_dir_all(&self.0);
+        let _nothing_reads_it = std::fs::remove_dir_all(&self.at);
     }
 }
 
@@ -89,11 +112,7 @@ fn git(
     args: &[impl AsRef<OsStr>],
     input: Option<&Path>,
 ) -> Result<Vec<u8>, String> {
-    let mut command = yi_tools::host_command("git", cwd).map_err(|error| error.to_string())?;
-    command.current_dir(cwd).args(PLAIN).args(args);
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
+    let mut command = asking(cwd, index, args)?;
     match input {
         Some(at) => command.stdin(std::fs::File::open(at).map_err(|error| error.to_string())?),
         None => command.stdin(std::process::Stdio::null()),
@@ -105,7 +124,54 @@ fn git(
     Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
 }
 
+fn asking(
+    cwd: &Path,
+    index: Option<&Path>,
+    args: &[impl AsRef<OsStr>],
+) -> Result<std::process::Command, String> {
+    let mut command = yi_tools::host_command("git", cwd).map_err(|error| error.to_string())?;
+    command.current_dir(cwd).args(PLAIN).args(args);
+    // Some of what it says is read here, so it says it in English.
+    command.env("LC_ALL", "C");
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    Ok(command)
+}
+
+/// [`git`] read no further than `cap` bytes, and whether that was all it had to print. What it
+/// says goes by the file `said`: nobody reads a second pipe while the first fills.
+fn git_upto(
+    (cwd, index): (&Path, &Path),
+    args: &[impl AsRef<OsStr>],
+    said: &Path,
+    cap: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let words = |error: std::io::Error| error.to_string();
+    let mut command = asking(cwd, Some(index), args)?;
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(said).map_err(words)?)
+        .spawn()
+        .map_err(words)?;
+    let mut out = Vec::new();
+    let most = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+    let read = (child.stdout.take()).map(|pipe| pipe.take(most).read_to_end(&mut out));
+    let all = out.len() <= cap && matches!(read, Some(Ok(_)));
+    if !all {
+        let _it_ended_by_itself = child.kill();
+    }
+    let status = child.wait().map_err(words)?;
+    if all && !status.success() {
+        let said = std::fs::read(said).unwrap_or_default();
+        return Err(String::from_utf8_lossy(&said).trim().to_owned());
+    }
+    Ok((out, all))
+}
+
 impl Repo {
+    /// The repository `root` is in, what a dead Yi left in it put right.
     fn of(root: &Path) -> Result<Self, String> {
         let none = "This folder is not a git repository, so there is nothing to commit.";
         let names = [
@@ -114,7 +180,12 @@ impl Repo {
             "--git-path",
             "index",
         ];
-        let names = asked(root, &[&["rev-parse"], &names[..]].concat()).ok_or(none)?;
+        let names = [&["rev-parse"], &names[..]].concat();
+        let names = git(root, None, &names, None).map_err(|why| {
+            let absent = why.contains("not a git repository");
+            if absent { none.to_owned() } else { why }
+        })?;
+        let names = lossy(&names);
         let names: Vec<&str> = names.lines().collect();
         let &[top, gitdir, index] = &names[..] else {
             return Err(
@@ -128,12 +199,27 @@ impl Repo {
         })
     }
 
+    /// What is on disk where a file at `path` would go: something there already, or a file or a
+    /// link where one of its folders would be.
+    fn held<'a>(&self, path: &'a Path) -> Option<(&'a Path, std::fs::Metadata)> {
+        path.ancestors().find_map(|at| {
+            let meta = std::fs::symlink_metadata(self.top.join(at)).ok()?;
+            (at == path || !meta.is_dir()).then_some((at, meta))
+        })
+    }
+
     fn head(&self) -> Option<String> {
         asked(&self.top, &["rev-parse", "-q", "--verify", "HEAD"])
     }
 
     /// What must end before a person's own commit can be made here.
     fn busy(&self) -> Option<String> {
+        let unmerged = ["diff", "--name-only", "-z", "--diff-filter=U"];
+        let unmerged = git(&self.top, None, &unmerged, None).unwrap_or_default();
+        let conflict = names(&unmerged).next().map(|path| {
+            let path = lossy(path);
+            format!("Some files still have a conflict to settle, such as {path}. Settle each and `git add` it, then commit.")
+        });
         let doing = [
             ("MERGE_HEAD", "A merge", "git merge --abort"),
             (
@@ -145,11 +231,25 @@ impl Repo {
             ("rebase-merge", "A rebase", "git rebase --abort"),
             ("rebase-apply", "A rebase", "git rebase --abort"),
         ];
-        let (_, what, stop) = doing
+        let doing = doing
             .into_iter()
-            .find(|(name, ..)| self.gitdir.join(name).exists())?;
-        Some(format!(
-            "{what} is in progress here. Finish it, or stop it with `{stop}`, then commit."
+            .find(|(name, ..)| self.gitdir.join(name).exists());
+        let doing = doing.map(|(_, what, stop)| {
+            format!("{what} is in progress here. Finish it, or stop it with `{stop}`, then commit.")
+        });
+        doing.or(conflict)
+    }
+
+    /// Refuses when the folder left the branch an app showed; an older app names none.
+    fn still_on(&self, shown: Option<&str>) -> Result<(), String> {
+        let on = branch(self);
+        if shown.is_none() || shown == on.as_deref() {
+            return Ok(());
+        }
+        let on = on.as_deref().unwrap_or("no branch");
+        let shown = shown.unwrap_or_default();
+        Err(format!(
+            "This folder is on {on} now, not {shown}. Look again first."
         ))
     }
 
@@ -168,6 +268,9 @@ impl Repo {
 /// `git diff --raw -z`: one file's modes, letter and names.
 struct Raw {
     modes: [String; 2],
+    /// Its bytes in the last commit, by the name git keeps them under.
+    blob: String,
+    was: u64,
     letter: char,
     from: Vec<u8>,
     to: Vec<u8>,
@@ -185,7 +288,8 @@ fn raws(out: &[u8]) -> Option<(Vec<Raw>, &[u8])> {
         let head = String::from_utf8(field(&mut rest)?).ok()?;
         let mut words = head.trim_start_matches(':').split(' ');
         let modes = [words.next()?.to_owned(), words.next()?.to_owned()];
-        let letter = words.nth(2)?.chars().next()?;
+        let blob = words.next()?.to_owned();
+        let letter = words.nth(1)?.chars().next()?;
         let from = field(&mut rest)?;
         let to = match letter {
             'R' | 'C' => field(&mut rest)?,
@@ -193,6 +297,8 @@ fn raws(out: &[u8]) -> Option<(Vec<Raw>, &[u8])> {
         };
         rows.push(Raw {
             modes,
+            blob,
+            was: 0,
             letter,
             from,
             to,
@@ -240,6 +346,11 @@ fn lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// The names of a `-z` list.
+fn names(out: &[u8]) -> impl Iterator<Item = &[u8]> {
+    out.split(|byte| *byte == 0).filter(|name| !name.is_empty())
+}
+
 /// NUL-ended names, as `--pathspec-file-nul` and `-z` read them.
 fn list<'a>(names: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     names.flat_map(|name| [name, b"\0"].concat()).collect()
@@ -264,9 +375,70 @@ const DIFF: [&str; 12] = [
     "--dst-prefix=b/",
 ];
 
+/// The files the last commit has and an index lacks.
+const GONE: [&str; 3] = ["--cached", "--no-renames", "--diff-filter=D"];
+const UNREAD: &str = "git's list of changes could not be read";
+const MOVING: &str = "The files are changing as they are read. Look again in a moment.";
+
+/// Takes `paths` out of `index`, whatever is on disk.
+fn forget<'a>(
+    top: &Path,
+    index: &Path,
+    scratch: &Scratch,
+    paths: impl Iterator<Item = &'a [u8]>,
+) -> Result<(), String> {
+    let at = scratch.at("forgotten");
+    write(&at, &list(paths))?;
+    let remove = ["update-index", "--force-remove", "-z", "--stdin"];
+    git(top, Some(index), &remove, Some(&at)).map(drop)
+}
+
+/// How big each file was in the last commit: a patch holds what left a file as well.
+fn measure<'a>(
+    top: &Path,
+    scratch: &Scratch,
+    raws: impl Iterator<Item = &'a mut Raw>,
+) -> Result<(), String> {
+    let raws: Vec<&mut Raw> = raws.collect();
+    let at = scratch.at("blobs");
+    let blobs: Vec<&str> = raws.iter().map(|raw| raw.blob.as_str()).collect();
+    write(&at, (blobs.join("\n") + "\n").as_bytes())?;
+    let size = ["cat-file", "--batch-check=%(objectsize)"];
+    let sizes = lossy(&git(top, None, &size, Some(&at))?);
+    for (raw, size) in raws.into_iter().zip(sizes.lines()) {
+        // A new file's name is all zeros, which git calls missing.
+        raw.was = size.parse().unwrap_or(0);
+    }
+    Ok(())
+}
+
+/// A file a commit takes, with its patch, or none where it is taken whole.
+type Picked<'a> = (&'a Found, Option<Vec<u8>>);
+
+/// Puts `fresh` in the index `seen` as files to come. Incident: git adds none of them when one is
+/// gone since, so a build's passing file hid every new file.
+fn intend(top: &Path, seen: &Path, at: &Path, mut fresh: Vec<&[u8]>) -> Result<(), String> {
+    let add = ["add", "-N", "-f", "--ignore-errors"];
+    let add = [&add[..], &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat();
+    for _ in 0..3 {
+        if fresh.is_empty() {
+            return Ok(());
+        }
+        write(at, &list(fresh.iter().copied()))?;
+        match git(top, Some(seen), &add, Some(at)) {
+            Err(why) if why.contains("did not match any file") => {
+                fresh.retain(|name| std::fs::symlink_metadata(top.join(os(name))).is_ok());
+            }
+            _one_cannot_be_read => return Ok(()),
+        }
+    }
+    Err(MOVING.to_owned())
+}
+
 impl Look {
     fn at(root: &Path) -> Result<Self, String> {
         let repo = Repo::of(root)?;
+        sweep(&repo);
         let scratch = Scratch::new(&repo.gitdir)?;
         let head = repo.head();
         let (base, seen) = (scratch.at("base"), scratch.at("seen"));
@@ -278,49 +450,55 @@ impl Look {
         let others = ["ls-files", "-z", "--others", "--exclude-standard"];
         let mut fresh = git(top, Some(&seen), &others, None)?;
         // A file someone staged past `.gitignore` is their work too.
-        let staged = ["diff", "--cached", "--name-only", "-z", "--diff-filter=A"];
-        fresh.extend(git(top, None, &staged, None).unwrap_or_default());
-        let mut fresh: Vec<&[u8]> = fresh
-            .split(|byte| *byte == 0)
+        let staged = ["diff", "--cached", "--name-only", "-z", "--no-renames"];
+        let staged = |only| git(top, None, &[&staged[..], &[only]].concat(), None);
+        fresh.extend(staged("--diff-filter=A").unwrap_or_default());
+        let disk = |name: &&[u8]| std::fs::symlink_metadata(top.join(os(name)));
+        let mut fresh: Vec<&[u8]> = names(&fresh)
             // A folder with a repository of its own is listed as `name/` and is not this one's.
-            .filter(|name| !name.is_empty() && !name.ends_with(b"/"))
-            .filter(|name| std::fs::symlink_metadata(top.join(os(name))).is_ok())
+            .filter(|name| !name.ends_with(b"/") && disk(name).is_ok())
             .collect();
         fresh.sort_unstable();
         fresh.dedup();
         let unlisted = fresh.len().saturating_sub(MAX_FILES);
         fresh.truncate(MAX_FILES);
-        if !fresh.is_empty() {
-            let names = scratch.at("names");
-            write(&names, &list(fresh.into_iter()))?;
-            let add = ["add", "-N", "-f", "--ignore-errors"];
-            let from = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-            let _one_unreadable_file =
-                git(top, Some(&seen), &[&add[..], &from].concat(), Some(&names));
-        }
-        let out = git(top, Some(&seen), &DIFF, None)?;
-        let (mut raw, _) = raws(&out).ok_or("git's list of changes could not be read")?;
-        let total = raw.len().saturating_add(unlisted);
-        raw.truncate(MAX_FILES);
-        let (shown, whole): (Vec<Raw>, Vec<Raw>) =
-            raw.into_iter().partition(|raw| raw.blocked(top).is_none());
-        let mut found: Vec<Found> = whole
-            .into_iter()
-            .map(|raw| Found::whole(top, raw))
+        // So is a file they took out and left on disk, which its text there would hide.
+        let out = staged("--diff-filter=D").unwrap_or_default();
+        let out: Vec<&[u8]> = names(&out)
+            .filter(|name| disk(name).is_ok_and(|meta| !meta.is_dir()))
             .collect();
-        if !shown.is_empty() {
-            found.extend(sections(top, &seen, &shown)?);
+        if !out.is_empty() {
+            forget(top, &seen, &scratch, out.iter().copied())?;
         }
-        found.sort_by(|a, b| a.raw.to.cmp(&b.raw.to));
+        intend(top, &seen, &scratch.at("names"), fresh.clone())?;
+        let listed = git(top, Some(&seen), &DIFF, None)?;
+        let mut raw = raws(&listed).ok_or(UNREAD)?.0;
+        // What `seen` no longer holds: what was taken out, and a file a folder now stands for.
+        let mut gone = Vec::new();
+        if head.is_some() && !(fresh.is_empty() && out.is_empty()) {
+            gone = raws(&git(top, Some(&seen), &[&DIFF[..], &GONE].concat(), None)?)
+                .ok_or(UNREAD)?
+                .0;
+        }
+        let total = raw
+            .len()
+            .saturating_add(gone.len())
+            .saturating_add(unlisted);
+        gone.truncate(MAX_FILES);
+        raw.truncate(MAX_FILES.saturating_sub(gone.len()));
+        measure(top, &scratch, raw.iter_mut().chain(&mut gone))?;
         let mut room = PATCH_CAP;
-        for one in &mut found {
-            match room.checked_sub(one.file.patch.len()) {
-                Some(left) => room = left,
-                None => one.unshown(format!(
-                    "[… not shown: the patches of one answer stop at {PATCH_CAP} bytes (PATCH_CAP); ticking it commits the whole file]"
-                )),
+        let mut found = Vec::new();
+        for (raws, cached) in [(gone, &GONE[..]), (raw, &[])] {
+            let (shown, whole): (Vec<Raw>, Vec<Raw>) =
+                raws.into_iter().partition(|raw| raw.blocked(top).is_none());
+            found.extend(whole.into_iter().map(|raw| Found::whole(top, raw)));
+            if !shown.is_empty() {
+                let said = scratch.at("said");
+                found.extend(sections((top, &seen, &said), cached, shown, &mut room)?);
             }
         }
+        found.sort_by(|a, b| a.raw.to.cmp(&b.raw.to));
         Ok(Self {
             scratch,
             repo,
@@ -335,10 +513,9 @@ impl Look {
         self.found.iter().find(|found| found.file.path == path)
     }
 
-    /// The patch of `pieces` and the files among them that have none, or each path that moved
-    /// since it was shown.
-    fn pick(&self, pieces: &[CommitPiece]) -> Result<(Vec<u8>, Vec<&Found>), Vec<String>> {
-        let (mut patch, mut whole, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+    /// The files of `pieces`, or each path that moved since it was shown.
+    fn pick(&self, pieces: &[CommitPiece]) -> Result<Vec<Picked<'_>>, Vec<String>> {
+        let (mut picked, mut moved) = (Vec::new(), Vec::new());
         for piece in pieces {
             let Some(found) = self.file(&piece.path).filter(|found| !found.file.fixed) else {
                 moved.push(piece.path.clone());
@@ -352,15 +529,14 @@ impl Look {
             };
             if !still {
                 moved.push(piece.path.clone());
-            } else if let Some(head) = &found.head {
-                let picked = |hunk: &Hunk| all || piece.hunks.contains(&hunk.id);
-                patch.extend(found.patch(head, all, picked));
-            } else {
-                whole.push(found);
+                continue;
             }
+            let on = |hunk: &Hunk| all || piece.hunks.contains(&hunk.id);
+            let patch = |head: &Vec<Vec<u8>>| found.patch(head, all, on);
+            picked.push((found, found.head.as_ref().map(patch)));
         }
         match moved.is_empty() {
-            true => Ok((patch, whole)),
+            true => Ok(picked),
             false => Err(moved),
         }
     }
@@ -377,13 +553,23 @@ impl Raw {
                 "It became a link, or stopped being one: it is committed whole.".to_owned(),
             );
         }
-        let meta = std::fs::symlink_metadata(top.join(os(&self.to))).ok()?;
-        (meta.len() > FILE_CAP).then(|| {
+        let meta = std::fs::symlink_metadata(top.join(os(&self.to))).ok();
+        let bytes = meta.map_or(0, |meta| meta.len()).max(self.was);
+        (bytes > FILE_CAP).then(|| {
             format!(
-                "[… {} bytes, not shown past {FILE_CAP} (FILE_CAP); ticking it commits the whole file]",
-                meta.len()
+                "[… {bytes} bytes, not shown past {FILE_CAP} (FILE_CAP); ticking it commits the whole file]"
             )
         })
+    }
+
+    /// A change of mode is no line of a patch, so it is said.
+    fn mode_words(&self) -> Option<String> {
+        let words = match (self.modes[0].as_str(), self.modes[1].as_str()) {
+            ("100644", "100755") => "It can now be run as a program.",
+            ("100755", "100644") => "It can no longer be run as a program.",
+            _ => return None,
+        };
+        Some(words.to_owned())
     }
 
     fn state(&self) -> FileState {
@@ -400,6 +586,7 @@ impl Raw {
             path: lossy(&self.to),
             from: (self.from != self.to).then(|| lossy(&self.from)),
             state: self.state(),
+            note: self.mode_words(),
             fixed: self.modes.iter().any(|mode| mode == SUBMODULE),
             ..ChangedFile::default()
         }
@@ -422,19 +609,28 @@ fn stamp(at: &Path) -> String {
     short(format!("{words:?}{ino}:{len}:{mode}").as_bytes())
 }
 
-/// The sections of one `git diff` over `shown`, each beside the raw row git listed it under.
-fn sections(top: &Path, index: &Path, shown: &[Raw]) -> Result<Vec<Found>, String> {
-    let mut args: Vec<OsString> = DIFF.iter().map(Into::into).collect();
+/// The sections of one `git diff` over `shown`, each beside the raw row git listed it under. They
+/// are read until `room` is full, and each file past it is one whole piece.
+fn sections(
+    (top, index, said): (&Path, &Path, &Path),
+    more: &[&str],
+    shown: Vec<Raw>,
+    room: &mut usize,
+) -> Result<Vec<Found>, String> {
+    let mut args: Vec<OsString> = DIFF.iter().chain(more).map(Into::into).collect();
     args.extend(["-p", "-U3", "--"].map(Into::into));
-    for raw in shown {
+    // A raw row holds two names, two modes, two hashes of 64 at most, a letter and its gaps.
+    let mut listed = 1_usize;
+    for raw in &shown {
         args.push(os(&raw.to).to_owned());
         if raw.from != raw.to {
             args.push(os(&raw.from).to_owned());
         }
+        let names = raw.to.len().saturating_add(raw.from.len());
+        listed = listed.saturating_add(names).saturating_add(200);
     }
-    let out = git(top, Some(index), &args, None)?;
-    let moving = "The files are changing as they are read. Look again in a moment.";
-    let (rows, patch) = raws(&out).ok_or(moving)?;
+    let (out, all) = git_upto((top, index), &args, said, listed.saturating_add(*room))?;
+    let (rows, patch) = raws(&out).ok_or(MOVING)?;
     let patch = patch.strip_prefix(b"\0").unwrap_or(patch);
     let mut parts: Vec<Vec<&[u8]>> = Vec::new();
     for line in patch.split_inclusive(|byte| *byte == b'\n') {
@@ -445,14 +641,34 @@ fn sections(top: &Path, index: &Path, shown: &[Raw]) -> Result<Vec<Found>, Strin
             part.push(line);
         }
     }
-    if parts.len() != rows.len() {
-        return Err(moving.to_owned());
+    let same = rows
+        .iter()
+        .map(|raw| &raw.to)
+        .eq(shown.iter().map(|raw| &raw.to));
+    if !same || parts.len() > rows.len() || (all && parts.len() < rows.len()) {
+        return Err(MOVING.to_owned());
     }
-    let read = |(raw, lines): (Raw, Vec<&[u8]>)| Found::read(top, raw, &lines);
-    rows.into_iter()
-        .zip(parts)
-        .map(|one| read(one).ok_or_else(|| moving.to_owned()))
-        .collect()
+    let mut parts = parts.into_iter();
+    let read = |(raw, was): (Raw, Raw)| {
+        let part = parts.next().unwrap_or_default();
+        let bytes = part.iter().map(|line| line.len()).sum();
+        let raw = Raw {
+            was: was.was,
+            ..raw
+        };
+        // Invariant: a part cut short is never within `room`, since what was read is past it.
+        match room.checked_sub(bytes).filter(|_| !part.is_empty()) {
+            Some(left) => {
+                *room = left;
+                Found::read(top, raw, &part).ok_or_else(|| MOVING.to_owned())
+            }
+            None => {
+                *room = 0;
+                Ok(Found::unshown(top, raw))
+            }
+        }
+    };
+    rows.into_iter().zip(shown).map(read).collect()
 }
 
 /// `@@ -20,3 +21,4 @@ words`: the two ranges, a count left out being 1.
@@ -467,12 +683,17 @@ fn ranges(line: &[u8]) -> Option<((u64, u64), (u64, u64))> {
     Some((range(words.next(), '-')?, range(words.next(), '+')?))
 }
 
+fn both(one: Option<String>, two: Option<String>) -> Option<String> {
+    let said: Vec<String> = one.into_iter().chain(two).collect();
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
 impl Found {
     /// A file that is one piece with no patch.
     fn whole(top: &Path, raw: Raw) -> Self {
         let mut file = raw.file();
         file.id = stamp(&top.join(os(&raw.to)));
-        file.note = raw.blocked(top);
+        file.note = both(raw.blocked(top), file.note);
         Self {
             file,
             raw,
@@ -486,7 +707,8 @@ impl Found {
         let (head, body) = lines.split_at_checked(cut.unwrap_or(lines.len()))?;
         if head.iter().any(|line| line.starts_with(b"Binary files ")) {
             let mut whole = Self::whole(top, raw);
-            whole.file.note = Some("A binary file: it is committed whole.".to_owned());
+            let said = "A binary file: it is committed whole.".to_owned();
+            whole.file.note = both(Some(said), whole.file.note);
             return Some(whole);
         }
         let mut hunks: Vec<Hunk> = Vec::new();
@@ -537,10 +759,12 @@ impl Found {
         })
     }
 
-    fn unshown(&mut self, note: String) {
-        self.file.patch = String::new();
-        self.file.hunks = Vec::new();
-        self.file.note = Some(note);
+    fn unshown(top: &Path, raw: Raw) -> Self {
+        let mut whole = Self::whole(top, raw);
+        whole.file.note = Some(format!(
+            "[… not shown: the patches of one answer stop at {PATCH_CAP} bytes (PATCH_CAP); ticking it commits the whole file]"
+        ));
+        whole
     }
 
     /// This file's patch with only the hunks `picked`. Each one's place counts out the hunks left
@@ -618,63 +842,26 @@ fn quoted(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Where a push of `branch` goes, always to the branch of its own name.
-fn push_to(repo: &Repo, branch: &str) -> Option<PushTo> {
-    let top = &repo.top;
-    let remotes = asked(top, &["remote"])?;
-    let config = |key: &str| asked(top, &["config", "--get", key]);
-    let named = [
-        format!("branch.{branch}.pushRemote"),
-        "remote.pushDefault".to_owned(),
-        format!("branch.{branch}.remote"),
-    ];
-    let known = |name: &String| remotes.lines().any(|remote| remote == name);
-    let remote = (named.iter().find_map(|key| config(key).filter(known)))
-        .or_else(|| Some("origin".to_owned()).filter(known))
-        .or_else(|| remotes.lines().next().map(str::to_owned))?;
-    let there = format!("refs/remotes/{remote}/{branch}");
-    let new = asked(top, &["rev-parse", "-q", "--verify", &there]).is_none();
-    let count = match new {
-        true => vec![
-            "HEAD".to_owned(),
-            "--not".to_owned(),
-            format!("--remotes={remote}"),
-        ],
-        false => vec![format!("{there}..HEAD")],
-    };
-    let args: Vec<&str> = (["rev-list", "--count"].into_iter())
-        .chain(count.iter().map(String::as_str))
-        .collect();
-    let main = branch == crate::lane::hostgit::trunk(top).as_str();
-    Some(PushTo {
-        remote,
-        branch: branch.to_owned(),
-        new,
-        main: main || matches!(branch, "main" | "master"),
-        ahead: asked(top, &args).and_then(|n| n.parse().ok()).unwrap_or(0),
-        ..PushTo::default()
-    })
-}
-
-fn branch(repo: &Repo) -> Option<String> {
-    asked(&repo.top, &["symbolic-ref", "-q", "--short", "HEAD"])
-}
-
 /// Answers `_yi/changes` for the folder `root`: `writing` is the files from [`editing`], `seen` the
 /// answer the client already shows.
 pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>) -> ChangesResult {
-    let (mut result, running) = match Look::at(root) {
-        Ok(look) => {
-            let running = running_in(&look.repo.top);
-            (listed(home, look, writing), running)
-        }
-        Err(why) => {
-            let refused = Some(why);
-            let none = ChangesResult::default();
-            (ChangesResult { refused, ..none }, None)
-        }
+    let look = || {
+        let (mut result, top) = match Look::at(root) {
+            Ok(look) => {
+                let top = Some(look.repo.top.clone());
+                (listed(home, root, look, writing), top)
+            }
+            Err(why) => {
+                let refused = Some(why);
+                let none = ChangesResult::default();
+                (ChangesResult { refused, ..none }, None)
+            }
+        };
+        result.id = short(&serde_json::to_vec(&result).unwrap_or_default());
+        (result, top)
     };
-    result.id = short(&serde_json::to_vec(&result).unwrap_or_default());
+    let (mut result, top) = share::one_at_a_time(root, look);
+    let running = top.and_then(|top| running_in(&top));
     if seen == Some(&result.id) {
         result = ChangesResult {
             id: result.id,
@@ -686,18 +873,27 @@ pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>
     result
 }
 
-fn listed(home: &Path, look: Look, writing: &[PathBuf]) -> ChangesResult {
+fn listed(home: &Path, root: &Path, look: Look, writing: &[PathBuf]) -> ChangesResult {
     let (repo, head, total) = (&look.repo, &look.head, look.total);
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let writing: Vec<PathBuf> = writing.iter().map(|path| real(path)).collect();
     let on = branch(repo);
     let mut result = ChangesResult {
-        push: on.as_deref().and_then(|on| push_to(repo, on)),
+        push: on
+            .as_deref()
+            .and_then(|on| push_to(repo, on))
+            .map(|to| to.0),
         branch: on,
         head: head.as_ref().map(|sha| sha.chars().take(8).collect()),
         refused: repo.busy(),
         ..ChangesResult::default()
     };
+    let (root, top) = (real(root), real(&repo.top));
+    if let Some(under) = root.strip_prefix(top).ok().filter(|p| *p != Path::new("")) {
+        let under = under.display();
+        let said = format!("This chat is in {under}; what shows here is the whole repository's.");
+        result.note = Some(said);
+    }
     if total > look.found.len() {
         result.cut = Some(format!(
             "[… {} of {total} changed files shown: MAX_FILES is {MAX_FILES}; `git status` in the folder lists the rest]",
@@ -729,6 +925,20 @@ pub fn put_back(root: &Path, path: &str, id: &str) -> Result<(), String> {
     let hunk = found.hunks.iter().find(|hunk| hunk.id == id);
     if hunk.is_none() && found.file.id != id {
         return Err(moved.to_owned());
+    }
+    let own = Path::new(os(&found.raw.to));
+    if let (FileState::Deleted, Some((at, meta))) = (&found.file.state, look.repo.held(own)) {
+        // Git would clear what is in its way, with all that is in it.
+        let why = if at == own && !meta.is_dir() {
+            let path = yi_tools::quoted(path);
+            format!(
+                "Only its staged removal would be put back: the file itself is still here. `git reset -- {path}` does that."
+            )
+        } else {
+            let at = at.display();
+            format!("{at} is in its place now. Move that first; nothing was put back.")
+        };
+        return Err(why);
     }
     let failed = |why: String| format!("It was not put back: {why}");
     let Some(head) = &found.head else {
@@ -780,4 +990,50 @@ pub fn editing(session: &crate::AgentSession, root: &Path) -> Vec<PathBuf> {
     let base = own.as_deref().unwrap_or(root);
     let written = newest.unwrap_or_default().into_iter();
     written.map(|path| base.join(path)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Dies when one file that is gone since the folder was listed hides every other new file.
+    #[test]
+    fn a_file_gone_meanwhile_hides_no_other() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("yi-commit-gone-{}", std::process::id()));
+        let _left_before = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        crate::lane::hostgit::git(&root, &["init", "-q"])?;
+        std::fs::write(root.join("new 日本"), "x\n")?;
+        let fresh = vec!["gone ü".as_bytes(), "new 日本".as_bytes()];
+        super::intend(&root, &root.join(".git/index"), &root.join("names"), fresh)?;
+        let listed = crate::lane::hostgit::git(&root, &["ls-files", "-z"])?;
+        std::fs::remove_dir_all(&root)?;
+        assert_eq!(listed, "new 日本\0");
+        Ok(())
+    }
+
+    /// Dies when a change of any size is read whole, or one that fits is called cut.
+    #[test]
+    fn reading_stops_one_byte_past_the_cap() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("yi-commit-upto-{}", std::process::id()));
+        let _left_before = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root)?;
+        crate::lane::hostgit::git(&root, &["init", "-q"])?;
+        std::fs::write(root.join("large"), "日本\n".repeat(200_000))?;
+        let blob = crate::lane::hostgit::git(&root, &["hash-object", "-w", "large"])?;
+        let (index, said) = (root.join(".git/index"), root.join("said"));
+        let read = |cap| {
+            super::git_upto(
+                (&root, &index),
+                &["cat-file", "-p", blob.trim()],
+                &said,
+                cap,
+            )
+        };
+        let size = 1_400_000;
+        for (cap, length, all) in [(size, size, true), (size - 1, size, false), (9, 10, false)] {
+            let (out, whole) = read(cap)?;
+            assert_eq!((out.len(), whole), (length, all), "a cap of {cap}");
+        }
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
 }

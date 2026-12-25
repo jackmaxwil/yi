@@ -51,6 +51,9 @@ pub struct ChangesResult {
     /// Why nothing can be committed now, such as a merge in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// What holds of the whole list, such as that it covers more than the chat's own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// The `[…]` row of a list past its cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<String>,
@@ -61,11 +64,12 @@ pub struct ChangesResult {
     pub extra: Map<String, Value>,
 }
 
-/// Where `_yi/push` sends the branch: `new` when the remote has no such branch yet, `main` when
-/// it is the branch the project lands on, which asks a second time.
+/// Where `_yi/push` sends the branch: `new` when the remote has no such branch yet, `main` when it
+/// is the branch the project lands on, or may be, which asks a second time.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushTo {
+    /// A remote's name, or the address itself when the branch is set to push to one.
     pub remote: String,
     pub branch: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -77,6 +81,71 @@ pub struct PushTo {
     pub ahead: u64,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// What a press of push does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushStep {
+    /// Asks a second time, by [`PushTo::question`].
+    Ask,
+    Push,
+    /// Commits what is ticked first.
+    Commit,
+}
+
+impl PushTo {
+    /// "origin/work", or for an address "work at https://…".
+    pub fn name(&self) -> String {
+        match self.remote.contains(':') || self.remote.starts_with(['/', '.', '~']) {
+            true => format!("{} at {}", self.branch, self.remote),
+            false => format!("{}/{}", self.remote, self.branch),
+        }
+    }
+
+    /// The question before a push that the project's work may land by.
+    pub fn question(&self) -> String {
+        let lands = match self.branch.as_str() {
+            "main" | "master" => "lands",
+            _ => "may land",
+        };
+        format!("Push to {}? The project's work {lands} there.", self.name())
+    }
+
+    /// `sure` once the question was answered; `owed` when the commit is made and only its push
+    /// waits. What was left out of the last commit does not hold that commit back.
+    pub fn step(&self, sure: bool, owed: bool, picked: usize) -> PushStep {
+        match (sure, owed || (self.ahead > 0 && picked == 0)) {
+            (false, _) if self.main => PushStep::Ask,
+            (_, true) => PushStep::Push,
+            (_, false) => PushStep::Commit,
+        }
+    }
+}
+
+impl ChangesResult {
+    /// The branch a commit lands on, where a push of it goes and what waits to be pushed.
+    pub fn place(&self) -> String {
+        let on = match &self.branch {
+            Some(branch) => format!("On {branch}"),
+            None => {
+                return "On no branch: a commit is kept, but there is nowhere to push it"
+                    .to_owned();
+            }
+        };
+        let Some(push) = &self.push else { return on };
+        let new = if push.new { ", a new branch there" } else { "" };
+        let ahead = match push.ahead {
+            0 => String::new(),
+            1 => " · 1 commit not pushed".to_owned(),
+            many => format!(" · {many} commits not pushed"),
+        };
+        // A branch pushed under its own name is not named twice.
+        let to = match self.branch.as_ref() == Some(&push.branch) {
+            true => push.remote.clone(),
+            false => push.name(),
+        };
+        format!("{on} · pushes to {to}{new}{ahead}")
+    }
 }
 
 /// One file with uncommitted work.
@@ -100,7 +169,7 @@ pub struct ChangedFile {
     /// The id of each hunk of `patch`, in its order; empty when the file is one whole piece.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hunks: Vec<String>,
-    /// What a person is told in place of the patch.
+    /// What a person is told in place of the patch, or beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// The file cannot be committed from here, as `note` says.
@@ -192,6 +261,9 @@ pub struct CommitParams {
     pub message: String,
     #[serde(default)]
     pub pieces: Vec<CommitPiece>,
+    /// The branch the app shows; the commit is refused once the folder is on another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -222,7 +294,7 @@ pub struct CommitResult {
     /// The branch to name in `confirm` before a push to it is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
-    /// What went wrong after the commit was already made.
+    /// What else happened, good or bad, that a person must know: the commit or push stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -237,6 +309,9 @@ pub struct CommitResult {
 pub struct PushParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    /// The branch the app shows; the push is refused once the folder is on another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

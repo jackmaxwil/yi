@@ -1,6 +1,7 @@
 //! A review's uncommitted work: what is ticked, the message, and how the last commit went.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
@@ -17,6 +18,8 @@ use crate::panes::{Review, ReviewPick, scope_count};
 
 /// Rows of a piece shown until → opens it.
 const PIECE_ROWS: usize = 8;
+/// Lines of a piece an open one shows.
+const OPEN_LINES: usize = 2_000;
 /// The last rows of what a hook printed; the whole of it is in the hook's own hands.
 const OUTPUT_ROWS: usize = 6;
 
@@ -35,7 +38,7 @@ pub enum Ask {
 /// The branch a push to the main branch is confirmed by; `None` for any other.
 pub type Push = Option<String>;
 
-/// What the next press of the same key does, said before it is done.
+/// What the next press of the same key does, said before it is done; a push by its question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Armed {
     Push(String),
@@ -71,6 +74,7 @@ pub struct Uncommitted {
     pub(crate) said: Option<(bool, String)>,
     pub(crate) output: String,
     pub(crate) armed: Option<Armed>,
+    pub(crate) laid: Laid,
     /// The main branch's name, once a person has pressed twice for a push to it.
     pub(crate) confirm: Push,
     /// The host answers no `_yi/changes`: it is an older Yi.
@@ -139,70 +143,322 @@ impl Uncommitted {
     }
 }
 
-/// The body of the uncommitted view: its rows, and the row each stop's own line is on.
-pub(crate) fn body(
-    commit: &Uncommitted,
-    width: usize,
-    theme: &Theme,
-) -> (Vec<Line<'static>>, Vec<usize>) {
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let mut heads = Vec::new();
-    let here = commit.stop();
-    for (at, file) in commit.files().iter().enumerate() {
-        let on = here.as_ref()
-            == Some(&Stop {
-                file: at,
-                hunk: None,
-            });
-        heads.push(out.len());
-        out.push(file_row(commit, file, on, width, theme));
+/// The body of the uncommitted view as it is laid out for one answer and width. Incident: every
+/// key drew the whole change anew, 30 s for one of 4 MB; now only the rows in view are drawn.
+#[derive(Default)]
+pub(crate) struct Laid {
+    key: Option<(String, u64, usize)>,
+    blocks: Vec<Block>,
+    /// The first row of each block, then the row past the last.
+    starts: Vec<usize>,
+    /// The row each stop's own line is on.
+    heads: Vec<usize>,
+    /// The pieces last in view, drawn, by their block and whether they were open and ticked.
+    drawn: BTreeMap<(usize, bool, bool), Vec<Line<'static>>>,
+}
+
+enum Block {
+    File(usize),
+    /// One hunk's own line: its file, its place in it, and its first changed line.
+    Hunk(usize, usize, u64),
+    Piece(Piece),
+    Row(Line<'static>),
+}
+
+struct Piece {
+    file: usize,
+    id: String,
+    /// Its bytes in the file's patch, and how many lines they are after the first.
+    range: Range<usize>,
+    lines: usize,
+    /// Rows while closed, and how many lines are then left out.
+    closed: usize,
+    more: usize,
+    /// Rows once open; zero until it was.
+    opened: usize,
+}
+
+impl Piece {
+    fn new(
+        file: usize,
+        changed: &ChangedFile,
+        id: &str,
+        range: Range<usize>,
+        width: usize,
+        theme: &Theme,
+    ) -> Self {
+        let lines = changed.patch.get(range.clone()).unwrap_or_default();
+        let mut piece = Self {
+            file,
+            id: id.to_owned(),
+            range,
+            // Git's word on a missing last newline is no line of the file, and is not drawn.
+            lines: (lines.lines().skip(1))
+                .filter(|line| !line.starts_with('\\'))
+                .count(),
+            closed: 0,
+            more: 0,
+            opened: 0,
+        };
+        let heights = diffview::heights(&piece.text(changed, width, false), width, theme);
+        let total: usize = heights.iter().sum();
+        let room = PIECE_ROWS.saturating_add(1);
+        (piece.closed, piece.more) = match total > room || piece.lines > room {
+            false => (total, 0),
+            true => {
+                let mut left = PIECE_ROWS;
+                let whole = heights.iter().take_while(|rows| {
+                    let fits = **rows <= left;
+                    left = left.saturating_sub(**rows);
+                    fits
+                });
+                (room, piece.lines.saturating_sub(whole.count()))
+            }
+        };
+        piece
+    }
+
+    /// As much of the patch as its rows are drawn from, under the header that names its file.
+    fn text(&self, file: &ChangedFile, width: usize, open: bool) -> String {
+        let room = PIECE_ROWS.saturating_add(1);
+        // Closed, no line need fill more than one row past those shown.
+        let (lines, wide) = match open {
+            true => (OPEN_LINES, usize::MAX),
+            false => (room, room.saturating_add(1).saturating_mul(width)),
+        };
+        let mut text = format!("--- a/{0}\n+++ b/{0}\n", file.path);
+        let patch = file.patch.get(self.range.clone()).unwrap_or_default();
+        for line in patch.lines().take(lines.saturating_add(1)) {
+            text.extend(line.chars().take(wide));
+            text.push('\n');
+        }
+        text
+    }
+
+    /// Its rows: the first [`PIECE_ROWS`] until it is opened, dimmed while unticked.
+    fn draw(
+        &self,
+        file: &ChangedFile,
+        width: usize,
+        (open, ticked): (bool, bool),
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
+        let text = self.text(file, width, open);
+        let mut rows = diffview::render(&text, width, theme, DiffBudget::FULL);
+        if !open && self.more > 0 {
+            rows.truncate(PIECE_ROWS);
+            let more = self.more;
+            let noun = if more == 1 { "line" } else { "lines" };
+            let said = format!("     {more} more {noun} · → opens");
+            rows.push(Line::styled(said, theme.dim_style()));
+        }
+        if open && self.lines > OPEN_LINES {
+            rows.push(Line::styled(self.past(), theme.muted_style()));
+        }
+        if !ticked {
+            let dim = theme.dim_style();
+            for row in &mut rows {
+                row.style = dim;
+                row.spans.iter_mut().for_each(|span| span.style = dim);
+            }
+        }
+        rows
+    }
+
+    fn past(&self) -> String {
+        format!(
+            "[… {OPEN_LINES} of {} lines shown (OPEN_LINES); open the file for the rest]",
+            self.lines
+        )
+    }
+}
+
+/// `text` over as many rows as `width` cells ask for.
+fn wrapped(text: &str, indent: &str, width: usize, style: Style) -> Vec<Line<'static>> {
+    let rows = text.lines().flat_map(|line| {
+        let line = yi_tui::transcript::show_controls(line);
+        yi_tui::wrap::wrap_line(&Line::raw(format!("{indent}{line}")), width, indent)
+    });
+    rows.map(|row| row.style(style)).collect()
+}
+
+/// Everything there is to show of `shown`, measured and not drawn.
+fn blocks(shown: &ChangesResult, width: usize, theme: &Theme) -> Vec<Block> {
+    let mut out = Vec::new();
+    for (at, file) in shown.files.iter().enumerate() {
+        out.push(Block::File(at));
         if file.unsaved {
-            let said = "    has unsaved text; a commit takes the saved file";
-            out.push(Line::styled(said, Style::default().fg(theme.warning)));
+            let said = "has unsaved text; a commit takes the saved file";
+            let warning = Style::default().fg(theme.warning);
+            out.extend(
+                wrapped(said, "    ", width, warning)
+                    .into_iter()
+                    .map(Block::Row),
+            );
         }
         if let Some(note) = &file.note {
-            out.push(Line::styled(format!("    {note}"), theme.muted_style()));
+            let rows = wrapped(note, "    ", width, theme.muted_style());
+            out.extend(rows.into_iter().map(Block::Row));
         }
-        if file.editing {
-            out.push(Line::default());
-            continue;
-        }
-        let patches = file.hunk_patches();
-        let lines = file.lines();
-        for (hunk, patch) in patches.into_iter().enumerate() {
-            let several = file.hunks.len() > 1;
-            let id = file.hunks.get(hunk).unwrap_or(&file.id);
-            let ticked = commit.picks.has(file, id);
-            if several {
-                let this = Stop {
-                    file: at,
-                    hunk: Some(hunk),
-                };
-                let band = band(here.as_ref() == Some(&this), theme);
-                let line = lines.get(hunk).copied().unwrap_or(0);
-                heads.push(out.len());
-                out.push(padded(
-                    vec![
-                        Span::styled("  ", band),
-                        tick(if ticked { Tick::On } else { Tick::Off }, band, theme),
-                        Span::styled(
-                            format!(" piece {} · line {line}", hunk.saturating_add(1)),
-                            band.fg(if ticked { theme.text } else { theme.muted }),
-                        ),
-                    ],
-                    Vec::new(),
-                    band,
-                    width,
-                ));
+        if !file.editing {
+            let (patches, lines) = (file.hunk_patches(), file.lines());
+            let held: usize = patches.iter().map(|patch| patch.len()).sum();
+            let mut start = file.patch.len().saturating_sub(held);
+            for (hunk, patch) in patches.into_iter().enumerate() {
+                if file.hunks.len() > 1 {
+                    out.push(Block::Hunk(at, hunk, lines.get(hunk).copied().unwrap_or(0)));
+                }
+                let end = start.saturating_add(patch.len());
+                let id = file.hunks.get(hunk).unwrap_or(&file.id);
+                let piece = Piece::new(at, file, id, start..end, width, theme);
+                out.push(Block::Piece(piece));
+                start = end;
             }
-            out.extend(piece(commit, file, (id, patch), ticked, width, theme));
         }
-        out.push(Line::default());
+        out.push(Block::Row(Line::default()));
     }
-    if let Some(cut) = commit.shown.as_ref().and_then(|shown| shown.cut.clone()) {
-        out.push(Line::styled(cut, theme.muted_style()));
+    if let Some(cut) = &shown.cut {
+        let rows = wrapped(cut, "", width, theme.muted_style());
+        out.extend(rows.into_iter().map(Block::Row));
     }
-    (out, heads)
+    if shown.files.is_empty() && shown.refused.is_none() {
+        out.push(Block::Row(Line::default()));
+        let said = Line::styled("everything is committed", theme.dim_style());
+        out.push(Block::Row(said));
+    }
+    out
+}
+
+#[cfg(test)]
+impl Laid {
+    pub(crate) fn drawn(&self) -> usize {
+        self.drawn.len()
+    }
+}
+
+impl Uncommitted {
+    /// Says how many rows the body has at `width`. Each answer is measured once; after that only
+    /// a piece opened for the first time is.
+    pub(crate) fn lay(&mut self, width: usize, theme: &Theme) -> usize {
+        let Some(shown) = &self.shown else { return 0 };
+        let key = Some((shown.id.clone(), theme.palette(), width));
+        let laid = &mut self.laid;
+        if laid.key != key {
+            *laid = Laid {
+                key,
+                blocks: blocks(shown, width, theme),
+                ..Laid::default()
+            };
+        }
+        laid.starts.clear();
+        laid.heads.clear();
+        let mut at = 0_usize;
+        for block in &mut laid.blocks {
+            laid.starts.push(at);
+            let rows = match block {
+                Block::Piece(piece) if self.open.contains(&piece.id) => {
+                    if piece.opened == 0
+                        && let Some(file) = shown.files.get(piece.file)
+                    {
+                        let text = piece.text(file, width, true);
+                        let rows = diffview::heights(&text, width, theme)
+                            .into_iter()
+                            .sum::<usize>();
+                        let past = usize::from(piece.lines > OPEN_LINES);
+                        piece.opened = rows.saturating_add(past);
+                    }
+                    piece.opened
+                }
+                Block::Piece(piece) => piece.closed,
+                Block::File(_) | Block::Hunk(..) => {
+                    laid.heads.push(at);
+                    1
+                }
+                Block::Row(_) => 1,
+            };
+            at = at.saturating_add(rows);
+        }
+        laid.starts.push(at);
+        at
+    }
+
+    /// The `visible` rows from `top` on, of the body [`Self::lay`] measured.
+    pub(crate) fn rows(
+        &mut self,
+        top: usize,
+        visible: usize,
+        width: usize,
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
+        let here = self.stop();
+        let here = here.as_ref().map(|stop| (stop.file, stop.hunk));
+        let mut before = std::mem::take(&mut self.laid.drawn);
+        let (mut drawn, mut out) = (BTreeMap::new(), Vec::new());
+        let bottom = top.saturating_add(visible);
+        let first = self
+            .laid
+            .starts
+            .partition_point(|start| *start <= top)
+            .saturating_sub(1);
+        let blocks = self.laid.blocks.iter().enumerate().skip(first);
+        for ((at, block), start) in blocks.zip(self.laid.starts.iter().skip(first)) {
+            if *start >= bottom {
+                break;
+            }
+            let file = |at: &usize| self.files().get(*at);
+            match block {
+                Block::Row(row) => out.push(row.clone()),
+                Block::File(at) => {
+                    let row = file(at)
+                        .map(|file| file_row(self, file, here == Some((*at, None)), width, theme));
+                    out.push(row.unwrap_or_default());
+                }
+                Block::Hunk(at, hunk, line) => {
+                    let ticked = file(at).is_some_and(|file| {
+                        let id = file.hunks.get(*hunk).unwrap_or(&file.id);
+                        self.picks.has(file, id)
+                    });
+                    let on = here == Some((*at, Some(*hunk)));
+                    out.push(hunk_row(*hunk, *line, (on, ticked), width, theme));
+                }
+                Block::Piece(piece) => {
+                    let Some(file) = file(&piece.file) else {
+                        continue;
+                    };
+                    let open = self.open.contains(&piece.id);
+                    let ticked = self.picks.has(file, &piece.id);
+                    let key = (at, open, ticked);
+                    let rows = (before.remove(&key))
+                        .unwrap_or_else(|| piece.draw(file, width, (open, ticked), theme));
+                    let skip = top.saturating_sub(*start);
+                    let room = bottom.saturating_sub((*start).max(top));
+                    out.extend(rows.iter().skip(skip).take(room).cloned());
+                    drawn.insert(key, rows);
+                }
+            }
+        }
+        self.laid.drawn = drawn;
+        out
+    }
+}
+
+fn hunk_row(
+    hunk: usize,
+    line: u64,
+    (on, ticked): (bool, bool),
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let band = band(on, theme);
+    let left = vec![
+        Span::styled("  ", band),
+        tick(if ticked { Tick::On } else { Tick::Off }, band, theme),
+        Span::styled(
+            format!(" piece {} · line {line}", hunk.saturating_add(1)),
+            band.fg(if ticked { theme.text } else { theme.muted }),
+        ),
+    ];
+    padded(left, Vec::new(), band, width)
 }
 
 fn band(on: bool, theme: &Theme) -> Style {
@@ -277,34 +533,6 @@ fn file_row(
     padded(left, right, band, width)
 }
 
-/// One piece's rows: the first [`PIECE_ROWS`] until it is opened, dimmed while unticked.
-fn piece(
-    commit: &Uncommitted,
-    file: &ChangedFile,
-    (id, patch): (&str, &str),
-    ticked: bool,
-    width: usize,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let patch = format!("--- a/{0}\n+++ b/{0}\n{patch}", file.path);
-    let mut rows = diffview::render(&patch, width, theme, DiffBudget::FULL);
-    let total = rows.len();
-    if !commit.open.contains(id) && total > PIECE_ROWS.saturating_add(1) {
-        rows.truncate(PIECE_ROWS);
-        let more = total.saturating_sub(PIECE_ROWS);
-        let said = format!("     {more} more lines · → opens");
-        rows.push(Line::styled(said, theme.dim_style()));
-    }
-    if !ticked {
-        let dim = theme.dim_style();
-        for row in &mut rows {
-            row.style = dim;
-            row.spans.iter_mut().for_each(|span| span.style = dim);
-        }
-    }
-    rows
-}
-
 /// The rows pinned under the scroll: the message, what is ticked, how it went and the keys.
 pub(crate) fn foot(
     commit: &mut Uncommitted,
@@ -347,20 +575,18 @@ pub(crate) fn foot(
             out.extend(tail(&commit.output, theme));
         }
         let color = if *well { theme.success } else { theme.error };
-        out.extend(said.lines().map(|line| {
-            let line: String = line.chars().take(width).collect();
-            Line::styled(line, Style::default().fg(color))
-        }));
+        out.extend(wrapped(said, "", width, Style::default().fg(color)));
     }
     if let Some(armed) = &commit.armed {
         let said = match armed {
-            Armed::Push(to) | Armed::Owed(to) => {
-                format!("p again to push to {to}, the main branch")
+            Armed::Push(question) | Armed::Owed(question) => {
+                format!("{question} p again pushes")
             }
             Armed::PutBack(_) => "u again puts it back as the last commit has it".to_owned(),
         };
         let said = format!("{said} · any other key cancels");
-        out.push(Line::styled(said, Style::default().fg(theme.warning)));
+        let warning = Style::default().fg(theme.warning);
+        out.extend(wrapped(&said, "", width, warning));
     }
     out.extend(keys(commit, width, theme));
     out
@@ -399,14 +625,11 @@ fn keys(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>>
             ("space", "pick"),
             ("a", "all"),
             ("e", "edit message"),
-            (
-                "d",
-                if commit.message.is_empty() {
-                    "draft it"
-                } else {
-                    "draft again"
-                },
-            ),
+            match (commit.drafting, commit.message.is_empty()) {
+                (true, _) => ("x", "stop drafting"),
+                (false, true) => ("d", "draft it"),
+                (false, false) => ("d", "draft again"),
+            },
             ("c", "commit"),
             ("p", "commit and push"),
             ("u", "put back"),
@@ -498,29 +721,20 @@ fn line_of(buffer: &Buffer, row: Rect) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The rows above the scroll beside the chips: the branch, and where a push of it goes.
-pub(crate) fn place(commit: &Uncommitted) -> String {
+/// The rows above the scroll beside the chips: why nothing can be committed now, or the branch and
+/// where a push of it goes, and what else holds of the whole list.
+fn place(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let Some(shown) = &commit.shown else {
-        return String::new();
+        return Vec::new();
     };
-    if let Some(why) = &shown.refused {
-        return why.clone();
+    let mut rows = match &shown.refused {
+        Some(why) => wrapped(why, "", width, Style::default().fg(theme.warning)),
+        None => wrapped(&shown.place(), "", width, theme.dim_style()),
+    };
+    if let Some(note) = &shown.note {
+        rows.extend(wrapped(note, "", width, theme.muted_style()));
     }
-    let on = match &shown.branch {
-        Some(branch) => format!("on {branch}"),
-        None => "on no branch: a commit is kept, but there is nowhere to push it".to_owned(),
-    };
-    let Some(push) = &shown.push else { return on };
-    let new = if push.new { ", a new branch there" } else { "" };
-    let ahead = match push.ahead {
-        0 => String::new(),
-        1 => " · 1 commit not pushed".to_owned(),
-        many => format!(" · {many} commits not pushed"),
-    };
-    format!(
-        "{on} · pushes to {}/{}{new}{ahead}",
-        push.remote, push.branch
-    )
+    rows
 }
 
 /// The scope chips: each scope and how many files it holds, the live one lit; the uncommitted one
@@ -570,7 +784,7 @@ pub(crate) fn chips(
     (Line::from(chips), scopes)
 }
 
-/// The review of the uncommitted work, each piece of it with a box to tick.
+/// The head of the review of the uncommitted work; its body is [`Uncommitted::rows`].
 pub(crate) fn review(diff: &SessionDiff, note: &str, width: usize, theme: &Theme) -> Review {
     let scope = ReviewScope::Uncommitted;
     let files = diff.commit.files();
@@ -581,21 +795,8 @@ pub(crate) fn review(diff: &SessionDiff, note: &str, width: usize, theme: &Theme
         )
     });
     let (chips, scopes) = chips(Some(diff), scope, sums, width, theme);
-    let refused = diff
-        .commit
-        .shown
-        .as_ref()
-        .is_some_and(|shown| shown.refused.is_some());
-    let tone = match refused {
-        true => Style::default().fg(theme.warning),
-        false => theme.dim_style(),
-    };
-    let place = Line::styled(place(&diff.commit), tone);
-    let (mut body, heads) = body(&diff.commit, width, theme);
-    if files.is_empty() && !refused {
-        body.push(Line::default());
-        body.push(Line::styled("everything is committed", theme.dim_style()));
-    }
+    let mut head = vec![chips];
+    head.extend(place(&diff.commit, width, theme));
     let noun = if files.len() == 1 { "file" } else { "files" };
     let (added, removed) = sums;
     Review {
@@ -604,11 +805,11 @@ pub(crate) fn review(diff: &SessionDiff, note: &str, width: usize, theme: &Theme
             scope.label(),
             files.len()
         ),
-        head: vec![chips, place],
-        body,
+        head,
+        body: Vec::new(),
         scopes,
         files: Vec::new(),
-        heads,
+        heads: diff.commit.laid.heads.clone(),
     }
 }
 

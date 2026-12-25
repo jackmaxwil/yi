@@ -105,7 +105,7 @@ fn the_keys_alone_commit_a_ticked_piece_and_push_it() -> TestResult {
          wait-frame 8000 3 of 3 pieces\n\
          key down\nkey down\nkey down\nkey space\nwait-frame 8000 2 of 3 pieces\nsnap picked\n\
          key e\ntype Stop uploads that are too large\nkey enter\nkey enter\ntype 日本: reads stop at the limit.\n\
-         snap written\nkey esc\nkey p\nwait-frame 20000 Pushed to origin/\nsnap pushed\nquit\n";
+         snap written\nkey esc\nkey p\nwait-frame 8000 any other key cancels\nkey p\nwait-frame 20000 Pushed to\nsnap pushed\nquit\n";
     std::fs::write(&keys, script)?;
     let frames = dir.join("frames");
     let console = yi_command(&dir.join("home"))

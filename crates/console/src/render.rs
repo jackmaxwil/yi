@@ -552,25 +552,42 @@ fn pane_view_content(
             let room = visible / 3;
             let rev = diff.as_ref().map_or(0, |diff| diff.rev);
             let key = (width, room, *scope, note.to_owned(), rev);
-            let review = cached(drawn, key, theme.palette(), || {
-                crate::panes::review_parts(diff.as_deref(), *scope, note, (width, room), theme)
-            });
+            let live = *scope == crate::model::ReviewScope::Uncommitted;
+            let mut commit = diff.as_deref_mut().filter(|_| live);
+            let own;
+            let review = match &mut commit {
+                Some(diff) => {
+                    diff.commit.lay(width, theme);
+                    own = crate::commit::review(diff, note, width, theme);
+                    &own
+                }
+                None => cached(drawn, key, theme.palette(), || {
+                    crate::panes::review_parts(diff.as_deref(), *scope, note, (width, room), theme)
+                }),
+            };
             if let Some(row) = ui.jump.take().and_then(|file| review.heads.get(file)) {
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
             let under = visible.saturating_sub(review.head.len());
             let mut foot = match &mut diff {
-                Some(diff) if *scope == crate::model::ReviewScope::Uncommitted => {
-                    crate::commit::foot(&mut diff.commit, width, visible, theme)
-                }
+                Some(diff) if live => crate::commit::foot(&mut diff.commit, width, visible, theme),
                 _ => Vec::new(),
             };
             // A short pane keeps the last of these rows, which hold the keys, and half its body.
             foot.drain(..foot.len().saturating_sub(under / 2));
             let rows = under.saturating_sub(foot.len());
-            let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
+            let (body, scroll) = match &mut diff {
+                Some(diff) if live => {
+                    let total = diff.commit.lay(width, theme);
+                    let from_bottom = &mut pane.scroll_from_bottom;
+                    let top = crate::panes::window(total, from_bottom, rows);
+                    let body = diff.commit.rows(top, rows, width, theme);
+                    (body, (total > rows).then_some((total, top)))
+                }
+                _ => windowed(&review.body, &mut pane.scroll_from_bottom, rows),
+            };
             ui.hits = crate::panes::review_hits(review, inner);
-            if *scope == crate::model::ReviewScope::Uncommitted {
+            if live {
                 let head = u16::try_from(review.head.len()).unwrap_or(u16::MAX);
                 let under = Rect {
                     y: inner.y.saturating_add(head),

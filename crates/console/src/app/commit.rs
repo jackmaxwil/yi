@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifier
 use serde_json::{Value, json};
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesResult,
-    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks,
+    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks, PushStep,
 };
 
 use crate::client::Outbound;
@@ -74,12 +74,12 @@ impl App {
             }
             return true;
         }
-        if commit.running().is_some() {
-            if key.code == KeyCode::Char('x') {
-                commit.ask(Ask::Stop);
-                return true;
-            }
-        } else if commit.act(key, armed) {
+        let running = commit.running().is_some();
+        if key.code == KeyCode::Char('x') && (running || commit.drafting) {
+            commit.ask(Ask::Stop);
+            return true;
+        }
+        if !running && commit.act(key, armed) {
             return true;
         }
         let before = commit.at;
@@ -338,28 +338,26 @@ impl Uncommitted {
         });
     }
 
-    /// The main branch is asked for twice, by its name; with nothing ticked the branch goes as
-    /// it stands.
+    /// What may be the main branch is asked for twice, by its name; with nothing ticked the branch
+    /// goes as it stands.
     fn commit_and_push(&mut self, armed: Option<Armed>) {
         let Some(push) = self.push() else {
             let said = "There is nowhere to push: this folder has no branch or no remote.";
             self.said = Some((false, said.to_owned()));
             return;
         };
-        let (main, ahead) = (push.main, push.ahead);
-        let to = format!("{}/{}", push.remote, push.branch);
-        let owed = armed == Some(Armed::Owed(to.clone()));
-        let confirm = (main || owed).then(|| push.branch.clone());
-        // What was left out of the last commit does not hold that commit back.
-        let made = owed || (ahead > 0 && self.picks.tally(self.files()).picked == 0);
-        if main && !owed && armed != Some(Armed::Push(to.clone())) {
-            self.armed = Some(Armed::Push(to));
-        } else if made {
-            self.confirm = confirm;
-            self.began(Doing::Push);
-            self.ask(Ask::Push);
-        } else {
-            self.commit(Some(confirm));
+        let question = push.question();
+        let owed = armed == Some(Armed::Owed(question.clone()));
+        let sure = owed || armed == Some(Armed::Push(question.clone()));
+        let confirm = sure.then(|| push.branch.clone());
+        match push.step(sure, owed, self.picks.tally(self.files()).picked) {
+            PushStep::Ask => (self.armed, self.said) = (Some(Armed::Push(question)), None),
+            PushStep::Push => {
+                self.confirm = confirm;
+                self.began(Doing::Push);
+                self.ask(Ask::Push);
+            }
+            PushStep::Commit => self.commit(Some(confirm)),
         }
     }
 
@@ -381,6 +379,7 @@ impl Uncommitted {
 
     fn request(&self, ask: &Ask) -> (&'static str, Value) {
         let pieces = || json!(self.picks.pieces(self.files()));
+        let branch = self.shown.as_ref().and_then(|shown| shown.branch.as_ref());
         match ask {
             Ask::Changes => {
                 let seen = self.shown.as_ref().map(|shown| shown.id.as_str());
@@ -391,10 +390,13 @@ impl Uncommitted {
                 let message = self.message.expand_markers(&self.message.text());
                 (
                     COMMIT_METHOD,
-                    json!({ "message": message, "pieces": pieces() }),
+                    json!({ "message": message, "pieces": pieces(), "branch": branch }),
                 )
             }
-            Ask::Push => (PUSH_METHOD, json!({ "confirm": self.confirm })),
+            Ask::Push => (
+                PUSH_METHOD,
+                json!({ "confirm": self.confirm, "branch": branch }),
+            ),
             Ask::Stop => (COMMIT_STOP_METHOD, json!({})),
             Ask::PutBack => {
                 let (path, id) = self.here().map_or(("", ""), |(file, id)| (&file.path, id));
@@ -406,13 +408,17 @@ impl Uncommitted {
 
     fn ended(&mut self, ask: &Ask, answer: CommitResult) {
         (self.run, self.output) = (None, answer.output);
+        // A commit that needs something done by hand still says so once its push is over.
+        let before = self.said.clone().filter(|(well, _)| !well);
+        let well = before.is_none() && answer.note.is_none();
+        let tell = |said: String| {
+            let before = before.iter().map(|(_, before)| before.clone());
+            let said: Vec<String> = before.chain([said]).chain(answer.note.clone()).collect();
+            said.join("\n")
+        };
         if let Some(sha) = &answer.sha {
             let short: String = sha.chars().take(8).collect();
-            let mut said = format!("Committed {short}.");
-            if let Some(note) = &answer.note {
-                said.push_str(&format!("\n{note}"));
-            }
-            self.said = Some((answer.note.is_none(), said));
+            self.said = Some((well, tell(format!("Committed {short}."))));
             self.message.set_text("");
             (self.drafted, self.at) = (None, 0);
             if let Ask::Commit(Some(confirm)) = ask {
@@ -421,14 +427,14 @@ impl Uncommitted {
             }
         }
         if let Some(to) = &answer.pushed {
-            self.said = Some((true, format!("Pushed to {to}.")));
+            self.said = Some((well, tell(format!("Pushed to {to}."))));
         }
-        if let Some(why) = answer.refused {
-            self.said = Some((false, why));
+        if let Some(why) = &answer.refused {
+            self.said = Some((false, tell(why.clone())));
         }
         // The branch became the project's main one since the last look: it is asked for by name.
         if let (Some(_), Some(push)) = (&answer.confirm, self.push()) {
-            self.armed = Some(Armed::Owed(format!("{}/{}", push.remote, push.branch)));
+            self.armed = Some(Armed::Owed(push.question()));
         }
     }
 }

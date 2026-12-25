@@ -3,16 +3,20 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use yi_tools::{CancelFlag, CommandCapture, LiveOutput, OUTPUT_CAP};
-use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, PushParams};
+use yi_tools::{CancelFlag, LiveOutput, OUTPUT_CAP};
+use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, FileState};
 
-use super::{Found, Look, Repo, Scratch, asked, branch, git, list, os, push_to, stamp, write};
+use super::{
+    Found, Look, Repo, SCRATCH, Scratch, asked, both, forget, git, hold, list, lossy, names, os,
+    stamp, write,
+};
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
 const LOCK_TRIES: u32 = 50;
@@ -21,7 +25,7 @@ const LOCK_TRIES: u32 = 50;
 pub struct Run {
     doing: Doing,
     stop: AtomicBool,
-    live: Arc<LiveOutput>,
+    pub(super) live: Arc<LiveOutput>,
 }
 
 impl Run {
@@ -37,7 +41,7 @@ impl Run {
 }
 
 /// All of what was printed that is still held, behind a `[…]` row once the front is gone.
-fn so_far(live: &LiveOutput) -> String {
+pub(super) fn so_far(live: &LiveOutput) -> String {
     let held = live.since(0);
     match held.dropped {
         0 => held.text,
@@ -64,13 +68,29 @@ pub(super) fn running_in(top: &Path) -> Option<Arc<Run>> {
     runs().get(top).cloned()
 }
 
-/// Stops what runs in `root`'s repository; false when nothing does.
+/// Stops every commit and push of this process and waits until each has put its folder in order.
+/// Incident: a worker that just left gave its hooks two seconds and died with the lock held.
+pub fn wind_down() {
+    loop {
+        for run in runs().values() {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+        if runs().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Stops what runs in `root`'s repository, a message being drafted for it too; false when nothing
+/// does.
 pub fn stop(root: &Path) -> bool {
+    let drafting = super::message::stop(root);
     let run = Repo::of(root).ok().and_then(|repo| running_in(&repo.top));
     if let Some(run) = &run {
         run.stop.store(true, Ordering::SeqCst);
     }
-    run.is_some()
+    run.is_some() || drafting
 }
 
 pub struct Guard {
@@ -104,20 +124,28 @@ pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
     Ok(Guard { top, run })
 }
 
-fn refused(why: impl Into<String>) -> CommitResult {
+pub(super) fn refused(why: impl Into<String>) -> CommitResult {
     CommitResult {
         refused: Some(why.into()),
         ..CommitResult::default()
     }
 }
 
+/// How a git the person asked for ended.
+pub(super) struct Ran {
+    pub code: Option<i32>,
+    pub stopped: bool,
+    /// Set when something wrote the config or hooks the host's own git reads while this one ran.
+    pub changed: Option<String>,
+}
+
 /// Runs git as the person would, its output told as it comes and Stop heard.
-fn told(
+pub(super) fn told(
     top: &Path,
     run: &Arc<Run>,
     envs: &[(&str, &OsStr)],
     args: &[&str],
-) -> Result<CommandCapture, String> {
+) -> Result<Ran, String> {
     let mut command = yi_tools::person_git(top).map_err(|error| error.to_string())?;
     command
         .current_dir(top)
@@ -125,10 +153,22 @@ fn told(
         .envs(envs.iter().copied());
     let stop = Arc::clone(run);
     let cancelled: CancelFlag = Arc::new(move || stop.stop.load(Ordering::SeqCst));
-    let ran = yi_tools::run_captured_told(command, &cancelled, Arc::clone(&run.live));
-    // A push that starts following its branch writes the config the seal holds, as may a hook.
-    yi_tools::reseal();
-    ran
+    let ran = yi_tools::run_told(command, &cancelled, &run.live);
+    // Neither a commit nor a push writes these itself, so whatever did was another process.
+    let changed = match yi_tools::restore_sealed() {
+        Ok(changed) if changed.is_empty() => None,
+        Ok(changed) => Some(format!(
+            "While this ran, a hook or another program changed {}. What was there before was put back.",
+            changed.join(", ")
+        )),
+        Err(why) => Some(why.to_string()),
+    };
+    let (code, stopped) = ran?;
+    Ok(Ran {
+        code,
+        stopped,
+        changed,
+    })
 }
 
 fn moved_words(moved: &[String]) -> String {
@@ -143,10 +183,114 @@ fn moved_words(moved: &[String]) -> String {
     }
 }
 
+/// The lines a `-U0` patch takes from the old file, or adds to the new, by their numbers there.
+fn lines(patch: &str, side: char) -> Vec<(u64, u64)> {
+    let range = |line: &str| {
+        let line = line.strip_prefix("@@ ")?;
+        let numbers = line.split(' ').find_map(|word| word.strip_prefix(side))?;
+        let (from, count) = numbers.split_once(',').unwrap_or((numbers, "1"));
+        let from: u64 = from.parse().ok()?;
+        Some((from, from.saturating_add(count.parse().ok()?)))
+    };
+    patch.lines().filter_map(range).collect()
+}
+
+/// Refuses a file whose staged text the disk no longer has: once it is committed its staged side
+/// follows the commit, and that text would be nowhere.
+fn staged_only(look: &Look, picked: &[&Found]) -> Result<(), String> {
+    let top = &look.repo.top;
+    let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let ask = |more: &[&OsStr]| {
+        let args: Vec<&OsStr> = diff
+            .iter()
+            .map(OsStr::new)
+            .chain(more.iter().copied())
+            .collect();
+        git(top, None, &args, None)
+    };
+    let (cached, only) = (
+        OsStr::new("--cached"),
+        ["--name-only", "-z"].map(OsStr::new),
+    );
+    let staged = ask(&[&[cached], &only[..]].concat())?;
+    let edited = ask(&only)?;
+    let edited: std::collections::BTreeSet<&[u8]> = names(&edited).collect();
+    let twice: Vec<&[u8]> = names(&staged)
+        .filter(|name| edited.contains(name))
+        .collect();
+    let mine = |name: &&&[u8]| {
+        let is = |found: &&Found| found.raw.to == **name || found.raw.from == **name;
+        picked.iter().any(is)
+    };
+    for name in twice.iter().filter(mine) {
+        let of = ["-U0", "--"].map(OsStr::new);
+        let staged = lossy(&ask(&[&[cached], &of[..], &[os(name)]].concat())?);
+        let edited = lossy(&ask(&[&of[..], &[os(name)]].concat())?);
+        let binary = |patch: &str| patch.lines().any(|line| line.starts_with("Binary files "));
+        let (added, taken) = (lines(&staged, '+'), lines(&edited, '-'));
+        let lost = |added: &(u64, u64)| {
+            let meets = |taken: &(u64, u64)| added.0 < taken.1 && taken.0 < added.1;
+            taken.iter().any(meets)
+        };
+        if (binary(&staged) && binary(&edited)) || added.iter().any(lost) {
+            let name = lossy(name);
+            let quoted = yi_tools::quoted(&name);
+            return Err(format!(
+                "{name} has staged text that the file on disk no longer has, and this commit would drop it. Commit it with git first, or let it go with `git reset -- {quoted}`. Nothing was committed."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a new file whose place in the tree a file that is not ticked still holds.
+fn takes_a_place(look: &Look, picked: &[&Found]) -> Result<(), String> {
+    let is_in = |one: &str, other: &str| {
+        (one.strip_prefix(other)).is_some_and(|rest| rest.starts_with('/'))
+    };
+    let gone = |found: &&Found| found.file.state == FileState::Deleted;
+    let ticked = |found: &Found| picked.iter().any(|one| one.file.path == found.file.path);
+    for left in look
+        .found
+        .iter()
+        .filter(gone)
+        .filter(|found| !ticked(found))
+    {
+        let was = &left.file.path;
+        let clash = |found: &&&Found| {
+            let is = &found.file.path;
+            !gone(found) && (is_in(is, was) || is_in(was, is))
+        };
+        if let Some(found) = picked.iter().find(clash) {
+            let is = &found.file.path;
+            return Err(format!(
+                "{is} takes the place of {was}: tick {was} too. Nothing was committed."
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Puts `pieces`, and nothing else, into `look`'s index of the last commit.
 fn fill(look: &Look, pieces: &[CommitPiece]) -> Result<(), String> {
-    let (patch, whole) = look.pick(pieces).map_err(|moved| moved_words(&moved))?;
+    let picked = look.pick(pieces).map_err(|moved| moved_words(&moved))?;
+    let files: Vec<&Found> = picked.iter().map(|(found, _)| *found).collect();
+    takes_a_place(look, &files)?;
+    staged_only(look, &files)?;
     let (top, base) = (&look.repo.top, Some(look.base.as_path()));
+    // What goes, goes first: a file that became a folder stands in the way of what is now in it.
+    let (gone, stays): (Vec<_>, Vec<_>) =
+        (picked.into_iter()).partition(|(found, _)| found.file.state == FileState::Deleted);
+    if !gone.is_empty() {
+        let names = gone.iter().map(|(found, _)| found.raw.to.as_slice());
+        forget(top, &look.base, &look.scratch, names)
+            .map_err(|why| format!("git could not take the files: {why}"))?;
+    }
+    let patch: Vec<u8> = (stays.iter())
+        .filter_map(|(_, patch)| patch.as_deref())
+        .flatten()
+        .copied()
+        .collect();
     if !patch.is_empty() {
         let at = look.scratch.at("patch");
         write(&at, &patch)?;
@@ -154,6 +298,10 @@ fn fill(look: &Look, pieces: &[CommitPiece]) -> Result<(), String> {
         git(top, base, &apply, Some(&at))
             .map_err(|why| format!("git could not take the pieces: {why}"))?;
     }
+    let whole: Vec<&Found> = (stays.iter())
+        .filter(|(_, patch)| patch.is_none())
+        .map(|(found, _)| *found)
+        .collect();
     if !whole.is_empty() {
         let at = look.scratch.at("whole");
         let names = |found: &&Found| [found.raw.from.clone(), found.raw.to.clone()];
@@ -162,27 +310,67 @@ fn fill(look: &Look, pieces: &[CommitPiece]) -> Result<(), String> {
         let add = ["update-index", "--add", "--remove", "-z", "--stdin"];
         git(top, base, &add, Some(&at))
             .map_err(|why| format!("git could not take the files: {why}"))?;
-        // Read again after git did: one that moved in between is not what was ticked.
-        let moved = |found: &&&Found| stamp(&top.join(os(&found.raw.to))) != found.file.id;
-        let moved: Vec<String> = (whole.iter().filter(moved))
-            .map(|found| found.file.path.clone())
-            .collect();
-        if !moved.is_empty() {
-            return Err(moved_words(&moved));
-        }
     }
-    Ok(())
+    // Read again after git did: one that moved in between is not what was ticked.
+    let whole = whole
+        .into_iter()
+        .chain(gone.iter().map(|(found, _)| *found));
+    let moved: Vec<String> = whole
+        .filter(|found| found.hunks.is_empty())
+        .filter(|found| stamp(&top.join(os(&found.raw.to))) != found.file.id)
+        .map(|found| found.file.path.clone())
+        .collect();
+    match moved.is_empty() {
+        true => Ok(()),
+        false => Err(moved_words(&moved)),
+    }
 }
 
-/// What git runs between the hooks and the commit: it takes the folder's own index until that has
-/// caught up, and stops on a branch that moved, where a commit made meanwhile would be undone.
-fn gate(repo: &Repo, ours: &Path, head: Option<&str>) -> String {
+/// What git runs between the hooks and the commit: it says which process git is, locks the
+/// folder's index, and stops on a branch that moved, where a commit made meanwhile would be undone.
+fn gate(repo: &Repo, scratch: &Scratch, head: Option<&str>) -> String {
     let quoted = |path: &Path| yi_tools::quoted(&path.to_string_lossy());
-    let (ours, lock) = (quoted(ours), quoted(&lock_of(repo)));
-    let head = head.unwrap_or_default();
+    let (ours, lock) = (quoted(&scratch.at("lock")), quoted(&lock_of(repo)));
+    let (git, head) = (quoted(&scratch.at("git")), head.unwrap_or_default());
     format!(
-        "yi_gate() {{ n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ]; }}; yi_gate"
+        "yi_gate() {{ echo $PPID > {git} || exit 1; n=0; until ln {ours} {lock} 2>/dev/null; do n=$((n+1)); [ $n -lt {LOCK_TRIES} ] || exit 1; sleep 0.1; done; [ \"$(git rev-parse -q --verify HEAD)\" = \"{head}\" ]; }}; yi_gate"
     )
+}
+
+/// Brings the staging area up to a commit whose Yi died, then clears its lock and folder.
+/// Invariant: a lock is Yi's only when it is the same file as one in a folder no process holds.
+pub(super) fn sweep(repo: &Repo) {
+    let entries = std::fs::read_dir(&repo.gitdir)
+        .into_iter()
+        .flatten()
+        .flatten();
+    for entry in entries {
+        if !entry.file_name().as_bytes().starts_with(SCRATCH.as_bytes()) {
+            continue;
+        }
+        let at = entry.path();
+        let Some(held) = hold(&at) else { continue };
+        // Out of the gate's reach first, so a git that still runs cannot take the lock from here on.
+        let (lock, ours) = (lock_of(repo), at.join("taken"));
+        let _taken_before = std::fs::rename(at.join("lock"), &ours);
+        let read = |name: &str| std::fs::read_to_string(at.join(name)).unwrap_or_default();
+        if inode(&lock).is_some_and(|it| Some(it) == inode(&ours)) {
+            let git = read("git").trim().parse().ok();
+            let head = read("head");
+            let head = Some(head.trim()).filter(|head| !head.is_empty());
+            let now = repo.head();
+            let caught_up = match &now {
+                _ if git.is_some_and(yi_tools::process_alive) => false,
+                Some(now) if Some(now.as_str()) != head => settle(repo, &at, head, now).is_ok(),
+                _ => true,
+            };
+            if !caught_up {
+                continue;
+            }
+            let _the_next_look_tries_again = std::fs::remove_file(&lock);
+        }
+        drop(Scratch { at, _held: held });
+    }
 }
 
 fn lock_of(repo: &Repo) -> PathBuf {
@@ -214,19 +402,21 @@ fn made(look: &Look, code: Option<i32>) -> Option<String> {
     (code == Some(0) || ours().is_some()).then_some(now)
 }
 
-/// Brings the folder's index up to the commit for the files it holds and no other, while this
-/// commit still has the lock; what else is staged stays staged.
-fn settle(repo: &Repo, scratch: &Scratch, sha: &str) -> Result<(), String> {
-    let tree = [
-        "diff-tree",
-        "--root",
-        "-r",
-        "--no-renames",
-        "--no-commit-id",
-    ];
-    let names = [&tree[..], &["--name-only", "-z", sha]].concat();
-    let (at, next) = (scratch.at("paths"), scratch.at("next"));
-    write(&at, &git(&repo.top, None, &names, None)?)?;
+/// How `git diff-tree` names the files a commit holds.
+fn holds<'a>(old: Option<&'a str>, new: &'a str) -> Vec<&'a str> {
+    let tree = ["diff-tree", "-r", "--no-renames", "--name-only", "-z"];
+    let of = match old {
+        Some(old) => [old, new],
+        None => ["--root", new],
+    };
+    [&tree[..], &["--no-commit-id"], &of].concat()
+}
+
+/// Brings the folder's index up to the commit `new` for the files it holds and no other, while
+/// this commit still has the lock; what else is staged stays staged.
+fn settle(repo: &Repo, scratch: &Path, old: Option<&str>, new: &str) -> Result<(), String> {
+    let (at, next) = (scratch.join("paths"), scratch.join("next"));
+    write(&at, &git(&repo.top, None, &holds(old, new), None)?)?;
     if repo.index.exists() {
         std::fs::copy(&repo.index, &next).map_err(|error| error.to_string())?;
     }
@@ -238,6 +428,22 @@ fn settle(repo: &Repo, scratch: &Scratch, sha: &str) -> Result<(), String> {
     ];
     git(&repo.top, Some(&next), &reset, Some(&at))?;
     std::fs::rename(&next, &repo.index).map_err(|error| error.to_string())
+}
+
+/// The command that does by hand what [`settle`] could not, for the committed files alone.
+fn by_hand(repo: &Repo, old: Option<&str>, new: &str) -> String {
+    const NAMED: usize = 10;
+    let holds = holds(old, new);
+    let listed = git(&repo.top, None, &holds, None).unwrap_or_default();
+    let files: Vec<&str> = names(&listed)
+        .filter_map(|name| std::str::from_utf8(name).ok())
+        .collect();
+    if files.is_empty() || files.len() > NAMED || files.len() < names(&listed).count() {
+        let reset = "git reset --pathspec-from-file=- --pathspec-file-nul";
+        return format!("git {} | {reset}", holds.join(" "));
+    }
+    let quoted: Vec<String> = files.into_iter().map(yi_tools::quoted).collect();
+    format!("git reset -- {}", quoted.join(" "))
 }
 
 /// Commits exactly `asked.pieces` with the person's hooks and signing, or says why not.
@@ -256,14 +462,19 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     if let Some(busy) = look.repo.busy() {
         return Err(busy);
     }
+    look.repo.still_on(ask.branch.as_deref())?;
     fill(&look, &ask.pieces)?;
     let repo = &look.repo;
+    let (held, head) = (&look.scratch, look.head.as_deref());
     // Beside the index, so the lock can be a link to it and the new index a rename.
-    let held = Scratch::new(&repo.gitdir)?;
     let (ours, message) = (held.at("lock"), held.at("message"));
     write(&ours, b"")?;
+    write(&held.at("head"), head.unwrap_or_default().as_bytes())?;
     write(&message, ask.message.trim().as_bytes())?;
-    let gate = gate(repo, &ours, look.head.as_deref());
+    std::fs::hard_link(&ours, held.at("link")).map_err(|error| {
+        format!("This disk cannot hold the link a commit from here locks the folder with ({error}). Nothing was committed; commit with git in a terminal.")
+    })?;
+    let gate = gate(repo, held, head);
     let envs = [
         ("GIT_INDEX_FILE", look.base.as_os_str()),
         ("GIT_EDITOR", OsStr::new(&gate)),
@@ -284,12 +495,12 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
         &message,
     ];
     let ran = told(&repo.top, run, &envs, &[keep, &commit].concat());
-    let sha = made(&look, ran.as_ref().ok().and_then(|ran| ran.exit_code));
+    let sha = made(&look, ran.as_ref().ok().and_then(|ran| ran.code));
     let lock = lock_of(repo);
     let holding = inode(&lock).is_some_and(|at| Some(at) == inode(&ours));
     let settled = match &sha {
-        Some(sha) if holding => settle(repo, &held, sha),
-        Some(_) => Err("another git holds it".to_owned()),
+        Some(sha) if holding => settle(repo, &held.at, head, sha),
+        Some(_) => Err("another program took its lock away".to_owned()),
         None => Ok(()),
     };
     let blocked = !holding && lock.exists();
@@ -299,17 +510,19 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     let output = so_far(&run.live);
     let ran = ran?;
     if let Some(sha) = sha {
+        let behind = settled.err().map(|why| {
+            let remedy = by_hand(repo, head, &sha);
+            format!("The commit is made, but the staging area was not brought up to it: {why}. Run `{remedy}` in the folder before the next commit.")
+        });
         return Ok(CommitResult {
             sha: Some(sha),
             output,
-            note: settled.err().map(|why| {
-                format!("The commit is made, but the staging area was not brought up to it: {why}. Run `git reset` in the folder before the next commit.")
-            }),
+            note: both(behind, ran.changed),
             ..CommitResult::default()
         });
     }
     let moved = repo.head() != look.head;
-    let why = if ran.cancelled {
+    let why = if ran.stopped {
         "Stopped. Nothing was committed.".to_owned()
     } else if moved {
         "Another commit was made here meanwhile. Nothing was committed; look again, then commit."
@@ -324,51 +537,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     };
     Ok(CommitResult {
         output,
-        ..refused(why)
-    })
-}
-
-/// Pushes the branch to the one of its own name, never by force. To the main branch only once
-/// `asked.confirm` names it.
-pub fn push(root: &Path, asked: &PushParams, run: &Arc<Run>) -> CommitResult {
-    pushed_or_not(root, asked, run).unwrap_or_else(refused)
-}
-
-fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<CommitResult, String> {
-    let repo = Repo::of(root)?;
-    let on = branch(&repo).ok_or("This folder is on no branch, so there is nothing to push.")?;
-    let to = push_to(&repo, &on).ok_or("This project has no remote to push to.")?;
-    if to.main && ask.confirm.as_deref() != Some(&on) {
-        return Ok(CommitResult {
-            confirm: Some(on),
-            ..CommitResult::default()
-        });
-    }
-    let follows = asked(
-        &repo.top,
-        &["config", "--get", &format!("branch.{on}.merge")],
-    );
-    let track = if follows.is_none() { &["-u"][..] } else { &[] };
-    let there = format!("refs/heads/{on}:refs/heads/{on}");
-    let push = crate::lane::land::push_args(track, &to.remote, &there);
-    let ran = told(&repo.top, run, &[], &push)?;
-    let (output, name) = (so_far(&run.live), format!("{}/{on}", to.remote));
-    if ran.exit_code == Some(0) {
-        return Ok(CommitResult {
-            pushed: Some(name),
-            output,
-            ..CommitResult::default()
-        });
-    }
-    let why = if ran.cancelled {
-        format!("Stopped. {name} may or may not have the commits; look again.")
-    } else if output.contains("[rejected]") {
-        format!("{name} has commits this folder lacks. Nothing was pushed; bring them in first.")
-    } else {
-        "Nothing was pushed: git or one of its hooks refused.".to_owned()
-    };
-    Ok(CommitResult {
-        output,
+        note: ran.changed,
         ..refused(why)
     })
 }

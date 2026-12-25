@@ -591,13 +591,54 @@ pub fn run_captured(
     run_captured_live(command, stdin, cancelled, cap, None, None)
 }
 
-/// [`run_captured`] with what is printed readable from `live` as it comes.
-pub fn run_captured_told(
+/// How long what a program printed is still read once the program is over.
+const DRAIN: Duration = Duration::from_millis(500);
+
+/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled` stopped it.
+/// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
+pub fn run_told(
     command: Command,
     cancelled: &CancelFlag,
-    live: Arc<LiveOutput>,
-) -> Result<CommandCapture, String> {
-    run_captured_live(command, None, cancelled, OUTPUT_CAP, Some(live), None)
+    live: &Arc<LiveOutput>,
+) -> Result<(Option<i32>, bool), String> {
+    let (mut child, _) = spawn_captured(command, false)?;
+    let (reading, drained) = std::sync::mpsc::channel::<()>();
+    let out = child.stdout.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let err = child.stderr.take().map(|pipe| Box::new(pipe) as Box<_>);
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [out, err];
+    for mut pipe in pipes.into_iter().flatten() {
+        let (live, reading) = (Arc::clone(live), reading.clone());
+        // It reads on for as long as anyone writes, so what was left behind never meets a dead pipe.
+        std::thread::spawn(move || {
+            let _reading = reading;
+            let mut chunk = [0_u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                live.push(chunk.get(..n).unwrap_or_default());
+            }
+        });
+    }
+    drop(reading);
+    let mut stopped = false;
+    let code = loop {
+        let over = child.try_wait();
+        if let Some(status) = over.map_err(|error| format!("wait failed: {error}"))? {
+            break status.code();
+        }
+        if !stopped && cancelled() {
+            stopped = true;
+            let _the_next_wait_tells = kill_tree(&mut child);
+        } else {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _both_ended_or_someone_else_writes = drained.recv_timeout(DRAIN);
+    Ok((code, stopped))
+}
+
+/// Whether `pid` runs: a zombie nobody reaps does not.
+pub fn process_alive(pid: u32) -> bool {
+    // No process group has this number, so only `pid` is asked for.
+    alive(i32::MAX.unsigned_abs(), &[pid])
 }
 
 pub fn run_captured_until(

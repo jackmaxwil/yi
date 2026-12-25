@@ -99,8 +99,9 @@ fn repository(dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     let hooks = set_up(&root)?;
     let hook = hooks.join("pre-commit");
     let go = format!("'{}'", dir.join("go").display());
-    let waits =
-        format!("#!/bin/sh\necho 'checking 日本'\nuntil [ -e {go} ]; do sleep 0.05; done\n");
+    let waits = format!(
+        "#!/bin/sh\necho 'checking 日本'\nn=0; until [ -e {go} ] || [ $n -gt 1200 ]; do sleep 0.05; n=$((n+1)); done\n"
+    );
     std::fs::write(&hook, waits)?;
     std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755))?;
     Ok(root)
@@ -204,11 +205,50 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
         (&to["remote"], &to["new"]),
         (&json!("origin"), &json!(true))
     );
-    let pushed = mac.ask("push", "_yi/push", &json!({}))?;
     let branch = to["branch"].as_str().ok_or("no branch")?;
+    // Nobody said which branch is this remote's main one, so it is asked for by name.
+    let asked = mac.ask("asked", "_yi/push", &json!({"branch": branch}))?;
+    assert_eq!(asked["confirm"], branch, "{asked}");
+    let yes = json!({"branch": branch, "confirm": branch});
+    let pushed = mac.ask("push", "_yi/push", &yes)?;
     assert_eq!(pushed["pushed"], format!("origin/{branch}"), "{pushed}");
     let there = git_in(&root, &["ls-remote", "origin", branch])?;
     assert!(there.starts_with(sha), "{there}");
+    Ok(())
+}
+
+/// Dies when a host that is told to leave cuts a commit whose lock it holds: the folder is then
+/// locked for good, its staging area the reverse of the commit.
+#[test]
+fn a_host_that_leaves_puts_the_folder_in_order_first() -> TestResult {
+    let dir = Scratch::new("yi-commit-leave")?;
+    dir.home()?;
+    let root = repository(&dir)?;
+    let hooks = root.join(".git/hooks");
+    std::fs::rename(hooks.join("pre-commit"), hooks.join("post-commit"))?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let mut daemon = crate::reaped::Reaped(daemon);
+    let new = json!({"cwd": root, "mcpServers": []});
+    let mut mac = App::join(&socket, "session/new", new)?;
+    let clean = mac.ask("clean", "_yi/changes", &json!({}))?;
+    let here = folder(&root, &clean["branch"])?;
+    std::fs::write(here.join(FILE), "日本\n")?;
+    let seen = mac.ask("changes", "_yi/changes", &json!({}))?;
+    let piece = json!({"path": FILE, "id": seen["files"][0]["id"]});
+    let commit = mac.params(&json!({"message": "Say 日本", "pieces": [piece]}))?;
+    mac.client.send("commit", "_yi/commit", commit)?;
+    mac.told(|update| update["output"] == "checking 日本\n")?;
+    crate::serve_signals::signal(&daemon.0.id().to_string(), "TERM")?;
+    assert_eq!(daemon.0.wait()?.code(), Some(0));
+    let subject = git_in(&here, &["log", "-1", "--format=%s"])?;
+    assert_eq!(subject.trim(), "Say 日本");
+    assert_eq!(git_in(&here, &["status", "--porcelain"])?.trim(), "");
+    let own = git_in(&here, &["rev-parse", "--absolute-git-dir"])?;
+    let left: Vec<String> = std::fs::read_dir(own.trim())?
+        .filter_map(|entry| Some(entry.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.starts_with("yi-commit-") || name.ends_with(".lock"))
+        .collect();
+    assert_eq!(left, [""; 0]);
     Ok(())
 }
 

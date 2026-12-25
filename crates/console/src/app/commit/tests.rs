@@ -97,12 +97,12 @@ impl Desk {
     }
 
     fn rows(&mut self) -> Vec<String> {
-        self.rows_at(100)
+        self.rows_in(100, 44)
     }
 
-    fn rows_at(&mut self, width: u16) -> Vec<String> {
+    fn rows_in(&mut self, width: u16, height: u16) -> Vec<String> {
         let theme = self.app.theme;
-        let area = Rect::new(0, 0, width, 44);
+        let area = Rect::new(0, 0, width, height);
         let view = crate::render::compute_view(&mut self.app, area, &theme);
         let pane = view
             .panes
@@ -147,7 +147,7 @@ fn a_commit_is_sent_with_the_ticked_piece_and_the_typed_message() -> Result<(), 
     );
     assert!(desk.has("  [ ] piece 1 · line 3"), "{rows:#?}");
     assert!(desk.has("1 of 2 pieces · 1 file · +1"), "{rows:#?}");
-    let narrow = desk.rows_at(60);
+    let narrow = desk.rows_in(60, 44);
     let last = narrow.iter().rev().find(|row| !row.is_empty());
     let last = last.ok_or("an empty pane")?;
     assert!(
@@ -234,7 +234,8 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     desk.answer(Ask::Changes, &answer);
     desk.press("eAll⎋p");
     assert_eq!(desk.sent(), []);
-    assert!(desk.has("p again to push to origin/main, the main branch · any other key cancels"));
+    let asks = "Push to origin/main? The project's work lands there. p again pushes · any other key cancels";
+    assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
     desk.press("↓p");
     assert_eq!(desk.sent(), [], "a press between the two still counted");
     desk.press("p");
@@ -246,7 +247,9 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     );
     let committed = Ask::Commit(Some(Some("main".to_owned())));
     desk.answer(committed, &recorded("commit")?);
-    assert_eq!(desk.sent(), [(PUSH_METHOD, json!({"confirm": "main"}))]);
+    let branch = recorded("changes")?["result"]["branch"].clone();
+    let push = json!({"confirm": "main", "branch": branch});
+    assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     let mut desk = Desk::told()?;
     desk.press("↓u↓u");
     assert_eq!(desk.sent(), []);
@@ -279,15 +282,19 @@ fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>
         Ask::Push,
         &json!({"result": {"confirm": "work", "output": ""}}),
     );
-    assert!(desk.has("p again to push to origin/work, the main branch · any other key cancels"));
+    let asks = "Push to origin/work? The project's work may land there. p again pushes · any other key cancels";
+    assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
     desk.press("p");
-    assert_eq!(desk.sent(), [(PUSH_METHOD, json!({"confirm": "work"}))]);
+    let branch = recorded("changes")?["result"]["branch"].clone();
+    let push = json!({"confirm": "work", "branch": branch});
+    assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     desk.answer(
         Ask::Push,
         &json!({"result": {"pushed": "origin/work", "output": ""}}),
     );
     desk.press(" p");
-    assert_eq!(desk.sent(), [(PUSH_METHOD, json!({ "confirm": null }))]);
+    let push = json!({"confirm": null, "branch": branch});
+    assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
     Ok(())
 }
 
@@ -397,4 +404,200 @@ fn an_edited_file_waits_a_draft_is_marked_and_a_long_piece_says_its_rest()
     let shows = |words: &str| kept.iter().any(|row| row.contains(words));
     assert!(shows("Why.!?") && !shows("Another"), "{kept:#?}");
     Ok(())
+}
+
+/// Whether `words` are in `rows`, over however many of them.
+fn said(rows: &[String], words: &str) -> bool {
+    let flat = |text: &str| -> String { text.split_whitespace().collect() };
+    flat(&rows.concat()).contains(&flat(words))
+}
+
+/// Dies when the end of a refusal, a note or a hook's reason is past the pane's edge, or a wide
+/// character is counted as one cell.
+#[test]
+fn every_word_of_a_refusal_and_a_note_is_in_the_pane() -> Result<(), Box<dyn Error>> {
+    const WIDE: u16 = 44;
+    let mut desk = Desk::told()?;
+    let mut answer = recorded("changes")?;
+    let why =
+        "日本語の説明がここに長く続きますので折り返しが必要です and `git merge --abort` stops it";
+    answer["result"]["id"] = json!("refused");
+    answer["result"]["refused"] = json!(why);
+    answer["result"]["note"] = json!("This list covers the whole repository, not this folder");
+    answer["result"]["files"][0]["note"] =
+        json!("[… 9 bytes 日本語の説明がここに長く続きます, last]");
+    desk.answer(Ask::Changes, &answer);
+    let notice = "Run `git reset -- 'a 日本.txt'` in the folder before the next commit";
+    desk.answer(
+        Ask::Commit(None),
+        &json!({"result": {"sha": "0123456789", "output": "", "note": notice}}),
+    );
+    let rows = desk.rows_in(WIDE, 80);
+    for words in [why, "not this folder", "長く続きます, last]", notice] {
+        assert!(said(&rows, words), "{words}\n{rows:#?}");
+    }
+    let over = (rows.iter().skip(1))
+        .find(|row| ratatui::text::Line::raw(row.as_str()).width() > usize::from(WIDE));
+    assert_eq!(over, None);
+    Ok(())
+}
+
+/// A change of `files` files, each of three pieces: short, wrapped, and longer than is shown.
+fn large(files: usize) -> Value {
+    let long: String = (1..=40).map(|n| format!("+日本 {n}\n")).collect();
+    let wide = "wörd ".repeat(60);
+    let patch = |path: &str| {
+        format!(
+            "--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,2 @@\n # a\n+b\n@@ -20,0 +21,2 @@\n+{wide}\n+c\n@@ -40,0 +43,40 @@\n{long}"
+        )
+    };
+    let file = |n: usize| {
+        let ext = ["rs", "md"][n % 2];
+        let path = format!("日本/{n}.{ext}");
+        json!({
+            "path": path, "id": format!("f{n}"), "state": "modified", "added": 43, "removed": 0,
+            "hunks": [format!("{n}a"), format!("{n}b"), format!("{n}c")],
+            "patch": patch(&path), "note": "It can now be run as a program."
+        })
+    };
+    let files: Vec<Value> = (0..files).map(file).collect();
+    json!({"result": {
+        "id": format!("large {}", files.len()), "total": files.len(), "branch": "work", "files": files
+    }})
+}
+
+/// Dies when a key draws pieces that are not in view, so its cost grows with the change, or a
+/// window of the body shows other rows than the whole of it holds there.
+#[test]
+fn only_the_rows_in_view_are_drawn_and_they_are_the_right_ones() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::new();
+    desk.answer(Ask::Changes, &large(4));
+    desk.press("↓↓→");
+    let all = desk.rows_in(60, 400);
+    let foot = desk.rows_in(60, 30);
+    let foot = foot.iter().position(|row| row.contains(" message "));
+    let rows = foot.ok_or("no message")?.checked_sub(2).ok_or("no rows")?;
+    let body = all.get(2..).ok_or("no body")?;
+    let set = |desk: &mut Desk, from_bottom: usize| {
+        let pane = desk.app.state.focused_pane_mut();
+        pane.into_iter()
+            .for_each(|pane| pane.scroll_from_bottom = from_bottom);
+    };
+    let end = body
+        .iter()
+        .position(|row| row.contains(" message "))
+        .ok_or("no end")?;
+    let total = body.get(..end).ok_or("no body")?;
+    let total = total
+        .iter()
+        .rposition(|row| !row.is_empty())
+        .ok_or("empty")?
+        + 2;
+    assert!(total > 100, "{all:#?}");
+    for top in 0..=total.checked_sub(rows).ok_or("it all fits")? {
+        set(&mut desk, total - rows - top);
+        let shown = desk.rows_in(60, 30);
+        assert_eq!(
+            shown.get(2..2 + rows),
+            body.get(top..top + rows),
+            "from row {top}"
+        );
+    }
+    let drawn = |desk: &Desk| {
+        let diff = desk.app.state.diffs.get(&desk.session);
+        diff.map_or(0, |diff| diff.commit.laid.drawn())
+    };
+    let mut most = Vec::new();
+    for files in [40, 400] {
+        desk.answer(Ask::Changes, &large(files));
+        set(&mut desk, 30);
+        desk.rows_in(60, 30);
+        desk.press("↓");
+        desk.rows_in(60, 30);
+        most.push(drawn(&desk));
+    }
+    assert!(matches!(most[..], [1..=30, 1..=30]), "{most:?}");
+    Ok(())
+}
+
+/// Dies when an opened piece is cut and does not say so, or one at the limit says it is.
+#[test]
+fn an_opened_piece_past_its_limit_says_how_much_is_left() -> Result<(), Box<dyn Error>> {
+    for (lines, cut) in [(2_000, false), (2_001, true)] {
+        let mut desk = Desk::new();
+        let added: String = (1..=lines).map(|n| format!("+{n}\n")).collect();
+        let mut answer = large(1);
+        let file = &mut answer["result"]["files"][0];
+        file["hunks"] = json!([]);
+        file["patch"] = json!(format!(
+            "--- /dev/null\n+++ b/a\n@@ -0,0 +1,{lines} @@\n{added}"
+        ));
+        desk.answer(Ask::Changes, &answer);
+        desk.press("→");
+        if let Some(pane) = desk.app.state.focused_pane_mut() {
+            pane.scroll_from_bottom = 0;
+        }
+        let rows = desk.rows();
+        let said = "[… 2000 of 2001 lines shown (OPEN_LINES); open the file for the rest]";
+        let row = rows.iter().find(|row| row.starts_with("[…"));
+        assert_eq!(row.map(String::as_str), cut.then_some(said), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.ends_with("│ 2000")), "{rows:#?}");
+    }
+    Ok(())
+}
+
+/// Dies when an app says nothing of the branch it shows, so the host commits on another; when a
+/// draft cannot be stopped; or when what a commit left to do is forgotten once it is pushed.
+#[test]
+fn the_shown_branch_goes_along_and_a_draft_stops() -> Result<(), Box<dyn Error>> {
+    let mut desk = Desk::told()?;
+    let mut answer = recorded("changes")?;
+    answer["result"]["id"] = json!("on work");
+    answer["result"]["branch"] = json!("wörk");
+    answer["result"]["push"] = json!({"remote": "origin", "branch": "wörk", "ahead": 0});
+    desk.answer(Ask::Changes, &answer);
+    desk.press("d");
+    assert!(
+        desk.rows()
+            .iter()
+            .any(|row| row.contains("x stop drafting"))
+    );
+    desk.press("x");
+    let methods: Vec<&str> = desk.sent().iter().map(|(method, _)| *method).collect();
+    assert_eq!(methods, [COMMIT_MESSAGE_METHOD, COMMIT_STOP_METHOD]);
+    desk.answer(Ask::Draft, &json!({"result": {"reason": "Stopped."}}));
+    desk.press("eAll⎋p");
+    let sent = desk.sent();
+    let [(COMMIT_METHOD, params)] = &sent[..] else {
+        return Err(format!("{sent:?}").into());
+    };
+    assert_eq!(params["branch"], "wörk");
+    let made = json!({"result": {"sha": "0123456789", "output": "", "note": "Do this."}});
+    desk.answer(Ask::Commit(Some(None)), &made);
+    let push = json!({"confirm": null, "branch": "wörk"});
+    assert_eq!(desk.sent(), [(PUSH_METHOD, push)]);
+    let pushed = json!({"result": {"pushed": "origin/wörk", "output": ""}});
+    desk.answer(Ask::Push, &pushed);
+    assert!(
+        desk.has("Do this.") && desk.has("Pushed to origin/wörk."),
+        "{:#?}",
+        desk.rows()
+    );
+    Ok(())
+}
+
+/// Dies when a host updated while the review was open is still taken for the older one.
+#[test]
+fn a_host_that_came_back_is_asked_again() {
+    let mut desk = Desk::new();
+    let refused = json!({"error": {"code": -32601, "message": "unknown method _yi/changes"}});
+    desk.answer(Ask::Changes, &refused);
+    let older = |desk: &Desk| {
+        let diff = desk.app.state.diffs.get(&desk.session);
+        diff.is_some_and(|diff| diff.commit.older)
+    };
+    assert!(older(&desk));
+    let up = crate::client::ClientEvent::Connected;
+    desk.app.reduce_client(&desk.outbound, up);
+    assert!(!older(&desk));
 }

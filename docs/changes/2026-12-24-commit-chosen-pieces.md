@@ -1,15 +1,18 @@
 ---
 issue: Closes #3204
-growth: +3490 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, and the review's new scope; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
-raise: crate acp +210
-raise: crate console +1532
-raise: crate runtime +1282
-raise: crate tools +28
-raise: crate types +448
-raise: comments +156
-raise: tests +1428
+growth: +4875 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope drawn only where it is in view, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+raise: crate acp +216
+raise: crate console +1964
+raise: crate runtime +2067
+raise: crate tools +77
+raise: crate tui +28
+raise: crate types +523
+raise: comments +258
+raise: tests +2271
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
+cut: none crates/tools/src/lib.rs
+cut: none crates/tui/src/diffview.rs
 cut: none crates/types/tests/acp_methods.rs
 cut: none desktop/crates/panes/src/changes/pane.rs
 cut: none desktop/crates/panes/src/changes/pane/lines.rs
@@ -22,8 +25,13 @@ pieces are ticked, the message is typed or drafted by Yi, and the commit takes w
 nothing else, whatever an agent or another terminal has staged meanwhile. The repository's hooks
 run and its commits are signed as if typed by hand; what a hook prints shows as it runs, and it is
 stopped by the person, never by a clock. A file Yi is editing right now says so and waits
-unticked. A push never forces, says where it goes, and to the main branch is asked for twice.
+unticked. A push never forces, says where it goes, and to the main branch, or to any
+where the remote does not say which that is, is asked for twice.
 
 The Mac and phone apps do the same from Changes, with what is ticked, typed and running kept once
 a session, so every view of it agrees. Work left out of one commit stays out of the next until the
 folder is clean, and does not keep the commit made from being pushed.
+
+A Yi that is killed mid-commit leaves nothing for a person to clear up: the next look at the
+folder finishes what git had done and drops the rest. A commit that would lose staged text, leave a
+conflict's markers in, or land on another branch than the one shown is refused in words.

@@ -959,8 +959,14 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                 None => state.page_told(&method, &params),
             }
         }
+        // A commit is ended here, not cut with the runtime: it still has the folder's lock.
+        let commits = tokio::task::spawn_blocking(yi_runtime::commit::wind_down);
+        let settled = async {
+            let _it_is_over = commits.await;
+            state.settle_all().await;
+        };
         tokio::select! {
-            () = state.settle_all() => 0,
+            () = settled => 0,
             forced = stop.next() => forced,
         }
     });

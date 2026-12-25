@@ -46,15 +46,15 @@ pub use jobs::{JobId, JobReport, LiveOutput, MAX_TIMEOUT_SECS, Run, run_or_backg
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, host_command,
-    keyless_command, person_git, quoted, run_captured, run_captured_told, run_captured_until,
+    keyless_command, person_git, process_alive, quoted, run_captured, run_captured_until, run_told,
     spill_path,
 };
 pub use redact::{Redactor, SecretHit, find_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
 pub use sandbox::{
     Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note, kernel_cell_note,
-    nested_sandbox_note, read_walk_row, refusal_rows, reseal, sandbox_refusal, set_wrapper,
-    verify_seal, walk_row, writes_sealed,
+    nested_sandbox_note, read_walk_row, refusal_rows, reseal, restore_sealed, sandbox_refusal,
+    set_wrapper, verify_seal, walk_row, writes_sealed,
 };
 pub use spawn::{FirstUse, Spawn, SpawnFn, SpawnRefused, forget_first_use, register_first_use};
 pub use spill::private_dir;

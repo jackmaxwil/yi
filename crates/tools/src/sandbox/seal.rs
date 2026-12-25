@@ -165,6 +165,18 @@ pub(super) fn seal(files: &[PathBuf], listed: &[PathBuf]) {
 /// Every sealed root, since a host git in one tree reads a config another tree's process could write.
 /// Invariant: a root whose directory is gone belongs to a retired tree and leaves the seal.
 pub fn verify() -> Result<(), SealBroken> {
+    let changed = restore()?;
+    match changed.is_empty() {
+        true => Ok(()),
+        false => Err(SealBroken(format!(
+            "a process changed what the host's git reads: {}; restored, and this git did not run",
+            changed.join(", ")
+        ))),
+    }
+}
+
+/// Puts back every sealed root that changed, and names them.
+pub fn restore() -> Result<Vec<String>, SealBroken> {
     let mut held =
         (roots().lock()).map_err(|_| SealBroken("the seal's lock is poisoned".to_owned()))?;
     if held.len() > ROOTS_MAX {
@@ -199,13 +211,7 @@ pub fn verify() -> Result<(), SealBroken> {
         })?;
         changed.push(path.display().to_string());
     }
-    match changed.is_empty() {
-        true => Ok(()),
-        false => Err(SealBroken(format!(
-            "a process changed what the host's git reads: {}; restored, and this git did not run",
-            changed.join(", ")
-        ))),
-    }
+    Ok(changed)
 }
 
 /// After a host git that writes these itself. Invariant: what a contained process wrote in the moment
