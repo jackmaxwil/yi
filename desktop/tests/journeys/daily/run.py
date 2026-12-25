@@ -26,6 +26,7 @@ import journey as harness  # noqa: E402
 
 WORKER = HERE / "faux-worker.sh"
 TURN = 60.0
+PRESS_WAIT = 30.0
 
 
 class Wire:
@@ -170,14 +171,20 @@ def check(expect, tree, folder):
     return problems
 
 
-def launch(work, home, sock, run, n):
+def launch(work, home, sock, run, n, chat=False):
     out = work / f"out/run{n}"
     out.mkdir(parents=True)
     steps = work / f"steps{n}.json"
     # A headless realtime snap keeps the last drawn pixels, and a wake alone draws none.
     end = max(step["t"] for step in run["steps"])
     nudge = {"t": max(end - 0.3, 0.0), "type": "move", "x": 5, "y": 745}
-    steps.write_text(json.dumps(sorted(run["steps"] + [nudge], key=lambda step: step["t"])))
+    # A press waits for what it presses: on a busy Mac the server's answer comes late.
+    asked = list(run["steps"])
+    if chat:
+        # What is opened before the window shows its chat is New chat's, and goes when the chat comes.
+        asked.insert(0, {"t": asked[0]["t"], "type": "move", "key": "shell.status.mode"})
+    waits = [{"wait_s": PRESS_WAIT, **step} if "key" in step else step for step in asked]
+    steps.write_text(json.dumps(sorted(waits + [nudge], key=lambda step: step["t"])))
     log = open(work / f"app{n}.log", "w")
     app = subprocess.Popen(
         [str(harness.BIN), "--realtime", "--script", str(steps), "--snap", str(out / "end.png"),
@@ -219,7 +226,8 @@ def run(name):
         for n, step in enumerate(journey["runs"]):
             for f, text in step.get("writes", {}).items():
                 (works_in(folder) / f).write_text(text)
-            tree, failed = launch(work, home, sock, step, n)
+            chat = bool(journey.get("seed") or journey.get("empty"))
+            tree, failed = launch(work, home, sock, step, n, chat)
             problems += failed or [f"run {n}: {p}" for p in check(step["expect"], tree, folder)]
         wire.close()
     finally:

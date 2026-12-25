@@ -154,6 +154,18 @@ fn a_merge_that_clashes_is_settled_in_the_sessions_copy() -> TestResult {
     assert_eq!(std::fs::read_to_string(lane.join(FILE))?, mine());
     let done = mac.verb("finish", "_yi/bring", json!({"do": "finish"}))?;
     assert!(done["result"].get("active").is_none(), "{done}");
+    // Asked as soon as the merge is answered: its record is made by then, once.
+    let past = mac.ask("past", "_yi/history", json!({"do": "list"}))?;
+    let first = &past["result"]["rows"][0];
+    assert_eq!(first["kind"], "commit", "{past}");
+    let title = first["title"].as_str().unwrap_or_default();
+    assert!(title.starts_with("Merge branch 'main' into "), "{past}");
+    let mut made = 0;
+    for log in crate::session_files::session_files(&dir.join("sessions"))? {
+        let log = std::fs::read_to_string(log)?;
+        made += log.matches("\"customType\":\"merged_in\"").count();
+    }
+    assert_eq!(made, 1);
     let settled = WAS.replace("= 1", "= 10");
     let settled = settled.replace(
         "const B: u32 = 2;",

@@ -12,7 +12,7 @@ use crate::git_lane::git;
 use crate::settle::{Repo, TestResult, pick};
 use crate::settle_edges::{TEN, five, put};
 
-const HANG: &str = "sleep 600; cat";
+pub(crate) const HANG: &str = "sleep 600; cat";
 
 /// `_yi/merge` as the app sends it: `merge`, `look` or `stop`.
 pub(crate) fn merge(repo: &Repo, ask: &str) -> MergeResult {
@@ -23,7 +23,7 @@ pub(crate) fn merge(repo: &Repo, ask: &str) -> MergeResult {
     yi_runtime::environment::merge(&repo.home, &repo.lane, &asked)
 }
 
-fn until(mut met: impl FnMut() -> bool) -> TestResult {
+pub(crate) fn until(mut met: impl FnMut() -> bool) -> TestResult {
     for _ in 0..6000 {
         if met() {
             return Ok(());
@@ -248,7 +248,7 @@ fn a_merge_that_wrote_nothing_says_so() -> TestResult {
 }
 
 /// Main took a file git filters, and `f` clashes; `z.bin` is settled whole.
-fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
+pub(crate) fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
     let repo = Repo::of(
         |at| {
             put(at, ".gitattributes", "*.big filter=slow\n")?;
@@ -269,22 +269,23 @@ fn bringing(with: &str) -> Result<Repo, Box<dyn std::error::Error>> {
     Ok(repo)
 }
 
+/// Whether a git writes a folder just now.
+pub(crate) fn writes(repo: &Repo) -> bool {
+    let merges = std::fs::read_dir(repo.home.join(".yi/merges"));
+    let mut merges = merges.into_iter().flatten();
+    merges.any(|file| file.is_ok_and(|file| file.metadata().is_ok_and(|at| at.len() > 0)))
+}
+
 /// Dies with a finish that hangs waited for by the press that ends it, answers lost with it, or
 /// one that is changed meanwhile said to be taken when it is not in what is committed.
 #[test]
 fn a_finish_that_hangs_is_stopped_and_every_answer_kept() -> TestResult {
     for press in [BringAsk::Stop, BringAsk::Abandon] {
         let repo = bringing(HANG)?;
-        let writes = || {
-            let mut merges = std::fs::read_dir(repo.home.join(".yi/merges"))
-                .into_iter()
-                .flatten();
-            merges.any(|file| file.is_ok_and(|file| file.metadata().is_ok_and(|at| at.len() > 0)))
-        };
         let stopped =
             std::thread::scope(|scope| -> Result<BringResult, Box<dyn std::error::Error>> {
                 let finish = scope.spawn(|| repo.bring(BringAsk::Finish));
-                let ran = until(writes);
+                let ran = until(|| writes(&repo));
                 let late = repo.settle("z.bin", pick(WHOLE, Side::Theirs, None));
                 let read = repo.settle("z.bin", SettleAsk::Start { again: false });
                 let stopped = repo.bring(press);

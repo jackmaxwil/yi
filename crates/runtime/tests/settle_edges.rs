@@ -2,7 +2,7 @@
 //! text, twins and a person's git settings.
 use std::path::{Path, PathBuf};
 
-use yi_runtime::draft::{answer, bring, drafts_dir};
+use yi_runtime::draft::{answer, bring, bring_telling, drafts_dir};
 use yi_types::draft::DraftAsk;
 use yi_types::settle::{BringAsk, SettleAsk, Side, WHOLE, left, text_of};
 
@@ -392,8 +392,14 @@ fn a_merge_that_is_in_already_is_only_put_away() -> TestResult {
             std::fs::write(merge, told.to_string())?;
             type_into(&repo.home, &repo.lane, "f", &five("main 日"))?;
         }
-        let done = repo.bring(BringAsk::Finish)?;
+        let (done, landed) = bring_telling(&repo.home, &repo.lane, BringAsk::Finish)?;
         assert_eq!(done.said.as_deref(), Some("main is in this chat now."));
+        // The host that made it went before it could say so.
+        let made = landed.map(|landed| (landed.was, landed.now));
+        let tree = |commit| git(&repo.lane, &["rev-parse", commit]);
+        let trees = (tree("HEAD^1^{tree}")?, tree("HEAD^{tree}")?);
+        let trees = (trees.0.trim().to_owned(), trees.1.trim().to_owned());
+        assert_eq!(made, typed.then_some(trees));
         assert!(!done.active && !repo.bring(BringAsk::Look)?.active);
         assert_eq!(git(&repo.lane, &["rev-parse", "HEAD"])?, head);
         let draft = answer(&repo.home, &repo.lane, "f", DraftAsk::Open)?;

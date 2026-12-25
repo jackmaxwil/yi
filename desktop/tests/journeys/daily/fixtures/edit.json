@@ -10,9 +10,18 @@
     {
      "t": 5,
      "type": "key",
-     "name": "4",
-     "cmd": true,
-     "alt": true
+     "name": "k",
+     "cmd": true
+    },
+    {
+     "t": 5.3,
+     "type": "type",
+     "text": "Show Files"
+    },
+    {
+     "t": 5.8,
+     "type": "key",
+     "name": "Enter"
     },
     {
      "t": 6.5,
@@ -49,9 +58,18 @@
     {
      "t": 5,
      "type": "key",
-     "name": "4",
-     "cmd": true,
-     "alt": true
+     "name": "k",
+     "cmd": true
+    },
+    {
+     "t": 5.3,
+     "type": "type",
+     "text": "Show Files"
+    },
+    {
+     "t": 5.8,
+     "type": "key",
+     "name": "Enter"
     },
     {
      "t": 6.5,
@@ -79,9 +97,18 @@
     {
      "t": 5,
      "type": "key",
-     "name": "4",
-     "cmd": true,
-     "alt": true
+     "name": "k",
+     "cmd": true
+    },
+    {
+     "t": 5.3,
+     "type": "type",
+     "text": "Show Files"
+    },
+    {
+     "t": 5.8,
+     "type": "key",
+     "name": "Enter"
     },
     {
      "t": 6.5,

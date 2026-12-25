@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use yi_runtime::draft::{Stamps, answer, changed, stamps};
+use yi_runtime::draft::{Saved, Stamps, answer, answer_telling, changed, stamps};
+use yi_runtime::timeline::record_save;
 use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
 
 use crate::update::{draft_changed, update_notification};
@@ -90,15 +91,26 @@ impl AcpState {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
+        let store = match self.session(params) {
+            Ok((handle, _)) => handle.session.store(),
+            Err(error) => return Some(Err(error)),
+        };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         tokio::spawn(async move {
+            let peeks = asked.ask == DraftAsk::Peek;
             let reads = asked.ask == DraftAsk::Open;
             let (at, from) = (home.clone(), root.clone());
             let done = tokio::task::spawn_blocking(move || {
                 // Read before the answer, so a write as it is made is still told.
                 let named = from.join(&asked.path).canonicalize().ok();
                 let before = named.map(|file| (stamps(&at, &file), file));
-                let mut result = answer(&at, &from, &asked.path, asked.ask)?;
+                let mut wrote = |saved: &Saved| {
+                    if let Some(store) = &store {
+                        // The file is saved by now, so a record that fails is only not listed.
+                        let _unlisted = record_save(&at, &from, store, &asked.path, saved);
+                    }
+                };
+                let mut result = answer_telling(&at, &from, &asked.path, asked.ask, &mut wrote)?;
                 let file = from.canonicalize().unwrap_or_else(|_| from.clone());
                 let file = file.join(&result.path);
                 if project {
@@ -117,6 +129,10 @@ impl AcpState {
                     return crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
                 }
             };
+            if peeks {
+                let answer = serde_json::to_value(result).unwrap_or(Value::Null);
+                return crate::respond(&sink, request, Ok(answer));
+            }
             let first = watch(Watch {
                 session: asked.session_id,
                 root,

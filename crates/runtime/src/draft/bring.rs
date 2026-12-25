@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use yi_permission::{CatastrophicContext, ReadGate};
+use yi_types::checkpoint::MergedIn;
 use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
 use yi_types::settle::{
     Blob, BringAsk, BringFile, BringResult, Held, MergeFile, Merging, SettleAsk, SettleResult,
@@ -569,6 +570,17 @@ impl Merge {
         self.forget(merge)
     }
 
+    /// What the folder got, for the timelines of its files; none where main came in by hand.
+    fn landed(&self, merge: &StoredMerge, at: u64) -> Option<MergedIn> {
+        let tree = |commit: &str| run(&self.root, &["rev-parse", &format!("{commit}^{{tree}}")]);
+        Some(MergedIn {
+            root: self.root.to_string_lossy().into_owned(),
+            was: tree(&merge.ours).ok()?,
+            now: tree(merge.made.as_ref()?).ok()?,
+            at,
+        })
+    }
+
     /// Whether the folder's branch has all that is being brought in.
     fn has(&self, merge: &StoredMerge) -> bool {
         let args = ["merge-base", "--is-ancestor", &merge.theirs, "HEAD"];
@@ -700,6 +712,27 @@ pub(super) fn whole(
 
 /// Answers one `_yi/bring` ask for the folder `root`.
 pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, String> {
+    bring_telling(home, root, ask).map(|(result, _)| result)
+}
+
+/// [`bring`] with the merge the folder got, when it got one. Invariant: it is handed back once the
+/// folder is let go, so what is done with it holds up nobody.
+pub fn bring_telling(
+    home: &Path,
+    root: &Path,
+    ask: BringAsk,
+) -> Result<(BringResult, Option<MergedIn>), String> {
+    let mut landed = None;
+    let result = answer(home, root, ask, &mut landed)?;
+    Ok((result, landed))
+}
+
+fn answer(
+    home: &Path,
+    root: &Path,
+    ask: BringAsk,
+    landed: &mut Option<MergedIn>,
+) -> Result<BringResult, String> {
     let at = Merge::new(home, root)?;
     let (folder, stopped) = match ask {
         BringAsk::Look => (None, None),
@@ -772,7 +805,9 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
         }
         // The app or the machine went as the last finish wrote the folder, or main came in by hand.
         BringAsk::Start | BringAsk::Finish | BringAsk::Stop if at.has(&merge) => {
+            let made = merge.made.as_ref().and_then(|made| at.time(made));
             at.close(&merge)?;
+            *landed = made.and_then(|made| at.landed(&merge, made));
             return Ok(gone(format!("{from} is in this chat now.")));
         }
         BringAsk::Stop => {
@@ -796,7 +831,9 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
             } else if let Some(Err(why)) = folder.as_ref().map(|to| at.finish(to, &mut merge)) {
                 said = Some(why);
             } else {
+                let now = yi_session::now_ms();
                 at.close(&merge)?;
+                *landed = at.landed(&merge, now);
                 return Ok(gone(match merge.files.len() {
                     0 => format!("{from} is in this chat now."),
                     n => format!(

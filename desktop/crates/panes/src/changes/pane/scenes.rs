@@ -71,7 +71,8 @@ pub fn bringing(hub: &mut Hub, files: usize) {
         files: files.collect(),
         ..BringResult::default()
     };
-    let thread = crate::code_view::edit::scenes::listed(hub);
+    crate::code_view::edit::scenes::listed(hub);
+    let thread = yd_core::ids::ThreadId::new(crate::code_view::edit::scenes::THREAD);
     let bring = hub.model.wire.brings.entry(thread).or_default();
     bring.stands = Some(stands);
 }

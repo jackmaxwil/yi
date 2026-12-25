@@ -19,6 +19,12 @@ pub struct Editor {
     pub path: String,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
+    /// Its timeline, shown in place of the text while it is open.
+    pub past: Option<Box<crate::past_view::PastPane>>,
+    /// A line, from 1, and who wrote it, until the text or the cursor moves.
+    pub wrote: Option<(usize, String)>,
+    /// The timeline row that wrote it.
+    pub(crate) wrote_row: Option<String>,
     /// The last find and which match it is on.
     pub found: Option<(String, String)>,
     /// Where the last draw put the text, under the tabs and any bar.
@@ -37,15 +43,26 @@ pub struct Editor {
     pub workdir: String,
 }
 
+/// Edits one text takes back; the text area's own bound is 50.
+const UNDO: usize = 1_000;
+
+/// `source` with `\n` line ends, a final one being a last empty row, and no edit to take back.
+pub(crate) fn area(source: &str) -> tui_textarea::TextArea<'static> {
+    let mut text = tui_textarea::TextArea::from(source.split('\n'));
+    text.set_cursor_line_style(ratatui::style::Style::default());
+    text.set_max_histories(UNDO);
+    text
+}
+
 impl Editor {
-    /// `source` with `\n` line ends, a final one being a last empty row.
     pub fn new(path: &str, source: &str, workdir: String) -> Self {
-        let mut text = tui_textarea::TextArea::from(source.split('\n'));
-        text.set_cursor_line_style(ratatui::style::Style::default());
         Self {
             path: path.to_owned(),
-            text: Box::new(text),
+            text: Box::new(area(source)),
             draft: Draft::new(),
+            past: None,
+            wrote: None,
+            wrote_row: None,
             found: None,
             room: ratatui::layout::Rect::default(),
             scroll_top: 0,

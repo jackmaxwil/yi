@@ -13,6 +13,7 @@ mod compat;
 mod cursor_frames;
 mod decide;
 mod effort_catalog;
+mod exa_search;
 mod faux_events;
 mod fireworks;
 mod harness;

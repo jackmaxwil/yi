@@ -1,9 +1,10 @@
 //! What typing into a merged text does to its pieces, and which answer is whose.
 use std::error::Error;
 
+use yi_types::draft::Splice;
 use yi_types::settle::{Hunk, merged};
 use yi_types::settle::{
-    Piece, Side, WHOLE, carry, compared, id_of, left, place, settle, text_of, typed,
+    Piece, Side, WHOLE, carry, compared, edited, id_of, left, place, settle, text_of, typed,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -41,6 +42,43 @@ fn typing_anywhere_keeps_every_byte_and_every_open_question() -> TestResult {
                 typed(&mut after, &now);
                 assert_eq!(text_of(&after), now, "{from}..{to} {put:?}");
                 assert_eq!(left(&after), 1, "{from}..{to} {put:?}: {after:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Dies with an edit a program makes answering an open clash, one beside it refused, or a refused
+/// one half made.
+#[test]
+fn a_programs_edit_is_made_anywhere_but_in_an_open_clash() -> TestResult {
+    let (text, whole) = (text_of(&pieces()), pieces());
+    let open = whole
+        .iter()
+        .find(|piece| piece.is_open())
+        .ok_or("none open")?;
+    let clash = 2..2 + open.now.len();
+    let marks = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+    let marks: Vec<usize> = marks.collect();
+    for (n, &at) in marks.iter().enumerate() {
+        for &to in marks.get(n..).ok_or("no marks")? {
+            for put in ["", "语"] {
+                let mut after = pieces();
+                let splice = Splice {
+                    at,
+                    cut: to - at,
+                    put: put.to_owned(),
+                };
+                let beside = to <= clash.start || at >= clash.end;
+                assert_eq!(edited(&mut after, splice), beside, "{at}..{to} {put:?}");
+                if !beside {
+                    assert_eq!(after, whole, "{at}..{to} {put:?}");
+                    continue;
+                }
+                let (head, tail) = (text.get(..at), text.get(to..));
+                let now = [head.ok_or("cut")?, put, tail.ok_or("cut")?].concat();
+                assert_eq!(text_of(&after), now, "{at}..{to} {put:?}");
+                assert!(after.contains(open), "{at}..{to} {put:?}: {after:?}");
             }
         }
     }

@@ -225,17 +225,12 @@ pub fn place(pieces: &[Piece], id: &str) -> Option<usize> {
     twins.get(nth).copied().filter(|_| twins.len() == of)
 }
 
-/// Brings `pieces` up to the merged text as it was typed into. Words typed over several pieces
-/// make them one, a clash still open where one of them was, so no question is answered by accident.
-pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
-    let now = text_of(pieces);
-    let Splice { at, cut, put } = Splice::between(&now, text);
-    if cut == 0 && put.is_empty() {
-        return;
-    }
+/// The pieces a change of `cut` bytes at `at` is in, each with where it begins; for words that cut
+/// nothing, every one they stand in or beside.
+fn touched(pieces: &[Piece], at: usize, cut: usize) -> Vec<(usize, usize)> {
     let end = at.saturating_add(cut);
     let mut from = 0_usize;
-    let mut hit: Vec<(usize, usize)> = Vec::new();
+    let mut hit = Vec::new();
     for (n, piece) in pieces.iter().enumerate() {
         let to = from.saturating_add(piece.now.len());
         let over = match cut {
@@ -247,6 +242,44 @@ pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
         }
         from = to;
     }
+    hit
+}
+
+/// Brings `pieces` up to the merged text as it was typed into. Words typed over several pieces
+/// make them one, a clash still open where one of them was, so no question is answered by accident.
+pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
+    let splice = Splice::between(&text_of(pieces), text);
+    if splice.cut == 0 && splice.put.is_empty() {
+        return;
+    }
+    let hit = touched(pieces, splice.at, splice.cut);
+    if hit.is_empty() {
+        *pieces = vec![Piece {
+            now: text.to_owned(),
+            ..Piece::default()
+        }];
+        return;
+    }
+    put(pieces, hit, splice);
+}
+
+/// Makes one edit of the merged text; false, and nothing done, where it is in an open clash: a
+/// program that writes there answers a question only the person can.
+pub fn edited(pieces: &mut Vec<Piece>, splice: Splice) -> bool {
+    let open = |(n, _): &(usize, usize)| pieces.get(*n).is_some_and(Piece::is_open);
+    let mut hit = touched(pieces, splice.at, splice.cut);
+    if splice.cut == 0 {
+        hit.retain(|piece| !open(piece));
+    }
+    if hit.is_empty() || hit.iter().any(open) {
+        return false;
+    }
+    put(pieces, hit, splice);
+    true
+}
+
+fn put(pieces: &mut Vec<Piece>, mut hit: Vec<(usize, usize)>, splice: Splice) {
+    let Splice { at, cut, put } = splice;
     if cut == 0 {
         // Words put between two pieces go into the one being written, else beside a clash.
         let rank = |&&(n, _): &&(usize, usize)| match pieces.get(n) {
@@ -257,10 +290,6 @@ pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
         hit = hit.iter().min_by_key(rank).copied().into_iter().collect();
     }
     let (Some(&(first, start)), Some(&(last, _))) = (hit.first(), hit.last()) else {
-        *pieces = vec![Piece {
-            now: text.to_owned(),
-            ..Piece::default()
-        }];
         return;
     };
     let whole = pieces.get(first..=last).unwrap_or_default();

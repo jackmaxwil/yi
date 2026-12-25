@@ -321,7 +321,7 @@ pub(crate) fn widest(editor: &mut Editor) -> usize {
 
 pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
     let editor = &tabs.shown;
-    if editor.draft.text_hidden() {
+    if editor.draft.text_hidden() || editor.past.is_some() {
         return None;
     }
     let inner = Rect {
@@ -356,7 +356,10 @@ pub(crate) fn view(
     let mut out = vec![strip(tabs, area, theme)];
     let editor = &mut tabs.shown;
     editor.draft.said = editor.draft.aside(std::time::Instant::now());
-    out.extend(bar(editor, area, theme));
+    // A clash is settled over the text, so its bar waits under an open timeline.
+    if editor.past.is_none() || editor.draft.why_not().is_some() {
+        out.extend(bar(editor, area, theme));
+    }
     let foot = foot(editor, area, theme, cmd);
     let above = u16::try_from(out.len()).unwrap_or(u16::MAX);
     let around = above.saturating_add(u16::try_from(foot.len()).unwrap_or(u16::MAX));
@@ -368,7 +371,12 @@ pub(crate) fn view(
     editor.room = inner;
     let mark = if editor.draft.dirty { " ●" } else { "" };
     let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
-    if let Some((rows, extent)) = crate::settle::view(editor, inner, theme) {
+    let past = crate::past_view::view(editor, inner, crate::model::now_ms(), theme);
+    let title = match &past {
+        Some(_) => format!("{title} · timeline"),
+        None => title,
+    };
+    if let Some((rows, extent)) = past.or_else(|| crate::settle::view(editor, inner, theme)) {
         out.extend(rows);
         out.resize(
             usize::from(inner.height.saturating_add(above)),
@@ -427,7 +435,11 @@ pub(crate) fn view(
 }
 
 /// Keys and what each does, flowed over as many rows as `width` needs.
-fn hints<T: AsRef<str>>(items: &[(&str, T)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn hints<T: AsRef<str>>(
+    items: &[(&str, T)],
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
     const GAP: &str = "   ";
     let key = Style::default()
         .fg(theme.warning)
@@ -517,12 +529,23 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
     }
     let width = usize::from(area.width);
     let mut rows = vec![Line::styled("─".repeat(width), theme.dim_style())];
+    if let Some(past) = &editor.past {
+        rows.extend(hints(&crate::past_view::keys(&past.past), width, theme));
+        return rows;
+    }
     let settling = editor.draft.settling.as_ref();
     if let Some((said, keys)) = settling.and_then(|settling| crate::settle::foot(settling, cmd)) {
         let strong = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
         rows.push(Line::styled(said, strong));
         rows.extend(hints(&keys, width, theme));
         return rows;
+    }
+    if let Some((line, who)) = &editor.wrote {
+        let said = Line::from(vec![
+            Span::styled(format!("line {line} "), theme.muted_style()),
+            Span::styled(who.clone(), Style::default().fg(theme.text)),
+        ]);
+        rows.extend(yi_tui::wrap::wrap_line(&said, width, "  "));
     }
     if let Some((pattern, at)) = &editor.found {
         rows.push(Line::from(vec![
@@ -534,7 +557,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
     let edits = editor.draft.why_not().is_none();
     let keys: Vec<(&str, &str)> = crate::keys::EDITOR
         .iter()
-        .filter(|(_, _, what)| edits || *what == "find")
+        .filter(|(_, _, what)| edits || !matches!(*what, "save" | "undo" | "redo"))
         .map(|(with, without, what)| (if cmd { *with } else { *without }, *what))
         .collect();
     rows.extend(hints(&keys, width, theme));
@@ -542,7 +565,7 @@ fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'stat
 }
 
 /// The visible window, primed from the nearest parse checkpoint.
-fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
+pub(crate) fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
     let height = usize::from(inner.height);
     let gutter = editor.gutter();
     let mut lang = editor.primed_lang();

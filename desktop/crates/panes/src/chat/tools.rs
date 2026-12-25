@@ -219,6 +219,9 @@ fn show_me(win: &mut Win, tx: &mut Tx, path: &str, line: Option<u32>) {
         Some(pane)
     });
     if let Some(pane) = pane {
+        if line.is_some() {
+            crate::code_view::past::leave(win, pane);
+        }
         act(win, tx, Act::Focus(pane));
     }
 }

@@ -15,7 +15,7 @@ use super::App;
 
 const MAX_EDITOR_BYTES: u64 = 8 * 1024 * 1024;
 /// Invariant: the text area's cursor jump takes a u16 row index, so a longer file is refused.
-const MAX_EDITOR_LINES: usize = 65_536;
+pub(crate) const MAX_EDITOR_LINES: usize = 65_536;
 
 /// The file as the host will read it: `\r\n` ends drop only when every line has one, and bytes that
 /// are not UTF-8 are shown replaced, since the host lets nobody edit such a file.
@@ -57,6 +57,15 @@ fn kept(path: &str) -> bool {
     gone && at.is_some_and(|at| at.is_file())
 }
 
+/// How a file comes on screen.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Show {
+    /// A tab that waits, the keys left alone.
+    pub quiet: bool,
+    /// The file is known to be gone and opens empty, for its timeline.
+    pub gone: bool,
+}
+
 fn moves(code: KeyCode) -> bool {
     use KeyCode::{Down, End, Home, Left, PageDown, PageUp, Right, Up};
     matches!(
@@ -87,7 +96,20 @@ impl Editor {
         {
             self.text.move_cursor(CursorMove::Back);
         }
-        if yi_tui::composer::edit_key(&mut self.text, key) && !moves(key.code) {
+        let redo = key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL;
+        let step = if redo {
+            Some(false)
+        } else {
+            yi_tui::composer::history_key(&key)
+        };
+        let edited = match step {
+            Some(undo) => self.step_history(undo),
+            None => yi_tui::composer::edit_key(&mut self.text, key),
+        };
+        if edited && step.is_none() && !moves(key.code) {
+            self.edited();
+        }
+        if edited && !moves(key.code) {
             // An undo by its key may change rows above where it leaves the cursor.
             let plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
             let row = if plain {
@@ -120,6 +142,7 @@ impl Editor {
         let range = self.text.selection_range();
         let row = range.map_or(self.text.cursor().0, |(from, _)| from.0);
         if self.draft.typable() && self.text.insert_str(lines) {
+            self.edited();
             self.touched(row, at);
         }
     }
@@ -207,7 +230,7 @@ impl App {
     }
 
     pub(super) fn open_editor(&mut self, path: &str, workdir: String) {
-        if let Err(error) = self.show_file(path, workdir, None, false) {
+        if let Err(error) = self.show_file(path, workdir, None, Show::default()) {
             self.dirty = true;
             self.note(&error);
         }
@@ -215,9 +238,13 @@ impl App {
 
     /// A file of a merge: this folder may hold none of that name, so then it opens empty.
     pub(super) fn open_merging(&mut self, path: &str, workdir: String) {
-        let shown = self.show_file(path, workdir.clone(), None, false);
+        let shown = self.show_file(path, workdir.clone(), None, Show::default());
         if shown.is_err() {
-            self.put_file(Editor::new(path, "", workdir), None, false);
+            let gone = Show {
+                gone: true,
+                ..Show::default()
+            };
+            let _an_empty_one_opens = self.show_file(path, workdir, None, gone);
         }
     }
 
@@ -228,12 +255,13 @@ impl App {
         path: &str,
         workdir: String,
         line: Option<usize>,
-        quiet: bool,
+        Show { quiet, gone }: Show,
     ) -> Result<(), String> {
         if !quiet {
             self.state.zone = crate::model::Zone::Panes;
         }
         let row = line.map(|line| line.saturating_sub(1));
+        let home = self.state.focused_pane_id();
         let group = if quiet {
             self.editor_panel()
         } else {
@@ -248,22 +276,17 @@ impl App {
             if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.path == path))
             {
                 open.jump(row, 0);
+                // The person went to a line, and a timeline stands where the text would.
+                open.past = open.past.take().filter(|_| quiet);
             }
             self.dirty = true;
             return Ok(());
         }
-        let file = match self.reopened(path) {
+        let mut file = match self.reopened(path) {
             Some(file) => file,
-            None if kept(path) => Editor::new(path, "", workdir),
+            None if gone || kept(path) => Editor::new(path, "", workdir),
             None => load(path, workdir)?,
         };
-        self.put_file(file, row, quiet);
-        Ok(())
-    }
-
-    fn put_file(&mut self, mut file: Editor, row: Option<usize>, quiet: bool) {
-        let home = self.state.focused_pane_id();
-        let group = self.editor_panel();
         self.home_draft(&mut file);
         if let Some(row) = row {
             file.jump(row, 0);
@@ -285,6 +308,7 @@ impl App {
             }
         }
         self.dirty = true;
+        Ok(())
     }
 
     pub(super) fn tabs_of(&mut self, pane: PaneId) -> Option<&mut Tabs> {
@@ -353,6 +377,9 @@ impl App {
     }
 
     pub(super) fn editor_key(&mut self, key: KeyEvent) {
+        if self.past_key(key) {
+            return;
+        }
         if key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL {
             self.editor_action(Action::Save);
         } else if let Some(editor) = self.editor_mut() {
@@ -382,8 +409,8 @@ impl App {
             {
                 return true;
             }
-            Action::Undo => editor.text.undo(),
-            Action::Redo => editor.text.redo(),
+            Action::Undo => editor.step_history(true),
+            Action::Redo => editor.step_history(false),
             _ => return false,
         };
         let note = (!moved).then_some(match action {

@@ -92,6 +92,7 @@ pub(super) fn wrote(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    super::past::leave(win, pane);
     with(win, pane, |editor| editor.settle = Settling::default());
     turn(win, pane, SettleAct::Open, tx);
 }
@@ -150,7 +151,8 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str, draft: &Draft) -> Vec<
         .font(META)
         .color(colour(tokens.faint));
     let mut part = vec![said];
-    if !touch(tokens) {
+    // Under an open timeline neither would be seen to do a thing.
+    if !touch(tokens) && !super::past::shows(pane) {
         part.push(
             button(tokens, Button::Ghost, "Back to the text", Some("esc"))
                 .key(format!("{key}.settle-close"))

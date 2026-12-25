@@ -129,6 +129,50 @@ fn a_clash_stays_open_until_words_come_and_neither_is_a_press() -> TestResult {
     Ok(())
 }
 
+/// Dies with an answer lost to a look at the file's timeline, or a version put over a clash that
+/// is still open.
+#[test]
+fn the_timeline_shows_over_the_clashes_and_changes_none() -> TestResult {
+    let mut desk = clashing()?;
+    git_in(&desk.root(), &["init", "-q", "-b", "main"])?;
+    git_in(&desk.root(), &["add", "."])?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    git_in(
+        &desk.root(),
+        &[&who[..], &["commit", "-qm", "Work"]].concat(),
+    )?;
+    desk.play("type 1")?;
+    desk.rest()?;
+    desk.play("key alt-h")?;
+    desk.rest()?;
+    let rows = desk.rows()?;
+    assert!(rows[0].contains("· timeline"), "{}", rows[0]);
+    row(&rows, "◆ Work")?;
+    desk.play("key enter")?;
+    desk.rest()?;
+    let why = "This file changed under your text. Settle that first, then go back to a version.";
+    assert_eq!(desk.says(), why);
+    desk.play("key esc")?;
+    desk.rest()?;
+    let rows = desk.rows()?;
+    assert!(rows[0].ends_with("clash 2 of 2 · 1 settled"), "{}", rows[0]);
+    row(&rows, "✓ line 3   yours kept  /*é*/const LIMIT: u32 = 20;")?;
+    desk.play("type 2")?;
+    desk.rest()?;
+    row(&desk.rows()?, "Nothing left to settle.")?;
+    desk.play("key alt-h")?;
+    desk.rest()?;
+    desk.play("key enter")?;
+    desk.rest()?;
+    assert!(
+        desk.says().starts_with("that version is in the editor"),
+        "{}",
+        desk.says()
+    );
+    assert_eq!(desk.text()?, desk.file()?);
+    Ok(())
+}
+
 /// Dies with answers thrown away by one key, or by none.
 #[test]
 fn starting_over_takes_two_presses() -> TestResult {
@@ -347,12 +391,13 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     row(&rows, "  ● limit.rs · 1 to settle")?;
     // A press of another program's shortcut is not an answer, and any key forgets the first `B`.
     let before = desk.says();
-    for held in ["ctrl-s", "ctrl-l", "alt-l"] {
+    let who = "open a file to ask who wrote a line";
+    for (held, said) in [("ctrl-s", &*before), ("ctrl-l", &before), ("alt-l", who)] {
         desk.play(&format!("key {held}"))?;
         desk.rest()?;
         assert_eq!(
             (desk.says(), review(&mut desk)?),
-            (before.clone(), rows.clone()),
+            (said.to_owned(), rows.clone()),
             "{held}"
         );
     }
@@ -370,6 +415,16 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let rows = desk.rows()?;
     row(&rows, " 2  main's ")?;
     row(&rows, "1 left before main can come in")?;
+    desk.play("key alt-h")?;
+    desk.rest()?;
+    desk.play("key enter")?;
+    desk.rest()?;
+    let why = "main is being brought into this file. Finish that or abandon it, then go back to a version.";
+    assert_eq!(desk.says(), why);
+    focus(&mut desk, review_pane)?;
+    desk.play("type b")?;
+    desk.rest()?;
+    row(&desk.rows()?, " 2  main's ")?;
     desk.play("type 2")?;
     desk.rest()?;
     row(

@@ -2,6 +2,7 @@
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
 use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use yd_core::command::table::Target;
 use yd_core::ids::Millis;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
@@ -115,7 +116,7 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
                 .preserve_focus_on_press(true)
                 .on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx)),
         );
-    } else if touch(tokens) && draft.writable() && !editing(pane) {
+    } else if touch(tokens) && draft.writable() && !editing(pane) && !super::past::shows(pane) {
         part.push(
             button(tokens, Button::Plain, "Edit", None)
                 .key(format!("{key}.begin"))
@@ -461,7 +462,12 @@ pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .scroll_x()
         .children(typed)
         .child(step("undo", "Undo", "↶", false))
-        .child(step("redo", "Redo", "↷", true));
+        .child(step("redo", "Redo", "↷", true))
+        .child(cap("who", "Who wrote this line", "Who?").on_press(
+            move |win: &mut Win, tx: &mut Tx| {
+                super::past::carry(win, tx, super::past::WHO, &Target::Pane(id));
+            },
+        ));
     // Outside the row that scrolls, so it is always in reach.
     let hide = hides_keyboard(cap("hide", "Hide the keyboard", "⌄"));
     Some(

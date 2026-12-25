@@ -2,14 +2,23 @@
 //! session's branch and that branch into the project. Each waits on git away from the loop.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use serde_json::Value;
+use yi_runtime::timeline::record_merge;
 use yi_types::lane::{MERGE_METHOD, MergeParams};
 use yi_types::settle::{BRING_METHOD, BringAsk, BringParams, SETTLE_METHOD, SettleParams};
 
 use crate::draft::{look, tell};
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
+
+/// Held by each change whose records are being made after its answer went out.
+static RECORDING: RwLock<()> = RwLock::new(());
+
+/// Waits for what every change answered so far did to be on its files' timelines.
+pub(crate) fn recorded() {
+    drop(RECORDING.write().unwrap_or_else(PoisonError::into_inner));
+}
 
 type Answer = Option<Result<Value, (i64, String)>>;
 
@@ -17,12 +26,13 @@ fn refused(method: &str, error: &serde_json::Error) -> Answer {
     Some(Err((INVALID_PARAMS, format!("{method}: {error}"))))
 }
 
-fn json(answer: Result<Value, serde_json::Error>) -> Value {
+pub(crate) fn json(answer: Result<Value, serde_json::Error>) -> Value {
     answer.unwrap_or(Value::Null)
 }
 
 impl AcpState {
-    fn folder(&mut self, params: &Value) -> Result<PathBuf, (i64, String)> {
+    /// The folder the session named in `params` works in.
+    pub(crate) fn folder(&mut self, params: &Value) -> Result<PathBuf, (i64, String)> {
         if let Ok(id) = Self::session_id(params) {
             self.ensure_loaded(&id);
         }
@@ -43,26 +53,35 @@ impl AcpState {
         Ok((if project { self.cwd.clone() } else { root }, project))
     }
 
-    /// Answers `request` with what `work` returns, then runs `after` on its own thread's time.
-    /// This worker is not replaced while `writes` is unanswered.
-    fn away(
+    /// Answers `request` with what `work` returns, then runs `after` with what it kept, or with
+    /// none when it failed. `writes`, where given, holds this worker in place until both are done.
+    pub(crate) fn away<T>(
         &self,
         request: Value,
-        writes: bool,
-        work: impl FnOnce() -> Result<Value, String> + Send + 'static,
-        after: impl FnOnce() + Send + 'static,
+        writes: Option<&Arc<()>>,
+        work: impl FnOnce() -> Result<(Value, T), String> + Send + 'static,
+        after: impl FnOnce(Option<T>) + Send + 'static,
     ) {
-        let sink = Arc::clone(&self.sink);
-        let merging = writes.then(|| Arc::clone(&self.merging));
+        let (sink, writes) = (Arc::clone(&self.sink), writes.map(Arc::clone));
         tokio::spawn(async move {
-            let answer = match tokio::task::spawn_blocking(work).await {
-                Ok(Ok(done)) => Ok(done),
-                Ok(Err(why)) => Err((INVALID_PARAMS, why)),
-                Err(error) => Err((INTERNAL_ERROR, format!("the task failed: {error}"))),
-            };
-            crate::respond(&sink, request, answer);
-            drop(merging);
-            let _told_again_in_a_second = tokio::task::spawn_blocking(after).await;
+            let (told, id, records) = (Arc::clone(&sink), request.clone(), writes.is_some());
+            let done = tokio::task::spawn_blocking(move || {
+                let done = work();
+                // Invariant: held before the answer goes, so a timeline asked for after it waits.
+                let _recording =
+                    records.then(|| RECORDING.read().unwrap_or_else(PoisonError::into_inner));
+                let (answer, kept) = match done {
+                    Ok((answer, kept)) => (Ok(answer), Some(kept)),
+                    Err(why) => (Err((INVALID_PARAMS, why)), None),
+                };
+                crate::respond(&told, id, answer);
+                after(kept);
+            });
+            if let Err(error) = done.await {
+                let why = format!("the task failed: {error}");
+                crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
+            }
+            drop(writes);
         });
     }
 
@@ -86,15 +105,17 @@ impl AcpState {
             if project {
                 result.path = asked.path;
             }
-            Ok(json(serde_json::to_value(result)))
+            Ok((json(serde_json::to_value(result)), ()))
         };
-        self.away(request, false, work, || ());
+        self.away(request, None, work, |_| ());
         None
     }
 
     pub(crate) fn bring(&mut self, request: Value, params: &Value) -> Answer {
-        let root = match self.folder(params) {
-            Ok(root) => root,
+        let found = (self.folder(params))
+            .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
+        let (root, store) = match found {
+            Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
         let asked = match serde_json::from_value::<BringParams>(params.clone()) {
@@ -104,10 +125,16 @@ impl AcpState {
         let (home, sink) = (self.home.clone(), Arc::clone(&self.sink));
         let (at, writes) = (home.clone(), asked.ask != BringAsk::Look);
         let work = move || {
-            let done = yi_runtime::draft::bring(&at, &root, asked.ask)?;
-            Ok(json(serde_json::to_value(done)))
+            let (done, landed) = yi_runtime::draft::bring_telling(&at, &root, asked.ask)?;
+            Ok((json(serde_json::to_value(done)), landed))
         };
-        self.away(request, writes, work, move || look(&home, &sink));
+        let merging = writes.then_some(&self.merging);
+        self.away(request, merging, work, move |landed| {
+            if let (Some(store), Some(landed)) = (&store, landed.flatten()) {
+                record_merge(store, &landed);
+            }
+            look(&home, &sink);
+        });
         None
     }
 
@@ -123,9 +150,10 @@ impl AcpState {
         let (home, writes) = (self.home.clone(), !asked.dry);
         let work = move || {
             let done = yi_runtime::environment::merge(&home, &root, &asked);
-            Ok(json(serde_json::to_value(done)))
+            Ok((json(serde_json::to_value(done)), ()))
         };
-        self.away(request, writes, work, || ());
+        let merging = writes.then_some(&self.merging);
+        self.away(request, merging, work, |_| ());
         None
     }
 }

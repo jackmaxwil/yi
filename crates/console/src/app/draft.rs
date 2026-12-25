@@ -64,7 +64,7 @@ impl App {
 
     /// The session a file's asks go to: the pane's own, else one on screen, else any whose folder
     /// holds the file.
-    fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
+    pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
@@ -143,8 +143,14 @@ impl App {
     }
 
     pub(super) fn lose_drafts(&mut self) {
+        self.searches().for_each(|pane| pane.finder.lost());
         let now = Instant::now();
-        self.editors().for_each(|editor| editor.draft.lost(now));
+        for editor in self.editors() {
+            editor.draft.lost(now);
+            if let Some(pane) = &mut editor.past {
+                pane.past.lost();
+            }
+        }
         let diffs = self.state.diffs.values_mut();
         diffs.for_each(|diff| diff.bring.lost());
     }
@@ -207,6 +213,7 @@ impl App {
             .filter(|editor| editor.draft.session.as_ref() == Some(session))
             .filter(|editor| editor.draft.place.as_ref() == place)
             .for_each(|editor| editor.draft.told(notice, now));
+        self.past_moved(session, notice);
     }
 
     /// The session's agent wrote `path`: a clash over it is the agent's, and it is read now.
@@ -228,6 +235,7 @@ impl App {
             });
         }
         self.send_drafts(outbound, now);
+        self.pump_pasts(outbound, now);
         let mut moved = false;
         for editor in self.editors() {
             let aside = editor.draft.aside(now);

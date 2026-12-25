@@ -734,6 +734,7 @@ fn a_merges_text_is_only_written_by_finishing_it() -> TestResult {
     let ask = |ask| answer(&repo.home, &repo.lane, FILE, ask);
     let held = ask(DraftAsk::Open)?;
     assert_eq!(held.merging.as_deref(), Some("main"));
+    assert_eq!(ask(DraftAsk::Peek)?, held);
     let saved = ask(DraftAsk::Save {
         hash: held.hash.clone(),
     })?;

@@ -31,6 +31,8 @@ pub struct DraftParams {
 pub enum DraftAsk {
     /// The text to show: the draft where one is kept, else the file's.
     Open,
+    /// The same text for a passing look: the file is not watched, so no notice of it follows.
+    Peek,
     /// Replaces `cut` bytes at `at` of the text `over` with `put`; `hash` is the whole text then.
     /// `was` and `base` start a draft from a file that changed since this client opened it.
     Edit {
@@ -293,6 +295,9 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
     (head != old.len() || old.len() != new.len(), runs)
 }
 
+/// Why a file that is not there is only shown.
+pub const GONE: &str = "this file is gone";
+
 /// The file as it stands beside a draft it changed under; `text` is none when it is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
@@ -391,6 +396,22 @@ impl Buffer {
         self.merging.as_deref()
     }
 
+    /// Why no older version goes in the place of this text yet: it would answer every open clash
+    /// at once, and a merge's text is part of what that merge writes.
+    #[must_use]
+    pub fn settles_first(&self) -> Option<String> {
+        match (&self.merging, self.clash()) {
+            (Some(from), _) => Some(format!(
+                "{from} is being brought into this file. Finish that or abandon it, then go back to a version."
+            )),
+            (None, Some(_)) => Some(
+                "This file changed under your text. Settle that first, then go back to a version."
+                    .to_owned(),
+            ),
+            (None, None) => None,
+        }
+    }
+
     /// The text the person's edits began from, which changed lines are marked against.
     #[must_use]
     pub fn was(&self) -> &str {
@@ -417,6 +438,18 @@ impl Buffer {
 
     pub fn save(&mut self) {
         self.wishes.save = true;
+    }
+
+    /// Lets a file that is gone be typed into, so an older text of it goes back as a draft over
+    /// nothing; true when it did. Any other reason a file is only shown stands.
+    pub fn bring_back(&mut self) -> bool {
+        let gone = self.ready && self.read_only.as_deref() == Some(GONE);
+        if gone {
+            (self.read_only, self.behind, self.opened) = (None, true, true);
+            // The host holds nothing for it, whatever this side last showed.
+            (self.synced, self.was, self.base) = Default::default();
+        }
+        gone
     }
 
     /// The person's answer to a clash: their text stays, over the file as they were shown it.
@@ -488,7 +521,7 @@ impl Buffer {
             DraftAsk::Keep { disk } => self.wishes.keep = Some(disk),
             DraftAsk::Edit { was, hash, .. } => self.doubt(was.is_some(), hash),
             DraftAsk::Drop { .. } => self.wishes.discard = Some(hash(sent.as_bytes())),
-            DraftAsk::Open => {}
+            DraftAsk::Open | DraftAsk::Peek => {}
         }
         self.wishes.look = true;
     }

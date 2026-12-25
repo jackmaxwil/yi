@@ -58,7 +58,7 @@ const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
     }
 }
 
-const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
+pub(crate) const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
 
 /// The file of the scenes by its thread and its whole path.
 pub(in crate::code_view) fn shown_file() -> DraftId {
@@ -94,7 +94,7 @@ pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
 }
 
 /// A server that lists the scene's session, which the panes then show.
-pub(crate) fn listed(hub: &mut Hub) -> ThreadId {
+pub(crate) fn listed(hub: &mut Hub) {
     let sessions = format!(
         r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":2,"result":{{"sessions":[{{"sessionId":"{THREAD}","cwd":"/work/atlas-api","title":"Rate-limit uploads"}}]}}}}}}"#
     );
@@ -105,7 +105,6 @@ pub(crate) fn listed(hub: &mut Hub) -> ThreadId {
         &sessions,
     ];
     let _ = play(&mut hub.model, &listed.join("\n"));
-    ThreadId::new(THREAD)
 }
 
 /// Two lines changed and not saved.

@@ -57,6 +57,7 @@ impl Settling {
 
 impl Editor {
     pub(crate) fn open_settling(&mut self) {
+        self.past = None;
         self.draft.settling = Some(Settling {
             clashes: Clashes::new(),
             writing: false,

@@ -95,6 +95,65 @@ fn opened() -> Result<App, Box<dyn std::error::Error>> {
     Ok(app)
 }
 
+/// Dies with a preview taking the place of an open file in what a server watches, with one that
+/// is then typed into or kept not watched, or with no preview at all from an older server.
+#[test]
+fn a_look_is_not_watched_until_it_is_kept_or_typed_into() -> Check {
+    let did = |asks: &[Value]| -> Vec<String> {
+        let did = asks.iter().map(|ask| ask["params"]["do"].as_str());
+        did.flatten().map(str::to_owned).collect()
+    };
+    let mut whole = stands(TEXT, TEXT, false);
+    whole["text"] = json!(TEXT);
+    let looked = || -> Result<App, Box<dyn std::error::Error>> {
+        let mut app = App(Model::default());
+        app.up(1_000)?;
+        let ask = app.act(1_000, DraftAct::Peek)?;
+        assert_eq!(did(&ask), ["peek"]);
+        app.answer(&ask, whole.clone())?;
+        assert!(app.act(1_000, DraftAct::Peek)?.is_empty(), "asked once");
+        assert_eq!(did(&app.up(1_500)?), ["peek"], "after a reconnect too");
+        Ok(app)
+    };
+    looked()?;
+    let mut kept = App(Model::default());
+    kept.up(1_000)?;
+    let ask = kept.act(1_000, DraftAct::Peek)?;
+    kept.answer(&ask, whole.clone())?;
+    let ask = kept.act(2_000, DraftAct::Open)?;
+    assert_eq!(did(&ask), ["open"]);
+    kept.answer(&ask, whole.clone())?;
+    assert!(kept.act(2_000, DraftAct::Peek)?.is_empty());
+    assert_eq!(did(&kept.up(3_000)?), ["open"], "a look at an open file");
+
+    let mut settled = App(Model::default());
+    settled.up(1_000)?;
+    let ask = settled.act(1_000, DraftAct::Peek)?;
+    settled.answer(&ask, whole.clone())?;
+    let ask = settled.act(2_000, DraftAct::Settle(SettleAct::Open))?;
+    assert_eq!(did(&ask), ["open"], "settling is no passing look");
+
+    let mut typed = App(Model::default());
+    typed.up(1_000)?;
+    let ask = typed.act(1_000, DraftAct::Peek)?;
+    typed.answer(&ask, whole)?;
+    let mine = TEXT.replace("日本", "語");
+    typed.act(2_000, DraftAct::Type(mine.clone()))?;
+    let ask = typed.wait(2_200)?;
+    assert_eq!(did(&ask), ["edit"]);
+    typed.answer(&ask, stands(&mine, TEXT, true))?;
+    assert_eq!(did(&typed.up(3_000)?), ["open"]);
+
+    let mut older = App(Model::default());
+    older.up(1_000)?;
+    let ask = older.act(1_000, DraftAct::Peek)?;
+    let id = ask.first().ok_or("no peek")?["id"].clone();
+    let refused = json!({"code": -32602, "message": "_yi/draft: unknown variant `peek`"});
+    older.line(json!({"jsonrpc": "2.0", "id": id, "error": refused}))?;
+    assert_eq!(did(&older.wait(2_000)?), ["open"]);
+    Ok(())
+}
+
 /// Dies with an ask a key, words held past half a second, or a splice that cuts a character.
 #[test]
 fn typing_is_sent_after_a_pause_and_at_least_every_half_second() -> Check {
@@ -372,6 +431,28 @@ fn a_clash_is_settled_and_only_then_saved() -> Check {
     it.act(DraftAct::Open);
     assert_eq!(it.host.disk, own);
     assert!(it.app.draft()?.settling().is_none(), "back to the text");
+    Ok(())
+}
+
+/// Dies with a version from the timeline put over a clash nobody answered, or never put back at
+/// all once every one is.
+#[test]
+fn a_version_goes_back_only_once_the_clashes_are_settled() -> Check {
+    let mut it = Settles::new(false)?;
+    let words = it.app.draft()?.text.clone();
+    let why = it.app.0.wire.drafts.put_back(&id(), "old\n".to_owned());
+    let settle = "This file changed under your text. Settle that first, then go back to a version.";
+    assert_eq!(why, Err(settle.to_owned()));
+    assert_eq!(
+        (it.left(), it.app.draft()?.text.as_str()),
+        (Some(1), &*words)
+    );
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let put = it.app.0.wire.drafts.put_back(&id(), "old\n".to_owned());
+    assert_eq!((put, it.left()), (Ok(()), None));
+    it.act(DraftAct::Save);
+    it.act(DraftAct::Open);
+    assert_eq!(it.host.disk, "old\n");
     Ok(())
 }
 

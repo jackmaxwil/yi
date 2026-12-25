@@ -26,6 +26,8 @@ pub struct Host {
     pub read_only: Option<String>,
     /// The clashes being settled.
     pieces: Option<Vec<Piece>>,
+    /// The file the pieces were merged with.
+    over: String,
     /// The person's text as the clashes were first asked for.
     yours: String,
     /// An older server, which knows no `_yi/settle`.
@@ -46,6 +48,7 @@ impl Host {
             disk,
             read_only: None,
             pieces: None,
+            over: String::new(),
             yours: String::new(),
             older: false,
             whole: None,
@@ -90,9 +93,10 @@ impl Host {
                 if let Some(pieces) = &mut self.pieces {
                     typed(pieces, &self.text);
                 }
+                self.stand();
                 self.standing(false)
             }
-            Some("save") if self.base == self.disk && self.open() == 0 => {
+            Some("save") if self.base == self.disk => {
                 self.disk.clone_from(&self.text);
                 self.drop_draft();
                 self.standing(false)
@@ -115,8 +119,15 @@ impl Host {
         }
     }
 
-    fn open(&self) -> usize {
-        self.pieces.as_deref().map_or(0, left)
+    /// The draft stands on the file it was merged with once no clash is open, and not before.
+    fn stand(&mut self) {
+        if self
+            .pieces
+            .as_deref()
+            .is_some_and(|pieces| left(pieces) == 0)
+        {
+            self.base.clone_from(&self.over);
+        }
     }
 
     /// `_yi/settle`, over lines compared one with one.
@@ -127,12 +138,12 @@ impl Host {
                 if self.pieces.is_none() {
                     self.yours.clone_from(&self.text);
                 }
-                if again || self.pieces.is_none() || self.base != self.disk {
+                if again || self.pieces.is_none() || self.over != self.disk {
                     let (yours, theirs) =
                         (hunks(&self.was, &self.yours), hunks(&self.was, &self.disk));
                     let sides = ((&*self.yours, &*yours), (&*self.disk, &*theirs));
                     self.pieces = Some(merged(&self.was, sides.0, sides.1));
-                    self.base.clone_from(&self.disk);
+                    self.over.clone_from(&self.disk);
                 }
             }
             SettleAsk::Pick { id, side, text } => {
@@ -145,6 +156,7 @@ impl Host {
         }
         let pieces = self.pieces.clone().unwrap_or_default();
         self.text = text_of(&pieces);
+        self.stand();
         let pieces = if self.whole.is_none() {
             pieces
         } else {

@@ -121,6 +121,33 @@ fn the_clashes_are_put_away_and_begun_again() -> Check {
     Ok(())
 }
 
+/// Dies with an answer lost to a look at the file's timeline, or a version put over a clash that
+/// is still open.
+#[test]
+fn the_timeline_shows_over_the_clashes_and_changes_none() -> Check {
+    let mut desk = clashing((900.0, 800.0), false)?;
+    desk.tap("code-0.compare")?;
+    key(&mut desk, "1")?;
+    let held = desk.host.text.clone();
+    desk.tap("code-0.timeline")?;
+    assert!(desk.rect("code-0.past.rows").is_some() && desk.rect("code-0.settle").is_none());
+    assert!(desk.rect("code-0.settle-close").is_none());
+    let first = past::row(&desk, "Limit the rate")?;
+    desk.tap(&first)?;
+    desk.tap("code-0.past.restore")?;
+    assert!(desk.says("Settle that first, then go back to a version."));
+    desk.tap("code-0.timeline")?;
+    desk.pass(600)?;
+    assert!(desk.says("1 of 2 settled") && desk.says("yours kept"));
+    assert_eq!(desk.host.text, held);
+    // The clashes asked for from elsewhere, as Changes does, come out from under it.
+    desk.tap("code-0.timeline")?;
+    desk.rt.update(|win, tx| settle::open(win, SCENE_PANE, tx));
+    desk.pass(100)?;
+    assert!(desk.rect("code-0.past").is_none() && desk.rect("code-0.settle").is_some());
+    Ok(())
+}
+
 fn words(desk: &Desk) -> Vec<String> {
     let all = desk.rt.elements();
     let live = all.into_iter().filter(|e| !e.exiting);
