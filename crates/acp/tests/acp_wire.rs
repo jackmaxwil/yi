@@ -128,7 +128,7 @@ fn the_worker_writes_every_recorded_update_byte_for_byte() -> TestResult {
         assert_eq!(update_bytes(&frame)?, line);
         checked = checked.saturating_add(1);
     }
-    assert_eq!(checked, 73, "every fixture line");
+    assert_eq!(checked, 74, "every fixture line");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../types/tests/fixtures/acp/permission-closed-v1.jsonl");
     for line in std::fs::read_to_string(path)?.lines() {
