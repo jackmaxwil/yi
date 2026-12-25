@@ -155,6 +155,36 @@ fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
         refused(root, &bin)?;
         refused(root, &link)?;
     }
+    // One that only leads through the project is chosen by it, and one that goes round by nobody.
+    let far = base.join("far");
+    std::fs::create_dir_all(&far)?;
+    std::fs::remove_file(&own)?;
+    let hop = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    let named = |dir: &Path| dir.join("yi-test-own-server");
+    hop("/bin/sh".into(), named(&bin))?;
+    hop("../project/bin/yi-test-own-server".into(), named(&far))?;
+    let out = run(project, &far, base)?;
+    let only = "the only yi-test-own-server is this folder's own";
+    assert!(out.contains(only), "{out}");
+    let (through, plain) = (base.join("through"), base.join("plain"));
+    std::fs::create_dir_all(&plain)?;
+    hop("/bin/sh".into(), named(&plain))?;
+    hop(plain.clone(), project.join("tools"))?;
+    hop(project.join("tools"), through.clone())?;
+    refused(project, &through)?;
+    assert!(yi_lsp::server::of_folder(&named(&far), project));
+    assert!(!yi_lsp::server::of_folder(&named(&plain), project));
+    let round = base.join("round");
+    hop(round.clone(), round.clone())?;
+    assert!(yi_lsp::server::of_folder(&round, project));
+    std::fs::write(base.join("hop0"), "")?;
+    for nth in 1..=41_u8 {
+        let to = base.join(format!("hop{}", nth.saturating_sub(1)));
+        hop(to, base.join(format!("hop{nth}")))?;
+    }
+    let (at, past) = (base.join("hop40"), base.join("hop41"));
+    assert!(!yi_lsp::server::of_folder(&at, project), "40 links");
+    assert!(yi_lsp::server::of_folder(&past, project), "41 links");
     // A home kept in git holds the person's own programs.
     let out = run(&sub, &bin, project)?;
     assert!(!out.contains("this folder's own"), "{out}");
@@ -216,6 +246,47 @@ fn a_walled_file_is_told_by_no_answer_of_a_server() -> Done {
                 "{operation:?}, trusted {trusted}: {walled}"
             );
         }
+    }
+    Ok(())
+}
+
+/// Dies with a server shown what a store or a wall holds, where that is a link into the project:
+/// the box spares the project's own folder.
+#[test]
+fn a_wall_that_is_a_link_into_the_project_is_one_to_its_server() -> Done {
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    let folder = Folder::new("linked")?;
+    let base = folder.root.parent().ok_or("a parent")?.to_path_buf();
+    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    for dir in ["aws", "hidden"] {
+        std::fs::create_dir_all(folder.root.join(dir))?;
+        std::fs::write(folder.root.join(dir).join("keys.rs"), "hunter2")?;
+    }
+    link(folder.root.join("aws"), folder.home.join(".aws"))?;
+    link(folder.root.join("hidden"), base.join("wall"))?;
+    let shown = |read: &str, deny: Vec<PathBuf>| -> Result<String, Box<dyn Error>> {
+        let read = folder.root.join(read);
+        let service = folder.untrusted(json!({
+            "textDocument/hover": [{"read": read, "result": {"contents": "$READ"}}]}))?;
+        service.answer_trust(&folder.root, false)?;
+        let query = Query {
+            deny,
+            ..folder.query(Operation::Hover)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let items = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        Ok(format!("{:?}", items.items))
+    };
+    let open = shown("hidden/keys.rs", Vec::new())?;
+    assert!(open.contains("hunter2"), "{open}");
+    for (read, deny) in [
+        ("aws/keys.rs", Vec::new()),
+        ("hidden/keys.rs", vec![base.join("wall")]),
+    ] {
+        let walled = shown(read, deny)?;
+        assert!(walled.contains("refused"), "{read}: {walled}");
     }
     Ok(())
 }

@@ -56,6 +56,9 @@ pub struct AcpLspParams {
     /// The person's answer for this folder, for `trust`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
+    /// The name `rename` changes: another word at the place asked about is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_name: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

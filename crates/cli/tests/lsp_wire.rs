@@ -549,3 +549,35 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     assert!(root.join("src/ours.rs").exists(), "{merge}");
     told_of(&root, "src/ours.rs", 1)
 }
+
+/// Dies with a file a chat was started without shown by the chat's language server. The wall is
+/// named by a link from outside the project, whose folder the server's box spares.
+#[test]
+fn a_chat_started_with_a_wall_has_it_in_its_servers_box() -> TestResult {
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    let dir = Scratch::new("yi-lsp-walled")?;
+    let hidden = dir.join("repo/src/hidden.rs");
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"read": hidden, "result": {"contents": "$READ"}}],
+    });
+    let root = folder(&dir, script, "")?;
+    std::fs::write(&hidden, "hunter2")?;
+    let wall = dir.join("wall");
+    std::os::unix::fs::symlink(&hidden, &wall)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    for (walls, shows) in [(json!([]), "hunter2"), (json!([wall]), "refused")] {
+        let mut client = DaemonClient::connect(&socket)?;
+        let hello = json!({"protocolVersion": 1, "clientCapabilities": {}});
+        client.request("hello", "initialize", hello)?;
+        let launch = json!({"yi": {"launch": {"denyRead": walls}}});
+        let new = json!({"cwd": root, "mcpServers": [], "_meta": launch});
+        let mut chat = App::opens(client, new)?;
+        let said = chat.lang(json!({"operation": "hover", "line": 1, "col": 1}))?;
+        assert_eq!(said["items"][0]["text"], shows, "{walls}: {said}");
+    }
+    Ok(())
+}

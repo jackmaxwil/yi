@@ -22,6 +22,8 @@ impl Sandbox {
         let mut own = Self::for_browser(home);
         own.writable = vec![cache.to_path_buf()];
         own.deny_read.extend_from_slice(walls);
+        // Incident: `~/.aws` linked into the project, and sparing the project opened it.
+        own.deny_read = own.denied_reads();
         // Linux reads a folder outside home as absent unless it is named.
         let walled = own.deny_read.iter().any(|store| root.starts_with(store));
         own.spared.extend((!walled).then(|| root.to_path_buf()));

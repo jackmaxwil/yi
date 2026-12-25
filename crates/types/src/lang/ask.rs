@@ -1,6 +1,8 @@
 //! What a question to a language server is called, and what its answer leaves unsaid.
 
+use super::text::shifted;
 use super::{Ask, Found};
+use crate::draft::Splice;
 
 impl Ask {
     pub(super) fn operation(&self) -> &'static str {
@@ -34,6 +36,19 @@ impl Ask {
                 | Self::Hints
                 | Self::Point
         )
+    }
+
+    /// This question about the byte `at` once `splice` was made: one about a selection ends where
+    /// its words do now. No place is left where the change went through it.
+    pub(super) fn after(self, at: usize, splice: &Splice) -> (Self, Option<usize>) {
+        let end = match self {
+            Self::Format(Some(end)) => end.max(at),
+            _ => at,
+        };
+        match (self, shifted(&(at..end), splice)) {
+            (Self::Format(Some(_)), Some(now)) => (Self::Format(Some(now.end)), Some(now.start)),
+            (ask, now) => (ask, now.map(|now| now.start)),
+        }
     }
 
     /// Whether its answer goes into the text.

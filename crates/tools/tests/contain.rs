@@ -382,6 +382,38 @@ fn a_language_server_reads_its_project_wherever_that_is() -> TestResult {
     Ok(())
 }
 
+/// Dies with keys the project holds read by its language server because the store or the wall is a
+/// link to them, or with a project read that lies in a store reached through one.
+#[test]
+fn a_wall_named_by_a_link_is_one_to_a_language_server() -> TestResult {
+    let base = Scratch::new("yi-contain-linked")?;
+    let base = base.canonicalize()?;
+    let (home, root) = (base.join("home"), base.join("srv/project"));
+    let store = base.join("store/project");
+    for dir in [&home, &root.join("src"), &root.join("aws"), &store] {
+        std::fs::create_dir_all(dir)?;
+    }
+    for file in ["src/lib.rs", "aws/keys", "secret"] {
+        std::fs::write(root.join(file), "x")?;
+    }
+    let link = std::os::unix::fs::symlink::<PathBuf, PathBuf>;
+    link(root.join("aws"), home.join(".aws"))?;
+    link(base.join("store"), home.join(".ssh"))?;
+    link(root.join("secret"), base.join("wall"))?;
+    let reads = |root: &Path, walls: &[PathBuf], path: &Path| {
+        let sandbox = Sandbox::for_languages(&base.join("cache"), &home, root, walls);
+        covers(&sandbox.read_grants(None), path)
+    };
+    assert!(reads(&root, &[], &root.join("src/lib.rs")));
+    assert!(reads(&root, &[], &root.join("secret")));
+    assert!(!reads(&root, &[], &root.join("aws/keys")), "the store");
+    let wall = [base.join("wall")];
+    assert!(reads(&root, &wall, &root.join("src/lib.rs")));
+    assert!(!reads(&root, &wall, &root.join("secret")), "the wall");
+    assert!(!reads(&store, &[], &store), "a project in the store");
+    Ok(())
+}
+
 #[test]
 fn a_branch_keeps_its_directory_only_under_yi_and_other_absent_leaves_get_nothing() -> TestResult {
     let root = Scratch::new("yi-contain-leaves")?;

@@ -27,6 +27,8 @@ pub struct Query {
     pub end: Option<(usize, usize)>,
     /// The new name, the symbol looked for, or the character that opened a completion.
     pub text: Option<String>,
+    /// The name a rename is for, which must stand at the place.
+    pub named: Option<String>,
     /// The item `resolve` asks the rest of.
     pub id: Option<String>,
     /// The hash of the text the asker sees.
@@ -51,6 +53,7 @@ impl Query {
             col: spot.col,
             end: None,
             text: None,
+            named: None,
             id: None,
             over: None,
             drafts: false,
@@ -101,6 +104,13 @@ impl Query {
             Operation::Rename => {
                 let name = trigger
                     .ok_or_else(|| Refusal::Other("newName is required for rename".to_owned()))?;
+                let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+                let (line, col) = (count(self.line), count(self.col));
+                // Incident: an app's words reached the host between a question and its answer, and
+                // the question asked again named the line above.
+                if (self.named.iter()).any(|name| !yi_types::lang::named(text, line, col, name)) {
+                    return Err(Refusal::Unanswered(yi_types::lang::MOVED.to_owned()));
+                }
                 What::Method("textDocument/rename", with("newName", json!(name)))
             }
             Operation::Completion => {

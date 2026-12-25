@@ -622,3 +622,30 @@ fn an_item_keeps_what_it_had_where_its_server_adds_nothing() -> Done {
     assert_eq!(asked, [print(None), print(Some("Prints é.")), print(None)]);
     Ok(())
 }
+
+/// Dies with a word renamed that is not the one the person named, whatever an app made of the
+/// places after its text moved.
+#[test]
+fn a_rename_of_another_word_than_the_one_named_is_refused() -> Done {
+    let folder = Folder::new("named")?;
+    let service = folder.service(json!({"textDocument/rename": [{"result": null}]}))?;
+    let asks = |named: Option<&str>| {
+        service.ask(&Query {
+            line: 1,
+            col: 4,
+            text: Some("neu".to_owned()),
+            named: named.map(str::to_owned),
+            ..folder.query(Operation::Rename)
+        })
+    };
+    let moved = yi_types::lang::MOVED;
+    let why = asks(Some("né")).err().ok_or("renamed")?;
+    assert_eq!((why.state(), &*why.to_string()), ("unanswered", moved));
+    let sent = || folder.heard(".fake.methods");
+    assert!(!sent().contains(&json!("textDocument/rename")));
+    asks(Some("main")).map_err(|why| why.to_string())?;
+    // An app from before the name was sent.
+    asks(None).map_err(|why| why.to_string())?;
+    assert!(sent().contains(&json!("textDocument/rename")));
+    Ok(())
+}

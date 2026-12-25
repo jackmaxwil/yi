@@ -212,6 +212,7 @@ fn answer(
             .end_line
             .map(|line| (count(Some(line)), count(asked.end_col))),
         text: asked.new_name.clone().or_else(|| asked.query.clone()),
+        named: asked.old_name.clone(),
         id: asked.id.clone(),
         over: asked.over.clone(),
         drafts: true,

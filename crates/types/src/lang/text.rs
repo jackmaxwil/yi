@@ -143,6 +143,12 @@ pub fn word(text: &str, at: usize) -> Range<usize> {
     word_start(head)..end
 }
 
+/// Whether the word at a line and column, both from 1, is `name`.
+#[must_use]
+pub fn named(text: &str, line: u32, col: u32, name: &str) -> bool {
+    text.get(word(text, Lines::of(text).byte(line, col))) == Some(name)
+}
+
 /// How well a completion fits what is typed, the best first: its start, its start in any case,
 /// then its letters in order.
 #[must_use]

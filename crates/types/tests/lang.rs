@@ -5,7 +5,7 @@ use std::error::Error;
 use serde_json::json;
 use yi_types::acp_method::{AcpLspParams, AcpLspResult, LspEdit, LspItem, LspSpan};
 use yi_types::edits::EditsAsk;
-use yi_types::lang::{Ask, Help, SETTLE_FIRST, Sent, bytes, place, rows};
+use yi_types::lang::{Ask, Help, MOVED, SETTLE_FIRST, Sent, bytes, place, rows};
 use yi_types::search::{SearchFile, SearchHit};
 
 fn span(line: u32, col: u32, end_col: u32) -> LspSpan {
@@ -710,5 +710,91 @@ fn a_covered_text_is_asked_about_and_never_changed() -> Result<(), Box<dyn Error
     help.shut(None);
     asked(&format(&mut help), "format")?;
     assert_eq!(help.fix(&put, 0), Some(("é one\n".to_owned(), 0)));
+    Ok(())
+}
+
+/// Dies with the word on another line renamed: another app's line came in after the host had said
+/// "stale" and before the question was asked again, or the one word went and its double stayed.
+#[test]
+fn a_rename_keeps_to_its_word_until_it_is_answered() -> Result<(), Box<dyn Error>> {
+    let text = "let one = 1;\nlet é = one;\n";
+    let stale = |asked: &AcpLspParams| AcpLspResult {
+        state: "stale".to_owned(),
+        ..ready(asked, Vec::new())
+    };
+    let mut help = open(text)?;
+    let at = bytes(text, span(2, 5, 6)).start;
+    help.renames(at).ok_or("no name")?;
+    help.ask(Ask::Rename("total".to_owned()), at, 0);
+    let mut now = text.to_owned();
+    for (ms, line) in [(1_000, 2), (2_000, 3), (3_000, 4)] {
+        let one = asked(&help.next("s", ms), "rename")?;
+        let place = (one.line, one.col, one.old_name.as_deref());
+        assert_eq!(place, (Some(line), Some(5), Some("é")));
+        help.answered(ticket(&one), stale(&one), ms);
+        now = format!("// ñ\n{now}");
+        help.look(&now, ms);
+    }
+    help.look(&now.replace("let é", "let éa"), 3_100);
+    assert!(asked(&help.next("s", 9_000), "rename").is_err());
+    assert_eq!(help.note(), Some(MOVED));
+    // The next one is for the word it names, and the one before it is given up.
+    help.look(text, 9_100);
+    help.ask(Ask::Rename("total".to_owned()), at, 9_100);
+    let one = asked(&help.next("s", 9_100), "rename")?;
+    assert_eq!((one.line, one.old_name.as_deref()), (Some(2), None));
+    help.answered(ticket(&one), stale(&one), 9_100);
+    help.renames(5).ok_or("no name")?;
+    assert!(asked(&help.next("s", 20_000), "rename").is_err());
+    Ok(())
+}
+
+/// Dies with "Ask again" gone 200 ms after it came, unread, or with one that stays for ever.
+#[test]
+fn a_refusal_stays_until_the_person_does_something() -> Result<(), Box<dyn Error>> {
+    let mut help = open("né one\n")?;
+    let refused = |help: &mut Help, text: &str| -> Result<(), String> {
+        help.ask(Ask::Format(None), 0, 0);
+        let one = asked(&help.next("s", 0), "format")?;
+        help.look(text, 0);
+        help.answered(ticket(&one), ready(&one, vec![item("", span(1, 1, 2))]), 0);
+        assert_eq!(help.note(), Some(MOVED));
+        Ok(())
+    };
+    refused(&mut help, "né one two\n")?;
+    let problems = asked(&help.next("s", 0), "diagnostics")?;
+    help.answered(ticket(&problems), ready(&problems, Vec::new()), 200);
+    assert_eq!(help.note(), Some(MOVED), "the next problems came");
+    help.typed("né one two é\n", 0, 300);
+    assert_eq!(help.note(), Some(MOVED), "another app typed");
+    help.typed("xné one two é\n", 1, 400);
+    assert_eq!(help.note(), None, "a key");
+    refused(&mut help, "né\n")?;
+    help.typed("né\n", 2, 500);
+    assert_eq!(help.note(), None, "the caret moved");
+    refused(&mut help, "né é\n")?;
+    help.close();
+    assert_eq!(help.note(), None, "Escape");
+    refused(&mut help, "né\n")?;
+    help.ask(Ask::Hover, 0, 600);
+    assert_eq!(help.note(), None, "another question");
+    Ok(())
+}
+
+/// Dies with the lines above a selection formatted in its place, once another app added one.
+#[test]
+fn a_question_waits_with_the_words_it_is_about() -> Result<(), Box<dyn Error>> {
+    let text = "one\n\tdeux é\n";
+    let mut help = open(text)?;
+    let at = bytes(text, span(2, 2, 6));
+    help.ask(Ask::Format(Some(at.end)), at.start, 100);
+    help.look(&format!("// ñ\n{text}"), 50);
+    let one = asked(&help.next("s", 100), "format")?;
+    assert_eq!((one.line, one.col), (Some(3), Some(2)));
+    assert_eq!((one.end_line, one.end_col), (Some(3), Some(6)));
+    help.ask(Ask::Definition, at.start, 300);
+    help.look("two\n", 200);
+    assert!(asked(&help.next("s", 300), "definition").is_err());
+    assert_eq!(help.note(), Some(MOVED));
     Ok(())
 }

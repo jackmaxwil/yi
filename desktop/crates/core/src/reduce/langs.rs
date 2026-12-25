@@ -210,6 +210,9 @@ impl Wire {
             }
         };
         let (now, shut) = (self.langs.now.max(self.seen).0, self.lang_shut(&id));
+        if !matches!(act, LangAct::Look(_) | LangAct::Typed(..)) {
+            self.lang_fresh(&id, now);
+        }
         let file = self.langs.open(&id);
         file.help.shut(shut);
         if let LangAct::Look(text) | LangAct::Typed(text, _) = &act
@@ -295,6 +298,7 @@ impl Wire {
         let mut part = part.trim_start_matches('L').split(":C");
         let mut next = || part.next()?.split('-').next()?.parse::<u32>().ok();
         let (line, col) = (next().unwrap_or(1), next().unwrap_or(1));
+        self.lang_fresh(&id, at.0);
         // A file no pane showed has no text to place the question in.
         let Some(file) = self.langs.files.get_mut(&id) else {
             return;
@@ -310,6 +314,18 @@ impl Wire {
         self.send_langs(at, out);
     }
 
+    /// Tells help the words the draft `id` has now. Incident: a pane tells it of those it shows, a
+    /// frame late and none off screen, and a format went over what another app had typed.
+    fn lang_fresh(&mut self, id: &DraftId, now: u64) {
+        let draft = self.drafts.get(id).filter(|draft| draft.ready());
+        if let Some((file, draft)) = self.langs.files.get_mut(id).zip(draft)
+            && draft.text != file.help.text()
+        {
+            file.help.look(&draft.text, now);
+            file.fixes.clear();
+        }
+    }
+
     /// Makes the fix the row `id` names.
     fn lang_fix(&mut self, id: &str, at: Millis, out: &mut Vec<Request>) {
         let mut parts = id.strip_prefix("fix:").unwrap_or(id).rsplitn(3, ':');
@@ -318,6 +334,7 @@ impl Wire {
         let Some(id) = parts.next().and_then(|path| self.langs.id_of(path)) else {
             return;
         };
+        self.lang_fresh(&id, at.0);
         let Some(file) = self.langs.files.get_mut(&id) else {
             return;
         };
@@ -460,6 +477,7 @@ impl Wire {
         let Some(id) = self.langs.asked.remove(ticket) else {
             return;
         };
+        self.lang_fresh(&id, at.0);
         let shut = self.lang_shut(&id);
         let Some(file) = self.langs.files.get_mut(&id) else {
             return;

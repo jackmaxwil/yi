@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::thread;
@@ -203,8 +203,44 @@ pub fn which_outside(program: &str, root: &Path) -> Option<PathBuf> {
     find(program, root, |at| !of_folder(at, root))
 }
 
-/// Whether `at`, or the folder it is found in, is really the project's: under `root`, a repository
-/// around it, or the one it is a checkout of. A home kept in git holds the person's own programs.
+/// The links followed on the way to a program before it counts as the project's.
+const HOPS: usize = 40;
+
+/// The folder of every link on the way to `at`, its last name included, and where it ends; none
+/// for a way past [`HOPS`] links, as one that goes round is.
+fn way(at: &Path) -> Option<Vec<PathBuf>> {
+    let parts = |path: &Path| -> Vec<OsString> {
+        let parts = path.components().rev();
+        let parts =
+            parts.filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir));
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let mut left = parts(&std::path::absolute(at).ok()?);
+    let (mut here, mut seen) = (PathBuf::from("/"), Vec::new());
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            here.pop();
+            continue;
+        }
+        let Ok(to) = std::fs::read_link(here.join(&part)) else {
+            here.push(part);
+            continue;
+        };
+        seen.push(here.clone());
+        if seen.len() > HOPS {
+            return None;
+        }
+        if to.is_absolute() {
+            here = PathBuf::from("/");
+        }
+        left.extend(parts(&to));
+    }
+    seen.push(here);
+    Some(seen)
+}
+
+/// Whether the way to `at` passes the project: under `root`, a repository around it, or the one it
+/// is a checkout of. A home kept in git holds the person's own programs.
 pub fn of_folder(at: &Path, root: &Path) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let root = real(root);
@@ -216,11 +252,9 @@ pub fn of_folder(at: &Path, root: &Path) -> bool {
         .flatten()
         .filter(|dir| !home.as_ref().is_some_and(|home| home.starts_with(dir)));
     let own: Vec<PathBuf> = project.chain([root.clone()]).collect();
-    [Some(at), at.parent()]
-        .into_iter()
-        .flatten()
-        .map(real)
-        .any(|path| own.iter().any(|dir| path.starts_with(dir)))
+    let ours = |path: &PathBuf| own.iter().any(|dir| real(path).starts_with(dir));
+    // Incident: a link of the project's led on to `/bin/sh`, which ran its file as a script.
+    way(at).is_none_or(|way| way.iter().any(ours))
 }
 
 /// The folder whose git the checkout `dir` says it was cut from.

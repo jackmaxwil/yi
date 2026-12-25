@@ -1,15 +1,15 @@
 ---
 issue: Closes #3210
-growth: +5084 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
-raise: crate acp +25
-raise: crate lsp +43
+growth: +5235 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate acp +26
+raise: crate lsp +77
 raise: crate cli +7
 raise: crate console +1836
-raise: crate runtime +1598
-raise: crate tools +19
-raise: crate types +1657
-raise: comments +310
-raise: tests +3321
+raise: crate runtime +1608
+raise: crate tools +21
+raise: crate types +1761
+raise: comments +318
+raise: tests +3577
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -55,7 +55,9 @@ rename, quick fix, format, outline, symbols by name, the problems of the file as
 restarting the servers. The phone has them in the row over its keyboard and in the menu of a long
 press. ⌘-click in the Mac's editor now follows a name, so a second caret is added with ⌥-click,
 which the Edit menu says beside its own command for it. A rename stays with its word while another
-app types, and asks again if the word is gone. Saving a file tells its server, so what a server
+app types, and the host refuses it if another word is at that place by then, however slow the link.
+What was refused stays in sight until the person does the next thing. An answer for a file whose
+pane was left goes into the words the file has now. Saving a file tells its server, so what a server
 checks on a save runs. A host too old for language help says so and what to do.
 
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
@@ -72,7 +74,9 @@ neither covers the number.
 No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
 and may write only its own cache, and the settings that run build scripts, plugins or a project's
 own compiler are off. A program from the project's own folders, from the repository around them or
-from the one a chat's copy was cut from is not run either. Some help needs that code: the file then
+from the one a chat's copy was cut from is not run either, nor one that a chain of links leads to
+through them. A place that may not be read stays closed to the server where it is a link into the
+project. Some help needs that code: the file then
 shows one short question, the same in every app, answered once in any of them and remembered by the
 host. Where a machine has no sandbox the settings alone hold, and the question and the list of
 servers say so. A server that reports its progress may take five minutes to start; a silent one is

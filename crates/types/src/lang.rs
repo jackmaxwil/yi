@@ -16,7 +16,7 @@ mod text;
 pub use change::{SETTLE_FIRST, UNDER_TIMELINE, rows};
 pub use offer::Offer;
 use text::{Lines, call_at, in_word, put, shifted};
-pub use text::{bytes, place, rank, word, word_start};
+pub use text::{bytes, named, place, rank, word, word_start};
 
 /// Milliseconds typing rests before the file's problems are asked again, and an unready server is
 /// left alone.
@@ -28,7 +28,7 @@ const CATCH_UP: u64 = 150;
 const SLOWEST: u64 = 10_000;
 /// A server that has said nothing but "starting" for this long is called slow.
 const PATIENT: u64 = 30_000;
-const MOVED: &str = "The text changed meanwhile. Ask again.";
+pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// The one question about a folder, in every app's words.
 pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help?";
@@ -120,6 +120,9 @@ pub struct Help {
     starting: Option<u64>,
     state: String,
     note: Option<String>,
+    /// What a person was refused, or that nothing was found: it stays until they do the next
+    /// thing. Incident: the next problems, 200 ms later, took "Ask again" away unread.
+    refusal: Option<String>,
     server: Option<String>,
     trust: Option<String>,
     lacks: Option<String>,
@@ -160,6 +163,7 @@ impl Help {
             starting: None,
             state: String::new(),
             note: None,
+            refusal: None,
             server: None,
             trust: None,
             lacks: None,
@@ -176,23 +180,6 @@ impl Help {
 
     pub fn path(&self) -> &str {
         &self.path
-    }
-
-    /// The name at the byte `at`, which a person now types a new one for: kept in sight, since
-    /// other words may go in before it until [`Ask::Rename`] is asked.
-    pub fn renames(&mut self, at: usize) -> Option<String> {
-        let at = word(&self.text, at);
-        let name = self.text.get(at.clone()).filter(|name| !name.is_empty())?;
-        self.renaming = Some((Some(at.start), name.to_owned()));
-        self.renaming.as_ref().map(|(_, name)| name.clone())
-    }
-
-    /// Where the name to change is, asked at `at`; none when another word stands there now.
-    fn renamed(&mut self, at: usize) -> Option<usize> {
-        let Some((at, name)) = self.renaming.take() else {
-            return Some(at);
-        };
-        at.filter(|at| self.text.get(word(&self.text, *at)) == Some(&*name))
     }
 
     pub fn caret(&self) -> usize {
@@ -252,7 +239,7 @@ impl Help {
 
     /// Why there is no help, or what it lacks, in words; nothing while it works in full.
     pub fn note(&self) -> Option<&str> {
-        self.note.as_deref()
+        self.refusal.as_deref().or(self.note.as_deref())
     }
 
     /// `ready`, or why there is no help, as the host names it; empty before its first answer.
@@ -303,7 +290,7 @@ impl Help {
         };
         let items: Vec<_> = self.problems.iter().map(place).collect();
         self.close();
-        self.note = (items.is_empty()).then(|| Ask::Problems.none().to_owned());
+        self.refusal = (items.is_empty()).then(|| Ask::Problems.none().to_owned());
         self.found = Some(items)
             .filter(|items| !items.is_empty())
             .map(|items| Found {
@@ -361,6 +348,7 @@ impl Help {
     /// The text and the caret are now these: a key was pressed, or the caret moved.
     pub fn typed(&mut self, text: &str, caret: usize, now: u64) {
         let grew = text.len().checked_sub(self.text.len());
+        self.acted(text, caret);
         let changed = self.moved(text);
         if changed {
             self.want(Ask::Problems, 0, now.saturating_add(REST));
@@ -420,6 +408,7 @@ impl Help {
 
     /// A question asked by hand, about the byte `at`.
     pub fn ask(&mut self, ask: Ask, at: usize, now: u64) {
+        self.refusal.take_if(|_| ask.by_hand());
         if ask == Ask::Problems {
             return self.list_problems();
         }
@@ -462,11 +451,11 @@ impl Help {
         let due: Vec<(u64, Ask, usize)> = due;
         for (_, ask, at) in due {
             let at = match ask {
-                Ask::Rename(_) => self.renamed(at),
+                Ask::Rename(_) => self.rename_at(at),
                 _ => Some(at),
             };
             let Some(at) = at else {
-                self.note = Some(MOVED.to_owned());
+                self.lost(&ask);
                 continue;
             };
             self.serial = self.serial.saturating_add(1);
@@ -504,6 +493,10 @@ impl Help {
                 Ask::Rename(name) => Some(name.clone()),
                 _ => None,
             },
+            old_name: match (ask, &self.renaming) {
+                (Ask::Rename(_), Some((_, name))) => Some(name.clone()),
+                _ => None,
+            },
             query: match ask {
                 Ask::Complete(by) => by.map(String::from),
                 Ask::Signature(by) => Some(by.to_string()),
@@ -539,7 +532,12 @@ impl Help {
             Some((said, ..)) => said.trim_end().to_owned(),
             None => why,
         });
-        self.note = why.or_else(|| self.note.take());
+        let says = match out.ask.by_hand() && !self.older {
+            true => &mut self.refusal,
+            false => &mut self.note,
+        };
+        *says = why.or_else(|| says.take());
+        self.renamed(&out.ask);
         if self.older {
             self.wants.clear();
         } else if !for_good && matches!(out.ask, Ask::Problems) {
@@ -552,6 +550,13 @@ impl Help {
         let Some(out) = self.take(ticket) else {
             return false;
         };
+        let ask = out.ask.clone();
+        let shows = self.read(out, result, now);
+        self.renamed(&ask);
+        shows
+    }
+
+    fn read(&mut self, out: Out, result: AcpLspResult, now: u64) -> bool {
         if result.trust.is_some() {
             (self.trust, self.lacks) = (result.trust, result.lacks);
         }
@@ -586,7 +591,9 @@ impl Help {
                 if problems {
                     "ready".clone_into(&mut self.state);
                 }
-                if problems || out.ask.by_hand() {
+                if out.ask.by_hand() {
+                    self.refusal = result.note;
+                } else if problems {
                     self.note = result.note;
                 }
                 if problems && self.draws_hints {
@@ -600,7 +607,11 @@ impl Help {
                 if out.ask == Ask::Problems || !self.ready() {
                     state.clone_into(&mut self.state);
                 }
-                self.note = result.note;
+                // The next problems of one that still works would take the reason away.
+                match out.ask.by_hand() && self.ready() {
+                    true => self.refusal = result.note,
+                    false => self.note = result.note,
+                }
                 return true;
             }
         }
@@ -709,7 +720,7 @@ impl Help {
                 let said = items.into_iter().next().map(|item| item.text);
                 match said.filter(|_| still) {
                     Some(said) => self.card = Some((out.at, said)),
-                    None if ask == Ask::Hover => self.note = Some(ask.none().to_owned()),
+                    None if ask == Ask::Hover => self.refusal = Some(ask.none().to_owned()),
                     None => {}
                 }
             }
@@ -717,9 +728,9 @@ impl Help {
             ask => {
                 self.found = None;
                 if items.is_empty() {
-                    self.note = Some(ask.none().to_owned());
+                    self.refusal = Some(ask.none().to_owned());
                 } else if ask.changes() && !still {
-                    self.note = Some(MOVED.to_owned());
+                    self.refusal = Some(MOVED.to_owned());
                 } else {
                     let found = Found { ask, items, total };
                     self.found = Some(found).filter(|found| !self.proposes(found));
@@ -772,7 +783,7 @@ impl Help {
         let (main, more) = item.edits.split_first()?;
         let lines = Lines::of(&offer.over);
         let Some(at) = offer.replaced(lines.bytes(main.at), &self.text, self.caret) else {
-            self.note = Some(MOVED.to_owned());
+            self.refusal = Some(MOVED.to_owned());
             return None;
         };
         let caret = at.start.saturating_add(main.put.len());
@@ -820,6 +831,7 @@ impl Help {
 
     /// Closes what is open at the caret and what was found; false when nothing was.
     pub fn close(&mut self) -> bool {
+        self.refusal = None;
         self.drop_asks(|ask| {
             matches!(
                 ask,
@@ -887,12 +899,13 @@ impl Help {
     /// Asks once more what `out` asked, where the place it asked about is now.
     fn again_at(&mut self, out: Out, due: u64) {
         let since = Splice::between(&out.over, &self.text);
-        let at = match out.ask {
-            Ask::Complete(_) | Ask::Signature(_) => Some(self.caret),
-            _ => shifted(&(out.at..out.at), &since).map(|at| at.start),
+        let (ask, at) = match out.ask {
+            ask @ (Ask::Complete(_) | Ask::Signature(_)) => (ask, Some(self.caret)),
+            ask => ask.after(out.at, &since),
         };
-        if let Some(at) = at {
-            self.want(out.ask, at, due);
+        match at {
+            Some(at) => self.want(ask, at, due),
+            None => self.lost(&ask),
         }
     }
 
@@ -905,6 +918,7 @@ impl Help {
         let stands = self.offer.is_some()
             || self.signature.is_some()
             || self.renaming.is_some()
+            || self.wants.iter().any(|(_, ask, _)| ask.by_hand())
             || !(self.problems.is_empty() && self.hints.is_empty() && self.taken.is_empty());
         if stands {
             let splice = Splice::between(&self.text, text);
@@ -923,6 +937,8 @@ impl Help {
             if let Some((at, _)) = &mut self.renaming {
                 *at = at.and_then(now);
             }
+            self.waiting_after(&splice);
+            self.caret = now(self.caret).unwrap_or(self.caret);
             let call = self.signature.take();
             self.signature = call.and_then(|(at, item)| Some((now(at)?, item)));
             if let Some(mut offer) = self.offer.take()

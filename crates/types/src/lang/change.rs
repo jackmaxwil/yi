@@ -3,8 +3,10 @@
 
 use serde_json::Value;
 
-use super::{Ask, Found, Help};
+use super::text::shifted;
+use super::{Ask, Found, Help, MOVED, word};
 use crate::acp_method::LspItem;
+use crate::draft::Splice;
 use crate::edits::{EditsKind, EditsParams};
 use crate::search::{BUSY, Finder, RESTARTING, SearchFile, SearchHit, refusal};
 
@@ -25,8 +27,70 @@ impl Help {
     pub(super) fn refuses(&mut self, ask: &Ask) -> bool {
         let why = self.shut.clone().filter(|_| ask.changes());
         let refused = why.is_some();
-        self.note = why.or_else(|| self.note.take());
+        self.refusal = why.or_else(|| self.refusal.take());
         refused
+    }
+
+    /// The name at the byte `at`, which a person now types a new one for: kept in sight, since
+    /// other words may go in before it until [`Ask::Rename`] is answered.
+    pub fn renames(&mut self, at: usize) -> Option<String> {
+        let at = word(&self.text, at);
+        let name = self.text.get(at.clone()).filter(|name| !name.is_empty())?;
+        self.renaming = Some((Some(at.start), name.to_owned()));
+        // The new name given for the one before is for that one.
+        self.drop_asks(|ask| matches!(ask, Ask::Rename(_)));
+        self.renaming.as_ref().map(|(_, name)| name.clone())
+    }
+
+    /// Where the name to change is, asked at `at`; none when another word stands there now.
+    pub(super) fn rename_at(&self, at: usize) -> Option<usize> {
+        let Some((at, name)) = &self.renaming else {
+            return Some(at);
+        };
+        at.filter(|at| self.text.get(word(&self.text, *at)) == Some(name))
+    }
+
+    /// Lets the old name go once `ask`, answered, was its rename and is not to be asked again.
+    pub(super) fn renamed(&mut self, ask: &Ask) {
+        let renames = |ask: &Ask| matches!(ask, Ask::Rename(_));
+        let again = self.wants.iter().any(|(_, ask, _)| renames(ask));
+        self.renaming.take_if(|_| renames(ask) && !again);
+    }
+
+    /// What `ask` was about is gone from the text, which only one who waits for it hears.
+    pub(super) fn lost(&mut self, ask: &Ask) {
+        if ask.by_hand() {
+            self.refusal = Some(MOVED.to_owned());
+        }
+        self.renamed(ask);
+    }
+
+    /// Moves the questions a person waits for with the words they are about.
+    pub(super) fn waiting_after(&mut self, splice: &Splice) {
+        for (due, ask, at) in std::mem::take(&mut self.wants) {
+            if !ask.by_hand() {
+                self.wants.push((due, ask, at));
+                continue;
+            }
+            match ask.after(at, splice) {
+                (ask, Some(at)) => self.wants.push((due, ask, at)),
+                (ask, None) => self.lost(&ask),
+            }
+        }
+    }
+
+    /// Forgets a refusal once the person types or moves on; another app's words leave it.
+    pub(super) fn acted(&mut self, text: &str, caret: usize) {
+        if self.refusal.is_none() || (caret == self.caret && *text == *self.text) {
+            return;
+        }
+        let splice = Splice::between(&self.text, text);
+        let end = splice.at.saturating_add(splice.cut);
+        let here = *text != *self.text && (splice.at..=end).contains(&self.caret);
+        let stays = shifted(&(self.caret..self.caret), &splice);
+        if here || stays.is_none_or(|at| at.start != caret) {
+            self.refusal = None;
+        }
     }
 
     /// The change waiting for a person's word, or what came of it.

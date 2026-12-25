@@ -400,3 +400,103 @@ fn the_most_files_kept_forget_the_one_looked_at_longest_ago() {
     desk.tell(Msg::Lang(LangMsg::Act(id, LangAct::Look(String::new()))));
     assert!(desk.model.wire.langs.get(&desk.id).is_none());
 }
+
+/// Dies with another app's line gone from the draft, from this app and from the host: an answer
+/// for a file off screen was judged by the words it had when its pane was left.
+#[test]
+fn an_answer_for_a_file_off_screen_goes_into_the_words_it_has_now() -> Check {
+    const THEIRS: &str = "// é theirs\n";
+    let typed = TEXT.replace("b.", "b.c");
+    let edit = |at: Json, put: &str| json!({"path": PATH, "at": at, "put": put});
+    let name = TEXT.find('b').ok_or("no b")?;
+    let taken = typed.replace("b.c", "b.clone()");
+    let (rename, format) = (Ask::Rename("née".to_owned()), Ask::Format(None));
+    let main = edit(span(2, 3, 4), "clone()");
+    let import = edit(span(1, 1, 1), "use é;\n");
+    let whole = |edit: Json| json!([{"text": "x", "edits": [edit]}]);
+    let cases = [
+        (
+            "format",
+            vec![LangAct::Ask(format, 0)],
+            whole(edit(span(1, 1, 1), "// neat\n")),
+            [TEXT.to_owned(), format!("// neat\n{TEXT}")],
+        ),
+        (
+            "rename",
+            vec![LangAct::Renames(name), LangAct::Ask(rename, name)],
+            whole(edit(span(1, 18, 19), "née")),
+            [TEXT.to_owned(), TEXT.replacen("let b", "let née", 1)],
+        ),
+        (
+            "fix",
+            vec![LangAct::Ask(Ask::Fix("7".to_owned()), 0)],
+            whole(edit(span(1, 22, 23), "é")),
+            [TEXT.to_owned(), TEXT.replace("= c;", "= é;")],
+        ),
+        (
+            "import",
+            vec![
+                LangAct::Typed(typed.clone(), typed.len() - 1),
+                LangAct::Choose { back: false },
+                LangAct::Take(None),
+            ],
+            json!([{"text": "clone", "edits": [main, import]}]),
+            [taken.clone(), format!("use é;\n{taken}")],
+        ),
+        (
+            "completion",
+            vec![LangAct::Typed(typed.clone(), typed.len() - 1)],
+            json!([{"text": "clone", "edits": [main]}]),
+            [typed.clone(), taken.clone()],
+        ),
+    ];
+    for (what, acts, items, may) in cases {
+        for order in ["TAB", "TBA", "ATB", "ABT", "BTA", "BAT"] {
+            let mut desk = Desk::open(|host| {
+                if what == "import" {
+                    let item = json!({"text": "clone", "id": "7", "edits": [main]});
+                    host.finds.insert("completion", json!([item]));
+                }
+            });
+            for act in acts.clone() {
+                if let LangAct::Typed(text, caret) = act {
+                    desk.types(&text, caret);
+                    desk.pass(50);
+                    continue;
+                }
+                desk.act(act);
+            }
+            desk.pass(700);
+            for event in order.chars() {
+                match event {
+                    'T' => {
+                        desk.host.text.insert_str(0, THEIRS);
+                        let disk = desk.host.disk.clone();
+                        desk.host.yi_writes(&mut desk.model, &disk);
+                    }
+                    'A' => desk.host.late(&mut desk.model, &items),
+                    // A list is taken from in a pane, whose editor tells its caret too.
+                    _ if what == "completion" => {
+                        let text = desk.draft().to_owned();
+                        desk.act(LangAct::Typed(text.clone(), text.len() - 1));
+                    }
+                    _ => desk.act(LangAct::Look(desk.draft().to_owned())),
+                }
+                desk.pass(500);
+            }
+            if what == "completion" {
+                desk.act(LangAct::Take(Some(0)));
+                desk.pass(500);
+            }
+            let here = format!("{what}, {order}");
+            assert_eq!(desk.draft(), desk.host.text, "{here}");
+            assert_eq!(desk.draft().matches(THEIRS).count(), 1, "{here}");
+            let own = desk.draft().replacen(THEIRS, "", 1);
+            assert!(may.contains(&own), "{here}: {own}");
+            if order.find('A') < order.find('T') {
+                assert_eq!(own, may[1], "{here}: it came first");
+            }
+        }
+    }
+    Ok(())
+}

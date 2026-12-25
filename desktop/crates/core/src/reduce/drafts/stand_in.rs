@@ -60,6 +60,8 @@ pub struct Host {
     pub finds: BTreeMap<&'static str, Value>,
     /// Every question about code, as [`code_ask`] writes it, oldest first.
     pub code_asks: Vec<String>,
+    /// The questions about code it has not answered.
+    waiting: Vec<(Value, Value)>,
 }
 
 impl Host {
@@ -80,6 +82,7 @@ impl Host {
             whole: None,
             finds: BTreeMap::new(),
             code_asks: Vec::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -108,6 +111,20 @@ impl Host {
             _ => return None,
         }
         Some(said)
+    }
+
+    /// Answers the last question a person waits for, about the text it was asked on.
+    pub fn late(&mut self, model: &mut Model, items: &Value) {
+        let person = |(_, ask): &(Value, Value)| ask["operation"] != "diagnostics";
+        let Some(at) = self.waiting.iter().rposition(person) else {
+            return;
+        };
+        let (id, ask) = self.waiting.remove(at);
+        let said = json!({"operation": ask["operation"], "state": "ready", "hash": ask["over"],
+            "server": "rust-analyzer", "items": items});
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": said});
+        let effects = step(model, Msg::Wire(WireEvent::Line(line.to_string())));
+        self.answer(model, effects);
     }
 
     /// The answer to a change over several files, when there is one, noted by the edits it keeps.
@@ -264,7 +281,13 @@ impl Host {
                     }
                     _ => None,
                 };
-                let Some(result) = result else { continue };
+                let Some(result) = result else {
+                    if asked["method"] == "_yi/lsp" {
+                        self.waiting
+                            .push((asked["id"].clone(), asked["params"].clone()));
+                    }
+                    continue;
+                };
                 let line = match settles && self.older {
                     true => json!({"jsonrpc": "2.0", "id": asked["id"],
                         "error": {"code": -32601, "message": "unknown method"}}),

@@ -13,7 +13,7 @@
   {
    "size": "1800x1100",
    "nudge": [
-    398,
+    424,
     127
    ],
    "steps": [
@@ -59,31 +59,31 @@
     {
      "t": 16,
      "type": "move",
-     "x": 378,
+     "x": 404,
      "y": 160
     },
     {
      "t": 16.5,
      "type": "move",
-     "x": 397,
+     "x": 423,
      "y": 127
     },
     {
      "t": 17.3,
      "type": "move",
-     "x": 398,
+     "x": 424,
      "y": 127
     },
     {
      "t": 18.1,
      "type": "move",
-     "x": 397,
+     "x": 423,
      "y": 127
     },
     {
      "t": 19,
      "type": "move",
-     "x": 398,
+     "x": 424,
      "y": 127
     },
     {
@@ -94,7 +94,7 @@
    ],
    "expect": {
     "keys": [
-     "code-7.L2.fix",
+     "code-7.L2.problem",
      "code-7.fix-bar.apply",
      "lsp-9.pane-frame",
      "code-7.hover.link-definition",

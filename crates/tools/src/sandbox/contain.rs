@@ -108,7 +108,7 @@ fn with_links(paths: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 impl Sandbox {
-    fn denied_reads(&self) -> Vec<PathBuf> {
+    pub(super) fn denied_reads(&self) -> Vec<PathBuf> {
         with_links(&self.deny_read)
     }
 
