@@ -511,7 +511,7 @@ impl Bench {
         let stopped = !whole;
         let mut book = locked(&self.book);
         book.settle();
-        let results = book.results;
+        let (results, unbuilt) = (book.results, book.unbuilt);
         if let Some(run) = &mut book.run {
             let lists = run.state == RunState::Listing;
             run.state = if stopped {
@@ -520,8 +520,7 @@ impl Bench {
                 RunState::Done
             };
             run.ms = u64::try_from(begun.at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let broke = run.problems.iter().any(|problem| problem.at.is_some());
-            let own = || match (lists, broke) {
+            let own = || match (lists, unbuilt) {
                 (_, true) => "The tests did not build".to_owned(),
                 (true, false) => "No runner gave a list".to_owned(),
                 (false, false) => "No test ran".to_owned(),
@@ -796,6 +795,8 @@ impl Bench {
                         let path = resolve(root, std::slice::from_ref(&places.unit), "", &at.path)?;
                         Some(TestPlace { path, ..at })
                     });
+                    let compiles = [Kind::Nextest, Kind::Cargo, Kind::Go];
+                    book.unbuilt |= problem.at.is_some() && compiles.contains(&places.unit.kind);
                     told |= book.problem(problem);
                 }
                 _ => {}

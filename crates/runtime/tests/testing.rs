@@ -1179,6 +1179,8 @@ fn a_file_that_failed_with_no_failed_test_says_why() -> TestResult {
         assert!(killed.iter().any(|said| told[3].contains(said)), "{told:?}");
         let test = desk.test(&format!("{folder}/src/killed.test.js"), "k")?;
         assert_eq!(test.state, Idle, "{runner}");
+        let why = desk.app.run().and_then(|run| run.why.as_deref());
+        assert_eq!(why, Some("No test ran"), "{runner}");
     }
     Ok(())
 }

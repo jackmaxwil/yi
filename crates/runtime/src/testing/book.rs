@@ -103,6 +103,8 @@ pub(super) struct Book {
     /// Tests the runner out now does not know, and rows of a program of it that did not begin.
     pub gone: Moved,
     unbegun: BTreeSet<String>,
+    /// A compiler gave a place where the tests do not build.
+    pub unbuilt: bool,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
     pub aside: bool,
     /// Rows went away since the apps were told.
@@ -157,6 +159,7 @@ impl Book {
     ) {
         (self.before, self.skipped) = (HashMap::new(), Moved::default());
         (self.gone, self.unbegun) = (Moved::default(), BTreeSet::new());
+        self.unbuilt = false;
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
             for test in &mut file.tests {
