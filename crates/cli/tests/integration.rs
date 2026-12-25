@@ -52,6 +52,8 @@ mod bind_remote;
 mod browser;
 mod catalog_live;
 mod cli_surfaces;
+mod commit_console;
+mod commit_wire;
 mod config_shadow;
 mod console_debug;
 mod console_drive;

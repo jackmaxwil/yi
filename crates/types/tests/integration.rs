@@ -6,6 +6,7 @@ mod acp_updates;
 mod ask_lines;
 mod child_result;
 mod client_spans;
+mod commit_picks;
 mod config_migrate;
 mod contract;
 mod debug;

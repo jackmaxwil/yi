@@ -5,7 +5,7 @@ use yi_tui::port::SessionPort;
 use yi_types::history::HistoryRow;
 
 use crate::layout::PaneId;
-use crate::model::{PaneContent, SessionId};
+use crate::model::{PaneContent, ReviewScope, SessionId};
 use crate::panes::ReviewPick;
 
 use super::App;
@@ -25,6 +25,15 @@ impl App {
         }
     }
 
+    /// The chips in their order; uncommitted work is one once the host has told of it.
+    fn next_scope(&self, session: &SessionId, scope: ReviewScope) -> ReviewScope {
+        let told = (self.state.diffs.get(session)).is_some_and(|diff| diff.commit.shown.is_some());
+        match scope {
+            ReviewScope::Session if told => ReviewScope::Uncommitted,
+            scope => scope.next(),
+        }
+    }
+
     /// A click on a scope chip switches the scope; on a file row it selects that file and the body
     /// scrolls to it on the next draw.
     pub(super) fn review_pick(&mut self, pane: PaneId, pick: ReviewPick) {
@@ -40,7 +49,12 @@ impl App {
             return;
         };
         let session = session.clone();
+        ui.touched = true;
         match pick {
+            ReviewPick::Tick(at) => self.commit_press(&session, at, true),
+            ReviewPick::File(at) if *scope == ReviewScope::Uncommitted => {
+                self.commit_press(&session, at, false);
+            }
             ReviewPick::Scope(next) => {
                 *scope = next;
                 ui.jump = Some(0);
@@ -62,16 +76,27 @@ impl App {
         if key.code != KeyCode::Char('B') {
             self.diff_mut(&session).bring.armed = false;
         }
+        if self.commit_key(key) {
+            return;
+        }
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return;
         }
-        let Some(PaneContent::SessionDiff { scope, .. }) =
+        let next = self
+            .state
+            .focused_pane()
+            .and_then(|pane| match &pane.content {
+                PaneContent::SessionDiff { scope, .. } => Some(self.next_scope(&session, *scope)),
+                _ => None,
+            });
+        let Some(PaneContent::SessionDiff { scope, ui, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {
             return;
         };
+        ui.touched = true;
         if key.code == KeyCode::Char('s') {
-            *scope = scope.next();
+            *scope = next.unwrap_or_default();
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
@@ -156,7 +181,9 @@ impl App {
     }
 
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
-        self.diff_mut(session).branch_due = true;
+        let diff = self.diff_mut(session);
+        diff.branch_due = true;
+        diff.commit.ask(crate::commit::Ask::Changes);
         self.look_bring(session);
     }
 
@@ -267,7 +294,7 @@ impl App {
                 if reviewing {
                     self.refresh_branch(session);
                 }
-                self.past_turn_ended(session);
+                self.past_reread(session);
             }
             acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate {
                 title: agent_client_protocol_schema::MaybeUndefined::Value(title),

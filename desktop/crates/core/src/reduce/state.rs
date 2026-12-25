@@ -12,6 +12,7 @@ use yi_types::settle::BringAsk;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::benches::Benches;
+use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
@@ -96,6 +97,8 @@ pub struct Wire {
     /// Files' timelines that show.
     pub pasts: Pasts,
     pub searches: Searches,
+    /// Each thread's uncommitted work, what of it is ticked and how its last commit went.
+    pub commits: Commits,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -228,6 +231,8 @@ pub enum Asked {
     },
     /// A session's Replace or Undo: `_yi/edits`.
     Edits(ThreadId),
+    /// A thread's uncommitted work: what changed, or something done to it.
+    Commit(ThreadId, CommitAsk),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -271,10 +276,28 @@ pub struct Failure {
 }
 
 impl Asked {
+    /// An ask with no deadline: a prompt is answered when its turn ends, and what writes a folder,
+    /// starts a program, runs a hook or pushes when it is done, since only its answer tells of it.
+    pub(crate) fn unhurried(&self) -> bool {
+        match self {
+            Self::Prompt { .. }
+            | Self::Debug { .. }
+            | Self::Tests { .. }
+            | Self::Edits(_)
+            | Self::Merge(_, MergeAsk::Go)
+            | Self::Bring(_, BringAsk::Finish) => true,
+            Self::Commit(_, ask) => *ask != CommitAsk::Changes,
+            _ => false,
+        }
+    }
+
     /// What a call of `method` with `params` asks for.
     pub(crate) fn of(method: &str, params: &Value) -> Self {
         let text = |at: &str| params.pointer(at).and_then(Value::as_str);
         let thread = text("/sessionId").map(ThreadId::new);
+        if let (Some(ask), Some(thread)) = (CommitAsk::of(method, params), &thread) {
+            return Self::Commit(thread.clone(), ask);
+        }
         let file = |thread| DraftId {
             thread,
             path: text("/path").unwrap_or_default().to_owned(),
@@ -401,6 +424,7 @@ impl Wire {
             | Asked::Search { .. }
             | Asked::Edits(_)
             | Asked::Tests { .. }
+            | Asked::Commit(..)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

@@ -227,13 +227,11 @@ impl Timeline {
         let find = |whole: bool| {
             let names = std::slice::from_ref(&name);
             let found = match scheme {
-                "checkpoint" => self.store()?.objects(names, whole),
-                GIT => yi_tools::repo_objects(&self.top, names, whole),
+                "checkpoint" => (self.store()?.objects(names, whole)).map_err(|e| e.to_string()),
+                GIT => crate::lane::hostgit::objects(&self.top, names, whole),
                 _ => return Err(unknown()),
             };
-            found
-                .map(|mut found| found.remove(&name).filter(|object| !object.folder))
-                .map_err(|error| error.to_string())
+            found.map(|mut found| found.remove(&name).filter(|object| !object.folder))
         };
         let gone = || match scheme {
             GIT => "git holds no such version of this file".to_owned(),

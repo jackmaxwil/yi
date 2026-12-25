@@ -36,6 +36,11 @@ fn landing_failed(error: &str) -> String {
     )
 }
 
+/// The one push Yi makes, for a lane or for a person. Invariant: nothing here can force it.
+pub(crate) fn push_args<'a>(flags: &[&'a str], remote: &'a str, spec: &'a str) -> Vec<&'a str> {
+    [&["push"], flags, &[remote, spec]].concat()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forge {
     Forgejo,
@@ -568,13 +573,9 @@ impl LaneHandle {
                 self.merge_main()?;
                 self.with_lane(|lane| {
                     let branch = lane.branch().to_string();
-                    super::capture(
-                        lane.path(),
-                        "git",
-                        &["push", "-q", "-u", "origin", &branch],
-                        PUSH_TIMEOUT,
-                    )
-                    .map_err(LaneError::Forge)
+                    let push = push_args(&["-q", "-u"], "origin", &branch);
+                    super::capture(lane.path(), "git", &push, PUSH_TIMEOUT)
+                        .map_err(LaneError::Forge)
                 })?;
                 let branch = self.with_lane(|lane| Ok(lane.branch().to_string()))?;
                 self.set_landing(Landing::Pushed { branch });

@@ -745,6 +745,9 @@ impl AcpState {
         if Arc::strong_count(&self.changing) > 1 {
             blockers.push("a replace or an undo over several files is running".to_owned());
         }
+        for top in yi_runtime::commit::running() {
+            blockers.push(format!("a commit or push is running in {}", top.display()));
+        }
         let asking = self
             .pending
             .lock()

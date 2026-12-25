@@ -5,6 +5,7 @@ pub mod agents;
 pub mod approvals;
 pub mod benches;
 pub mod cells;
+pub mod commits;
 pub mod debug;
 pub mod drafts;
 pub mod jobs;

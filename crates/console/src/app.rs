@@ -299,6 +299,9 @@ impl App {
             ClientEvent::Connected => {
                 self.state.link = Link::Connected;
                 self.state.route = None;
+                // Whoever answers now may be a newer Yi than the one that could not commit.
+                let diffs = self.state.diffs.values_mut();
+                diffs.for_each(|diff| diff.commit.older = false);
                 self.state.banner = None;
                 self.park_prompts();
                 self.send_request(
@@ -441,7 +444,8 @@ impl App {
             | RequestKind::WhoWrote(..)
             | RequestKind::Search(..)
             | RequestKind::Edits(_)
-            | RequestKind::SearchFile(..) => {}
+            | RequestKind::SearchFile(..)
+            | RequestKind::Commit(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -918,6 +922,7 @@ pub(crate) mod browser;
 mod chat;
 mod child_pane;
 mod clock;
+mod commit;
 mod debug;
 mod diffs;
 pub(crate) mod draft;

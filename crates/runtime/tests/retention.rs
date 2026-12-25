@@ -302,3 +302,25 @@ fn a_leftover_mount_dir_reads_as_a_deleted_project() -> Result<(), Box<dyn Error
     }
     Ok(())
 }
+
+/// Dies when what Yis tell each other of git's settings is kept for good, or goes while a Yi that
+/// was away for some weeks may still need it.
+#[test]
+fn a_note_on_gits_settings_goes_after_a_month_of_no_use() -> Result<(), Box<dyn Error>> {
+    let scratch = Scratch::new("yi-retention-notes")?;
+    let (home, common) = (scratch.join("home"), scratch.join(".git"));
+    std::fs::create_dir_all(&common)?;
+    let mut noted = Vec::new();
+    for (tree, idle) in [("jüng", 29 * DAY), ("ält", 31 * DAY)] {
+        yi_tools::host_adds(&home, &common, &scratch.join(tree))?;
+        let notes = std::fs::read_dir(home.join(yi_tools::HOST_NOTES))?;
+        let mut dirs = notes.flatten().map(|one| one.path());
+        let new = dirs.find(|dir| !noted.contains(dir)).ok_or("no note")?;
+        age_dir(&new, idle)?;
+        noted.push(new);
+    }
+    drop(yi_runtime::retention::sweep(&home, false));
+    let there: Vec<bool> = noted.iter().map(|dir| dir.exists()).collect();
+    assert_eq!(there, [true, false]);
+    Ok(())
+}

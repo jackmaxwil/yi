@@ -6,8 +6,9 @@ use yi_types::lane::{MergeParams, MergePlan, MergeResult};
 use yi_types::text::plural;
 
 use super::PROBE;
+use crate::commit::{steady, surely};
 use crate::lane::hostgit::identity;
-use crate::lane::hostgit::writes::{By, hold, stop};
+use crate::lane::hostgit::writes::{By, hold, holder, stop};
 use crate::lane::stage::merge_commits;
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
@@ -40,13 +41,15 @@ fn project(root: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "the project folder of this checkout was not found".to_owned())
 }
 
-/// What merging the checkout at `root` into `home` would take, or why `home` must not take it.
-fn plan(root: &Path, home: &Path) -> Result<MergePlan, Refused> {
+/// What merging the checkout at `root` into `home` would take, and its one commit; or why not.
+/// Incident: one made meanwhile came in by the branch's name and wrote over a file git ignores.
+fn plan(root: &Path, home: &Path) -> Result<(MergePlan, String), Refused> {
     let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let branch = branch.trim();
     if !branch.starts_with("yi/") {
         return Err(format!("{branch} is not a Yi checkout's branch: nothing to merge.").into());
     }
+    let goal = git(root, &["rev-parse", "HEAD"])?.trim().to_owned();
     let base = crate::lane::hostgit::trunk(root).to_string();
     let on = git(home, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     if on.trim() != base {
@@ -74,21 +77,22 @@ fn plan(root: &Path, home: &Path) -> Result<MergePlan, Refused> {
             ..MergeResult::default()
         })));
     }
-    let range = format!("{base}..{branch}");
+    let range = format!("{base}..{goal}");
     let commits = git(root, &["rev-list", "--count", &range])?;
     let commits = commits.trim().parse::<u64>().unwrap_or(0);
     if commits == 0 {
         return Err(format!("{branch} has no commit that {base} lacks: nothing to merge.").into());
     }
-    let range = format!("{base}...{branch}");
+    let range = format!("{base}...{goal}");
     let files = git(root, &["diff", "--name-only", &range])?;
-    Ok(MergePlan {
+    let plan = MergePlan {
         branch: branch.to_owned(),
         base,
         home: home.to_string_lossy().into_owned(),
         commits,
         files: files.lines().count() as u64,
-    })
+    };
+    Ok((plan, goal))
 }
 
 fn clashed(plan: MergePlan, mut clashes: Vec<String>) -> Refused {
@@ -114,8 +118,8 @@ pub fn merge(home: &Path, root: &Path, asked: &MergeParams) -> MergeResult {
 }
 
 fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Refused> {
-    let home = project(root)?;
     if asked.stop {
+        let home = surely(|| project(root)).flatten()?;
         let (held, was) = stop(yi, &home)?;
         let said = match was {
             Some(was) if held.done(was.goal()) => "It was done before it could be stopped.".into(),
@@ -127,7 +131,9 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             ..MergeResult::default()
         });
     }
-    let held = hold(yi, &home, By::Merge)?.map_err(|by| {
+    let nothing = |why: String| format!("{why} Nothing was merged.");
+    let home = steady(|| project(root)).map_err(nothing)??;
+    let runs = |by: By| {
         let why = match by {
             By::Merge => "A merge is already running in the project folder.".to_owned(),
             by => format!(
@@ -140,12 +146,14 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             running: by == By::Merge,
             ..MergeResult::default()
         }))
-    })?;
-    // A look gives way at once, so that nobody's press finds it in the way.
-    let held = (!asked.dry).then_some(held);
-    let plan = plan(root, &home)?;
+    };
+    let held = match asked.dry {
+        true => holder(yi, &home)?.map_or(Ok(None), |by| Err(runs(by)))?,
+        false => Some(hold(yi, &home, By::Merge)?.map_err(runs)?),
+    };
+    let (plan, goal) = steady(|| plan(root, &home)).map_err(nothing)??;
     // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes.
-    let found = merge_commits(&home, &plan.base, &plan.branch).ok();
+    let found = merge_commits(&home, &plan.base, &goal).ok();
     let stages = found.iter().flat_map(|found| &found.stages);
     let names: Vec<String> = stages.map(|row| row.path.clone()).collect();
     if !names.is_empty() {
@@ -157,14 +165,14 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             ..MergeResult::default()
         });
     };
-    let goal = git(&home, &["rev-parse", &plan.branch])?;
-    let range = format!("HEAD...{}", plan.branch);
+    let range = format!("HEAD...{goal}");
     let diff = match &found {
         Some(found) => vec!["HEAD", &found.tree],
         None => vec![&*range],
     };
-    let incoming = held.incoming(goal.trim(), &diff);
+    let incoming = held.incoming(&goal, &diff);
     let incoming = incoming.map_err(|why| format!("Nothing was merged: {why}"))?;
+    let words = format!("Merge branch '{}'", plan.branch);
     // Each names what `branch.<name>.mergeOptions` or `merge.autostash` could have turned around.
     let merge = [
         "merge",
@@ -172,8 +180,9 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
         "--commit",
         "--no-squash",
         "--no-autostash",
-        "--no-edit",
-        &plan.branch,
+        "-m",
+        &words,
+        &goal,
     ];
     let args = [&identity(&home)[..], &merge[..]].concat();
     let (branch, base) = (&plan.branch, &plan.base);
@@ -192,9 +201,12 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             format!("{branch} was not merged. {left}")
         }
     };
+    // A failure names it already where it is what stopped the merge.
+    let put_back = held.put_back().filter(|why| !said.contains(why));
+    let said = [Some(said), put_back].into_iter().flatten();
     Ok(MergeResult {
         plan: Some(plan),
-        said: Some(said),
+        said: Some(said.collect::<Vec<_>>().join(" ")),
         ..MergeResult::default()
     })
 }

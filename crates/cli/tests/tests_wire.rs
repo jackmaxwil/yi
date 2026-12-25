@@ -264,11 +264,9 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
         assert_eq!(app.state("TestAdd"), Some(TestState::Passed));
         assert_eq!(app.state("TestAddWrong"), Some(TestState::Idle));
     }
-    let left: Vec<String> = started(&pids)
-        .into_iter()
-        .filter(|pid| alive(pid))
-        .collect();
-    assert_eq!(left, Vec::<String>::new(), "still running after Stop");
+    wait("still running after Stop", || {
+        !started(&pids).iter().any(|pid| alive(pid))
+    })?;
     assert_eq!(play.ran().lines().count(), 1, "{}", play.ran());
     Ok(())
 }
@@ -391,6 +389,79 @@ fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> 
         is(&mut app, true)?;
     }
     Ok(())
+}
+
+/// Dies with a commit that waits for the tests that run or changes how any of them stands, or with
+/// a piece put back in Changes that leaves the results of the text it took away as they were.
+#[test]
+fn a_commit_leaves_a_run_alone_and_a_piece_put_back_marks_its_results() -> TestResult {
+    let dir = Scratch::new("yi-tests-commit")?;
+    let play = Play::new(&dir, &["go"])?;
+    crate::commit_wire::set_up(&play.root)?;
+    let (go, real) = (play.bin.join("go"), play.bin.join("real"));
+    std::fs::rename(&go, &real)?;
+    let (began, end) = (dir.join("began"), dir.join("end"));
+    let holds = format!(
+        "touch '{}'; n=0; until [ -e '{}' ] || [ $n -gt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexec '{}' \"$@\"",
+        began.display(),
+        end.display(),
+        real.display()
+    );
+    play.stand_in(&go, &holds)?;
+    let (_daemon, socket) = serve(&dir, &play)?;
+    let mut app = App::new(&socket, &play.root)?;
+    let mut other = App::beside(&app, &socket, &play.root)?;
+    let session = app.session.clone();
+    let mut hand = |method: &str, mut ask: Value| -> Result<Value, Box<dyn Error>> {
+        ask["sessionId"] = json!(session);
+        let said = other.client.request(method, method, ask)?;
+        let result = said.get("result").cloned();
+        result.ok_or_else(|| said.to_string().into())
+    };
+    app.until(Bench::synced)?;
+    let file = crate::settle_wire::lane(&play.root)?.join(GO);
+    let was = std::fs::read_to_string(&file)?;
+    write(&file, &format!("// 日本\n{was}"))?;
+
+    app.press(TestsAsk::Run(TestsOf::All))?;
+    wait("the run never began", || began.exists())?;
+    let seen = hand("_yi/changes", json!({}))?;
+    let piece = json!({"path": GO, "id": seen["files"][0]["id"]});
+    let made = hand(
+        "_yi/commit",
+        json!({"message": "Say 日本", "pieces": [piece]}),
+    )?;
+    assert!(made["sha"].is_string(), "{made}");
+    let now = hand("_yi/tests", json!({"do": "open"}))?;
+    assert_eq!(now["run"]["state"], "running", "it waited for the run");
+    write(&end, "")?;
+    let old = |app: &App| -> Vec<bool> {
+        let tests = app.bench.files().iter().flat_map(|file| &file.tests);
+        let ran = tests.filter(|test| test.state.finished());
+        ran.map(|test| test.old).collect()
+    };
+    app.until(|bench| !bench.going())?;
+    let fresh = old(&app);
+    assert!(!fresh.is_empty() && !fresh.contains(&true), "{fresh:?}");
+
+    write(&file, &format!("// 日本\n{was}// été\n"))?;
+    app.until(|bench| {
+        bench
+            .files()
+            .iter()
+            .any(|file| file.tests.iter().any(|t| t.old))
+    })?;
+    app.press(TestsAsk::Run(TestsOf::All))?;
+    app.until(|bench| !bench.going())?;
+    assert!(!old(&app).contains(&true), "the run read this text");
+    let seen = hand("_yi/changes", json!({}))?;
+    let hunk = &seen["files"][0]["hunks"][0];
+    hand("_yi/revert_hunk", json!({"path": GO, "id": hunk}))?;
+    assert_eq!(std::fs::read_to_string(&file)?, format!("// 日本\n{was}"));
+    app.until(|bench| {
+        let mut tests = bench.files().iter().flat_map(|file| &file.tests);
+        tests.all(|test| test.old == test.state.finished())
+    })
 }
 
 /// Dies with a run shown as going for good in every app, or its processes and its folder left,

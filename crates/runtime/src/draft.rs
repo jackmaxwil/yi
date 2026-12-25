@@ -357,7 +357,7 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
 }
 
 // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
-fn lock(home: &Path) -> Result<File, String> {
+pub(crate) fn lock(home: &Path) -> Result<File, String> {
     yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
         .map_err(|error| format!("the drafts are not reachable: {error}"))
 }

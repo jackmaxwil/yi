@@ -560,8 +560,9 @@ wait"#,
     let run = desk.app.run().ok_or("no run")?.id;
     desk.press(TestsAsk::Stop { run });
     desk.until(|app| !app.going())?;
-    let left: Vec<String> = started().into_iter().filter(|pid| alive(pid)).collect();
-    assert_eq!(left, Vec::<String>::new(), "still running after Stop");
+    // Killed by now, though the system may take a moment to be done with one.
+    desk.until(|_| !started().iter().any(|pid| alive(pid)))
+        .map_err(|_| "still running after Stop")?;
     assert_eq!(
         desk.app.run().map(|run| &run.state),
         Some(&RunState::Stopped)

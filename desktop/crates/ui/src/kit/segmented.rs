@@ -7,11 +7,32 @@ use crate::kit::button::{PRESS_SCALE, finger};
 use crate::theme::look::{LABEL, NONE, colour};
 use crate::theme::scale::{PRESS, RADIUS_BUTTON, RADIUS_CHIP, SEGMENT_ON};
 
+/// [`segmented`] over all the width it is given, each item an equal part of it.
+pub fn segmented_wide<S: 'static>(
+    tokens: &Tokens,
+    key: &str,
+    items: &[&str],
+    selected: usize,
+    pick: impl Fn(&mut S, usize) + Clone + 'static,
+) -> El {
+    track(tokens, (key, true), items, selected, pick)
+}
+
 /// A 21 tall track of 17 tall items; `pick` gets the index pressed. Items are keyed
 /// `<key>.<index>`.
 pub fn segmented<S: 'static>(
     tokens: &Tokens,
     key: &str,
+    items: &[&str],
+    selected: usize,
+    pick: impl Fn(&mut S, usize) + Clone + 'static,
+) -> El {
+    track(tokens, (key, false), items, selected, pick)
+}
+
+fn track<S: 'static>(
+    tokens: &Tokens,
+    (key, wide): (&str, bool),
     items: &[&str],
     selected: usize,
     pick: impl Fn(&mut S, usize) + Clone + 'static,
@@ -38,9 +59,15 @@ pub fn segmented<S: 'static>(
             .press_scale(PRESS_SCALE)
             .child(text(*words).font(LABEL).color(colour(ink)))
             .on_press(move |state: &mut S| pick(state, index));
-        finger(item, tokens)
+        let item = finger(item, tokens);
+        if wide {
+            item.grow(1.0).flex_basis(0.0)
+        } else {
+            item
+        }
     };
-    row()
+    let track = if wide { row().w_full() } else { row() };
+    track
         .key(key)
         .min_h(21.0)
         .padding(2.0)

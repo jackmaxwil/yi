@@ -239,6 +239,24 @@ fn a_file_that_moved_has_its_timeline_read_again() -> Check {
     Ok(())
 }
 
+/// Dies with a commit made in Yi, which moves no file on disk, missing from the timeline that is
+/// open beside it until something else is done to the file.
+#[test]
+fn a_commit_that_ended_has_the_open_timeline_read_again() -> Check {
+    let mut app = App::holds()?;
+    app.act(PastAct::Open)?;
+    for (running, lists) in [(true, 0), (false, 1)] {
+        let told = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s",
+            "update": {"sessionUpdate": "_yi/commit_changed", "doing": "commit",
+                "running": running}}});
+        let asks = app.line(&told)?;
+        let asked = asks.iter().filter(|ask| ask["params"]["do"] == "list");
+        assert_eq!(asked.count(), lists, "running: {running}");
+    }
+    assert_eq!(app.open()?.past.rows().len(), 4, "the rows stay");
+    Ok(())
+}
+
 /// Dies with a line asked about by the number the typed text gives it, a typed line said to be
 /// another's, or what was said kept over a text that moved.
 #[test]

@@ -2,15 +2,17 @@
 
 mod bring;
 mod edits;
+pub mod foot;
 mod lines;
 mod merge;
-mod scenes;
+mod pieces;
+pub mod scenes;
 #[cfg(test)]
 mod tests;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -19,17 +21,17 @@ use rune_kit::diff::{FileDiff, parse};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::Table;
-use yd_core::ids::{FeedId, PaneId, ThreadId};
+use yd_core::ids::{FeedId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::segmented::segmented;
+use yd_ui::kit::segmented::{segmented, segmented_wide};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
-use yd_ui::theme::look::{CODE_LINE, META, NONE, colour, white};
+use yd_ui::theme::look::{CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{code_line, line_hit};
 use yd_ui::win::{Hub, Win};
 
@@ -79,7 +81,7 @@ pub const DEF: PaneDef = PaneDef {
 
 /// The pane's one tab: how many files changed after its name, their sums as its meta.
 fn tab(pane: &PaneCx<'_>) -> Tabs {
-    let changed = files(pane.model().tables.get(FEED)).len();
+    let changed = shown(pane).0;
     let tab = Tab {
         count: u32::try_from(changed).ok().filter(|count| *count > 0),
         meta: meta(pane),
@@ -118,9 +120,63 @@ pub struct State {
     /// The commit whose diff is open under it, by its hash.
     pub commit: Option<String>,
     pub bring: bring::Seen,
+    /// Which changes show, once a person or the first uncommitted work picked, and the thread it
+    /// was picked for.
+    pub scope: Option<(ThreadId, Scope)>,
+    /// The uncommitted pieces drawn whole, by file and number.
+    pub open: BTreeSet<(String, usize)>,
+    /// The uncommitted piece whose put back waits for a yes, by its id: its number may move.
+    pub put_back: Option<String>,
+    /// The thread whose commit sheet is up over a narrow window, and how its last commit was then
+    /// said to have gone.
+    pub sheet: Option<(ThreadId, Option<(bool, String)>)>,
+    /// The thread whose message the pane's field holds.
+    pub writes: Option<ThreadId>,
+}
+
+/// Which changes the pane shows, once the host tells what is uncommitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Uncommitted,
+    /// What the chat's last turn wrote.
+    Turn,
+    /// The chat's edits, its commits and what git holds against the base.
+    Branch,
+}
+
+const SCOPES: [Scope; 3] = [Scope::Uncommitted, Scope::Turn, Scope::Branch];
+
+/// The thread's uncommitted work and the scope picked; none until its host has told of any, as a
+/// host too old for it never does.
+fn picked<'a>(pane: &PaneCx<'a>) -> Option<(&'a Uncommitted, Scope)> {
+    let id = &pane.thread()?.id;
+    let commit = pane.model().wire.commits.get(id)?;
+    commit.shown.as_ref()?;
+    // The host tells of the folder the session works in, never of the project's behind it.
+    if yd_ui::shown::in_project(pane.hub, id) {
+        return None;
+    }
+    let state = pane.state::<State>().and_then(|s| s.scope.as_ref());
+    let own = state.filter(|(of, _)| of == id).map(|(_, scope)| *scope);
+    let first = match commit.leads() {
+        true => Scope::Uncommitted,
+        false => Scope::Branch,
+    };
+    Some((commit, own.unwrap_or(first)))
+}
+
+/// How many files the scope on show holds, and their sums as [`meta`] says them.
+fn shown(pane: &PaneCx<'_>) -> (usize, String) {
+    let files = match (picked(pane), pane.thread()) {
+        (Some((commit, Scope::Uncommitted)), _) => pieces::files(commit),
+        (Some((_, Scope::Turn)), Some(thread)) => edits::turn(thread),
+        _ => files(pane.model().tables.get(FEED)),
+    };
+    (files.len(), summed(&files))
 }
 
 use yd_core::feed::Commit;
+use yd_core::reduce::commits::Uncommitted;
 
 /// The commits the chat's checkout made since `since` (unix seconds), newest first, and whether
 /// more may remain; true last. With none, the folder's recent commits, false last.
@@ -196,8 +252,9 @@ impl File {
     }
 }
 
-/// How many parsed lists are kept: a chat's edits, its open commit and the folder's, twice over.
-const KEPT: usize = 6;
+/// How many parsed lists are kept: a chat's edits, its last turn's, its open commit, the folder's
+/// and the uncommitted, twice over.
+const KEPT: usize = 10;
 
 type Files = Rc<[Rc<File>]>;
 
@@ -260,7 +317,10 @@ pub fn noun(n: u64) -> &'static str {
 
 /// The meta a pane's tab shows: "2 files · +54 −1".
 pub fn meta(pane: &PaneCx<'_>) -> String {
-    let files = files(pane.model().tables.get(FEED));
+    shown(pane).1
+}
+
+fn summed(files: &Files) -> String {
     let sum = |pick: fn(&File) -> &str| {
         files
             .iter()
@@ -302,33 +362,159 @@ fn lane(table: Option<&Table>) -> Option<&str> {
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Changes);
-    crate::files::pane::copy::under(pane, &key, diffs(pane, cx))
-}
-
-fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
-    let key = pane.key(PaneKind::Changes);
-    let tokens = pane.tokens();
-    let empty = State::default();
-    let state = pane.state::<State>().unwrap_or(&empty);
     // Invariant: the read is made on every run, whatever the body turns out to be.
     let narrow = cx
         .layout_size(&key)
         .is_some_and(|size| size[0] < CONTROLS_FROM);
-    let table = pane.model().tables.get(FEED);
+    let body = match picked(pane) {
+        Some((commit, scope)) => scoped(pane, &key, (commit, scope, narrow)),
+        None => diffs(pane, narrow, false),
+    };
+    let wire = &pane.model().wire;
+    let older = pane.thread().and_then(|t| wire.commits.get(&t.id));
+    let older = older.is_some_and(|commit| commit.older).then(|| {
+        let words = "This computer's Yi is older: update it to pick and commit changes from here.";
+        let words = faint(pane.tokens(), words).wrap().min_w(0.0);
+        row().w_full().px(8.0).py(4.0).child(words.shrink())
+    });
+    let body = match older {
+        Some(older) => col().w_full().h_full().child(older).child(body),
+        None => body,
+    };
+    crate::files::pane::copy::under(pane, &key, body)
+}
+
+/// The pane once the host tells what is uncommitted: the three scopes, and the one picked.
+fn scoped(
+    pane: &PaneCx<'_>,
+    key: &str,
+    (commit, scope, narrow): (&Uncommitted, Scope, bool),
+) -> El {
+    let (tokens, id) = (pane.tokens(), pane.pane);
+    let on = SCOPES.iter().position(|of| *of == scope).unwrap_or(0);
+    let words = ["Uncommitted", "This turn", "Branch"];
+    let picks = move |win: &mut Win, at: usize| {
+        let hub = win.hub.try_borrow().ok();
+        let of = hub.and_then(|hub| Some(yd_ui::shown::of_pane(&hub, id)?.id.clone()));
+        if let (Some(of), Some(scope)) = (of, SCOPES.get(at)) {
+            change(win, id, |state| state.scope = Some((of, *scope)));
+        }
+    };
+    let scopes = format!("{key}.scope");
+    let scopes = match narrow {
+        true => segmented_wide(tokens, &scopes, &words, on, picks),
+        false => segmented(tokens, &scopes, &words, on, picks),
+    };
+    let mode = |key: &str| segmented(tokens, key, &["Unified", "Split"], 0, |_: &mut Win, _| {});
+    let bar = row()
+        .key(format!("{key}.bar"))
+        .w_full()
+        .min_h(30.0)
+        .px(8.0)
+        .py(4.0)
+        .center_y()
+        .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.lines)))
+        .child(scopes)
+        .children((!narrow).then(spacer))
+        .children((!narrow).then(|| mode(&format!("{key}.mode"))));
+    let blank = State::default();
+    let state = pane.state::<State>().unwrap_or(&blank);
+    let empty = |words: &str| {
+        let words = text(words.to_owned()).font(LABEL).color(colour(tokens.dim));
+        let held = col().w_full().grow(1.0).min_h(0.0).center().px(16.0);
+        held.child(words.wrap().shrink().min_w(0.0))
+    };
+    let body = match scope {
+        Scope::Branch => diffs(pane, narrow, true).grow(1.0).min_h(0.0),
+        Scope::Turn => {
+            let files = pane.thread().map(edits::turn).unwrap_or_default();
+            let items = lines::bare(&files, state);
+            match files.is_empty() {
+                true => empty("Yi has changed no files in this turn."),
+                false => listing(pane, key, items, Shown::of(files.to_vec(), state)),
+            }
+        }
+        Scope::Uncommitted => {
+            let (files, ticked) = (pieces::files(commit), pieces::ticked(commit));
+            let cut = commit.shown.as_ref().and_then(|shown| shown.cut.clone());
+            let items = pieces::items(&files, &ticked, state, (narrow, cut.is_some()));
+            match files.is_empty() {
+                true => empty("Nothing is uncommitted. Changes show here as they are made."),
+                false => {
+                    let shown = Shown {
+                        ticked,
+                        fixed: 0,
+                        cut: cut.unwrap_or_default(),
+                        narrow,
+                        ..Shown::of(files.to_vec(), state)
+                    };
+                    listing(pane, key, items, shown)
+                }
+            }
+        }
+    };
+    // Invariant: a pane's foot is a phone's only where the shell can draw the sheet it opens.
+    let window = pane.model().grid.window_of(id).unwrap_or(WindowId(0));
+    let phone = yd_ui::grid_view::view::narrow::of(pane.hub, window).is_some();
+    let foot = (scope == Scope::Uncommitted).then(|| {
+        let key = format!("{key}.foot");
+        let foot = foot::Foot {
+            pane,
+            key: &key,
+            commit,
+        };
+        if phone { foot.bar() } else { foot.wide() }
+    });
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .h_full()
+        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
+        .child(bar)
+        .children(merging(pane, key, state))
+        .child(body)
+        .children(foot)
+}
+
+/// Under the pane's bar, whichever changes show: how a merge into the project stands, and the
+/// base on its way in.
+fn merging(pane: &PaneCx<'_>, key: &str, state: &State) -> Vec<El> {
     let shown = pane.thread().map(|thread| thread.id.clone());
     let shown = shown.filter(|shown| state.merge.as_ref() == Some(shown));
     let made = shown.and_then(|id| pane.model().wire.merges.get(&id));
-    let said = made.map(|made| merge::line(tokens, &key, pane.pane, made));
-    let said = [said, bring::rows(pane, &key, table, &state.bring)];
-    let said: Vec<El> = said.into_iter().flatten().collect();
+    let made = made.map(|made| merge::line(pane.tokens(), key, pane.pane, made));
+    let table = pane.model().tables.get(FEED);
+    let base = bring::rows(pane, key, table, &state.bring);
+    [made, base].into_iter().flatten().collect()
+}
+
+/// The pane's own body before scopes, and the Branch scope's: `scoped` drops the key, the ground
+/// and the controls the scopes' own bar has.
+fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
+    let key = pane.key(PaneKind::Changes);
+    let tokens = pane.tokens();
+    let empty = State::default();
+    let state = pane.state::<State>().unwrap_or(&empty);
+    let table = pane.model().tables.get(FEED);
+    let said = match scoped {
+        true => Vec::new(),
+        false => merging(pane, &key, state),
+    };
     let ours = pane.thread().map(edits::edits);
     let (commits, more, made) = commits(table, pane.thread().map_or(0, born));
     let heading = match pane.thread().map(|thread| thread.cwd.as_str()) {
         _ if made => "Commits in this chat".to_owned(),
+        // By its name alone: the whole path ran past the pane's edge.
         Some(cwd) if !cwd.is_empty() => {
-            format!("Recent commits in {}", crate::new_chat::view::tilde(cwd))
+            let name = cwd.trim_end_matches('/').rsplit('/').next();
+            format!("Recent commits in {}", name.unwrap_or(cwd))
         }
         _ => "Recent commits".to_owned(),
+    };
+    // A checkout is read against where it left its base, so its own commits are in there too.
+    let rest = match lane(table).and(repo(table, "base")) {
+        Some(base) => format!("All changes since {base}"),
+        None => "Uncommitted in the working folder".to_owned(),
     };
     let open = state.commit.as_ref();
     let open = open.and_then(|sha| commits.iter().position(|c| &c.sha == sha));
@@ -387,6 +573,8 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .and(repo(table, "base"))
                 .map(|base| merge::button_of(tokens, &key, pane.pane, base)),
         )
+    } else if scoped {
+        bar
     } else {
         let mode = format!("{key}.mode");
         bar.child(chip(tokens, Chip::Plain, "This turn", None, true))
@@ -398,14 +586,25 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 |_: &mut Win, _| {},
             ))
     };
-    col()
-        .key(key.clone())
-        .w_full()
-        .h_full()
-        .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
-        .child(bar)
-        .children(said)
-        .child(body(pane, &key, (files, parts), (commits, heading, state)))
+    let items = lines::items(&files, state, &parts);
+    let shown = Shown {
+        fixed: parts.fixed(),
+        ours: parts.ours,
+        commits,
+        heading,
+        rest,
+        ..Shown::of(files, state)
+    };
+    let body = listing(pane, &key, items, shown);
+    let held = col().w_full();
+    let held = match scoped {
+        true => held,
+        false => held
+            .key(key.clone())
+            .h_full()
+            .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane))),
+    };
+    held.child(bar).children(said).child(body)
 }
 
 fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
@@ -440,18 +639,45 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         })
 }
 
-/// Every file's header, lines and comments on one list of virtual rows, in the sections `parts`
-/// counts: the chat's own edits, its commits, then what is uncommitted.
-fn body(
-    pane: &PaneCx<'_>,
-    key: &str,
-    (files, parts): (Vec<Rc<File>>, lines::Parts),
-    (commits, heading, state): (Vec<Commit>, String, &State),
-) -> El {
-    let (tokens, now) = (pane.tokens(), pane.model().now);
-    let items = lines::items(&files, state, &parts);
+/// What a list of files is drawn from beside the pane: a [`Draw`] without what every list shares.
+struct Shown<'a> {
+    files: Vec<Rc<File>>,
+    state: &'a State,
+    fixed: usize,
+    ours: usize,
+    commits: Vec<Commit>,
+    heading: String,
+    rest: String,
+    ticked: Vec<pieces::Ticked>,
+    cut: String,
+    narrow: bool,
+}
+
+impl Shown<'_> {
+    /// Files that are only read, under no heading.
+    fn of(files: Vec<Rc<File>>, state: &State) -> Shown<'_> {
+        Shown {
+            fixed: files.len(),
+            ours: 0,
+            files,
+            state,
+            commits: Vec::new(),
+            heading: String::new(),
+            rest: String::new(),
+            ticked: Vec::new(),
+            cut: String::new(),
+            narrow: false,
+        }
+    }
+}
+
+/// `items` on one list of virtual rows.
+fn listing(pane: &PaneCx<'_>, key: &str, items: Vec<lines::Item>, shown: Shown<'_>) -> El {
+    let (tokens, now, state) = (pane.tokens(), pane.model().now, shown.state);
     let mut version = DefaultHasher::new();
-    (&items, &state.draft, &state.confirm).hash(&mut version);
+    (&items, &state.draft, &state.confirm, &state.put_back).hash(&mut version);
+    (&shown.ticked, shown.narrow).hash(&mut version);
+    (&shown.heading, &shown.rest).hash(&mut version);
     for comment in &state.comments {
         comment.id.hash(&mut version);
     }
@@ -459,16 +685,20 @@ fn body(
         tokens: tokens.clone(),
         key: key.to_owned(),
         pane: pane.pane,
-        files,
+        files: shown.files,
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
-        fixed: parts.fixed(),
-        ours: parts.ours,
+        fixed: shown.fixed,
+        ours: shown.ours,
         open: state.commit.clone().unwrap_or_default(),
-        commits,
-        heading,
+        commits: shown.commits,
+        heading: shown.heading,
+        rest: shown.rest,
         now,
+        ticked: shown.ticked,
+        cut: shown.cut,
+        narrow: shown.narrow,
     });
     rows(tokens, key, draw, version.finish())
 }
@@ -525,8 +755,12 @@ pub(crate) fn patch_rows(tokens: &Tokens, key: &str, pane: PaneId, patch: &str) 
         draft: None,
         commits: Vec::new(),
         heading: String::new(),
+        rest: String::new(),
         open: String::new(),
         now: yd_core::ids::Millis(0),
+        ticked: Vec::new(),
+        cut: String::new(),
+        narrow: false,
     });
     let mut version = DefaultHasher::new();
     patch.hash(&mut version);

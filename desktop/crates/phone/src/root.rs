@@ -319,6 +319,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let typed = yd_panes::code_view::edit::follow(win, tx, now);
     let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
     let typed = yd_panes::code_view::refs::follow(win, tx) || typed;
+    let typed = yd_panes::changes::pane::foot::follow(win, tx, now) || typed;
     let pushed = push::poll(win, tx);
     let scripted = yd_panes::script_pane::pane::tick(win, seconds, tx);
     let heard = asked || paired || settled || drained || shown || rested || orbed || bound;

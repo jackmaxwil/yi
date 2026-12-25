@@ -392,7 +392,9 @@ impl Timeline {
                 .objects(&ours, false)
                 .map_err(|error| error.to_string())?;
             // A repository that cannot be asked leaves its merges to the turns they were made in.
-            held.extend(yi_tools::repo_objects(&self.top, &theirs, false).unwrap_or_default());
+            held.extend(
+                crate::lane::hostgit::objects(&self.top, &theirs, false).unwrap_or_default(),
+            );
             let known = names.len();
             for event in &events {
                 if names.len() > most {

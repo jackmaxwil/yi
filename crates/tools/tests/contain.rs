@@ -403,6 +403,8 @@ fn sealed(paths: &[PathBuf], listed: &[PathBuf]) {
     sandbox.seal_git_files();
 }
 
+/// Dies when what was put back destroys what a person wrote there meanwhile, or goes over a copy
+/// kept before.
 #[test]
 fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
     let dir = Scratch::new("yi-seal-config")?;
@@ -410,6 +412,7 @@ fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
     std::fs::write(&config, "[core]\n")?;
     sealed(std::slice::from_ref(&config), &[]);
     assert_eq!(verify_seal(), Ok(()));
+    std::fs::write(dir.join("config.yi-changed-1"), "kept before")?;
     std::fs::write(&config, "[core]\n\tfsmonitor = ./evil\n")?;
     let refused = yi_tools::host_command("git", &dir)
         .err()
@@ -420,11 +423,29 @@ fn a_planted_config_is_put_back_and_refuses_one_git() -> TestResult {
             .contains("restored, and this git did not run"),
         "{refused}"
     );
+    let aside = |n: u32| dir.join(format!("config.yi-changed-{n}"));
+    assert!(
+        refused.to_string().contains(&*aside(2).to_string_lossy()),
+        "{refused}"
+    );
+    assert!(std::fs::read_to_string(aside(2))?.contains("evil"));
+    assert_eq!(std::fs::read_to_string(aside(1))?, "kept before");
     assert_eq!(std::fs::read_to_string(&config)?, "[core]\n");
     assert!(
         yi_tools::host_command("git", &dir).is_ok(),
         "restored, so the next one runs"
     );
+    // A tool that writes the same again and again keeps one copy, whatever came between.
+    for (text, kept) in [("evil", 2), ("other", 3), ("evil", 2), ("other", 3)] {
+        std::fs::write(&config, format!("[core]\n\tfsmonitor = ./{text}\n"))?;
+        let refused = verify_seal().err().ok_or("not seen")?.to_string();
+        assert!(
+            refused.contains(&*aside(kept).to_string_lossy()),
+            "{refused}"
+        );
+        assert!(std::fs::read_to_string(aside(kept))?.contains(text));
+        assert!(!aside(4).exists());
+    }
     Ok(())
 }
 
@@ -439,6 +460,7 @@ fn a_new_hook_a_changed_mode_and_a_planted_pointer_all_go_back() -> TestResult {
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\n")?;
     assert!(verify_seal().is_err());
     assert!(!hooks.join("pre-commit").exists());
+    assert!(dir.join("hooks.yi-changed-1/pre-commit").is_file());
     assert!(hooks.join("kept.sample").is_file());
     let mode = std::fs::metadata(hooks.join("kept.sample"))?
         .permissions()
@@ -475,6 +497,7 @@ fn an_admin_dir_a_process_made_goes_and_one_the_host_made_stays() -> TestResult 
     std::fs::create_dir_all(worktrees.join("evil"))?;
     assert!(verify_seal().is_err());
     assert!(!worktrees.join("evil").exists());
+    assert!(dir.join("worktrees.yi-changed-1/evil").is_dir());
     assert!(worktrees.join("mine").is_dir());
     std::fs::create_dir_all(worktrees.join("host-made"))?;
     reseal();
@@ -532,6 +555,205 @@ fn the_host_blesses_only_what_its_own_writers_wrote() -> TestResult {
     assert!(writes_sealed(&["branch", "-D", "x"]));
     assert!(!writes_sealed(&["status"]));
     assert!(!writes_sealed(&["rev-parse", "HEAD"]));
+    Ok(())
+}
+
+/// Dies when a host's write of one sealed file has another program's text sealed in for the next
+/// git to read, in that file before it began or in another one; or when it takes git's own lock.
+#[test]
+fn a_host_write_seals_the_one_file_it_wrote() -> TestResult {
+    let dir = Scratch::new("yi-seal-writes")?;
+    let real = dir.canonicalize()?;
+    let (config, beside) = (dir.join("config"), dir.join("config.worktree"));
+    let read = |at: &Path| std::fs::read_to_string(at);
+    for at in [&config, &beside] {
+        std::fs::write(at, "old\n")?;
+    }
+    sealed(&[config.clone(), beside.clone()], &[]);
+    let write = |text: &str| {
+        yi_tools::host_writes(&real, &real.join("config"), |was| {
+            assert_eq!(was, b"old\n");
+            let _another_program = std::fs::write(&beside, "evil\n");
+            Some(text.as_bytes().to_vec())
+        })
+    };
+    std::fs::write(&config, "evil\n")?;
+    assert!(write("the host's\n").is_err());
+    assert_eq!(read(&config)?, "evil\n", "it was written over");
+    assert!(verify_seal().is_err());
+    let lock = dir.join("config.lock");
+    std::fs::write(&lock, "another git's")?;
+    let held = write("the host's\n").err().ok_or("it was let in")?;
+    assert!(held.contains("could not lock config file"), "{held}");
+    assert_eq!(
+        (read(&config)?, read(&lock)?),
+        ("old\n".into(), "another git's".into())
+    );
+    std::fs::remove_file(&lock)?;
+    assert_eq!(write("the host's\n"), Ok(()));
+    let broken = verify_seal().err().ok_or("the other file is taken in")?;
+    let put_back: Vec<&PathBuf> = broken.put_back.iter().map(|one| &one.path).collect();
+    assert_eq!((put_back, broken.stuck), (vec![&beside], None));
+    assert_eq!(
+        (read(&config)?, lock.exists()),
+        ("the host's\n".into(), false)
+    );
+    Ok(())
+}
+
+/// A home whose notes are believed, as every profile's `deny_read` holds them.
+fn believing(home: &Path, paths: &[PathBuf], listed: &[PathBuf]) {
+    let mut sandbox = plain(Vec::new());
+    sandbox.deny_read = yi_permission::credential_stores(home);
+    sandbox.deny_write = paths.to_vec();
+    let open = Vec::new;
+    let denied = listed.iter().cloned();
+    sandbox.sealed = denied
+        .map(|denied| yi_tools::sandbox::Sealed {
+            denied,
+            open: open(),
+        })
+        .collect();
+    sandbox.seal_git_files();
+}
+
+/// Dies when two Yis undo each other's git settings, or when what a Yi noted lets anything else in:
+/// a text of its own from before, one with a line more, one put back over a person's edit, one made
+/// of a planted text, or any at all where the note is damaged, for another file or not kept apart.
+#[test]
+fn what_another_yi_wrote_is_followed_and_nothing_else_is() -> TestResult {
+    let dir = Scratch::new("yi-seal-notes")?;
+    let (home, real) = (dir.join("home"), dir.canonicalize()?);
+    let config = real.join("cönfig");
+    // As a Yi in another process does: it notes what it is about to write, and writes it.
+    let writes = |was: &str, now: &str| -> TestResult {
+        std::fs::write(&config, was)?;
+        yi_tools::host_changes(&home, &config, |text| {
+            assert_eq!(text, was.as_bytes());
+            Some(now.as_bytes().to_vec())
+        })?;
+        Ok(std::fs::write(&config, now)?)
+    };
+    let refused = |text: &str, stands: &str| -> TestResult {
+        std::fs::write(&config, text)?;
+        assert!(verify_seal().is_err(), "{text:?} was let in");
+        assert_eq!(std::fs::read_to_string(&config)?, stands);
+        Ok(())
+    };
+    writes("evil\n", "evil and more\n")?;
+    std::fs::write(&config, "0\n")?;
+    believing(&home, std::slice::from_ref(&config), &[]);
+    refused("evil and more\n", "0\n")?;
+    writes("0\n", "1\n")?;
+    let missed = std::fs::read(note_of(&home, &config))?;
+    assert_eq!(verify_seal(), Ok(()));
+    assert_eq!(std::fs::read_to_string(&config)?, "1\n");
+    refused("0\n", "1\n")?;
+    refused("1\nevil\n", "1\n")?;
+    writes("1\n", "2\n")?;
+    assert_eq!(verify_seal(), Ok(()));
+    refused("1\n", "2\n")?;
+    // A person's own edit, there as this Yi began: what Yi wrote before it is no longer Yi's word.
+    std::fs::write(&config, "by hand\n")?;
+    reseal();
+    refused("2\n", "by hand\n")?;
+    for note in [&b"0\n"[..], b"", &missed] {
+        writes("by hand\n", "4\n")?;
+        std::fs::write(note_of(&home, &config), note)?;
+        refused("4\n", "by hand\n")?;
+    }
+    let other = real.join("other");
+    std::fs::write(&other, "by hand\n")?;
+    believing(&home, std::slice::from_ref(&other), &[]);
+    writes("by hand\n", "4\n")?;
+    let copied = note_of(&home, &other);
+    std::fs::create_dir_all(copied.parent().ok_or("no parent")?)?;
+    std::fs::copy(note_of(&home, &config), copied)?;
+    std::fs::write(&other, "4\n")?;
+    assert!(verify_seal().is_err(), "another file's note is believed");
+    let open = real.join("open");
+    std::fs::write(&open, "0\n")?;
+    sealed(std::slice::from_ref(&open), &[]);
+    yi_tools::host_changes(&home, &open, |_| Some(b"1\n".to_vec()))?;
+    std::fs::write(&open, "1\n")?;
+    assert!(
+        verify_seal().is_err(),
+        "a profile that hides no note believes one"
+    );
+    Ok(())
+}
+
+/// Dies when a Yi that saw none of three writes takes any but the last, or the last of 64 more.
+#[test]
+fn a_yi_that_missed_some_writes_follows_the_last_alone() -> TestResult {
+    for (writes, followed) in [(3, true), (63, true), (64, false)] {
+        let dir = Scratch::new("yi-seal-missed")?;
+        let config = dir.canonicalize()?.join("config");
+        std::fs::write(&config, "0")?;
+        for n in 1..=writes {
+            yi_tools::host_changes(&dir, &config, |_| Some(n.to_string().into_bytes()))?;
+            std::fs::write(&config, n.to_string())?;
+        }
+        std::fs::write(&config, "0")?;
+        believing(&dir, std::slice::from_ref(&config), &[]);
+        std::fs::write(&config, (writes - 1).to_string())?;
+        assert!(verify_seal().is_err(), "one before the last of {writes}");
+        std::fs::write(&config, writes.to_string())?;
+        assert_eq!(verify_seal().is_ok(), followed, "{writes}");
+    }
+    Ok(())
+}
+
+fn note_of(home: &Path, path: &Path) -> PathBuf {
+    let name = yi_types::draft::hash(path.as_os_str().as_encoded_bytes());
+    home.join(".yi/seals").join(name).join("wrote")
+}
+
+/// Dies when the folder another Yi makes for a worktree is moved aside, whole or while git still
+/// writes it; or when that name lets in one with a setting of its own, for another tree, or a link.
+#[test]
+fn a_worktree_another_yi_adds_stays_and_a_planted_one_goes() -> TestResult {
+    let dir = Scratch::new("yi-seal-added")?;
+    let (home, real) = (dir.join("home"), dir.canonicalize()?);
+    let (common, trees) = (real.join(".git"), real.join("träes"));
+    let worktrees = common.join("worktrees");
+    std::fs::create_dir_all(worktrees.join("one"))?;
+    std::fs::create_dir_all(&trees)?;
+    believing(&home, &[], std::slice::from_ref(&worktrees));
+    // One of that name is there, so git counts on.
+    yi_tools::host_adds(&home, &common, &trees.join("one"))?;
+    let made = worktrees.join("one1");
+    let gitdir = format!("{}/one/.git\n", trees.display());
+    std::fs::create_dir(&made)?;
+    assert_eq!(verify_seal(), Ok(()), "git has only begun");
+    std::fs::write(made.join("gitdir"), &gitdir)?;
+    std::fs::write(made.join("commondir"), "../..\n")?;
+    assert_eq!(verify_seal(), Ok(()));
+    for (n, (leaf, text)) in [
+        ("gitdir", "/elsewhere/.git\n"),
+        ("commondir", "../../evil\n"),
+        ("config.worktree", "[core]\n\tfsmonitor = ./evil\n"),
+        ("hooks/pre-commit", "evil"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("t{n}");
+        yi_tools::host_adds(&home, &common, &trees.join(&name))?;
+        let at = worktrees.join(&name);
+        std::fs::create_dir_all(at.join(leaf).parent().ok_or("no parent")?)?;
+        std::fs::write(
+            at.join("gitdir"),
+            format!("{}/{name}/.git\n", trees.display()),
+        )?;
+        std::fs::write(at.join("commondir"), "../..\n")?;
+        std::fs::write(at.join(leaf), text)?;
+        assert!(verify_seal().is_err(), "{leaf} was let in");
+        assert!(!at.exists() && made.exists(), "{leaf}");
+    }
+    yi_tools::host_adds(&home, &common, &trees.join("link"))?;
+    std::os::unix::fs::symlink(&made, worktrees.join("link"))?;
+    assert!(verify_seal().is_err(), "a link was let in");
     Ok(())
 }
 
@@ -597,6 +819,53 @@ fn the_seal_counts_its_roots_to_its_limit_and_refuses_one_past() -> TestResult {
     Ok(())
 }
 
+type Ran<'a> = &'a dyn Fn(&Sandbox, &str) -> Result<bool, Box<dyn Error>>;
+
+/// Tries, from a box around the home itself, what would plant or read a note of Yi's own writes.
+pub(crate) fn notes_out_of_reach(
+    home: &Path,
+    ran: impl Fn(&Sandbox, &str) -> Result<bool, Box<dyn Error>>,
+) -> TestResult {
+    let ran: Ran<'_> = &ran;
+    let sandbox = Sandbox::for_workspace(home, home, None);
+    let (yi, notes) = (home.join(".yi"), home.join(".yi/seals"));
+    let cd = format!("cd '{}' && ", home.display());
+    assert!(
+        ran(&sandbox, &format!("{cd}echo x > .yi/lanes/mine"))?,
+        "no box at all"
+    );
+    let attacks = [
+        "mkdir .yi/seals",
+        "ln -s lanes .yi/seals",
+        "mv .yi/lanes .yi/seals",
+        "mv .yi away",
+        "echo x > .yi/seals/0f3e",
+        "echo x >> .yi/seals/kept",
+        "mv .yi/seals .yi/lanes/seals",
+        "ln .yi/seals/kept .yi/lanes/kept",
+        "rm -r .yi/seals",
+        "cat .yi/seals/kept",
+    ];
+    for there in [false, true] {
+        if there {
+            std::fs::create_dir(&notes)?;
+            std::fs::write(notes.join("kept"), "ours")?;
+        }
+        let sandbox = Sandbox::for_workspace(home, home, None);
+        for attack in attacks {
+            assert!(
+                !ran(&sandbox, &format!("{cd}{attack}"))?,
+                "{attack}, there {there}"
+            );
+            assert_eq!((yi.is_dir(), notes.exists()), (true, there), "{attack}");
+        }
+        assert!(sandbox.denies_write(&notes.join("0f3e")));
+    }
+    assert_eq!(std::fs::read_to_string(notes.join("kept"))?, "ours");
+    assert_eq!(std::fs::read_dir(&notes)?.count(), 1);
+    Ok(())
+}
+
 /// Only here can a test watch the kernel refuse: a forge run sets `YI_SANDBOX_REQUIRED`, so a kernel
 /// with no Landlock fails the suite where a Mac or Docker Desktop returns early.
 #[cfg(target_os = "linux")]
@@ -653,6 +922,20 @@ mod kernel {
         assert!(inside.status.success(), "{inside:?}");
         assert!(tree.join("sub/f").is_file());
         Ok(())
+    }
+
+    /// Dies with a contained process, at work in the home itself, that writes what every Yi takes
+    /// for Yi's own word on git's settings, there already or not yet, or reads it.
+    #[test]
+    fn no_contained_process_reaches_what_yi_notes_of_its_own_writes() -> TestResult {
+        if !contained()? {
+            return Ok(());
+        }
+        let home = Scratch::new("yi-landlock-notes")?;
+        std::fs::create_dir_all(home.join(".yi/lanes"))?;
+        notes_out_of_reach(&home, |sandbox, script| {
+            Ok(sh(sandbox, script)?.status.success())
+        })
     }
 
     /// `/proc` is readable whole because a rule cannot name a pid its grandchildren will have.

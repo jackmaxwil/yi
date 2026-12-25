@@ -39,8 +39,7 @@ pub fn orphaned(host: u32) {
         }
         let dir = Folder(entry.path());
         let job = std::fs::read_to_string(dir.0.join(JOB)).unwrap_or_default();
-        if let Some((pid, began)) = job.split_once('\n')
-            && let Some(left) = pid.parse().ok().and_then(|pid| Program::new(pid, began))
+        if let Some(left) = Program::said(&job)
             && host != std::process::id()
         {
             left.end();

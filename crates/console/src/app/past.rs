@@ -258,8 +258,8 @@ impl App {
         }
     }
 
-    /// A turn of `session` ended, and may have committed what its steps wrote.
-    pub(super) fn past_turn_ended(&mut self, session: &SessionId) {
+    /// A turn of `session` ended, or a commit in its folder: neither need move a file on disk.
+    pub(super) fn past_reread(&mut self, session: &SessionId) {
         for editor in self.editors() {
             if editor.draft.session.as_ref() == Some(session)
                 && let Some(pane) = &mut editor.past

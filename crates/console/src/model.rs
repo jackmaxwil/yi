@@ -283,6 +283,7 @@ pub enum PaneContent {
     Debugger(Box<crate::debugger::Debugger>),
 }
 
+pub use crate::commit::ReviewScope;
 pub use crate::editor_model::{Editor, RowsKey};
 
 pub struct FileDiff {
@@ -294,32 +295,6 @@ pub struct FileDiff {
     pub turn: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReviewScope {
-    #[default]
-    Branch,
-    Turn,
-    Session,
-}
-
-impl ReviewScope {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Branch => Self::Turn,
-            Self::Turn => Self::Session,
-            Self::Session => Self::Branch,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Branch => "branch",
-            Self::Turn => "turn",
-            Self::Session => "session",
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct SessionDiff {
     pub files: Vec<(String, FileDiff)>,
@@ -327,6 +302,7 @@ pub struct SessionDiff {
     pub reads: BTreeMap<String, u32>,
     pub branch: Option<yi_types::lane::BranchDiff>,
     pub branch_due: bool,
+    pub commit: crate::commit::Uncommitted,
     pub selected: usize,
     pub why: BTreeMap<String, Vec<String>>,
     pub why_due: Option<(String, Vec<u32>)>,
