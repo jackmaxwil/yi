@@ -623,77 +623,20 @@ fn wire_attached_tools(
     wiring: &RuntimeWiring,
     tools: &mut Vec<Arc<dyn yi_tools::Tool>>,
 ) {
-    let enabled = crate::lsp_service::tool_enabled(wiring.lsp.as_ref());
-    let trust = crate::lsp_service::trust_profile(wiring.lsp.as_ref());
     if wiring.parent_link.is_none() {
-        let broker = enabled
-            && wiring
-                .lsp
-                .as_ref()
-                .and_then(|config| config.broker)
-                .unwrap_or(false);
-        let service = if broker {
-            match crate::lsp_broker::shared().lock() {
-                Ok(mut broker) => {
-                    match broker.get(&wiring.cwd, wiring.lsp.as_ref(), &wiring.home) {
-                        Ok(service) => service,
-                        Err(why) => {
-                            let mut service = crate::lsp_service::LspService::new();
-                            service.set_languages_result(Err(why));
-                            Arc::new(std::sync::Mutex::new(service))
-                        }
-                    }
-                }
-                Err(_) => return,
-            }
-        } else {
-            Arc::new(std::sync::Mutex::new(crate::lsp_service::LspService::new()))
-        };
-        if let Ok(mut service) = service.lock() {
-            service.set_admission(
-                &wiring.home,
-                wiring
-                    .lsp
-                    .as_ref()
-                    .and_then(|config| config.max_servers)
-                    .unwrap_or(8),
-            );
-            service.set_languages_result(yi_lsp::config::language_refs(wiring.lsp.as_ref()));
-            service.set_trust(trust);
-            let multi = enabled
-                && wiring
-                    .lsp
-                    .as_ref()
-                    .and_then(|config| config.multi_server)
-                    .unwrap_or(false);
-            service.set_multi_server(
-                multi,
-                &wiring.home,
-                wiring
-                    .lsp
-                    .as_ref()
-                    .and_then(|config| config.max_servers)
-                    .unwrap_or(8),
-            );
-        }
-        let provider = crate::lsp_service::resolve_provider(wiring.lsp.as_ref());
-        if enabled && provider != yi_types::config::LspProvider::Ripwire {
-            let semantic = Arc::new(crate::lsp_semantic::LspSemanticProvider::new(Arc::clone(
-                &service,
-            )));
+        let config = wiring.lsp.as_ref();
+        let service = crate::lsp_service::LspService::shared(config, &wiring.home);
+        let tool = || Arc::new(crate::lsp_tool::LspTool::new(service.clone()));
+        if crate::lsp_service::tool_enabled(config) {
+            let semantic = crate::lsp_semantic::LspSemanticProvider::new(service.clone());
             if let Some(existing) = tools.iter_mut().find(|tool| tool.name() == "get_context") {
-                *existing = Arc::new(yi_tools::RoutedGetContextTool::new(semantic));
+                *existing = Arc::new(yi_tools::RoutedGetContextTool::new(Arc::new(semantic)));
             }
+            tools.push(tool());
         }
-        let make_tool = |service| {
-            if broker {
-                Arc::new(crate::lsp_tool::LspTool::with_broker(enabled, service))
-            } else {
-                Arc::new(crate::lsp_tool::LspTool::new(enabled, service))
-            }
-        };
-        session.set_lsp_tool(make_tool(Arc::clone(&service)));
-        tools.push(make_tool(service));
+        if crate::lsp_service::apps_enabled(config) {
+            session.set_lsp_tool(tool());
+        }
     }
     let annotate = crate::annotate::AnnotateTool::new(session.store_handle(), session.reclaimed());
     tools.push(Arc::new(annotate));

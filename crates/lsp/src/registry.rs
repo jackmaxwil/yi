@@ -3,9 +3,20 @@ use serde_json::{Value, json};
 use crate::model::{Language, TrustProfile};
 
 const NONE: &[(&str, &str)] = &[];
-const RUST_OFFLINE: &[(&str, &str)] = &[("CARGO_NET_OFFLINE", "true")];
+// A project's `.cargo/config.toml` may name a program to run in rustc's place; these win over it.
+const RUST_OFFLINE: &[(&str, &str)] = &[
+    ("CARGO_NET_OFFLINE", "true"),
+    ("RUSTC", "rustc"),
+    ("RUSTC_WRAPPER", ""),
+    ("RUSTC_WORKSPACE_WRAPPER", ""),
+];
 // Incident: gopls 0.25 answers "no views" with GOSUMDB=off; GOPROXY=off alone blocks dependency downloads.
-const GO_OFFLINE: &[(&str, &str)] = &[("GOPROXY", "off")];
+const GO_OFFLINE: &[(&str, &str)] = &[
+    ("GOPROXY", "off"),
+    ("GOTOOLCHAIN", "local"),
+    // `-toolexec` there would run the project's program; `-buildvcs` would run git.
+    ("GOFLAGS", "-buildvcs=false"),
+];
 
 fn no_offline(_: TrustProfile) -> &'static [(&'static str, &'static str)] {
     NONE
@@ -25,6 +36,14 @@ fn go_offline(trust: TrustProfile) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// What more a server is started with where nobody trusted the folder.
+pub fn restricted_args(language: &crate::model::LanguageRef) -> impl Iterator<Item = &'static str> {
+    // A project's own `.clangd` may name the compiler that is run.
+    (language.program() == "clangd")
+        .then_some("--enable-config=false")
+        .into_iter()
+}
+
 fn no_project_code(trust: TrustProfile) -> Value {
     match trust {
         TrustProfile::Restricted => {
@@ -36,6 +55,16 @@ fn no_project_code(trust: TrustProfile) -> Value {
 
 fn python_workspace(trust: TrustProfile) -> Value {
     json!({"untrustedWorkspace": matches!(trust, TrustProfile::Restricted)})
+}
+
+/// Its own answer to a question about problems, so an empty one is known from one still to come.
+fn go_options(_: TrustProfile) -> Value {
+    json!({"pullDiagnostics": true})
+}
+
+/// Fetching types a project did not install is a download nobody asked for.
+fn typescript_options(_: TrustProfile) -> Value {
+    json!({"disableAutomaticTypingAcquisition": true})
 }
 
 fn no_options(_: TrustProfile) -> Value {
@@ -106,7 +135,7 @@ pub const LANGUAGES: &[Language] = &[
         args: &["--stdio"],
         inherit: &["NODE_PATH"],
         offline: no_offline,
-        options: no_options,
+        options: typescript_options,
     },
     Language {
         server: "javascript",
@@ -118,7 +147,7 @@ pub const LANGUAGES: &[Language] = &[
         args: &["--stdio"],
         inherit: &["NODE_PATH"],
         offline: no_offline,
-        options: no_options,
+        options: typescript_options,
     },
     Language {
         server: "gopls",
@@ -141,6 +170,6 @@ pub const LANGUAGES: &[Language] = &[
             "GOWORK",
         ],
         offline: go_offline,
-        options: no_options,
+        options: go_options,
     },
 ];

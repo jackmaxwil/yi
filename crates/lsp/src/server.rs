@@ -87,6 +87,30 @@ impl Server {
         Ok(())
     }
 
+    /// Sends a question whose answer the caller waits for by its id.
+    pub fn request(&mut self, method: &str, params: Value) -> Result<RequestId, String> {
+        let id = self.next;
+        self.next = self.next.next();
+        self.send(&protocol::request(id, method, params))?;
+        Ok(id)
+    }
+
+    /// Whether the server takes `method` for a file of `language`, as it said at the start or since.
+    pub fn can(&self, method: &str, language: &str) -> bool {
+        if method.ends_with("/resolve") {
+            return true;
+        }
+        let provider = PROVIDERS.iter().find(|(known, _)| *known == method);
+        let options = provider.and_then(|(_, key)| self.capabilities.get(*key));
+        let since = self.registrations.get(method).into_iter().flatten();
+        !self.unsupported.contains(method)
+            && options
+                .filter(|options| !options.is_null())
+                .into_iter()
+                .chain(since.map(|registration| &registration.options))
+                .any(|options| capability_applies(options, language))
+    }
+
     pub fn sync_document(&mut self, path: &str, uri: String, text: String) -> Result<bool, String> {
         let changed = self.docs.get(path).is_none_or(|doc| doc.text != text);
         if !changed {
@@ -147,7 +171,7 @@ impl Server {
                     self.capabilities
                         .get("diagnosticProvider")
                         .is_some_and(|options| {
-                            !options.is_null() && capability_applies(options, &self.lang)
+                            !options.is_null() && capability_applies(options, self.lang.id())
                         });
                 return advertised || self.dynamic_supports(ask);
             }
@@ -160,7 +184,7 @@ impl Server {
             .get(ask.method())
             .into_iter()
             .flatten()
-            .any(|registration| capability_applies(&registration.options, &self.lang))
+            .any(|registration| capability_applies(&registration.options, self.lang.id()))
     }
 
     pub fn register(&mut self, params: &Value) -> Result<(), String> {
@@ -210,7 +234,6 @@ impl Server {
             .and_then(Value::as_array)
             .ok_or("unregisterations must be an array")?;
         let mut staged = self.registrations.clone();
-        let mut unregistered = Vec::new();
         for registration in registrations {
             let id = registration
                 .get("id")
@@ -227,12 +250,8 @@ impl Server {
             if remove == Some(true) {
                 staged.remove(method);
             }
-            unregistered.push(method.to_owned());
         }
         self.registrations = staged;
-        for method in unregistered {
-            self.unsupported.insert(method);
-        }
         Ok(())
     }
 
@@ -245,7 +264,27 @@ impl Server {
     }
 }
 
-fn capability_applies(options: &Value, lang: &LanguageRef) -> bool {
+/// Each question and what a server that takes it says it provides.
+const PROVIDERS: [(&str, &str); 13] = [
+    ("textDocument/inlayHint", "inlayHintProvider"),
+    ("textDocument/hover", "hoverProvider"),
+    ("textDocument/definition", "definitionProvider"),
+    ("textDocument/references", "referencesProvider"),
+    ("textDocument/rename", "renameProvider"),
+    ("textDocument/codeAction", "codeActionProvider"),
+    ("textDocument/completion", "completionProvider"),
+    ("textDocument/signatureHelp", "signatureHelpProvider"),
+    ("textDocument/formatting", "documentFormattingProvider"),
+    (
+        "textDocument/rangeFormatting",
+        "documentRangeFormattingProvider",
+    ),
+    ("textDocument/documentSymbol", "documentSymbolProvider"),
+    ("workspace/symbol", "workspaceSymbolProvider"),
+    (crate::model::PULL, "diagnosticProvider"),
+];
+
+fn capability_applies(options: &Value, lang: &str) -> bool {
     match options {
         Value::Bool(enabled) => *enabled,
         Value::Null => true,
@@ -263,7 +302,7 @@ fn capability_applies(options: &Value, lang: &LanguageRef) -> bool {
                 let language = selector
                     .get("language")
                     .and_then(Value::as_str)
-                    .is_none_or(|language| language == lang.id());
+                    .is_none_or(|language| language == lang);
                 let file = selector
                     .get("scheme")
                     .and_then(Value::as_str)
@@ -279,7 +318,7 @@ fn capability_applies(options: &Value, lang: &LanguageRef) -> bool {
 
 /// The program on `PATH`, then in `~/.cargo/bin` and [`MORE_BINS`], past a rustup proxy
 /// ([`unproxied`]); never a shell lookup.
-pub fn which(program: &str) -> Option<PathBuf> {
+pub fn which(program: &str, root: &Path) -> Option<PathBuf> {
     if Path::new(program).is_absolute() {
         return Path::new(program).is_file().then(|| PathBuf::from(program));
     }
@@ -295,14 +334,38 @@ pub fn which(program: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
     Some(match rustup {
-        Some(rustup) => unproxied(found, &rustup.join("toolchains")),
+        Some(rustup) => unproxied(found, &rustup, root),
         None => found,
     })
 }
 
-/// `found` itself, unless it is a rustup proxy: then the program from a toolchain in
-/// `toolchains` that has it, since the proxy fails where the folder's toolchain lacks it.
-pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
+/// The rustup toolchain a folder is worked on with: the one named in the environment, by the
+/// nearest `rust-toolchain`, or by default. One named by a path is the project's own program.
+fn toolchain(rustup: &Path, root: &Path) -> Option<String> {
+    let named = |text: String, key: &str| {
+        let value = |line: &str| {
+            let (name, value) = line.split_once('=')?;
+            let value = value.trim().trim_matches('"').to_owned();
+            (name.trim() == key).then_some(value)
+        };
+        let whole = text.lines().next().filter(|_| text.lines().count() == 1);
+        let whole = whole.filter(|line| !line.contains('=')).map(str::trim);
+        text.lines().find_map(value).or(whole.map(str::to_owned))
+    };
+    let read = |at: PathBuf| std::fs::read_to_string(at).ok();
+    let nearest = root.ancestors().find_map(|dir| {
+        read(dir.join("rust-toolchain")).or_else(|| read(dir.join("rust-toolchain.toml")))
+    });
+    std::env::var("RUSTUP_TOOLCHAIN")
+        .ok()
+        .or_else(|| nearest.and_then(|text| named(text, "channel")))
+        .or_else(|| named(read(rustup.join("settings.toml"))?, "default_toolchain"))
+        .filter(|name| !name.is_empty() && !name.contains(['/', '\\']))
+}
+
+/// `found` itself, unless it is a rustup proxy: then the program from the folder's toolchain, or
+/// from another that has it, since the proxy fails where the folder's toolchain lacks it.
+pub fn unproxied(found: PathBuf, rustup: &Path, root: &Path) -> PathBuf {
     let real = std::fs::canonicalize(&found).ok();
     if real.as_deref().and_then(Path::file_name) != Some("rustup".as_ref()) {
         return found;
@@ -310,7 +373,9 @@ pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
     let Some(program) = found.file_name() else {
         return found;
     };
-    let listed = std::fs::read_dir(toolchains)
+    let toolchains = rustup.join("toolchains");
+    let wanted = toolchain(rustup, root).unwrap_or_default();
+    let listed = std::fs::read_dir(&toolchains)
         .into_iter()
         .flatten()
         .flatten();
@@ -318,36 +383,38 @@ pub fn unproxied(found: PathBuf, toolchains: &Path) -> PathBuf {
         .map(|toolchain| toolchain.path().join("bin").join(program))
         .filter(|at| at.is_file())
         .collect();
-    // ponytail: the last toolchain by name; the folder's own toolchain if versions clash.
-    have.sort();
+    // The folder's own sorts last; a name without its platform (`1.94.0`) is the start of one.
+    have.sort_by_key(|at| {
+        let own = at.strip_prefix(&toolchains).ok();
+        let own = own.and_then(|own| own.to_str()?.strip_prefix(&wanted));
+        (
+            own.is_some_and(|rest| rest.starts_with(['/', '-'])) && !wanted.is_empty(),
+            at.clone(),
+        )
+    });
     have.pop().unwrap_or(found)
 }
 
-/// Starts a server in `root`, in its own process group, and sends it `initialize`.
 #[allow(
     clippy::disallowed_methods,
     reason = "a language server: started by absolute path with an argument list"
 )]
+pub fn command(program: &Path, root: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    command
+}
+
+/// Starts a server in `root`, in its own process group, and sends it `initialize`.
 pub fn start<C: Send + 'static>(
-    lang: crate::model::LanguageRef,
-    program: &Path,
+    lang: LanguageRef,
+    mut command: Command,
+    initialization_options: Value,
     root: &Path,
     generation: Generation,
     events: &SyncSender<Event<C>>,
     client_name: &str,
-    trust: TrustProfile,
 ) -> io::Result<Server> {
-    let mut command = Command::new(program);
-    command.args(lang.args()).current_dir(root);
-    if matches!(trust, TrustProfile::Convenient) {
-        command.envs(std::env::vars_os());
-    } else {
-        command
-            .env_clear()
-            .envs(restricted_environment(&lang, |key: &str| {
-                std::env::var_os(key)
-            }));
-    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -367,7 +434,6 @@ pub fn start<C: Send + 'static>(
     thread::spawn(move || read_loop(generation, stdout, &reader));
     let (tell, said) = sync_channel(1);
     thread::spawn(move || tell.send(last_line(stderr)));
-    let initialization_options = lang.options(trust);
     let mut server = Server {
         lang,
         generation,
@@ -378,7 +444,6 @@ pub fn start<C: Send + 'static>(
         stats: Stats::default(),
         capabilities: Value::Null,
         registrations: BTreeMap::new(),
-        registrations_settled: false,
         unsupported: std::collections::BTreeSet::new(),
         next: RequestId(1),
         pending: BTreeMap::new(),
@@ -401,16 +466,33 @@ pub fn start<C: Send + 'static>(
         "capabilities": {
             "general": {"positionEncodings": ["utf-16"]},
             "textDocument": {
-                "synchronization": {"didSave": false},
+                "synchronization": {"didSave": true},
                 "hover": {"contentFormat": ["markdown", "plaintext"], "dynamicRegistration": true},
                 "definition": {"linkSupport": true, "dynamicRegistration": true},
                 "references": {"dynamicRegistration": true},
                 "inlayHint": {},
-                "publishDiagnostics": {},
+                "completion": {
+                    "contextSupport": true,
+                    "completionItem": {"snippetSupport": false, "documentationFormat": ["markdown", "plaintext"],
+                        "resolveSupport": {"properties": ["documentation", "detail", "additionalTextEdits"]}}
+                },
+                "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": {"labelOffsetSupport": true}, "activeParameterSupport": true}},
+                "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                "formatting": {},
+                "rangeFormatting": {},
+                "rename": {},
+                "publishDiagnostics": {"versionSupport": true},
                 "diagnostic": {"dynamicRegistration": true, "relatedDocumentSupport": true},
-                "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}}
+                "codeAction": {"dataSupport": true, "resolveSupport": {"properties": ["edit"]}, "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "source"]}}}
             },
-            "workspace": {"workspaceFolders": true},
+            "workspace": {
+                "workspaceFolders": true,
+                "symbol": {},
+                "diagnostics": {"refreshSupport": true},
+                "didChangeWatchedFiles": {"dynamicRegistration": true},
+                "workspaceEdit": {"documentChanges": true}
+            },
             "experimental": {"serverStatusNotification": true}
         }
     });
@@ -421,7 +503,30 @@ pub fn start<C: Send + 'static>(
     Ok(server)
 }
 
-fn restricted_environment(
+/// The few variables a server in a folder nobody trusted is given: none that names a secret, and
+/// the tools beside its own program ahead of whatever the folder would choose.
+pub fn restricted_environment(lang: &LanguageRef, program: &Path) -> Vec<(OsString, OsString)> {
+    let mut environment = kept_environment(lang, |key| std::env::var_os(key));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = program.parent().map(Path::to_path_buf).into_iter();
+    let dirs = dirs
+        .chain(std::env::split_paths(&path))
+        .chain(MORE_BINS.iter().map(PathBuf::from))
+        .filter(|dir| dir.is_absolute());
+    if let Ok(path) = std::env::join_paths(dirs) {
+        environment.push(("PATH".into(), path));
+    }
+    let toolchain = program
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| dir.parent().and_then(Path::file_name) == Some("toolchains".as_ref()));
+    if let Some(name) = toolchain.and_then(Path::file_name) {
+        environment.push(("RUSTUP_TOOLCHAIN".into(), name.to_owned()));
+    }
+    environment
+}
+
+fn kept_environment(
     lang: &LanguageRef,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<(OsString, OsString)> {
@@ -499,72 +604,76 @@ pub fn write_loop<C: Send + 'static>(
     }
 }
 
-/// Asks each server to shut down, waits for its answer, sends exit, and kills only on timeout.
-pub fn stop<C>(servers: Vec<Server>, events: &Receiver<Event<C>>) {
+/// Asks a server to shut down, waits for its answer, sends exit, and leaves nothing of its group.
+pub fn close<C>(server: Server, events: &Receiver<Event<C>>) {
     let deadline = Instant::now()
         .checked_add(GRACE)
         .unwrap_or_else(Instant::now);
-    let mut children = Vec::new();
-    for server in servers {
-        let Server {
-            child,
-            to,
-            state,
-            next,
-            ..
-        } = server;
-        if !matches!(state, State::Failed(_))
-            && to
-                .try_send(protocol::frame(&protocol::request(
-                    next,
-                    "shutdown",
-                    Value::Null,
-                )))
-                .is_ok()
-            && shutdown_answered(next, events, deadline)
-        {
-            let _ = to.try_send(protocol::frame(&protocol::notification(
-                "exit",
-                Value::Null,
-            )));
-        }
-        drop(to);
-        children.push(child);
+    let Server {
+        mut child,
+        to,
+        state,
+        next,
+        generation,
+        ..
+    } = server;
+    let shutdown = protocol::frame(&protocol::request(next, "shutdown", Value::Null));
+    if !matches!(state, State::Failed(_))
+        && to.try_send(shutdown).is_ok()
+        && shutdown_answered((generation, next), events, deadline)
+    {
+        let _ = to.try_send(protocol::frame(&protocol::notification(
+            "exit",
+            Value::Null,
+        )));
     }
-    for mut child in children {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if reap(&mut child, left).is_none() {
-            kill(&mut child);
-        }
-    }
+    drop(to);
+    let left = deadline.saturating_duration_since(Instant::now());
+    let _status = reap(&mut child, left);
+    kill(&mut child);
 }
 
-fn shutdown_answered<C>(id: RequestId, events: &Receiver<Event<C>>, deadline: Instant) -> bool {
+fn shutdown_answered<C>(
+    asked: (Generation, RequestId),
+    events: &Receiver<Event<C>>,
+    deadline: Instant,
+) -> bool {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return false;
         }
         match events.recv_timeout(left) {
-            Ok(Event::Message(_, message)) => {
-                if let protocol::Incoming::Answer { id: answered, .. } = protocol::classify(message)
-                    && answered == id
+            Ok(Event::Message(from, message)) => {
+                if let protocol::Incoming::Answer { id, .. } = protocol::classify(message)
+                    && (from, id) == asked
                 {
                     return true;
                 }
             }
-            Ok(Event::Ended(_, _) | Event::Done) | Err(_) => return false,
-            Ok(Event::Cmd(_)) => {}
+            Ok(Event::Ended(from, _)) if from == asked.0 => return false,
+            Err(_) => return false,
+            Ok(Event::Cmd(_) | Event::Ended(..) | Event::Done) => {}
         }
     }
 }
 
-/// Waits up to `grace` for the child to exit on its own; its status if it did.
+fn group_of(child: &Child) -> Option<rustix::process::Pid> {
+    let id = i32::try_from(child.id()).ok()?;
+    rustix::process::Pid::from_raw(id)
+}
+
+/// Waits up to `grace` for the child to exit on its own, and ends the helpers it left; its status
+/// if it did. Invariant: while its own exit is unread no other process can have its number.
 pub fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
+    use rustix::process::{WaitId, WaitidOptions, waitid};
     let deadline = Instant::now().checked_add(grace)?;
+    let group = group_of(child)?;
+    let look = WaitidOptions::EXITED | WaitidOptions::NOHANG | WaitidOptions::NOWAIT;
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
+        if let Ok(Some(_exited)) = waitid(WaitId::Pid(group), look) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
+            return child.wait().ok();
         }
         if Instant::now() >= deadline {
             return None;
@@ -575,10 +684,11 @@ pub fn reap(child: &mut Child, grace: Duration) -> Option<ExitStatus> {
 
 /// Kills the child's whole group, then reaps it.
 pub fn kill(child: &mut Child) {
-    let group = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw);
-    if let Some(group) = group {
+    // A child already reaped is gone, and its number may be another's.
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    if let Some(group) = group_of(child) {
         let _ = rustix::process::kill_process_group(group, rustix::process::Signal::Kill);
     }
     let _ = child.kill();
@@ -626,17 +736,19 @@ mod tests {
             offline: |_| &[],
             options: |_| serde_json::Value::default(),
         };
+        let mut command = super::command(Path::new("python3"), &root);
+        command.args([FAKE, TIMEOUT]);
         let server = super::start(
             super::LanguageRef::Builtin(&LANGUAGE),
-            Path::new("python3"),
+            command,
+            serde_json::Value::Null,
             &root,
             super::Generation(1),
             &events,
             "yi-lsp-test",
-            TrustProfile::Restricted,
         )?;
         let started = Instant::now();
-        super::stop(vec![server], &inbox);
+        super::close(server, &inbox);
         let elapsed = started.elapsed();
         assert!(
             elapsed >= GRACE,
@@ -653,18 +765,6 @@ mod tests {
 
     #[test]
     fn a_selector_with_an_unknown_glob_does_not_widen_a_registration() {
-        const LANGUAGE: Language = Language {
-            server: "selector-test",
-            language: "Rust",
-            id: "rust",
-            quiescent: false,
-            extensions: &["rs"],
-            program: "unused",
-            args: &[],
-            inherit: &[],
-            offline: |_| &[],
-            options: |_| serde_json::Value::default(),
-        };
         let selector = |extra: serde_json::Value| {
             let mut filter = serde_json::Map::new();
             filter.insert("language".to_owned(), serde_json::json!("rust"));
@@ -676,19 +776,19 @@ mod tests {
         };
         assert!(super::capability_applies(
             &selector(serde_json::json!({})),
-            &super::LanguageRef::Builtin(&LANGUAGE)
+            "rust"
         ));
         assert!(super::capability_applies(
             &serde_json::json!({"documentSelector": null}),
-            &super::LanguageRef::Builtin(&LANGUAGE)
+            "rust"
         ));
         assert!(!super::capability_applies(
             &selector(serde_json::json!({"pattern": "src/**"})),
-            &super::LanguageRef::Builtin(&LANGUAGE)
+            "rust"
         ));
         assert!(!super::capability_applies(
             &serde_json::json!({"documentSelector": [{"language": "go"}]}),
-            &super::LanguageRef::Builtin(&LANGUAGE)
+            "rust"
         ));
     }
 
@@ -709,14 +809,13 @@ mod tests {
             offline,
             options: |_| serde_json::Value::default(),
         };
-        let environment =
-            super::restricted_environment(&super::LanguageRef::Builtin(&LANGUAGE), |key| {
-                matches!(
-                    key,
-                    "HOME" | "CARGO_HOME" | "AWS_SECRET_ACCESS_KEY" | "GOPROXY"
-                )
-                .then(|| std::ffi::OsString::from(key))
-            });
+        let environment = super::kept_environment(&super::LanguageRef::Builtin(&LANGUAGE), |key| {
+            matches!(
+                key,
+                "HOME" | "CARGO_HOME" | "AWS_SECRET_ACCESS_KEY" | "GOPROXY"
+            )
+            .then(|| std::ffi::OsString::from(key))
+        });
         let value = |wanted: &str| {
             environment
                 .iter()

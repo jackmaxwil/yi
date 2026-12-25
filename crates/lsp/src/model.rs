@@ -7,6 +7,8 @@ pub const GRACE: Duration = Duration::from_secs(2);
 pub const START: Duration = Duration::from_secs(30);
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 pub const QUEUE: usize = 256;
+/// The method a server is asked for a file's problems by.
+pub const PULL: &str = "textDocument/diagnostic";
 pub const MORE_BINS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +99,18 @@ impl LanguageRef {
         match self {
             Self::Builtin(language) => language.id,
             Self::Custom(language) => &language.id,
+        }
+    }
+
+    /// The protocol's name for the language of `path`: one server may serve several.
+    pub fn id_for(&self, path: &str) -> &str {
+        let extension = std::path::Path::new(path).extension();
+        match (self, extension.and_then(|extension| extension.to_str())) {
+            (Self::Builtin(_), Some("tsx")) => "typescriptreact",
+            (Self::Builtin(_), Some("jsx")) => "javascriptreact",
+            (Self::Builtin(_), Some("m")) => "objective-c",
+            (Self::Builtin(_), Some("mm")) => "objective-cpp",
+            _ => self.id(),
         }
     }
 
@@ -259,7 +273,6 @@ pub struct Server {
     pub stats: Stats,
     pub capabilities: Value,
     pub registrations: BTreeMap<String, Vec<Registration>>,
-    pub registrations_settled: bool,
     pub unsupported: BTreeSet<String>,
     pub next: RequestId,
     pub pending: BTreeMap<RequestId, Pending>,

@@ -930,7 +930,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         method if method::lsp::handles(method) => {
-                            Some(state.lsp(method, &params).await)
+                            state.lsp(id.clone(), method, &params)
                         }
                         "session/resume" => Some(state.resume_for(&id, &params)),
                         _ => state.handled(id.clone(), &method, &params),

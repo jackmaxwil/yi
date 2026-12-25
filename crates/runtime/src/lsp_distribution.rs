@@ -22,7 +22,7 @@ pub fn managed_program(home: &Path, language: &LanguageRef) -> Option<PathBuf> {
 }
 
 pub fn install_typescript(home: &Path) -> Result<PathBuf, String> {
-    let npm = yi_lsp::server::which("npm").ok_or("npm was not found on PATH")?;
+    let npm = yi_lsp::server::which("npm", home).ok_or("npm was not found on PATH")?;
     install_npm(&npm, home)
 }
 

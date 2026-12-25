@@ -1,105 +1,307 @@
+//! The language servers of this process, one a language a folder, shared by the model's tool and
+//! every app. Asking never holds a lock while a server thinks: each has a thread of its own.
+
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yi_lsp::model::{
-    Ask, DocumentVersion, End, Event, GRACE, Generation, Language, LanguageRef, Out, RequestId,
-    Server, Spot, State, TrustProfile,
-};
-use yi_lsp::protocol::{self, Incoming, ReadError};
+use yi_lsp::model::{Event, Language, LanguageRef, Spot, TrustProfile};
 use yi_lsp::registry::LANGUAGES;
-use yi_lsp::server::{exited, kill, reap, start, stop, which};
+use yi_types::acp_method::LspItem;
 
-use admission::{Admission, AdmissionMode, local_permits};
-pub use cancellation::LspCancellation;
-use diagnostics::PullState;
-use files::{FileStamp, inside, kind, read_text};
-use multi::Multi;
-pub use operation::{Operation, resolve_provider, tool_enabled, trust_profile};
+use actor::{Actor, Cmd, Job, Shown, Subject, Told};
 
+pub use admission::Admission;
+pub use edits::proposed;
+use files::{View, inside, kind};
+pub use items::typed;
+pub use launch::{Confined, install_hint};
+pub use operation::{Operation, apps_enabled, resolve_provider, tool_enabled, trust_profile};
+pub use query::Query;
+pub use trust::Trust;
+
+mod actor;
 mod admission;
-mod cancellation;
-mod diagnostics;
 mod edits;
 mod files;
-mod multi;
+mod items;
+mod launch;
 mod operation;
+mod problems;
+mod query;
+mod trust;
 
-const EVENTS: usize = 1024;
-const QUERY_CANCELLED: &str = "LSP query cancelled by client";
-const REGISTRATION: Duration = Duration::from_millis(100);
+/// Messages of one server waiting to be read; its thread reads them as they come.
+const EVENTS: usize = 32;
 const DEFAULT_MAX_SERVERS: usize = 8;
+const IDLE: Duration = Duration::from_secs(600);
+/// A server that just failed says why again; past this the next question starts a new one.
+const RETRY: Duration = Duration::from_secs(5);
+/// How often a question about one file looks for project files that moved.
+const LOOK: Duration = Duration::from_secs(5);
+/// How often a question whose asker has a cancel of its own looks at it.
+const HALT: Duration = Duration::from_millis(50);
+/// How long a question waits for the text on the asker's screen to reach the draft.
+const CATCH_UP: Duration = Duration::from_millis(400);
 
-struct IdleWait {
-    ask: Ask,
-    result: Result<Value, String>,
-    started: Instant,
+/// Why a question has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    Cancelled,
+    /// The host's text is not the one the asker sees.
+    Stale,
+    Starting(String),
+    Missing(String),
+    Full(String),
+    Failed(String),
+    Other(String),
 }
 
-pub struct LspService {
-    multi: Option<Multi>,
-    admission: Admission,
-    cancel: Arc<AtomicU64>,
-    root: Option<PathBuf>,
-    languages: Vec<yi_lsp::model::LanguageRef>,
-    configuration_error: Option<String>,
-    distribution_home: Option<PathBuf>,
-    trust: TrustProfile,
-    serial: Generation,
-    events: SyncSender<Event<()>>,
-    inbox: Receiver<Event<()>>,
-    server: Option<Server>,
-    stamps: BTreeMap<String, FileStamp>,
-    diagnostics: BTreeMap<String, Vec<Value>>,
-    diagnostic_versions: BTreeMap<String, DocumentVersion>,
-    pulled: BTreeMap<String, PullState>,
-    waiting_diagnostic: Option<String>,
-    diagnostic_started: Option<Instant>,
-    waiting_idle: Option<IdleWait>,
-    response: Option<Result<Value, String>>,
-}
-
-impl Default for LspService {
-    fn default() -> Self {
-        Self::new()
+impl Refusal {
+    #[must_use]
+    pub fn state(&self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Stale => "stale",
+            Self::Starting(_) => "starting",
+            Self::Missing(_) => "missing",
+            Self::Full(_) => "full",
+            Self::Failed(_) => "failed",
+            Self::Other(_) => "off",
+        }
     }
 }
 
-impl LspService {
-    pub fn new() -> Self {
-        let (events, inbox) = sync_channel(EVENTS);
-        let owner = admission::next_owner();
+impl fmt::Display for Refusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Cancelled => "the language question was cancelled",
+            Self::Stale => "the file changed since it was asked about",
+            Self::Starting(why)
+            | Self::Missing(why)
+            | Self::Full(why)
+            | Self::Failed(why)
+            | Self::Other(why) => why,
+        })
+    }
+}
+
+/// A server has something new to say: about one file, or about the whole folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub root: PathBuf,
+    pub path: Option<String>,
+}
+
+impl Moved {
+    fn ready(root: &Path) -> Self {
         Self {
-            multi: None,
-            admission: Admission {
-                mode: AdmissionMode::Local(local_permits()),
-                owner,
-                max_servers: DEFAULT_MAX_SERVERS,
-                held: false,
-            },
-            cancel: Arc::new(AtomicU64::new(0)),
-            root: None,
-            languages: LANGUAGES.iter().map(LanguageRef::Builtin).collect(),
-            configuration_error: None,
-            distribution_home: None,
-            trust: TrustProfile::Restricted,
-            serial: Generation(0),
-            events,
-            inbox,
-            server: None,
-            stamps: BTreeMap::new(),
-            diagnostics: BTreeMap::new(),
-            diagnostic_versions: BTreeMap::new(),
-            pulled: BTreeMap::new(),
-            waiting_diagnostic: None,
-            diagnostic_started: None,
-            waiting_idle: None,
-            response: None,
+            root: root.to_path_buf(),
+            path: None,
         }
+    }
+
+    fn file(root: &Path, path: String) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            path: Some(path),
+        }
+    }
+}
+
+type Tell = Arc<dyn Fn(&Moved) + Send + Sync>;
+
+/// What a server answered, with the text it was about.
+pub struct Answer {
+    pub value: Value,
+    pub server: String,
+    pub provenance: String,
+    pub text: Arc<str>,
+    pub trust: Trust,
+    pub confined: Confined,
+    versions: BTreeMap<String, i64>,
+    view: View,
+}
+
+struct Handle {
+    to: SyncSender<Event<Cmd>>,
+    shown: Arc<Mutex<Shown>>,
+    thread: Option<JoinHandle<()>>,
+    trust: TrustProfile,
+    generation: u64,
+    pid: u32,
+    confined: Confined,
+    project: Arc<Mutex<Project>>,
+}
+
+/// The project's files as the server was last told of them.
+struct Project {
+    looked: Instant,
+    seen: files::Seen,
+}
+
+impl Handle {
+    fn shown(&self) -> MutexGuard<'_, Shown> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stop(&mut self) {
+        let _gone = self.to.send(Event::Cmd(Cmd::Stop));
+        if let Some(thread) = self.thread.take() {
+            let _panicked = thread.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    handle: Option<Handle>,
+    failed: Option<(Instant, String)>,
+}
+
+type Known = (PathBuf, Option<yi_types::config::LspConfig>, Weak<Shared>);
+static SERVICES: Mutex<Vec<Known>> = Mutex::new(Vec::new());
+
+type Key = (PathBuf, String);
+type Slots = BTreeMap<Key, Arc<Mutex<Slot>>>;
+
+struct Shared {
+    languages: Result<Vec<LanguageRef>, String>,
+    trust: Option<TrustProfile>,
+    multi: bool,
+    home: Option<PathBuf>,
+    idle: Duration,
+    admission: Admission,
+    slots: Mutex<Slots>,
+    serial: AtomicU64,
+    kept: Mutex<items::Kept>,
+    tell: Arc<Mutex<Option<Tell>>>,
+}
+
+/// Servers whose last session went, each still being asked to end.
+static ENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Invariant: a session may be dropped where nothing may wait, so its servers end by themselves
+/// and [`finish`] waits for them.
+impl Drop for Shared {
+    fn drop(&mut self) {
+        let mut ending = locked(&ENDING);
+        ending.retain(|thread| !thread.is_finished());
+        for slot in std::mem::take(&mut *locked(&self.slots)).into_values() {
+            let mut slot = locked(&slot);
+            if let Some(handle) = &mut slot.handle {
+                let _gone = handle.to.send(Event::Cmd(Cmd::Stop));
+                ending.extend(handle.thread.take());
+            }
+        }
+    }
+}
+
+/// Ends every language server of this process, before it exits.
+pub fn finish() {
+    let known: Vec<Arc<Shared>> = (locked(&SERVICES).drain(..))
+        .filter_map(|(_, _, service)| service.upgrade())
+        .collect();
+    for shared in known {
+        LspService { shared }.stop();
+    }
+    for thread in std::mem::take(&mut *locked(&ENDING)) {
+        let _panicked = thread.join();
+    }
+}
+
+/// Every one is asked to stop before any is waited for, so they take the time of the slowest.
+fn stop_all(slots: impl Iterator<Item = Arc<Mutex<Slot>>>) {
+    let mut handles: Vec<Handle> = slots
+        .filter_map(|slot| locked(&slot).handle.take())
+        .collect();
+    for handle in &handles {
+        let _gone = handle.to.send(Event::Cmd(Cmd::Stop));
+    }
+    handles.iter_mut().for_each(Handle::stop);
+}
+
+fn ready_words(status: &Value, confined: Confined) -> String {
+    let count = |key: &str| status.get(key).and_then(Value::as_u64).unwrap_or_default();
+    let answered = count("answered");
+    let questions = if answered == 1 {
+        "question"
+    } else {
+        "questions"
+    };
+    let mut words = format!("ready · answered {answered} {questions}");
+    if answered > 0 {
+        words.push_str(&format!(", slowest {} ms", count("slowestMs")));
+    }
+    let lacks = Some(confined.words()).filter(|words| !words.is_empty());
+    words.extend(lacks.into_iter().flat_map(|lacks| [" · ", lacks]));
+    words
+}
+
+fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Clone)]
+pub struct LspService {
+    shared: Arc<Shared>,
+}
+
+impl LspService {
+    fn build(set: impl FnOnce(&mut Shared)) -> Self {
+        let mut shared = Shared {
+            languages: Ok(LANGUAGES.iter().map(LanguageRef::Builtin).collect()),
+            trust: None,
+            multi: false,
+            home: None,
+            idle: IDLE,
+            admission: Admission::local(DEFAULT_MAX_SERVERS),
+            slots: Mutex::new(BTreeMap::new()),
+            serial: AtomicU64::new(0),
+            kept: Mutex::default(),
+            tell: Arc::default(),
+        };
+        set(&mut shared);
+        Self {
+            shared: Arc::new(shared),
+        }
+    }
+
+    /// The servers sessions with these settings share; the last session to go ends them.
+    pub fn shared(config: Option<&yi_types::config::LspConfig>, home: &Path) -> Self {
+        let mut known = locked(&SERVICES);
+        known.retain(|(_, _, service)| service.strong_count() > 0);
+        let same = known
+            .iter()
+            .find(|(at, set, _)| at == home && set.as_ref() == config);
+        if let Some(shared) = same.and_then(|(_, _, service)| service.upgrade()) {
+            return Self { shared };
+        }
+        let service = Self::configured(config, home);
+        let held = Arc::downgrade(&service.shared);
+        known.push((home.to_path_buf(), config.cloned(), held));
+        service
+    }
+
+    pub fn configured(config: Option<&yi_types::config::LspConfig>, home: &Path) -> Self {
+        let most = config
+            .and_then(|config| config.max_servers)
+            .unwrap_or(DEFAULT_MAX_SERVERS);
+        Self::build(|shared| {
+            shared.languages = yi_lsp::config::language_refs(config);
+            shared.trust = config
+                .and_then(|config| config.trust)
+                .map(|_| trust_profile(config));
+            shared.multi = config.and_then(|config| config.multi_server) == Some(true);
+            shared.home = Some(home.to_path_buf());
+            shared.admission = Admission::of(home, most);
+        })
     }
 
     pub fn with_languages(languages: &'static [Language]) -> Self {
@@ -107,786 +309,556 @@ impl LspService {
     }
 
     pub fn with_language_refs(languages: Vec<LanguageRef>) -> Self {
-        let mut service = Self::new();
-        service.languages = languages;
-        service
-    }
-
-    pub fn set_languages_result(&mut self, languages: Result<Vec<LanguageRef>, String>) {
-        match languages {
-            Ok(languages) => {
-                self.languages = languages;
-                self.configuration_error = None;
-            }
-            Err(why) => self.configuration_error = Some(why),
-        }
-    }
-
-    pub fn set_trust(&mut self, trust: TrustProfile) {
-        self.trust = trust;
-        self.propagate_policy();
-    }
-
-    pub fn cancellation(&self) -> LspCancellation {
-        if self.multi.is_some() {
-            return self.group_cancellation();
-        }
-        LspCancellation::new(Arc::clone(&self.cancel), self.events.clone())
-    }
-
-    pub fn process_id(&self) -> Option<u32> {
-        if self.multi.is_some() {
-            return self.group_process_id();
-        }
-        self.server.as_ref().map(|server| server.child.id())
-    }
-
-    pub fn status(&self) -> Value {
-        if self.multi.is_some() {
-            return self.group_status();
-        }
-        self.server.as_ref().map_or(Value::Null, |server| {
-            json!({
-                "capabilities": server.stats.can,
-                "answered": server.stats.answered,
-                "slowestMs": server.stats.slowest.as_millis(),
-                "late": server.stats.late,
-            })
+        // A test's scripted server is this repository's own, so it runs as a trusted one does.
+        Self::build(|shared| {
+            shared.languages = Ok(languages);
+            shared.trust = Some(TrustProfile::Convenient);
         })
     }
 
-    pub fn provenance(&self, path: &str) -> String {
-        if self.multi.is_some() {
-            return self.group_provenance();
+    #[doc(hidden)]
+    pub fn limited(self, admission: Admission, idle: Duration, multi: bool) -> Self {
+        let languages = self.shared.languages.clone();
+        Self::build(|shared| {
+            shared.languages = languages;
+            shared.trust = self.shared.trust;
+            shared.home.clone_from(&self.shared.home);
+            (shared.admission, shared.idle, shared.multi) = (admission, idle, multi);
+        })
+    }
+
+    /// The home drafts, trust answers and server caches are under.
+    #[doc(hidden)]
+    pub fn at_home(self, home: &Path) -> Self {
+        let languages = self.shared.languages.clone();
+        Self::build(|shared| {
+            shared.languages = languages;
+            shared.trust = self.shared.trust;
+            shared.home = Some(home.to_path_buf());
+        })
+    }
+
+    /// Who hears that a server has something new to say.
+    pub fn listen(&self, tell: impl Fn(&Moved) + Send + Sync + 'static) {
+        *locked(&self.shared.tell) = Some(Arc::new(tell));
+    }
+
+    /// Wakes every server so a question whose flag was set is ended now.
+    pub fn look(&self) {
+        for slot in locked(&self.shared.slots).values() {
+            // A slot that is starting a server holds its lock; its question reads the flag itself.
+            if let Ok(slot) = slot.try_lock()
+                && let Some(handle) = &slot.handle
+            {
+                let _busy_or_gone = handle.to.try_send(Event::Cmd(Cmd::Look));
+            }
         }
-        let server = self.server.as_ref().map(|server| {
-            let revision = server.docs.get(path).map_or(0, |doc| doc.version.0);
-            format!(
-                "server={} generation={} revision={}",
-                server.lang.server(),
-                server.generation.0,
-                revision
-            )
+    }
+
+    pub fn stop(&self) {
+        let slots = std::mem::take(&mut *locked(&self.shared.slots));
+        stop_all(slots.into_values());
+    }
+
+    pub fn trust_of(&self, root: &Path) -> Trust {
+        trust::of(self.shared.trust, self.shared.home.as_deref(), root)
+    }
+
+    /// Keeps the person's answer for this folder and ends the servers that ran under another.
+    pub fn answer_trust(&self, root: &Path, trusted: bool) -> Result<Trust, String> {
+        let home = self.shared.home.as_deref();
+        trust::answer(home.ok_or("this session has no home")?, root, trusted)?;
+        self.restart(root, None);
+        Ok(self.trust_of(root))
+    }
+
+    /// Ends the folder's server of this name, or all of them; the next question starts it anew.
+    pub fn restart(&self, root: &Path, name: Option<&str>) {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut old = Vec::new();
+        locked(&self.shared.slots).retain(|(at, server), slot| {
+            let ends = *at == root && name.is_none_or(|name| name == server);
+            old.extend(ends.then(|| Arc::clone(slot)));
+            !ends
         });
-        let root = self.root.as_ref().map_or_else(
-            || "root=unbound".to_owned(),
-            |root| format!("root={}", root.display()),
-        );
-        format!(
-            "{} {}",
-            server.unwrap_or_else(|| "server=none".into()),
-            root
-        )
-    }
-
-    fn bind_root(&mut self, root: &Path) -> Result<(), String> {
-        let root = root.canonicalize().map_err(|error| error.to_string())?;
-        if self.root.as_deref() != Some(root.as_path()) {
-            self.stop_all();
-            self.root = Some(root);
+        stop_all(old.into_iter());
+        let tell = locked(&self.shared.tell).clone();
+        if let Some(tell) = tell {
+            tell(&Moved::ready(&root));
         }
-        Ok(())
     }
 
-    fn stop_all(&mut self) {
-        if let Some(server) = self.server.take() {
-            stop(vec![server], &self.inbox);
+    /// The folder's servers, as a screen lists them.
+    pub fn listed(&self, root: &Path) -> Vec<LspItem> {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let language = |server: &str| {
+            let known = self.shared.languages.iter().flatten();
+            let mut known = known.filter(|language| language.server() == server);
+            Some(known.next()?.language().to_owned())
+        };
+        let slots = locked(&self.shared.slots);
+        let slots = slots.iter().filter(|((at, _), _)| *at == root);
+        let rows = slots.filter_map(|((_, server), slot)| {
+            let slot = slot.try_lock().ok()?;
+            let handle = slot.handle.as_ref()?;
+            let shown = handle.shown();
+            let (state, words) = match &shown.failed {
+                Some((_, why)) => ("failed", why.clone()),
+                None if !shown.ready => ("starting", "starting".to_owned()),
+                None => ("ready", ready_words(&shown.status, handle.confined)),
+            };
+            Some(LspItem {
+                text: server.clone(),
+                kind: Some(state.to_owned()),
+                detail: language(server),
+                docs: Some(words),
+                can: serde_json::from_value(shown.status["capabilities"].clone())
+                    .unwrap_or_default(),
+                ..LspItem::default()
+            })
+        });
+        rows.collect()
+    }
+
+    fn languages_of(&self, path: &str) -> Result<Vec<LanguageRef>, Refusal> {
+        let languages = self.shared.languages.as_ref();
+        let languages = languages.map_err(|why| Refusal::Other(why.clone()))?;
+        let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
+        let most = if self.shared.multi { usize::MAX } else { 1 };
+        let serves: Vec<LanguageRef> = languages
+            .iter()
+            .filter(|language| extension.is_some_and(|ext| language.has_extension(ext)))
+            .take(most)
+            .cloned()
+            .collect();
+        match serves.is_empty() {
+            true => Err(Refusal::Other(format!(
+                "no language server for {}",
+                kind(path)
+            ))),
+            false => Ok(serves),
         }
-        self.stamps.clear();
-        self.diagnostics.clear();
-        self.diagnostic_versions.clear();
-        self.pulled.clear();
-        self.response = None;
-        self.waiting_diagnostic = None;
-        self.diagnostic_started = None;
-        self.waiting_idle = None;
-        self.multi = None;
-        self.release_admission();
     }
 
-    pub fn execute(
-        &mut self,
-        operation: Operation,
-        spot: &Spot,
+    /// One answer from the file's server; blocks for up to the question's patience.
+    pub fn ask(&self, query: &Query) -> Result<Answer, Refusal> {
+        if query.operation == Operation::Symbols && query.path.is_empty() {
+            let path = self.usual_file(&query.root);
+            let path = path
+                .ok_or_else(|| Refusal::Other("no file here has a language server".to_owned()))?;
+            return self.ask(&Query {
+                path,
+                ..query.clone()
+            });
+        }
+        let languages = self.languages_of(&query.path)?;
+        let language = languages.first().ok_or(Refusal::Cancelled)?;
+        self.ask_one(query, language)
+    }
+
+    /// A file of the language the project has most of: a server finds the project by one.
+    fn usual_file(&self, root: &Path) -> Option<String> {
+        let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
+        for path in yi_tools::list_files(root, files::WATCHED) {
+            let Ok(languages) = self.languages_of(&path) else {
+                continue;
+            };
+            let server = languages.first()?.server().to_owned();
+            let seen = found.entry(server).or_insert((0, path));
+            seen.0 = seen.0.saturating_add(1);
+        }
+        found
+            .into_values()
+            .max_by_key(|(count, _)| *count)
+            .map(|(_, path)| path)
+    }
+
+    fn ask_one(&self, query: &Query, language: &LanguageRef) -> Result<Answer, Refusal> {
+        let root = query.root.canonicalize();
+        let root = root.map_err(|error| Refusal::Other(error.to_string()))?;
+        let view = View {
+            drafts: self.shared.home.clone().filter(|_| query.drafts),
+        };
+        let subject = self.subject(query, &root, &view)?;
+        let method = query.method(&subject.text, language, &self.kept())?;
+        let trust = self.trust_of(&root);
+        let asked = Instant::now();
+        // A server may end between being found and being asked; it is found once more.
+        for _try in 0..2 {
+            let (to, about) = self.server(&root, language, trust.profile(), query)?;
+            look_around(
+                &about.project,
+                &to,
+                &root,
+                language,
+                query.operation.whole(),
+            );
+            let (reply, answer) = sync_channel(1);
+            let job = Job {
+                what: method.clone(),
+                subject: Some(subject.clone()),
+                view: view.clone(),
+                cancelled: Arc::clone(&query.cancelled),
+                asked,
+                patience: query.patience,
+                whole: query.operation.whole(),
+                reply,
+            };
+            let sent = to.send(Event::Cmd(Cmd::Ask(Box::new(job)))).is_ok();
+            // The server's thread answers within its patience; past that it is gone with it.
+            let wait = query.patience.saturating_add(Duration::from_secs(10));
+            let until = asked.checked_add(wait).filter(|_| sent);
+            match self.wait_for(&answer, query, until.unwrap_or(asked)) {
+                Ok(Ok(Told { value, versions })) => {
+                    let revision = versions.get(&subject.path).copied().unwrap_or_default();
+                    return Ok(Answer {
+                        value,
+                        provenance: format!(
+                            "server={} generation={} revision={revision} root={}",
+                            language.server(),
+                            about.generation,
+                            root.display()
+                        ),
+                        server: language.server().to_owned(),
+                        text: subject.text,
+                        trust,
+                        confined: about.confined,
+                        versions,
+                        view,
+                    });
+                }
+                Ok(Err(why)) => return Err(why),
+                Err(RecvTimeoutError::Timeout) if sent => break,
+                Err(_) => {}
+            }
+        }
+        Err(Refusal::Failed(format!("{} stopped", language.server())))
+    }
+
+    fn wait_for(
+        &self,
+        answer: &Receiver<Result<Told, Refusal>>,
+        query: &Query,
+        until: Instant,
+    ) -> Result<Result<Told, Refusal>, RecvTimeoutError> {
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let step = query.halt.as_ref().map_or(left, |_| left.min(HALT));
+            match answer.recv_timeout(step) {
+                Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
+                answered => return answered,
+            }
+            if query.halt.as_ref().is_some_and(|halt| halt()) {
+                query.cancelled.store(true, Ordering::SeqCst);
+                self.look();
+            }
+        }
+    }
+
+    /// The file as the asker reads it; `over` waits for the text on their screen to arrive.
+    fn subject(&self, query: &Query, root: &Path, view: &View) -> Result<Subject, Refusal> {
+        let path = &query.path;
+        let abs = inside(root, path);
+        let abs = abs
+            .ok_or_else(|| Refusal::Other(format!("{path} is not a file in the working folder")))?;
+        if yi_tools::walled(&query.deny, &abs) {
+            return Err(Refusal::Other(format!(
+                "{path} is hidden by the read policy"
+            )));
+        }
+        let path = files::rel_of(root, &abs).unwrap_or_else(|| path.clone());
+        let until = Instant::now() + CATCH_UP;
+        loop {
+            let stamps = view.stamps(&abs);
+            let text = view.text(&abs).map_err(Refusal::Other)?;
+            let seen = query.over.as_ref();
+            if seen.is_none_or(|over| yi_types::draft::hash(text.as_bytes()) == *over) {
+                return Ok(Subject {
+                    path,
+                    abs,
+                    text: text.into(),
+                    stamps,
+                });
+            }
+            if query.cancelled.load(Ordering::SeqCst) {
+                return Err(Refusal::Cancelled);
+            }
+            if Instant::now() >= until {
+                return Err(Refusal::Stale);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn kept(&self) -> MutexGuard<'_, items::Kept> {
+        locked(&self.shared.kept)
+    }
+
+    fn slot(&self, key: &Key) -> Arc<Mutex<Slot>> {
+        let mut slots = locked(&self.shared.slots);
+        Arc::clone(slots.entry(key.clone()).or_default())
+    }
+
+    /// The server of `language` in `root`, started when there is none.
+    fn server(
+        &self,
         root: &Path,
-    ) -> Result<Value, String> {
+        language: &LanguageRef,
+        trust: TrustProfile,
+        query: &Query,
+    ) -> Result<(SyncSender<Event<Cmd>>, About), Refusal> {
+        let key = (root.to_path_buf(), language.server().to_owned());
+        let slot = self.slot(&key);
+        let mut slot = locked(&slot);
+        if query.cancelled.load(Ordering::SeqCst) {
+            return Err(Refusal::Cancelled);
+        }
+        if let Some(handle) = &mut slot.handle {
+            let (over, failed) = {
+                let mut shown = handle.shown();
+                shown.used = Some(Instant::now());
+                (shown.over, shown.failed.clone())
+            };
+            if !over && handle.trust == trust {
+                return Ok((handle.to.clone(), About::of(handle)));
+            }
+            handle.stop();
+            slot.handle = None;
+            slot.failed = failed;
+        }
+        if let Some((at, why)) = &slot.failed
+            && at.elapsed() < RETRY
+        {
+            return Err(Refusal::Failed(why.clone()));
+        }
+        let started = self.start(root, language, trust, &key);
+        let started = started.inspect_err(|why| {
+            if let Refusal::Failed(why) = why {
+                slot.failed = Some((Instant::now(), why.clone()));
+            }
+        })?;
+        slot.failed = None;
+        let found = (started.to.clone(), About::of(&started));
+        slot.handle = Some(started);
+        Ok(found)
+    }
+
+    fn start(
+        &self,
+        root: &Path,
+        language: &LanguageRef,
+        trust: TrustProfile,
+        key: &Key,
+    ) -> Result<Handle, Refusal> {
+        let home = self.shared.home.as_deref();
+        let ready = launch::prepare(language, root, home, trust)?;
+        let permit = match self.shared.admission.admit(root) {
+            Ok(permit) => permit,
+            Err(why) if self.make_room(key) => self
+                .shared
+                .admission
+                .admit(root)
+                .map_err(|_| Refusal::Full(why))?,
+            Err(why) => return Err(Refusal::Full(why)),
+        };
+        // Read before the server starts, so nothing it could have missed goes unannounced.
+        let seen = files::project(root, language);
+        let (to, inbox) = actor::channel();
+        let generation = actor::generation(&self.shared.serial);
+        let serial = generation.0;
+        let server = yi_lsp::server::start(
+            language.clone(),
+            ready.command,
+            ready.options,
+            root,
+            generation,
+            &to,
+            "Yi",
+        );
+        let server = server.map_err(|why| {
+            Refusal::Failed(format!("{} could not start: {why}", language.server()))
+        })?;
+        let pid = server.child.id();
+        let heard = Arc::clone(&self.shared.tell);
+        let tell: Tell = Arc::new(move |moved| {
+            let heard = locked(&heard).clone();
+            if let Some(tell) = heard {
+                tell(moved);
+            }
+        });
+        let (actor, shown) = Actor::new(server, root.to_path_buf(), tell, self.shared.idle, permit);
+        let thread = std::thread::spawn(move || actor.run(&inbox));
+        Ok(Handle {
+            to,
+            shown,
+            thread: Some(thread),
+            trust,
+            generation: serial,
+            pid,
+            confined: ready.confined,
+            project: Arc::new(Mutex::new(Project {
+                looked: Instant::now(),
+                seen,
+            })),
+        })
+    }
+
+    /// Ends this process's server that has waited longest with nothing to do; false when all work.
+    fn make_room(&self, but: &Key) -> bool {
+        let slots: Vec<_> = (locked(&self.shared.slots).iter())
+            .filter(|(key, _)| *key != but)
+            .map(|(_, slot)| Arc::clone(slot))
+            .collect();
+        let mut idle: Vec<(Option<Instant>, Arc<Mutex<Slot>>)> = Vec::new();
+        for slot in slots {
+            let Ok(held) = slot.try_lock() else { continue };
+            let Some(handle) = &held.handle else { continue };
+            let (busy, used) = {
+                let shown = handle.shown();
+                (shown.busy, shown.used)
+            };
+            drop(held);
+            idle.extend((busy == 0).then_some((used, slot)));
+        }
+        let oldest = idle.into_iter().min_by_key(|(used, _)| *used);
+        let Some((_, slot)) = oldest else {
+            return false;
+        };
+        let handle = slot.try_lock().ok().and_then(|mut slot| slot.handle.take());
+        handle.is_some_and(|mut handle| {
+            handle.stop();
+            true
+        })
+    }
+
+    /// Every server that runs, for `servers`.
+    pub fn servers(&self) -> Value {
+        let slots: Vec<_> = (locked(&self.shared.slots).iter())
+            .map(|(key, slot)| (key.clone(), Arc::clone(slot)))
+            .collect();
+        let rows = slots.into_iter().filter_map(|((root, server), slot)| {
+            let slot = slot.try_lock().ok()?;
+            let handle = slot.handle.as_ref()?;
+            let shown = handle.shown();
+            Some(json!({
+                "server": server,
+                "root": root,
+                "ready": shown.ready,
+                "trusted": handle.trust == TrustProfile::Convenient,
+                "confined": handle.confined.words(),
+                "failed": shown.failed.as_ref().map(|(_, why)| why),
+                "status": shown.status,
+            }))
+        });
+        rows.collect()
+    }
+
+    pub fn process_id(&self) -> Option<u32> {
+        let slots = locked(&self.shared.slots);
+        slots
+            .values()
+            .find_map(|slot| Some(slot.try_lock().ok()?.handle.as_ref()?.pid))
+    }
+
+    /// The answer as the model reads it: the protocol's own, edits checked and never applied.
+    pub fn execute(&self, operation: Operation, spot: &Spot, root: &Path) -> Result<Value, String> {
         self.execute_named(operation, spot, root, None)
     }
 
     pub fn execute_named(
-        &mut self,
+        &self,
         operation: Operation,
         spot: &Spot,
         root: &Path,
         new_name: Option<&str>,
     ) -> Result<Value, String> {
-        if operation == Operation::Rename && new_name.is_none_or(str::is_empty) {
-            return Err("newName is required for rename".to_owned());
+        let mut query = Query::new(operation, spot, root);
+        query.text = new_name.map(str::to_owned);
+        self.for_model(&query)
+            .map(|(value, _)| value)
+            .map_err(|why| why.to_string())
+    }
+
+    pub fn for_model(&self, query: &Query) -> Result<(Value, String), Refusal> {
+        if query.operation == Operation::Servers {
+            return Ok((self.servers(), "server=all".to_owned()));
         }
-        let epoch = self.cancel.load(Ordering::SeqCst);
-        if let Some(why) = self.configuration_error.clone() {
-            return Err(why);
-        }
-        if operation == Operation::Servers {
-            return Ok(self.status());
-        }
-        if self.multi.is_some() {
-            return self.group_execute(operation, spot, root, new_name);
-        }
-        self.bind_root(root)?;
-        self.response = None;
-        self.waiting_diagnostic = None;
-        self.diagnostic_started = None;
-        self.waiting_idle = None;
-        let Some(root) = self.root.clone() else {
-            return Err("language servers start once the session's working folder is known".into());
-        };
-        let Some(_name) = self.server_for(&spot.path, &root)? else {
-            return Err(format!("no language server for {}", kind(&spot.path)));
-        };
-        let Some((abs, changed)) = self.open(&spot.path, &root)? else {
-            return Err(format!("{} is not UTF-8 text under 2 MiB", spot.path));
-        };
-        let requested = match operation {
-            Operation::Diagnostics => Ask::PullDiagnostics(spot.path.clone()),
-            _ => operation.ask(spot, new_name),
-        };
-        let inbox = std::mem::replace(&mut self.inbox, sync_channel(EVENTS).1);
-        let result = self
-            .settle_registrations(&inbox, &requested, epoch)
-            .and_then(|()| {
-                let pull = self
-                    .server
-                    .as_ref()
-                    .is_some_and(|server| server.supports(&requested));
-                match (operation, pull) {
-                    (Operation::Diagnostics, true) => self
-                        .ask(requested, &abs)
-                        .and_then(|()| self.serve(&inbox, epoch)),
-                    (Operation::Diagnostics, false) => {
-                        if let Some(cached) = self.cached_diagnostics(&spot.path, changed) {
-                            return Ok(Value::Array(cached));
-                        }
-                        self.waiting_diagnostic = Some(spot.path.clone());
-                        self.diagnostic_started = Some(Instant::now());
-                        self.serve(&inbox, epoch)
-                    }
-                    _ => self
-                        .ask(requested, &abs)
-                        .and_then(|()| self.serve(&inbox, epoch)),
-                }
+        let languages = self.languages_of(&query.path)?;
+        let mut rows = Vec::new();
+        for language in &languages {
+            let answer = self.ask_one(query, language);
+            let shaped = answer.and_then(|answer| {
+                let value = edits::proposed(query, &answer)?;
+                Ok((value, answer.provenance))
             });
-        self.inbox = inbox;
-        if result.as_ref().is_err_and(|error| error == QUERY_CANCELLED) {
-            self.cancel_requests();
-            self.stop_all();
-        }
-        match operation {
-            Operation::CodeActions => self.propose_code_actions(result, &root),
-            Operation::Rename => self.propose_rename(result, &root),
-            _ => result,
-        }
-    }
-
-    fn cached_diagnostics(&self, path: &str, changed: bool) -> Option<Vec<Value>> {
-        let cached = self.diagnostics.get(path)?;
-        let published = self.diagnostic_versions.get(path);
-        let current = self
-            .server
-            .as_ref()
-            .and_then(|server| server.docs.get(path))
-            .map(|doc| doc.version);
-        match (published, current) {
-            (Some(published), Some(current)) if published == &current => Some(cached.clone()),
-            _ if !changed => Some(cached.clone()),
-            _ => None,
-        }
-    }
-
-    fn settle_registrations(
-        &mut self,
-        inbox: &Receiver<Event<()>>,
-        requested: &Ask,
-        epoch: u64,
-    ) -> Result<(), String> {
-        let required = self.server.as_ref().is_some_and(|server| {
-            !server.registrations_settled && (!server.ready() || !server.supports(requested))
-        });
-        if !required {
-            return Ok(());
-        }
-        let deadline = Instant::now() + REGISTRATION;
-        let mut registered = false;
-        loop {
-            if let Some(response) = self.response.take() {
-                return response.map(drop);
+            if languages.len() == 1 {
+                return shaped;
             }
-            if self.cancel.load(Ordering::SeqCst) != epoch {
-                return Err(QUERY_CANCELLED.to_owned());
-            }
-            let ready = self
-                .server
-                .as_ref()
-                .is_some_and(|server| server.ready() && server.supports(requested));
-            if ready {
-                if let Some(server) = self.server.as_mut() {
-                    server.registrations_settled = true;
+            rows.push(match shaped {
+                Ok((value, provenance)) => {
+                    json!({"server": language.server(), "provenance": provenance, "result": value})
                 }
-                return Ok(());
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                if let Some(server) = self.server.as_mut() {
-                    server.registrations_settled = true;
-                }
-                return Ok(());
-            }
-            let wait = if registered {
-                Duration::ZERO
-            } else {
-                remaining
-            };
-            match inbox.recv_timeout(wait) {
-                Ok(Event::Cmd(())) => {}
-                Ok(Event::Done) => return Err("language server stopped".into()),
-                Ok(Event::Message(serial, message)) => {
-                    registered |= message.get("method").and_then(Value::as_str)
-                        == Some("client/registerCapability");
-                    self.message(serial, message)?;
-                }
-                Ok(Event::Ended(serial, end)) => self.ended(serial, end)?,
-                Err(RecvTimeoutError::Timeout) => {
-                    if registered {
-                        if let Some(server) = self.server.as_mut() {
-                            server.registrations_settled = true;
-                        }
-                        return Ok(());
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err("language server stopped".into());
-                }
-            }
-        }
-    }
-
-    fn cancel_requests(&mut self) {
-        let Some(server) = self.server.as_mut() else {
-            return;
-        };
-        let ids: Vec<RequestId> = server.pending.keys().copied().collect();
-        for id in ids {
-            let _sent = server.send(&protocol::notification(
-                "$/cancelRequest",
-                json!({"id": id.0}),
-            ));
-            server.pending.remove(&id);
-        }
-    }
-
-    fn serve(&mut self, inbox: &Receiver<Event<()>>, epoch: u64) -> Result<Value, String> {
-        loop {
-            if let Some(response) = self.response.take() {
-                return response;
-            }
-            if self.cancel.load(Ordering::SeqCst) != epoch {
-                return Err(QUERY_CANCELLED.to_owned());
-            }
-            let wait = self
-                .next_deadline()
-                .map_or(GRACE, |at| at.saturating_duration_since(Instant::now()));
-            match inbox.recv_timeout(wait) {
-                Ok(Event::Cmd(())) => {}
-                Ok(Event::Done) => return Err("language server stopped".into()),
-                Ok(Event::Message(serial, message)) => self.message(serial, message)?,
-                Ok(Event::Ended(serial, end)) => self.ended(serial, end)?,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err("language server stopped".into()),
-            }
-            self.expire()?;
-        }
-    }
-
-    fn server_for(&mut self, path: &str, root: &Path) -> Result<Option<LanguageRef>, String> {
-        let ext = Path::new(path).extension().and_then(|e| e.to_str());
-        let Some(lang) = self
-            .languages
-            .iter()
-            .find(|lang| ext.is_some_and(|ext| lang.has_extension(ext)))
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        if let Some(server) = self
-            .server
-            .as_ref()
-            .filter(|server| server.lang.server() == lang.server())
-        {
-            return match &server.state {
-                State::Failed(why) => Err(why.clone()),
-                State::Starting | State::Ready => Ok(Some(lang.clone())),
-            };
-        }
-        self.stop_all();
-        self.launch(lang.clone(), root)
-    }
-
-    fn launch(&mut self, lang: LanguageRef, root: &Path) -> Result<Option<LanguageRef>, String> {
-        let Some(program) = which(lang.program()).or_else(|| {
-            self.distribution_home
-                .as_ref()
-                .and_then(|home| crate::lsp_distribution::managed_program(home, &lang))
-        }) else {
-            return Err(format!("{} was not found on PATH", lang.program()));
-        };
-        self.admit(root)?;
-        self.serial = self.serial.next();
-        let retained = lang.clone();
-        match start(
-            lang,
-            &program,
-            root,
-            self.serial,
-            &self.events,
-            "Yi",
-            self.trust,
-        ) {
-            Ok(server) => {
-                self.server = Some(server);
-                Ok(Some(retained))
-            }
-            Err(why) => {
-                self.release_admission();
-                Err(format!("could not start {}: {why}", program.display()))
-            }
-        }
-    }
-
-    fn open(&mut self, path: &str, root: &Path) -> Result<Option<(PathBuf, bool)>, String> {
-        let Some(abs) = inside(root, path) else {
-            return Err(format!("{path} is not a file in the working folder"));
-        };
-        let stamp = FileStamp::read(&abs).map_err(|error| error.to_string())?;
-        if self
-            .stamps
-            .get(path)
-            .is_some_and(|held| held.matches(&stamp))
-            && self
-                .server
-                .as_ref()
-                .is_some_and(|server| server.docs.contains_key(path))
-        {
-            return Ok(Some((abs, false)));
-        }
-        let text = read_text(&abs)?;
-        let Some(server) = self.server.as_mut() else {
-            return Ok(None);
-        };
-        let uri = protocol::uri_of(&abs);
-        let changed = server.sync_document(path, uri, text)?;
-        let stamp = FileStamp::read(&abs).map_err(|error| error.to_string())?;
-        self.stamps.insert(path.to_owned(), stamp);
-        Ok(Some((abs, changed)))
-    }
-
-    fn ask(&mut self, ask: Ask, abs: &Path) -> Result<(), String> {
-        let Some(server) = self.server.as_mut() else {
-            return Err("language server stopped".into());
-        };
-        if server.ready() && !server.supports(&ask) {
-            return Err(format!(
-                "{} does not support {}",
-                server.lang.server(),
-                ask.method()
-            ));
-        }
-        let uri = protocol::uri_of(abs);
-        let text = server
-            .docs
-            .get(ask.path().unwrap_or_default())
-            .map(|doc| doc.text.as_str());
-        let at = |spot: &Spot| {
-            let line = spot.line.saturating_sub(1);
-            let words = text
-                .and_then(|text| text.lines().nth(line))
-                .unwrap_or_default();
-            json!({"line": line, "character": protocol::utf16_of(words, spot.col.saturating_sub(1))})
-        };
-        let doc = json!({"uri": uri});
-        let params = match &ask {
-            Ask::Initialize => return Ok(()),
-            Ask::Hover(spot) | Ask::Definition(spot) => {
-                json!({"textDocument": doc, "position": at(spot)})
-            }
-            Ask::References(spot) => {
-                json!({"textDocument": doc, "position": at(spot), "context": {"includeDeclaration": true}})
-            }
-            Ask::Hints(_) => {
-                let lines = text.map_or(0, |text| text.lines().count());
-                json!({"textDocument": doc, "range": {"start": {"line": 0, "character": 0}, "end": {"line": lines, "character": 0}}})
-            }
-            Ask::PullDiagnostics(path) => {
-                let previous = self
-                    .pulled
-                    .get(path)
-                    .and_then(|state| state.result_id.as_deref());
-                let mut params = json!({"textDocument": doc});
-                if let Some(previous) = previous
-                    && let Some(fields) = params.as_object_mut()
-                {
-                    fields.insert("previousResultId".to_owned(), json!(previous));
-                }
-                params
-            }
-            Ask::Rename { spot, new_name } => {
-                json!({"textDocument": doc, "position": at(spot), "newName": new_name})
-            }
-            Ask::Fixes(spot) => {
-                json!({"textDocument": doc, "range": {"start": at(spot), "end": at(spot)}, "context": {"diagnostics": self.diagnostics.get(&spot.path).into_iter().flatten().collect::<Vec<_>>()}})
-            }
-        };
-        server.call(ask, params)?;
-        Ok(())
-    }
-
-    fn message(&mut self, serial: Generation, message: Value) -> Result<(), String> {
-        if self
-            .server
-            .as_ref()
-            .is_none_or(|server| server.generation != serial)
-        {
-            return Ok(());
-        }
-        match protocol::classify(message) {
-            Incoming::Answer { id, result, code } => self.answer(id, result, code),
-            Incoming::Ask { id, method, params } => {
-                let Some(root) = self.root.clone() else {
-                    return Ok(());
-                };
-                let registered = match method.as_str() {
-                    "client/registerCapability" => Some(
-                        self.server
-                            .as_mut()
-                            .ok_or("language server stopped".to_owned())
-                            .and_then(|server| server.register(&params)),
-                    ),
-                    "client/unregisterCapability" => Some(
-                        self.server
-                            .as_mut()
-                            .ok_or("language server stopped".to_owned())
-                            .and_then(|server| server.unregister(&params)),
-                    ),
-                    _ => None,
-                };
-                let answer = match registered {
-                    Some(Ok(())) => protocol::answer(id, Value::Null),
-                    Some(Err(why)) => protocol::error(id, -32602, &why),
-                    None => protocol::server_answer(id, &method, &params, &root),
-                };
-                let sent = self.server.as_mut().map(|server| server.send(&answer));
-                match sent {
-                    Some(Err(why)) => self.fail("server", why),
-                    Some(Ok(())) | None => Ok(()),
-                }
-            }
-            Incoming::Note { method, params } if method == "textDocument/publishDiagnostics" => {
-                self.diagnosed(&params)
-            }
-            Incoming::Note { method, params } if method == "experimental/serverStatus" => {
-                self.became_idle(&params)
-            }
-            Incoming::Note { .. } | Incoming::Other => Ok(()),
-        }
-    }
-
-    fn answer(
-        &mut self,
-        id: RequestId,
-        result: Result<Value, String>,
-        code: Option<i64>,
-    ) -> Result<(), String> {
-        let Some(server) = self.server.as_mut() else {
-            return Ok(());
-        };
-        let Some(pending) = server.pending.remove(&id) else {
-            return Ok(());
-        };
-        if matches!(pending.ask, Ask::Initialize) {
-            return self.started(&result);
-        }
-        server.stats.answered = server.stats.answered.saturating_add(1);
-        server.stats.slowest = server.stats.slowest.max(pending.sent.elapsed());
-        if code == Some(-32601) {
-            server.unsupported.insert(pending.ask.method().to_owned());
-            if let Ask::PullDiagnostics(path) = &pending.ask {
-                let cached = self.diagnostics.get(path).cloned();
-                let ready = !server.lang.quiescent() || server.idle;
-                if ready && let Some(cached) = cached {
-                    self.response = Some(Ok(Value::Array(cached)));
-                    return Ok(());
-                }
-                self.waiting_diagnostic = Some(path.clone());
-                self.diagnostic_started = Some(Instant::now());
-                return Ok(());
-            }
-        }
-        if server.lang.quiescent() && !server.idle {
-            self.waiting_idle = Some(IdleWait {
-                ask: pending.ask,
-                result,
-                started: Instant::now(),
+                Err(why) => json!({"server": language.server(), "error": why.to_string()}),
             });
-            return Ok(());
         }
-        self.response = Some(match pending.ask {
-            Ask::PullDiagnostics(path) => self.pull_answer(&path, result),
-            ask => result.map(|value| match ask {
-                Ask::Hover(_)
-                | Ask::Definition(_)
-                | Ask::References(_)
-                | Ask::Hints(_)
-                | Ask::Fixes(_)
-                | Ask::Rename { .. } => value,
-                Ask::Initialize | Ask::PullDiagnostics(_) => Value::Null,
-            }),
-        });
-        Ok(())
-    }
-
-    fn started(&mut self, result: &Result<Value, String>) -> Result<(), String> {
-        match result {
-            Ok(result) => {
-                let Some(server) = self.server.as_mut() else {
-                    return Ok(());
-                };
-                server.capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
-                server.stats.can = yi_lsp::model::can_do(result);
-                server.sync = yi_lsp::model::sync_kind(result);
-                server.state = State::Ready;
-                let mut sent = server.send(&protocol::notification("initialized", json!({})));
-                for out in std::mem::take(&mut server.held) {
-                    if let Out::Call(ask, _) = &out
-                        && !server.supports(ask)
-                    {
-                        self.response = Some(Err(format!(
-                            "{} does not support {}",
-                            server.lang.server(),
-                            ask.method()
-                        )));
-                        continue;
-                    }
-                    sent = sent.and_then(|()| match out {
-                        Out::Note(method, params) => {
-                            server.send(&protocol::notification(method, params))
-                        }
-                        Out::Call(ask, params) => server.call(ask, params),
-                    });
-                }
-                sent?;
-                Ok(())
-            }
-            Err(why) => self.fail("server", format!("initialize failed: {why}")),
-        }
-    }
-
-    fn became_idle(&mut self, params: &Value) -> Result<(), String> {
-        if params.get("quiescent").and_then(Value::as_bool) != Some(true) {
-            return Ok(());
-        }
-        let Some(root) = self.root.clone() else {
-            return Ok(());
-        };
-        let Some(server) = self.server.as_mut() else {
-            return Ok(());
-        };
-        if !server.lang.quiescent() || std::mem::replace(&mut server.idle, true) {
-            return Ok(());
-        }
-        let waiting = match self.waiting_idle.take() {
-            Some(wait) if usable(&wait.ask, &wait.result) => {
-                self.response = Some(wait.result);
-                return Ok(());
-            }
-            other => other,
-        };
-        let language = server.lang.id();
-        let mut told = Vec::new();
-        for (path, doc) in &mut server.docs {
-            let Some(abs) = inside(&root, path) else {
-                continue;
-            };
-            let uri = protocol::uri_of(&abs);
-            doc.version = doc.version.next();
-            let item = json!({"uri": uri, "languageId": language, "version": doc.version.0, "text": doc.text});
-            told.push((
-                json!({"textDocument": {"uri": uri}}),
-                json!({"textDocument": item}),
-            ));
-        }
-        let mut sent = Ok(());
-        for (close, open) in told {
-            sent = sent
-                .and_then(|()| server.note("textDocument/didClose", close))
-                .and_then(|()| server.note("textDocument/didOpen", open));
-        }
-        sent?;
-        if let Some(wait) = waiting {
-            let abs = wait
-                .ask
-                .path()
-                .and_then(|path| inside(&root, path))
-                .ok_or("the queried file left the working folder")?;
-            self.ask(wait.ask, &abs)?;
-        }
-        Ok(())
-    }
-
-    fn fail(&mut self, _name: &str, why: String) -> Result<(), String> {
-        if let Some(server) = self.server.as_mut() {
-            kill(&mut server.child);
-            server.pending.clear();
-            server.held.clear();
-            server.state = State::Failed(why.clone());
-        }
-        self.waiting_idle = None;
-        self.waiting_diagnostic = None;
-        self.diagnostic_started = None;
-        self.response = Some(Err(why));
-        Ok(())
-    }
-
-    fn ended(&mut self, serial: Generation, end: End) -> Result<(), String> {
-        if self
-            .server
-            .as_ref()
-            .is_none_or(|server| server.generation != serial)
-        {
-            return Ok(());
-        }
-        let Some(server) = self.server.as_mut() else {
-            return Ok(());
-        };
-        let waited = server.pending.len();
-        let status = match &end {
-            End::Read(ReadError::Eof) | End::Write(_) => reap(&mut server.child, GRACE),
-            End::Read(_) => None,
-        };
-        let mut why = match (end, status) {
-            (End::Read(ReadError::Eof) | End::Write(_), Some(status)) => exited(status),
-            (End::Read(ReadError::Eof), None) => "closed its output".to_owned(),
-            (End::Write(error), _) => format!("could not be written to: {error}"),
-            (End::Read(error), _) => error.to_string(),
-        };
-        let said = status.and_then(|_| server.said.recv_timeout(GRACE).ok());
-        if let Some(said) = said.filter(|said| !said.is_empty()) {
-            why.push_str(&format!(": {said}"));
-        }
-        if waited > 0 {
-            why.push_str(&format!(
-                " while {waited} request{} waited",
-                if waited == 1 { "" } else { "s" }
-            ));
-        }
-        self.fail("server", why)
-    }
-
-    fn next_deadline(&self) -> Option<Instant> {
-        let request = self.server.as_ref().and_then(|server| {
-            server
-                .pending
-                .values()
-                .filter_map(|pending| pending.due())
-                .min()
-        });
-        let limit = if self
-            .server
-            .as_ref()
-            .is_some_and(|server| server.lang.quiescent() && !server.idle)
-        {
-            yi_lsp::model::START
-        } else {
-            yi_lsp::model::TIMEOUT
-        };
-        let diagnostic = self
-            .diagnostic_started
-            .and_then(|started| started.checked_add(limit));
-        let idle = self
-            .waiting_idle
-            .as_ref()
-            .and_then(|wait| wait.started.checked_add(yi_lsp::model::START));
-        [request, diagnostic, idle].into_iter().flatten().min()
-    }
-
-    fn expire(&mut self) -> Result<(), String> {
-        let now = Instant::now();
-        if self
-            .waiting_idle
-            .as_ref()
-            .is_some_and(|wait| wait.started.elapsed() >= yi_lsp::model::START)
-        {
-            self.waiting_idle = None;
-            self.response = Some(Err(
-                "the language server did not become idle within 30 s".into()
-            ));
-            return Ok(());
-        }
-        let limit = if self
-            .server
-            .as_ref()
-            .is_some_and(|server| server.lang.quiescent() && !server.idle)
-        {
-            yi_lsp::model::START
-        } else {
-            yi_lsp::model::TIMEOUT
-        };
-        if self
-            .diagnostic_started
-            .is_some_and(|started| started.elapsed() >= limit)
-        {
-            self.diagnostic_started = None;
-            self.waiting_diagnostic = None;
-            self.response = Some(Err(format!("no diagnostics within {} s", limit.as_secs())));
-            return Ok(());
-        }
-        let Some(server) = self.server.as_mut() else {
-            return Ok(());
-        };
-        let late: Vec<(RequestId, Ask)> = server
-            .pending
-            .iter()
-            .filter(|(_, pending)| pending.due().is_some_and(|at| at <= now))
-            .map(|(id, pending)| (*id, pending.ask.clone()))
-            .collect();
-        if late.is_empty() {
-            return Ok(());
-        }
-        if late.iter().any(|(_, ask)| matches!(ask, Ask::Initialize)) {
-            return self.fail("server", "it did not answer initialize within 30 s".into());
-        }
-        for (id, _) in &late {
-            server.pending.remove(id);
-            server.stats.late = server.stats.late.saturating_add(1);
-            server.send(&protocol::notification(
-                "$/cancelRequest",
-                json!({"id": id.0}),
-            ))?;
-        }
-        self.response = Some(Err("no answer within 10 s".into()));
-        Ok(())
+        let provenance = format!("servers={} root={}", rows.len(), query.root.display());
+        Ok((Value::Array(rows), provenance))
     }
 }
 
-fn usable(ask: &Ask, result: &Result<Value, String>) -> bool {
-    if matches!(ask, Ask::PullDiagnostics(_)) {
-        return false;
+/// Tells the server which project files moved since it was last told: before a question about the
+/// whole project, and beside any other at most every few seconds.
+fn look_around(
+    project: &Arc<Mutex<Project>>,
+    to: &SyncSender<Event<Cmd>>,
+    root: &Path,
+    language: &LanguageRef,
+    whole: bool,
+) {
+    if whole {
+        return tell_changes(&mut locked(project), to, root, language);
     }
-    result.as_ref().is_ok_and(|value| {
-        !value.is_null() && value.as_array().is_none_or(|items| !items.is_empty())
-    })
+    let due = |project: &Project| project.looked.elapsed() >= LOOK;
+    if !project.try_lock().is_ok_and(|project| due(&project)) {
+        return;
+    }
+    let (project, to) = (Arc::clone(project), to.clone());
+    let (root, language) = (root.to_path_buf(), language.clone());
+    std::thread::spawn(move || {
+        let mut project = locked(&project);
+        if due(&project) {
+            tell_changes(&mut project, &to, &root, &language);
+        }
+    });
 }
 
-impl Drop for LspService {
-    fn drop(&mut self) {
-        self.stop_all();
+fn tell_changes(
+    project: &mut Project,
+    to: &SyncSender<Event<Cmd>>,
+    root: &Path,
+    language: &LanguageRef,
+) {
+    let now = files::project(root, language);
+    let changes = files::changes(&project.seen, &now);
+    (project.seen, project.looked) = (now, Instant::now());
+    if !changes.is_empty() {
+        let _gone = to.send(Event::Cmd(Cmd::Changed(changes)));
+    }
+}
+
+#[derive(Clone)]
+struct About {
+    generation: u64,
+    confined: Confined,
+    project: Arc<Mutex<Project>>,
+}
+
+impl About {
+    fn of(handle: &Handle) -> Self {
+        Self {
+            generation: handle.generation,
+            confined: handle.confined,
+            project: Arc::clone(&handle.project),
+        }
     }
 }

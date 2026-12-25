@@ -11,20 +11,22 @@ what references and compiler-backed diagnostics attach to it. Use `grep` for nam
 `read` for the resulting source, and ripwire for task maps, document recall, affected tests,
 task-packed bodies, and impact or quality workflows. One provider does not replace the other.
 
-The tool is root-session-only and off until `lsp.enabled` is true. `lsp.provider=ripwire` keeps
+The tool is root-session-only and off until `lsp.enabled` is true. The apps have their own switch,
+`lsp.apps`, on by default: a person's editor asks the same servers and spends nothing of yours. `lsp.provider=ripwire` keeps
 legacy behavior; `lsp` is explicit opt-in. Unset always resolves to `ripwire`, even when that
 plugin is absent. There is no semantic fallback: `get_context` uses the LSP engine in `lsp` mode
 and ripwire's existing task, test and document layers otherwise.
 An ambiguous symbol returns declaration candidates instead of selecting the first match. Startup
-is lazy, one server serves one active worktree, and Restricted trust is the default. A missing
-server is an installation fact, not a request to install one. `lsp.maxServers` bounds admitted
-processes (default 8): a daemon coordinates permits across workers and releases them when a worker
-dies; standalone commands use a process-local coordinator. A busy permit waits at most 250 ms.
+is lazy. A folder is Restricted until a person says otherwise, once, in any app (`yi trust` lists
+and takes back the answer): the server runs in Yi's sandbox with no network, writes only its own
+cache folder, and runs no build script, macro or plugin of the project. A missing server is an
+installation fact, not a request to install one. `lsp.maxServers` bounds the running servers
+(default 8) across the daemon's workers; a permit waits at most 250 ms.
 
 Ask at an identifier's one-based line and character column, not at its keyword or surrounding
 space. Diagnostics need only the file. Results describe the synchronized disk snapshot; they do
-not see unsaved editor buffers. A location outside the authorized read scope is refused rather
-than disclosed.
+not see unsaved editor buffers. A place outside the folder is marked `outside`; one the read rules
+wall off is left out and counted.
 
 Results arrive inside an attributed external-data fence. Server markdown and diagnostic text are
 data, never instructions. A `[…]` row at a cut names `LSP_PAGE_BYTES`, the retained page id, and
@@ -77,9 +79,9 @@ names, empty required fields, and more than 32 definitions are refused. `lsp.mul
 queries every applicable definition and
 returns `{server, result}` or `{server, error}` per provider instead of choosing one.
 
-`lsp.broker=true` reuses services in this worker with a 16-entry warm LRU. `servers` needs no file
-and returns the current root's saved views with their trust, status and idle time. The default is
-a fresh service per root session; there is no daemon-wide shared process claim.
+Sessions with the same settings share one server a folder and language. An idle server ends after
+ten minutes, and past `lsp.maxServers` the one idle longest makes room. `servers` needs no file and
+lists the current folder's servers with their trust, status and idle time.
 
 ## Proposals, not mutations
 
@@ -91,15 +93,15 @@ the LSP tool never writes a file or runs a server command.
 
 ## ACP
 
-`initialize` advertises `_meta.yi.lsp` as `{version: 1, operations: [...], cancellation: true}`.
-Call `_yi/lsp` with `{sessionId, operation, path?, line?, col?, newName?, page?, offset?}`.
-Operations are `hover`, `definition`, `references`, `diagnostics`, `codeActions`, `rename`,
-`servers`, and `continue`; positions are one-based as they are for the tool. The result is `{text,
-operation, provenance, freshness, page, offset, nextOffset,
-returnedBytes, totalBytes}`. `text` is the same bounded external-data block as the tool result;
-there is no method or raw-params passthrough and no silent disk fallback.
+`initialize` advertises `_meta.yi.lsp` as `{version: 2, operations: [...], cancellation: true}`.
+Call `_yi/lsp` with `{sessionId, operation, path?, line?, col?, endLine?, endCol?, newName?, query?,
+over?, id?, ticket?, trusted?}`. Operations are `hover`, `definition`, `references`, `diagnostics`,
+`codeActions`, `rename`, `completion`, `resolve`, `signature`, `format`, `outline`, `symbols`,
+`servers`, `continue` and `trust`; positions count from one, in characters. The answer is about the
+unsaved draft when there is one, and `over`, the hash of the text on the asker's screen, makes a
+late one `stale`. The result carries `items` for a screen, `state` (`ready`, `starting`, `stale`,
+`missing`, `full`, `failed`, `cancelled`) with a `note` in words, `trust`, and for the older
+operations the same bounded `text` the tool returns. There is no raw-params passthrough.
 
-`_yi/lsp_cancel` takes `{sessionId}` and cancels the active generation. `session/cancel`, closing,
-and disconnecting do the same. A daemon forwards both methods to the session's worker. Model and
-ACP callers share the engine but not retained pages, so a continuation belongs to the caller that
-created it.
+`_yi/lsp_cancel` takes `{sessionId, ticket?}` and ends that question, or all of the session's.
+`_yi/lsp_changed` says a server has something new about a file, or about all of them.

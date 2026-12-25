@@ -16,6 +16,7 @@ mod graph;
 mod image;
 mod journal_chain;
 mod json_salvage_prefix;
+mod lang;
 mod lease;
 mod mail;
 mod oauth_files;

@@ -39,6 +39,13 @@ impl Permits {
         before.saturating_sub(self.owners.len())
     }
 
+    /// Every permit of the process `pid`, which its owners' names begin with: a worker spells its
+    /// folders its own way, and a lane's is not the worker's.
+    pub fn release_process(&mut self, pid: u32) {
+        let of = format!("lsp:{pid}:");
+        self.owners.retain(|owner, _| !owner.starts_with(&of));
+    }
+
     pub fn len(&self) -> usize {
         self.owners.len()
     }
@@ -72,6 +79,16 @@ mod tests {
         permits.acquire("b".into(), "/b".into(), 1).unwrap_or(());
         permits.acquire("c".into(), "/b".into(), 2).unwrap_or(());
         assert_eq!(permits.release_root("/b"), 2);
+        for owner in ["lsp:12:1", "lsp:12:2", "lsp:123:1"] {
+            assert!(permits.acquire(owner.into(), "/lane".into(), 8).is_ok());
+        }
+        permits.release_process(12);
+        assert_eq!(
+            permits.len(),
+            1,
+            "another worker lost its permit, or this one kept its own"
+        );
+        assert!(permits.release("lsp:123:1"));
         assert!(permits.is_empty());
     }
 }

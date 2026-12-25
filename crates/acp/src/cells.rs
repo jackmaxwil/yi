@@ -131,7 +131,6 @@ impl crate::AcpState {
             false => handle.session.abort(),
         }
         self.user_cells.cancel(&id);
-        crate::method::lsp::cancel(&handle.session);
         self.host_requests.cancel(&id, &self.sink);
         Ok(json!({}))
     }

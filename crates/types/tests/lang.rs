@@ -1,0 +1,350 @@
+//! The apps' shared side of language help: what is asked, and where an answer lands.
+
+use std::error::Error;
+
+use yi_types::acp_method::{AcpLspParams, AcpLspResult, LspEdit, LspItem, LspSpan};
+use yi_types::lang::{Ask, Help, Sent, bytes, place};
+
+fn span(line: u32, col: u32, end_col: u32) -> LspSpan {
+    LspSpan {
+        line,
+        col,
+        end_line: line,
+        end_col,
+    }
+}
+
+fn item(text: &str, at: LspSpan) -> LspItem {
+    LspItem {
+        path: "a.rs".to_owned(),
+        at: Some(at),
+        text: text.to_owned(),
+        ..LspItem::default()
+    }
+}
+
+fn completion(text: &str, at: LspSpan, id: &str) -> LspItem {
+    LspItem {
+        id: Some(id.to_owned()),
+        edits: vec![edit(at, text)],
+        ..item(text, at)
+    }
+}
+
+fn edit(at: LspSpan, put: &str) -> LspEdit {
+    LspEdit {
+        path: "a.rs".to_owned(),
+        at,
+        put: put.to_owned(),
+        ..LspEdit::default()
+    }
+}
+
+fn ready(asked: &AcpLspParams, items: Vec<LspItem>) -> AcpLspResult {
+    AcpLspResult {
+        operation: asked.operation.clone(),
+        state: "ready".to_owned(),
+        items,
+        hash: asked.over.clone(),
+        server: Some("fake".to_owned()),
+        ..AcpLspResult::default()
+    }
+}
+
+/// The one question of `operation` in `sent`.
+fn asked(sent: &[Sent], operation: &str) -> Result<AcpLspParams, String> {
+    let mut found = sent.iter().filter(|(_, one)| one.operation == operation);
+    let one = found
+        .next()
+        .ok_or_else(|| format!("no {operation} in {sent:?}"))?;
+    Ok(one.1.clone())
+}
+
+fn ticket(asked: &AcpLspParams) -> &str {
+    asked.ticket.as_deref().unwrap_or_default()
+}
+
+/// A help over `text` whose first look at the problems was answered with none.
+fn open(text: &str) -> Result<Help, String> {
+    open_as("a.rs", text)
+}
+
+fn open_as(path: &str, text: &str) -> Result<Help, String> {
+    let mut help = Help::new(path, "app");
+    help.look(text, 0);
+    let problems = asked(&help.next("s", 0), "diagnostics")?;
+    help.answered(ticket(&problems), ready(&problems, Vec::new()), 0);
+    Ok(help)
+}
+
+/// Dies with a squiggle left where the text was: the line above grew while the answer was out.
+#[test]
+fn a_problem_lands_where_its_text_is_now() -> Result<(), Box<dyn Error>> {
+    let text = "let ünï = 1;\nlet b: u8 = \"é\";\n";
+    let mut help = Help::new("a.rs", "app");
+    help.look(text, 0);
+    let problems = asked(&help.next("s", 0), "diagnostics")?;
+    let now = format!("// ñ\n{text}");
+    help.typed(&now, 5, 10);
+    let told = vec![
+        item("mismatched", span(2, 13, 16)),
+        item("gone", span(1, 5, 8)),
+    ];
+    help.answered(ticket(&problems), ready(&problems, told), 20);
+    let words: Vec<_> = (help.problems().iter())
+        .map(|(at, item)| (now.get(at.clone()), item.text.as_str()))
+        .collect();
+    assert_eq!(
+        words,
+        [(Some("\"é\""), "mismatched"), (Some("ünï"), "gone")]
+    );
+    // Typing through one drops it: nothing says that problem is still there.
+    let fixed = now.replace("\"é\"", "3");
+    help.typed(&fixed, now.find("\"é\"").ok_or("no é")? + 1, 30);
+    assert_eq!(help.problems().len(), 1);
+    Ok(())
+}
+
+/// Dies with Enter putting in a word nobody chose, and with a list that ends one letter behind.
+#[test]
+fn a_completion_is_taken_only_once_chosen_and_over_what_was_typed_since()
+-> Result<(), Box<dyn Error>> {
+    let mut help = open("é = ")?;
+    help.typed("é = p", 6, 10);
+    let one = asked(&help.next("s", 10), "completion")?;
+    assert_eq!((one.line, one.col), (Some(1), Some(6)));
+    let at = span(1, 5, 6);
+    let mut print = completion("print", at, "1:0");
+    print.edits.push(edit(span(1, 1, 1), "import x\n"));
+    let list = vec![completion("push", at, "1:1"), print];
+    help.typed("é = pr", 7, 20);
+    assert!(
+        help.next("s", 20).is_empty(),
+        "the list on its way is enough"
+    );
+    help.answered(ticket(&one), ready(&one, list), 30);
+    let offer = help.offer().ok_or("nothing offered")?;
+    assert_eq!(
+        offer.rows().map(|row| &*row.text).collect::<Vec<_>>(),
+        ["print"]
+    );
+    assert_eq!(offer.chosen, None);
+    assert_eq!(help.clone().accept(40), None);
+    help.choose(false, 40);
+    let (text, caret) = help.accept(50).ok_or("not taken")?;
+    assert_eq!(text, "import x\né = print");
+    assert_eq!(text.get(..caret), Some("import x\né = print"));
+    assert_eq!(help.offer(), None);
+    // The text it made is no key: nothing opens again.
+    help.typed(&text, caret, 60);
+    assert!(
+        help.next("s", 60)
+            .iter()
+            .all(|(_, one)| one.operation != "completion")
+    );
+    Ok(())
+}
+
+/// Dies with an import lost because the server named it after the word was taken.
+#[test]
+fn an_import_that_comes_after_the_word_was_taken_still_lands() -> Result<(), Box<dyn Error>> {
+    let mut help = open("x\n")?;
+    help.typed("x\nH", 3, 10);
+    let one = asked(&help.next("s", 10), "completion")?;
+    let list = vec![completion("HashMap", span(2, 1, 2), "1:0")];
+    help.answered(ticket(&one), ready(&one, list), 20);
+    help.choose(false, 30);
+    let rest = asked(&help.next("s", 30), "resolve")?;
+    assert_eq!(rest.id.as_deref(), Some("1:0"));
+    let (text, caret) = help.accept(40).ok_or("not taken")?;
+    assert_eq!((text.as_str(), caret), ("x\nHashMap", 9));
+    let mut whole = completion("HashMap", span(2, 1, 2), "1:0");
+    whole.edits.push(edit(span(1, 1, 1), "use m;\n"));
+    help.answered(ticket(&rest), ready(&rest, vec![whole]), 50);
+    let (text, caret) = help.late(60).ok_or("no import")?;
+    assert_eq!((text.as_str(), caret), ("use m;\nx\nHashMap", 16));
+    Ok(())
+}
+
+/// Dies with a list opening at a place the caret has left, and with its question left running.
+#[test]
+fn leaving_the_word_ends_its_question() -> Result<(), Box<dyn Error>> {
+    let mut help = open("a")?;
+    help.typed("a.", 2, 10);
+    let one = asked(&help.next("s", 10), "completion")?;
+    assert_eq!(one.query.as_deref(), Some("."));
+    help.typed("a.", 0, 20);
+    let sent = help.next("s", 20);
+    let cancels: Vec<_> = sent
+        .iter()
+        .filter(|(way, _)| *way == "_yi/lsp_cancel")
+        .collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(
+        cancels.first().map(|(_, gone)| ticket(gone)),
+        Some(ticket(&one))
+    );
+    let list = vec![completion("b", span(1, 3, 3), "1:0")];
+    assert!(!help.answered(ticket(&one), ready(&one, list), 30));
+    assert_eq!(help.offer(), None);
+    Ok(())
+}
+
+/// Dies with a rename made on text it was not worked out for.
+#[test]
+fn edits_for_text_that_moved_are_not_offered() -> Result<(), Box<dyn Error>> {
+    for (typed, found) in [("ab", true), ("abc", false)] {
+        let mut help = open("ab")?;
+        help.ask(Ask::Rename("z".to_owned()), 0, 10);
+        let one = asked(&help.next("s", 10), "rename")?;
+        assert_eq!(one.new_name.as_deref(), Some("z"));
+        help.typed(typed, typed.len(), 20);
+        let whole = LspItem {
+            edits: vec![edit(span(1, 1, 3), "z")],
+            ..LspItem::default()
+        };
+        help.answered(ticket(&one), ready(&one, vec![whole]), 30);
+        assert_eq!(help.found().is_some(), found, "{typed}");
+        assert_eq!(help.note().is_some(), !found, "{typed}");
+    }
+    Ok(())
+}
+
+/// Dies with an app that gives up on a server that needed a minute, asks it without a pause, or
+/// sends every key as a question where no server runs or none where one never calls a file clean.
+#[test]
+fn a_server_that_is_starting_is_asked_again() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("ab", 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    let mut unheard = help.clone();
+    unheard.typed("ab.", 3, 10);
+    let sent = unheard.next("s", 20);
+    assert!(sent.is_empty(), "no server is known yet: {sent:?}");
+    let starting = AcpLspResult {
+        state: "starting".to_owned(),
+        note: Some("rust-analyzer is starting".to_owned()),
+        ..AcpLspResult::default()
+    };
+    help.answered(ticket(&one), starting, 100);
+    assert_eq!(help.note(), Some("rust-analyzer is starting"));
+    assert!(help.next("s", 1_099).is_empty());
+    assert_eq!(help.due(1_099), Some(1));
+    asked(&help.next("s", 1_100), "diagnostics")?;
+    help.typed("ab.", 3, 1_200);
+    asked(&help.next("s", 1_300), "completion")?;
+    Ok(())
+}
+
+/// Dies with an older host asked at every key, and with a newer one never asked after an update.
+#[test]
+fn an_older_host_is_asked_once_a_connection() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("ab", 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.refused(ticket(&one), Some("Yi is older".to_owned()), true, 10);
+    help.typed("ab.", 3, 20);
+    assert_eq!((help.due(20), help.note()), (None, Some("Yi is older")));
+    help.again(30);
+    asked(&help.next("s", 30), "diagnostics")?;
+    Ok(())
+}
+
+/// Dies with a place that is counted in bytes: every line here has a wider character first.
+#[test]
+fn places_count_characters() {
+    let text = "a\n日本 x\n";
+    assert_eq!(place(text, text.find('x').unwrap_or(0)), (2, 4));
+    assert_eq!(text.get(bytes(text, span(2, 4, 5))), Some("x"));
+    assert_eq!(bytes(text, span(9, 1, 2)), text.len()..text.len());
+}
+
+/// Dies with an app that asks several times a second, for ever, about a file whose text on its
+/// screen is older than the host's.
+#[test]
+fn a_text_the_host_does_not_have_is_asked_about_less_and_less() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("one", 0);
+    let (mut now, mut waits) = (0, Vec::new());
+    for _ in 0..9 {
+        let problems = asked(&help.next("s", now), "diagnostics")?;
+        let mut stale = ready(&problems, Vec::new());
+        stale.state = "stale".to_owned();
+        help.answered(ticket(&problems), stale, now);
+        let wait = help.due(now).ok_or("given up")?;
+        waits.push(wait);
+        now += wait;
+    }
+    let want = [150, 300, 600, 1_200, 2_400, 4_800, 9_600, 10_000, 10_000];
+    assert_eq!(waits, want);
+    help.look("two", now);
+    let problems = asked(&help.next("s", now), "diagnostics")?;
+    let mut stale = ready(&problems, Vec::new());
+    stale.state = "stale".to_owned();
+    help.answered(ticket(&problems), stale, now);
+    assert_eq!(help.due(now), Some(150), "a new text is news");
+    Ok(())
+}
+
+/// The answer to `operation` that a worker wrote for rust-analyzer, for a question of `ask`'s name.
+fn recorded(operation: &str, ask: &AcpLspParams) -> Result<AcpLspResult, Box<dyn Error>> {
+    let path =
+        crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods/lsp-v1.jsonl");
+    for line in std::fs::read_to_string(path)?.lines() {
+        let frame: serde_json::Value = serde_json::from_str(line)?;
+        let result = &frame["result"];
+        if result["operation"] == operation && result["state"] == "ready" {
+            assert_eq!(result["hash"].as_str(), ask.over.as_deref(), "{operation}");
+            return Ok(serde_json::from_value(result.clone())?);
+        }
+    }
+    Err(format!("no {operation} was recorded").into())
+}
+
+/// Dies with an app and a real worker that count a place or name a field differently: every place
+/// here comes after `é`, `数` or a crab, which is two units to the server and four bytes to Rust.
+#[test]
+fn a_real_servers_answers_land_on_their_words() -> Result<(), Box<dyn Error>> {
+    let text = "/// Twice `n`.\npub fn twice(n: u32) -> u32 {\n    n * 2\n}\n\npub fn café() -> u32 {\n    \
+        let 数 = \"🦀\"; let four = twice(2);\n    f\u{6f}\n}\n\npub fn bad() -> u32 {\n  twice()\n}\n";
+    let caret = text.find("f\u{6f}\n").ok_or("the word")? + 2;
+    let mut help = open_as("src/lib.rs", &[&text[..caret - 1], &text[caret..]].concat())?;
+    help.typed(text, caret, 10);
+    let one = asked(&help.next("s", 10), "completion")?;
+    help.answered(ticket(&one), recorded("completion", &one)?, 20);
+    let offer = help.offer().ok_or("nothing offered")?;
+    assert_eq!(offer.rows().next().map(|row| &*row.text), Some("four"));
+
+    let problems = asked(&help.next("s", 1_000), "diagnostics")?;
+    help.answered(
+        ticket(&problems),
+        recorded("diagnostics", &problems)?,
+        1_010,
+    );
+    let words: Vec<_> = (help.problems().iter())
+        .map(|(at, _)| text.get(at.clone()))
+        .collect();
+    assert_eq!(words, [Some("()")]);
+
+    let call = text.find("twice(2)").ok_or("the call")?;
+    help.ask(Ask::Rename("double".to_owned()), call, 1_020);
+    let rename = asked(&help.next("s", 1_020), "rename")?;
+    assert_eq!((rename.line, rename.col), (Some(7), Some(29)));
+    help.answered(ticket(&rename), recorded("rename", &rename)?, 1_030);
+    let edits = &help.found().ok_or("no rename")?.items[0].edits;
+    let (renamed, _) = help.with(edits, 0).ok_or("the edits do not fit")?;
+    assert_eq!(renamed, text.replace("twice(", "double("));
+
+    help.ask(Ask::Definition, call, 1_040);
+    let to = asked(&help.next("s", 1_040), "definition")?;
+    help.answered(ticket(&to), recorded("definition", &to)?, 1_050);
+    let place = help
+        .found()
+        .and_then(|found| found.items[0].at)
+        .ok_or("no place")?;
+    assert_eq!(
+        text.get(help.byte(place.line, place.col)..help.byte(place.end_line, place.end_col)),
+        Some("twice")
+    );
+    Ok(())
+}

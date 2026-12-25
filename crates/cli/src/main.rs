@@ -793,6 +793,7 @@ fn main() {
     });
     let code = dispatch(args);
     yi_runtime::kill_running_jobs();
+    yi_runtime::lsp_service::finish();
     std::process::exit(code);
 }
 

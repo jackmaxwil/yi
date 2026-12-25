@@ -16,6 +16,14 @@ const WEB_POLICY: &str = "; the internet\n(allow network-outbound (remote ip \"*
     (allow network-outbound (literal \"/private/var/run/mDNSResponder\"))\n";
 
 impl Sandbox {
+    /// A language server's box: it reads what a contained command reads and writes `cache` alone.
+    pub fn for_languages(cache: &Path, home: &Path) -> Self {
+        Self {
+            writable: vec![cache.to_path_buf()],
+            ..Self::for_browser(home)
+        }
+    }
+
     /// Chrome's box: it reads what a contained command reads and writes only temp, and no tree.
     pub fn for_browser(home: &Path) -> Self {
         Self {

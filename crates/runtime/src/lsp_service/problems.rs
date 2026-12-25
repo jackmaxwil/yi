@@ -1,0 +1,169 @@
+//! The problems a server reported, each with the text it was about: one about an older text, or
+//! from before the project's files moved, is never answered as today's.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use yi_lsp::model::DocumentVersion;
+use yi_lsp::protocol;
+
+use super::files::rel_of;
+
+#[derive(Default)]
+struct File {
+    pulled: Vec<Value>,
+    result_id: Option<String>,
+    published: Vec<Value>,
+    version: Option<DocumentVersion>,
+    /// When it was last published about, unless the text changed since.
+    at: Option<Instant>,
+}
+
+#[derive(Default)]
+pub(super) struct Problems {
+    files: BTreeMap<String, File>,
+    moved: Option<Instant>,
+}
+
+impl Problems {
+    pub(super) fn edited(&mut self, path: &str) {
+        if let Some(file) = self.files.get_mut(path) {
+            file.at = None;
+        }
+    }
+
+    pub(super) fn closed(&mut self, path: &str) {
+        self.files.remove(path);
+    }
+
+    pub(super) fn unsettle(&mut self) {
+        self.moved = Some(Instant::now());
+    }
+
+    /// Reports the server says are out of date are asked for whole.
+    pub(super) fn forget(&mut self) {
+        for file in self.files.values_mut() {
+            file.result_id = None;
+        }
+    }
+
+    pub(super) fn settles(&self, after: Duration) -> Option<Instant> {
+        self.moved?
+            .checked_add(after)
+            .filter(|at| *at > Instant::now())
+    }
+
+    /// What was published about the text the server holds now; none while it may still come.
+    pub(super) fn published(
+        &self,
+        path: &str,
+        version: Option<DocumentVersion>,
+        recheck: Duration,
+    ) -> Option<Vec<Value>> {
+        let file = self.files.get(path)?;
+        let at = file.at?;
+        let current = file.version.is_none() || file.version == version;
+        let checked = self
+            .moved
+            .is_none_or(|moved| at >= moved || moved.elapsed() >= recheck);
+        (current && checked).then(|| file.published.clone())
+    }
+
+    /// Takes a published list; the file's name when it says something new.
+    pub(super) fn told(&mut self, root: &Path, params: &Value) -> Option<String> {
+        let abs = protocol::path_of(params.get("uri")?.as_str()?)?;
+        let path = rel_of(root, &abs)?;
+        let list = params
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let file = self.files.entry(path.clone()).or_default();
+        let news = file.at.is_none() || file.published != list;
+        file.published = list;
+        file.at = Some(Instant::now());
+        file.version = (params.get("version"))
+            .and_then(Value::as_i64)
+            .map(DocumentVersion);
+        news.then_some(path)
+    }
+
+    pub(super) fn ask(&self, path: &str, uri: &str) -> Value {
+        let mut params = json!({"textDocument": {"uri": uri}});
+        let known = self.files.get(path).and_then(|file| file.result_id.clone());
+        if let (Some(id), Some(fields)) = (known, params.as_object_mut()) {
+            fields.insert("previousResultId".to_owned(), json!(id));
+        }
+        params
+    }
+
+    pub(super) fn pulled(&mut self, root: &Path, path: &str, report: &Value) -> Result<(), String> {
+        self.report(path, report)?;
+        let related = report.get("relatedDocuments").and_then(Value::as_object);
+        for (uri, report) in related.into_iter().flatten() {
+            if let Some(path) = protocol::path_of(uri).and_then(|abs| rel_of(root, &abs)) {
+                self.report(&path, report)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn report(&mut self, path: &str, report: &Value) -> Result<(), String> {
+        let word = |key: &str| report.get(key).and_then(Value::as_str);
+        let kind = word("kind").ok_or("a diagnostic report has no kind")?;
+        let result_id = word("resultId").map(str::to_owned);
+        match kind {
+            "full" => {
+                let items = report.get("items").and_then(Value::as_array);
+                let items = items.ok_or("a full diagnostic report has no items")?;
+                let file = self.files.entry(path.to_owned()).or_default();
+                (file.pulled, file.result_id) = (items.clone(), result_id);
+            }
+            "unchanged" => {
+                let file = self
+                    .files
+                    .get_mut(path)
+                    .filter(|file| file.result_id.is_some());
+                let file = file.ok_or(
+                    "the server reported unchanged diagnostics without a retained full report",
+                )?;
+                file.result_id = result_id.or(file.result_id.take());
+            }
+            other => return Err(format!("unsupported diagnostic report kind {other}")),
+        }
+        Ok(())
+    }
+
+    /// What a server that is asked says of a file, with what it published about the same text.
+    pub(super) fn of(&self, path: &str) -> Vec<Value> {
+        let Some(file) = self.files.get(path) else {
+            return Vec::new();
+        };
+        let mut list = file.pulled.clone();
+        let more = file.published.iter().filter(|_| file.at.is_some());
+        let more: Vec<Value> = more.filter(|one| !list.contains(one)).cloned().collect();
+        list.extend(more);
+        list
+    }
+
+    /// The problems whose lines a range touches: a fix is offered for the ones under the caret.
+    pub(super) fn near(&self, path: &str, range: Option<&Value>) -> Vec<Value> {
+        let line = |range: Option<&Value>, end: &str| range?.get(end)?.get("line")?.as_u64();
+        let (from, to) = (line(range, "start"), line(range, "end"));
+        let touches = |one: &Value| {
+            let one = one.get("range");
+            line(one, "start") <= to && line(one, "end") >= from
+        };
+        self.of(path).into_iter().filter(touches).collect()
+    }
+
+    pub(super) fn all(&self) -> Value {
+        let files = self.files.keys().map(|path| (path, self.of(path)));
+        files
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(path, list)| json!({"path": path, "diagnostics": list}))
+            .collect()
+    }
+}

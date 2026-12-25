@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use yi_lsp::model::{LanguageRef, Spot};
-use yi_runtime::lsp_service::{LspService, Operation, resolve_provider, trust_profile};
+use yi_runtime::lsp_service::{LspService, Operation, Query, resolve_provider};
 
 pub(crate) fn run(args: &crate::Args) -> i32 {
     let input = args.prompt.trim();
@@ -58,42 +58,17 @@ pub(crate) fn run(args: &crate::Args) -> i32 {
             return 1;
         }
     };
-    let mut service = LspService::new();
-    service.set_admission(
-        crate::home(),
-        settings
-            .lsp
-            .as_ref()
-            .and_then(|config| config.max_servers)
-            .unwrap_or(8),
-    );
-    service.set_languages_result(yi_lsp::config::language_refs(settings.lsp.as_ref()));
-    service.set_trust(trust_profile(settings.lsp.as_ref()));
-    service.set_multi_server(
-        settings
-            .lsp
-            .as_ref()
-            .and_then(|config| config.multi_server)
-            .unwrap_or(false),
-        crate::home(),
-        settings
-            .lsp
-            .as_ref()
-            .and_then(|config| config.max_servers)
-            .unwrap_or(8),
-    );
-    let new_name = (operation == Operation::Rename).then(|| rename_name(address));
-    match service.execute_named(operation, &spot, &root, new_name.as_deref()) {
-        Ok(result) => {
-            if let Err(error) = yi_runtime::lsp_tool::authorize_locations(&result, &root, &[]) {
-                eprintln!("error: {error}");
-                return 1;
-            }
-            let provenance = service.provenance(&spot.path);
+    let service = LspService::configured(settings.lsp.as_ref(), crate::home());
+    let query = Query {
+        text: (operation == Operation::Rename).then(|| rename_name(address)),
+        ..Query::new(operation, &spot, &root)
+    };
+    match service.for_model(&query) {
+        Ok((result, provenance)) => {
             if args.json {
                 println!(
                     "{}",
-                    json!({"operation": operation.as_str(), "provenance": provenance, "status": service.status(), "result": result})
+                    json!({"operation": operation.as_str(), "provenance": provenance, "status": service.servers(), "result": result})
                 );
             } else {
                 println!("[lsp {provenance}]");
@@ -164,8 +139,11 @@ fn servers(json: bool) -> i32 {
 }
 
 fn resolved(language: &LanguageRef) -> Option<PathBuf> {
-    yi_lsp::server::which(language.program())
-        .or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language))
+    yi_lsp::server::which(
+        language.program(),
+        &std::env::current_dir().unwrap_or_default(),
+    )
+    .or_else(|| yi_runtime::lsp_distribution::managed_program(crate::home(), language))
 }
 
 fn spot(address: &str, operation: Operation) -> Result<Spot, String> {

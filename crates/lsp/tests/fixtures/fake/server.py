@@ -5,13 +5,15 @@ The script maps a method to a list of steps; each message of that method takes t
 (the last repeats). A step may hold: "result" (answer it), "echo" (answer a hover with the
 position it asked for), "hold" (answer nothing yet), "release" (first answer every held
 request with this result), "notify" (messages to send after), "raw" (bytes to write), "exit",
-"ignore". A top-level "linger" outlives its input closing. It writes its pid to .fake.pid
+"ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own
+and writes its pid to .fake.helper. It writes its pid to .fake.pid
 and the initializationOptions it was given to .fake.init.
 "$ROOT" in what is sent is the root uri the client gave.
 """
 
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -40,11 +42,22 @@ def write(message):
     sys.stdout.buffer.flush()
 
 
+def leave(name, text, mode="w"):
+    """What a test reads back; a server in the restricted box cannot write to the folder."""
+    try:
+        with open(name, mode) as f:
+            f.write(text)
+    except PermissionError:
+        pass
+
+
 def main():
     with open(sys.argv[1]) as f:
         script = json.load(f)
-    with open(".fake.pid", "w") as f:
-        f.write(str(os.getpid()))
+    leave(".fake.pid", str(os.getpid()))
+    if script.get("helper"):
+        helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        leave(".fake.helper", str(helper.pid))
     taken, held = {}, []
     while True:
         message = read()
@@ -53,15 +66,12 @@ def main():
                 time.sleep(60)
             return 0
         method = message.get("method")
-        with open(".fake.methods", "a") as f:
-            f.write((method or "") + "\n")
+        leave(".fake.methods", (method or "") + "\n", "a")
         if method == "initialize":
             ROOT[0] = message["params"]["rootUri"]
-            with open(".fake.init", "w") as f:
-                json.dump(message["params"].get("initializationOptions"), f)
+            leave(".fake.init", json.dumps(message["params"].get("initializationOptions")))
         if method == "textDocument/didChange":
-            with open(".fake.changes", "a") as f:
-                f.write(json.dumps(message) + "\n")
+            leave(".fake.changes", json.dumps(message) + "\n", "a")
         steps = script.get(method)
         if method == "exit" and not steps:
             return 0
@@ -75,6 +85,8 @@ def main():
         n = taken.get(method, 0)
         taken[method] = n + 1
         step = steps[min(n, len(steps) - 1)]
+        if step.get("record"):
+            leave(".fake.requests", json.dumps(message) + "\n", "a")
         if step.get("ignore"):
             continue
         if "exit" in step:
@@ -86,9 +98,6 @@ def main():
             for old in held:
                 write({"jsonrpc": "2.0", "id": old, "result": step["release"]})
             held.clear()
-        if step.get("record"):
-            with open(".fake.requests", "a") as f:
-                f.write(json.dumps(message) + "\n")
         if step.get("hold"):
             held.append(message["id"])
         elif step.get("echo"):
@@ -96,6 +105,8 @@ def main():
             text = "line %d character %d" % (at["line"], at["character"])
             write({"jsonrpc": "2.0", "id": message["id"],
                    "result": {"contents": {"kind": "markdown", "value": text}}})
+        elif "error" in step:
+            write({"jsonrpc": "2.0", "id": message["id"], "error": step["error"]})
         elif "result" in step and "id" in message:
             write({"jsonrpc": "2.0", "id": message["id"], "result": step["result"]})
         for note in step.get("notify", []):

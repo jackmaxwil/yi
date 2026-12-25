@@ -103,7 +103,7 @@ fn leaves() -> Vec<String> {
                 trust,
                 max_servers,
                 multi_server,
-                broker,
+                apps,
                 servers
             }),
         ),

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 use yi_lsp::model::Spot;
@@ -10,16 +9,16 @@ use yi_tools::{
 };
 use yi_types::tool_value::ContextSlice;
 
-use crate::lsp_service::{LspService, Operation};
+use crate::lsp_service::{LspService, Operation, Query};
 
 const ROWS: usize = 20;
 
 pub struct LspSemanticProvider {
-    service: Arc<Mutex<LspService>>,
+    service: LspService,
 }
 
 impl LspSemanticProvider {
-    pub fn new(service: Arc<Mutex<LspService>>) -> Self {
+    pub fn new(service: LspService) -> Self {
         Self { service }
     }
 }
@@ -47,10 +46,17 @@ impl SemanticProvider for LspSemanticProvider {
         let mut sections = Vec::new();
         let mut files = Vec::new();
         let mut slices = Vec::new();
-        let mut service = self
-            .service
-            .lock()
-            .map_err(|_| "language service lock failed".to_owned())?;
+        let ask = |operation, spot: &Spot| {
+            let query = Query {
+                deny: context.deny_read.clone(),
+                halt: Some(context.cancelled.clone()),
+                ..Query::new(operation, spot, repo_root)
+            };
+            let answered = self.service.for_model(&query);
+            answered
+                .map(|(value, _)| value)
+                .map_err(|why| why.to_string())
+        };
         for symbol in symbols {
             if (context.cancelled)() {
                 return Err("cancelled".into());
@@ -79,8 +85,8 @@ impl SemanticProvider for LspSemanticProvider {
                 continue;
             }
             let spot = candidates.first().cloned().ok_or("no declaration anchor")?;
-            let definition = service.execute(Operation::Definition, &spot, repo_root)?;
-            let references = service.execute(Operation::References, &spot, repo_root)?;
+            let definition = ask(Operation::Definition, &spot)?;
+            let references = ask(Operation::References, &spot)?;
             let definition = locations(&definition, repo_root, context);
             let references = locations(&references, repo_root, context);
             if definition.total == 0 && references.total == 0 {

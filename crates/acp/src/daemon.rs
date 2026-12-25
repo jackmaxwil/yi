@@ -811,6 +811,9 @@ impl Supervisor {
     fn handle_worker_closed(&mut self, root: String) {
         self.lsp_permits.release_root(&root);
         if let Some(mut worker) = self.workers.remove(&root) {
+            if let Some(pid) = worker.child.id() {
+                self.lsp_permits.release_process(pid);
+            }
             let _reap = worker.child.start_kill();
         }
         let dead: Vec<u64> = self

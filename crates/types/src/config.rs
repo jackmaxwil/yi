@@ -46,7 +46,8 @@ pub struct LspConfig {
     pub trust: Option<LspTrust>,
     pub max_servers: Option<usize>,
     pub multi_server: Option<bool>,
-    pub broker: Option<bool>,
+    /// The apps' language help, on unless `false`; `enabled` is the model's tool.
+    pub apps: Option<bool>,
     pub servers: Option<Vec<LspServerConfig>>,
 }
 

@@ -1,44 +1,59 @@
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+//! What a language server is told of the files: how each asker reads one, and which moved.
 
+use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use yi_lsp::model::LanguageRef;
+
+/// Invariant: ctime moves with every write, so an edit that keeps its length and puts its
+/// timestamp back is still seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FileStamp {
+    id: (u64, u64),
     len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
-    #[cfg(unix)]
-    changed_seconds: i64,
-    #[cfg(unix)]
-    changed_nanoseconds: i64,
+    modified: (i64, i64),
+    changed: (i64, i64),
 }
 
 impl FileStamp {
-    pub(super) fn matches(self, _other: &Self) -> bool {
-        #[cfg(unix)]
-        return self == *_other;
-        #[cfg(not(unix))]
-        return false;
+    pub(super) fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            id: (meta.dev(), meta.ino()),
+            len: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+/// The file's stamp, then its draft's.
+pub(super) type Stamps = [Option<FileStamp>; 2];
+
+/// How one asker reads files: a person's app reads the unsaved text where there is one, the
+/// model the file itself.
+#[derive(Debug, Clone, Default)]
+pub(super) struct View {
+    pub(super) drafts: Option<PathBuf>,
+}
+
+impl View {
+    pub(super) fn stamps(&self, abs: &Path) -> Stamps {
+        let draft = self.drafts.as_ref();
+        let draft = draft.map(|home| yi_types::draft::draft_file(home, abs));
+        [
+            FileStamp::read(abs),
+            draft.as_deref().and_then(FileStamp::read),
+        ]
     }
 
-    pub(super) fn read(path: &Path) -> std::io::Result<Self> {
-        let metadata = std::fs::metadata(path)?;
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
-            #[cfg(unix)]
-            changed_seconds: metadata.ctime(),
-            #[cfg(unix)]
-            changed_nanoseconds: metadata.ctime_nsec(),
-        })
+    pub(super) fn text(&self, abs: &Path) -> Result<String, String> {
+        let draft = self.drafts.as_ref();
+        match draft.and_then(|home| crate::draft::unsaved_text(home, abs)) {
+            Some(text) => Ok(text),
+            None => crate::draft::file_text(abs),
+        }
     }
 }
 
@@ -49,26 +64,62 @@ pub(super) fn kind(path: &str) -> String {
         .map_or_else(|| path.to_owned(), |ext| format!(".{ext} files"))
 }
 
+/// `path` by its real place when that is a file under `root`, itself already real.
 pub(super) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
-    let relative = Path::new(path);
-    if relative.is_absolute() {
-        return None;
-    }
-    // Invariant: bind_root canonicalizes the root once; only the document needs resolution per query.
-    let abs = root.join(relative).canonicalize().ok()?;
+    let abs = root.join(path).canonicalize().ok()?;
     abs.starts_with(root).then_some(abs)
-}
-
-pub(super) fn read_text(path: &Path) -> Result<String, String> {
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > 2 * 1024 * 1024 {
-        return Err("file is not UTF-8 text under 2 MiB".into());
-    }
-    std::fs::read_to_string(path).map_err(|error| error.to_string())
 }
 
 pub(super) fn rel_of(root: &Path, abs: &Path) -> Option<String> {
     abs.strip_prefix(root)
         .ok()
         .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Files one look at a project reads the stamps of; a larger project is watched in part.
+pub(super) const WATCHED: usize = 20_000;
+/// The files that say what a project is, whatever language it is in.
+const PROJECT_FILES: [&str; 12] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "go.mod",
+    "go.sum",
+    "go.work",
+    "package.json",
+    "tsconfig.json",
+    "jsconfig.json",
+    "pyproject.toml",
+    "ty.toml",
+    "compile_commands.json",
+    "compile_flags.txt",
+];
+
+pub(super) type Seen = BTreeMap<PathBuf, FileStamp>;
+
+/// The project's files a server of `language` reads, under the ignore rules every search has.
+pub(super) fn project(root: &Path, language: &LanguageRef) -> Seen {
+    let files = yi_tools::list_files(root, WATCHED).into_iter();
+    let read = files.filter(|path| {
+        let path = Path::new(path);
+        let extension = path.extension().and_then(|ext| ext.to_str());
+        let name = path.file_name().and_then(|name| name.to_str());
+        extension.is_some_and(|ext| language.has_extension(ext))
+            || name.is_some_and(|name| PROJECT_FILES.contains(&name))
+    });
+    read.filter_map(|path| {
+        let abs = root.join(path);
+        FileStamp::read(&abs).map(|stamp| (abs, stamp))
+    })
+    .collect()
+}
+
+/// What moved between two looks, as the protocol numbers it: 1 made, 2 changed, 3 gone.
+pub(super) fn changes(old: &Seen, now: &Seen) -> Vec<(PathBuf, u8)> {
+    let moved = now.iter().filter_map(|(path, stamp)| match old.get(path) {
+        None => Some((path.clone(), 1)),
+        Some(was) if was != stamp => Some((path.clone(), 2)),
+        Some(_) => None,
+    });
+    let gone = old.keys().filter(|path| !now.contains_key(*path));
+    moved.chain(gone.map(|path| (path.clone(), 3))).collect()
 }

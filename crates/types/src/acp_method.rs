@@ -11,8 +11,8 @@ use crate::todo::TodoList;
 
 pub mod lsp;
 pub use lsp::{
-    AcpLspParams, AcpLspPermitParams, AcpLspPermitResult, AcpLspResult, LSP_CANCEL_METHOD,
-    LSP_METHOD, LSP_PERMIT_METHOD,
+    AcpLspChanged, AcpLspParams, AcpLspPermitParams, AcpLspPermitResult, AcpLspResult,
+    LSP_CANCEL_METHOD, LSP_CHANGED, LSP_METHOD, LSP_PERMIT_METHOD, LspEdit, LspItem, LspSpan,
 };
 
 /// Params that are not an object read as all-absent, as a field lookup on them always did; the

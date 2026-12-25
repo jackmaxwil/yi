@@ -100,7 +100,7 @@ pub fn document_changes(old: &str, new: &str, kind: SyncKind) -> Value {
     if kind == SyncKind::Full {
         return json!([{"text": new}]);
     }
-    let prefix = old
+    let mut prefix = old
         .char_indices()
         .zip(new.char_indices())
         .find_map(|((old_at, old_char), (_, new_char))| (old_char != new_char).then_some(old_at))
@@ -117,6 +117,17 @@ pub fn document_changes(old: &str, new: &str, kind: SyncKind) -> Value {
         }
         old_end = old_at;
         new_end = new_at;
+    }
+    // Invariant: a change never starts or ends inside a `\r\n`, which has one position, not two.
+    let splits = |text: &str, at: usize| {
+        text.get(..at).is_some_and(|left| left.ends_with('\r'))
+            && text.get(at..).is_some_and(|right| right.starts_with('\n'))
+    };
+    if splits(old, prefix) || splits(new, prefix) {
+        prefix = prefix.saturating_sub(1);
+    }
+    if splits(old, old_end) || splits(new, new_end) {
+        (old_end, new_end) = (old_end.saturating_add(1), new_end.saturating_add(1));
     }
     let start = position_at(old, prefix);
     let end = position_at(old, old_end);
@@ -250,14 +261,22 @@ pub fn uri_of(path: &Path) -> String {
     uri
 }
 
-/// The path a `file://` uri names; none for another scheme or an escape that is not UTF-8.
+/// The path a `file://` uri names on this machine; none for another scheme or host, or an escape
+/// that is not two hex digits of UTF-8.
 pub fn path_of(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
     let mut bytes = Vec::with_capacity(rest.len());
     let mut it = rest.bytes();
     while let Some(byte) = it.next() {
         if byte == b'%' {
             let hex = [it.next()?, it.next()?];
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
             let hex = std::str::from_utf8(&hex).ok()?;
             bytes.push(u8::from_str_radix(hex, 16).ok()?);
         } else {

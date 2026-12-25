@@ -70,6 +70,8 @@ pub enum AcpYiUpdate<'a> {
     WorkerReplaced(AcpWorkerReplaced),
     #[serde(rename = "_yi/draft_changed")]
     DraftChanged(crate::draft::AcpDraftChanged),
+    #[serde(rename = "_yi/lsp_changed")]
+    LspChanged(crate::acp_method::AcpLspChanged),
     #[serde(untagged)]
     Other(Unknown<AcpYiUpdateTag>),
 }
@@ -100,6 +102,7 @@ impl UnknownTag for AcpYiUpdateTag {
         "_yi/prompt_dropped",
         "_yi/worker_replaced",
         "_yi/draft_changed",
+        "_yi/lsp_changed",
     ];
 }
 
@@ -128,6 +131,7 @@ impl AcpYiUpdate<'_> {
             Self::PromptDropped(body) => ("_yi/prompt_dropped", encode(body)),
             Self::WorkerReplaced(body) => ("_yi/worker_replaced", encode(body)),
             Self::DraftChanged(body) => (crate::draft::DRAFT_CHANGED, encode(body)),
+            Self::LspChanged(body) => (crate::acp_method::LSP_CHANGED, encode(body)),
             Self::Other(raw) => {
                 let kind = raw
                     .fields()

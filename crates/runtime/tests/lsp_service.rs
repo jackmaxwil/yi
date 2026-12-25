@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yi_lsp::model::{CustomLanguage, Language, LanguageRef, Spot, TrustProfile};
 use yi_runtime::lsp_semantic::LspSemanticProvider;
-use yi_runtime::lsp_service::{LspService, Operation};
+use yi_runtime::lsp_service::{Admission, LspService, Operation};
 use yi_tools::{SemanticProvider, ToolContext};
 
 const FAKE: &str = concat!(
@@ -142,6 +142,8 @@ const RENAME: &[Language] = &[Language {
     options: |_| Value::Null,
 }];
 
+const IDLE: Duration = Duration::from_secs(600);
+
 fn root(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     let root = std::env::temp_dir().join(format!("yi-lsp-service-{name}-{}", std::process::id()));
     std::fs::create_dir_all(root.join("src"))?;
@@ -190,7 +192,7 @@ fn spot() -> Spot {
 fn hover_definition_references_and_diagnostics_use_the_shared_protocol()
 -> Result<(), Box<dyn Error>> {
     let root = root("answers")?;
-    let mut service = LspService::with_languages(LANGUAGES);
+    let service = LspService::with_languages(LANGUAGES);
     let spot = spot();
     let hover = service.execute(Operation::Hover, &spot, &root)?;
     assert_eq!(
@@ -217,9 +219,9 @@ fn hover_definition_references_and_diagnostics_use_the_shared_protocol()
 #[test]
 fn code_actions_and_renames_are_checked_unapplied_proposals() -> Result<(), Box<dyn Error>> {
     let root = root("proposals")?;
-    let mut action_service = LspService::with_languages(LANGUAGES);
+    let action_service = LspService::with_languages(LANGUAGES);
     let actions = action_service.execute(Operation::CodeActions, &spot(), &root)?;
-    let mut service = LspService::with_languages(RENAME);
+    let service = LspService::with_languages(RENAME);
     let actions = actions.as_array().ok_or("code actions are not an array")?;
     assert_eq!(actions.len(), 2);
     assert_eq!(actions[0]["applied"], false);
@@ -246,7 +248,7 @@ fn code_actions_and_renames_are_checked_unapplied_proposals() -> Result<(), Box<
 fn dynamic_registration_and_pull_diagnostics_keep_their_own_state() -> Result<(), Box<dyn Error>> {
     let root = root("dynamic")?;
     std::fs::write(root.join("src/other.rs"), "fn other() {}\n")?;
-    let mut service = LspService::with_languages(DYNAMIC);
+    let service = LspService::with_languages(DYNAMIC);
     let spot = spot();
     service.execute(Operation::Hover, &spot, &root)?;
     let definition = service.execute(Operation::Definition, &spot, &root)?;
@@ -302,7 +304,7 @@ fn dynamic_registration_and_pull_diagnostics_keep_their_own_state() -> Result<()
 #[test]
 fn diagnostics_that_arrive_before_the_wait_use_the_current_version() -> Result<(), Box<dyn Error>> {
     let root = root("early-diagnostics")?;
-    let mut service = LspService::with_languages(EARLY);
+    let service = LspService::with_languages(EARLY);
     let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
     assert_eq!(
         diagnostics.pointer("/0/message").and_then(Value::as_str),
@@ -326,8 +328,7 @@ fn a_custom_server_definition_starts_the_owned_language_ref() -> Result<(), Box<
         }]),
         ..yi_types::config::LspConfig::default()
     };
-    let mut service =
-        LspService::with_language_refs(yi_lsp::config::language_refs(Some(&configured))?);
+    let service = LspService::with_language_refs(yi_lsp::config::language_refs(Some(&configured))?);
     let hover = service.execute(Operation::Hover, &spot(), &root)?;
     assert_eq!(
         hover.pointer("/contents/value").and_then(Value::as_str),
@@ -355,18 +356,17 @@ fn multi_server_returns_one_attributed_result_per_provider() -> Result<(), Box<d
             convenient_options: None,
         }))
     };
-    let mut service = LspService::with_language_refs(vec![custom("fake-a"), custom("fake-b")]);
-    service.set_multi_server(true, &root, 2);
+    let service = LspService::with_language_refs(vec![custom("fake-a"), custom("fake-b")]).limited(
+        Admission::local(2),
+        IDLE,
+        true,
+    );
     let result = service.execute(Operation::Hover, &spot(), &root)?;
     let rows = result.as_array().ok_or("multi result is not an array")?;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["server"], "fake-a");
     assert_eq!(rows[1]["server"], "fake-b");
     assert!(rows.iter().all(|row| row["result"].is_object()), "{rows:?}");
-    assert!(!service.provenance(&spot().path).contains("root=unbound"));
-    let pid = service.process_id();
-    service.set_multi_server(true, &root, 2);
-    assert_eq!(service.process_id(), pid, "warm providers were replaced");
     Ok(())
 }
 
@@ -408,74 +408,42 @@ fn duplicate_custom_server_names_are_refused_before_launch() {
     assert!(error.contains("duplicates a built-in"), "{error}");
 }
 
+/// What the quiescent server says first, and that the file was opened for it once and never again.
+fn said_first(languages: &'static [Language], name: &str) -> Result<[String; 2], Box<dyn Error>> {
+    let root = root(name)?;
+    let service = LspService::with_languages(languages);
+    let said = |operation, at| {
+        let answer = service.execute(operation, &spot(), &root)?;
+        let said = answer.pointer(at).and_then(Value::as_str);
+        Ok::<_, Box<dyn Error>>(said.unwrap_or_default().to_owned())
+    };
+    let hover = said(Operation::Hover, "/contents/value")?;
+    let problem = said(Operation::Diagnostics, "/0/message")?;
+    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
+    let sent = |method: &str| methods.lines().filter(|sent| *sent == method).count();
+    assert_eq!(
+        (sent("textDocument/didOpen"), sent("textDocument/didClose")),
+        (1, 0)
+    );
+    Ok([hover, problem])
+}
+
 #[test]
 fn a_valid_first_answer_skips_replay() -> Result<(), Box<dyn Error>> {
-    let root = root("quiescent-valid")?;
-    let mut service = LspService::with_languages(QUIESCENT);
-    let hover = service.execute(Operation::Hover, &spot(), &root)?;
-    assert_eq!(
-        hover.pointer("/contents/value").and_then(Value::as_str),
-        Some("early")
-    );
-    let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
-    assert_eq!(
-        diagnostics.pointer("/0/message").and_then(Value::as_str),
-        Some("early")
-    );
-    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
-    assert_eq!(
-        methods
-            .lines()
-            .filter(|method| *method == "textDocument/didOpen")
-            .count(),
-        1
-    );
-    assert_eq!(
-        methods
-            .lines()
-            .filter(|method| *method == "textDocument/didClose")
-            .count(),
-        0
-    );
+    assert_eq!(said_first(QUIESCENT, "quiescent-valid")?, ["early"; 2]);
     Ok(())
 }
 
 #[test]
-fn a_null_first_answer_replays_once() -> Result<(), Box<dyn Error>> {
-    let root = root("quiescent-null")?;
-    let mut service = LspService::with_languages(QUIESCENT_NULL);
-    let hover = service.execute(Operation::Hover, &spot(), &root)?;
-    assert_eq!(
-        hover.pointer("/contents/value").and_then(Value::as_str),
-        Some("late")
-    );
-    let diagnostics = service.execute(Operation::Diagnostics, &spot(), &root)?;
-    assert_eq!(
-        diagnostics.pointer("/0/message").and_then(Value::as_str),
-        Some("late")
-    );
-    let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
-    assert_eq!(
-        methods
-            .lines()
-            .filter(|method| *method == "textDocument/didOpen")
-            .count(),
-        2
-    );
-    assert_eq!(
-        methods
-            .lines()
-            .filter(|method| *method == "textDocument/didClose")
-            .count(),
-        1
-    );
+fn an_empty_first_answer_is_asked_again_once_the_project_is_read() -> Result<(), Box<dyn Error>> {
+    assert_eq!(said_first(QUIESCENT_NULL, "quiescent-null")?, ["late"; 2]);
     Ok(())
 }
 
 #[test]
 fn semantic_context_uses_a_unique_anchor_and_returns_lsp_coverage() -> Result<(), Box<dyn Error>> {
     let root = root("semantic")?;
-    let service = std::sync::Arc::new(std::sync::Mutex::new(LspService::with_languages(LANGUAGES)));
+    let service = LspService::with_languages(LANGUAGES);
     let provider = LspSemanticProvider::new(service);
     let context = ToolContext::new(root.clone());
     let found = provider.neighborhood(&["main".to_owned()], 0, &root, &context)?;
@@ -491,7 +459,7 @@ fn an_ambiguous_symbol_returns_candidates_without_starting_a_server() -> Result<
 {
     let root = root("ambiguous")?;
     std::fs::write(root.join("src/other.rs"), LIB)?;
-    let service = std::sync::Arc::new(std::sync::Mutex::new(LspService::with_languages(LANGUAGES)));
+    let service = LspService::with_languages(LANGUAGES);
     let provider = LspSemanticProvider::new(service);
     let context = ToolContext::new(root.clone());
     let found = provider.neighborhood(&["main".to_owned()], 0, &root, &context)?;
@@ -509,7 +477,7 @@ fn an_ambiguous_symbol_returns_candidates_without_starting_a_server() -> Result<
 #[test]
 fn a_changed_file_sends_one_incremental_utf16_edit() -> Result<(), Box<dyn Error>> {
     let root = root("incremental")?;
-    let mut service = LspService::with_languages(INCREMENTAL);
+    let service = LspService::with_languages(INCREMENTAL);
     service.execute(Operation::Hover, &spot(), &root)?;
     let source = root.join("src/lib.rs");
     let reference = root.join("src/reference");
@@ -566,7 +534,7 @@ fn a_changed_file_sends_one_incremental_utf16_edit() -> Result<(), Box<dyn Error
 fn an_unadvertised_operation_is_refused_before_it_reaches_the_server() -> Result<(), Box<dyn Error>>
 {
     let root = root("unsupported")?;
-    let mut service = LspService::with_languages(UNSUPPORTED);
+    let service = LspService::with_languages(UNSUPPORTED);
     let error = service
         .execute(Operation::Hover, &spot(), &root)
         .unwrap_err();
@@ -583,18 +551,17 @@ fn an_unadvertised_operation_is_refused_before_it_reaches_the_server() -> Result
 fn a_second_server_waits_for_the_first_permit_to_be_released() -> Result<(), Box<dyn Error>> {
     let root = root("admission")?;
     let permits = std::sync::Arc::new(std::sync::Mutex::new(yi_lsp::admission::Permits::default()));
-    let mut first = LspService::with_languages(LANGUAGES);
-    first.share_permits_for_test(std::sync::Arc::clone(&permits), 1);
-    let mut second = LspService::with_languages(LANGUAGES);
-    second.share_permits_for_test(permits, 1);
+    let one = Admission::counted(permits, 1);
+    let first = LspService::with_languages(LANGUAGES).limited(one.clone(), IDLE, false);
+    let second = LspService::with_languages(LANGUAGES).limited(one, IDLE, false);
     first.execute(Operation::Hover, &spot(), &root)?;
     let refused = second
         .execute(Operation::Hover, &spot(), &root)
         .err()
         .ok_or("a second server started over the permit limit")?;
     assert!(refused.contains("limit"), "{refused}");
-    assert!(refused.contains("250 ms"), "{refused}");
-    drop(first);
+    assert!(refused.contains("lsp.maxServers"), "{refused}");
+    first.stop();
     second.execute(Operation::Hover, &spot(), &root)?;
     Ok(())
 }
@@ -632,10 +599,10 @@ fn a_daemon_permit_is_acquired_and_released_over_the_socket() -> Result<(), Box<
         }
         Ok(())
     });
-    let mut service = LspService::with_languages(LANGUAGES);
-    service.set_daemon_permits_for_test(socket, 1);
+    let service = LspService::with_languages(LANGUAGES);
+    let service = service.limited(Admission::daemon(socket, 1), IDLE, false);
     service.execute(Operation::Hover, &spot(), &root)?;
-    drop(service);
+    service.stop();
     let finished = daemon.join().map_err(|_| "permit daemon panicked")?;
     finished.map_err(|error| error.to_string())?;
     let actions: Vec<String> = heard.into_iter().collect();
@@ -644,10 +611,11 @@ fn a_daemon_permit_is_acquired_and_released_over_the_socket() -> Result<(), Box<
 }
 
 #[test]
-fn switching_roots_stops_the_old_server() -> Result<(), Box<dyn Error>> {
+fn a_folder_past_the_limit_ends_the_server_idle_longest() -> Result<(), Box<dyn Error>> {
     let first = root("first")?;
     let second = root("second")?;
-    let mut service = LspService::with_languages(LANGUAGES);
+    let service = LspService::with_languages(LANGUAGES);
+    let service = service.limited(Admission::local(1), IDLE, false);
     let spot = spot();
     service.execute(Operation::Hover, &spot, &first)?;
     let old = pid(&first)?;
@@ -659,7 +627,7 @@ fn switching_roots_stops_the_old_server() -> Result<(), Box<dyn Error>> {
 #[test]
 fn dropping_the_service_stops_its_server() -> Result<(), Box<dyn Error>> {
     let root = root("drop")?;
-    let mut service = LspService::with_languages(LANGUAGES);
+    let service = LspService::with_languages(LANGUAGES);
     let spot = spot();
     service.execute(Operation::Hover, &spot, &root)?;
     let old = pid(&root)?;
@@ -671,7 +639,7 @@ fn dropping_the_service_stops_its_server() -> Result<(), Box<dyn Error>> {
 #[test]
 fn an_unserved_file_gets_a_plain_error() -> Result<(), Box<dyn Error>> {
     let root = root("unserved")?;
-    let mut service = LspService::with_languages(LANGUAGES);
+    let service = LspService::with_languages(LANGUAGES);
     let spot = Spot {
         path: "README.md".into(),
         line: 1,
@@ -699,10 +667,8 @@ fn trust_profiles_map_ty_to_untrusted_workspace() {
         Some(json!({"untrustedWorkspace": false}))
     );
     let go = language("gopls");
-    assert_eq!(
-        go.map(|language| (language.offline)(TrustProfile::Restricted)),
-        Some(&[("GOPROXY", "off")][..])
-    );
+    let offline = go.map(|language| (language.offline)(TrustProfile::Restricted));
+    assert!(offline.is_some_and(|set| set.contains(&("GOPROXY", "off"))));
     assert_eq!(
         go.map(|language| (language.offline)(TrustProfile::Convenient)),
         Some(&[][..])

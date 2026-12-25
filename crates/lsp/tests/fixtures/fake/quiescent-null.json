@@ -22,26 +22,19 @@
           "params": {
             "uri": "$ROOT/src/lib.rs",
             "version": 1,
-            "diagnostics": [{"message": "early"}]
-          }
-        }
-      ]
-    },
-    {
-      "notify": [
-        {
-          "jsonrpc": "2.0",
-          "method": "textDocument/publishDiagnostics",
-          "params": {
-            "uri": "$ROOT/src/lib.rs",
-            "version": 2,
-            "diagnostics": [{"message": "late"}]
+            "diagnostics": [
+              {
+                "message": "early"
+              }
+            ]
           }
         }
       ]
     }
   ],
-  "textDocument/didClose": [{}],
+  "textDocument/didClose": [
+    {}
+  ],
   "textDocument/hover": [
     {
       "result": null,
@@ -49,12 +42,32 @@
         {
           "jsonrpc": "2.0",
           "method": "experimental/serverStatus",
-          "params": {"quiescent": true}
+          "params": {
+            "quiescent": true
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "textDocument/publishDiagnostics",
+          "params": {
+            "uri": "$ROOT/src/lib.rs",
+            "version": 1,
+            "diagnostics": [
+              {
+                "message": "late"
+              }
+            ]
+          }
         }
       ]
     },
     {
-      "result": {"contents": {"kind": "markdown", "value": "late"}}
+      "result": {
+        "contents": {
+          "kind": "markdown",
+          "value": "late"
+        }
+      }
     }
   ]
 }

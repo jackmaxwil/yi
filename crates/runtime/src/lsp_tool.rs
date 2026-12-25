@@ -1,16 +1,15 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 use yi_lsp::model::Spot;
 use yi_lsp::protocol;
-use yi_tools::{Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
+use yi_tools::{CancelFlag, Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
+use yi_types::acp_method::AcpLspResult;
 
-use crate::lsp_service::{LspCancellation, LspService, Operation};
+use crate::lsp_service::{Answer, LspService, Operation, Query, proposed};
 
 const PAGE_BYTES: usize = 16 * 1024;
-
-type SavedViews = fn(&Path) -> Result<Value, String>;
 
 struct Page {
     id: u64,
@@ -28,36 +27,20 @@ struct Retained {
 }
 
 pub struct LspTool {
-    service: Arc<Mutex<LspService>>,
-    cancel: LspCancellation,
+    service: LspService,
     retained: Mutex<Retained>,
-    saved_views: Option<SavedViews>,
-    enabled: bool,
 }
 
 impl LspTool {
-    pub fn new(enabled: bool, service: Arc<Mutex<LspService>>) -> Self {
-        let cancel = match service.lock() {
-            Ok(service) => service.cancellation(),
-            Err(poisoned) => poisoned.into_inner().cancellation(),
-        };
+    pub fn new(service: LspService) -> Self {
         Self {
             service,
-            cancel,
             retained: Mutex::new(Retained::default()),
-            saved_views: None,
-            enabled,
         }
     }
 
-    pub fn with_broker(enabled: bool, service: Arc<Mutex<LspService>>) -> Self {
-        let mut tool = Self::new(enabled, service);
-        tool.saved_views = Some(crate::lsp_broker::saved_views);
-        tool
-    }
-
-    pub fn cancel(&self) {
-        self.cancel.cancel();
+    pub fn service(&self) -> &LspService {
+        &self.service
     }
 
     fn present(
@@ -66,10 +49,15 @@ impl LspTool {
         root: PathBuf,
         deny_read: &[PathBuf],
         provenance: String,
-        value: Value,
+        mut value: Value,
     ) -> Result<ToolOutput, String> {
-        authorize_locations(&value, &root, deny_read)?;
-        let body = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
+        let hidden = authorize_locations(&mut value, &root, deny_read);
+        let mut body = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
+        if hidden > 0 {
+            body.push_str(&format!(
+                "\n[… {hidden} place(s) hidden by the read policy]"
+            ));
+        }
         let mut retained = self
             .retained
             .lock()
@@ -94,15 +82,52 @@ impl LspTool {
         render(page, 0)
     }
 
+    /// The model's view of an answer an app was given.
+    pub fn present_answer(&self, query: &Query, answer: &Answer) -> Result<ToolOutput, String> {
+        let value = proposed(query, answer).map_err(|why| why.to_string())?;
+        let root = query
+            .root
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        let provenance = answer.provenance.clone();
+        self.present(query.operation, root, &query.deny, provenance, value)
+    }
+
+    /// The page as `_yi/lsp` carries it beside its items.
+    pub fn page_into(&self, output: &ToolOutput, result: &mut AcpLspResult) {
+        for block in &output.result.content {
+            if let yi_types::message::Content::Text { text, .. } = block {
+                result.text.push_str(text);
+            }
+        }
+        let details = &output.result.details;
+        let word = |name: &str| {
+            details
+                .get(name)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let number = |name: &str| details.get(name).and_then(Value::as_u64);
+        result.operation = word("operation").to_owned();
+        result.provenance = word("provenance").to_owned();
+        result.freshness = word("freshness").to_owned();
+        result.page = number("page");
+        result.offset = number("offset");
+        result.next_offset = number("nextOffset");
+        result.returned_bytes = number("returnedBytes");
+        result.total_bytes = number("totalBytes");
+        if result.state.is_empty() {
+            result.state = "ready".to_owned();
+        }
+    }
+
     pub fn query(
         &self,
         input: &Map<String, Value>,
         cwd: &Path,
         deny_read: &[PathBuf],
+        halt: Option<CancelFlag>,
     ) -> Result<ToolOutput, String> {
-        if !self.enabled {
-            return Err("LSP is not enabled for this session".into());
-        }
         if input.get("operation").and_then(Value::as_str) == Some("continue") {
             let (id, offset) = continuation_of(input)?;
             return self.continue_page(id, offset, cwd, deny_read);
@@ -110,24 +135,17 @@ impl LspTool {
         let operation = operation_of(input)?;
         let spot = spot_of(input, operation)?;
         let root = cwd.canonicalize().map_err(|error| error.to_string())?;
-        if operation != Operation::Servers {
-            authorize_file(&root, &spot.path, deny_read)?;
-        }
-        if operation == Operation::Servers
-            && let Some(saved_views) = self.saved_views
-        {
-            let provenance = format!("server=broker root={}", root.display());
-            let views = saved_views(&root)?;
-            return self.present(operation, root, deny_read, provenance, views);
-        }
-        let mut service = self
-            .service
-            .lock()
-            .map_err(|_| "language service lock failed".to_owned())?;
-        let new_name = input.get("newName").and_then(Value::as_str);
-        let value = service.execute_named(operation, &spot, &root, new_name)?;
-        let provenance = service.provenance(&spot.path);
-        drop(service);
+        let query = Query {
+            text: input
+                .get("newName")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            deny: deny_read.to_vec(),
+            halt,
+            ..Query::new(operation, &spot, &root)
+        };
+        let answered = self.service.for_model(&query);
+        let (value, provenance) = answered.map_err(|why| why.to_string())?;
         self.present(operation, root, deny_read, provenance, value)
     }
 
@@ -197,7 +215,8 @@ impl Tool for LspTool {
     }
 
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
-        match self.query(&input, &context.cwd, &context.deny_read) {
+        let halt = Some(context.cancelled.clone());
+        match self.query(&input, &context.cwd, &context.deny_read, halt) {
             Ok(output) => output,
             Err(why) => error_output(why),
         }
@@ -256,19 +275,12 @@ fn render(page: &Page, offset: usize) -> Result<ToolOutput, String> {
 }
 
 fn operation_of(input: &Map<String, Value>) -> Result<Operation, String> {
-    match input.get("operation").and_then(Value::as_str) {
-        Some("hover") => Ok(Operation::Hover),
-        Some("definition") => Ok(Operation::Definition),
-        Some("references") => Ok(Operation::References),
-        Some("diagnostics") => Ok(Operation::Diagnostics),
-        Some("codeActions") => Ok(Operation::CodeActions),
-        Some("rename") => Ok(Operation::Rename),
-        Some("servers") => Ok(Operation::Servers),
-        Some(other) => Err(format!("unsupported LSP operation: {other}")),
-        None => Err(
-            "operation is required: hover, definition, references, diagnostics, codeActions, rename, servers or continue".into(),
-        ),
-    }
+    let name = input.get("operation").and_then(Value::as_str).ok_or(
+        "operation is required: hover, definition, references, diagnostics, codeActions, rename, servers or continue",
+    )?;
+    Operation::named(name)
+        .filter(|operation| operation.for_model())
+        .ok_or_else(|| format!("unsupported LSP operation: {name}"))
 }
 
 fn spot_of(input: &Map<String, Value>, operation: Operation) -> Result<Spot, String> {
@@ -321,58 +333,47 @@ fn continuation_of(input: &Map<String, Value>) -> Result<(u64, usize), String> {
     Ok((id, offset))
 }
 
-fn authorize_file(root: &Path, path: &str, deny_read: &[PathBuf]) -> Result<PathBuf, String> {
-    let relative = Path::new(path);
-    if relative.is_absolute() {
-        return Err(format!("{path} is not a file in the working folder"));
-    }
-    let abs = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|error| format!("{path}: {error}"))?;
-    authorize_path(root, &abs, deny_read)?;
-    Ok(abs)
-}
-
-fn authorize_path(root: &Path, path: &Path, deny_read: &[PathBuf]) -> Result<(), String> {
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if !canonical.starts_with(root) || yi_tools::walled(deny_read, &canonical) {
-        return Err(format!(
-            "language-server result is outside the authorized read scope: {}",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-pub fn authorize_locations(
-    value: &Value,
-    root: &Path,
-    deny_read: &[PathBuf],
-) -> Result<(), String> {
+/// Takes out of `value` every place the read policy walls off, and says how many; one outside
+/// the folder is marked so, since it can be read and not edited.
+pub fn authorize_locations(value: &mut Value, root: &Path, deny_read: &[PathBuf]) -> usize {
+    let place = |value: &Value| {
+        let uri = ["targetUri", "uri"]
+            .iter()
+            .find_map(|key| value.get(*key))?;
+        let path = protocol::path_of(uri.as_str()?)?;
+        Some(path.canonicalize().unwrap_or(path))
+    };
+    let walled =
+        |value: &Value| place(value).is_some_and(|path| yi_tools::walled(deny_read, &path));
     match value {
         Value::Array(items) => {
-            for item in items {
-                authorize_locations(item, root, deny_read)?;
-            }
+            let before = items.len();
+            items.retain(|item| !walled(item));
+            let hidden = before.saturating_sub(items.len());
+            let within = items.iter_mut();
+            within.fold(hidden, |hidden, item| {
+                hidden.saturating_add(authorize_locations(item, root, deny_read))
+            })
         }
-        Value::Object(map) => {
-            for (key, value) in map {
-                if let Some(path) = protocol::path_of(key) {
-                    authorize_path(root, &path, deny_read)?;
-                }
-                if matches!(key.as_str(), "uri" | "targetUri" | "rootUri")
-                    && let Some(uri) = value.as_str()
-                    && let Some(path) = protocol::path_of(uri)
-                {
-                    authorize_path(root, &path, deny_read)?;
-                }
-                authorize_locations(value, root, deny_read)?;
-            }
+        Value::Object(_) if walled(value) => {
+            *value = Value::Null;
+            1
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        Value::Object(_) => {
+            let outside = place(value).is_some_and(|path| !path.starts_with(root));
+            let Some(map) = value.as_object_mut() else {
+                return 0;
+            };
+            let hidden = map.values_mut().fold(0_usize, |hidden, item| {
+                hidden.saturating_add(authorize_locations(item, root, deny_read))
+            });
+            if outside {
+                map.insert("outside".to_owned(), Value::Bool(true));
+            }
+            hidden
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => 0,
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -430,45 +431,24 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_input_file_is_not_read() -> Result<(), Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!("yi-lsp-tool-denied-{}", std::process::id()));
-        let secret = root.join("secret");
-        std::fs::create_dir_all(&secret)?;
-        std::fs::write(secret.join("lib.rs"), "fn secret() {}\n")?;
-        let error = authorize_file(
-            &root.canonicalize()?,
-            "secret/lib.rs",
-            &[secret.canonicalize()?],
-        )
-        .err()
-        .ok_or("a denied input file passed authorization")?;
-        assert!(
-            error.contains("outside the authorized read scope"),
-            "{error}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_location_outside_the_worktree_is_not_returned() -> Result<(), Box<dyn Error>> {
-        let root = std::env::temp_dir().join(format!("yi-lsp-tool-auth-{}", std::process::id()));
-        let outside =
-            std::env::temp_dir().join(format!("yi-lsp-tool-outside-{}", std::process::id()));
+    fn a_walled_place_is_taken_out_and_counted_and_one_outside_is_marked()
+    -> Result<(), Box<dyn Error>> {
+        let base = std::env::temp_dir().join(format!("yi-lsp-tool-auth-{}", std::process::id()));
+        let (root, secret) = (base.join("project"), base.join("secret"));
         std::fs::create_dir_all(&root)?;
-        std::fs::create_dir_all(&outside)?;
-        let value = json!([{"targetUri": protocol::uri_of(&outside.join("secret.rs"))}]);
-        let error = authorize_locations(&value, &root.canonicalize()?, &[]).unwrap_err();
-        assert!(
-            error.contains("outside the authorized read scope"),
-            "{error}"
-        );
-        let uri = protocol::uri_of(&outside.join("secret.rs"));
-        let edit = json!({"changes": {uri: []}});
-        let error = authorize_locations(&edit, &root.canonicalize()?, &[]).unwrap_err();
-        assert!(
-            error.contains("outside the authorized read scope"),
-            "{error}"
-        );
+        std::fs::create_dir_all(&secret)?;
+        let (root, secret) = (root.canonicalize()?, secret.canonicalize()?);
+        let at = |path: PathBuf| json!({"targetUri": protocol::uri_of(&path)});
+        let (own, core) = (root.join("lib.rs"), base.canonicalize()?.join("core.rs"));
+        let mut value = json!([at(own.clone()), at(secret.join("key.rs")), at(core.clone())]);
+        let hidden = authorize_locations(&mut value, &root, std::slice::from_ref(&secret));
+        assert_eq!(hidden, 1);
+        let mut outside = at(core);
+        outside["outside"] = json!(true);
+        assert_eq!(value, json!([at(own), outside]));
+        let mut one = at(secret.join("key.rs"));
+        assert_eq!(authorize_locations(&mut one, &root, &[secret]), 1);
+        assert_eq!(one, Value::Null);
         Ok(())
     }
 }

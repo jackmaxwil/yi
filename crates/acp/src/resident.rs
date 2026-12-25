@@ -171,7 +171,7 @@ impl AcpState {
 
     pub(crate) fn drop_session(&mut self, session_id: &str) {
         if let Some(handle) = self.sessions.remove(session_id) {
-            crate::method::lsp::cancel(&handle.session);
+            crate::method::lsp::forget(session_id);
             // Incident: the turn and its queued follow-ups ran on after a close told the client
             // they were cancelled.
             handle.session.stop();

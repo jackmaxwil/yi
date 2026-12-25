@@ -206,6 +206,12 @@ fn tool_defs() -> Result<Vec<ToolDef>, Box<dyn Error>> {
         .clone()?)
 }
 
+/// The tool a session has once its settings turn it on.
+fn lsp_tool() -> yi_runtime::lsp_tool::LspTool {
+    let home = std::path::Path::new("");
+    yi_runtime::lsp_tool::LspTool::new(yi_runtime::lsp_service::LspService::configured(None, home))
+}
+
 /// One lock line per key the model reads: each registered tool's description
 /// and schema, each kernel extra a hint can name, and the identity fragment
 /// that says what each tool is for. check_request_budget.py hashes the texts.
@@ -216,10 +222,13 @@ fn surface_lines() -> Result<Vec<String>, Box<dyn Error>> {
         let text = format!("{}\n{schema}", def.description);
         lines.push(json!({"key": format!("tool:{}", def.name), "text": text}).to_string());
     }
-    // No default session carries `show`: its text is locked here and priced in no prefix.
+    // No default session carries these: their texts are locked here and priced in no prefix.
     let show = yi_runtime::show_tool(std::sync::Arc::new(|_| None));
-    let text = format!("{}\n{}", show.description(), show.schema());
-    lines.push(json!({"key": "tool:show", "text": text}).to_string());
+    let lsp: std::sync::Arc<dyn yi_tools::Tool> = std::sync::Arc::new(lsp_tool());
+    for tool in [show, lsp] {
+        let text = format!("{}\n{}", tool.description(), tool.schema());
+        lines.push(json!({"key": format!("tool:{}", tool.name()), "text": text}).to_string());
+    }
     for arg in yi_kernel::bootstrap::DEFAULT_RLM_EXTRA_UV_ARGS {
         let package = arg.split(['<', '>', '=', '!', ' ']).next().unwrap_or(arg);
         lines.push(json!({"key": format!("extra:{package}"), "text": package}).to_string());
@@ -1416,6 +1425,7 @@ fn every_model_tool_and_plugin_is_covered_by_a_skill_or_pending() -> Result<(), 
     }
     let major: std::collections::BTreeSet<String> = (tool_defs()?.iter())
         .map(|def| format!("tool:{}", def.name))
+        .chain([format!("tool:{}", yi_tools::Tool::name(&lsp_tool()))])
         .chain(
             yi_tools::plugin::PLUGINS
                 .iter()
