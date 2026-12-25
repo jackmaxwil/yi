@@ -24,7 +24,9 @@ fn writes(args: &[&str]) -> bool {
     let verb = loop {
         match rest.next() {
             None => return false,
-            Some("-c" | "-C") => drop(rest.next()),
+            Some("-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
+                let _its_value = rest.next();
+            }
             Some(word) if word.starts_with('-') => {}
             Some(verb) => break verb,
         }
@@ -239,6 +241,14 @@ impl Pool {
         after((self.home(), self.repo()), &args, deadline, gone).map(drop)
     }
 
+    /// Deletes the branch of a discarded lane, or says why it is still there.
+    pub(crate) fn drop_left(&self, name: &str) -> Option<String> {
+        let refused = self.drop_branch("-D", name, None).err()?;
+        let there = format!("refs/heads/{name}");
+        git(self.repo(), &["rev-parse", "-q", "--verify", &there]).ok()?;
+        Some(refused.to_string().trim().to_owned())
+    }
+
     /// Gives the branch checked out in `tree` another name, and what the settings say of it.
     pub(crate) fn rename_branch(&self, tree: &Path, was: &str, now: &str) -> Result<(), LaneError> {
         let named = format!("{}\n", head_of(now)).into_bytes();
@@ -282,22 +292,24 @@ impl Pool {
         });
         let Some(name) = head else { return Ok(()) };
         let there = format!("refs/remotes/origin/{name}");
-        git(self.repo(), &["rev-parse", "-q", "--verify", &there])?;
+        git(self.repo(), &["rev-parse", "-q", "--verify", &there])
+            .map_err(|_| words(&args, format!("its main branch {name} was not fetched")))?;
         let common = yi_permission::git_dirs(self.repo())
             .pop()
             .unwrap_or_default();
-        // Gone once every branch of origin is packed; and in a reftable no file is a ref.
-        if !common.join("reftable").exists() {
-            let dir = common.join("refs/remotes/origin");
-            std::fs::create_dir_all(&dir).map_err(super::super::io_error(&dir))?;
+        let head = "refs/remotes/origin/HEAD";
+        // No ref is a file there, so no Yi seals one, and git may write it.
+        if common.join("reftable").exists() {
+            let args = ["symbolic-ref", head, &there];
+            return captured(self.repo(), &args, &[], None, PLUMBING_CAP).map(drop);
         }
+        // Gone once every branch of origin is packed.
+        let dir = common.join("refs/remotes/origin");
+        std::fs::create_dir_all(&dir).map_err(super::super::io_error(&dir))?;
         let now = format!("ref: {there}\n").into_bytes();
-        rewrites(
-            self.home(),
-            self.repo(),
-            "refs/remotes/origin/HEAD",
-            |was| (was != now).then_some(now),
-        )
+        rewrites(self.home(), self.repo(), head, |was| {
+            (was != now).then_some(now)
+        })
         .map_err(|why| words(&args, why))
     }
 }
@@ -333,6 +345,9 @@ mod tests {
             by_hand(&far, &made)?;
             by_hand(&far, &["branch", "läne"])?;
             by_hand(&near, &["init", "-q", "-b", "main"])?;
+            // What a person may have chosen, which the host's git leaves alone.
+            by_hand(&near, &["config", "worktree.useRelativePaths", "true"])?;
+            by_hand(&near, &["config", "branch.autoSetupMerge", "always"])?;
             by_hand(&near, &["remote", "add", "origin", &far.to_string_lossy()])?;
             by_hand(&near, &["-c", NO_HEAD, "fetch", "-q", "origin"])?;
             by_hand(&near, &["checkout", "-q", "-b", "läne", "origin/läne"])?;
@@ -371,6 +386,19 @@ mod tests {
             &["config", "yi.x", "1"][..],
             &["config", "--local", "yi.x", "1"],
             &["config", "--unset", "branch.läne.merge"],
+            &[
+                "--git-dir",
+                ".git",
+                "--work-tree",
+                ".",
+                "config",
+                "yi.x",
+                "1",
+            ],
+            &["--namespace", "n", "-C", ".", "config", "yi.x", "1"],
+            &["--config-env", "a.b=PATH", "config", "yi.x", "1"],
+            &["--git-dir", "config", "status"],
+            &["branch", "new", "HEAD"],
             &["config", "user.name"],
             &["config", "--get", "branch.läne.merge"],
             &["config", "--local", "--list"],
@@ -557,8 +585,39 @@ mod tests {
             assert!(ours.contains(name), "{ours}");
         }
         by_hand(&site.0.join("far"), &["checkout", "-q", "-b", "unseen"])?;
-        assert!(pool.ask_head().is_err());
+        let alone = "+refs/heads/main:refs/remotes/origin/main";
+        by_hand(&near, &["config", "remote.origin.fetch", alone])?;
+        let lane = pool.claim("s-head", crate::lane::ClaimBase::Main)?;
+        let long = std::time::Duration::from_secs(30);
+        let lane = crate::lane::remote::GitLane::open(lane.path(), long).ok_or("no lane")?;
+        let rows = lane.refresh("git fetch");
+        assert!(
+            matches!(&rows[..], [row] if row.contains("unseen was not fetched")),
+            "{rows:?}"
+        );
         assert!(site.read(HEAD).ends_with("/läne\n"));
+        Ok(())
+    }
+
+    /// Dies when origin's `HEAD` stays what it was in a repository that keeps no ref as a file.
+    #[test]
+    fn origins_head_moves_in_a_reftable_too() -> TestResult {
+        let site = Site::new("reftable")?;
+        let (far, near) = (site.0.join("far"), site.0.join("tables"));
+        std::fs::create_dir_all(&near)?;
+        // Git is older than 2.45 where this is refused, and has none.
+        if by_hand(&near, &["init", "-q", "--ref-format=reftable"]).is_err() {
+            return Ok(());
+        }
+        by_hand(&near, &["remote", "add", "origin", &far.to_string_lossy()])?;
+        by_hand(&near, &["-c", NO_HEAD, "fetch", "-q", "origin"])?;
+        let pool = Pool::open(&site.0.join("home"), &near, 1)?;
+        for name in ["main", "läne"] {
+            by_hand(&far, &["checkout", "-q", name])?;
+            pool.ask_head()?;
+            let set = by_hand(&near, &["symbolic-ref", HEAD])?;
+            assert_eq!(set, format!("refs/remotes/origin/{name}\n"));
+        }
         Ok(())
     }
 }

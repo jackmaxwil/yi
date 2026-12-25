@@ -935,8 +935,8 @@ impl Lane {
         let branch = self.branch.as_str().to_owned();
         let pool = self.pool.clone();
         // Invariant: only a release warms; a discard deletes the branch a warmer would build for.
-        let wiped = self.take_slot(false)?;
-        let _ = pool.drop_branch("-D", &branch, None);
+        let mut wiped = self.take_slot(false)?;
+        wiped.stays = pool.drop_left(&branch);
         Ok(wiped)
     }
 

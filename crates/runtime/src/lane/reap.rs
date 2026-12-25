@@ -227,10 +227,12 @@ impl Uncommitted {
 
 /// What a wipe removed and what it could not reach: git never enters a submodule without being
 /// asked, so its worktree holds edits the parent's checkout and clean leave in place.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Wiped {
     lost: Uncommitted,
     kept: Uncommitted,
+    /// Why the branch of a discarded lane is still there.
+    pub(super) stays: Option<String>,
 }
 
 impl Wiped {
@@ -241,7 +243,10 @@ impl Wiped {
         } else {
             format!("; {}", self.kept.described())
         };
-        format!("{}{kept}", self.lost.discarded())
+        let stays = (self.stays.as_ref())
+            .map(|why| format!("; its branch stays: {why}"))
+            .unwrap_or_default();
+        format!("{}{kept}{stays}", self.lost.discarded())
     }
 }
 
@@ -346,10 +351,11 @@ impl Pool {
         let _ = git(&self.repo, &["worktree", "unlock", &text]);
         git(&path, &["checkout", "-q", "--detach"])?;
         match (branch, landed) {
-            (Some(branch), Handback::Deleted) => {
-                self.drop_branch("-D", branch, None)?;
-                Ok(Handback::Deleted)
-            }
+            // A branch that will not go keeps no slot: the rest of the hand-back still runs.
+            (Some(branch), Handback::Deleted) => Ok(match self.drop_left(branch) {
+                None => Handback::Deleted,
+                Some(why) => Handback::Kept(why),
+            }),
             (_, kept) => Ok(kept),
         }
     }
@@ -421,7 +427,7 @@ impl Pool {
         if lost.is_empty() {
             return Ok(Wiped {
                 lost,
-                kept: Uncommitted::default(),
+                ..Wiped::default()
             });
         }
         git(&path, &["checkout", "-q", "-f"])?;
@@ -432,6 +438,7 @@ impl Pool {
         Ok(Wiped {
             lost: lost.without(&kept),
             kept,
+            stays: None,
         })
     }
 

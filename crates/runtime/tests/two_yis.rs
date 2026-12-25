@@ -87,6 +87,10 @@ fn two_yis_on_one_repository_leave_each_others_settings_alone() -> TestResult {
     git(&repo.project, &["remote", "add", "origin", far])?;
     git(&repo.project, &["push", "-q", "origin", "main"])?;
     git(&repo.project, &["remote", "set-head", "origin", "main"])?;
+    git(
+        &repo.project,
+        &["config", "worktree.useRelativePaths", "true"],
+    )?;
     seal_both(here(&repo)?);
     let test = "two_yis_on_one_repository_leave_each_others_settings_alone";
     let mut other = another(test, "other", &repo)?;

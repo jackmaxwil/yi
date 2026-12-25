@@ -258,8 +258,12 @@ impl GitLane {
             rows.push(format!(
                 "[git: origin not refreshed, so this read what the last fetch saw: {text}]"
             ));
+        } else if let Err(error) = self.pool.ask_head() {
+            rows.push(format!(
+                "[git: origin's main branch not refreshed, so the last one known stays: {}]",
+                fenced(&error.to_string())
+            ));
         }
-        let _a_failed_one_keeps_the_old_trunk = self.pool.ask_head();
         if let Err(error) = self.sync_mirror() {
             rows.push(format!(
                 "[git: mirror not refreshed: {}]",
