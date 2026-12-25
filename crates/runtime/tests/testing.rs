@@ -523,18 +523,16 @@ fn asking_the_runner_adds_the_names_it_alone_knows() -> TestResult {
 fn stop_ends_every_process_of_the_run() -> TestResult {
     let mut desk = Desk::new(&["py"])?;
     let pids = desk.play.root.with_file_name("pids");
-    let deep = "trap '' TERM; echo $$ >> \"$PIDS\"; exec sleep 600";
+    // The shell that leaves the group is bash: dash refuses `set -m` without a terminal, mid-line.
     let script = format!(
-        r#"export PIDS='{pids}'
+        r#"export PIDS='{}' DEEP='trap "" TERM; echo $$ >> "$PIDS"; exec sleep 600'
 echo $$ >> "$PIDS"
 echo "tests/test_calc.py::test_adds PASSED [ 12%]"
 printf 'tests/test_calc.py::test_adds_wrong '
-sh -c "{deep}" &
-set -m
-sh -c "{deep}" &
+sh -c "$DEEP" &
+bash -c 'set -m; sh -c "$DEEP" & wait' &
 wait"#,
-        pids = pids.display(),
-        deep = deep.replace('$', "\\$").replace('"', "\\\"")
+        pids.display()
     );
     desk.play
         .stand_in(&desk.play.root.join("py/.venv/bin/python"), &script)?;
