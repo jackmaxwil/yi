@@ -15,8 +15,8 @@ use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing
 
 use super::push::hidden;
 use super::{
-    Found, Look, Repo, SCRATCH, Scratch, asked, both, forget, git, hold, let_run, list, lossy,
-    names, os, stamp, steady, write,
+    Found, Look, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold, let_run, list,
+    lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
 };
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
@@ -31,6 +31,8 @@ pub struct Run {
     pub(super) addresses: OnceLock<Vec<String>>,
     /// How many put-back settings this process had logged before this run's first git.
     before: usize,
+    /// Whether git itself was started for it: until then nothing can have been made or sent.
+    started: AtomicBool,
 }
 
 impl Run {
@@ -89,11 +91,16 @@ pub fn wind_down() {
     }
 }
 
+/// The repository `root` is in, though its settings were changed: it takes no program they name.
+pub(super) fn repo_of(root: &Path) -> Result<Repo, String> {
+    surely(|| Repo::of(root)).flatten()
+}
+
 /// Stops what runs in `root`'s repository, a message being drafted for it too; false when nothing
 /// does.
 pub fn stop(root: &Path) -> bool {
     let drafting = super::message::stop(root);
-    let run = Repo::of(root).ok().and_then(|repo| running_in(&repo.top));
+    let run = repo_of(root).ok().and_then(|repo| running_in(&repo.top));
     if let Some(run) = &run {
         run.stop.store(true, Ordering::SeqCst);
     }
@@ -114,7 +121,9 @@ impl Drop for Guard {
 /// Takes `root`'s repository for one commit or push; a second is refused while the first runs.
 pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
     let before = yi_tools::restored_since(0).len();
-    let top = Repo::of(root)?.top;
+    let repo = repo_of(root);
+    changed_since(root, before).map_or(Ok(()), |why| Err(nothing(&doing, &why)))?;
+    let top = repo?.top;
     let mut runs = runs();
     if let Some(run) = runs.get(&top) {
         let what = match run.doing {
@@ -129,6 +138,7 @@ pub fn begin(root: &Path, doing: Doing) -> Result<Guard, String> {
         live: Arc::default(),
         addresses: OnceLock::new(),
         before,
+        started: AtomicBool::new(false),
     });
     runs.insert(top.clone(), Arc::clone(&run));
     Ok(Guard { top, run })
@@ -151,19 +161,13 @@ pub(super) fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The folder every worktree of the repository at `top` keeps its settings in.
-pub(super) fn common(top: &Path) -> PathBuf {
-    let own = asked(top, &["rev-parse", "--git-common-dir"]);
-    real(&top.join(own.unwrap_or_default()))
-}
-
 /// How many copies the note of [`kept`] names.
 const KEPT_NAMED: usize = 3;
 
 /// Where settings of this repository that Yi put back are kept, for as long as they are: the git
 /// that found them changed may have been another folder's.
 pub(super) fn kept(repo: &Repo) -> Option<String> {
-    let own = common(&repo.top);
+    let own = common(&repo.top)?;
     let copies = std::fs::read_dir(&own).ok()?.flatten();
     let mut copies: Vec<PathBuf> = copies
         .filter(|entry| lossy(entry.file_name().as_bytes()).contains(".yi-changed-"))
@@ -196,7 +200,10 @@ pub(super) fn told(
     envs: &[(&str, &OsStr)],
     args: &[&str],
 ) -> Result<Ran, String> {
-    let mut command = let_run(|| yi_tools::person_git(top))?;
+    let mut command = let_run(top, || yi_tools::person_git(top))?;
+    // Another folder's git may have put them back, and whatever changed them may do so again.
+    changed_since(top, run.before).map_or(Ok(()), Err)?;
+    run.started.store(true, Ordering::SeqCst);
     command
         .current_dir(top)
         .args(args)
@@ -204,26 +211,47 @@ pub(super) fn told(
     let stop = Arc::clone(run);
     let cancelled: CancelFlag = Arc::new(move || stop.stop.load(Ordering::SeqCst));
     let (code, stopped) = yi_tools::run_told(command, &cancelled, &run.live)?;
+    // What a hook changed is named in the result; the gits that see to the rest go on.
+    let _the_result_names_it = yi_tools::restore_sealed();
     Ok(Ran { code, stopped })
 }
 
-/// `result`, and what of the git settings of `root`'s own folder was put back since the press.
-/// Incident: a person's own change just before it was put back, and nothing said so.
+/// The settings of `root`'s repository put back after the first `before` times, whichever folder's
+/// git found them changed.
+fn changed_since(root: &Path, before: usize) -> Option<String> {
+    own_words(root, &yi_tools::restored_since(before))
+}
+
+/// `why`, and that nothing came of what was pressed.
+fn nothing(doing: &Doing, why: &str) -> String {
+    let what = match doing {
+        Doing::Push => "pushed",
+        Doing::Commit | Doing::Other(_) => "committed",
+    };
+    format!("{why} Nothing was {what}; try again.")
+}
+
+/// `result`, and what of the git settings of `root`'s repository was put back since the press: a
+/// refusal when git was not started yet. Incident: a person's own was put back, and nothing said so.
 pub(super) fn with_put_back(root: &Path, run: &Run, mut result: CommitResult) -> CommitResult {
     // Neither a commit nor a push writes these itself, so whatever did was another process.
-    let failed = yi_tools::restore_sealed().err().map(|why| why.to_string());
-    let own = common(root);
-    // Any git of this process puts them back, a look's of another folder too.
-    let mut changed = yi_tools::restored_since(run.before);
-    changed.retain(|one| (one.path.parent()).is_some_and(|at| real(at).starts_with(&own)));
-    changed.dedup();
-    let changed = (!changed.is_empty()).then(|| {
-        format!(
-            "Git's settings here were changed, by hand or by a program: {}. Yi put back what was there before.",
-            yi_tools::put_back_words(&changed)
-        )
-    });
-    result.note = both(result.note, both(changed, failed));
+    let broken = yi_tools::restore_sealed().err();
+    let stuck = broken.filter(|broken| broken.stuck.is_some());
+    let stuck = stuck.and_then(|broken| own_reason(root, &broken));
+    let changed = changed_since(root, run.before);
+    if let Some(why) = changed
+        .as_ref()
+        .filter(|_| !run.started.load(Ordering::SeqCst))
+    {
+        return CommitResult {
+            note: stuck,
+            ..refused(nothing(&run.doing, why))
+        };
+    }
+    // The staging area's own note may have said it already.
+    let said = |why: &String| result.note.as_ref().is_some_and(|note| note.contains(why));
+    let changed = changed.filter(|why| !said(why));
+    result.note = both(result.note, both(changed, stuck));
     result
 }
 
@@ -495,7 +523,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
         return Err("Nothing is ticked.".to_owned());
     }
     let look = Look::at(root)?;
-    if let Some(busy) = look.repo.busy() {
+    if let Some(busy) = steady(|| look.repo.busy())? {
         return Err(busy);
     }
     look.repo.still_on(ask.branch.as_deref())?;
@@ -517,7 +545,8 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     ];
     let message = message.to_string_lossy();
     // A message given as a file keeps its `#` lines; the editor's place would strip them.
-    let keep = match asked(&repo.top, &["config", "--get", "commit.cleanup"]) {
+    let keep = steady(|| asked(&repo.top, &["config", "--get", "commit.cleanup"]))?;
+    let keep = match keep {
         Some(_) => &[][..],
         None => &["-c", "commit.cleanup=whitespace"],
     };
@@ -531,11 +560,13 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
         &message,
     ];
     let ran = told(&repo.top, run, &envs, &[keep, &commit].concat());
-    let sha = made(&look, ran.as_ref().ok().and_then(|ran| ran.code));
+    let code = ran.as_ref().ok().and_then(|ran| ran.code);
+    let sha = surely(|| made(&look, code));
     let lock = lock_of(repo);
     let holding = inode(&lock).is_some_and(|at| Some(at) == inode(&ours));
-    let replaced = (sha.as_ref()).and_then(|sha| unstaged(&look, &ask.pieces, sha));
-    let settled = match &sha {
+    let ours_made = sha.as_ref().ok().and_then(Option::as_ref);
+    let replaced = ours_made.and_then(|sha| unstaged(&look, &ask.pieces, sha));
+    let settled = match ours_made {
         Some(sha) if holding => settle(repo, &held.at, head, sha),
         Some(_) => Err("another program took its lock away".to_owned()),
         None => Ok(()),
@@ -549,6 +580,11 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     }
     let output = run.printed();
     let ran = ran?;
+    let sha = sha.map_err(|why| {
+        format!(
+            "Whether the commit was made could not be read, so look at the last one first. {why}"
+        )
+    })?;
     if let Some(sha) = sha {
         let behind = settled.err().map(|why| {
             let remedy = by_hand(repo, head, &sha);
@@ -561,7 +597,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
             ..CommitResult::default()
         });
     }
-    let moved = repo.head() != look.head;
+    let moved = surely(|| repo.head())? != look.head;
     let why = if ran.stopped {
         "Stopped. Nothing was committed.".to_owned()
     } else if moved {

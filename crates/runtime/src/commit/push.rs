@@ -2,11 +2,12 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use yi_types::commit::{CommitResult, PushParams, PushTo};
 
-use super::make::{Run, common, refused, told, with_put_back};
-use super::{Repo, asked, asking, steady};
+use super::make::{Run, refused, told, with_put_back};
+use super::{Repo, asked, asking, common, steady, surely};
 
 /// `text` without the name, key and query `address` holds, wherever `text` repeats them.
 pub(super) fn hidden(text: &str, address: &str) -> String {
@@ -92,6 +93,36 @@ pub(super) fn where_to(repo: &Repo, branch: &str) -> Result<Option<PushTo>, Stri
     }))
 }
 
+/// How long the git that writes what a branch follows may take: every other folder's git waits
+/// for it. Incident: with no limit, one on a disk that did not answer stopped them all.
+const FOLLOW_LIMIT: Duration = Duration::from_secs(10);
+
+/// Makes the branch `on` follow the one it was pushed to, where it follows none; or why not.
+fn follow(repo: &Repo, name: &str, on: &str) -> Result<(), String> {
+    let merge = format!("branch.{on}.merge");
+    if surely(|| asked(&repo.top, &["config", "--get", &merge]))?.is_some() {
+        return Ok(());
+    }
+    let config = common(&repo.top)
+        .ok_or("the folder is gone")?
+        .join("config");
+    // Its own git, so that the config it writes is told from one a hook wrote.
+    let upstream = format!("--set-upstream-to={name}/{on}");
+    let git = asking(&repo.top, None, &["branch", &upstream, on])?;
+    yi_tools::host_writes(&config, || {
+        let ran =
+            yi_tools::run_captured_until(git, None, None, FOLLOW_LIMIT, yi_tools::OUTPUT_CAP)?;
+        match (ran.exit_code, ran.cancelled) {
+            (Some(0), _) => Ok(()),
+            (_, true) => Err(format!(
+                "git was stopped after {} seconds",
+                FOLLOW_LIMIT.as_secs()
+            )),
+            _ => Err(ran.stderr.trim().to_owned()),
+        }
+    })
+}
+
 /// Pushes the branch to the one of its own name, never by force. To the project's main branch, or
 /// what may be it, only once `asked.confirm` names it.
 pub fn push(root: &Path, asked: &PushParams, run: &Arc<Run>) -> CommitResult {
@@ -122,18 +153,11 @@ fn pushed_or_not(root: &Path, ask: &PushParams, run: &Arc<Run>) -> Result<Commit
     let ran = told(&repo.top, run, &[], &push)?;
     let (output, there) = (run.printed(), to.name());
     if ran.code == Some(0) {
-        let merge = format!("branch.{on}.merge");
-        let follows = steady(|| asked(&repo.top, &["config", "--get", &merge]));
-        if follows == Ok(None) {
-            // Its own git, so that the config it writes is told from one a hook wrote.
-            let upstream = format!("--set-upstream-to={name}/{on}");
-            let follow = ["branch", &upstream, &on];
-            let own = common(&repo.top);
-            if let Ok(mut git) = asking(&repo.top, None, &follow) {
-                let _the_push_stands = yi_tools::host_writes(Some(&own), || git.output());
-            }
-        }
+        let unset = follow(&repo, name, &on).err();
         return Ok(CommitResult {
+            note: unset.map(|why| {
+                format!("{there} has the commits, but what {on} follows was not set; the next push tries again. ({why})")
+            }),
             pushed: Some(there),
             output,
             ..CommitResult::default()

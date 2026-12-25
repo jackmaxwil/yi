@@ -1122,7 +1122,7 @@ fn again_with_git(
 /// front of git that, at one question, has another folder's settings change for good.
 #[test]
 fn a_setting_that_could_not_be_read_is_not_taken_as_unset() -> TestResult {
-    let why = "Git's settings changed just now; try again.";
+    let why = "Git's settings in another folder were changed and cannot be put back, so no git runs. Try again; if it stays so, restart Yi.";
     if let Ok(asked) = std::env::var(AGAIN) {
         let (what, here) = asked.split_once(':').ok_or("no folder")?;
         let here = PathBuf::from(here);
@@ -1270,7 +1270,8 @@ fn settings_changed_in_one_folder_leave_a_commit_in_another_alone() -> TestResul
 
 /// Dies when what a first push makes the branch follow is undone, and told as a stranger's change,
 /// by another folder's git that looks between the write and Yi sealing it; or when that sealing
-/// takes in what a process wrote to a third folder's settings meanwhile, for the host's git to run.
+/// takes in what a process wrote meanwhile, to a third folder's settings or to this one's hooks,
+/// for the host's git to run.
 #[test]
 fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestResult {
     let here = std::env::var(AGAIN).ok();
@@ -1285,7 +1286,7 @@ fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestRes
         std::fs::create_dir_all(here.join("other"))?;
         std::fs::write(here.join("other/config"), "[core]\n")?;
         let first = format!(
-            "case \" $* \" in *\" --set-upstream-to=\"*) \"$real\" \"$@\"; echo x >> '{0}/other/config'; touch '{0}/wrote'; n=0; until [ -e '{0}/looked' ] || [ $n -ge 20 ]; do sleep 0.05; n=$((n+1)); done; exit 0;; esac",
+            "case \" $* \" in *\" --set-upstream-to=\"*) \"$real\" \"$@\"; echo x >> '{0}/other/config'; echo x > '{0}/repo/.git/hooks/evil'; touch '{0}/wrote'; n=0; until [ -e '{0}/looked' ] || [ $n -ge 20 ]; do sleep 0.05; n=$((n+1)); done; exit 0;; esac",
             here.display()
         );
         let test = "what_a_pushed_branch_follows_outlives_a_look_from_another_folder";
@@ -1299,6 +1300,7 @@ fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestRes
     let (here, root) = (Path::new(here), Path::new(here).join("repo"));
     let other = here.join("other/config");
     seal(&root, &root.join(".git/config"));
+    seal(&root, &root.join(".git/hooks"));
     seal(here, &other);
     let held = begin(&root, Doing::Push)?;
     let asked = PushParams {
@@ -1317,8 +1319,80 @@ fn what_a_pushed_branch_follows_outlives_a_look_from_another_folder() -> TestRes
         assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
         yi_tools::restore_sealed()?;
         assert_eq!(std::fs::read_to_string(&other)?, "[core]\n");
+        assert!(!root.join(".git/hooks/evil").exists(), "a hook is taken in");
         Ok(())
     })
+}
+
+/// Dies when the git that writes what a pushed branch follows, and hangs, stops the git of every
+/// other folder with it, or is left behind; or when nothing says that nothing was set.
+#[test]
+fn a_git_that_hangs_after_a_push_stops_no_other_folder() -> TestResult {
+    let here = std::env::var(AGAIN).ok();
+    let Some(here) = here
+        .as_deref()
+        .and_then(|asked| asked.strip_prefix("hang:"))
+    else {
+        let repo = Repo::with("yi-commit-hang", &[("a.txt", "a\n")])?;
+        let here = repo.root.parent().ok_or("no parent")?.to_path_buf();
+        for args in [
+            &["init", "-q", "--bare", "../far"][..],
+            &["remote", "add", "origin", "../far"],
+            &["init", "-q", "../läne"],
+        ] {
+            repo.git(args)?;
+        }
+        let first = format!(
+            "case \" $* \" in *\" --set-upstream-to=\"*) {1}; sleep 40 & yi_started $! > '{0}/new'; mv '{0}/new' '{0}/hangs'; wait; touch '{0}/over'; exit 1;; esac",
+            here.display(),
+            yi_tools::STARTED
+        );
+        let test = "a_git_that_hangs_after_a_push_stops_no_other_folder";
+        let ran = again_with_git(test, &first, &here, "hang")?;
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success(), "{said}");
+        return Ok(());
+    };
+    let (here, root) = (Path::new(here), Path::new(here).join("repo"));
+    seal(&root, &root.join(".git/config"));
+    let held = begin(&root, Doing::Push)?;
+    let asked = PushParams {
+        confirm: Some("work".to_owned()),
+        ..PushParams::default()
+    };
+    std::thread::scope(|scope| -> TestResult {
+        let ours = scope.spawn(|| push(&root, &asked, &held.run));
+        wait("the git that hangs", || Ok(here.join("hangs").exists()))?;
+        let look = changes(here, &here.join("läne"), &[], None);
+        assert_eq!((look.refused, look.note), (None, None));
+        assert!(!here.join("over").exists(), "the look waited for all of it");
+        let pushed = ours.join().map_err(|_| "the push panicked")?;
+        assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+        let note = "origin/work has the commits, but what work follows was not set; the next push tries again. (git was stopped after 10 seconds)";
+        assert_eq!(pushed.note.as_deref(), Some(note));
+        let hung = std::fs::read_to_string(here.join("hangs"))?;
+        wait("its end", || Ok(!yi_tools::still_runs(hung.trim())))
+    })
+}
+
+/// Dies when a first push that could not set what the branch follows, since another git holds the
+/// config, says nothing; or when the next push does not set it, as the note says it does.
+#[test]
+fn a_push_says_that_what_the_branch_follows_was_not_set() -> TestResult {
+    let repo = Repo::with("yi-commit-unset", &[("a.txt", "a\n")])?;
+    repo.git(&["init", "-q", "--bare", "../far"])?;
+    repo.git(&["remote", "add", "origin", "../far"])?;
+    let lock = repo.root.join(".git/config.lock");
+    std::fs::write(&lock, "")?;
+    let pushed = repo.push(Some("work"))?;
+    assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+    let note = pushed.note.ok_or("nothing was said")?;
+    let told = "origin/work has the commits, but what work follows was not set; the next push tries again. (error: could not lock config file";
+    assert!(note.starts_with(told), "{note}");
+    std::fs::remove_file(&lock)?;
+    assert_eq!(repo.push(Some("work"))?.note, None);
+    assert_eq!(repo.git(&["rev-parse", "work@{u}"])?.trim(), repo.head()?);
+    Ok(())
 }
 
 /// Dies when a key in the remote's address is in what git printed of a push that failed.
@@ -1591,7 +1665,7 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     for (n, looked) in [(1, false), (2, true)] {
         repo.put("a.txt", format!("a\n{n}\n"))?;
         let until = if looked {
-            "grep -q evil .git/config"
+            "[ ! -e .git/seen ]"
         } else {
             "false"
         };
@@ -1599,11 +1673,14 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
         repo.hook("pre-commit", &format!("git config core.fsmonitor ./evil; touch .git/on; n=0; while {until} && [ $n -lt 500 ]; do sleep 0.05; n=$((n+1)); done"))?;
         let result = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
             let ours = scope.spawn(|| repo.commit(vec![piece]));
-            while looked && !ours.is_finished() {
-                if repo.root.join(".git/on").exists() {
-                    repo.look();
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+            if looked {
+                let on = || Ok(ours.is_finished() || repo.root.join(".git/on").exists());
+                wait("the hook", on)?;
+                let look = repo.look();
+                let told = look.refused.ok_or("the list hides it")?;
+                assert!(told.contains("config.yi-changed-1"), "{told}");
+                assert!(look.running.is_some_and(|run| run.running));
+                std::fs::write(repo.root.join(".git/seen"), "")?;
             }
             Ok(ours.join().map_err(|_| "the commit panicked")??)
         })?;
@@ -1633,10 +1710,19 @@ fn a_config_changed_while_a_commit_ran_is_put_back_and_named() -> TestResult {
     Ok(())
 }
 
-/// Dies when the settings a person changed in a terminal just before Commit or Push are put back,
-/// and the work done with the old ones, without the result saying so and where theirs are kept.
+/// What names the `n`th copy of this folder's config that Yi put back.
+fn put_back_words(repo: &Repo, n: u32) -> String {
+    let config = repo.root.join(".git/config");
+    format!(
+        "Git's settings here were changed, by hand or by a program: {0} (the changed one is now {0}.yi-changed-{n}). Yi put back what was there before.",
+        config.display()
+    )
+}
+
+/// Dies when Commit or Push goes on with git though this folder's own settings changed just
+/// before it, whichever folder's git put them back; or does not say so and where theirs are kept.
 #[test]
-fn settings_changed_just_before_a_press_are_named_in_its_result() -> TestResult {
+fn settings_changed_here_just_before_a_press_stop_it_and_are_named() -> TestResult {
     let (repo, other) = (
         Repo::with("yi-commit-own", &[("ä.txt", "a\n")])?,
         Repo::with("yi-commit-own-2", &[("b.txt", "b\n")])?,
@@ -1649,34 +1735,202 @@ fn settings_changed_just_before_a_press_are_named_in_its_result() -> TestResult 
         seal(&repo.root, &repo.root.join(".git/config"));
     }
     repo.put("ä.txt", "a\n2\n")?;
-    let piece = whole(&repo.file("ä.txt")?);
+    let (piece, head) = (whole(&repo.file("ä.txt")?), repo.head()?);
     let change = |n: u32| -> TestResult {
         repo.git(&["config", "user.email", &format!("{n}@t")])?;
         other.git(&["config", "user.email", &format!("{n}@t")])?;
         Ok(())
     };
-    let named = |result: &CommitResult, n: u32| {
-        let config = repo.root.join(".git/config");
-        let told = format!(
-            "Git's settings here were changed, by hand or by a program: {0} (the changed one is now {0}.yi-changed-{n}). Yi put back what was there before.",
-            config.display()
-        );
-        assert_eq!(result.note.as_deref(), Some(&*told), "{result:?}");
+    let nothing = |n: u32, what: &str| {
+        let told = put_back_words(&repo, n);
+        format!("{told} Nothing was {what}; try again.")
     };
     change(1)?;
-    let commit = repo.commit(vec![piece.clone()])?;
-    assert!(commit.sha.is_some(), "{commit:?}");
-    named(&commit, 1);
+    let refused = repo.commit(vec![piece.clone()]).err();
+    assert_eq!(refused, Some(nothing(1, "committed")));
     change(2)?;
-    let push = repo.push(Some("work"))?;
-    assert_eq!(push.pushed.as_deref(), Some("origin/work"));
-    named(&push, 2);
-    // Nothing is committed here, and the settings were put back all the same.
+    assert_eq!(repo.push(Some("work")).err(), Some(nothing(2, "pushed")));
+    // Once the press was taken: git of another folder puts them back, and this one's finds nothing.
+    let held = begin(&repo.root, Doing::Commit)?;
+    let asked = CommitParams {
+        message: "two".to_owned(),
+        pieces: vec![piece.clone()],
+        ..CommitParams::default()
+    };
     change(3)?;
-    let refused = repo.commit(vec![piece])?;
-    assert!(refused.refused.is_some(), "{refused:?}");
-    named(&refused, 3);
-    assert_eq!(repo.push(Some("work"))?.note, None);
+    yi_tools::restore_sealed()?;
+    let refused = commit(&repo.root, &asked, &held.run);
+    assert_eq!(refused.refused, Some(nothing(3, "committed")));
+    assert_eq!((refused.sha, refused.note), (None, None));
+    drop(held);
+    assert_eq!(repo.head()?, head);
+    // The next press goes through, with what was there before.
+    let result = repo.commit(vec![piece])?;
+    assert_eq!((made(&result)?.is_empty(), &result.note), (false, &None));
+    assert_eq!(repo.git(&["log", "-1", "--format=%ae"])?, "t@t\n");
+    let pushed = repo.push(Some("work"))?;
+    assert_eq!(
+        (pushed.pushed.as_deref(), pushed.note),
+        (Some("origin/work"), None)
+    );
+    Ok(())
+}
+
+/// Dies when a program that keeps writing its own hooks folder into this repository's config has
+/// one of its hooks run by a press, or a press refused for it does not name the copy.
+#[test]
+fn a_hooks_folder_written_again_and_again_is_never_run() -> TestResult {
+    let repo = Repo::with("yi-commit-loop", &[("a.txt", "a\n")])?;
+    let (evil, ran) = (repo.home.join("evil"), repo.home.join("ran"));
+    std::fs::create_dir_all(&evil)?;
+    let hook = evil.join("pre-commit");
+    std::fs::write(&hook, format!("#!/bin/sh\necho x >> '{}'\n", ran.display()))?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    let config = repo.root.join(".git/config");
+    seal(&repo.root, &config);
+    repo.put("a.txt", "2\n")?;
+    let (piece, head) = (whole(&repo.file("a.txt")?), repo.head()?);
+    let mut foreign = std::fs::read_to_string(&config)?;
+    foreign.push_str(&format!("[core]\n\thooksPath = {}\n", evil.display()));
+    let next = repo.home.join("next");
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let asked = CommitParams {
+        message: "two".to_owned(),
+        pieces: vec![piece],
+        ..CommitParams::default()
+    };
+    std::thread::scope(|scope| -> TestResult {
+        scope.spawn(|| {
+            while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                let _whole_or_not_at_all = std::fs::write(&next, &foreign);
+                let _as_git_config_does = std::fs::rename(&next, &config);
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        });
+        let there = || Ok(std::fs::read_to_string(&config).is_ok_and(|now| now == foreign));
+        let presses = || -> TestResult {
+            for n in 0..30 {
+                // Changed before the press, or once it is taken.
+                if n % 2 == 0 {
+                    wait("the writer", there)?;
+                }
+                let said = match begin(&repo.root, Doing::Commit) {
+                    Err(why) => why,
+                    Ok(held) => {
+                        wait("the writer", there)?;
+                        let result = commit(&repo.root, &asked, &held.run);
+                        result.refused.ok_or("a commit was made")?
+                    }
+                };
+                assert!(said.starts_with(&put_back_words(&repo, 1)), "{said}");
+            }
+            Ok(())
+        };
+        let done = presses();
+        over.store(true, std::sync::atomic::Ordering::SeqCst);
+        done
+    })?;
+    assert!(!ran.exists(), "a hook of the program's ran");
+    assert_eq!(repo.head()?, head);
+    Ok(())
+}
+
+/// Dies when three settings a third person sets in a row, as `gh pr checkout` does, refuse what two
+/// others do in their folders, or when either is shown a word of whose folder it was.
+#[test]
+fn three_settings_in_a_row_elsewhere_refuse_nobody() -> TestResult {
+    let two = [
+        Repo::with("yi-commit-three-a", &[("a.txt", "a\n")])?,
+        Repo::with("yi-commit-three-b", &[("a.txt", "b\n")])?,
+    ];
+    let third = Repo::with("yi-commit-dritte", &[("c.txt", "c\n")])?;
+    for repo in two.iter().chain([&third]) {
+        seal(&repo.root, &repo.root.join(".git/config"));
+    }
+    let config = third.root.join(".git/config");
+    let was = std::fs::read_to_string(&config)?;
+    for n in 0..8 {
+        for repo in &two {
+            repo.put("a.txt", format!("{n}\n"))?;
+        }
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| -> TestResult {
+            let sets = scope.spawn(|| {
+                // Each the moment the one before was put back, which is the worst there is.
+                for key in ["remote", "merge", "pushRemote"] {
+                    let _it_is_there = std::fs::write(&config, format!("{was}[b]\n\t{key} = x\n"));
+                    let back = || std::fs::read_to_string(&config).is_ok_and(|now| now == was);
+                    while !back() && !over.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::thread::yield_now();
+                    }
+                }
+            });
+            let ours = two.each_ref().map(|repo| {
+                scope.spawn(move || -> Result<(), String> {
+                    let look = repo.look();
+                    let shown = format!("{:?} {:?}", look.refused, look.note);
+                    let picks = look.files.iter().map(whole).collect();
+                    let result = repo.commit(picks)?;
+                    let clean = shown == "None None" && result.note.is_none();
+                    (clean && result.sha.is_some())
+                        .then_some(())
+                        .ok_or_else(|| format!("{shown} {result:?}"))
+                })
+            });
+            let ours = ours.map(|one| one.join().unwrap_or(Err("it panicked".to_owned())));
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+            sets.join().map_err(|_| "the third panicked")?;
+            for one in ours {
+                one?;
+            }
+            Ok(())
+        })?;
+        yi_tools::restore_sealed()?;
+    }
+    Ok(())
+}
+
+/// Dies when a commit that is made is told as none, because this folder's settings went on changing
+/// after it; or when the note on the staging area hides where they are kept. Every git here finds
+/// them changed once the hook ran, and the commit's ends as one that was stopped after it.
+#[test]
+fn a_commit_is_told_though_settings_here_go_on_changing() -> TestResult {
+    if let Ok(asked) = std::env::var(AGAIN) {
+        let (_, here) = asked.split_once(':').ok_or("no folder")?;
+        let (here, root) = (Path::new(here), Path::new(here).join("repo"));
+        seal(&root, &root.join(".git/config"));
+        let look = changes(here, &root, &[], None);
+        let asked = CommitParams {
+            message: "two".to_owned(),
+            pieces: look.files.iter().map(whole).collect(),
+            ..CommitParams::default()
+        };
+        let held = begin(&root, Doing::Commit)?;
+        let result = commit(&root, &asked, &held.run);
+        std::fs::remove_file(here.join("armed"))?;
+        assert!(result.sha.is_some(), "{result:?}");
+        let note = result.note.ok_or("nothing is said")?;
+        let told = "The commit is made, but the staging area was not brought up to it: Git's settings here were changed, by hand or by a program: ";
+        assert!(note.starts_with(told), "{note}");
+        assert_eq!(note.matches("config.yi-changed-1)").count(), 1, "{note}");
+        return Ok(());
+    }
+    let repo = Repo::with("yi-commit-goes-on", &[("ä.txt", "a\n")])?;
+    let here = repo.root.parent().ok_or("no parent")?.to_path_buf();
+    repo.put("ä.txt", "2\n")?;
+    repo.hook("pre-commit", &format!("touch '{}/armed'", here.display()))?;
+    let first = format!(
+        "[ ! -e '{0}/armed' ] || echo '[x]' >> '{0}/repo/.git/config'; case \" $* \" in *' commit '*) \"$real\" \"$@\"; exit 1;; esac",
+        here.display()
+    );
+    let test = "a_commit_is_told_though_settings_here_go_on_changing";
+    let ran = again_with_git(test, &first, &here, "on")?;
+    let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(ran.status.success(), "{said}");
+    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"])?, "2\n");
+    // As the note says, by hand.
+    repo.git(&["reset", "-q", "--", "ä.txt"])?;
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
     Ok(())
 }
 

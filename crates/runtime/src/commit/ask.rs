@@ -1,13 +1,16 @@
 //! How the host asks git: what one git answers, what it answers up to a limit, and whether what
 //! several answered may be relied on.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
-use yi_tools::HostRefused;
+use yi_tools::{HostRefused, PutBack, SealBroken};
+
+use super::real;
 
 /// Every git reading a person's patch is asked for the same bytes, whatever their config says.
 const PLAIN: [&str; 14] = [
@@ -28,16 +31,29 @@ const PLAIN: [&str; 14] = [
 ];
 
 thread_local! {
-    /// How many questions of this thread git was not let answer.
-    static REFUSED: Cell<u64> = const { Cell::new(0) };
+    /// How many questions of this thread git was not let answer, and why the last was not.
+    static REFUSED: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
+    /// Whether [`surely`] asks now.
+    static SURELY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Incident: a git the seal refused read as "not set", and a push went to another remote.
 pub(super) fn steady<T>(read: impl FnOnce() -> T) -> Result<T, String> {
-    let before = REFUSED.get();
+    let before = REFUSED.with_borrow(|(n, _)| *n);
     let answer = read();
-    let same = REFUSED.get() == before;
-    (same.then_some(answer)).ok_or_else(|| "Git's settings changed just now; try again.".to_owned())
+    REFUSED.with_borrow(|(n, why)| match *n == before {
+        true => Ok(answer),
+        false => Err(why.clone()),
+    })
+}
+
+/// [`steady`], its gits asked for again though this repository's own settings were put back too.
+/// Invariant: only for a git that runs no program a setting names, such as `rev-parse`.
+pub(super) fn surely<T>(read: impl FnOnce() -> T) -> Result<T, String> {
+    let was = SURELY.replace(true);
+    let answer = steady(read);
+    SURELY.set(was);
+    answer
 }
 
 pub(super) fn asked(root: &Path, args: &[&str]) -> Option<String> {
@@ -46,10 +62,71 @@ pub(super) fn asked(root: &Path, args: &[&str]) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// A git of the host's, asked for again when it was refused: what had changed is put back by then,
-/// and it may have been another person's folder.
-pub(super) fn let_run(git: impl Fn() -> Result<Command, HostRefused>) -> Result<Command, String> {
-    git().or_else(|_| git()).map_err(|error| error.to_string())
+/// The folder every worktree of the repository `at` is in keeps its settings in. Read from files,
+/// since it is asked for when git is not let run.
+pub(super) fn common(at: &Path) -> Option<PathBuf> {
+    yi_permission::git_dirs(at).pop().map(|dir| real(&dir))
+}
+
+/// Whether `path` is a setting of the repository `at` is in, its worktrees' and submodules' too: in
+/// its [`common`] folder, or the `.git` file of a worktree that says where that is.
+fn is_own(at: &Path, path: &Path) -> bool {
+    let (Some(own), Some(dir)) = (common(at), path.parent()) else {
+        return false;
+    };
+    real(dir).starts_with(&own) || path.ends_with(".git") && common(dir) == Some(own)
+}
+
+/// Which of `put_back` are settings of the repository `at` is in, in a person's words. No other
+/// folder is named: it may be another person's.
+pub(super) fn own_words(at: &Path, put_back: &[PutBack]) -> Option<String> {
+    let mut named: Vec<PutBack> = Vec::new();
+    for one in put_back {
+        if !named.contains(one) && is_own(at, &one.path) {
+            named.push(one.clone());
+        }
+    }
+    (!named.is_empty()).then(|| {
+        format!(
+            "Git's settings here were changed, by hand or by a program: {}. Yi put back what was there before.",
+            yi_tools::put_back_words(&named)
+        )
+    })
+}
+
+/// What `broken` says of the repository `at` is in; none when it is all of other ones.
+pub(super) fn own_reason(at: &Path, broken: &SealBroken) -> Option<String> {
+    let stuck = (broken.stuck.as_ref()).filter(|path| is_own(at, path));
+    (stuck.map(|_| broken.to_string())).or_else(|| own_words(at, &broken.put_back))
+}
+
+/// How often a git is asked for while other folders' settings change, a little later each time.
+const TRIES: u64 = 10;
+
+/// A git of the host's for the repository `at` is in, asked for again while what the seal put back
+/// is all of others. Incident: asked for again after a change here, it ran a stranger's hook.
+pub(super) fn let_run(
+    at: &Path,
+    git: impl Fn() -> Result<Command, HostRefused>,
+) -> Result<Command, String> {
+    let mut why = String::new();
+    for n in 0..TRIES {
+        std::thread::sleep(Duration::from_millis(n));
+        let broken = match git() {
+            Err(HostRefused::Sealed(broken)) => broken,
+            ran => return ran.map_err(|error| error.to_string()),
+        };
+        let own = own_reason(at, &broken).filter(|_| !SURELY.get());
+        if let Some(own) = own {
+            return Err(own);
+        }
+        why = match (&broken.stuck, broken.put_back.is_empty()) {
+            (Some(_), _) => "Git's settings in another folder were changed and cannot be put back, so no git runs. Try again; if it stays so, restart Yi.".to_owned(),
+            (None, false) => "Git's settings changed just now; try again.".to_owned(),
+            (None, true) => return Err(broken.to_string()),
+        };
+    }
+    Err(why)
 }
 
 /// One git over `index` (the folder's own when none), `input` a file it reads; its bytes, or what
@@ -77,8 +154,12 @@ pub(super) fn asking(
     index: Option<&Path>,
     args: &[impl AsRef<OsStr>],
 ) -> Result<Command, String> {
-    let mut command = let_run(|| yi_tools::host_command("git", cwd))
-        .inspect_err(|_| REFUSED.set(REFUSED.get().saturating_add(1)))?;
+    let mut command = let_run(cwd, || yi_tools::host_command("git", cwd)).inspect_err(|why| {
+        REFUSED.with_borrow_mut(|(n, last)| {
+            *n = n.saturating_add(1);
+            last.clone_from(why);
+        });
+    })?;
     command.current_dir(cwd).args(PLAIN).args(args);
     // Some of what it says is read here, so it says it in English.
     command.env("LC_ALL", "C");
@@ -117,4 +198,79 @@ pub(super) fn git_upto(
         return Err(String::from_utf8_lossy(&said).trim().to_owned());
     }
     Ok((out, all))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// Dies when a git is not asked for as often as it is said to be while another folder's settings
+    /// change, once more than that, or again after one of this folder's own; or when any word names
+    /// the other folder.
+    #[test]
+    fn a_git_is_asked_for_again_for_others_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let here = std::env::temp_dir().join(format!("yi-commit-ask-{}", std::process::id()));
+        let _left_before = std::fs::remove_dir_all(&here);
+        let (own, other) = (here.join("meine"), here.join("fremde ü"));
+        for at in [&own, &other] {
+            std::fs::create_dir_all(at)?;
+            crate::lane::hostgit::git(at, &["init", "-q"])?;
+        }
+        let lane = here.join("läne");
+        let admin = own.join(".git/worktrees/lane");
+        std::fs::create_dir_all(&admin)?;
+        std::fs::create_dir_all(&lane)?;
+        std::fs::copy(own.join(".git/HEAD"), admin.join("HEAD"))?;
+        std::fs::write(admin.join("commondir"), "../..\n")?;
+        std::fs::write(lane.join(".git"), format!("gitdir: {}\n", admin.display()))?;
+        for at in [&own, &other, &lane] {
+            yi_tools::Sandbox::for_workspace(at, &here, None).seal_git_files();
+        }
+        let asked = Cell::new(0);
+        // `file` is changed before each of the first `times` gits.
+        let ask = |at: &Path, file: &Path, times: u64| {
+            asked.set(0);
+            let_run(at, || {
+                asked.set(asked.get() + 1);
+                if asked.get() <= times {
+                    let _the_seal_sees = std::fs::write(file, format!("{}", asked.get()));
+                }
+                yi_tools::host_command("git", at)
+            })
+            .map(drop)
+        };
+        let theirs = other.join(".git/config");
+        assert_eq!((ask(&own, &theirs, 9), asked.get()), (Ok(()), 10));
+        let changed = Err("Git's settings changed just now; try again.".to_owned());
+        assert_eq!((ask(&own, &theirs, 10), asked.get()), (changed, 10));
+        for (at, file) in [
+            (&own, own.join(".git/config")),
+            (&own, admin.join("config.worktree")),
+            (&own, lane.join(".git")),
+            (&lane, own.join(".git/hooks")),
+        ] {
+            let _it_is_a_folder = std::fs::remove_dir_all(&file);
+            let said = ask(at, &file, 1).err().ok_or("it was asked for again")?;
+            assert_eq!(asked.get(), 1);
+            assert!(said.contains(&*file.to_string_lossy()), "{said}");
+        }
+        // One of each at once: this folder's is told, the other's is not.
+        std::fs::write(&theirs, "both")?;
+        let said = ask(&own, &own.join(".git/config"), 1).err();
+        let said = said.ok_or("it was asked for again")?;
+        assert!(said.contains("meine") && !said.contains("fremde"), "{said}");
+        // Moved for good, a folder is not named either.
+        std::fs::rename(&other, here.join("moved"))?;
+        std::os::unix::fs::symlink("moved", &other)?;
+        std::fs::write(&theirs, "moved")?;
+        let said = ask(&own, &theirs, 0).err().ok_or("git ran")?;
+        assert!(
+            said.starts_with("Git's settings in another folder"),
+            "{said}"
+        );
+        std::fs::remove_dir_all(&here)?;
+        Ok(())
+    }
 }

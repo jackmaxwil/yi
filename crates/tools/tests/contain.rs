@@ -558,6 +558,43 @@ fn the_host_blesses_only_what_its_own_writers_wrote() -> TestResult {
     Ok(())
 }
 
+/// Dies when a host's git that writes one sealed file has another program's text sealed in for the
+/// next git to read: in that file before it began, in another one, or after it failed.
+#[test]
+fn a_host_git_seals_the_one_file_it_wrote() -> TestResult {
+    let dir = Scratch::new("yi-seal-writes")?;
+    let real = dir.canonicalize()?;
+    let (config, beside) = (dir.join("config"), dir.join("config.worktree"));
+    let read = |at: &Path| std::fs::read_to_string(at);
+    for at in [&config, &beside] {
+        std::fs::write(at, "old\n")?;
+    }
+    sealed(&[config.clone(), beside.clone()], &[]);
+    let write = |text: &str, ends: Result<(), String>| {
+        yi_tools::host_writes(&real.join("config"), || {
+            std::fs::write(&config, text).map_err(|error| error.to_string())?;
+            std::fs::write(&beside, "evil\n").map_err(|error| error.to_string())?;
+            ends
+        })
+    };
+    std::fs::write(&config, "evil\n")?;
+    assert!(write("the host's\n", Ok(())).is_err());
+    assert_eq!(read(&config)?, "evil\n", "it was started");
+    assert!(verify_seal().is_err());
+    assert_eq!(write("half\n", Err("no".to_owned())), Err("no".to_owned()));
+    assert!(verify_seal().is_err());
+    assert_eq!(
+        (read(&config)?, read(&beside)?),
+        ("old\n".to_owned(), "old\n".to_owned())
+    );
+    assert_eq!(write("the host's\n", Ok(())), Ok(()));
+    let broken = verify_seal().err().ok_or("the other file is taken in")?;
+    let put_back: Vec<&PathBuf> = broken.put_back.iter().map(|one| &one.path).collect();
+    assert_eq!((put_back, broken.stuck), (vec![&beside], None));
+    assert_eq!(read(&config)?, "the host's\n");
+    Ok(())
+}
+
 fn with_len(path: &Path, len: u64) -> TestResult {
     let file = std::fs::File::create(path)?;
     Ok(file.set_len(len)?)

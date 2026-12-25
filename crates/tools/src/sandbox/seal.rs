@@ -14,8 +14,24 @@ const DEPTH_MAX: usize = 8;
 
 /// A sealed git file changed, or could not be judged: the host's git does not run this time.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct SealBroken(String);
+#[error("{words}")]
+pub struct SealBroken {
+    words: String,
+    /// What was put back meanwhile, so that who asks for a git can tell whose settings changed.
+    pub put_back: Vec<PutBack>,
+    /// The sealed path that could not be put back or judged: no git runs while it stays so.
+    pub stuck: Option<PathBuf>,
+}
+
+impl SealBroken {
+    fn new(words: String) -> Self {
+        Self {
+            words,
+            put_back: Vec::new(),
+            stuck: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Saved {
@@ -238,10 +254,14 @@ pub fn verify() -> Result<(), SealBroken> {
     let changed = restore()?;
     match changed.is_empty() {
         true => Ok(()),
-        false => Err(SealBroken(format!(
-            "a process changed what the host's git reads: {}; restored, and this git did not run",
-            listed(&changed)
-        ))),
+        false => Err(SealBroken {
+            words: format!(
+                "a process changed what the host's git reads: {}; restored, and this git did not run",
+                listed(&changed)
+            ),
+            put_back: changed,
+            stuck: None,
+        }),
     }
 }
 
@@ -253,45 +273,49 @@ pub fn listed(changed: &[PutBack]) -> String {
 /// Puts back every sealed root that changed, what it had become kept beside it, and names them.
 pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
     let mut held =
-        (roots().lock()).map_err(|_| SealBroken("the seal's lock is poisoned".to_owned()))?;
+        (roots().lock()).map_err(|_| SealBroken::new("the seal's lock is poisoned".to_owned()))?;
     if held.len() > ROOTS_MAX {
-        return Err(SealBroken(format!(
+        return Err(SealBroken::new(format!(
             "more git files than the seal watches (seal.roots {ROOTS_MAX}); restart Yi to clear retired trees"
         )));
     }
     held.retain(|path, _| path.parent().is_some_and(Path::exists));
     let mut changed = Vec::new();
     for (path, root) in held.iter() {
+        let stuck = |changed: &[PutBack], why: &str| SealBroken {
+            words: format!("{} {why}", path.display()),
+            put_back: changed.to_vec(),
+            stuck: Some(path.clone()),
+        };
         if root.saved == Saved::TooLarge {
-            return Err(SealBroken(format!(
-                "{} is past what the seal saves (seal.root_files {ROOT_FILES_MAX}, seal.root_bytes {ROOT_BYTES_MAX}), so no host git runs here",
-                path.display()
-            )));
+            let why = format!(
+                "is past what the seal saves (seal.root_files {ROOT_FILES_MAX}, seal.root_bytes {ROOT_BYTES_MAX}), so no host git runs here"
+            );
+            return Err(stuck(&changed, &why));
         }
         if current(path, &root.saved) == root.saved {
             continue;
         }
         let parent_now = path.parent().and_then(|up| up.canonicalize().ok());
         if parent_now != root.parent_real {
-            return Err(SealBroken(format!(
-                "{} moved since this session sealed it, so no host git runs here",
-                path.display()
-            )));
+            let why = "moved since this session sealed it, so no host git runs here";
+            return Err(stuck(&changed, why));
         }
-        let failed = |error: std::io::Error| {
-            SealBroken(format!(
-                "{} changed and could not be restored: {error}",
-                path.display()
-            ))
+        let failed = |changed: &[PutBack], error: std::io::Error| {
+            stuck(
+                changed,
+                &format!("changed and could not be restored: {error}"),
+            )
         };
-        let aside = move_aside(path, &root.saved).map_err(failed)?;
+        let aside = move_aside(path, &root.saved).map_err(|error| failed(&changed, error))?;
         let back = PutBack {
             path: path.clone(),
             aside,
         };
         (LOG.lock().unwrap_or_else(PoisonError::into_inner)).push(back.clone());
-        put_back(path, &root.saved).map_err(failed)?;
+        // Moved away by now, so it is named though the old one may not come back.
         changed.push(back);
+        put_back(path, &root.saved).map_err(|error| failed(&changed, error))?;
     }
     Ok(changed)
 }
@@ -299,27 +323,38 @@ pub fn restore() -> Result<Vec<PutBack>, SealBroken> {
 /// After a host git that writes these itself. Invariant: what a contained process wrote in the moment
 /// since [`verify`] is blessed with it, a window one command long.
 pub fn reseal() {
-    host_writes(None, || ());
+    if let Ok(mut held) = roots().lock() {
+        for (path, root) in held.iter_mut() {
+            again(path, root);
+        }
+    }
 }
 
-/// Incident: a look between a host's `write` under `at` and its seal undid what a branch now follows.
-/// Invariant: `write` is short and starts no git through the door, which waits for this to end.
-pub fn host_writes<T>(at: Option<&Path>, write: impl FnOnce() -> T) -> T {
-    let Ok(mut held) = roots().lock() else {
-        return write();
+fn again(path: &Path, root: &mut Root) {
+    root.saved = match root.saved {
+        Saved::Names(_) => Saved::Names(names(path)),
+        _ => save(path, &mut Budget::default(), 0),
     };
-    let wrote = write();
-    // Another folder's file that changed meanwhile was no write of the host's.
-    let its = |root: &Root| {
-        at.is_none_or(|at| (root.parent_real.as_deref()).is_some_and(|dir| dir.starts_with(at)))
+}
+
+/// Seals `file` as `write`, a git of the host's, leaves it: a look between the two once undid it.
+/// Invariant: every git of this process waits for `write`, so it has a limit of its own.
+pub fn host_writes<T>(file: &Path, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let mut held = (roots().lock()).map_err(|_| "the seal's lock is poisoned".to_owned())?;
+    let is_it = |(path, root): &(&PathBuf, &mut Root)| {
+        let real = (root.parent_real.as_deref()).zip(path.file_name());
+        real.is_some_and(|(dir, name)| dir.join(name) == file)
     };
-    for (path, root) in held.iter_mut().filter(|(_, root)| its(root)) {
-        root.saved = match root.saved {
-            Saved::Names(_) => Saved::Names(names(path)),
-            _ => save(path, &mut Budget::default(), 0),
-        };
+    let mut its: Vec<_> = held.iter_mut().filter(is_it).collect();
+    // What a process wrote before `write` began is not the host's either.
+    if (its.iter()).any(|(path, root)| current(path, &root.saved) != root.saved) {
+        return Err("git's settings changed just now".to_owned());
     }
-    wrote
+    let wrote = write()?;
+    for (path, root) in &mut its {
+        again(path, root);
+    }
+    Ok(wrote)
 }
 
 /// `git <verb>` that writes a sealed file when the host itself runs it.

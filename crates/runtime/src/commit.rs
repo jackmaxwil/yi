@@ -16,9 +16,9 @@ mod make;
 mod message;
 mod push;
 
-use ask::{asked, asking, git, git_upto, let_run, steady};
+use ask::{asked, asking, common, git, git_upto, let_run, own_reason, own_words, steady, surely};
 pub use make::{Guard, Run, TOLD_EVERY, begin, commit, running, stop, wind_down};
-use make::{kept, real, running_in, sweep};
+use make::{kept, real, repo_of, running_in, sweep};
 pub use message::draft_message;
 pub use push::push;
 use push::{branch, where_to};
@@ -347,7 +347,12 @@ fn intend(top: &Path, seen: &Path, at: &Path, mut fresh: Vec<&[u8]>) -> Result<(
 }
 
 impl Look {
+    /// Incident: a `HEAD` git was not let read passed for a folder with no commit yet.
     fn at(root: &Path) -> Result<Self, String> {
+        steady(|| Self::read(root)).flatten()
+    }
+
+    fn read(root: &Path) -> Result<Self, String> {
         let repo = Repo::of(root)?;
         sweep(&repo);
         let scratch = Scratch::new(&repo.gitdir)?;
@@ -766,7 +771,8 @@ pub fn changes(home: &Path, root: &Path, writing: &[PathBuf], seen: Option<&str>
             let top = Some(look.repo.top.clone());
             (steady(|| listed(home, root, look, writing)), top)
         }
-        Err(why) => (Err(why), None),
+        // What runs here is told though the list is not.
+        Err(why) => (Err(why), repo_of(root).ok().map(|repo| repo.top)),
     };
     let mut result = result.unwrap_or_else(|why| ChangesResult {
         refused: Some(why),

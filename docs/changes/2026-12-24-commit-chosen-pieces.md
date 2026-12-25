@@ -1,13 +1,13 @@
 ---
 issue: Closes #3204
-growth: +4698 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
+growth: +4955 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, and what puts a folder right after a Yi that was killed mid-commit; weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +216
 raise: crate console +1735
-raise: crate runtime +2046
-raise: crate tools +183
+raise: crate runtime +2268
+raise: crate tools +218
 raise: crate types +518
-raise: comments +264
-raise: tests +2710
+raise: comments +289
+raise: tests +3075
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/tools/src/lib.rs
@@ -37,4 +37,5 @@ markers in, or land on another branch than the one shown, is refused in words, a
 a bare address, with the git command that does it. A branch made from another one is pushed under
 its own name, which is shown before the press. A part that takes the place of other staged text
 says so, and so does a folder whose git settings Yi put back, for as long as the changed ones are
-kept. Settings changed in one person's folder leave a commit or push in another's alone.
+kept. Settings changed in the same folder just before a press stop it, so that nobody else's hook
+runs, and the next press goes through; those changed in another person's folder leave it alone.
