@@ -776,6 +776,7 @@ impl Debugger {
             ) => {
                 self.wrong(&why);
             }
+            (Pending::Stack(thread), Err(why)) => self.no_stack(conn, thread, &why),
             (_, Err(_)) => {}
             (Pending::Breakpoints(path), Ok(reply)) => self.verified(conn, &path, &reply),
             (Pending::Threads(want), Ok(reply)) => self.threads_of(conn, want, &reply),

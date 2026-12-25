@@ -381,6 +381,73 @@ fn a_breakpoint_taken_off_lets_the_program_run_to_its_exit() -> TestResult {
     Ok(())
 }
 
+/// The recorded stop on a thread the answer to `threads` does not list, as `lldb-dap` tells of one
+/// just started; with `ended`, the debugger has no stack of it either.
+fn unlisted(ended: bool) -> Result<(DebugView, u64), Box<dyn Error>> {
+    let tape = std::fs::read_to_string(fixture("lldb-probe.jsonl"))?;
+    let mut steps = Vec::new();
+    for line in tape.lines() {
+        steps.push(serde_json::from_str::<serde_json::Value>(line)?);
+    }
+    let of = |command: &str| {
+        let mut steps = steps.iter();
+        steps.position(|step| step["dir"] == "recv" && step["msg"]["command"] == command)
+    };
+    let (listed, stack) = (
+        of("threads").ok_or("no threads")?,
+        of("stackTrace").ok_or("no stack")?,
+    );
+    steps.truncate(stack + 1);
+    let threads = &mut steps[listed]["msg"]["body"]["threads"][0];
+    let stopped = threads["id"].as_u64().ok_or("no thread")?;
+    (threads["id"], threads["name"]) = (1.into(), "main".into());
+    if ended {
+        let (mut ask, mut answer) = (steps[stack - 1].clone(), steps[stack].clone());
+        steps[stack]["msg"]["success"] = false.into();
+        steps[stack]["msg"]["message"] = "no such thread".into();
+        ask["msg"]["arguments"]["threadId"] = 1.into();
+        let seq = ask["msg"]["seq"].as_u64().ok_or("no seq")? + 1;
+        ask["msg"]["seq"] = seq.into();
+        answer["msg"]["request_seq"] = seq.into();
+        steps.extend([ask, answer]);
+    }
+    let dir = Scratch::new("yi-debug-tape")?;
+    let at = dir.join("tape.jsonl").display().to_string();
+    let steps: Vec<String> = steps.iter().map(ToString::to_string).collect();
+    std::fs::write(&at, steps.join("\n"))?;
+    let tools = {
+        let args = [fixture("adapter.py"), "replay".to_owned(), at.clone()];
+        let args = args.map(|arg| &*arg.leak());
+        leaked(Locate::Path("python3"), Box::leak(Box::new(args)))
+    };
+    let rig = Rig::new(tools)?;
+    rig.mark("probe.c", C_LINE)?;
+    rig.launch("probe", &[])?;
+    let view = rig.until("the stack", |view| !view.state.frames.is_empty())?;
+    Ok((view, stopped))
+}
+
+/// Dies with the first thread shown for the one that stopped, or with a thread that has ended
+/// left on screen with nothing under it.
+#[test]
+fn a_stop_shows_its_own_thread_even_when_the_debugger_does_not_list_it_yet() -> TestResult {
+    let ids = |view: &DebugView| -> Vec<String> {
+        let threads = view.state.threads.iter();
+        threads.map(|thread| thread.id.clone()).collect()
+    };
+    let (view, stopped) = unlisted(false)?;
+    let shown = view.state.thread.clone().ok_or("no thread")?;
+    assert!(shown.ends_with(&format!(".{stopped}")), "{shown}");
+    assert_eq!(ids(&view).len(), 2, "{:?}", ids(&view));
+    assert!(ids(&view).contains(&shown), "{:?}", ids(&view));
+    let (view, _) = unlisted(true)?;
+    let main = view.state.thread.clone().ok_or("no thread")?;
+    assert!(main.ends_with(".1"), "{main}");
+    assert_eq!(ids(&view), [main]);
+    assert!(said(&view, "no such thread"));
+    Ok(())
+}
+
 /// Puts a Python in the project's environment whose `debugpy` is the recording of the real one.
 fn fake_python(rig: &Rig) -> TestResult {
     let (adapter, log) = (fixture("adapter.py"), fixture("debugpy-take.jsonl"));
