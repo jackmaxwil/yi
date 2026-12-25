@@ -13,6 +13,12 @@ use super::{LaneError, PLUMBING_CAP, git};
 /// How long a git asked to stop has to take its lock file away before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// How long a press waits for a folder another writes. Incident: of thirty replaces made two at a
+/// time in one folder, fifteen were refused for a merge that was not there.
+const WAIT: Duration = Duration::from_secs(3);
+
+const PAUSE: Duration = Duration::from_millis(20);
+
 /// Files named where a git stopped part way; the list on disk has them all.
 const NAMED: usize = 10;
 
@@ -48,6 +54,41 @@ impl Incoming {
     }
 }
 
+/// What holds a folder, by the word its lock file has for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    Merge,
+    Replace,
+    /// A Yi that writes no word there, or one this one does not know.
+    Other,
+}
+
+impl By {
+    const NAMED: [Self; 2] = [Self::Merge, Self::Replace];
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Replace => "replace",
+            Self::Other => "",
+        }
+    }
+
+    fn read(kept: &str) -> Self {
+        let git = Incoming::read(kept).map(|_| Self::Merge);
+        let mut named = Self::NAMED.into_iter();
+        git.or_else(|| named.find(|by| by.word() == kept))
+            .unwrap_or(Self::Other)
+    }
+
+    pub(crate) fn runs_in(self, at: &Path) -> String {
+        match self {
+            Self::Other => format!("Another Yi is at work in {}.", at.display()),
+            by => format!("A {} is running in {}.", by.word(), at.display()),
+        }
+    }
+}
+
 /// The right to write the folder `at`, for as long as this or a git run with it lives.
 pub(crate) struct Held {
     at: PathBuf,
@@ -69,16 +110,33 @@ fn lock_of(home: &Path, at: &Path) -> (PathBuf, PathBuf) {
     (dir.join(name).with_extension("lock"), at)
 }
 
-/// None while another holds the folder. Incident: a second press of Merge ran beside the first,
-/// and its index said that the 400 files the first had just brought in were deleted.
-pub(crate) fn hold(home: &Path, at: &Path) -> Result<Option<Held>, String> {
+/// The folder once it is let go, or what still holds it. Incident: a second press of Merge ran
+/// beside the first, and its index said that the 400 files just brought in were deleted.
+pub(crate) fn hold(home: &Path, at: &Path, by: By) -> Result<Result<Held, By>, String> {
+    let begun = Instant::now();
+    loop {
+        if let Some(held) = take(home, at, by)? {
+            return Ok(Ok(held));
+        }
+        let kept = std::fs::read_to_string(lock_of(home, at).0).unwrap_or_default();
+        // A git writes for as long as it needs, so a second merge that meets one is told at once.
+        let twice = by == By::Merge && Incoming::read(&kept).is_some();
+        if twice || begun.elapsed() > WAIT {
+            return Ok(Err(By::read(&kept)));
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
+/// None while another holds the folder.
+fn take(home: &Path, at: &Path, by: By) -> Result<Option<Held>, String> {
     let (file, at) = lock_of(home, at);
     let lock = yi_session::try_lock_file(&file)
         .map_err(|error| format!("{} is not reachable: {error}", file.display()))?;
     let Ok(lock) = lock else { return Ok(None) };
-    // Left by a host that died; a stop would take the pid for this holder's git.
-    lock.set_len(0).map_err(|error| error.to_string())?;
-    Ok(Some(Held { at, file, lock }))
+    let held = Held { at, file, lock };
+    held.says(by).map_err(|error| error.to_string())?;
+    Ok(Some(held))
 }
 
 /// Ends the git that writes `at`, whoever began it, and takes the folder; with what that git was
@@ -87,7 +145,7 @@ pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), S
     let (file, _) = lock_of(home, at);
     let mut asked: Option<(Instant, Incoming)> = None;
     loop {
-        if let Some(held) = hold(home, at)? {
+        if let Some(held) = take(home, at, By::Merge)? {
             return Ok((held, asked.map(|(_, was)| was)));
         }
         // Invariant: a pid in the file is that of the git that holds the lock.
@@ -102,7 +160,7 @@ pub(crate) fn stop(home: &Path, at: &Path) -> Result<(Held, Option<Incoming>), S
                 asked = Some((Instant::now(), was));
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(PAUSE);
     }
 }
 
@@ -111,6 +169,14 @@ fn listed(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl Held {
+    /// Over what a host that died left there: a stop would take its pid for this holder's git.
+    fn says(&self, by: By) -> std::io::Result<()> {
+        use std::io::{Seek as _, Write as _};
+        self.lock.set_len(0)?;
+        (&self.lock).rewind()?;
+        (&self.lock).write_all(by.word().as_bytes())
+    }
+
     fn git(&self, args: &[&str]) -> Result<String, LaneError> {
         git(&self.at, args)
     }
@@ -190,7 +256,7 @@ impl Held {
             yi_tools::host_command("git", &self.at).map_err(|error| error.to_string())?;
         command.current_dir(&self.at).args(args);
         let ran = yi_tools::run_locked(command, &self.lock, &incoming.note(), PLUMBING_CAP);
-        let _a_pid_that_is_gone = self.lock.set_len(0);
+        let _a_pid_that_is_gone = self.says(By::Merge);
         let why = match ran {
             Ok(ran) if ran.exit_code == Some(0) => return Ok(()),
             // Stopped once it was done.

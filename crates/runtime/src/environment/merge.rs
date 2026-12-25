@@ -7,7 +7,7 @@ use yi_types::text::plural;
 
 use super::PROBE;
 use crate::lane::hostgit::identity;
-use crate::lane::hostgit::writes::{hold, stop};
+use crate::lane::hostgit::writes::{By, hold, stop};
 use crate::lane::stage::merge_commits;
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
@@ -127,11 +127,17 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
             ..MergeResult::default()
         });
     }
-    let held = hold(yi, &home)?.ok_or_else(|| {
-        let why = "A merge is already running in the project folder.";
+    let held = hold(yi, &home, By::Merge)?.map_err(|by| {
+        let why = match by {
+            By::Merge => "A merge is already running in the project folder.".to_owned(),
+            by => format!(
+                "{} Nothing was merged; try again once it is done.",
+                by.runs_in(&home)
+            ),
+        };
         Refused(Box::new(MergeResult {
-            refused: Some(why.to_owned()),
-            running: true,
+            refused: Some(why),
+            running: by == By::Merge,
             ..MergeResult::default()
         }))
     })?;

@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use yi_types::draft::hash;
 
 use yi_types::settle::{BringAsk, Side};
-use yi_types::settle_screen::CHAT_FULL;
+use yi_types::settle_screen::{CHAT_FULL, Screen};
 
 use super::{Bring, DraftAct, DraftId, DraftMsg, MergeAsk, SettleAct};
 use crate::feed::SourceCmd;
@@ -431,6 +431,26 @@ fn a_clash_is_settled_and_only_then_saved() -> Check {
     it.act(DraftAct::Open);
     assert_eq!(it.host.disk, own);
     assert!(it.app.draft()?.settling().is_none(), "back to the text");
+    Ok(())
+}
+
+/// Dies with words another app typed into an answer taken away by a press made here before they
+/// were on screen, or with the screen left as it was.
+#[test]
+fn a_press_over_words_not_yet_seen_shows_them_and_takes_none() -> Check {
+    let mut it = Settles::new(false)?;
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let typed = it.host.text.replace("theirs", "PRECIOUS");
+    it.host.types(&typed);
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Theirs)));
+    assert_eq!(it.host.text, typed);
+    let draft = it.app.draft()?;
+    assert_eq!(draft.text, typed);
+    let screen = draft.settling().and_then(|clashes| clashes.screen.as_ref());
+    let shown = screen.and_then(Screen::shown).ok_or("no clash on screen")?;
+    assert_eq!(shown.piece.now, "fn mine() {}\nfn PRECIOUS() {}\n");
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Theirs)));
+    assert_eq!(it.host.text, it.host.disk, "a second press, with them seen");
     Ok(())
 }
 

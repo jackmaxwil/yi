@@ -1,10 +1,10 @@
 //! What typing into a merged text does to its pieces, and which answer is whose.
 use std::error::Error;
 
-use yi_types::draft::Splice;
+use yi_types::draft::{Splice, hash};
 use yi_types::settle::{Hunk, merged};
 use yi_types::settle::{
-    Piece, Side, WHOLE, carry, compared, edited, id_of, left, place, settle, text_of, typed,
+    Piece, Side, WHOLE, carry, compared, edited, id_of, left, pick, place, settle, text_of, typed,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -99,6 +99,44 @@ fn typing_in_a_settled_clash_makes_it_the_persons_own() -> TestResult {
         (clash.now.as_str(), &clash.answer),
         ("theirs!\nmore\n", &Some(Side::Own))
     );
+    Ok(())
+}
+
+/// Dies with words typed into an answer taken away by a press made before they were seen, from an
+/// app that names what it saw or an older one, or with an answer that stands never changed again.
+#[test]
+fn an_answer_is_never_put_over_words_it_was_not_given_for() -> TestResult {
+    let mut pieces = pieces();
+    let clash = |pieces: &[Piece]| pieces.iter().find(|piece| piece.is_clash()).cloned();
+    let open = clash(&pieces).ok_or("no clash")?;
+    let id = id_of(&pieces, &pieces[1]).ok_or("no id")?;
+    let saw = |piece: &Piece| hash(piece.now.as_bytes());
+    let first = saw(&open);
+    assert!(pick(&mut pieces, &id, Side::Both, None, Some(&first)));
+    let both = saw(&pieces[1]);
+    // The same answer again, and another over one that stands, by an app that does not say.
+    assert!(pick(&mut pieces, &id, Side::Theirs, None, None));
+    assert!(pick(&mut pieces, &id, Side::Both, None, None));
+    typed(&mut pieces, "a\nmine\ntheirs PRECIOUS 日本\nc\n日\né\n");
+    let held = pieces.clone();
+    for side in [Side::Both, Side::Yours, Side::Theirs] {
+        for saw in [Some(&*both), None] {
+            assert!(!pick(&mut pieces, &id, side.clone(), None, saw), "{saw:?}");
+            assert_eq!(pieces, held);
+        }
+    }
+    assert!(!pick(
+        &mut pieces,
+        &id,
+        Side::Own,
+        Some(String::new()),
+        None
+    ));
+    assert!(pick(&mut pieces, &id, Side::Own, None, None));
+    assert_eq!(pieces, held, "words to come take none away");
+    let now = saw(&pieces[1]);
+    assert!(pick(&mut pieces, &id, Side::Theirs, None, Some(&now)));
+    assert_eq!(pieces[1].now, "theirs\n");
     Ok(())
 }
 
