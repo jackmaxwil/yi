@@ -439,7 +439,7 @@ pub mod clashes {
         BringAsk, BringFile, BringResult, Side, Spot, Whole, spots, text_of,
     };
     pub use yi_types::settle_screen::{
-        Row, Screen, Tint, ago, clashing, flush, held_text, lines_of,
+        Row, STOP, Screen, Tint, ago, clashing, flush, held_text, lines_of,
     };
 }
 

@@ -9,7 +9,7 @@ use yd_core::feed::Table;
 use yd_core::ids::{PaneId, RowId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::drafts::clashes::{BringAsk, BringFile, BringResult, clashing};
+use yd_core::reduce::drafts::clashes::{BringAsk, BringFile, BringResult, STOP, clashing};
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::button::{Button, button};
@@ -155,10 +155,7 @@ pub fn rows(pane: &PaneCx<'_>, key: &str, table: Option<&Table>, seen: &Seen) ->
         return Some(list.child(head.child(start)));
     }
     if seen.stopping {
-        let sure = said(
-            "Every answer is dropped. Nothing was changed yet.",
-            tokens.fg,
-        );
+        let sure = said(STOP, tokens.fg);
         let yes = does("stop-yes", "Stop", Button::Plain, |win, pane, thread| {
             change(win, pane, |s| s.bring = Seen::default());
             tell(win, thread, BringAsk::Abandon);

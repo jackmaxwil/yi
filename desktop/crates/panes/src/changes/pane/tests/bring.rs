@@ -140,7 +140,7 @@ fn a_settled_merge_is_finished_and_an_open_one_stopped_by_two_presses() -> Resul
     rt.frame(0.016);
     assert!(says(
         &rt,
-        "Every answer is dropped. Nothing was changed yet."
+        "Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written."
     ));
     click(&mut rt, "Stop")?;
     assert_eq!(asked(&sent), ["abandon"]);

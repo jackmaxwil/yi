@@ -362,7 +362,8 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     desk.play("key down\ntype B")?;
     desk.rest()?;
     assert!(stands(&desk)?.active, "one press stops nothing");
-    assert!(desk.says().starts_with("B again"), "{}", desk.says());
+    let asks = "B again: Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
+    assert_eq!(desk.says(), asks);
     let review_pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
     desk.play("type b")?;
     desk.rest()?;

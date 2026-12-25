@@ -7,7 +7,7 @@ use serde_json::Value;
 use yi_types::settle::{
     BRING_METHOD, BringAsk, BringParams, BringResult, SETTLE_METHOD, SettleAsk, SettleParams,
 };
-use yi_types::settle_screen::CHAT_FULL;
+use yi_types::settle_screen::{CHAT_FULL, STOP};
 
 use super::{App, DraftKind, Outbound, RequestKind};
 use crate::model::{Editor, SessionId};
@@ -135,7 +135,7 @@ impl App {
                 (true, true) => bring.due = Some(BringAsk::Abandon),
                 (true, false) => {
                     bring.armed = true;
-                    self.note("B again stops it and drops every answer; nothing was changed yet");
+                    self.note(&format!("B again: {STOP}"));
                 }
                 (false, _) => {}
             }

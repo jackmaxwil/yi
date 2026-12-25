@@ -51,6 +51,9 @@ pub struct Screen {
 /// Said of a key or a button that settles by line, over a file that is settled whole.
 pub const NOT_BY_LINE: &str = "This file is not settled by line: keep yours or take the other.";
 
+/// Asked before a merge is given up. Another app may have begun to write the files by then.
+pub const STOP: &str = "Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
+
 /// Said when Ask Yi finds words waiting in the chat, which it never writes over.
 pub const CHAT_FULL: &str =
     "The chat has words waiting already. Send or clear them, then ask again.";
