@@ -7,8 +7,6 @@ use std::sync::mpsc::sync_channel;
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use yd_core::command::table::Run;
-use yd_core::command::tools::changes::MERGE;
 use yd_core::feed::{CHANGES, FILES, FeedStatus, SourceCmd};
 use yd_core::ids::ThreadId;
 use yd_core::inbox::{Inbox, Sender, inbox};
@@ -227,10 +225,10 @@ fn an_untracked_file_the_host_sends_as_a_patch_is_a_change_row() -> Check {
     Ok(())
 }
 
-/// Dies when the phone puts a hunk back on its own, when its merge row is not the host's dry
-/// plan, or when merging does not ask the host for one.
+/// Dies when the phone puts a hunk back on its own, or when its merge row is not the host's dry
+/// plan.
 #[test]
-fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
+fn a_hunk_goes_back_and_a_checkout_plans_its_merge_by_the_hosts_verbs() -> Check {
     let at = changes_project("verbs")?;
     let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
     let hunk = "@@ -1 +1 @@".to_owned();
@@ -240,12 +238,7 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
             json!({"path": "src/main.rs", "hunk": hunk}),
             json!({}),
         )
-        .with("_yi/merge", json!({"dry": true}), json!({"plan": plan}))
-        .with(
-            "_yi/merge",
-            json!({"dry": false}),
-            json!({"plan": plan, "said": "Merged yi/0f3e into main in /p: 3 files."}),
-        );
+        .with("_yi/merge", json!({"dry": true}), json!({"plan": plan}));
     let mut joined = joined(&host)?;
     let (tx, rx) = sync_channel(8);
     tx.send(SourceCmd::Root(at.clone()))?;
@@ -253,7 +246,6 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
         file: PathBuf::from("src/main.rs"),
         hunk: hunk.clone(),
     })?;
-    tx.send(SourceCmd::Run(Run::new(MERGE)))?;
     drop(tx);
     changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
     joined.inbox.drain(&mut joined.model);
@@ -264,20 +256,9 @@ fn a_hunk_goes_back_and_a_checkout_merges_by_the_hosts_verbs() -> Check {
         .ok_or("the host's revert was not asked")?;
     assert_eq!(revert["params"]["path"], Value::from("src/main.rs"));
     assert_eq!(revert["params"]["hunk"], Value::from(hunk));
-    assert!(
-        heard
-            .iter()
-            .any(|call| call["method"] == "_yi/merge" && call["params"]["dry"] == false),
-        "the host's merge was not asked"
-    );
     let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
     assert_eq!(merge.words("base"), Some("main"));
     assert_eq!(merge.words("branch"), Some("yi/0f3e"));
-    assert_eq!(merge.words("done"), Some("1"));
-    assert_eq!(
-        merge.words("said"),
-        Some("Merged yi/0f3e into main in /p: 3 files.")
-    );
     Ok(())
 }
 
@@ -289,20 +270,20 @@ fn a_merge_that_would_clash_is_refused_in_the_hosts_words() -> Check {
     let plan = json!({"branch": "yi/0f3e", "base": "main", "home": "/p", "commits": 2, "files": 3});
     let why = "main and this chat changed the same lines in 1 file, so nothing was merged.";
     let told = json!({"plan": plan, "refused": why, "clashes": ["src/日本.rs"]});
-    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?
-        .with("_yi/merge", json!({"dry": true}), told.clone())
-        .with("_yi/merge", json!({"dry": false}), told);
+    let host = Host::recorded(CHANGES_RECORDED, &at, Some("studio"))?.with(
+        "_yi/merge",
+        json!({"dry": true}),
+        told,
+    );
     let mut joined = joined(&host)?;
     let (tx, rx) = sync_channel(8);
     tx.send(SourceCmd::Root(at))?;
-    tx.send(SourceCmd::Run(Run::new(MERGE)))?;
     drop(tx);
     changes(&joined.far, joined.sender.feed(CHANGES), rx)?;
     joined.inbox.drain(&mut joined.model);
     let merge = find(&joined.model, CHANGES, "merge").ok_or("no merge row")?;
     assert_eq!(merge.words("base"), Some("main"), "its button shows");
     assert_eq!(merge.words("refused"), Some(why));
-    assert_eq!(merge.words("said"), Some(why));
     Ok(())
 }
 

@@ -58,7 +58,7 @@ fn clashes_are_settled_one_at_a_time_and_then_saved() -> TestResult {
     assert!(rows[0].ends_with("clash 2 of 2 · 1 settled"), "{}", rows[0]);
     row(&rows, "✓ line 3   yours kept  /*é*/const LIMIT: u32 = 20;")?;
     desk.play("key pagedown")?;
-    row(&desk.rows()?, "14   press 1, 2 or 3")?;
+    row(&desk.rows()?, "14   press 1, 2, 3 or 4")?;
     desk.play("type 3")?;
     desk.rest()?;
     let rows = desk.rows()?;
@@ -103,6 +103,29 @@ fn a_clash_is_settled_with_words_typed_for_it() -> TestResult {
         "✓ line 3   your own words  /*12*//*é*/const LIMIT: u32 = 20;",
     )?;
     row(&rows, "1 left before you can save")?;
+    Ok(())
+}
+
+/// Dies with a clash called settled by looking at it in the text, or no way to keep neither side.
+#[test]
+fn a_clash_stays_open_until_words_come_and_neither_is_a_press() -> TestResult {
+    let mut desk = clashing()?;
+    desk.play("type e")?;
+    desk.rest()?;
+    desk.play("key esc")?;
+    desk.rest()?;
+    row(&desk.rows()?, "2 left before you can save")?;
+    desk.play("type 4")?;
+    desk.rest()?;
+    let rows = desk.rows()?;
+    row(&rows, "✓ line 3   neither kept")?;
+    row(&rows, "1 left before you can save")?;
+    desk.play("type 1")?;
+    desk.rest()?;
+    desk.play("cmd-s")?;
+    desk.rest()?;
+    desk.rest()?;
+    assert!(!desk.file()?.contains("LIMIT"), "{}", desk.file()?);
     Ok(())
 }
 
@@ -208,12 +231,13 @@ fn a_file_deleted_under_the_typing_is_settled_whole() -> TestResult {
     let rows = desk.rows()?;
     row(&rows, "the file is deleted here")?;
     row(&rows, "mine:fn limit() {")?;
-    desk.play("type 3")?;
-    assert!(
-        desk.says().contains("not settled by line"),
-        "{}",
-        desk.says()
-    );
+    for key in ["3", "4", "e", "a"] {
+        desk.play("type n")?;
+        desk.app.state.banner = None;
+        desk.play(&format!("type {key}"))?;
+        let said = desk.says();
+        assert!(said.contains("not settled by line"), "{key}: {said}");
+    }
     desk.play("type 1")?;
     desk.rest()?;
     desk.play("cmd-s")?;
@@ -230,13 +254,12 @@ fn a_second_app_sees_what_the_first_settled() -> TestResult {
     let id = {
         let ask = yi_types::settle::SettleAsk::Start { again: false };
         let (now, _) = yi_runtime::draft::settle(&desk.dir.join("home"), &desk.root(), FILE, ask)?;
-        let spots = yi_types::settle::spots(&now.pieces);
-        let clash = spots.iter().find(|spot| spot.piece.is_clash());
-        clash.ok_or("no clash")?.id.clone()
+        let clash = now.pieces.iter().find(|piece| piece.is_clash());
+        yi_types::settle::id_of(&now.pieces, clash.ok_or("no clash")?).ok_or("no id")?
     };
     let pick = yi_types::settle::SettleAsk::Pick {
         id,
-        side: Some(yi_types::settle::Side::Theirs),
+        side: yi_types::settle::Side::Theirs,
         text: None,
     };
     yi_runtime::draft::settle(&desk.dir.join("home"), &desk.root(), FILE, pick)?;
@@ -322,10 +345,24 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let rows = review(&mut desk)?;
     row(&rows, "main clashes in 1 file · b settle the next · B stop")?;
     row(&rows, "  ● limit.rs · 1 to settle")?;
+    // A press of another program's shortcut is not an answer, and any key forgets the first `B`.
+    let before = desk.says();
+    for held in ["ctrl-s", "ctrl-l", "alt-l"] {
+        desk.play(&format!("key {held}"))?;
+        desk.rest()?;
+        assert_eq!(
+            (desk.says(), review(&mut desk)?),
+            (before.clone(), rows.clone()),
+            "{held}"
+        );
+    }
     desk.play("type B")?;
     desk.rest()?;
     assert!(desk.says().starts_with("B again"), "{}", desk.says());
+    desk.play("key down\ntype B")?;
+    desk.rest()?;
     assert!(stands(&desk)?.active, "one press stops nothing");
+    assert!(desk.says().starts_with("B again"), "{}", desk.says());
     let review_pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
     desk.play("type b")?;
     desk.rest()?;

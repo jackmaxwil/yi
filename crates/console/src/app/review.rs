@@ -1,5 +1,5 @@
 use agent_client_protocol_schema::v2 as acp;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use yi_tui::port::SessionPort;
 
@@ -51,6 +51,12 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        if key.code != KeyCode::Char('B') {
+            self.diff_mut(&session).bring.armed = false;
+        }
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            return;
+        }
         let Some(PaneContent::SessionDiff { scope, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {

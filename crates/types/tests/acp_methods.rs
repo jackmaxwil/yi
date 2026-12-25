@@ -10,7 +10,9 @@ use yi_types::acp_method::{
 };
 use yi_types::draft::{DraftParams, DraftResult};
 use yi_types::lane::{MergeParams, MergeResult};
-use yi_types::settle::{BringParams, BringResult, SettleParams, SettleResult, left, text_of};
+use yi_types::settle::{
+    BringParams, BringResult, SettleAsk, SettleParams, SettleResult, WHOLE, left, place, text_of,
+};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
 
@@ -109,6 +111,18 @@ fn a_recorded_settle_and_merge_read_as_they_were_written() -> Result<(), Box<dyn
     for params in settle.iter().filter_map(|frame| frame.get("params")) {
         let typed: SettleParams = serde_json::from_value(params.clone())?;
         assert_eq!(&serde_json::to_value(typed)?, params);
+    }
+    // An answer names a clash of the pieces before it, unless they moved on.
+    let mut pieces = Vec::new();
+    for frame in &settle {
+        if let Some(result) = frame.get("result") {
+            pieces = serde_json::from_value::<SettleResult>(result.clone())?.pieces;
+        } else if let SettleAsk::Pick { id, .. } =
+            serde_json::from_value::<SettleParams>(frame["params"].clone())?.ask
+        {
+            let named = id == WHOLE || frame["id"] == "gone";
+            assert!(named || place(&pieces, &id).is_some(), "{id}");
+        }
     }
     let mut open = Vec::new();
     for result in settle.iter().filter_map(|frame| frame.get("result")) {

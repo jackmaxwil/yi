@@ -190,7 +190,21 @@ fn merge_row() -> yd_core::row::Row {
         .text("home", "/w/tally")
         .text("commits", "2")
         .text("files", "3")
-        .text("done", "0")
+}
+
+/// What the host said of the shown thread's merge.
+fn made(rt: &mut Runtime<Win>, said: &str) -> Result<(), Box<dyn Error>> {
+    let mut hub = rt.state.hub.try_borrow_mut()?;
+    let merges = &mut hub.model.wire.merges;
+    let merge = merges.values_mut().next().ok_or("the host was not asked")?;
+    *merge = yd_core::reduce::drafts::Merge {
+        out: false,
+        said: Some(said.to_owned()),
+    };
+    drop(hub);
+    rt.invalidate();
+    rt.frame(0.0);
+    Ok(())
 }
 
 /// A press with a frame between each step: a kit button springs, and takes no press otherwise.
@@ -221,21 +235,32 @@ fn line_of(rt: &Runtime<Win>) -> String {
 #[test]
 fn merge_into_main_asks_first_naming_what_it_takes_then_merges() -> Result<(), Box<dyn Error>> {
     let (mut rt, sent) = window()?;
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        crate::code_view::edit::scenes::listed(&mut hub);
+    }
     checkout(&mut rt, merge_row())?;
     click(&mut rt, "Merge into main")?;
-    assert!(sent.borrow().is_empty(), "nothing merges before the answer");
+    let merges = |sent: &Sent| {
+        let sent = sent.borrow();
+        let asks = sent.iter().filter_map(|effect| match effect {
+            Effect::Wire(request) if request.line.contains("_yi/merge") => Some(&request.line),
+            _ => None,
+        });
+        asks.cloned().collect::<Vec<_>>()
+    };
+    assert!(merges(&sent).is_empty(), "nothing merges before the answer");
     assert_eq!(
         line_of(&rt),
         "Merge yi/0f3e into main in /w/tally? 2 commits, 3 files. A local merge: nothing is pushed. Merge Cancel"
     );
     press_text(&mut rt, "Merge")?;
-    let merge = yd_core::command::table::Run::new(yd_core::command::tools::changes::MERGE);
-    assert_eq!(
-        *sent.borrow(),
-        [Effect::Source(FEED, SourceCmd::Run(merge))]
-    );
+    let [ask] = merges(&sent)
+        .try_into()
+        .map_err(|asks| format!("{asks:?}"))?;
+    assert!(ask.contains(r#""dry":false"#), "{ask}");
     let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
+    made(&mut rt, said)?;
     assert_eq!(line_of(&rt), [said, " OK"].concat());
     Ok(())
 }
@@ -429,7 +454,7 @@ fn a_merges_result_shows_only_in_its_own_threads_changes() -> Result<(), Box<dyn
     click(&mut rt, "Merge into main")?;
     press_text(&mut rt, "Merge")?;
     let said = "Merged yi/0f3e into main in /w/tally: 3 files.";
-    checkout(&mut rt, merge_row().text("done", "1").text("said", said))?;
+    made(&mut rt, said)?;
     assert_eq!(line_of(&rt), [said, " OK"].concat());
     let other = yd_core::ids::ThreadId::new("01a1de97-c223-744c-8afa-018c5c9ad664");
     {
@@ -459,6 +484,10 @@ fn merge_words(rt: &Runtime<Win>) -> Result<(String, [f32; 4]), Box<dyn Error>> 
 fn a_long_project_path_in_the_merge_line_stays_inside_its_box() -> Result<(), Box<dyn Error>> {
     let (mut rt, _) = window()?;
     rt.set_viewport((NARROW, 3000.0), 1.0);
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        crate::code_view::edit::scenes::listed(&mut hub);
+    }
     let home = "~/Development/yi-desktop-wt/dogfood/inst/r3/projects/invoices";
     checkout(&mut rt, merge_row().text("home", home))?;
     click(&mut rt, "Merge into main")?;
@@ -466,7 +495,7 @@ fn a_long_project_path_in_the_merge_line_stays_inside_its_box() -> Result<(), Bo
     for step in 0..2 {
         if step == 1 {
             press_text(&mut rt, "Merge")?;
-            checkout(&mut rt, merge_row().text("done", "1").text("said", &said))?;
+            made(&mut rt, &said)?;
         }
         let (words, [_, _, w, h]) = merge_words(&rt)?;
         let options = rune::text::RichLayoutOptions::new().wrap_anywhere();

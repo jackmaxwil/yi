@@ -1,7 +1,9 @@
 //! The clashes as both apps draw them: which is on screen, the result with its folds, what is said.
 use std::error::Error;
 
-use yi_types::settle::{BringFile, Hunk, SettleAsk, SettleResult, Side, Whole, merged};
+use yi_types::settle::{
+    BringFile, Hunk, SettleAsk, SettleResult, Side, Whole, compared, merged, settle,
+};
 use yi_types::settle_screen::{Clashes, Row, Screen, Whose, ago, clashing, flush};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -34,6 +36,15 @@ fn result(clashes: &[usize], theirs: &[usize]) -> SettleResult {
         pieces,
         ..SettleResult::default()
     }
+}
+
+/// Answers the `nth` clash of `now`.
+fn answer(now: &mut SettleResult, nth: usize, side: Side) -> TestResult {
+    let clashes = now.pieces.iter().enumerate();
+    let mut clashes = clashes.filter(|(_, piece)| piece.is_clash());
+    let (at, _) = clashes.nth(nth).ok_or("no such clash")?;
+    settle(&mut now.pieces, at, side, None);
+    Ok(())
 }
 
 /// The result as text: `n line` with who changed it, `~n` for a fold, `?n` for an open clash.
@@ -79,8 +90,7 @@ fn the_result_shows_every_change_and_folds_the_rest() -> TestResult {
             "20 é19",
         ]
     );
-    let clash = now.pieces.iter_mut().find(|piece| piece.is_clash());
-    clash.ok_or("no clash")?.settle(Some(Side::Both), None);
+    answer(&mut now, 0, Side::Both)?;
     screen.take(now);
     let rows = drawn(&screen);
     let rows: Vec<&str> = rows.iter().skip(7).take(3).map(String::as_str).collect();
@@ -118,18 +128,14 @@ fn settling_one_shows_the_next_that_is_open() -> TestResult {
         (screen.at(), screen.standing()),
         (1, "0 of 3 settled".into())
     );
-    let mut clashes = now.pieces.iter_mut().filter(|piece| piece.is_clash());
-    clashes
-        .nth(1)
-        .ok_or("three")?
-        .settle(Some(Side::Yours), None);
+    answer(&mut now, 1, Side::Yours)?;
     screen.take(now.clone());
     assert_eq!(
         (screen.at(), screen.standing()),
         (2, "1 of 3 settled".into())
     );
-    for piece in now.pieces.iter_mut().filter(|piece| piece.is_clash()) {
-        piece.settle(Some(Side::Theirs), None);
+    for nth in 0..3 {
+        answer(&mut now, nth, Side::Theirs)?;
     }
     screen.take(now);
     assert_eq!(
@@ -148,12 +154,12 @@ fn asks_go_one_at_a_time_and_only_over_words_the_host_holds() {
     assert_eq!(clashes.next(true), Some(SettleAsk::Start { again: false }));
     let said = clashes.answered(Ok(result(&[1, 7], &[])), Whose::File);
     assert_eq!(said, Ok(None));
-    assert!(clashes.pick(Some(Side::Yours)));
-    assert!(!clashes.pick(Some(Side::Theirs)), "one waits already");
+    assert!(clashes.pick(Side::Yours));
+    assert!(!clashes.pick(Side::Theirs), "one waits already");
     clashes.save();
     assert!(!clashes.saves(), "an answer waits to go");
     assert!(clashes.next(true).is_some());
-    assert!(!clashes.pick(Some(Side::Theirs)), "one is out");
+    assert!(!clashes.pick(Side::Theirs), "one is out");
     assert_eq!(clashes.next(true), None);
     assert!(!clashes.saves(), "an answer is out");
     assert_eq!(
@@ -215,8 +221,7 @@ fn a_merge_says_all_its_files_and_those_left() {
 #[test]
 fn a_screen_comes_up_on_the_first_open_clash_and_stays_among_them() -> TestResult {
     let mut found = result(&[5, 15], &[]);
-    let clash = found.pieces.iter_mut().find(|piece| piece.is_clash());
-    clash.ok_or("no clash")?.settle(Some(Side::Yours), None);
+    answer(&mut found, 0, Side::Yours)?;
     let mut screen = Screen::new(found.clone(), Whose::File);
     assert_eq!(screen.at(), 1);
     screen.step(1);
@@ -257,12 +262,119 @@ fn a_file_settled_whole_takes_one_side() {
         whole: Some(Whole::default()),
         ..SettleResult::default()
     };
-    let screen = Screen::new(whole, Whose::File);
-    assert_eq!(screen.pick(Some(Side::Both)), None);
-    assert_eq!(screen.pick(Some(Side::Own)), None);
-    assert!(screen.pick(Some(Side::Yours)).is_some());
+    let mut clashes = Clashes::new();
+    clashes.next(true);
+    assert_eq!(clashes.answered(Ok(whole), Whose::File), Ok(None));
+    assert!(!clashes.pick(Side::Both) && !clashes.pick(Side::Own) && !clashes.neither());
+    let screen = clashes.screen.clone().unwrap_or_default();
     assert_eq!(
         (screen.left(), screen.standing().as_str()),
         (1, "0 of 1 settled")
     );
+    assert_eq!(screen.question(), None);
+    assert!(clashes.pick(Side::Yours));
+}
+
+/// Two or more clashes of the same texts, over a file that ends `end`.
+fn same(clashes: usize, end: &str) -> SettleResult {
+    let text = |of: &str| -> String { (0..clashes).map(|n| format!("{of}\n{n}{end}\n")).collect() };
+    let hunks: Vec<Hunk> = (0..clashes)
+        .map(|n| Hunk {
+            old: n * 2..n * 2 + 1,
+            new: n * 2..n * 2 + 1,
+        })
+        .collect();
+    let (yours, theirs) = (text("mine"), text("yis"));
+    SettleResult {
+        pieces: merged(&text("was"), (&yours, &hunks), (&theirs, &hunks)),
+        ..SettleResult::default()
+    }
+}
+
+/// Dies with the screen gone to another clash because its texts are the same, or kept on one that
+/// nobody can say is the one that was shown.
+#[test]
+fn the_second_of_two_same_clashes_stays_on_screen() -> TestResult {
+    let mut screen = Screen::new(same(2, ""), Whose::Yi);
+    screen.step(1);
+    screen.take(same(2, "日"));
+    assert_eq!(screen.at(), 1);
+
+    let settled = |clashes: usize| -> Result<SettleResult, Box<dyn Error>> {
+        let mut now = same(clashes, "");
+        answer(&mut now, 1, Side::Yours)?;
+        Ok(now)
+    };
+    let mut screen = Screen::new(settled(3)?, Whose::Yi);
+    screen.go(1);
+    screen.take(settled(2)?);
+    assert_eq!(screen.at(), 0, "the one left to settle");
+    Ok(())
+}
+
+/// Dies with "Your answers were kept" gone at the next look, before anybody can read it, or left
+/// up for good.
+#[test]
+fn the_note_that_a_file_moved_stays_until_the_next_answer() {
+    let mut clashes = Clashes::new();
+    let told = |clashes: &mut Clashes, moved: bool| {
+        clashes.look();
+        clashes.next(true);
+        let mut now = result(&[1, 7], &[]);
+        now.moved = moved;
+        _ = clashes.answered(Ok(now), Whose::File);
+        let screen = clashes.screen.as_ref();
+        screen.is_some_and(|screen| !screen.notes().is_empty())
+    };
+    assert!(!told(&mut clashes, false) && told(&mut clashes, true));
+    assert!(told(&mut clashes, false), "a look took it away");
+    assert!(clashes.pick(Side::Yours));
+    assert!(!told(&mut clashes, false));
+}
+
+/// Dies with a quoted text that ends its own fence, or one cut by its lines or its characters
+/// with nothing saying so and how to get the rest.
+#[test]
+fn what_is_asked_of_yi_quotes_each_side_whole_or_says_it_did_not() -> TestResult {
+    let asked = |mine: &str, theirs: &str, merging: Option<&str>| {
+        let end = |text: &str| 0..text.lines().count();
+        let hunk = Hunk {
+            old: end(mine),
+            new: end(theirs),
+        };
+        let result = SettleResult {
+            path: "src/é.rs".to_owned(),
+            merging: merging.map(str::to_owned),
+            pieces: compared(mine, theirs, &[hunk]),
+            ..SettleResult::default()
+        };
+        Screen::new(result, Whose::Yi).question().ok_or("no clash")
+    };
+    let caps = "(QUOTED_LINES = 200, QUOTED_CHARS = 8000)";
+    let long = asked(&"`````\n".repeat(201), "one\n", None)?;
+    assert!(long.contains("Yi's:\n``````\none\n``````\n"), "{long}");
+    let row =
+        format!("[… first 200 of 201 lines, 1200 of 1206 characters {caps} · ask me for the rest]");
+    assert!(long.contains(&row), "{long}");
+    assert!(!asked(&"`````\n".repeat(200), "one\n", None)?.contains("[…"));
+
+    let (fits, wide) = ("日".repeat(8_000), "日".repeat(8_001));
+    assert!(!asked("one\n", &fits, None)?.contains("[…"));
+    let said = |merging| asked("one\n", &wide, merging);
+    let row = |rest| format!("[… first 1 of 1 lines, 8000 of 8001 characters {caps} · {rest}]");
+    assert!(said(None)?.contains(&row("read src/é.rs for the rest")));
+    let shown = "`git show 'main:src/é.rs'` or ask me for the rest";
+    assert!(said(Some("main"))?.contains(&row(shown)));
+    Ok(())
+}
+
+/// Dies with a screen that counts every clash again for each: 20,000 held the app for a minute.
+#[test]
+fn a_screen_of_twenty_thousand_clashes_is_taken_in_at_once() {
+    let from = std::time::Instant::now();
+    let mut screen = Screen::new(same(20_000, ""), Whose::Yi);
+    screen.go(19_999);
+    screen.take(same(20_000, "日"));
+    assert_eq!((screen.at(), screen.left()), (19_999, 20_000));
+    assert!(from.elapsed().as_secs() < 10, "{:?}", from.elapsed());
 }

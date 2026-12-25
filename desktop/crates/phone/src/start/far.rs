@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE as MERGE_COMMAND};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{
     ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FOLDERS, FeedEvent, FeedStatus, LSP,
     REMOTE, REPORT, SourceCmd, VMS, WEB,
@@ -286,7 +286,6 @@ pub fn files(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), 
 pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let (mut root, mut mirror) = (None, Mirror::default());
     let mut commits = Commits::default();
-    let mut said = Said::default();
     while let Ok(first) = cmds.recv() {
         let mut read = false;
         for ask in std::iter::once(first).chain(cmds.try_iter()) {
@@ -295,7 +294,6 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                     if moved(&mut root, folder) {
                         mirror.clear(&out)?;
                         commits = Commits::default();
-                        said = Said::default();
                         read = true;
                     }
                 }
@@ -331,23 +329,6 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                         Err(why) => refused(host, &out, &why)?,
                     }
                 }
-                SourceCmd::Run(run) if run.command == MERGE_COMMAND => {
-                    let Some(session) = host.session() else {
-                        continue;
-                    };
-                    said.done = said.done.saturating_add(1);
-                    match host.call(&session, MERGE, json!({"dry": false})) {
-                        Ok(answer) => {
-                            said.words = serde_json::from_value::<Option<MergeResult>>(answer)
-                                .ok()
-                                .flatten()
-                                .and_then(|result| result.said.or(result.refused))
-                                .unwrap_or_default();
-                            read = true;
-                        }
-                        Err(why) => refused(host, &out, &why)?,
-                    }
-                }
                 _ => {}
             }
         }
@@ -361,7 +342,7 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
                     if let Some(repo) = rows.first_mut().filter(|_| base_moved(host, &session)) {
                         *repo = std::mem::replace(repo, Row::new("repo")).text("moved", "1");
                     }
-                    rows.extend(merge_row(host, &session, &said));
+                    rows.extend(merge_row(host, &session));
                     rows.extend(listed(host, &session, &commits));
                     mirror.publish(&out, rows)?;
                 }
@@ -377,14 +358,6 @@ pub fn changes(host: &Host, out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<()
     Ok(())
 }
 
-/// What the phone asked the host's `_yi/merge` to do: how many times and the host's words of the
-/// last, as the Changes pane reads them off the `merge` row.
-#[derive(Default)]
-struct Said {
-    done: u32,
-    words: String,
-}
-
 /// Whether the base has commits this checkout's branch lacks, or is being brought into it.
 fn base_moved(host: &Host, session: &ThreadId) -> bool {
     let answer = host.call(session, BRING_METHOD, json!({"do": "look"}));
@@ -398,12 +371,10 @@ fn base_moved(host: &Host, session: &ThreadId) -> bool {
 
 /// What merging this checkout's branch into its project folder would take, from the host's dry
 /// `_yi/merge`: the plan the pane's button reads, or why not.
-fn merge_row(host: &Host, session: &ThreadId, said: &Said) -> Option<Row> {
+fn merge_row(host: &Host, session: &ThreadId) -> Option<Row> {
     let answer = host.call(session, MERGE, json!({"dry": true})).ok()?;
     let result = serde_json::from_value::<Option<MergeResult>>(answer).ok()??;
-    let row = Row::new("merge")
-        .text("said", said.words.as_str())
-        .text("done", said.done.to_string());
+    let row = Row::new("merge");
     match (result.plan, result.refused) {
         (Some(plan), refused) => Some(
             row.text("branch", plan.branch)

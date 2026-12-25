@@ -38,6 +38,8 @@ fn hunks(dir: &Path, old: &str, new: &str) -> Result<Vec<Hunk>, String> {
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
+        "--text",
+        "--inter-hunk-context=0",
         "--no-indent-heuristic",
         "--diff-algorithm=myers",
         "-U0",
@@ -75,7 +77,9 @@ fn hunks(dir: &Path, old: &str, new: &str) -> Result<Vec<Hunk>, String> {
         Some(Hunk { old, new })
     });
     let hunks: Option<Vec<Hunk>> = hunks.collect();
-    hunks.ok_or_else(|| "git's comparison did not read".to_owned())
+    // Texts that differ with no run of lines that does would be taken as one text.
+    let hunks = hunks.filter(|hunks| !hunks.is_empty());
+    hunks.ok_or_else(|| format!("git's comparison did not read: {patch}"))
 }
 
 fn merge(dir: &Path, was: Option<&str>, yours: &str, theirs: &str) -> Result<Vec<Piece>, String> {
@@ -238,7 +242,9 @@ pub(super) fn stand(draft: &mut StoredDraft, disk: Option<&Disk>) -> Result<(), 
     match disk.filter(|_| left(&settling.pieces) == 0) {
         Some(disk) => {
             draft.was = theirs_for(settling, disk);
-            (draft.base, draft.crlf) = (Some(disk.hash.clone()), disk.crlf);
+            let ended = disk.text.contains('\n');
+            draft.crlf = if ended { disk.crlf } else { settling.crlf };
+            draft.base = Some(disk.hash.clone());
         }
         None => {
             draft.was.clone_from(&settling.was);
@@ -280,11 +286,15 @@ type Settled = (SettleResult, Option<AcpDraftChanged>);
 /// Answers one `_yi/settle` ask about `path` under `root`, with the notice for the other apps
 /// when it changed something.
 pub fn settle(home: &Path, root: &Path, path: &str, ask: SettleAsk) -> Result<Settled, String> {
-    let _lock = lock(home)?;
+    // By the name asked for first: a link that clashes is settled as the link, not what it is to.
+    if let Some(whole) = bring::whole(home, root, path, &ask)? {
+        return Ok((whole, None));
+    }
     let (file, path) = placed(root, path)?;
     if let Some(whole) = bring::whole(home, root, &path, &ask)? {
         return Ok((whole, None));
     }
+    let _lock = lock(home)?;
     let at = draft_file(home, &file);
     let slot = Slot { at, file };
     let gate = ReadGate::new(&CatastrophicContext::detect(root));
@@ -323,9 +333,8 @@ pub fn settle(home: &Path, root: &Path, path: &str, ask: SettleAsk) -> Result<Se
     }
     let mut stale = false;
     if let (SettleAsk::Pick { id, side, text }, Some(settling)) = (ask, &mut draft.settling) {
-        let at = place(&settling.pieces, &id);
-        match at.and_then(|at| settling.pieces.get_mut(at)) {
-            Some(piece) => piece.settle(side, text),
+        match place(&settling.pieces, &id) {
+            Some(at) => yi_types::settle::settle(&mut settling.pieces, at, side, text),
             None => stale = true,
         }
     }
@@ -354,7 +363,7 @@ fn whole(
     let mut answer = None;
     let mut notice = None;
     if let SettleAsk::Pick { id, side, .. } = ask {
-        let side = side.filter(|_| id == WHOLE);
+        let side = Some(side).filter(|_| id == WHOLE);
         match (&side, found) {
             (Some(Side::Yours), Found::ReadOnly(why)) => return Err(why.clone()),
             (Some(Side::Yours), _) => {

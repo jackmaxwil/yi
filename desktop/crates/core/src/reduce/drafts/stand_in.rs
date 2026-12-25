@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 use yi_types::settle::{
-    Hunk, Piece, SETTLE_METHOD, SettleAsk, SettleParams, SettleResult, left, merged, place,
-    text_of, typed,
+    Hunk, Piece, SETTLE_METHOD, SettleAsk, SettleParams, SettleResult, Whole, left, merged, place,
+    settle, text_of, typed,
 };
 
 use super::DraftId;
@@ -30,6 +30,8 @@ pub struct Host {
     yours: String,
     /// An older server, which knows no `_yi/settle`.
     pub older: bool,
+    /// One side is gone or no text, so nothing is settled by line.
+    pub whole: Option<Whole>,
 }
 
 impl Host {
@@ -46,6 +48,7 @@ impl Host {
             pieces: None,
             yours: String::new(),
             older: false,
+            whole: None,
         }
     }
 
@@ -134,19 +137,24 @@ impl Host {
             }
             SettleAsk::Pick { id, side, text } => {
                 let pieces = self.pieces.get_or_insert_default();
-                let piece = place(pieces, &id).and_then(|at| pieces.get_mut(at));
-                stale = piece.is_none();
-                piece
-                    .into_iter()
-                    .for_each(|p| p.settle(side.clone(), text.clone()));
+                match place(pieces, &id) {
+                    Some(at) => settle(pieces, at, side, text),
+                    None => stale = true,
+                }
             }
         }
         let pieces = self.pieces.clone().unwrap_or_default();
         self.text = text_of(&pieces);
+        let pieces = if self.whole.is_none() {
+            pieces
+        } else {
+            Vec::new()
+        };
         SettleResult {
             path: self.path.clone(),
             hash: hash(self.text.as_bytes()),
             pieces,
+            whole: self.whole.clone(),
             stale,
             yours_at: Some(now.saturating_sub(120_000)),
             theirs_at: Some(now.saturating_sub(60_000)),

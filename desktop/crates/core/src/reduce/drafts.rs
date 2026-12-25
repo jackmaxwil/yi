@@ -54,6 +54,8 @@ pub enum DraftMsg {
     Act(DraftId, DraftAct),
     /// The branch a thread's checkout began from, brought into it.
     Bring(ThreadId, BringAsk),
+    /// The work in a thread's checkout, merged into its project folder.
+    Merge(ThreadId),
     /// The time is now this: what is due is sent. A window's poll sends it, as
     /// [`Wire::drafts_due`] asks.
     Now(Millis),
@@ -224,6 +226,7 @@ impl Wire {
                 self.bring(thread, ask);
                 return self.send_settles(self.seen, out);
             }
+            DraftMsg::Merge(thread) => return self.merge_home(&thread, out),
             DraftMsg::Now(now) => {
                 let now = self.clock(now);
                 return self.send_drafts(now, out);
@@ -235,6 +238,14 @@ impl Wire {
                 return self.send_drafts(self.seen, out);
             }
         };
+        let waits = self.threads.get(&id.thread);
+        let waits = waits.is_some_and(|thread| thread.prefill.is_some());
+        let act = match act {
+            DraftAct::Settle(SettleAct::Ask { full }) => DraftAct::Settle(SettleAct::Ask {
+                full: full || waits,
+            }),
+            act => act,
+        };
         let draft = self.drafts.open(&id);
         draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
         if act != DraftAct::Open {
@@ -244,7 +255,7 @@ impl Wire {
         match act {
             DraftAct::Type(text) => return draft.typed(text),
             DraftAct::Open => {}
-            DraftAct::Settle(act) => asked = draft.settle(act, &id.path),
+            DraftAct::Settle(act) => asked = draft.settle(act),
             // An answer may still be on its way; what is open then is not saved.
             DraftAct::Save => match &mut draft.settling {
                 Some(clashes) => clashes.save(),
@@ -257,7 +268,7 @@ impl Wire {
         if let Some(asked) = asked
             && let Some(thread) = self.threads.get_mut(&id.thread)
         {
-            thread.prefill.get_or_insert(asked);
+            thread.prefill = Some(asked);
         }
     }
 
@@ -410,11 +421,13 @@ impl Wire {
 }
 
 mod settle;
-pub use settle::{Bring, Brings, SettleAct};
+pub use settle::{Bring, Brings, Merge, Merges, SettleAct};
 
 /// The clashes of a file as every app draws them.
 pub mod clashes {
-    pub use yi_types::settle::{BringAsk, BringFile, BringResult, Side, Spot, spots, text_of};
+    pub use yi_types::settle::{
+        BringAsk, BringFile, BringResult, Side, Spot, Whole, spots, text_of,
+    };
     pub use yi_types::settle_screen::{
         Row, Screen, Tint, ago, clashing, flush, held_text, lines_of,
     };

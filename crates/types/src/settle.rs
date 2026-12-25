@@ -1,6 +1,7 @@
 //! Two texts of one file that both changed: the pieces a three-way merge cuts them into, the
 //! answers a person gives, and the `_yi/settle` and `_yi/bring` verbs that carry them.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ pub enum By {
 }
 
 /// One stretch of a file by each text it was merged from.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Sides {
     pub was: String,
     pub yours: String,
@@ -57,6 +58,9 @@ pub struct Piece {
     pub by: Option<By>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<Side>,
+    /// The person said they write their own words for this open clash: the next typed settle it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 impl Piece {
@@ -80,31 +84,54 @@ impl Piece {
 
     fn typed(&mut self, now: String) {
         let mut sides = self.sides();
-        if self.is_open() {
+        if self.asks() {
             sides.yours.clone_from(&now);
         } else if self.is_clash() {
-            self.answer = Some(Side::Own);
+            (self.answer, self.own) = (Some(Side::Own), false);
         }
         (self.now, self.sides) = (now, Some(sides));
     }
 
-    /// Settles the clash with `side`, or opens it again; `own` is what the person typed for it.
-    pub fn settle(&mut self, side: Option<Side>, own: Option<String>) {
-        let Some(sides) = self.sides.as_ref().filter(|_| self.is_clash()) else {
-            return;
-        };
-        self.now = match &side {
-            Some(Side::Theirs) => sides.theirs.clone(),
-            Some(Side::Both) => {
-                let ended = sides.yours.is_empty() || sides.yours.ends_with('\n');
-                let end = if ended { "" } else { "\n" };
-                [&sides.yours, end, &sides.theirs].concat()
-            }
-            Some(Side::Own) => own.unwrap_or_else(|| self.now.clone()),
-            _ => sides.yours.clone(),
-        };
-        self.answer = side;
+    /// Whether words typed here are no answer: the clash is open and nobody said they would be one.
+    fn asks(&self) -> bool {
+        self.is_open() && !self.own
     }
+}
+
+/// The last line end in `text`.
+fn end_of(text: &str) -> Option<&'static str> {
+    let line = text
+        .split_inclusive('\n')
+        .rfind(|line| line.ends_with('\n'))?;
+    Some(if line.ends_with("\r\n") { "\r\n" } else { "\n" })
+}
+
+/// Settles the clash at `at` with `side`; `own` is what the person typed for it. Their own words
+/// with none typed yet leave it as it is until there are some.
+pub fn settle(pieces: &mut [Piece], at: usize, side: Side, own: Option<String>) {
+    let (before, rest) = pieces.split_at_mut(at.min(pieces.len()));
+    let Some(piece) = rest.first_mut().filter(|piece| piece.is_clash()) else {
+        return;
+    };
+    let Some(sides) = &piece.sides else { return };
+    piece.own = side == Side::Own && own.is_none() && piece.is_open();
+    if side == Side::Own && own.is_none() {
+        return;
+    }
+    piece.now = match side {
+        Side::Theirs => sides.theirs.clone(),
+        Side::Both => {
+            let ended = sides.yours.is_empty() || sides.yours.ends_with('\n');
+            // Two last lines with no end of their own are joined by the one the lines above have.
+            let near = before.iter().rev().find_map(|piece| end_of(&piece.now));
+            let end = end_of(&sides.yours).or(near).or(end_of(&sides.theirs));
+            let end = if ended { "" } else { end.unwrap_or("\n") };
+            [&sides.yours, end, &sides.theirs].concat()
+        }
+        Side::Own => own.unwrap_or_default(),
+        _ => sides.yours.clone(),
+    };
+    piece.answer = Some(side);
 }
 
 #[must_use]
@@ -117,11 +144,9 @@ pub fn left(pieces: &[Piece]) -> usize {
     pieces.iter().filter(|piece| piece.is_open()).count()
 }
 
-/// A changed piece as a screen lists it: `id` names a clash in an ask, `lines` are the 0-based
-/// lines it takes in the merged text.
+/// A changed piece as a screen lists it; `lines` are the 0-based lines it takes in the merged text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spot<'a> {
-    pub id: String,
     pub piece: &'a Piece,
     pub sides: &'a Sides,
     pub lines: Range<usize>,
@@ -129,8 +154,7 @@ pub struct Spot<'a> {
     pub bytes: Range<usize>,
 }
 
-/// The pieces somebody changed, in order. A clash's id is made of its texts, so an answer sent
-/// for one that has moved since finds nothing to settle.
+/// The pieces somebody changed, in order.
 #[must_use]
 pub fn spots(pieces: &[Piece]) -> Vec<Spot<'_>> {
     let (mut line, mut byte) = (0_usize, 0_usize);
@@ -143,12 +167,7 @@ pub fn spots(pieces: &[Piece]) -> Vec<Spot<'_>> {
         let part = !piece.now.is_empty() && !piece.now.ends_with('\n');
         let lines = from..line.saturating_add(usize::from(part));
         if let (Some(sides), Some(_)) = (&piece.sides, &piece.by) {
-            let texts = [&sides.was, "\0", &sides.yours, "\0", &sides.theirs].concat();
-            let named = hash(texts.as_bytes());
-            let twins = spots.iter().filter(|spot| spot.id.starts_with(&named));
-            let id = format!("{named}.{}", twins.count());
             spots.push(Spot {
-                id,
                 piece,
                 sides,
                 lines,
@@ -159,14 +178,51 @@ pub fn spots(pieces: &[Piece]) -> Vec<Spot<'_>> {
     spots
 }
 
+/// Which of the clashes with its three texts `piece` is, and how many there are.
+#[must_use]
+pub fn twin(pieces: &[Piece], piece: &Piece) -> (usize, usize) {
+    let twins = pieces
+        .iter()
+        .filter(|other| other.is_clash() && other.sides == piece.sides);
+    let (mut nth, mut of) = (0_usize, 0_usize);
+    let mut met = false;
+    for other in twins {
+        met |= std::ptr::eq(other, piece);
+        nth = nth.saturating_add(usize::from(!met));
+        of = of.saturating_add(1);
+    }
+    (nth, of)
+}
+
+fn texts_id(sides: &Sides) -> String {
+    let Sides { was, yours, theirs } = sides;
+    hash([was, "\0", yours, "\0", theirs].concat().as_bytes())
+}
+
+/// What names a clash in an ask: its texts and which of its twins it is, so an answer sent for one
+/// that has moved since, or whose twins are fewer or more now, settles nothing.
+#[must_use]
+pub fn id_of(pieces: &[Piece], piece: &Piece) -> Option<String> {
+    let texts = texts_id(piece.sides.as_ref().filter(|_| piece.is_clash())?);
+    let (nth, of) = twin(pieces, piece);
+    Some(format!("{texts}.{nth}.{of}"))
+}
+
 /// Where the clash an ask names is among `pieces`.
 #[must_use]
 pub fn place(pieces: &[Piece], id: &str) -> Option<usize> {
-    let clashes = pieces.iter().enumerate();
-    let mut changed = clashes.filter(|(_, piece)| piece.by.is_some() && piece.sides.is_some());
-    let nth = spots(pieces).iter().position(|spot| spot.id == id)?;
-    let (at, piece) = changed.nth(nth)?;
-    piece.is_clash().then_some(at)
+    let (texts, twin) = id.split_once('.')?;
+    let (nth, of) = twin.split_once('.')?;
+    let (nth, of) = (nth.parse::<usize>().ok()?, of.parse::<usize>().ok()?);
+    let clashes = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, piece)| piece.is_clash());
+    let named = |piece: &Piece| piece.sides.as_ref().is_some_and(|s| texts_id(s) == texts);
+    let twins: Vec<usize> = clashes
+        .filter_map(|(at, piece)| named(piece).then_some(at))
+        .collect();
+    twins.get(nth).copied().filter(|_| twins.len() == of)
 }
 
 /// Brings `pieces` up to the merged text as it was typed into. Words typed over several pieces
@@ -194,7 +250,7 @@ pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
     if cut == 0 {
         // Words put between two pieces go into the one being written, else beside a clash.
         let rank = |&&(n, _): &&(usize, usize)| match pieces.get(n) {
-            Some(piece) if piece.answer == Some(Side::Own) => 0,
+            Some(piece) if piece.own || piece.answer == Some(Side::Own) => 0,
             Some(piece) if !piece.is_clash() => 1,
             _ => 2,
         };
@@ -220,7 +276,7 @@ pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
         });
     }
     let whole = pieces.drain(first..=last).collect::<Vec<_>>();
-    let open = whole.iter().any(Piece::is_open);
+    let open = whole.iter().any(Piece::asks);
     let clash = whole.iter().any(Piece::is_clash);
     let mut sides = Sides::default();
     for part in whole.iter().map(Piece::sides) {
@@ -236,6 +292,7 @@ pub fn typed(pieces: &mut Vec<Piece>, text: &str) {
         sides: Some(sides),
         by: clash.then_some(By::Clash),
         answer: (clash && !open).then_some(Side::Own),
+        own: false,
     };
     pieces.insert(first, one);
 }
@@ -325,7 +382,7 @@ pub fn merged(was: &str, yours: (&str, &[Hunk]), theirs: (&str, &[Hunk])) -> Vec
             now,
             sides: Some(texts),
             by: Some(by),
-            answer: None,
+            ..Piece::default()
         });
     }
     push(&mut pieces, cut(0, &(read[0]..total)));
@@ -352,7 +409,7 @@ pub fn compared(yours: &str, theirs: &str, hunks: &[Hunk]) -> Vec<Piece> {
             now,
             sides: Some(sides),
             by: Some(By::Clash),
-            answer: None,
+            ..Piece::default()
         });
     }
     push(&mut pieces, cut(&mine, read..mine.len()));
@@ -392,26 +449,38 @@ pub fn theirs_of(pieces: &[Piece]) -> String {
     texts.collect()
 }
 
-/// Gives each clash of `new` the answer the same one had in `old`. The places in `old` of the
-/// settled clashes that `new` no longer has are returned: their answers are in no piece yet.
+/// Gives each clash of `new` the answer it had in `old`, where it has as many twins as it did: else
+/// nobody can say which it is. The places in `old` of the answers no clash took are returned.
 pub fn carry(old: &[Piece], new: &mut [Piece], folded: &[usize]) -> Vec<usize> {
-    let mut from = 0_usize;
-    let mut lost = Vec::new();
-    for (n, piece) in old.iter().enumerate() {
-        if !piece.is_clash() || piece.is_open() || folded.contains(&n) {
-            continue;
-        }
-        let rest = new.iter_mut().enumerate().skip(from);
-        let mut same = rest.filter(|(_, new)| new.is_clash() && new.sides == piece.sides);
-        match same.next() {
-            Some((at, found)) => {
-                found.now.clone_from(&piece.now);
-                found.answer.clone_from(&piece.answer);
-                from = at.saturating_add(1);
-            }
-            None => lost.push(n),
+    let asked = |(n, piece): &(usize, &Piece)| piece.is_clash() && !folded.contains(n);
+    let mut was: HashMap<&Sides, Vec<usize>> = HashMap::new();
+    for (n, piece) in old.iter().enumerate().filter(asked) {
+        if let Some(sides) = &piece.sides {
+            was.entry(sides).or_default().push(n);
         }
     }
+    let mut now: HashMap<&Sides, Vec<usize>> = HashMap::new();
+    for (n, piece) in new.iter().enumerate().filter(|(_, piece)| piece.is_clash()) {
+        if let Some(sides) = &piece.sides {
+            now.entry(sides).or_default().push(n);
+        }
+    }
+    let (mut lost, mut found) = (Vec::new(), Vec::new());
+    for (sides, was) in was {
+        let now = now.get(sides).filter(|now| now.len() == was.len());
+        let answered = |n: &usize| old.get(*n).is_some_and(|piece| !piece.is_open());
+        match now {
+            Some(now) => found.extend(was.into_iter().zip(now.iter().copied())),
+            None => lost.extend(was.into_iter().filter(answered)),
+        }
+    }
+    for (from, to) in found {
+        if let (Some(from), Some(to)) = (old.get(from), new.get_mut(to)) {
+            to.now.clone_from(&from.now);
+            (to.answer, to.own) = (from.answer.clone(), from.own);
+        }
+    }
+    lost.sort_unstable();
     lost
 }
 
@@ -456,11 +525,11 @@ pub enum SettleAsk {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         again: bool,
     },
-    /// Settles the clash `id` with `side`, null to open it again; `text` is what was typed for
-    /// [`Side::Own`], absent when the text there already is that.
+    /// Settles the clash `id` with `side`; `text` is what was typed for [`Side::Own`], absent when
+    /// it is typed into the draft next, which settles it then.
     Pick {
         id: String,
-        side: Option<Side>,
+        side: Side,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
@@ -563,8 +632,8 @@ pub struct BringParams {
     pub ask: BringAsk,
 }
 
-/// Invariant: only `Finish` writes the session's folder, and it moves the branch and the files in
-/// one step of git's own, so a merge being settled is never seen half made there.
+/// Invariant: only `Finish` writes the session's folder, by a fast-forward of git's own, so a merge
+/// being settled is never seen there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum BringAsk {
@@ -612,7 +681,6 @@ pub struct BringResult {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMerge {
-    pub root: String,
     pub from: String,
     pub into: String,
     pub ours: String,
@@ -620,6 +688,9 @@ pub struct StoredMerge {
     /// git's merged tree; the clashing paths in it are replaced at the end.
     pub tree: String,
     pub files: Vec<MergeFile>,
+    /// The merge commit, from just before the folder is moved to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -642,47 +713,4 @@ pub struct MergeFile {
 pub struct Blob {
     pub mode: String,
     pub oid: String,
-}
-
-/// Lines of one text that "Ask Yi" quotes; the agent reads the rest from the file.
-const QUOTED: usize = 200;
-
-/// What "Ask Yi" puts in the chat: the texts of the open clash, or of each in the file. Fences are
-/// longer than any run of backticks inside, so a text never ends its own.
-#[must_use]
-pub fn question(path: &str, theirs: &str, asked: &[Spot<'_>]) -> String {
-    let texts = asked
-        .iter()
-        .flat_map(|s| [&s.sides.was, &s.sides.yours, &s.sides.theirs]);
-    let ticks = texts.flat_map(|text| text.split(|c| c != '`').map(str::len));
-    let fence = "`".repeat(ticks.max().unwrap_or(0).max(2).saturating_add(1));
-    let mut out = format!(
-        "Two changes to {path} clash. Tell me which to keep, or write one text that does what both mean. Only answer here: do not edit the file, I settle it myself.\n"
-    );
-    for spot in asked {
-        let line = spot.lines.start.saturating_add(1);
-        out.push_str(&format!("\nLine {line}\n"));
-        let was = ("It was", &spot.sides.was);
-        for (name, text) in [
-            was,
-            ("Mine", &spot.sides.yours),
-            (theirs, &spot.sides.theirs),
-        ] {
-            let all = text.lines().count();
-            out.push_str(&format!("{name}:\n{fence}\n"));
-            for line in text.lines().take(QUOTED) {
-                out.push_str(line);
-                out.push('\n');
-            }
-            out.push_str(&fence);
-            out.push('\n');
-            if all > QUOTED {
-                let row = format!(
-                    "[… first {QUOTED} of {all} lines (QUOTED = {QUOTED}) · read {path} for what is around them]\n"
-                );
-                out.push_str(&row);
-            }
-        }
-    }
-    out
 }

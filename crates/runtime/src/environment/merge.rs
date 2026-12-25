@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use yi_types::lane::{MergePlan, MergeResult};
 
 use super::PROBE;
+use crate::lane::hostgit::{git_writes, identity};
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
 const UNCOMMITTED: &str =
@@ -39,6 +40,12 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
             "The project folder is on {on}, not {base}: nothing was merged."
         )));
     }
+    if merging(&home).is_some() {
+        return Err(refuse(
+            "The project folder has a merge of its own under way: finish or stop that one first."
+                .to_owned(),
+        ));
+    }
     let changed = git(&home, &["status", "--porcelain", "--untracked-files=no"]).map_err(refuse)?;
     let changed = changed.lines().count() as u64;
     if changed > 0 {
@@ -50,7 +57,8 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
             "The project folder has {n}: commit or stash them first."
         )));
     }
-    let pending = git(root, &["status", "--porcelain"]).map_err(refuse)?;
+    let pending = ["status", "--porcelain", "--untracked-files=normal"];
+    let pending = git(root, &pending).map_err(refuse)?;
     if !pending.trim().is_empty() {
         return Err((UNCOMMITTED.to_owned(), true));
     }
@@ -74,6 +82,11 @@ fn plan(root: &Path) -> Result<MergePlan, (String, bool)> {
         commits,
         files: files.lines().count() as u64,
     })
+}
+
+/// The commit a merge under way in `home` brings in.
+fn merging(home: &Path) -> Option<String> {
+    git(home, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).ok()
 }
 
 /// The files the merge would clash in, by a merge made in the object store alone.
@@ -102,8 +115,8 @@ fn clashed(plan: MergePlan, clashes: Vec<String>) -> MergeResult {
     }
 }
 
-/// The plan for the checkout at `root`, merged into its project folder unless `dry`. Invariant:
-/// the project folder is left merged or as it was, never between the two.
+/// The plan for the checkout at `root`, merged into its project folder unless `dry`. A git that
+/// dies as it writes can leave half of it there, which is then said with how to put it back.
 pub fn merge(root: &Path, dry: bool) -> MergeResult {
     let plan = match plan(root) {
         Ok(plan) => plan,
@@ -126,26 +139,37 @@ pub fn merge(root: &Path, dry: bool) -> MergeResult {
         };
     }
     let home = Path::new(&plan.home);
-    let merge = ["merge", "--no-ff", "--no-edit", &plan.branch];
-    let args = [&crate::lane::hostgit::identity(home)[..], &merge[..]].concat();
+    // Each names what `branch.<name>.mergeOptions` or `merge.autostash` could have turned around.
+    let merge = [
+        "merge",
+        "--no-ff",
+        "--commit",
+        "--no-squash",
+        "--no-autostash",
+        "--no-edit",
+        &plan.branch,
+    ];
+    let args = [&identity(home)[..], &merge[..]].concat();
     let (branch, base) = (&plan.branch, &plan.base);
     let files = format!(
         "{} {}",
         plan.files,
         yi_types::text::plural(plan.files as usize, "file")
     );
-    let said = match git(home, &args) {
-        Ok(_) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
+    let said = match git_writes(home, &args) {
+        Ok(()) => format!("Merged {branch} into {base} in {}: {files}.", plan.home),
         Err(why) => {
-            let unmerged = git(home, &["diff", "--name-only", "--diff-filter=U"]);
+            let unmerged = ["-c", "core.quotePath=false", "diff", "--name-only"];
+            let unmerged = git(home, &[&unmerged[..], &["--diff-filter=U"]].concat());
             let names = unmerged.unwrap_or_default();
             let names: Vec<String> = names.lines().map(str::to_owned).collect();
-            // Refused when git never began the merge, which leaves nothing to undo.
-            let _never_begun = git(home, &["merge", "--abort"]);
-            if !names.is_empty() {
+            // Only a merge this call began is undone: one a person made meanwhile is theirs.
+            let ours = git(home, &["rev-parse", branch]).ok();
+            let began = ours.is_some() && merging(home) == ours;
+            if began && !names.is_empty() && git_writes(home, &["merge", "--abort"]).is_ok() {
                 return clashed(plan, names);
             }
-            format!("git could not merge {branch}, so nothing was changed: {why}")
+            format!("git could not merge {branch}. {why}")
         }
     };
     MergeResult {

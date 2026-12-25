@@ -94,6 +94,47 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, LaneError> {
     git_capped(cwd, args, None, PLUMBING_CAP)
 }
 
+/// Runs a git that writes the files of `at`, to its end. Incident: a clock ended a merge between
+/// two files, and the half it had written was said to be nothing.
+pub(crate) fn git_writes(at: &Path, args: &[&str]) -> Result<(), String> {
+    let state = || -> Result<[String; 2], LaneError> {
+        let files = ["status", "--porcelain", "-z", "--untracked-files=all"];
+        Ok([git(at, &["rev-parse", "HEAD"])?, git(at, &files)?])
+    };
+    let nothing = |why: String| format!("Nothing was changed: {}", why.trim());
+    let before = state().map_err(|error| nothing(error.to_string()))?;
+    let mut command =
+        yi_tools::host_command("git", at).map_err(|error| nothing(error.to_string()))?;
+    command.current_dir(at).args(args);
+    let never: yi_tools::CancelFlag = Arc::new(|| false);
+    let ran = yi_tools::run_captured(command, None, &never, PLUMBING_CAP);
+    if yi_tools::writes_sealed(args) {
+        yi_tools::reseal();
+    }
+    let why = match ran {
+        Ok(ran) if ran.exit_code == Some(0) => return Ok(()),
+        Ok(ran) => format!("{}{}", ran.stdout, ran.stderr),
+        Err(why) => why,
+    };
+    let held = git(at, &["rev-parse", "--git-path", "index.lock"]);
+    let held = held.map(|path| at.join(path.trim())).ok();
+    let held = held.filter(|path| path.is_file()).map(|path| {
+        format!(
+            " Git left {} behind: delete it first, or no git runs there.",
+            path.display()
+        )
+    });
+    let held = held.unwrap_or_default();
+    if state().is_ok_and(|now| now == before) {
+        return Err(format!("{}{held}", nothing(why)));
+    }
+    Err(format!(
+        "git stopped part way, so {0} may hold half of it: {1}{held} To put it back, run `git stash -u` in {0}.",
+        at.display(),
+        why.trim(),
+    ))
+}
+
 /// `git` with `input` on its stdin, under the lane's own deadline and the caller's, read whole
 /// or refused.
 pub(crate) fn git_fed(
@@ -194,7 +235,7 @@ pub(crate) fn git_by(
     git_capped(cwd, args, deadline, PLUMBING_CAP)
 }
 
-pub(super) fn git_capped(
+pub(crate) fn git_capped(
     cwd: &Path,
     args: &[&str],
     deadline: Option<Instant>,

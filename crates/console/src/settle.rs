@@ -10,8 +10,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::Theme;
 use yi_tui::highlight;
-use yi_types::settle::{SettleAsk, SettleResult, Side, question};
-use yi_types::settle_screen::{Clashes, Row, Screen, Tint, Whose, ago, flush, held_text, lines_of};
+use yi_types::settle::{SettleAsk, SettleResult, Side};
+use yi_types::settle_screen::{
+    Clashes, NOT_BY_LINE, Row, Screen, Tint, Whose, ago, flush, held_text, lines_of,
+};
 
 use crate::model::{Drawn, Editor};
 
@@ -107,7 +109,6 @@ impl Editor {
     /// A key while the clashes are up. What the person asked of Yi, or what is said, comes back.
     pub(crate) fn settling_key(&mut self, key: KeyEvent) -> Option<Asked> {
         let page = usize::from(self.room.height).saturating_sub(1).max(1);
-        let path = self.path.clone();
         let settling = self.draft.settling.as_mut()?;
         let slide = match key.code {
             KeyCode::Up => -1,
@@ -126,11 +127,19 @@ impl Editor {
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return None;
         }
+        let by_line = matches!(key.code, KeyCode::Char('3' | '4' | 'e' | 'a'));
+        if by_line && screen.whole().is_some() {
+            return Some(Asked::Said(NOT_BY_LINE.to_owned()));
+        }
         let side = match key.code {
             KeyCode::Char('1') => Side::Yours,
             KeyCode::Char('2') => Side::Theirs,
             KeyCode::Char('3') => Side::Both,
             KeyCode::Char('e') => Side::Own,
+            KeyCode::Char('4') => {
+                settling.clashes.neither();
+                return None;
+            }
             KeyCode::Char('n') => {
                 screen.step(1);
                 settling.drew();
@@ -150,20 +159,12 @@ impl Editor {
                 let said = "0 again starts over and drops every answer for this file";
                 return Some(Asked::Said(said.to_owned()));
             }
-            KeyCode::Char('a') => {
-                let theirs = screen.whose().name();
-                let spot = screen.shown()?;
-                return Some(Asked::Yi(question(&path, &theirs, &[spot])));
-            }
+            KeyCode::Char('a') => return screen.question().map(Asked::Yi),
             _ => return None,
         };
         let own = side == Side::Own;
         let line = screen.shown().map(|spot| spot.lines.start);
-        if screen.whole().is_some() && !matches!(side, Side::Yours | Side::Theirs) {
-            let said = "this file is not settled by line: 1 keeps yours, 2 takes the other";
-            return Some(Asked::Said(said.to_owned()));
-        }
-        if settling.clashes.pick(Some(side)) && own {
+        if settling.clashes.pick(side) && own {
             settling.writing = true;
             self.jump(line.unwrap_or(0), 0);
         }
@@ -432,7 +433,7 @@ impl Sheet<'_> {
                 }
                 Row::Open { number, at } => {
                     let said = if *at == self.screen.at() {
-                        "press 1, 2 or 3"
+                        "press 1, 2, 3 or 4"
                     } else {
                         "still open"
                     };
@@ -503,6 +504,7 @@ pub(crate) fn foot(
     if screen.whole().is_none() {
         keys.extend([
             word("3", "both"),
+            word("4", "neither"),
             word("e", "write my own"),
             word("a", "ask Yi"),
             word("n/N", "next, back"),

@@ -1,10 +1,10 @@
-//! Bringing a Yi checkout's branch into the project: what a merge would take, and the merge.
+//! Bringing a Yi checkout's branch into the project: what a merge would take. The host merges.
 
 use std::path::{Path, PathBuf};
 
 use yd_core::row::Row;
 
-use super::{LANE, base, git, parse_status};
+use super::{LANE, git, parse_status};
 
 /// What a merge of the checkout at `root` would bring into the project's own folder.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,13 +14,6 @@ struct Plan {
     base: String,
     commits: usize,
     files: usize,
-}
-
-/// The last merge asked for: how many were asked, and what came of the newest.
-#[derive(Debug, Default)]
-pub(crate) struct Said {
-    done: u64,
-    words: String,
 }
 
 /// Why a checkout whose work is all uncommitted has nothing to merge, in a person's words.
@@ -54,7 +47,7 @@ fn count(root: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// The files the merge would clash in, from a merge git makes without a folder; none from a git
-/// before 2.39, whose merge [`run`] undoes when it clashes.
+/// before 2.39, where the host finds out as it merges.
 fn clashes(root: &Path, base: &str, branch: &str) -> Vec<String> {
     let args = [
         "merge-tree",
@@ -133,15 +126,11 @@ fn plan(root: &Path, branch: &str, base: &str) -> Result<Plan, String> {
 }
 
 /// The `merge` row of a Yi checkout: what a merge would take (`branch`, `base`, `home`,
-/// `commits`, `files`) or why not (`refused`), and the last merge's `said` and `done`.
-pub(crate) fn row(root: &Path, repo: Option<&Row>, said: &Said) -> Option<Row> {
+/// `commits`, `files`) or why not (`refused`).
+pub(crate) fn row(root: &Path, repo: Option<&Row>) -> Option<Row> {
     let branch = repo?.words("branch").filter(|b| b.starts_with(LANE))?;
     let base = repo?.words("base")?;
-    let row = Row::new("merge")
-        .text("branch", branch)
-        .text("base", base)
-        .text("said", said.words.as_str())
-        .text("done", said.done.to_string());
+    let row = Row::new("merge").text("branch", branch).text("base", base);
     Some(match plan(root, branch, base) {
         Ok(plan) => row
             .text("home", plan.home.to_string_lossy())
@@ -153,47 +142,6 @@ pub(crate) fn row(root: &Path, repo: Option<&Row>, said: &Said) -> Option<Row> {
                 .text("uncommitted", if asks { "1" } else { "0" })
         }
     })
-}
-
-/// Merges the checkout's branch with `git merge --no-ff`, checked again first; never a push.
-/// Invariant: the project folder is left merged or as it was, never between the two.
-pub(crate) fn merge(root: &Path, said: &mut Said) {
-    said.done = said.done.saturating_add(1);
-    said.words = match run(root) {
-        Ok(words) | Err(words) => words,
-    };
-}
-
-fn run(root: &Path) -> Result<String, String> {
-    let branch = count(root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let branch = branch.trim();
-    let base = base(root).ok_or("this repository has no base branch")?;
-    if !branch.starts_with(LANE) {
-        return Err(format!(
-            "{branch} is not a Yi checkout's branch: nothing was merged."
-        ));
-    }
-    let plan = plan(root, branch, &base)?;
-    let merged = git(
-        &plan.home,
-        &["merge", "--no-ff", "--no-edit", &plan.branch],
-        b"",
-    );
-    let (n, home) = (some(plan.files, "file"), plan.home.display());
-    let Err(why) = merged else {
-        return Ok(format!("Merged {branch} into {base} in {home}: {n}."));
-    };
-    let unmerged = count(&plan.home, &["diff", "--name-only", "--diff-filter=U"]);
-    let unmerged = unmerged.unwrap_or_default();
-    let names: Vec<String> = unmerged.lines().map(str::to_owned).collect();
-    // Refused when git never began the merge, which leaves nothing to undo.
-    let _never_begun = git(&plan.home, &["merge", "--abort"], b"");
-    if names.is_empty() {
-        return Err(format!(
-            "git could not merge {branch}, so nothing was changed: {why}"
-        ));
-    }
-    Err(clashed(&base, &names))
 }
 
 #[cfg(test)]
@@ -222,41 +170,11 @@ mod tests {
         Ok((home, lane))
     }
 
-    fn said(lane: &Path) -> String {
-        let mut said = Said::default();
-        merge(lane, &mut said);
-        said.words
-    }
-
-    fn on_main(home: &Path, path: &str) -> Result<String, Box<dyn Error>> {
-        Ok(count(home, &["show", &["main:", path].concat()])?)
-    }
-
-    #[test]
-    fn a_checkouts_commits_merge_into_the_project_folder_once_asked() -> Result<(), Box<dyn Error>>
-    {
-        if old_git()? {
-            return Ok(());
-        }
-        let (home, lane) = project("merge")?;
-        std::fs::write(lane.join("by.rs"), "fn by() {}\n")?;
-        commit(&lane, "e")?;
-        let words = said(&lane);
-        assert!(words.starts_with("Merged yi/0f3e into main in "), "{words}");
-        assert!(words.ends_with(": 1 file."), "{words}");
-        assert_eq!(on_main(&home, "by.rs")?, "fn by() {}\n");
-        let parents = count(&home, &["rev-list", "--parents", "-n", "1", "main"])?;
-        assert_eq!(
-            parents.split_whitespace().count(),
-            3,
-            "a merge commit: {parents}"
-        );
-        let again = said(&lane);
-        assert_eq!(
-            again,
-            "yi/0f3e has no commit that main lacks: nothing to merge."
-        );
-        Ok(())
+    /// Why the checkout's merge is not offered.
+    fn refused(lane: &Path) -> Result<Option<String>, Box<dyn Error>> {
+        let rows = super::super::snapshot(lane)?;
+        let row = row(lane, rows.first()).ok_or("no merge row")?;
+        Ok(row.words("refused").map(str::to_owned))
     }
 
     #[test]
@@ -269,25 +187,22 @@ mod tests {
         std::fs::write(lane.join("by.rs"), "fn by() {}\n")?;
         commit(&lane, "e")?;
         std::fs::write(home.join("a.rs"), "edited by hand\n")?;
-        let words = said(&lane);
         assert_eq!(
-            words,
-            "The project folder has 1 uncommitted change: commit or stash them first."
+            refused(&lane)?.as_deref(),
+            Some("The project folder has 1 uncommitted change: commit or stash them first.")
         );
-        assert!(on_main(&home, "by.rs").is_err(), "nothing merged");
         sh(&home, &["checkout", "-q", "a.rs"])?;
         sh(&home, &["checkout", "-q", "-b", "spike"])?;
-        let words = said(&lane);
         assert_eq!(
-            words,
-            "The project folder is on spike, not main: nothing was merged."
+            refused(&lane)?.as_deref(),
+            Some("The project folder is on spike, not main: nothing was merged.")
         );
         Ok(())
     }
 
-    /// Dies with a project folder left half merged, or a merge offered that cannot be made.
+    /// Dies with a merge offered that cannot be made.
     #[test]
-    fn a_merge_that_would_clash_never_touches_the_project_folder() -> Result<(), Box<dyn Error>> {
+    fn a_merge_that_would_clash_is_not_offered() -> Result<(), Box<dyn Error>> {
         if old_git()? {
             return Ok(());
         }
@@ -303,13 +218,7 @@ mod tests {
         commit(&home, "h")?;
         assert_eq!(clashes(&lane, "main", "yi/0f3e"), ["a.rs", "日本 1.rs"]);
         let why = "main and this chat changed the same lines in 2 files, so nothing was merged. Bring main into this chat first and settle them there.";
-        let rows = super::super::snapshot(&lane)?;
-        let row = row(&lane, rows.first(), &Said::default()).ok_or("no merge row")?;
-        assert_eq!(row.words("refused"), Some(why), "said before it is asked");
-        assert_eq!(said(&lane), why);
-        assert!(!home.join(".git/MERGE_HEAD").exists());
-        assert_eq!(std::fs::read_to_string(home.join("a.rs"))?, "home\n");
-        assert_eq!(count(&home, &["status", "--porcelain"])?, "");
+        assert_eq!(refused(&lane)?.as_deref(), Some(why));
         Ok(())
     }
 
@@ -323,14 +232,13 @@ mod tests {
         let (_, lane) = project("merge-uncommitted")?;
         std::fs::write(lane.join("by.rs"), "fn by() {}\n")?;
         let rows = super::super::snapshot(&lane)?;
-        let row = row(&lane, rows.first(), &Said::default()).ok_or("no merge row")?;
+        let row = row(&lane, rows.first()).ok_or("no merge row")?;
         assert_eq!(row.words("refused"), Some(UNCOMMITTED));
         assert_eq!(
             row.words("uncommitted"),
             Some("1"),
             "the pane offers to ask"
         );
-        assert_eq!(said(&lane), UNCOMMITTED);
         Ok(())
     }
 
@@ -344,7 +252,7 @@ mod tests {
         std::fs::write(lane.join("a.rs"), "uno\n")?;
         commit(&lane, "e")?;
         let rows = super::super::snapshot(&lane)?;
-        let row = row(&lane, rows.first(), &Said::default()).ok_or("no merge row")?;
+        let row = row(&lane, rows.first()).ok_or("no merge row")?;
         let cell = |name| row.words(name);
         assert_eq!(
             (cell("branch"), cell("base")),

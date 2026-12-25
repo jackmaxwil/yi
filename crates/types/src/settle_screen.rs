@@ -2,7 +2,8 @@
 //! the asks its keys and buttons make. The apps draw this and nothing they worked out themselves.
 
 use crate::settle::{
-    BringFile, By, Held, Piece, SettleAsk, SettleResult, Side, Spot, WHOLE, Whole, left, spots,
+    BringFile, By, Held, Piece, SettleAsk, SettleResult, Side, Spot, WHOLE, Whole, id_of, left,
+    spots, twin,
 };
 
 /// Whose the other text is, as it is named beside "Yours".
@@ -43,7 +44,16 @@ pub struct Screen {
     whose: Whose,
     /// The clash on screen, by its place among the clashes.
     at: usize,
+    /// The other text moved since the person last answered.
+    moved: bool,
 }
+
+/// Said of a key or a button that settles by line, over a file that is settled whole.
+pub const NOT_BY_LINE: &str = "This file is not settled by line: keep yours or take the other.";
+
+/// Said when Ask Yi finds words waiting in the chat, which it never writes over.
+pub const CHAT_FULL: &str =
+    "The chat has words waiting already. Send or clear them, then ask again.";
 
 impl Screen {
     #[must_use]
@@ -53,6 +63,7 @@ impl Screen {
             None => whose,
         };
         let mut screen = Self {
+            moved: result.moved,
             result,
             whose,
             at: 0,
@@ -64,14 +75,21 @@ impl Screen {
     /// Takes a newer answer, keeping the clash on screen; one just settled gives way to the next
     /// still open.
     pub fn take(&mut self, result: SettleResult) {
-        let texts = |screen: &Self| screen.shown().map(|spot| spot.sides.clone());
-        let was = texts(self);
-        let open = self.shown().is_some_and(|spot| spot.piece.is_open());
+        let shown = self.shown();
+        let open = shown.as_ref().is_some_and(|spot| spot.piece.is_open());
+        let was = shown.map(|spot| {
+            let twin = twin(&self.result.pieces, spot.piece);
+            (spot.sides.clone(), twin)
+        });
+        self.moved |= result.moved;
         self.result = result;
         let clashes = self.clashes();
-        let same = clashes
-            .iter()
-            .position(|spot| Some(spot.sides) == was.as_ref());
+        let same = was.and_then(|(sides, (nth, of))| {
+            let twins = clashes.iter().enumerate();
+            let twins = twins.filter(|(_, spot)| *spot.sides == sides);
+            let twins: Vec<usize> = twins.map(|(at, _)| at).collect();
+            twins.get(nth).copied().filter(|_| twins.len() == of)
+        });
         let settled = |at: usize| clashes.get(at).is_some_and(|spot| !spot.piece.is_open());
         let answered = open && same.is_some_and(settled);
         self.at = same.unwrap_or_else(|| self.at.min(clashes.len().saturating_sub(1)));
@@ -150,19 +168,14 @@ impl Screen {
         self.at = next.unwrap_or(self.at);
     }
 
-    /// The ask that settles the clash on screen, or opens it again with no side.
-    #[must_use]
-    pub fn pick(&self, side: Option<Side>) -> Option<SettleAsk> {
+    /// The ask that settles the clash on screen; `text` is what is taken for [`Side::Own`].
+    fn pick(&self, side: Side, text: Option<String>) -> Option<SettleAsk> {
         let id = match self.result.whole {
-            Some(_) if matches!(side, Some(Side::Both | Side::Own)) => return None,
+            Some(_) if matches!(side, Side::Both | Side::Own) => return None,
             Some(_) => WHOLE.to_owned(),
-            None => self.shown()?.id,
+            None => id_of(&self.result.pieces, self.shown()?.piece)?,
         };
-        Some(SettleAsk::Pick {
-            id,
-            side,
-            text: None,
-        })
+        Some(SettleAsk::Pick { id, side, text })
     }
 
     /// `1 of 2 settled`.
@@ -183,7 +196,7 @@ impl Screen {
             let why = "The text both began from is not known, so every difference is asked.";
             notes.push(why.to_owned());
         }
-        if self.result.moved {
+        if self.moved {
             let who = self.whose.name();
             notes.push(format!("{who} text changed again. Your answers were kept."));
         }
@@ -229,9 +242,63 @@ impl Screen {
             (_, Some(Side::Yours)) => "yours kept".to_owned(),
             (_, Some(Side::Theirs)) => format!("{who}'s kept"),
             (_, Some(Side::Both)) => "both kept, yours first".to_owned(),
+            (_, Some(_)) if spot.piece.now.is_empty() => "neither kept".to_owned(),
             (_, Some(_)) => "your own words".to_owned(),
         };
         (true, said)
+    }
+}
+
+/// Lines and characters of one text that Ask Yi quotes.
+const QUOTED_LINES: usize = 200;
+const QUOTED_CHARS: usize = 8_000;
+
+impl Screen {
+    /// What Ask Yi puts in the chat: the three texts of the clash on screen. Fences are longer than
+    /// any run of backticks inside, so a text never ends its own.
+    #[must_use]
+    pub fn question(&self) -> Option<String> {
+        let spot = self.shown()?;
+        let path = &self.result.path;
+        let name = self.whose.name();
+        let line = spot.lines.start.saturating_add(1);
+        // Yi can read the file and the branch; what was typed is in no file, so it asks for that.
+        let mine = "ask me for the rest".to_owned();
+        let theirs = match &self.whose {
+            Whose::Branch(from) => format!("`git show '{from}:{path}'` or {mine}"),
+            Whose::Yi | Whose::File => format!("read {path} for the rest"),
+        };
+        let texts = [
+            ("It was", &spot.sides.was, &mine),
+            ("Mine", &spot.sides.yours, &mine),
+            (&*name, &spot.sides.theirs, &theirs),
+        ];
+        let runs = texts
+            .iter()
+            .flat_map(|(_, text, _)| text.split(|c| c != '`'));
+        let ticks = runs.map(str::len).max().unwrap_or(0).max(2);
+        let fence = "`".repeat(ticks.saturating_add(1));
+        let mut out = format!(
+            "Two changes to {path} clash. Tell me which to keep, or write one text that does what both mean. Only answer here: do not edit the file, I settle it myself.\n\nLine {line}\n"
+        );
+        for (name, text, rest) in texts {
+            let lines = text.split_inclusive('\n').take(QUOTED_LINES);
+            let kept: String = lines.flat_map(str::chars).take(QUOTED_CHARS).collect();
+            let end = if kept.is_empty() || kept.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            out.push_str(&format!("{name}:\n{fence}\n{kept}{end}{fence}\n"));
+            if kept.len() < text.len() {
+                let (some, all) = (kept.lines().count(), text.lines().count());
+                let (chars, of) = (kept.chars().count(), text.chars().count());
+                out.push_str(&format!(
+                    "[… first {some} of {all} lines, {chars} of {of} characters (QUOTED_LINES = {QUOTED_LINES}, QUOTED_CHARS = {QUOTED_CHARS}) · {rest}]\n"
+                ));
+            }
+        }
+        Some(out)
     }
 }
 
@@ -423,17 +490,34 @@ impl Clashes {
     }
 
     pub fn start_over(&mut self) {
+        self.screen
+            .iter_mut()
+            .for_each(|screen| screen.moved = false);
         self.ask = Some(SettleAsk::Start { again: true });
     }
 
-    /// Settles the clash on screen, or opens it again with no side; false when that cannot be now.
-    pub fn pick(&mut self, side: Option<Side>) -> bool {
+    /// Settles the clash on screen; false when that cannot be now. The person's own words settle it
+    /// once some are typed.
+    pub fn pick(&mut self, side: Side) -> bool {
+        self.settle(side, None)
+    }
+
+    /// Settles the clash on screen with no text at all.
+    pub fn neither(&mut self) -> bool {
+        self.settle(Side::Own, Some(String::new()))
+    }
+
+    fn settle(&mut self, side: Side, text: Option<String>) -> bool {
         let waits = self.out || !matches!(self.ask, None | Some(SettleAsk::Start { again: false }));
-        let ask = self.screen.as_ref().and_then(|screen| screen.pick(side));
-        let picked = ask.filter(|_| !waits);
-        let did = picked.is_some();
-        self.ask = picked.or(self.ask.take());
-        did
+        let Some(screen) = self.screen.as_mut().filter(|_| !waits) else {
+            return false;
+        };
+        let Some(ask) = screen.pick(side, text) else {
+            return false;
+        };
+        screen.moved = false;
+        self.ask = Some(ask);
+        true
     }
 
     /// A save is asked for; it goes once the host holds every answer.

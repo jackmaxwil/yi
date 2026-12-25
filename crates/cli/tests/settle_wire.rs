@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use yi_types::draft::hash;
-use yi_types::settle::{SettleResult, spots};
+use yi_types::settle::{SettleResult, id_of};
 
 use crate::acp_protocol::git_in;
 use crate::daemon::spawn_daemon;
@@ -28,8 +28,9 @@ fn theirs() -> String {
 /// The ids of the clashes a `_yi/settle` answer lists, and how many are open.
 fn asked(answer: &Value) -> Result<(Vec<String>, usize), Box<dyn Error>> {
     let result: SettleResult = serde_json::from_value(answer["result"].clone())?;
-    let ids = spots(&result.pieces).into_iter().map(|spot| spot.id);
-    Ok((ids.collect(), yi_types::settle::left(&result.pieces)))
+    let pieces = &result.pieces;
+    let ids = pieces.iter().filter_map(|piece| id_of(pieces, piece));
+    Ok((ids.collect(), yi_types::settle::left(pieces)))
 }
 
 /// Dies with an answer given on the phone the Mac is not told of, or a clash settled in one app

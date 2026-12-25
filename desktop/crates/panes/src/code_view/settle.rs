@@ -21,7 +21,8 @@ mod draw;
 pub(super) use draw::view;
 
 use super::bars::{bar, key_of};
-use super::edit::{act, begin, draft_of, with};
+use super::edit::{act, begin, draft_of, id_of, with};
+use crate::chat::composer;
 
 /// What a pane keeps of its clashes beside what the wire does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -50,14 +51,27 @@ fn pick(win: &mut Win, pane: PaneId, side: Side, tx: &mut Tx) {
         let screen = draft_of(&hub, pane)?.settling()?.screen.as_ref()?;
         Some(screen.shown()?.lines.start)
     });
-    if own && line.is_none() {
-        return;
-    }
     turn(win, pane, SettleAct::Pick(side), tx);
     with(win, pane, |editor| editor.settle.back = false);
     if let Some(line) = line.filter(|_| own) {
         write(win, pane, line, tx);
     }
+}
+
+/// Settles the clash shown with no text at all.
+fn neither(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    turn(win, pane, SettleAct::Neither, tx);
+    with(win, pane, |editor| editor.settle.back = false);
+}
+
+/// Puts the clash's texts in the thread's chat, unless words of the person's wait there.
+fn ask(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let full = win.hub.try_borrow().ok().and_then(|hub| {
+        let thread = id_of(&hub, pane)?.thread;
+        Some(composer::holds(&hub, &thread))
+    });
+    let full = full.unwrap_or(false);
+    turn(win, pane, SettleAct::Ask { full }, tx);
 }
 
 fn write(win: &mut Win, pane: PaneId, line: usize, tx: &mut Tx) {
@@ -106,7 +120,8 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
             "2" => pick(win, pane, Side::Theirs, tx),
             "3" => pick(win, pane, Side::Both, tx),
             "e" | "E" => pick(win, pane, Side::Own, tx),
-            "a" => turn(win, pane, SettleAct::Ask, tx),
+            "4" => neither(win, pane, tx),
+            "a" | "A" => ask(win, pane, tx),
             "n" => turn(win, pane, SettleAct::Step(1), tx),
             "N" => turn(win, pane, SettleAct::Step(-1), tx),
             _ => return false,
@@ -173,7 +188,7 @@ fn ask_yi(tokens: &Tokens, key: &str, id: PaneId) -> El {
     };
     button(tokens, kind, "Ask Yi", None)
         .key(format!("{key}.ask-yi"))
-        .on_press(move |win: &mut Win, tx: &mut Tx| turn(win, id, SettleAct::Ask, tx))
+        .on_press(move |win: &mut Win, tx: &mut Tx| ask(win, id, tx))
 }
 
 /// Over the text while the person types their own words for a clash.

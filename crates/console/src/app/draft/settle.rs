@@ -7,6 +7,7 @@ use serde_json::Value;
 use yi_types::settle::{
     BRING_METHOD, BringAsk, BringParams, BringResult, SETTLE_METHOD, SettleAsk, SettleParams,
 };
+use yi_types::settle_screen::CHAT_FULL;
 
 use super::{App, DraftKind, Outbound, RequestKind};
 use crate::model::{Editor, SessionId};
@@ -33,8 +34,8 @@ pub struct Bring {
     out: bool,
     /// `b` was pressed, so what stands in the way is said.
     pub asked: bool,
-    /// `B` was pressed once; the second gives the merge up.
-    armed: bool,
+    /// `B` was pressed once; the second gives the merge up, and any other key forgets the first.
+    pub(in crate::app) armed: bool,
 }
 
 impl Bring {
@@ -101,7 +102,7 @@ impl App {
         let chat = session.and_then(|session| self.state.chats_mut(&session).into_iter().next());
         let said = match chat.map(|chat| chat.app.set_draft_if_empty(&text)) {
             Some(true) => "the three texts are in the chat: send them to ask Yi",
-            Some(false) => "the chat has words waiting already: send or clear them first",
+            Some(false) => CHAT_FULL,
             None => "open the chat this file belongs to, then ask again",
         };
         self.note(said);

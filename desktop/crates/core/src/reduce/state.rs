@@ -9,7 +9,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
-use crate::reduce::drafts::{Brings, DraftId, Drafts};
+use crate::reduce::drafts::{Brings, DraftId, Drafts, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
@@ -80,6 +80,10 @@ pub struct Wire {
     pub drafts: Drafts,
     /// Each checkout's merge of the branch it began from.
     pub brings: Brings,
+    /// Each checkout's merge into its project folder.
+    pub merges: Merges,
+    /// A folder's branches moved here, so what is listed of its changes is read again.
+    pub(crate) changed: bool,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -190,6 +194,7 @@ pub enum Asked {
     Draft(DraftId),
     Settle(DraftId),
     Bring(ThreadId),
+    Merge(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -257,6 +262,7 @@ impl Asked {
                 path: text("/path").unwrap_or_default().to_owned(),
             }),
             (yi_types::settle::BRING_METHOD, Some(thread)) => Self::Bring(thread),
+            (request::MERGE, Some(thread)) => Self::Merge(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -345,6 +351,7 @@ impl Wire {
             | Asked::Draft(_)
             | Asked::Settle(_)
             | Asked::Bring(_)
+            | Asked::Merge(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

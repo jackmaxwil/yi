@@ -6,15 +6,16 @@ use std::path::{Path, PathBuf};
 use yi_runtime::draft::{answer, bring, drafts_dir, settle};
 use yi_types::draft::{DraftAsk, DraftResult, MAX_DRAFT, Splice, hash};
 use yi_types::settle::{
-    BringAsk, BringResult, By, Piece, SettleAsk, SettleResult, Side, WHOLE, left, spots, text_of,
+    BringAsk, BringResult, By, Piece, SettleAsk, SettleResult, Side, WHOLE, id_of, left, spots,
+    text_of,
 };
 
 use crate::git_lane::git;
 use crate::scratch::Scratch;
 
-type TestResult = Result<(), Box<dyn Error>>;
+pub(crate) type TestResult = Result<(), Box<dyn Error>>;
 
-const FILE: &str = "src/rate_limit.rs";
+pub(crate) const FILE: &str = "src/rate_limit.rs";
 const WAS: &str = "// 日本\nconst LIMIT: u32 = 20;\nconst WINDOW: u32 = 60;\n\nfn naïve() {\n    None => 1,\n}\n\nfn last() {}\n";
 
 /// Mine moves the limit and the arm; theirs moves both elsewhere and adds a line at the end.
@@ -27,9 +28,9 @@ fn theirs() -> String {
     moved.replace("fn last() {}\n", "fn last() {}\nfn more() {}\n")
 }
 
-struct Desk {
-    home: PathBuf,
-    root: PathBuf,
+pub(crate) struct Desk {
+    pub(crate) home: PathBuf,
+    pub(crate) root: PathBuf,
     _dir: Scratch,
 }
 
@@ -49,7 +50,7 @@ impl Desk {
     }
 
     /// `mine` typed over `was`, then `theirs` written under it.
-    fn clash(was: &str, mine: &str, theirs: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn clash(was: &str, mine: &str, theirs: &str) -> Result<Self, Box<dyn Error>> {
         let desk = Self::new(was)?;
         desk.type_text(mine)?;
         desk.put(theirs)?;
@@ -71,11 +72,11 @@ impl Desk {
         Ok(desk)
     }
 
-    fn put(&self, text: &str) -> std::io::Result<()> {
+    pub(crate) fn put(&self, text: &str) -> std::io::Result<()> {
         std::fs::write(self.root.join(FILE), text)
     }
 
-    fn file(&self) -> std::io::Result<String> {
+    pub(crate) fn file(&self) -> std::io::Result<String> {
         std::fs::read_to_string(self.root.join(FILE))
     }
 
@@ -83,29 +84,34 @@ impl Desk {
         answer(&self.home, &self.root, FILE, ask)
     }
 
-    fn type_text(&self, text: &str) -> Result<DraftResult, String> {
+    pub(crate) fn type_text(&self, text: &str) -> Result<DraftResult, String> {
         type_into(&self.home, &self.root, FILE, text)
     }
 
-    fn settle(&self, ask: SettleAsk) -> Result<SettleResult, String> {
+    pub(crate) fn settle(&self, ask: SettleAsk) -> Result<SettleResult, String> {
         settle(&self.home, &self.root, FILE, ask).map(|(result, _)| result)
     }
 
-    fn start(&self) -> Result<SettleResult, String> {
+    pub(crate) fn start(&self) -> Result<SettleResult, String> {
         self.settle(SettleAsk::Start { again: false })
     }
 
-    fn pick(&self, id: &str, side: Side) -> Result<SettleResult, String> {
-        self.settle(pick(id, Some(side), None))
+    pub(crate) fn pick(&self, id: &str, side: Side) -> Result<SettleResult, String> {
+        self.settle(pick(id, side, None))
     }
 
-    fn save(&self) -> Result<DraftResult, String> {
+    pub(crate) fn save(&self) -> Result<DraftResult, String> {
         let hash = self.ask(DraftAsk::Open)?.hash;
         self.ask(DraftAsk::Save { hash })
     }
 }
 
-fn type_into(home: &Path, root: &Path, file: &str, text: &str) -> Result<DraftResult, String> {
+pub(crate) fn type_into(
+    home: &Path,
+    root: &Path,
+    file: &str,
+    text: &str,
+) -> Result<DraftResult, String> {
     let held = answer(home, root, file, DraftAsk::Open)?;
     let now = held.text.unwrap_or_default();
     let Splice { at, cut, put } = Splice::between(&now, text);
@@ -125,7 +131,7 @@ fn type_into(home: &Path, root: &Path, file: &str, text: &str) -> Result<DraftRe
     }
 }
 
-fn pick(id: &str, side: Option<Side>, text: Option<&str>) -> SettleAsk {
+pub(crate) fn pick(id: &str, side: Side, text: Option<&str>) -> SettleAsk {
     SettleAsk::Pick {
         id: id.to_owned(),
         side,
@@ -133,13 +139,15 @@ fn pick(id: &str, side: Option<Side>, text: Option<&str>) -> SettleAsk {
     }
 }
 
-fn clashes(result: &SettleResult) -> Vec<String> {
-    let spots = spots(&result.pieces).into_iter();
-    let clashes = spots.filter(|spot| spot.piece.is_clash());
-    clashes.map(|spot| spot.id).collect()
+pub(crate) fn clashes(result: &SettleResult) -> Vec<String> {
+    let pieces = &result.pieces;
+    pieces
+        .iter()
+        .filter_map(|piece| id_of(pieces, piece))
+        .collect()
 }
 
-fn first(result: &SettleResult) -> Result<String, Box<dyn Error>> {
+pub(crate) fn first(result: &SettleResult) -> Result<String, Box<dyn Error>> {
     Ok(clashes(result).into_iter().next().ok_or("no clash")?)
 }
 
@@ -244,7 +252,7 @@ fn each_clash_is_settled_and_the_result_is_what_is_saved() -> TestResult {
     let one = desk.pick(&ids[0], Side::Both)?;
     assert_eq!(left(&one.pieces), 1);
     assert_ne!(desk.save()?.base, held.disk);
-    let own = pick(&ids[1], Some(Side::Own), Some("    None => 4, // 語\n"));
+    let own = pick(&ids[1], Side::Own, Some("    None => 4, // 語\n"));
     let done = desk.settle(own)?;
     assert_eq!(left(&done.pieces), 0);
     let want = theirs()
@@ -261,23 +269,15 @@ fn each_clash_is_settled_and_the_result_is_what_is_saved() -> TestResult {
     Ok(())
 }
 
-/// Dies with "Go back" or "Start again" that cannot undo an answer, or a file whose clash is
-/// opened again but can still be saved.
+/// Dies with an answer that cannot be changed, or "Start again" that leaves one given.
 #[test]
-fn an_answer_is_taken_back_and_all_of_them_are() -> TestResult {
+fn an_answer_is_changed_and_all_of_them_are_taken_back() -> TestResult {
     let desk = Desk::clash(WAS, &mine(), &theirs())?;
     let ids = clashes(&desk.start()?);
     desk.pick(&ids[0], Side::Theirs)?;
     desk.pick(&ids[1], Side::Theirs)?;
-    let open = desk.settle(pick(&ids[0], None, None))?;
-    assert_eq!(left(&open.pieces), 1);
-    assert!(
-        text_of(&open.pieces).contains("= 30"),
-        "yours stands there again"
-    );
-    let held = desk.save()?;
-    assert_ne!(held.base, held.disk);
-    desk.pick(&ids[0], Side::Theirs)?;
+    let other = desk.pick(&ids[0], Side::Yours)?;
+    assert!(text_of(&other.pieces).contains("= 30"));
     desk.type_text("all of it thrown away\n")?;
     let again = desk.settle(SettleAsk::Start { again: true })?;
     assert_eq!(clashes(&again), ids);
@@ -293,7 +293,7 @@ fn a_file_that_moves_again_keeps_the_answers_given() -> TestResult {
     let desk = Desk::clash(WAS, &mine(), &theirs())?;
     let ids = clashes(&desk.start()?);
     let own = "    None => 9, // mine and yours\n";
-    desk.settle(pick(&ids[1], Some(Side::Own), Some(own)))?;
+    desk.settle(pick(&ids[1], Side::Own, Some(own)))?;
     desk.put(&theirs().replace("WINDOW: u32 = 60", "WINDOW: u32 = 61"))?;
     let moved = desk.start()?;
     assert!(moved.moved);
@@ -470,20 +470,25 @@ fn both_sides_fit_up_to_the_limit() -> TestResult {
 }
 
 /// A project on main and a session's own copy of it on `yi/`, both changed since they parted.
-struct Repo {
-    home: PathBuf,
-    project: PathBuf,
-    lane: PathBuf,
+pub(crate) struct Repo {
+    pub(crate) home: PathBuf,
+    pub(crate) project: PathBuf,
+    pub(crate) lane: PathBuf,
     _dir: Scratch,
 }
 
 const BLOB: &[u8] = &[0, 1, 2, 200];
 
 impl Repo {
-    fn new() -> Result<Self, Box<dyn Error>> {
+    /// A project whose first commit is `base`'s, changed by the session and then by main.
+    pub(crate) fn of(
+        base: impl Fn(&Path) -> TestResult,
+        yours: impl Fn(&Path) -> TestResult,
+        theirs: impl Fn(&Path) -> TestResult,
+    ) -> Result<Self, Box<dyn Error>> {
         let dir = Scratch::new("yi-bring")?;
         let [home, project, lane] = ["home", "project", "lane"].map(|name| dir.join(name));
-        std::fs::create_dir_all(project.join("src"))?;
+        std::fs::create_dir_all(&project)?;
         std::fs::create_dir_all(&home)?;
         let repo = Self {
             home,
@@ -493,19 +498,36 @@ impl Repo {
         };
         let at = repo.project.clone();
         git(&at, &["init", "-q", "-b", "main"])?;
-        for (name, text) in [(FILE, WAS), ("calm.txt", "calm\n"), ("gone.txt", "one\n")] {
-            std::fs::write(at.join(name), text)?;
-        }
-        std::fs::write(at.join("logo.bin"), BLOB)?;
+        base(&at)?;
         repo.commit(&at, "base")?;
         let lane = repo.lane.to_str().ok_or("a path that is not text")?;
         git(&at, &["worktree", "add", "-q", "-b", "yi/0f3e", lane])?;
-        std::fs::write(repo.lane.join(FILE), mine())?;
+        yours(&repo.lane)?;
         repo.commit(&repo.lane, "the session's work")?;
-        std::fs::write(at.join(FILE), theirs())?;
-        std::fs::write(at.join("calm.txt"), "calmer\n")?;
+        theirs(&at)?;
         repo.commit(&at, "main's work")?;
         Ok(repo)
+    }
+
+    pub(crate) fn new() -> Result<Self, Box<dyn Error>> {
+        let write = |at: &Path, files: &[(&str, &str)]| -> TestResult {
+            files
+                .iter()
+                .try_for_each(|(name, text)| std::fs::write(at.join(name), text))?;
+            Ok(())
+        };
+        Self::of(
+            |at| {
+                std::fs::create_dir_all(at.join("src"))?;
+                std::fs::write(at.join("logo.bin"), BLOB)?;
+                write(
+                    at,
+                    &[(FILE, WAS), ("calm.txt", "calm\n"), ("gone.txt", "one\n")],
+                )
+            },
+            |at| write(at, &[(FILE, &mine())]),
+            |at| write(at, &[(FILE, &theirs()), ("calm.txt", "calmer\n")]),
+        )
     }
 
     /// The same, clashing in a binary file and in one main removed too.
@@ -520,30 +542,30 @@ impl Repo {
         Ok(repo)
     }
 
-    fn commit(&self, at: &Path, subject: &str) -> TestResult {
+    pub(crate) fn commit(&self, at: &Path, subject: &str) -> TestResult {
         git(at, &["add", "-A"])?;
         git(at, &["commit", "-q", "-m", subject])?;
         Ok(())
     }
 
-    fn bring(&self, ask: BringAsk) -> Result<BringResult, String> {
+    pub(crate) fn bring(&self, ask: BringAsk) -> Result<BringResult, String> {
         bring(&self.home, &self.lane, ask)
     }
 
-    fn settle(&self, path: &str, ask: SettleAsk) -> Result<SettleResult, String> {
+    pub(crate) fn settle(&self, path: &str, ask: SettleAsk) -> Result<SettleResult, String> {
         settle(&self.home, &self.lane, path, ask).map(|(result, _)| result)
     }
 
-    fn all(&self, path: &str, side: &Side) -> TestResult {
+    pub(crate) fn all(&self, path: &str, side: &Side) -> TestResult {
         let begun = self.settle(path, SettleAsk::Start { again: false })?;
         for id in clashes(&begun) {
-            self.settle(path, pick(&id, Some(side.clone()), None))?;
+            self.settle(path, pick(&id, side.clone(), None))?;
         }
         Ok(())
     }
 
     /// Everything git and a person can see of a folder: where it stands, what differs, its files.
-    fn seen(&self, at: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    pub(crate) fn seen(&self, at: &Path) -> Result<Vec<String>, Box<dyn Error>> {
         let head = git(at, &["rev-parse", "HEAD"])?;
         let status = git(at, &["status", "--porcelain=v2", "--branch", "--ignored"])?;
         let dir = git(at, &["rev-parse", "--absolute-git-dir"])?;
@@ -634,7 +656,7 @@ fn an_abandoned_merge_leaves_the_sessions_copy_as_it_was() -> TestResult {
     let before = repo.seen(&repo.lane)?;
     repo.bring(BringAsk::Start)?;
     repo.all(FILE, &Side::Theirs)?;
-    repo.settle("logo.bin", pick(WHOLE, Some(Side::Theirs), None))?;
+    repo.settle("logo.bin", pick(WHOLE, Side::Theirs, None))?;
     let stopped = repo.bring(BringAsk::Abandon)?;
     assert!(!stopped.active);
     assert_eq!(repo.seen(&repo.lane)?, before);
@@ -661,11 +683,11 @@ fn a_binary_and_a_removed_file_are_brought_in_whole() -> TestResult {
         (Some("two\n"), None)
     );
     assert!(
-        repo.settle("logo.bin", pick(WHOLE, Some(Side::Both), None))?
+        repo.settle("logo.bin", pick(WHOLE, Side::Both, None))?
             .stale
     );
-    repo.settle("logo.bin", pick(WHOLE, Some(Side::Theirs), None))?;
-    repo.settle("gone.txt", pick(WHOLE, Some(Side::Theirs), None))?;
+    repo.settle("logo.bin", pick(WHOLE, Side::Theirs, None))?;
+    repo.settle("gone.txt", pick(WHOLE, Side::Theirs, None))?;
     repo.all(FILE, &Side::Yours)?;
     repo.bring(BringAsk::Finish)?;
     assert_eq!(std::fs::read(repo.lane.join("logo.bin"))?.len(), 6);

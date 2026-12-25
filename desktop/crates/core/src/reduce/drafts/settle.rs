@@ -3,18 +3,19 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use yi_types::lane::MergeResult;
 use yi_types::settle::{
     BRING_METHOD, BringAsk, BringParams, BringResult, SETTLE_METHOD, SettleParams, SettleResult,
-    Side, question,
+    Side,
 };
-use yi_types::settle_screen::{Clashes, Whose};
+use yi_types::settle_screen::{CHAT_FULL, Clashes, NOT_BY_LINE, Whose};
 
 use super::{Draft, DraftId, UNKNOWN, When};
 use crate::ids::{Millis, ThreadId};
 use crate::reduce::state::{Link, Wire};
 use crate::wire::frame::Refusal;
-use crate::wire::request::Request;
+use crate::wire::request::{MERGE, Request};
 
 /// What a person does with a file's clashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,11 +27,26 @@ pub enum SettleAct {
     Step(isize),
     Go(usize),
     Pick(Side),
+    /// The clash is settled with no text at all.
+    Neither,
     /// Every answer is dropped, once the person said so twice.
     StartOver,
-    /// The three texts of the clash shown go into the thread's composer, for the person to send.
-    Ask,
+    /// The three texts of the clash shown go into the thread's composer, for the person to send;
+    /// `full` when it holds words already, which are never written over.
+    Ask {
+        full: bool,
+    },
 }
+
+/// The work in a thread's checkout going into its project folder: `_yi/merge`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Merge {
+    pub out: bool,
+    /// What the last one came to.
+    pub said: Option<String>,
+}
+
+pub type Merges = BTreeMap<ThreadId, Merge>;
 
 /// Where bringing the branch a checkout began from into it stands.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -78,7 +94,7 @@ impl Draft {
     }
 
     /// The words for Yi, when that is what is asked.
-    pub(super) fn settle(&mut self, act: SettleAct, path: &str) -> Option<String> {
+    pub(super) fn settle(&mut self, act: SettleAct) -> Option<String> {
         if act == SettleAct::Open && self.settling.is_none() {
             self.settling = Some(Clashes::new());
         }
@@ -87,16 +103,27 @@ impl Draft {
         }
         self.when = When::Now;
         let clashes = self.settling.as_mut()?;
+        let screen = clashes.screen.as_ref();
+        let by_line = match &act {
+            SettleAct::Pick(side) => matches!(side, Side::Both | Side::Own),
+            SettleAct::Neither | SettleAct::Ask { .. } => true,
+            _ => false,
+        };
+        if by_line && screen.is_some_and(|screen| screen.whole().is_some()) {
+            self.said = Some(NOT_BY_LINE.to_owned());
+            return None;
+        }
         match act {
             SettleAct::Open => clashes.look(),
             SettleAct::Close => {}
             SettleAct::Step(by) => clashes.screen.iter_mut().for_each(|s| s.step(by)),
             SettleAct::Go(to) => clashes.screen.iter_mut().for_each(|s| s.go(to)),
-            SettleAct::Pick(side) => _ = clashes.pick(Some(side)),
+            SettleAct::Pick(side) => _ = clashes.pick(side),
+            SettleAct::Neither => _ = clashes.neither(),
             SettleAct::StartOver => clashes.start_over(),
-            SettleAct::Ask => {
-                let screen = clashes.screen.as_ref()?;
-                let asked = question(path, &screen.whose().name(), &[screen.shown()?]);
+            SettleAct::Ask { full: true } => self.said = Some(CHAT_FULL.to_owned()),
+            SettleAct::Ask { full: false } => {
+                let asked = screen?.question()?;
                 self.said = Some("The three texts are in the chat. Send them to ask Yi.".into());
                 return Some(asked);
             }
@@ -189,6 +216,47 @@ impl Wire {
         if let Some(bring) = self.brings.get_mut(thread).filter(|bring| bring.active()) {
             bring.due.get_or_insert(BringAsk::Look);
         }
+    }
+
+    /// The thread's work goes into its project folder, by the host's own git.
+    pub(super) fn merge_home(&mut self, thread: &ThreadId, out: &mut Vec<Request>) {
+        let up = matches!(self.link, Link::Up { .. });
+        let merge = self.merges.entry(thread.clone()).or_default();
+        if merge.out {
+            return;
+        }
+        merge.out = up;
+        merge.said = (!up).then(|| "Yi is not connected, so nothing was merged.".to_owned());
+        if up {
+            let params = json!({"sessionId": thread.as_str(), "dry": false});
+            self.call(MERGE, params, self.seen, out);
+        }
+    }
+
+    pub(crate) fn merged(&mut self, thread: &ThreadId, answer: Result<Value, &Refusal>) {
+        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let said = match answer {
+            Ok(result) => match serde_json::from_value::<Option<MergeResult>>(result) {
+                Ok(Some(result)) => result.said.or(result.refused),
+                Ok(None) => None,
+                Err(why) => Some(format!("the server's answer did not read: {why}")),
+            },
+            // The host goes on without this app, so what came of it is not known here.
+            Err(Refusal::Lost | Refusal::TimedOut) => Some(
+                "The connection was lost. The merge may still have been made: see below whether it is still offered.".to_owned(),
+            ),
+            Err(refusal) => Some(why(
+                refusal,
+                format!("Yi on {host} is older than this app: update it there to merge"),
+            )),
+        };
+        let said = said.unwrap_or_else(|| "The merge ended without a word.".to_owned());
+        let merge = self.merges.entry(thread.clone()).or_default();
+        *merge = Merge {
+            out: false,
+            said: Some(said),
+        };
+        self.changed = true;
     }
 
     /// Only a look is made for no person.

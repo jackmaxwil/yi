@@ -1,9 +1,13 @@
 //! What a person settling clashes would notice if it broke.
 
 use rune::Key;
+use yd_core::grid::windows::{Pane, Scope};
+use yd_core::ids::PaneId;
+use yd_core::reduce::drafts::clashes::Whole;
 
 use super::super::super::settle;
 use super::*;
+use crate::chat::composer;
 
 /// The scene's file with a clash on line 3, one on line 20, and line 6 changed by Yi alone.
 fn clashing(size: (f32, f32), touch: bool) -> Result<Desk, Box<dyn Error>> {
@@ -138,6 +142,7 @@ fn a_phone_settles_one_clash_at_a_time() -> Check {
         "theirs-0.use",
         "both",
         "own",
+        "neither",
         "ask-yi",
         "next",
     ] {
@@ -196,6 +201,35 @@ fn an_older_server_still_gives_the_two_answers() -> Check {
 fn asking_yi_leaves_the_question_in_the_composer() -> Check {
     let mut desk = clashing((700.0, 800.0), false)?;
     desk.tap("code-0.compare")?;
+    let chat = PaneId(77);
+    let closed = PaneId(78);
+    let words = |desk: &Desk, pane: PaneId, text: &str| {
+        let mut hub = desk.rt.state.hub.try_borrow_mut()?;
+        let kept = hub.panes.get_mut::<composer::Draft>(Some(pane));
+        *kept.ok_or("no box")? = composer::Draft(TextEdit::new(text));
+        Ok::<_, Box<dyn Error>>(())
+    };
+    desk.rt
+        .state
+        .hub
+        .try_borrow_mut()?
+        .model
+        .grid
+        .panes
+        .push(Pane {
+            id: chat,
+            kind: PaneKind::Chat,
+            seated: false,
+            scope: Scope::Window,
+            thing: None,
+            at: None,
+            unseen: false,
+        });
+    words(&desk, closed, "in a pane closed since")?;
+    words(&desk, chat, "half a 日本 thought")?;
+    desk.tap("code-0.ask-yi")?;
+    assert!(desk.says("The chat has words waiting already. Send or clear them, then ask again."));
+    words(&desk, chat, "")?;
     desk.tap("code-0.ask-yi")?;
     assert!(desk.says("The three texts are in the chat. Send them to ask Yi."));
     let hub = desk.rt.state.hub.clone();
@@ -204,6 +238,22 @@ fn asking_yi_leaves_the_question_in_the_composer() -> Check {
     let asked = thread.prefill.clone().ok_or("nothing in the chat")?;
     for text in ["u32 = 20;", "u32 = 30; // 日本", "u32 = 25;"] {
         assert!(asked.contains(text), "{text}: {asked}");
+    }
+    Ok(())
+}
+
+/// Dies with a key that does nothing, and says nothing, where a file is settled whole.
+#[test]
+fn a_file_settled_whole_says_why_a_key_does_nothing() -> Check {
+    let mut desk = clashing((700.0, 800.0), false)?;
+    desk.host.whole = Some(Whole::default());
+    desk.tap("code-0.compare")?;
+    let why = "This file is not settled by line: keep yours or take the other.";
+    for typed in ["3", "4", "e", "a"] {
+        key(&mut desk, "n")?;
+        assert!(!desk.says(why), "{typed}");
+        key(&mut desk, typed)?;
+        assert!(desk.says(why), "{typed}");
     }
     Ok(())
 }

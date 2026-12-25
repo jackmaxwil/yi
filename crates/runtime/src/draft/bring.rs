@@ -1,8 +1,11 @@
 //! `_yi/bring`: main into the branch a session works on. The merge is made in git's object store
 //! and settled as drafts; the session's folder is written once, by a fast-forward at the end.
 
+use std::collections::HashSet;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use yi_permission::{CatastrophicContext, ReadGate};
 use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
 use yi_types::settle::{
     Blob, BringAsk, BringFile, BringResult, Held, MergeFile, Merging, SettleAsk, SettleResult,
@@ -11,21 +14,45 @@ use yi_types::settle::{
 use yi_types::text::plural;
 
 use super::settle::{Texts, begin, remerge, stand};
-use super::{Disk, Slot, disk, drafts_dir, lock};
-use crate::lane::hostgit::{identity, trunk};
+use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
+use crate::lane::hostgit::{git_capped, git_writes, identity, trunk};
 use crate::lane::stage::{MergedTree, merge_commits};
 use crate::lane::{PLUMBING_CAP, git, git_capture, git_fed};
 
 /// Said where a merge git cannot make is asked of an old git.
 const OLD_GIT: &str = "this needs git 2.38 or newer";
 
+/// A side's commit has 41 bytes a file here, so this is 1.6 million files.
+const TREE_CAP: usize = 64 << 20;
+
+/// How often a merge is made again because somebody typed into it meanwhile.
+const TRIES: usize = 5;
+
 fn merge_file(home: &Path, root: &Path) -> PathBuf {
-    let name = hash(
-        [b"merge\0", root.as_os_str().as_encoded_bytes()]
-            .concat()
-            .as_slice(),
-    );
-    drafts_dir(home).join(name).join("merge.json")
+    let name = [b"merge\0", root.as_os_str().as_encoded_bytes()].concat();
+    drafts_dir(home).join(hash(&name)).join("merge.json")
+}
+
+/// The file on both sides of a clash that git gave another name, since the other side has a folder
+/// or a file of another kind there: `a~<commit>`.
+fn renamed_aside<'a>(path: &'a str, merge: &StoredMerge) -> Option<&'a str> {
+    let sides = [&merge.ours, &merge.theirs].into_iter();
+    let mut names = sides.filter_map(|side| path.split_once(&format!("~{side}")));
+    names.next().map(|(name, _)| name)
+}
+
+/// The first line of `text` that is one of git's marks and is in none of `sides`.
+fn mark<'a>(text: &'a str, sides: &[&str]) -> Option<(usize, &'a str)> {
+    // Seven or more of one of these and a space: git adds one for a merge inside a merge.
+    let is_mark = |line: &str| {
+        let run = |mark: char| line.trim_start_matches(mark);
+        let long = |rest: &str| line.len().saturating_sub(rest.len()) >= 7;
+        let mut rests = ['<', '|', '>'].map(run).into_iter();
+        rests.any(|rest| long(rest) && rest.starts_with(' '))
+    };
+    let had: HashSet<&str> = sides.iter().flat_map(|side| side.lines()).collect();
+    let mut lines = text.lines().enumerate();
+    lines.find(|(_, line)| is_mark(line) && !had.contains(line))
 }
 
 /// Whether a merge is being settled for the folder `root`.
@@ -66,21 +93,42 @@ impl Merge {
         Slot { at, file }
     }
 
-    /// Incident: a pooled checkout is handed to another session, so a merge begun for a branch the
-    /// folder is no longer on belongs to nobody there and is put away.
-    fn load(&self) -> Result<Option<StoredMerge>, String> {
+    /// One start, finish or stop of this folder's merge at a time. The drafts have their own lock,
+    /// held only to write, so no key typed in any file waits for git.
+    fn alone(&self) -> Result<File, String> {
+        let name = self.dir().file_name().unwrap_or_default();
+        let at = drafts_dir(&self.home).with_file_name("merges").join(name);
+        yi_session::lock_file(&at.with_extension("lock"))
+            .map_err(|error| format!("the merge is not reachable: {error}"))
+    }
+
+    fn read(&self) -> Result<Option<StoredMerge>, String> {
         let bytes = match std::fs::read(&self.at) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("{}: {error}", self.at.display())),
         };
-        let merge: StoredMerge = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("the kept merge {} is damaged: {error}", self.at.display()))?;
-        if self.branch()? != merge.into {
-            self.forget(&merge)?;
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("the kept merge {} is damaged: {error}", self.at.display()))
+    }
+
+    /// Incident: a pooled checkout is handed to another session, so a merge begun for a branch the
+    /// folder is no longer on belongs to nobody there. On no branch a rebase runs, and it is kept.
+    fn load(&self) -> Result<Option<StoredMerge>, String> {
+        let Some(merge) = self.read()? else {
             return Ok(None);
+        };
+        let on = self.branch()?;
+        if on == merge.into || on == "HEAD" {
+            return Ok(Some(merge));
         }
-        Ok(Some(merge))
+        let _lock = lock(&self.home)?;
+        let now = self.read()?.filter(|now| now.into == on);
+        if now.is_none() {
+            self.forget(&merge)?;
+        }
+        Ok(now)
     }
 
     fn keep(&self, merge: &StoredMerge) -> Result<(), String> {
@@ -90,7 +138,7 @@ impl Merge {
         yi_session::replace_file(&self.at, &bytes).map_err(failed)
     }
 
-    /// Puts away the merge and its files' drafts; the folder never held any of it.
+    /// Puts away the merge and its files' drafts, under the drafts' lock.
     fn forget(&self, merge: &StoredMerge) -> Result<(), String> {
         for file in merge.files.iter().filter(|file| !file.whole) {
             self.put_away(&file.path)?;
@@ -121,11 +169,57 @@ impl Merge {
         if !blob.mode.starts_with("100") || size > MAX_DRAFT as u64 {
             return Ok(None);
         }
-        let read = git(&self.root, &["cat-file", "blob", &blob.oid]);
-        let text = read.map_err(|error| error.to_string())?;
-        // git's answer is read as text with what is not replaced, which changes its length.
-        let whole = text.len() as u64 == size;
-        Ok(disk(text.into_bytes()).ok().filter(|_| whole))
+        let failed = |error: crate::lane::LaneError| error.to_string();
+        let text = git(&self.root, &["cat-file", "blob", &blob.oid]).map_err(failed)?;
+        // What is no text was read as U+FFFD, which can be as long as what it stands for.
+        if text.contains('\u{fffd}') {
+            let same = git_fed(&self.root, &["hash-object", "--stdin"], &text, None);
+            if same.map_err(failed)?.trim() != blob.oid {
+                return Ok(None);
+            }
+        }
+        Ok(disk(text.into_bytes()).ok())
+    }
+
+    /// Every blob in a commit's tree.
+    fn blobs(&self, commit: &str) -> Result<HashSet<String>, String> {
+        let args = ["ls-tree", "-r", "-z", "--format=%(objectname)", commit];
+        let listed = git_capped(&self.root, &args, None, TREE_CAP);
+        let listed = listed.map_err(|error| error.to_string())?;
+        Ok(listed.split('\0').map(str::to_owned).collect())
+    }
+
+    /// Why git's answer cannot be settled here. Incident: a file renamed on both sides came with
+    /// git's marks already in both its texts, and they were committed as the person's answer.
+    fn unsettled(&self, merge: &StoredMerge, found: &MergedTree) -> Result<Option<String>, String> {
+        let from = &merge.from;
+        let by_hand = format!("Merge {from} in with git, or ask Yi to.");
+        let sides = match found.stages.is_empty() {
+            true => return Ok(None),
+            false => [self.blobs(&merge.ours)?, self.blobs(&merge.theirs)?],
+        };
+        for row in &found.stages {
+            let path = &row.path;
+            if path.contains('\u{fffd}') {
+                return Ok(Some(format!("{path} is not a UTF-8 name. {by_hand}")));
+            }
+            if let Some(name) = renamed_aside(path, merge) {
+                return Ok(Some(format!(
+                    "{name} is a file on one side and something else, such as a folder, on the other. {by_hand}"
+                )));
+            }
+            let side = match row.stage {
+                2 => sides.first(),
+                3 => sides.last(),
+                _ => None,
+            };
+            if side.is_some_and(|side| !side.contains(&row.blob.oid)) {
+                return Ok(Some(format!(
+                    "{path} was renamed while both sides changed it, which cannot be settled here. {by_hand}"
+                )));
+            }
+        }
+        Ok(None)
     }
 
     fn size(&self, blob: &Blob) -> Result<u64, String> {
@@ -138,21 +232,54 @@ impl Merge {
     }
 
     fn time(&self, commit: &str) -> Option<u64> {
-        let at = run(&self.root, &["log", "-1", "--format=%ct", commit]).ok()?;
+        let at = run(
+            &self.root,
+            &["log", "-1", "--no-show-signature", "--format=%ct", commit],
+        )
+        .ok()?;
         at.parse::<u64>().ok()?.checked_mul(1000)
     }
 
-    /// Makes `found` the merge being settled: a draft for each clashing text, `old` ones brought
-    /// up to the folder's branch as it is now with their answers kept.
+    /// Makes `found` the merge being settled: a draft for each clashing text, earlier answers kept.
+    /// Git's work is done first; what was typed or answered meanwhile makes it start again.
     fn follow(&self, merge: &mut StoredMerge, found: MergedTree) -> Result<(), String> {
-        let mut files: Vec<MergeFile> = Vec::new();
-        for row in found.stages {
-            if row.path.contains('\u{fffd}') {
-                return Err(format!(
-                    "{} is not a UTF-8 name: merge it by hand",
-                    row.path
-                ));
+        if let Some(why) = self.unsettled(merge, &found)? {
+            return Err(why);
+        }
+        for _ in 0..TRIES {
+            let was = self.read()?;
+            if let Some(was) = &was {
+                merge.files.clone_from(&was.files);
             }
+            let (files, drafts) = self.drafted(merge, &found)?;
+            let _lock = lock(&self.home)?;
+            let mut same = self.read()? == was;
+            for (slot, began, _) in &drafts {
+                same = same && slot.load()? == *began;
+            }
+            if !same {
+                continue;
+            }
+            let gone = |old: &&MergeFile| !files.iter().any(|file| file.path == old.path);
+            for old in merge.files.iter().filter(gone) {
+                self.put_away(&old.path)?;
+            }
+            merge.files = files;
+            merge.tree.clone_from(&found.tree);
+            self.keep(merge)?;
+            for (slot, _, draft) in drafts {
+                slot.keep(&draft)?;
+            }
+            return Ok(());
+        }
+        Err("Somebody is typing in these files. Try again in a moment.".to_owned())
+    }
+
+    /// The files of a merge git made, and the draft of each that is settled by line beside the one
+    /// it was made from.
+    fn drafted(&self, merge: &StoredMerge, found: &MergedTree) -> Result<Drafted, String> {
+        let mut files: Vec<MergeFile> = Vec::new();
+        for row in found.stages.clone() {
             if files.last().is_none_or(|file| file.path != row.path) {
                 files.push(MergeFile {
                     path: row.path,
@@ -188,8 +315,8 @@ impl Merge {
                 continue;
             };
             let slot = self.slot(&file.path);
-            yi_session::create_owner_only_dir(slot.dir())
-                .map_err(|error| format!("the draft was not kept: {error}"))?;
+            yi_session::create_owner_only_dir(self.dir())
+                .map_err(|error| format!("the merge was not kept: {error}"))?;
             let kept = slot.load()?;
             let ours = kept
                 .as_ref()
@@ -201,16 +328,20 @@ impl Merge {
                 ));
             }
             let was = read(&file.was)?;
-            let begun = kept.and_then(|kept| kept.settling);
+            let begun = kept.clone().and_then(|kept| kept.settling);
             let same = old.is_some_and(|old| old.yours == file.yours);
             let settling = match begun {
                 Some(settling) if same => settling,
-                Some(settling) => rebased(slot.dir(), settling, was, yours)?,
+                Some(settling) => rebased(self.dir(), settling, was, yours)?,
                 None => {
-                    let crlf = match &was {
-                        Some(was) if was.crlf == yours.crlf => theirs.crlf,
-                        _ => yours.crlf,
+                    // A text with no line end says nothing of how the file's lines end.
+                    let ends = |disk: &Disk| disk.text.contains('\n').then_some(disk.crlf);
+                    let (began, ours) = (was.as_ref().and_then(ends), ends(&yours));
+                    let crlf = match began == ours {
+                        true => ends(&theirs).or(ours),
+                        false => ours.or(ends(&theirs)).or(began),
                     };
+                    let crlf = crlf.unwrap_or(false);
                     let texts = Texts {
                         mine: (yours.text, yours.crlf),
                         was: was.map(|was| (was.text, was.crlf)),
@@ -225,7 +356,7 @@ impl Merge {
                         }),
                         // No file's hash, so nothing but the end of the merge writes this text.
                         base: Some(format!("merge:{}", merge.theirs)),
-                        ..begin(slot.dir(), texts)?
+                        ..begin(self.dir(), texts)?
                     }
                 }
             };
@@ -235,22 +366,19 @@ impl Merge {
                 ..StoredDraft::default()
             };
             stand(&mut draft, None)?;
-            drafts.push((slot, draft));
+            drafts.push((slot, kept, draft));
         }
-        let gone = |old: &&MergeFile| !files.iter().any(|file| file.path == old.path);
-        for old in merge.files.iter().filter(gone) {
-            self.put_away(&old.path)?;
-        }
-        (merge.files, merge.tree) = (files, found.tree);
-        self.keep(merge)?;
-        for (slot, draft) in drafts {
-            slot.keep(&draft)?;
-        }
-        Ok(())
+        Ok((files, drafts))
     }
 
     /// Brings the merge up to the folder's branch; true when a commit was made there since.
     fn refresh(&self, merge: &mut StoredMerge) -> Result<bool, String> {
+        if self.branch()? != merge.into {
+            return Err(format!(
+                "This folder is on no branch just now, as while a rebase runs. Your answers are kept: try again once it is back on {}.",
+                merge.into
+            ));
+        }
         let head = run(&self.root, &["rev-parse", "HEAD"])?;
         let missing = merge
             .files
@@ -314,7 +442,6 @@ impl Merge {
             )));
         }
         Ok(StoredMerge {
-            root: self.root.to_string_lossy().into_owned(),
             from,
             into,
             ours,
@@ -324,6 +451,7 @@ impl Merge {
     }
 
     fn standing(&self, merge: &StoredMerge) -> Result<BringResult, String> {
+        let _lock = lock(&self.home)?;
         let mut files = Vec::new();
         let asked = |file: &&MergeFile| file.yours.is_some() || file.theirs.is_some();
         for file in merge.files.iter().filter(asked) {
@@ -362,6 +490,19 @@ impl Merge {
         let crlf = settling.and_then(|s| Some(s.merging.as_ref()?.crlf));
         let draft = draft.as_ref().zip(crlf);
         let (draft, crlf) = draft.ok_or_else(|| format!("{} lost its draft", file.path))?;
+        let read = |blob: &Option<Blob>| match blob {
+            Some(blob) => self.text(blob),
+            None => Ok(None),
+        };
+        let had = [read(&file.was)?, read(&file.yours)?, read(&file.theirs)?];
+        let had: Vec<&str> = had.iter().flatten().map(|disk| &*disk.text).collect();
+        if let Some((at, line)) = mark(&draft.text, &had) {
+            return Err(format!(
+                "{} holds one of git's marks that neither side had, on line {}: {line}. Take it out first.",
+                file.path,
+                at.saturating_add(1)
+            ));
+        }
         let ended = match crlf {
             true => draft.text.replace("\r\n", "\n").replace('\n', "\r\n"),
             false => draft.text.clone(),
@@ -379,8 +520,8 @@ impl Merge {
         Ok(Some(Blob { mode, oid }))
     }
 
-    /// Commits the merge and moves the folder's branch to it, all or nothing.
-    fn finish(&self, merge: &StoredMerge) -> Result<(), String> {
+    /// The settled merge as a commit nothing points to yet.
+    fn commit(&self, merge: &StoredMerge) -> Result<String, String> {
         let index = self.dir().join("index");
         let _stale = std::fs::remove_file(&index);
         let index = index.to_string_lossy().into_owned();
@@ -412,11 +553,70 @@ impl Merge {
             "-m",
             &message,
         ];
-        let commit = run(&self.root, &[&identity(&self.root)[..], &commit].concat())?;
-        run(&self.root, &["merge", "--ff-only", "--no-edit", &commit])?;
-        Ok(())
+        run(&self.root, &[&identity(&self.root)[..], &commit].concat())
+    }
+
+    /// Commits the merge and moves the folder's branch to it.
+    fn finish(&self, merge: &mut StoredMerge) -> Result<(), String> {
+        let nothing = |why: String| format!("Nothing was changed: {why}");
+        let commit = self.commit(merge).map_err(nothing)?;
+        // Kept first, so a merge that ends as the folder is written is known for what it made.
+        merge.made = Some(commit.clone());
+        {
+            let _lock = lock(&self.home).map_err(nothing)?;
+            self.keep(merge).map_err(nothing)?;
+        }
+        let only = ["merge", "--ff-only", "--no-squash", "--no-autostash"];
+        git_writes(&self.root, &[&only[..], &[&commit]].concat())
+    }
+
+    /// Puts away a merge the folder's branch has. Words typed since its commit was made are in
+    /// nobody's file yet, so they stay as unsaved words of that file.
+    fn close(&self, merge: &StoredMerge) -> Result<(), String> {
+        let gate = ReadGate::new(&CatastrophicContext::detect(&self.root));
+        let mut committed = Vec::new();
+        for file in merge.files.iter().filter(|file| !file.whole) {
+            let Some(made) = &merge.made else { continue };
+            let blob = Blob {
+                oid: run(&self.root, &["rev-parse", &format!("{made}:{}", file.path)])?,
+                mode: "100644".to_owned(),
+            };
+            if let Some(made) = self.text(&blob)? {
+                committed.push((self.slot(&file.path), made));
+            }
+        }
+        let _lock = lock(&self.home)?;
+        for (slot, made) in committed {
+            let Some(mut draft) = slot.load()? else {
+                continue;
+            };
+            if super::merging(&draft).is_none() || draft.text == made.text {
+                continue;
+            }
+            // The folder's own bytes may be what a filter of git's made of the commit's.
+            let there = match look(&gate, &slot.file) {
+                Ok(Found::Text(there)) if there.text == made.text => there,
+                _ => made,
+            };
+            (draft.settling, draft.crlf) = (None, there.crlf);
+            (draft.base, draft.was) = (Some(there.hash), there.text);
+            slot.keep(&draft)?;
+        }
+        self.forget(merge)
+    }
+
+    /// Whether the folder's branch has all that is being brought in.
+    fn has(&self, merge: &StoredMerge) -> bool {
+        let args = ["merge-base", "--is-ancestor", &merge.theirs, "HEAD"];
+        let on = self.branch().is_ok_and(|on| on == merge.into);
+        on && run(&self.root, &args).is_ok()
     }
 }
+
+type Drafted = (
+    Vec<MergeFile>,
+    Vec<(Slot, Option<StoredDraft>, StoredDraft)>,
+);
 
 /// `settling` with the folder's own text moved to `yours`: the same merge seen from its other side.
 fn rebased(
@@ -465,22 +665,30 @@ pub(super) fn whole(
     let Some(mut merge) = at.load()? else {
         return Ok(None);
     };
+    let began = merge.clone();
     let (from, times) = (merge.from.clone(), [&merge.ours, &merge.theirs]);
     let [yours_at, theirs_at] = times.map(|commit| at.time(commit));
+    let path = Path::new(path);
+    let inside = [root, &at.root].map(|root| path.strip_prefix(root).ok());
+    let path = inside.into_iter().flatten().next().unwrap_or(path);
     let files = merge.files.iter_mut();
-    let Some(file) = files.into_iter().find(|f| f.whole && f.path == path) else {
+    let Some(file) = files
+        .into_iter()
+        .find(|f| f.whole && Path::new(&f.path) == path)
+    else {
         return Ok(None);
     };
+    let path = file.path.clone();
     let mut stale = false;
     let answer = match ask {
         SettleAsk::Start { again: false } => file.answer.clone(),
         SettleAsk::Start { again: true } => None,
         SettleAsk::Pick { id, side, .. } => {
-            stale = id != WHOLE || matches!(side, Some(Side::Both | Side::Own | Side::Other(_)));
+            stale = id != WHOLE || !matches!(side, Side::Yours | Side::Theirs);
             if stale {
                 file.answer.clone()
             } else {
-                side.clone()
+                Some(side.clone())
             }
         }
     };
@@ -490,9 +698,13 @@ pub(super) fn whole(
         let Some(blob) = blob else {
             return Ok(Held::default());
         };
+        let text = match blob.mode.as_str() {
+            "120000" => Some(run(&at.root, &["cat-file", "blob", &blob.oid])?),
+            _ => at.text(blob)?.map(|disk| disk.text),
+        };
         Ok(Held {
             bytes: Some(at.size(blob)?),
-            text: at.text(blob)?.map(|disk| disk.text),
+            text,
         })
     };
     let whole = Whole {
@@ -501,10 +713,14 @@ pub(super) fn whole(
         answer,
     };
     if moved {
+        let _lock = lock(home)?;
+        if at.read()?.as_ref() != Some(&began) {
+            return Err("The merge moved on meanwhile. Look once more, then answer.".to_owned());
+        }
         at.keep(&merge)?;
     }
     Ok(Some(SettleResult {
-        path: path.to_owned(),
+        path,
         whole: Some(whole),
         stale,
         merging: Some(from),
@@ -516,14 +732,12 @@ pub(super) fn whole(
 
 /// Answers one `_yi/bring` ask for the folder `root`.
 pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, String> {
-    let _lock = lock(home)?;
     let at = Merge::new(home, root)?;
-    // A folder git does not know has no merge; what is said of it is the plan's to say.
-    let begun = match at.at.is_file() {
-        true => at.load()?,
-        false => None,
+    let _alone = match ask {
+        BringAsk::Look => None,
+        _ => Some(at.alone()?),
     };
-    let Some(mut merge) = begun else {
+    let Some(mut merge) = at.load()? else {
         let mut merge = match at.plan() {
             Ok(merge) => merge,
             Err(refused) => return Ok(*refused),
@@ -550,6 +764,7 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
             }
         };
         if let Err(why) = at.follow(&mut merge, found) {
+            let _lock = lock(home)?;
             at.forget(&merge)?;
             told.refused = Some(why);
             return Ok(told);
@@ -557,20 +772,28 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
         return at.standing(&merge);
     };
     let (from, into) = (merge.from.clone(), merge.into.clone());
+    let gone = |said: String| BringResult {
+        project: !into.starts_with("yi/"),
+        said: Some(said),
+        from: from.clone(),
+        into: into.clone(),
+        ..BringResult::default()
+    };
     let mut said = None;
     match ask {
         BringAsk::Look => {}
-        BringAsk::Start => _ = at.refresh(&mut merge)?,
         BringAsk::Abandon => {
+            let _lock = lock(home)?;
             at.forget(&merge)?;
-            return Ok(BringResult {
-                project: !into.starts_with("yi/"),
-                said: Some("Stopped. This chat's copy is as it was before.".to_owned()),
-                from,
-                into,
-                ..BringResult::default()
-            });
+            let said = "Stopped. This chat's copy is as it was before.";
+            return Ok(gone(said.to_owned()));
         }
+        // The app or the machine went as the last finish wrote the folder, or main came in by hand.
+        BringAsk::Start | BringAsk::Finish if at.has(&merge) => {
+            at.close(&merge)?;
+            return Ok(gone(format!("{from} is in this chat now.")));
+        }
+        BringAsk::Start => _ = at.refresh(&mut merge)?,
         BringAsk::Finish => {
             let moved = at.refresh(&mut merge)?;
             let standing = at.standing(&merge)?;
@@ -583,24 +806,17 @@ pub fn bring(home: &Path, root: &Path, ask: BringAsk) -> Result<BringResult, Str
             } else if moved {
                 let why = "This chat got a new commit meanwhile. Look once more, then finish.";
                 said = Some(why.to_owned());
-            } else if let Err(why) = at.finish(&merge) {
-                said = Some(format!("Nothing was changed: {why}"));
+            } else if let Err(why) = at.finish(&mut merge) {
+                said = Some(why);
             } else {
-                at.forget(&merge)?;
-                let settled = merge.files.len();
-                return Ok(BringResult {
-                    project: standing.project,
-                    said: Some(match settled {
-                        0 => format!("{from} is in this chat now."),
-                        n => format!(
-                            "{from} is in this chat now, {n} {} settled.",
-                            plural(n, "file")
-                        ),
-                    }),
-                    from,
-                    into,
-                    ..BringResult::default()
-                });
+                at.close(&merge)?;
+                return Ok(gone(match merge.files.len() {
+                    0 => format!("{from} is in this chat now."),
+                    n => format!(
+                        "{from} is in this chat now, {n} {} settled.",
+                        plural(n, "file")
+                    ),
+                }));
             }
         }
     }

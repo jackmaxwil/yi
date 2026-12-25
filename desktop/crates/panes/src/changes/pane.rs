@@ -315,7 +315,10 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let table = pane.model().tables.get(FEED);
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
-    let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m));
+    let made = shown
+        .as_ref()
+        .and_then(|id| pane.model().wire.merges.get(id));
+    let said = merge::line(tokens, &key, pane.pane, table, ours.map(|(_, m)| *m), made);
     let said = [said, bring::rows(pane, &key, table, &state.bring)];
     let said: Vec<El> = said.into_iter().flatten().collect();
     let ours = pane.thread().map(edits::edits);

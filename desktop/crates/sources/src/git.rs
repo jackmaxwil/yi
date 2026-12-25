@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::Duration;
 
-use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE};
+use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, SourceCmd};
 use yd_core::ids::FeedId;
 use yd_core::inbox::{Closed, FeedTx};
@@ -113,11 +113,10 @@ fn stop(child: &mut std::process::Child, why: GitError) -> GitError {
 pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
     let mut root: Option<PathBuf> = None;
     let mut mirror = Mirror::default();
-    let mut said = merge::Said::default();
     let mut commits = commits::Commits::default();
     loop {
         if let Some(root) = &root {
-            publish(&out, &mut mirror, root, (&said, &commits))?;
+            publish(&out, &mut mirror, root, &commits)?;
         }
         match cmds.recv_timeout(POLL) {
             Ok(SourceCmd::Root(folder)) => {
@@ -146,11 +145,6 @@ pub fn run(out: FeedTx, cmds: Receiver<SourceCmd>) -> Result<(), Closed> {
                     out.send(FeedEvent::Status(FeedStatus::Error(why)))?;
                 }
             }
-            Ok(SourceCmd::Run(run)) if run.command == MERGE => {
-                if let Some(root) = &root {
-                    merge::merge(root, &mut said);
-                }
-            }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -161,11 +155,11 @@ fn publish(
     out: &FeedTx,
     mirror: &mut Mirror,
     root: &Path,
-    (said, commits): (&merge::Said, &commits::Commits),
+    commits: &commits::Commits,
 ) -> Result<(), Closed> {
     match snapshot(root) {
         Ok(mut rows) => {
-            rows.extend(merge::row(root, rows.first(), said));
+            rows.extend(merge::row(root, rows.first()));
             if let Some((listed, more)) = commits::log(root, commits.pages) {
                 rows.extend(commits.rows(&listed, more));
             }

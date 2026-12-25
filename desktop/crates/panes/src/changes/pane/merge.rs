@@ -1,13 +1,13 @@
 //! Bringing a Yi checkout's work into the project: the bar's button, the question it asks
-//! first, and what the merge said. The `git` source checks again and merges.
+//! first, and what the merge said. The host's own git checks again and merges.
 
 use rune::{Cursor, El, col, row, text};
 use yd_core::address::attach::AttachMsg;
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::command::tools::changes::MERGE;
-use yd_core::feed::{SourceCmd, Table};
+use yd_core::feed::Table;
 use yd_core::ids::{PaneId, RowId};
 use yd_core::msg::Msg;
+use yd_core::reduce::drafts::{DraftMsg, Merge as Made};
 use yd_core::reduce::step::commands::PROMPT;
 use yd_core::row::Row;
 use yd_core::tokens::Tokens;
@@ -15,25 +15,21 @@ use yd_ui::kit::button::{Button, button};
 use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
-use super::{FEED, change};
+use super::change;
 
 /// What "Ask it to commit" sends the agent.
 const ASK_COMMIT: &str = "Please commit your changes with a short message, so I can merge them.";
 
-/// Where the pane's merge stands: its question asked, or sent after `done` earlier merges.
+/// Where the pane's merge stands: its question asked, or sent to the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Merge {
     Asked,
-    Sent(u64),
+    Sent,
 }
 
 /// The source's `merge` row: there only while the thread works in a Yi checkout.
 fn of(table: Option<&Table>) -> Option<&Row> {
     table?.find(&RowId::new("merge"))
-}
-
-fn done(row: &Row) -> u64 {
-    row.words("done").and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// `n` and the noun, which takes an `s` past one.
@@ -64,15 +60,13 @@ fn set(win: &mut Win, pane: PaneId, merge: Merge) {
     change(win, pane, |s| s.merge = Some((shown, merge)));
 }
 
-/// The merge goes to the source, which checks again before git runs.
+/// The merge goes to the host, which checks again before git runs.
 fn yes(win: &mut Win, pane: PaneId) {
-    let done = win
-        .hub
-        .try_borrow()
-        .ok()
-        .map_or(0, |hub| of(hub.model.tables.get(FEED)).map_or(0, done));
-    set(win, pane, Merge::Sent(done));
-    dispatch(win, Msg::Source(FEED, SourceCmd::Run(Run::new(MERGE))));
+    let thread = win.hub.try_borrow().ok();
+    let thread = thread.and_then(|hub| Some(yd_ui::shown::of_pane(&hub, pane)?.id.clone()));
+    let Some(thread) = thread else { return };
+    set(win, pane, Merge::Sent);
+    dispatch(win, Msg::Draft(DraftMsg::Merge(thread)));
 }
 
 /// Asks the shown thread to commit its work, which is what a merge takes. What is attached
@@ -109,6 +103,7 @@ pub fn line(
     pane: PaneId,
     table: Option<&Table>,
     merge: Option<Merge>,
+    made: Option<&Made>,
 ) -> Option<El> {
     let merged = of(table)?;
     let cell = |name| merged.words(name).unwrap_or_default();
@@ -126,8 +121,10 @@ pub fn line(
                 (words, true)
             }
         },
-        Merge::Sent(before) if done(merged) > before => (cell("said").to_owned(), false),
-        Merge::Sent(_) => ("Merging…".to_owned(), false),
+        Merge::Sent => {
+            let said = made.and_then(|made| made.said.clone());
+            (said.unwrap_or_else(|| "Merging…".to_owned()), false)
+        }
     };
     let ask = format!("{key}.merge-ask");
     let press = |part: &str, words: &str, ink, go: fn(&mut Win, PaneId)| {
@@ -139,7 +136,7 @@ pub fn line(
             .on_press(move |win: &mut Win| go(win, pane))
     };
     let close: fn(&mut Win, PaneId) = |win, pane| change(win, pane, |s| s.merge = None);
-    let sending = matches!(merge, Some(Merge::Sent(before)) if done(merged) <= before);
+    let sending = merge == Some(Merge::Sent) && made.is_none_or(|made| made.out);
     let uncommitted = refused.is_some() && merged.words("uncommitted") == Some("1");
     let commit = uncommitted.then(|| press("commit", "Ask it to commit", tokens.accent, commit));
     let buttons = match (asks, sending) {

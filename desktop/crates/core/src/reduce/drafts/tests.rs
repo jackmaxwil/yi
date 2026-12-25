@@ -2,8 +2,10 @@ use serde_json::{Value, json};
 use yi_types::draft::hash;
 
 use yi_types::settle::{BringAsk, Side};
+use yi_types::settle_screen::CHAT_FULL;
 
 use super::{DraftAct, DraftId, DraftMsg, SettleAct};
+use crate::feed::SourceCmd;
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
@@ -389,12 +391,92 @@ fn an_older_server_leaves_the_two_answers_and_says_why() -> Check {
     Ok(())
 }
 
+/// Dies with words waiting in the chat written over, or left there with nothing said.
+#[test]
+fn the_question_for_yi_never_replaces_words_that_wait() -> Check {
+    let mut it = Settles::new(false)?;
+    let words = |it: &Settles| {
+        let thread = it.app.0.wire.threads.get(&id().thread);
+        thread.and_then(|thread| thread.prefill.clone())
+    };
+    let ask = |it: &mut Settles, full: bool| {
+        it.act(DraftAct::Settle(SettleAct::Ask { full }));
+        it.app.draft().map(|draft| draft.said.clone())
+    };
+    assert_eq!(ask(&mut it, true)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it), None);
+    ask(&mut it, false)?;
+    let asked = words(&it).ok_or("nothing in the chat")?;
+    assert!(asked.contains("fn mine()") && asked.contains("fn theirs()"));
+    let thread = it.app.0.wire.threads.get_mut(&id().thread);
+    thread.ok_or("no thread")?.prefill = Some("mine 日本".to_owned());
+    assert_eq!(ask(&mut it, false)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it).as_deref(), Some("mine 日本"));
+    Ok(())
+}
+
+/// Dies with a merge the app gives up on while the host still writes files, one asked for twice,
+/// a lost answer said to have changed nothing, or an older server's refusal said in its code.
+#[test]
+fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let merge = |app: &mut App| {
+        let effects = step(&mut app.0, Msg::Draft(DraftMsg::Merge(thread.clone())));
+        calls(&effects, "_yi/merge")
+    };
+    let stands = |app: &App| app.0.wire.merges.get(&thread).cloned().unwrap_or_default();
+    let answer = |app: &mut App, ask: &Value, key: &str, told: Value| {
+        let mut line = json!({"jsonrpc": "2.0", "id": ask["id"]});
+        line[key] = told;
+        step(&mut app.0, Msg::Wire(WireEvent::Line(line.to_string())))
+    };
+    let ask = merge(&mut app);
+    assert_eq!(ask[0]["params"], json!({"sessionId": "s", "dry": false}));
+    let at = Millis(10 * 60_000);
+    step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
+    assert!(stands(&app).out && stands(&app).said.is_none());
+    assert!(merge(&mut app).is_empty(), "two at once");
+    let why = "There is a merge going on there.";
+    let refresh = answer(&mut app, &ask[0], "result", json!({"refused": why}));
+    assert_eq!(stands(&app).said.as_deref(), Some(why));
+    let read = |effect: &Effect| matches!(effect, Effect::Source(_, SourceCmd::Refresh));
+    assert!(refresh.iter().any(read), "Changes still shows what was");
+
+    let older = json!({"code": -32601, "message": "unknown method"});
+    let ask = merge(&mut app);
+    answer(&mut app, &ask[0], "error", older);
+    let said = "Yi on this computer is older than this app: update it there to merge";
+    assert_eq!(stands(&app).said.as_deref(), Some(said));
+
+    merge(&mut app);
+    let down = WireEvent::Down {
+        at: Millis(700_000),
+        why: Down::Closed("gone".to_owned()),
+    };
+    step(&mut app.0, Msg::Wire(down));
+    let said = stands(&app).said.unwrap_or_default();
+    assert!(
+        !stands(&app).out && said.contains("may still have been made"),
+        "{said}"
+    );
+    assert!(merge(&mut app).is_empty());
+    let said = stands(&app).said.unwrap_or_default();
+    assert_eq!(said, "Yi is not connected, so nothing was merged.");
+    Ok(())
+}
+
 fn brings(effects: &[Effect]) -> Vec<Value> {
+    calls(effects, "_yi/bring")
+}
+
+fn calls(effects: &[Effect], method: &str) -> Vec<Value> {
     let lines = effects.iter().filter_map(|effect| match effect {
         Effect::Wire(request) => serde_json::from_str::<Value>(&request.line).ok(),
         _ => None,
     });
-    lines.filter(|line| line["method"] == "_yi/bring").collect()
+    lines.filter(|line| line["method"] == method).collect()
 }
 
 /// Dies with main brought in by a look, two asks out at once, a refusal said to nobody who

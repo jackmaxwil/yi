@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::command::table::Run as Command;
+use crate::feed::{CHANGES, SourceCmd};
 use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
@@ -84,6 +85,9 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
     effects.extend(watch::arrive(model));
+    if std::mem::take(&mut model.wire.changed) {
+        effects.push(Effect::Source(CHANGES, SourceCmd::Refresh));
+    }
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
     }
@@ -294,7 +298,12 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            // A merge that writes a folder has no clock on it; its answer comes when it is done.
+            let waits = matches!(
+                pending.asked,
+                Asked::Prompt { .. } | Asked::Bring(_) | Asked::Merge(_)
+            );
+            late(pending.at) && !waits
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -481,6 +490,7 @@ impl Wire {
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
             Asked::Bring(thread) => self.brought(&thread, Ok(result), at, out),
+            Asked::Merge(thread) => self.merged(&thread, Ok(result)),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -507,6 +517,7 @@ impl Wire {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
             (Asked::Bring(thread), _) => return self.brought(thread, Err(&why), at, out),
+            (Asked::Merge(thread), _) => return self.merged(thread, Err(&why)),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

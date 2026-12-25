@@ -28,7 +28,7 @@ use yd_ui::win::Win;
 
 use super::super::bars::{BACK, NEXT, TWO_FROM};
 use super::super::edit::{Editor, draft_of, with};
-use super::{Settling, ask_yi, close, focus, keys, pick, shows, turn, write};
+use super::{Settling, ask_yi, close, focus, keys, neither, pick, shows, turn, write};
 
 static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#);
 
@@ -111,7 +111,7 @@ pub(in crate::code_view) fn view(pane: &PaneCx<'_>, key: &str, wide: Option<f32>
     (&draw.items, look, draw.screen.at(), minute, stamp.finish()).hash(&mut version);
     for spot in spots(draw.screen.pieces()) {
         (
-            spot.id,
+            &spot.sides,
             spot.piece.answer.as_ref().map(|a| format!("{a:?}")),
         )
             .hash(&mut version);
@@ -259,9 +259,8 @@ impl Draw {
     }
 
     fn clash(&self, n: usize) -> El {
-        let spots = spots(self.screen.pieces());
-        let spot = spots.iter().filter(|spot| spot.piece.is_clash()).nth(n);
-        let Some(spot) = spot else {
+        let clashes = self.screen.clashes();
+        let (all, Some(spot)) = (clashes.len(), clashes.get(n)) else {
             return col();
         };
         let here = n == self.screen.at();
@@ -286,8 +285,8 @@ impl Draw {
             ),
         ];
         let head = match self.narrow {
-            true => self.one_of(n, spot),
-            false => self.head(n, spot, here),
+            true => self.one_of(n, spot, all),
+            false => self.head(n, spot, here && all > 1),
         };
         col()
             .w_full()
@@ -334,7 +333,7 @@ impl Draw {
     }
 
     /// The numbered row over a clash's sides; a press shows the keys there.
-    fn head(&self, n: usize, spot: &Spot<'_>, here: bool) -> El {
+    fn head(&self, n: usize, spot: &Spot<'_>, steps: bool) -> El {
         let (t, pane) = (&self.tokens, self.pane);
         let fill = match spot.piece.answer {
             Some(_) => t.ok,
@@ -356,8 +355,7 @@ impl Draw {
             let said = text(settled.1.replace('\'', "’")).font(META);
             said.color(colour(t.ok))
         });
-        let many = self.screen.clashes().len() > 1;
-        let steps = (here && many).then(|| row().gap(4.0).child(self.step(-1)).child(self.step(1)));
+        let steps = steps.then(|| row().gap(4.0).child(self.step(-1)).child(self.step(1)));
         row()
             .w_full()
             .gap(8.0)
@@ -375,9 +373,8 @@ impl Draw {
     }
 
     /// Over the one clash a narrow pane shows.
-    fn one_of(&self, n: usize, spot: &Spot<'_>) -> El {
+    fn one_of(&self, n: usize, spot: &Spot<'_>, all: usize) -> El {
         let t = &self.tokens;
-        let all = self.screen.clashes().len();
         let at = format!("{} of {all}", n.saturating_add(1));
         let named = col()
             .grow(1.0)
@@ -497,6 +494,7 @@ impl Draw {
                     pick(win, pane, Side::Own, tx);
                 }),
             )
+            .child(self.does("neither", "Use neither", Some("4"), neither))
             .children(
                 small.then(|| ask_yi(&self.tokens, &format!("{}.settle", self.key), self.pane)),
             )

@@ -1,9 +1,9 @@
-//! What typing into a merged text does to its pieces, and what "Ask Yi" quotes.
+//! What typing into a merged text does to its pieces, and which answer is whose.
 use std::error::Error;
 
 use yi_types::settle::{Hunk, merged};
 use yi_types::settle::{
-    Piece, Side, WHOLE, compared, left, place, question, spots, text_of, typed,
+    Piece, Side, WHOLE, carry, compared, id_of, left, place, settle, text_of, typed,
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -52,8 +52,7 @@ fn typing_anywhere_keeps_every_byte_and_every_open_question() -> TestResult {
 #[test]
 fn typing_in_a_settled_clash_makes_it_the_persons_own() -> TestResult {
     let mut pieces = pieces();
-    let clash = pieces.iter_mut().find(|piece| piece.is_clash());
-    clash.ok_or("no clash")?.settle(Some(Side::Theirs), None);
+    settle(&mut pieces, 1, Side::Theirs, None);
     typed(&mut pieces, "a\ntheirs!\nc\n日\né\n");
     typed(&mut pieces, "a\ntheirs!\nmore\nc\n日\né\n");
     let clash = pieces.iter().find(|piece| piece.is_clash());
@@ -73,7 +72,8 @@ fn clashes_with_the_same_texts_have_their_own_ids() -> TestResult {
         new: at..at + 1,
     };
     let pieces = compared("x\n-\nx\n", "y\n-\ny\n", &[hunk(0), hunk(2)]);
-    let ids: Vec<String> = spots(&pieces).into_iter().map(|spot| spot.id).collect();
+    let ids = pieces.iter().filter_map(|piece| id_of(&pieces, piece));
+    let ids: Vec<String> = ids.collect();
     assert_ne!(ids[0], ids[1]);
     assert_eq!(
         (place(&pieces, &ids[0]), place(&pieces, &ids[1])),
@@ -83,24 +83,103 @@ fn clashes_with_the_same_texts_have_their_own_ids() -> TestResult {
     Ok(())
 }
 
-/// Dies with a quoted text that ends its own fence, or a long one cut with nothing saying so.
-#[test]
-fn what_is_asked_of_yi_quotes_each_side_whole_or_says_it_did_not() -> TestResult {
-    for lines in [200, 201] {
-        let mine = "`````\n".repeat(lines);
-        let pieces = compared(
-            &mine,
-            "one\n",
-            &[Hunk {
-                old: 0..lines,
-                new: 0..1,
-            }],
-        );
-        let asked = question("src/é.rs", "Yi's", &spots(&pieces));
-        assert!(asked.contains("Yi's:\n``````\none\n``````\n"), "{asked}");
-        let row =
-            "[… first 200 of 201 lines (QUOTED = 200) · read src/é.rs for what is around them]";
-        assert_eq!(asked.contains(row), lines == 201, "{lines}");
+/// `n` clashes of the same three texts, the answers in `settled` given, lines between them.
+fn twins(n: usize, settled: &[usize]) -> Vec<Piece> {
+    let line = |at: usize| Hunk {
+        old: at * 2..at * 2 + 1,
+        new: at * 2..at * 2 + 1,
+    };
+    let hunks: Vec<Hunk> = (0..n).map(line).collect();
+    let text = |of: &str| -> String { (0..n).map(|at| format!("{of}\n日{at}\n")).collect() };
+    let (yours, theirs) = (text("mine"), text("theirs"));
+    let mut pieces = merged(&text("x"), (&yours, &hunks), (&theirs, &hunks));
+    for at in settled {
+        settle(&mut pieces, at * 2, Side::Theirs, None);
     }
-    Ok(())
+    pieces
+}
+
+/// Dies with an answer given to one clash landing on its twin once there are fewer or more of
+/// them, or lost while there are as many.
+#[test]
+fn an_answer_is_carried_only_among_as_many_twins() {
+    let old = twins(2, &[1]);
+    let answers = |pieces: &[Piece]| -> Vec<Option<Side>> {
+        let clashes = pieces.iter().filter(|piece| piece.is_clash());
+        clashes.map(|piece| piece.answer.clone()).collect()
+    };
+    for (now, kept, gone) in [
+        (1, vec![None], vec![2]),
+        (2, vec![None, Some(Side::Theirs)], vec![]),
+        (3, vec![None, None, None], vec![2]),
+    ] {
+        let mut new = twins(now, &[]);
+        assert_eq!(carry(&old, &mut new, &[]), gone, "{now} now");
+        assert_eq!(answers(&new), kept, "{now} now");
+    }
+    let id = old.get(2).and_then(|piece| id_of(&old, piece));
+    let id = id.unwrap_or_default();
+    let places = [1, 2, 3].map(|now| place(&twins(now, &[]), &id));
+    assert_eq!(places, [None, Some(2), None]);
+}
+
+/// Dies with a clash called settled by a press that only said its words are still to come, one
+/// that stays open once they are typed, or no way to settle it with nothing.
+#[test]
+fn own_words_settle_a_clash_once_there_are_some() {
+    let mut open = pieces();
+    settle(&mut open, 1, Side::Own, None);
+    assert_eq!((left(&open), text_of(&open)), (1, text_of(&pieces())));
+    typed(&mut open, "a\nmine 日\nc\n日\né\n");
+    assert_eq!(left(&open), 0);
+    assert_eq!(open.get(1).and_then(|p| p.answer.clone()), Some(Side::Own));
+
+    let mut changed = pieces();
+    settle(&mut changed, 1, Side::Own, None);
+    settle(&mut changed, 1, Side::Yours, None);
+    settle(&mut changed, 1, Side::Own, None);
+    assert_eq!(left(&changed), 0, "an answer given stays until words come");
+
+    let mut neither = pieces();
+    settle(&mut neither, 1, Side::Own, Some(String::new()));
+    assert_eq!(
+        (left(&neither), text_of(&neither)),
+        (0, "a\nc\n日\né\n".into())
+    );
+}
+
+/// Dies with a line end changed in a file that holds both kinds, or two lines run together.
+#[test]
+fn both_keeps_each_line_and_its_end() {
+    let hunk = |at: usize| Hunk {
+        old: at..at + 1,
+        new: at..at + 1,
+    };
+    for (was, yours, theirs, both) in [
+        (
+            "a\r\nb\n",
+            "a\r\nmine\n",
+            "a\r\nyi\r\n",
+            "a\r\nmine\nyi\r\n",
+        ),
+        ("a\r\nb", "a\r\nmine", "a\r\nyi", "a\r\nmine\r\nyi"),
+        ("a\nb", "a\nmine", "a\nyi\r\n", "a\nmine\nyi\r\n"),
+    ] {
+        let mut pieces = merged(was, (yours, &[hunk(1)]), (theirs, &[hunk(1)]));
+        settle(&mut pieces, 1, Side::Both, None);
+        assert_eq!(text_of(&pieces), both);
+    }
+}
+
+/// Dies with twins counted once for each other: 20,000 of them held the app for a minute.
+#[test]
+fn twenty_thousand_twins_are_told_apart_in_one_pass() {
+    let from = std::time::Instant::now();
+    let old = twins(20_000, &[19_999]);
+    let mut new = twins(20_000, &[]);
+    assert!(carry(&old, &mut new, &[]).is_empty());
+    assert_eq!(left(&new), 19_999);
+    let id = new.last().and_then(|_| id_of(&new, new.get(39_998)?));
+    assert_eq!(id.and_then(|id| place(&new, &id)), Some(39_998));
+    assert!(from.elapsed().as_secs() < 10, "{:?}", from.elapsed());
 }
