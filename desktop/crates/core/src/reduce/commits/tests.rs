@@ -123,6 +123,7 @@ fn the_ticked_piece_and_the_message_are_what_is_sent() -> Check {
     assert_eq!(params["pieces"][0]["path"], path);
     assert_eq!(params["pieces"][0]["hunks"], json!([second]));
     assert_eq!(params["pieces"].as_array().map(Vec::len), Some(1));
+    assert_eq!(params["branch"], recorded("changes")?["branch"]);
     assert!(app.act(CommitAct::Commit { push: false })?.is_empty());
     app.act(CommitAct::Write("The next one".to_owned()))?;
     app.answer(&ask, recorded("commit")?)?;
@@ -155,6 +156,7 @@ fn a_push_to_the_main_branch_waits_for_its_name() -> Check {
         (method.as_str(), &params["confirm"]),
         (PUSH_METHOD, &json!("main"))
     );
+    assert_eq!(params["branch"], recorded("changes")?["branch"]);
     app.answer(&push, json!({"pushed": "origin/main"}))?;
     let said = Some((true, "Pushed to origin/main.".to_owned()));
     assert_eq!(app.commit()?.said, said);
@@ -312,5 +314,24 @@ fn looking_is_rested_and_an_older_host_is_asked_once() -> Check {
     app.live()?;
     let look = app.act(CommitAct::Look(Millis(90_002)))?;
     assert_eq!(look.len(), 1, "the host may have been updated meanwhile");
+    Ok(())
+}
+
+/// Dies when what a commit left for the person to do is gone as soon as its push is over.
+#[test]
+fn what_a_commit_left_to_do_outlives_its_push() -> Check {
+    let mut app = App::shown()?;
+    let mut goes = recorded("changes")?;
+    goes["id"] = json!("goes");
+    goes["push"] = json!({"remote": "origin", "branch": "work", "ahead": 0});
+    let look = app.act(CommitAct::Look(Millis(LOOK.0 + 10)))?;
+    app.answer(&look, goes)?;
+    app.act(CommitAct::Write("Add a line".to_owned()))?;
+    let ask = app.act(CommitAct::Commit { push: true })?;
+    let made = json!({"sha": "b534cf93aa", "note": "Run `git reset -- 日本` first."});
+    let push = app.answer(&ask, made)?;
+    app.answer(&push, json!({"pushed": "origin/work"}))?;
+    let said = "Committed b534cf93. Run `git reset -- 日本` first. Pushed to origin/work.";
+    assert_eq!(app.commit()?.said, Some((false, said.to_owned())));
     Ok(())
 }

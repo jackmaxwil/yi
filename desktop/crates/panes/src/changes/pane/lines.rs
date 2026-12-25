@@ -558,7 +558,12 @@ impl Draw {
         let (pane, path) = (self.pane, self.path(file).to_owned());
         let shown = self.shown(file, hunk);
         let piece = self.ticked.get(file);
-        let piece = piece.and_then(|t| t.ids.get(hunk).cloned());
+        let whole = piece.and_then(|t| t.whole.clone());
+        let words = match &whole {
+            Some(_) => "Put this file back as it was?",
+            None => "Put these lines back as they were?",
+        };
+        let piece = whole.or_else(|| piece?.ids.get(hunk).cloned());
         let button = control;
         let quiet = |s: &mut State| (s.confirm, s.put_back) = (None, None);
         let yes = button("Put back", tokens.bad).on_press(move |win: &mut Win, tx: &mut Tx| {
@@ -571,7 +576,7 @@ impl Draw {
             }
         });
         let no = button("Keep", tokens.dim).on_press(move |win: &mut Win| change(win, pane, quiet));
-        let question = faint(tokens, "Put these lines back as they were?");
+        let question = faint(tokens, words);
         row()
             .key(key)
             .w_full()

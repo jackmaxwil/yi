@@ -19,7 +19,7 @@ use yd_ui::theme::scale::{FILE_HEAD, HIT, LINE_PICKED, ON_ACCENT, RADIUS_HINT};
 use yd_ui::win::Win;
 
 use super::foot::act;
-use super::lines::{Draw, Item, hunk_items};
+use super::lines::{Draw, Item, control, hunk_items};
 use super::{File, Files, State, change, faint, parsed};
 
 /// How strongly what no commit will take is drawn.
@@ -41,6 +41,8 @@ pub struct Ticked {
     pub on: Vec<bool>,
     pub label: String,
     pub note: String,
+    /// The id a file ticked only whole is put back by.
+    pub whole: Option<String>,
     /// It cannot be ticked.
     fixed: bool,
     editing: bool,
@@ -64,12 +66,16 @@ impl Ticked {
         let unsaved = "Has unsaved words. A commit takes the file as it was last saved.";
         let unsaved = file.unsaved.then_some(unsaved);
         let notes: Vec<&str> = file.note.as_deref().into_iter().chain(unsaved).collect();
+        // Putting a new file back would delete it, and git keeps no copy.
+        let kept = file.hunks.is_empty() && file.state != FileState::New;
+        let whole = kept && !file.fixed && !file.editing;
         Ticked {
             tick,
             ids: file.hunks.clone(),
             on,
             label,
             note: notes.join(" "),
+            whole: whole.then(|| file.id.clone()),
             fixed: file.fixed,
             editing: file.editing,
         }
@@ -114,6 +120,9 @@ pub fn items(
         items.push(Item::Header(f));
         if !of.note.is_empty() {
             items.push(Item::Note(f));
+        }
+        if of.whole.is_some() && of.whole == state.put_back {
+            items.push(Item::Asked { file: f, hunk: 0 });
         }
         let hunks = file.diff.as_ref().map_or(&[][..], |diff| &diff.hunks);
         for (h, hunk) in hunks.iter().enumerate() {
@@ -243,6 +252,13 @@ impl Draw {
         let touch = HIT.of(tokens) > 0.0;
         let label = (!of.label.is_empty())
             .then(|| faint(tokens, &of.label).pl(if touch { 6.0 } else { 0.0 }));
+        let back = of.whole.clone().map(|id| {
+            let words = format!("Put {path} back");
+            let back = control("Put back", tokens.faint).label(words);
+            back.on_press(move |win: &mut Win| {
+                change(win, pane, |s| s.put_back = Some(id.clone()));
+            })
+        });
         row()
             .key(key)
             .w_full()
@@ -256,6 +272,7 @@ impl Draw {
             .child(name)
             .children(label)
             .child(spacer())
+            .children(back)
             .child(sums(tokens, &file.added, &file.removed))
             .opacity(if of.tick == Tick::Off { OFF } else { 1.0 })
     }

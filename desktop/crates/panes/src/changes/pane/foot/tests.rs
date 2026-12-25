@@ -129,6 +129,17 @@ impl Desk {
         Ok(())
     }
 
+    /// The host's next looks at the folder, one after the other.
+    fn looks(&mut self, answers: [&str; 2]) -> Check {
+        for answer in answers {
+            self.now += 4_000;
+            self.pass();
+            let (_, asked) = self.asked("_yi/changes")?;
+            self.answer(asked, answer)?;
+        }
+        Ok(())
+    }
+
     /// Does `change` as the host or another app would, and lets it show.
     fn model(&mut self, change: impl FnOnce(&mut Model)) -> Check {
         change(&mut self.rt.state.hub.try_borrow_mut()?.model);
@@ -286,7 +297,8 @@ fn a_push_to_the_main_branch_asks_by_name() -> Check {
     let (sent, asked) = desk.asked("_yi/push")?;
     assert!(!sent.contains("main"), "{sent}");
     desk.answer(asked, r#"{"confirm": "main"}"#)?;
-    assert!(desk.words().contains("Push to main?"), "{}", desk.words());
+    let question = "Push to origin/main? The project's work lands there.";
+    assert!(desk.words().contains(question), "{}", desk.words());
     assert!(desk.asked("_yi/push").is_err());
     desk.tap("foot.push-yes")?;
     let (sent, _) = desk.asked("_yi/push")?;
@@ -366,12 +378,7 @@ fn a_long_message_and_list_keep_commit_in_the_window() -> Check {
     let files: Vec<String> = (0..60).map(file).collect();
     let all = format!(r#"{{"id":"60","files":[{}]}}"#, files.join(","));
     // A clean folder first: what comes after it is ticked.
-    for answer in [r#"{"id":"0","files":[]}"#, &all] {
-        desk.now += 4_000;
-        desk.pass();
-        let (_, asked) = desk.asked("_yi/changes")?;
-        desk.answer(asked, answer)?;
-    }
+    desk.looks([r#"{"id":"0","files":[]}"#, &all])?;
     let long = CommitAct::Write("One more line of a long message.\n".repeat(200));
     desk.model(|model| _ = step(model, Msg::Commit(id, long)))?;
     desk.tap("foot.open")?;
@@ -431,5 +438,87 @@ fn the_project_folder_offers_no_commit() -> Check {
     desk.rt.update(|win, _| yd_ui::shown::flip_project(win));
     desk.pass();
     assert!(desk.has("foot.commit"));
+    Ok(())
+}
+
+/// The folder of a chat in "süb", on branch "wörk" with two commits to push: a program that lost
+/// its bit, a picture, a deleted file and a new one.
+const AWAY: &str = r#"{"id": "away", "branch": "wörk", "note": "This chat is in süb; what shows here is the whole repository's.",
+ "push": {"remote": "https://far.example/日本.git", "branch": "wörk", "ahead": 2},
+ "files": [
+  {"path": "run 日本.sh", "state": "modified", "id": "m", "added": 0, "removed": 0, "note": "It can no longer be run as a program."},
+  {"path": "a.png", "state": "modified", "id": "b", "added": 0, "removed": 0, "note": "A binary file."},
+  {"path": "gone.rs", "state": "deleted", "id": "g", "added": 0, "removed": 1, "patch": "", "note": "Deleted."},
+  {"path": "new.rs", "state": "new", "id": "n", "added": 1, "removed": 0, "patch": "", "note": "New."}]}"#;
+
+/// Dies when a person cannot read which branch a commit lands on and where a push of it goes, or
+/// that the list covers more than the chat's folder, on either app.
+#[test]
+fn both_apps_say_where_the_work_goes() -> Check {
+    for (mut desk, opens) in [(Desk::mac()?, false), (Desk::phone()?, true)] {
+        let id = desk.thread()?;
+        desk.looks([r#"{"id":"0","files":[]}"#, AWAY])?;
+        let told = "On wörk · pushes to https://far.example/日本.git · 2 commits not pushed. This chat is in süb; what shows here is the whole repository's.";
+        assert!(desk.words().contains(told), "{}", desk.words());
+        assert!(
+            desk.words()
+                .contains("It can no longer be run as a program.")
+        );
+        desk.model(|model| {
+            _ = step(model, Msg::Commit(id, CommitAct::Write("Größe".to_owned())));
+        })?;
+        if opens {
+            desk.tap("foot.open")?;
+            assert!(desk.words().contains(told), "{}", desk.words());
+        }
+        desk.tap("foot.commit")?;
+        let (sent, _) = desk.asked("_yi/commit")?;
+        assert!(sent.contains(r#""branch":"wörk""#), "{sent}");
+    }
+    Ok(())
+}
+
+/// Dies when a file with no pieces to show, as a picture or a deleted one, cannot be put back, or
+/// is put back on one press.
+#[test]
+fn a_file_without_pieces_is_put_back_whole() -> Check {
+    let mut desk = Desk::mac()?;
+    desk.looks([r#"{"id":"0","files":[]}"#, AWAY])?;
+    let press = |desk: &mut Desk, at: usize| -> Result<usize, Box<dyn Error>> {
+        let all = desk.rt.elements();
+        let hits = all
+            .iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some("Put back"));
+        let hits: Vec<[f32; 4]> = hits.map(|e| e.rect).collect();
+        let [x, y, w, h] = *hits.get(at).ok_or("no Put back")?;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        desk.rt.pointer_move(x, y);
+        desk.rt.pointer_down(x, y);
+        desk.rt.pointer_up(x, y);
+        desk.pass();
+        Ok(hits.len())
+    };
+    // The mode, the picture and the deleted file have one; the new file has no version to go to.
+    assert_eq!(press(&mut desk, 2)?, 3);
+    assert!(desk.asked("_yi/revert_hunk").is_err(), "sent on one press");
+    assert!(desk.words().contains("Put this file back as it was?"));
+    assert_eq!(press(&mut desk, 3)?, 4);
+    let (sent, _) = desk.asked("_yi/revert_hunk")?;
+    assert!(
+        sent.contains(r#""path":"gone.rs""#) && sent.contains(r#""id":"g""#),
+        "{sent}"
+    );
+    Ok(())
+}
+
+/// Dies when a draft that takes long cannot be stopped.
+#[test]
+fn a_draft_is_stopped_from_its_own_button() -> Check {
+    let mut desk = Desk::mac()?;
+    desk.tap("foot.draft")?;
+    desk.asked("_yi/commit_message")?;
+    assert!(desk.words().contains("Stop drafting"), "{}", desk.words());
+    desk.tap("foot.draft")?;
+    desk.asked("_yi/commit_stop")?;
     Ok(())
 }

@@ -13,7 +13,7 @@ use rune::{
 use yd_core::ids::{Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::commits::{CommitAct, Doing, Tick, Uncommitted};
+use yd_core::reduce::commits::{CommitAct, Doing, PushTo, Tick, Uncommitted};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::narrow;
@@ -266,8 +266,13 @@ impl Foot<'_> {
                 .child(lines.min_w(0.0));
             rows.extend((!printed.is_empty()).then_some(shown));
         }
-        if let Some(branch) = &commit.confirm {
-            let words = format!("Push to {branch}? The project's work lands there.");
+        if let (Some(branch), Some(to)) = (&commit.confirm, commit.to()) {
+            // The host may ask for another branch than the last look showed.
+            let asked = PushTo {
+                branch: branch.clone(),
+                ..to.clone()
+            };
+            let words = asked.question();
             let yes = format!("Push to {branch}");
             let line = row().w_full().flex_wrap().gaps(6.0, 8.0).center_y();
             let line = line.child(said(&words, tokens.fg));
@@ -319,19 +324,26 @@ impl Foot<'_> {
         (tally.pieces_line(), rest)
     }
 
-    /// Where a push goes, when the remote has no such branch yet.
+    /// The branch, where a push of it goes and what waits to be pushed; and what else holds of the
+    /// whole list.
     fn goes(&self) -> Option<El> {
-        let to = self.commit.to().filter(|to| to.new)?;
-        let words = format!("A push makes {}/{}, a new branch.", to.remote, to.branch);
-        Some(faint(self.tokens(), &words).key(format!("{}.goes", self.key)))
+        let shown = self.commit.shown.as_ref()?;
+        let place = shown.branch.is_some() || shown.refused.is_none();
+        let place = place.then(|| shown.place());
+        let words: Vec<String> = place.into_iter().chain(shown.note.clone()).collect();
+        let words = faint(self.tokens(), &words.join(". "));
+        let words = words.wrap_anywhere().min_w(0.0).shrink();
+        Some(words.key(format!("{}.goes", self.key)))
     }
 
-    fn draft_words(&self) -> &'static str {
-        match (self.commit.drafting(), self.commit.message.is_empty()) {
-            (true, _) => "Drafting…",
-            (_, true) => "Draft message",
-            _ => "Draft again",
-        }
+    /// Asks for a message, or stops the one on its way.
+    fn draft(&self) -> El {
+        let (words, act) = match (self.commit.drafting(), self.commit.message.is_empty()) {
+            (true, _) => ("Stop drafting", CommitAct::Stop),
+            (_, true) => ("Draft message", CommitAct::Draft),
+            _ => ("Draft again", CommitAct::Draft),
+        };
+        self.press("draft", Button::Ghost, words, act)
     }
 
     /// The push alone, once all that is ticked is committed.
@@ -376,8 +388,7 @@ impl Foot<'_> {
                 .on_press(move |win: &mut Win, tx: &mut Tx| {
                     act(win, pane, CommitAct::Commit { push: false }, tx)
                 });
-            let draft = self.press("draft", Button::Ghost, self.draft_words(), CommitAct::Draft);
-            vec![Some(draft), push, Some(commit)]
+            vec![Some(self.draft()), push, Some(commit)]
         });
         let buttons = buttons.into_iter().flatten().flatten();
         let line = row()
@@ -433,7 +444,10 @@ impl Foot<'_> {
             .child(spacer())
             .children(opens)
             .children(self.push_only());
-        self.held().children(self.standing()).child(line)
+        self.held()
+            .children(self.standing())
+            .child(line)
+            .children(self.goes())
     }
 
     /// The phone's sheet: the message, the files the commit takes, and the presses.
@@ -441,18 +455,11 @@ impl Foot<'_> {
         let (tokens, commit) = (self.tokens(), self.commit);
         let picked = commit.tally().picked;
         let noun = if picked == 1 { "piece" } else { "pieces" };
-        let branch = commit.shown.as_ref().and_then(|s| s.branch.as_deref());
-        let head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(format!("Commit {picked} {noun}"))
-                    .font(TITLE)
-                    .color(colour(tokens.fg)),
-            )
-            .child(spacer())
-            .children(branch.map(|name| faint(tokens, name).truncate().shrink().min_w(0.0)));
+        let head = row().w_full().gap(8.0).center_y().child(
+            text(format!("Commit {picked} {noun}"))
+                .font(TITLE)
+                .color(colour(tokens.fg)),
+        );
         let files = commit.files().iter().filter_map(|file| {
             let tick = commit.picks.file(file);
             let on = file.hunks.iter().filter(|id| commit.picks.has(file, id));
@@ -483,7 +490,7 @@ impl Foot<'_> {
             let presses = [
                 Some(self.press("commit", Button::Primary, "Commit", commits)),
                 (commit.to().is_some() && !self.none()).then(push),
-                Some(self.press("draft", Button::Ghost, self.draft_words(), CommitAct::Draft)),
+                Some(self.draft()),
             ];
             col()
                 .w_full()
@@ -509,6 +516,7 @@ impl Foot<'_> {
             .w_full()
             .gap(10.0)
             .child(head)
+            .children(self.goes())
             .children(self.standing())
             .child(self.message())
             .child(files);
@@ -532,7 +540,6 @@ impl Foot<'_> {
             .child(grab.on_press(move |win: &mut Win, tx: &mut Tx| shut(win, pane, tx)))
             .child(body)
             .children(presses)
-            .children(self.goes())
     }
 }
 

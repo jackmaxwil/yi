@@ -11,7 +11,7 @@ use yi_types::commit::{
     PUSH_METHOD,
 };
 pub use yi_types::commit::{
-    ChangedFile, ChangesResult, CommitRun, Doing, FileState, Picks, PushTo, Tally, Tick,
+    ChangedFile, ChangesResult, CommitRun, Doing, FileState, Picks, PushStep, PushTo, Tally, Tick,
 };
 
 use crate::ids::{Millis, ThreadId};
@@ -82,7 +82,7 @@ pub struct Uncommitted {
     pub said: Option<(bool, String)>,
     /// What git and its hooks printed the last time.
     pub output: String,
-    /// The main branch a push waits to be confirmed for.
+    /// The branch a push waits to be confirmed for, by [`PushTo::question`].
     pub confirm: Option<String>,
     /// The commit is made, and only its push waits on [`Uncommitted::confirm`].
     owed: bool,
@@ -149,6 +149,11 @@ impl Uncommitted {
         (self.run, self.mine) = (None, false);
     }
 
+    /// The branch that shows: the host refuses once the folder has left it.
+    fn branch(&self) -> Option<&String> {
+        self.shown.as_ref()?.branch.as_ref()
+    }
+
     fn pieces(&mut self) -> Option<Value> {
         let pieces = self.picks.pieces(self.files());
         if pieces.is_empty() {
@@ -171,17 +176,18 @@ impl Uncommitted {
                 self.fail("There is nowhere to push: this folder has no branch or no remote.");
                 return None;
             };
-            // Invariant: a push to the main branch waits for a second press that names it.
-            if to.main && confirmed.as_ref() != Some(&to.branch) {
-                (self.confirm, self.said) = (Some(to.branch), None);
-                return None;
-            }
-            // What was left out of the last commit does not hold that commit back.
-            let owed = owed && confirmed.is_some();
-            if owed || (to.ahead > 0 && self.tally().picked == 0) {
-                let params = json!({ "confirm": confirmed });
-                self.began(Doing::Push);
-                return Some((PUSH_METHOD, params));
+            let sure = confirmed.as_ref() == Some(&to.branch);
+            match to.step(sure, owed && confirmed.is_some(), self.tally().picked) {
+                PushStep::Ask => {
+                    (self.confirm, self.said) = (Some(to.branch), None);
+                    return None;
+                }
+                PushStep::Push => {
+                    let params = json!({ "confirm": confirmed, "branch": self.branch() });
+                    self.began(Doing::Push);
+                    return Some((PUSH_METHOD, params));
+                }
+                PushStep::Commit => {}
             }
         }
         let pieces = self.pieces()?;
@@ -193,7 +199,7 @@ impl Uncommitted {
         (self.push, self.sent) = (push, self.message.clone());
         Some((
             COMMIT_METHOD,
-            json!({ "message": self.message, "pieces": pieces }),
+            json!({ "message": self.message, "pieces": pieces, "branch": self.branch() }),
         ))
     }
 
@@ -205,24 +211,29 @@ impl Uncommitted {
         if let Some(branch) = answer.confirm {
             (self.confirm, self.owed) = (Some(branch), true);
         }
+        // A commit that needs something done by hand still says so once its push is over.
+        let before = self.said.clone().filter(|(well, _)| !well);
+        let well = before.is_none() && answer.note.is_none();
+        let tell = |said: String| {
+            let before = before.into_iter().map(|(_, before)| before);
+            let said: Vec<String> = before.chain([said]).chain(answer.note).collect();
+            said.join(" ")
+        };
         if let Some(why) = answer.refused {
-            self.fail(why);
+            self.fail(tell(why));
+            return None;
         }
         if let Some(to) = answer.pushed {
-            self.said = Some((true, format!("Pushed to {to}.")));
+            self.said = Some((well, tell(format!("Pushed to {to}."))));
+            return None;
         }
         let sha: String = answer.sha?.chars().take(8).collect();
-        let note = answer.note.map(|note| format!(" {note}"));
-        let well = note.is_none();
-        self.said = Some((
-            well,
-            format!("Committed {sha}.{}", note.unwrap_or_default()),
-        ));
+        self.said = Some((well, tell(format!("Committed {sha}."))));
         // Words typed while a hook ran are the next message.
         if self.message == self.sent {
             self.message.clear();
         }
-        follows.map(|confirm| json!({ "confirm": confirm }))
+        follows.map(|confirm| json!({ "confirm": confirm, "branch": self.branch() }))
     }
 }
 
