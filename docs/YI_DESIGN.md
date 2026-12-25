@@ -579,7 +579,9 @@ that would leave the skill's directory is refused.
 
 ### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
-`SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
+When an Exa key resolves from `EXA_API_KEY` or `yi login exa`, `ExaSearch` posts `https://api.exa.ai/search`
+with highlights and the current per-query fields; a refused key fails loudly and does not fall back.
+With no Exa key, `SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
 dialect follows the search model's provider, so no provider is the default and none is required:
 `openrouter` sends one `openrouter:web_search` server call with Exa as the engine, `anthropic`
 sends `web_search_20250305` and reads its `web_search_tool_result` blocks and text citations,
@@ -596,12 +598,14 @@ OpenRouter route, and on the other two the engine reads as the provider that sea
 `routing` config reaches the search request, with the provider object omitted on a custom base URL
 just as for a streaming request.
 
-Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist and `mode`
-(`instant|fast|auto|deep-lite|deep|deep-reasoning`, default `auto`). There is no `recency` argument.
-The result is one untrusted fence with the answer and numbered citations. Each excerpt is capped
-at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total row and
-a narrower-query continuation. Details name provider, model, engine, mode, citation count, dollar
-cost, duration, search count and upstream host. Token and dollar usage reaches the tool result and
+Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist,
+`excludeDomains`, `publishedAfter`, `publishedBefore`, `objective`, `maxAgeHours` and `mode`
+(`lite|auto|deep-lite|deep`, default `auto`; legacy `instant`, `fast` and `deep-reasoning` still
+validate). Deprecated `livecrawl`, `useAutoprompt` and `category` are refused. There is no `recency`
+argument. The result is one untrusted fence with the answer and numbered citations. Each excerpt is
+capped at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total
+row and a narrower-query continuation. Details name provider, model, engine, mode, citation count,
+dollar cost, duration, search count, upstream host and request id. Token and dollar usage reaches the tool result and
 is booked once in the ledger, live total, alerts, telemetry and rollups, including an HTTP 200 whose
 citations or counters are malformed. HTTP failures keep only status and reason, never the remote
 body. Missing credentials, malformed bodies and zero citations remain distinct tool errors; the key
@@ -609,7 +613,7 @@ never enters arguments, output, details or errors.
 The tool is `Read` with `irreversible` false, so Ask, Auto and Yolo never prompt. The offline
 journey is `web_search_offline_citations_and_cost`.
 
-- Owner: [`search.rs`](../crates/ai/src/search.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
+- Owner: [`search.rs`](../crates/ai/src/search.rs), [`exa.rs`](../crates/ai/src/exa.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
   Settled by: D34.
 
 ## 8. Permission

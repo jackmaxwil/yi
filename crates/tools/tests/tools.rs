@@ -4290,12 +4290,11 @@ fn a_rustup_proxy_is_asked_once_and_its_binary_runs_directly() -> TestResult {
 /// the sandbox, any host with no sandbox), where `printenv` passes as read-only.
 #[test]
 fn bash_inherits_no_provider_key() -> TestResult {
-    let keys = [
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GEMINI_API_KEY",
-    ];
+    let mut keys: Vec<&str> = yi_types::PROVIDER_KEY_VARS
+        .iter()
+        .map(|(_, variable)| *variable)
+        .collect();
+    keys.push("EXA_API_KEY");
     for name in keys.iter().chain(&["YI_906_ORDINARY"]) {
         // SAFETY: nextest runs each test in a process of its own, so no thread reads the env.
         unsafe { std::env::set_var(name, format!("ENV-906-{name}")) };

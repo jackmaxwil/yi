@@ -30,7 +30,7 @@ pub fn spawn_daemon_from(
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
-    let socket = dir.join("yi.sock");
+    let socket = crate::scratch::unix_socket(dir, "yi.sock");
     let child = command
         .args([
             "serve",

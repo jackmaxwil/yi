@@ -46,7 +46,7 @@ fn drive_home() -> PathBuf {
 /// the console reported `connect: path must be shorte` instead of the run under test.
 fn scratch_socket() -> std::io::Result<(Scratch, PathBuf)> {
     let dir = Scratch::new("yi-console")?;
-    let socket = dir.join("sock");
+    let socket = dir.unix_socket("sock");
     Ok((dir, socket))
 }
 

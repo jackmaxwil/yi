@@ -45,13 +45,14 @@ struct Site {
 type Check = fn(&Site) -> Finding;
 
 /// The rows, in the order a reader wants them: what the process is, then what it owns.
-const ROWS: [(&str, Check); 19] = [
+const ROWS: [(&str, Check); 20] = [
     ("host", host_environment),
     ("home", home_absolute),
     ("config", config_parses),
     ("classifier", classifier_answers),
     ("catalog", catalog_age),
     ("providers", custom_providers),
+    ("exa", exa_credential),
     ("python-runtime", python_runtime_present),
     ("kernel-toolchain", kernel_toolchain),
     ("kernel-boot", kernel_boot),
@@ -183,6 +184,16 @@ fn catalog_age(site: &Site) -> Finding {
             stale.join(", ")
         ))
     }
+}
+
+fn exa_credential(site: &Site) -> Finding {
+    if std::env::var("EXA_API_KEY").is_ok_and(|value| !value.is_empty()) {
+        return ok("key from EXA_API_KEY");
+    }
+    if yi_runtime::auth::stored_key(&site.home, "exa").is_some() {
+        return ok("key from the yi-oauth store in ~/.yi/providers/tokens");
+    }
+    ok("no Exa key; web_search uses today's search path")
 }
 
 /// A custom provider whose key resolves nowhere is a session that would refuse at its first turn.
