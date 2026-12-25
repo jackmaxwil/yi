@@ -636,8 +636,32 @@ fn the_folders_git_files_are_not_edited() -> TestResult {
     std::fs::create_dir_all(&git)?;
     std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n")?;
     std::fs::write(git.join("config"), "[core]\n")?;
-    let refused = answer(&desk.home, &desk.root, ".git/config", DraftAsk::Open);
-    assert!(refused.is_err_and(|why| why.contains("protected path")));
+    // A repository inside the folder keeps its own, however its folder is spelled.
+    for folder in ["inner/.git", "other/.GIT"] {
+        std::fs::create_dir_all(desk.root.join(folder))?;
+        std::fs::write(desk.root.join(folder).join("config"), "[core]\n")?;
+    }
+    std::fs::write(desk.root.join(".gitignore"), "target\n")?;
+    let over = hash(b"[core]\n");
+    for path in [".git/config", "inner/.git/config", "other/.GIT/config"] {
+        let edit = DraftAsk::Edit {
+            at: 0,
+            cut: 0,
+            put: "x".to_owned(),
+            over: over.clone(),
+            hash: hash(b"x[core]\n"),
+            was: None,
+            base: None,
+        };
+        let save = DraftAsk::Save { hash: over.clone() };
+        for ask in [DraftAsk::Open, edit, save] {
+            let refused = answer(&desk.home, &desk.root, path, ask);
+            let why = refused.err().ok_or(format!("{path} was taken"))?;
+            assert!(why.contains("protected path"), "{path}: {why}");
+        }
+    }
+    let open = answer(&desk.home, &desk.root, ".gitignore", DraftAsk::Open)?;
+    assert_eq!(open.read_only, None, "only git's own folder is");
     Ok(())
 }
 

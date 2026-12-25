@@ -38,6 +38,7 @@ mod settle;
 pub mod sidebar;
 pub mod sound;
 mod start;
+mod steps;
 mod title;
 
 use std::io::Stdout;

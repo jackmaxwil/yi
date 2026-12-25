@@ -62,11 +62,10 @@ impl Debugger {
         self.look_at_marks();
     }
 
-    /// The breakpoint of one run, on the line `line` of what the file says now.
-    pub(super) fn once(&mut self, (path, line): (String, u64)) -> Once {
+    /// The breakpoint of one run, on the line `line` of the saved file, which is what runs.
+    pub(super) fn once(&self, (path, line): (String, u64)) -> Once {
         let path = self.marks.whole(&path);
-        self.texts.look(&self.place.home);
-        let text = self.texts.now(&self.place.home, &path);
+        let text = saved(&path);
         let mark = Breakpoint {
             path,
             line,

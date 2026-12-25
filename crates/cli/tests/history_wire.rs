@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
 use yi_types::draft::hash;
+use yi_types::history::HistoryRow;
 use yi_types::message::StopReason;
 
 use crate::acp_protocol::git_in;
@@ -156,13 +157,13 @@ fn a_files_past_is_told_to_every_client_and_a_version_goes_back_as_a_draft() -> 
     let read = phone.ask("_yi/read", "", json!({"address": commit["now"]}))?;
     assert!(read.to_string().contains("日本"), "{read}");
 
-    let who = mac.ask("_yi/why", &whole, json!({"lines": [1, 2, 3]}))?;
-    let by = |at: usize| who["answers"][at]["by"]["title"].as_str();
+    let wrote = mac.ask("_yi/why", &whole, json!({"lines": [1, 2, 3]}))?;
+    let by = |at: usize| wrote["answers"][at]["by"]["title"].as_str();
     assert_eq!(
         (by(0), by(1)),
         (Some("Saved in an editor"), step["title"].as_str())
     );
-    assert_eq!(who["answers"][2]["subject"], "Limit the rate", "{who}");
+    assert_eq!(wrote["answers"][2]["subject"], "Limit the rate", "{wrote}");
 
     let back = json!({"do": "text", "version": commit["now"]});
     let back = phone.ask("_yi/history", &whole, back)?;
@@ -186,6 +187,26 @@ fn a_files_past_is_told_to_every_client_and_a_version_goes_back_as_a_draft() -> 
         (&list["total"], &list["rows"][0]["kind"]),
         (&json!(4), &json!("save"))
     );
+
+    // Renamed by hand and then committed, which no turn of Yi's saw.
+    let (new, now) = ("src/速度 cap.rs", root.join("src/速度 cap.rs"));
+    std::fs::rename(root.join(FILE), &now)?;
+    let now = now.display().to_string();
+    let before = phone.ask("_yi/history", &now, json!({"do": "list"}))?;
+    let same = |list: &Value| -> Result<Vec<Value>, Box<dyn Error>> {
+        let rows = list["rows"].as_array().ok_or("rows")?;
+        Ok(rows.iter().map(|row| row["id"].clone()).collect())
+    };
+    assert_eq!(same(&before)?, same(&list)?, "{before}");
+    git_in(&root, &["add", "-A"])?;
+    git_in(&root, &[&who[..], &["commit", "-qm", "Name it"]].concat())?;
+    let after = phone.ask("_yi/history", &now, json!({"do": "list"}))?;
+    assert_eq!(same(&after)?.get(1..), Some(&*same(&list)?), "{after}");
+    let row: HistoryRow = serde_json::from_value(after["rows"][0].clone())?;
+    assert_eq!(row.under(), format!("Ada · renamed from {FILE}"));
+    let at = row.now.as_deref().map(yi_types::url::version_path);
+    assert!(at.is_some_and(|at| at.ends_with(new)), "{row:?}");
+
     let out = mac.ask("_yi/history", "../home/key", json!({"do": "list"}));
     assert!(out.is_err_and(|why| why.to_string().contains("outside")));
     Ok(())

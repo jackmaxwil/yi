@@ -19,6 +19,7 @@ mod poll;
 mod process;
 mod redact;
 pub mod reduce;
+mod renames;
 pub mod ripwire;
 pub mod sandbox;
 #[cfg(test)]
@@ -48,12 +49,13 @@ pub use jobs::{JobId, JobReport, LiveOutput, MAX_TIMEOUT_SECS, Run, run_or_backg
 pub use objects::{Object, objects as repo_objects};
 pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
-    CommandCapture, HostRefused, OUTPUT_CAP, STARTED, command, cwds_of, edit_file, git_root,
-    group_signal, host_command, keyless_command, person_git, quoted, run_captured,
+    CommandCapture, HostRefused, OUTPUT_CAP, STARTED, command, cwds_of, descendants, edit_file,
+    git_root, group_signal, host_command, keyless_command, person_git, quoted, run_captured,
     run_captured_until, run_locked, run_told, spill_path, still_runs,
 };
 pub use redact::{Redactor, SecretHit, find_secrets, quoted_secrets};
 pub use reduce::{Involuntary, Reduced, VIEW_CEILING, reduce, rerun, view};
+pub use renames::{Origin, RENAMES_RAW, Renames};
 pub use sandbox::{
     HOST_NOTES, PutBack, Sandbox, SandboxRefusal, SealBroken, denial_hint, exit_zero_note,
     host_adds, host_writes, kernel_cell_note, nested_sandbox_note, put_back_words, read_walk_row,

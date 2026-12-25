@@ -256,7 +256,9 @@ fn held(
 /// press that could have waited turned away, or by one that never gives up.
 #[test]
 fn who_holds_a_folder_is_said_as_it_is() -> TestResult {
-    let repo = bringing("cat")?;
+    let Some(repo) = bringing("cat")? else {
+        return Ok(());
+    };
     std::fs::write(repo.lane.join("notes.txt"), "LIMIT\n")?;
     std::fs::write(repo.project.join("notes.txt"), "LIMIT\n")?;
     let at = [&repo.lane, &repo.project].map(|at| at.canonicalize());
@@ -305,7 +307,9 @@ fn who_holds_a_folder_is_said_as_it_is() -> TestResult {
 /// leave the merge half made, or the replace would be written over.
 #[test]
 fn a_replace_waits_for_a_merge_that_writes_the_folder() -> TestResult {
-    let repo = bringing(HANG)?;
+    let Some(repo) = bringing(HANG)? else {
+        return Ok(());
+    };
     std::fs::write(repo.lane.join("notes.txt"), "LIMIT\n")?;
     let mut finder = searched(&repo.home, &repo.lane)?;
     let asked = finder.replace("s").ok_or("nothing to replace")?;

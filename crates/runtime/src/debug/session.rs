@@ -17,7 +17,7 @@ use yi_types::debug::{
 
 use super::breaks::Mark;
 use super::launch::{self, Plan, Refused, Site, Speaks, Tools};
-use super::link::{Conn, Input, Process, Program};
+use super::link::{Conn, Input, Named, Process};
 use super::marks::{Maps, Marks, Texts};
 use super::protocol::{frame, request, response};
 use super::variables::{Asks, Variables};
@@ -123,7 +123,7 @@ pub(super) struct Session {
     pub(super) configured: bool,
     paused: Option<u64>,
     threads: Vec<dap::Thread>,
-    program: Option<Program>,
+    program: Option<Named>,
 }
 
 pub(super) struct Debugger {
@@ -554,7 +554,7 @@ impl Debugger {
         self.process = None;
         if !self.attached() {
             let programs = sessions.values().filter_map(|s| s.program.as_ref());
-            programs.for_each(Program::end);
+            (programs.filter_map(Named::end)).for_each(|left| self.wrong(&left));
         }
         self.plan = None;
         self.pending.clear();
@@ -876,8 +876,9 @@ impl Debugger {
             "process" => {
                 let process: dap::Process = body(reply);
                 let pid = process.system_process_id;
+                let program = pid.and_then(|pid| self.process.as_ref()?.named(pid));
                 if let Some(session) = self.sessions.get_mut(&conn) {
-                    session.program = pid.and_then(Program::of);
+                    session.program = program;
                 }
                 let state = self.change();
                 state.pid = pid;

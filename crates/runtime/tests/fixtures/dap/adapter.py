@@ -1,7 +1,8 @@
 """A scripted debug adapter for tests, `$ROOT` standing for the folder the program runs in. `replay
 <file>` plays a recorded exchange back over stdio and `serve <file> <socket>` over a server's
-connections; `record <log> <adapter...>` and `record-server <log> <server...> <socket>` sit before a
-real one and write the exchange down. `act` is a small debugger with one paused program."""
+connections, naming itself as the program: the recorded number may be anyone's by now. `record <log>
+<adapter...>` and `record-server <log> <server...> <socket>` sit before a real one and write the
+exchange down. `act [pid]` is a small debugger with one paused program, its own or the one named."""
 import json
 import os
 import socket
@@ -69,6 +70,8 @@ def play(path, link):
             msg = json.loads(json.dumps(step["msg"]).replace("$ROOT", root))
             if "request_seq" in msg:
                 msg["request_seq"] = asked[conn, msg["request_seq"]]
+            if "systemProcessId" in (msg.get("body") or {}):
+                msg["body"]["systemProcessId"] = os.getpid()
             write(link(conn)[1], msg)
         elif kind == "raw":
             link(conn)[1].write(step["text"].encode())
@@ -100,7 +103,8 @@ class Act:
     """One thread in `take`, called by `main`, stopped at the first breakpoint of the file. It says
     no as real adapters do, and holds back what a test waits to have in flight."""
 
-    def __init__(self):
+    def __init__(self, named=None):
+        self.named = named and int(named)
         self.seq, self.held, self.n, self.runs, self.deaf = 0, [], 0, 0, False
         self.lines, self.path, self.asked, self.words, self.program = [], "probe.c", {}, {}, None
         self.vars = {"left": 0, "box": "{…}", "xs": "Array(200)"}
@@ -141,7 +145,7 @@ class Act:
     def configurationDone(self, to):
         self.answer(to)
         self.answer(self.asked)
-        pid = self.asked["arguments"].get("pid")
+        pid = self.asked["arguments"].get("pid") or self.named
         if not pid:
             # Its own group, as `lldb` and `debugpy` give one, with a child of its own in it.
             far = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "start_new_session": True}
@@ -233,8 +237,8 @@ class Act:
             sys.exit()
 
 
-def act():
-    acts = Act()
+def act(*named):
+    acts = Act(*named)
     while (to := read(sys.stdin.buffer)) is not None:
         getattr(acts, to["command"])(to)
 
@@ -294,7 +298,7 @@ if __name__ == "__main__":
     elif verb == "serve":
         serve(*args)
     elif verb == "act":
-        act()
+        act(*args)
     elif verb == "record":
         record(args[0], args[1:])
     else:

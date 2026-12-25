@@ -31,6 +31,7 @@ mod session_output;
 mod settings;
 mod settle;
 mod settle_screen;
+mod steps;
 mod stream_apply;
 mod task;
 mod text_newtypes;

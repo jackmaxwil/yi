@@ -22,7 +22,7 @@ ASKED = {
     "crates/runtime/src/plan/why.rs": 1,
     "crates/runtime/src/provider/codex.rs": 1,
     "crates/runtime/src/workspace.rs": 1,
-    "crates/tools/src/checkpoint.rs": 7,
+    "crates/tools/src/checkpoint.rs": 8,
     "crates/tools/src/orient.rs": 1,
 }
 DOOR = "crates/tools/src/process.rs"

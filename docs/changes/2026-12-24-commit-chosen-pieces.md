@@ -8,7 +8,7 @@ raise: crate runtime +3243
 raise: crate tools +448
 raise: crate types +518
 raise: comments +384
-raise: tests +4751
+raise: tests +4764
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/runtime/src/lane/hostgit.rs
