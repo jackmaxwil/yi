@@ -15,7 +15,13 @@ use crate::daemon::spawn_daemon;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn run_console(dir: &Path, socket: &Path, root: &Path, script: &str, extra: &[&str]) -> TestResult {
+pub fn run_console(
+    dir: &Path,
+    socket: &Path,
+    root: &Path,
+    script: &str,
+    extra: &[&str],
+) -> TestResult {
     let keys = dir.join("script.keys");
     std::fs::write(&keys, script)?;
     let status = yi_command(&dir.join("home"))

@@ -267,6 +267,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     sessions,
                     notes: &notes,
                     options: &app.state.session_options,
+                    debugs: &app.debugs,
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
@@ -335,6 +336,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         ..Hits::default()
     });
     crate::editor_view::offer_tabs(app);
+    crate::debugger::offer(app);
     crate::panes::offer_review(app);
 
     ViewState {
@@ -453,6 +455,7 @@ struct PaneData<'a> {
     sessions: &'a std::collections::BTreeMap<SessionId, SessionRow>,
     notes: &'a std::collections::BTreeMap<SessionId, String>,
     options: &'a crate::model::SessionOptions,
+    debugs: &'a std::collections::BTreeMap<SessionId, crate::debugger::Held>,
     cmd: bool,
     kitty: bool,
     settings: String,
@@ -524,7 +527,15 @@ fn pane_view_content(
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
-        PaneContent::Editor(editor) => crate::editor_view::view(editor, inner, theme, view.cmd),
+        PaneContent::Editor(editor) => {
+            let session = editor.draft.session.as_ref();
+            let held = session.and_then(|session| view.debugs.get(session));
+            let marks = crate::app::FileMarks::of(held, editor);
+            if marks != editor.debug {
+                (editor.debug, editor.drawn) = (marks, None);
+            }
+            crate::editor_view::view(editor, inner, theme, view.cmd)
+        }
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
             (title, lines, None)
@@ -537,6 +548,12 @@ fn pane_view_content(
             let options = options.map_or(&[][..], Vec::as_slice);
             let lines = crate::settings::view(settings, options, view.cmd, width, visible, theme);
             (view.settings.clone(), lines, None)
+        }
+        PaneContent::Debugger(debugger) => {
+            pane.scroll_from_bottom = 0;
+            let held = view.debugs.get(&debugger.session);
+            let (title, lines) = debugger.view(held, inner, theme);
+            (title, lines, None)
         }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);

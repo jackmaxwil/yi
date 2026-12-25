@@ -278,6 +278,7 @@ pub enum PaneContent {
     Editor(Box<crate::editor_view::Tabs>),
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
+    Debugger(Box<crate::debugger::Debugger>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -385,7 +386,7 @@ impl Pane {
     }
 
     pub fn scroll_by(&mut self, delta: isize) -> bool {
-        let mut follows = false;
+        let mut follows = crate::debugger::moved(&mut self.content, delta);
         if delta < 0
             && self.scroll_from_bottom == 0
             && let PaneContent::Session {
@@ -417,7 +418,8 @@ impl Pane {
             | PaneContent::Terminal(_)
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
-            | PaneContent::Browser(_) => None,
+            | PaneContent::Browser(_)
+            | PaneContent::Debugger(_) => None,
         }
     }
 

@@ -190,9 +190,11 @@ impl Wire {
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Debugged(changed) => self.debug_told(&id, *changed),
             Update::Gap | Update::Replaced => {
                 if matches!(update, Update::Replaced) {
                     self.look_drafts(Some(&id), at, out);
+                    self.look_debug(Some(&id), out);
                 }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
@@ -268,6 +270,7 @@ impl Wire {
         }
         out.extend(self.answers());
         self.look_drafts(None, at, out);
+        self.look_debug(None, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -305,6 +308,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.send_drafts(at, out);
+        self.poll_debug(out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -479,6 +483,7 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Debug(thread) => self.debugged(&thread, Ok(result)),
             Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
         }
     }
@@ -503,6 +508,7 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Debug(thread), _) => return self.debugged(thread, Err(&why)),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -628,6 +634,7 @@ impl Thread {
             | Update::Gap
             | Update::Replaced
             | Update::Drafted(_)
+            | Update::Debugged(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

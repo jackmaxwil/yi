@@ -84,7 +84,7 @@ impl Tabs {
     }
 
     pub fn find(&self, path: &str) -> Option<usize> {
-        self.files().position(|file| file.path == path)
+        self.files().position(|file| file.is(path))
     }
 
     /// Bring tab `index` forward; the order of the strip does not change.
@@ -591,6 +591,18 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
             Span::styled(number, theme.dim_style()),
             Span::styled(bar, Style::default().fg(theme.accent)),
         ];
+        let at = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
+        let stopped = editor.debug.stopped == Some(at);
+        let marks = &editor.debug.breakpoints;
+        let mark = match marks.iter().find(|mark| mark.line == at) {
+            Some(mark) => Some(crate::debugger::glyph(mark, theme)),
+            None if stopped => Some(("▸", Style::default().fg(theme.warning))),
+            None => None,
+        };
+        if let Some((glyph, style)) = mark {
+            let number = format!("{at:>width$}", width = gutter.saturating_sub(1));
+            spans = vec![Span::styled(number, style), Span::styled(glyph, style)];
+        }
         let selected = selection.and_then(|(start, end)| {
             let from = if index == start.0 { start.1 } else { 0 };
             let to = if index == end.0 {
@@ -624,7 +636,13 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
         }
         let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
-        out.push(Line::from(spans));
+        let mut line = Line::from(spans);
+        if stopped {
+            let pad = usize::from(inner.width).saturating_sub(line.width());
+            line.push_span(" ".repeat(pad));
+            line = line.style(Style::default().bg(theme.selection_bg()));
+        }
+        out.push(line);
     }
     out
 }

@@ -11,6 +11,7 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{DebugAsk, stand_in};
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::state::Link;
 use yd_core::row::Rows;
@@ -24,6 +25,8 @@ use super::super::pane::DEF;
 use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of};
 use crate::test_support::{press, tap};
+
+mod breakpoints;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -42,6 +45,8 @@ struct Desk {
     host: Host,
     asks: Rc<RefCell<Vec<Effect>>>,
     now: u64,
+    /// What the debugger was asked, but for how it stands.
+    debug: Vec<DebugAsk>,
 }
 
 impl Desk {
@@ -71,6 +76,7 @@ impl Desk {
             host,
             asks,
             now: 10_000,
+            debug: Vec::new(),
         };
         desk.pass(300)?;
         Ok(desk)
@@ -84,6 +90,9 @@ impl Desk {
             self.rt.update(move |win, tx| _ = follow(win, tx, now));
             self.rt.frame(0.016);
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
+            let debug = stand_in::asks(&asked).into_iter();
+            self.debug
+                .extend(debug.filter(|ask| *ask != DebugAsk::Look));
             if !asked.is_empty() {
                 let hub = self.rt.state.hub.clone();
                 self.host.answer(&mut hub.try_borrow_mut()?.model, asked);

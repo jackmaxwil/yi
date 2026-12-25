@@ -9,6 +9,7 @@ use yi_types::settings::SettingRow;
 
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
@@ -78,6 +79,8 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Each thread's debugger, as the server last told it.
+    pub debugs: Debugs,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -186,6 +189,8 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// Something asked of a thread's debugger: `_yi/debug`.
+    Debug(ThreadId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -248,6 +253,7 @@ impl Asked {
                 thread,
                 path: text("/path").unwrap_or_default().to_owned(),
             }),
+            (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug(thread),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -334,6 +340,7 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Debug(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

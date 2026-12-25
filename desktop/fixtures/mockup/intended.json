@@ -548,5 +548,45 @@
   "pane": "themes",
   "string": "6 themes",
   "reason": "the sky themes (#3164) are listed after the mockup's own, so the count is higher"
+ },
+ {
+  "pane": "debugger",
+  "string": "GDB",
+  "reason": "#3208: the chip names the one debugger that runs the program, chosen by the file, not a choice of two"
+ },
+ {
+  "pane": "debugger",
+  "string": "debug build · pid 48213 · paused at breakpoint 2",
+  "reason": "#3208: a Python or JavaScript program has no build kind, and the reason is the debugger's own word"
+ },
+ {
+  "pane": "debugger",
+  "string": "Changed at",
+  "reason": "#3208: no debugger tells which line changed a value; the row says what it was one stop ago"
+ },
+ {
+  "pane": "debugger",
+  "string": "rate_limit.rs:19",
+  "reason": "#3208: the line of Changed at, which goes with it"
+ },
+ {
+  "pane": "debugger",
+  "string": "Stop when it changes",
+  "reason": "#3208: only one of the debuggers can watch memory, so no app offers it"
+ },
+ {
+  "pane": "debugger",
+  "string": "Call stack · thread 1, tokio worker",
+  "reason": "#3208: the threads have a list of their own, which can be pressed"
+ },
+ {
+  "pane": "debugger",
+  "string": "thread 2 · parked",
+  "reason": "#3208: a row of the Threads list"
+ },
+ {
+  "pane": "debugger",
+  "string": "3 more threads",
+  "reason": "#3208: rows of the Threads list"
  }
 ]

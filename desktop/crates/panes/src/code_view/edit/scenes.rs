@@ -15,8 +15,9 @@ use yd_ui::win::Hub;
 
 use super::super::pane::scenes::{FILE, file};
 use super::Editor;
+use crate::debugger::pane::scenes::marked;
 
-pub(in crate::code_view) const SCENES: &[Scene; 5] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 7] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -39,6 +40,11 @@ pub(in crate::code_view) const SCENES: &[Scene; 5] = &[
         changed_under(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
+    scene("code/breakpoints", marked),
+    scene("code/breakpoints-phone", |hub| {
+        marked(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
 ];
 
 const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
@@ -49,7 +55,7 @@ const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
     }
 }
 
-const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
+pub(crate) const THREAD: &str = "019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77";
 
 /// The file of the scenes by its thread and its whole path.
 pub(in crate::code_view) fn shown_file() -> DraftId {
@@ -70,7 +76,7 @@ fn told(hub: &mut Hub, host: &mut Host, act: DraftAct) {
 }
 
 /// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
-pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
+pub(crate) fn opened(hub: &mut Hub, text: &str) -> Host {
     file(hub);
     if !text.is_empty() {
         let row = Row::new(format!("file:{FILE}"));

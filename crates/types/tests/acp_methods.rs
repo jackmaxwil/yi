@@ -8,6 +8,7 @@ use yi_types::acp_method::{
     AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
     AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
 };
+use yi_types::debug::{AcpDebugChanged, DebugParams};
 use yi_types::draft::{DraftParams, DraftResult};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
@@ -27,7 +28,8 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 11] = [
+    let typed: [(&str, Through); 12] = [
+        ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
@@ -41,7 +43,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 24);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 49);
     Ok(())
 }
 
@@ -86,6 +88,25 @@ fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<d
         asks = asks.saturating_add(1);
     }
     assert_eq!(asks, 7);
+    Ok(())
+}
+
+/// Dies with a `_yi/debug` ask renamed: an app of one version drives a host of another by these.
+#[test]
+fn a_recorded_debug_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asked = std::collections::BTreeSet::new();
+    for line in std::fs::read_to_string(dir.join("debug-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: DebugParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asked.insert(params["do"].as_str().unwrap_or_default().to_owned());
+    }
+    // Every ask there is: a new one is recorded here too.
+    assert_eq!(asked.len(), 20, "{asked:?}");
     Ok(())
 }
 

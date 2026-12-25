@@ -17,6 +17,9 @@ pub struct RowsKey {
 }
 pub struct Editor {
     pub path: String,
+    /// `path` with its links followed, as the host names the file.
+    pub real: String,
+    pub debug: crate::app::FileMarks,
     pub text: Box<tui_textarea::TextArea<'static>>,
     pub draft: Draft,
     /// The last find and which match it is on.
@@ -44,6 +47,11 @@ impl Editor {
         text.set_cursor_line_style(ratatui::style::Style::default());
         Self {
             path: path.to_owned(),
+            real: std::fs::canonicalize(path).map_or_else(
+                |_| path.to_owned(),
+                |real| real.to_string_lossy().into_owned(),
+            ),
+            debug: Default::default(),
             text: Box::new(text),
             draft: Draft::new(),
             found: None,
@@ -60,6 +68,11 @@ impl Editor {
             last_cursor: (0, 0),
             workdir,
         }
+    }
+
+    /// Whether this is the file at `path`, by the name it was opened by or its real one.
+    pub fn is(&self, path: &str) -> bool {
+        self.path == path || self.real == path
     }
 
     pub fn primed_lang(&mut self) -> Option<yi_tui::highlight::Lang> {

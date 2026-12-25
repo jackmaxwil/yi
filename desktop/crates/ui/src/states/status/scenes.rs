@@ -3,8 +3,8 @@
 
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::feed::{
-    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FeedEvent, FeedStatus, HOSTS, LSP,
-    REMOTE, REPORT, VMS, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, FILES, FeedEvent, FeedStatus, HOSTS, LSP, REMOTE, REPORT,
+    VMS, WEB,
 };
 use yd_core::ids::{FeedId, Millis};
 use yd_core::msg::{Msg, step};
@@ -59,7 +59,6 @@ of!(containers, CONTAINERS);
 of!(vms, VMS);
 of!(hosts, HOSTS);
 of!(daemons, DAEMONS);
-of!(debugger, DEBUGGER);
 of!(lsp, LSP);
 of!(plugins, PLUGINS);
 of!(remote, REMOTE);
@@ -168,11 +167,7 @@ const PANES: [Pane; 25] = [
         daemons,
         "launchctl list exited with status 1",
     ),
-    pane(
-        PaneKind::Debugger,
-        debugger,
-        "lldb-dap: No such file or directory",
-    ),
+    server(PaneKind::Debugger),
     pane(
         PaneKind::LanguageServers,
         lsp,

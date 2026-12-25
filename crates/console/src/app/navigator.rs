@@ -78,6 +78,10 @@ impl App {
                     self.dirty = true;
                     return;
                 }
+                if self.debug_command(outbound, query.trim()) {
+                    self.dirty = true;
+                    return;
+                }
                 if self.run_navigator_command(&query) {
                     self.dirty = true;
                     return;

@@ -27,7 +27,7 @@ A top-level feature enters only when one leaves, and this list changes in the sa
 documents carry, cut at `HEAD` and merged by commit (§14) ·
 A resident MCP client or MCP as a registered tool · ACP v1 · unattended skill creation or
 self-modification (a `just refine` variant lands only as a PR the owner merges) · embeddings and
-semantic search · resident LSP or DAP servers · a JavaScript runtime or Node sidecar · embedding
+semantic search · resident LSP servers (a debug adapter runs only while a person debugs, §17) · a JavaScript runtime or Node sidecar · embedding
 `yi-runtime` through N-API or WASM · document converters compiled into the binary · Windows · dynamically loaded plugins (extensions are
 in-process Rust, §6; a `yi plugin` is a pinned external program whose reader is compiled in,
 §17.1) · a GUI that is not `desktop/`, the Mac client of `yi serve` (§17.5) · a model tool for the console's browser pane, which shows the user a page and gives
@@ -1359,6 +1359,7 @@ and stops redialing, both with one sentence naming both versions and where to ru
 | `_yi/open{name, text}` | daemon | Save `text` as markdown under `~/.yi/exports` and run the `open` app named `name` on it, its `{path}` argument the file; the console never spawns, and only an app named in config.json runs; saved files are kept 7 days |
 | `session/request_permission` | worker → client | Options `allow_once`, `allow_always`, `reject_once`; an edit's diff is the `subject` tool call's content, `changes` as `add`/`modify` on absolute paths and `patch` as `git_patch`; a client that closes the pane holding an ask, or quits, answers `cancelled`, which the worker takes as a refusal |
 | `_yi/draft{sessionId, path, do: open \| edit \| save \| keep \| drop}` | client → worker | A person's unsaved text of one file, held by the host in `~/.yi/drafts/<sha256 of the path>/draft.json` so any app carries on from it. `edit` replaces `cut` bytes at `at` with `put`, `over` naming the text it was made on and `hash` what the whole must then be, so one made on any other text is answered `stale`; `save{hash}` writes only while the file is still the one the draft began from, `keep{disk}` takes the person's text over the `disk` they were shown, and `drop{hash}` throws the draft away only while it still says what they saw. The answer is `DraftResult{path, hash, base, disk, dirty, stale}` with `text` and `was` when the client's differ, `theirs` when the file changed under the draft, and `readOnly` as the reason a file cannot be typed into. A path is under the session's folder, or by whole path under the project folder of a session in its own checkout; text is at most 2 MiB; a draft untouched for 30 days goes. An agent's edit of a file with a draft says so in a row of its result |
+| `_yi/debug{sessionId, do: look \| launch \| attach \| continue \| pause \| over \| into \| out \| restart \| stop \| thread \| frame \| frames \| break \| unbreak \| watch \| unwatch \| eval \| expand \| fold}` | client → worker | A person's debugger, one a session, run by the worker (`yi_runtime::debug`) and shown alike by every app: the answer is the whole state (`DebugState`), as `_yi/debug_changed` sends it, and the client that asked hears the notices from then on. `launch{program, args, cwd, env}` chooses the adapter by the file: `lldb-dap`, else `gdb`, for a built program or for the one `cargo` or the compiler makes of a Rust, C or C++ source, whose errors are output lines; `debugpy` of the project's own Python for `.py`; `js-debug` for JavaScript and TypeScript, whose requests to start another session or a program are carried out. A missing adapter is answered with the command that installs it, and nothing installs itself. Breakpoints are the project's, with a condition, a log text and an off switch, kept in `~/.yi/breakpoints/<sha256 of the folder>.json`; one moves with its line as a draft is typed. Frames and a variable's children come 100 at a time and output is the last 500 lines, each cut naming the ask that brings more. The adapter leads its own process group: it and the program end with the session or the worker, and no timer ends a run. The model reads the paused program at `debug://` and has no way to move it |
 | `_yi/show{sessionId, address, cwd, strength}` | worker → client | Sent only to a session opened with `_meta.yi.shows`; `address` is a path, `path:LINE` or a `yi://` address as the model wrote it and `cwd` what a relative path is under. The client answers `{outcome, note?}`, `outcome` one of `peek`, `tab`, `front`, `refused`: the console opens the file in its editor panel, in front with the keys only for `front` after ten seconds with no key or mouse, else as a tab that waits. The daemon never parks one, answers it at once when no client is attached, and drops a client's error so another client's answer can win; the worker waits five seconds |
 
 `session/update` carries the standard kinds (`agent_message_chunk`, `agent_thought_chunk`,
@@ -1370,7 +1371,8 @@ last frame carries the ledger's `stats`, which the client sets its spend and cac
 the newest ordered active-main ancestry suffix since the prior commit cursor, bounded by the replay limits;
 a cut names kept/total and `session/resume` with `replayFrom: 0` as the full-branch call), `_yi/config`,
 `_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}` (as it changes, and to
-each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`, `_yi/landing`,
+each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`,
+`_yi/debug_changed{state, lines}`, `_yi/landing`,
 `_yi/subagent_update`, `_yi/heartbeat_changed`, `_yi/compaction` (replay only), `_yi/<custom_type>`.
 
 `yi serve` is a supervisor on `~/.yi/daemon.sock` (mode 0600): one `yi acp --cwd <root>` worker
@@ -1540,7 +1542,12 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   main-frame navigation. Clicks, drags, the wheel and keys map to `Input.dispatch*`, the cell
   centre in CSS pixels at the terminal's cell size; ⌘, ⌥, ctrl+b and ctrl+c stay the console's.
   No Chrome, or a terminal without kitty graphics, is a `[…]` row in the pane naming the fix.
-- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser}`,
+- ⌥d opens the session's debugger beside the focused pane, and closes it: the controls, the line
+  the program stands on, variables, watches, frames, threads, breakpoints, output and a prompt.
+  F5 starts or continues, ⇧F5 stops, F10, F11 and ⇧F11 step over, in and out, from an editor
+  panel too, where F9 or a press in the gutter sets a breakpoint. ↑/↓ and the wheel pick a row,
+  enter opens it. The pane never opens by itself; a stop moves only an editor panel already open.
+- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser, Debugger}`,
   `SessionStatus{Blocked, Working, DoneUnseen, Idle, Unknown}`, `SidebarMode{Rail, Full}`,
   `Link{Connecting, Connected, Disconnected}`, `Mode{Normal, Prefix, Navigator, Menu}`
 - Owner: [`lib.rs`](../crates/console/src/lib.rs), [`model.rs`](../crates/console/src/model.rs)

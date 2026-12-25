@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE, MERGE as MERGE_COMMAND};
 use yd_core::feed::{
-    ASSETS, CHANGES, CONTAINERS, DAEMONS, DEBUGGER, FILES, FOLDERS, FeedEvent, FeedStatus, LSP,
-    REMOTE, REPORT, SourceCmd, VMS, WEB,
+    ASSETS, CHANGES, CONTAINERS, DAEMONS, FILES, FOLDERS, FeedEvent, FeedStatus, LSP, REMOTE,
+    REPORT, SourceCmd, VMS, WEB,
 };
 use yd_core::ids::{FeedId, ThreadId};
 use yd_core::inbox::{Closed, FeedTx};
@@ -65,7 +65,7 @@ pub fn source(feed: FeedId) -> Option<Source> {
         VMS => Some(machines::vms),
         ASSETS => Some(machines::assets),
         REMOTE => Some(machines::remote),
-        LSP | DEBUGGER => Some(shared::shared),
+        LSP => Some(shared::shared),
         feed if feed.source == WEB.source => Some(page::page),
         _ => None,
     }
