@@ -61,6 +61,8 @@ pub enum Refusal {
     Missing(String),
     Full(String),
     Failed(String),
+    /// The server runs, and has no answer to this one question.
+    Unanswered(String),
     Other(String),
 }
 
@@ -74,6 +76,7 @@ impl Refusal {
             Self::Missing(_) => "missing",
             Self::Full(_) => "full",
             Self::Failed(_) => "failed",
+            Self::Unanswered(_) => "unanswered",
             Self::Other(_) => "off",
         }
     }
@@ -88,6 +91,7 @@ impl fmt::Display for Refusal {
             | Self::Missing(why)
             | Self::Full(why)
             | Self::Failed(why)
+            | Self::Unanswered(why)
             | Self::Other(why) => why,
         })
     }
@@ -169,7 +173,9 @@ struct Slot {
 type Known = (PathBuf, Option<yi_types::config::LspConfig>, Weak<Shared>);
 static SERVICES: Mutex<Vec<Known>> = Mutex::new(Vec::new());
 
-type Key = (PathBuf, String);
+/// A folder, its server, and what the asker may not read there: a server that answers a walled
+/// session is its own, since no answer in words says which file it came from.
+type Key = (PathBuf, String, Vec<PathBuf>);
 type Slots = BTreeMap<Key, Arc<Mutex<Slot>>>;
 
 struct Shared {
@@ -178,6 +184,7 @@ struct Shared {
     multi: bool,
     home: Option<PathBuf>,
     idle: Duration,
+    start: Duration,
     admission: Admission,
     slots: Mutex<Slots>,
     serial: AtomicU64,
@@ -262,6 +269,7 @@ impl LspService {
             multi: false,
             home: None,
             idle: IDLE,
+            start: yi_lsp::model::START,
             admission: Admission::local(DEFAULT_MAX_SERVERS),
             slots: Mutex::new(BTreeMap::new()),
             serial: AtomicU64::new(0),
@@ -317,26 +325,34 @@ impl LspService {
         })
     }
 
+    /// A service of its own with these settings and what `set` changes in them.
+    fn like(&self, set: impl FnOnce(&mut Shared)) -> Self {
+        let old = &self.shared;
+        Self::build(|shared| {
+            shared.languages.clone_from(&old.languages);
+            shared.home.clone_from(&old.home);
+            shared.admission = old.admission.clone();
+            (shared.trust, shared.multi) = (old.trust, old.multi);
+            (shared.idle, shared.start) = (old.idle, old.start);
+            set(shared);
+        })
+    }
+
     #[doc(hidden)]
     pub fn limited(self, admission: Admission, idle: Duration, multi: bool) -> Self {
-        let languages = self.shared.languages.clone();
-        Self::build(|shared| {
-            shared.languages = languages;
-            shared.trust = self.shared.trust;
-            shared.home.clone_from(&self.shared.home);
-            (shared.admission, shared.idle, shared.multi) = (admission, idle, multi);
-        })
+        self.like(|shared| (shared.admission, shared.idle, shared.multi) = (admission, idle, multi))
+    }
+
+    /// How long a server may take to answer that it is there.
+    #[doc(hidden)]
+    pub fn starting(self, start: Duration) -> Self {
+        self.like(|shared| shared.start = start)
     }
 
     /// The home drafts, trust answers and server caches are under.
     #[doc(hidden)]
     pub fn at_home(self, home: &Path) -> Self {
-        let languages = self.shared.languages.clone();
-        Self::build(|shared| {
-            shared.languages = languages;
-            shared.trust = self.shared.trust;
-            shared.home = Some(home.to_path_buf());
-        })
+        self.like(|shared| shared.home = Some(home.to_path_buf()))
     }
 
     /// Who hears that a server has something new to say.
@@ -377,7 +393,7 @@ impl LspService {
     pub fn restart(&self, root: &Path, name: Option<&str>) {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut old = Vec::new();
-        locked(&self.shared.slots).retain(|(at, server), slot| {
+        locked(&self.shared.slots).retain(|(at, server, _), slot| {
             let ends = *at == root && name.is_none_or(|name| name == server);
             old.extend(ends.then(|| Arc::clone(slot)));
             !ends
@@ -398,8 +414,8 @@ impl LspService {
             Some(known.next()?.language().to_owned())
         };
         let slots = locked(&self.shared.slots);
-        let slots = slots.iter().filter(|((at, _), _)| *at == root);
-        let rows = slots.filter_map(|((_, server), slot)| {
+        let slots = slots.iter().filter(|((at, ..), _)| *at == root);
+        let rows = slots.filter_map(|((_, server, _), slot)| {
             let slot = slot.try_lock().ok()?;
             let handle = slot.handle.as_ref()?;
             let shown = handle.shown();
@@ -482,11 +498,13 @@ impl LspService {
         };
         let subject = self.subject(query, &root, &view)?;
         let method = query.method(&subject.text, language, &self.kept())?;
-        let trust = self.trust_of(&root);
         let asked = Instant::now();
         // A server may end between being found and being asked; it is found once more.
         for _try in 0..2 {
-            let (to, about) = self.server(&root, language, trust.profile(), query)?;
+            let (to, about) = self.server(&root, language, query)?;
+            if query.operation == Operation::Format && about.profile == TrustProfile::Restricted {
+                launch::formats(language, &root, &subject.abs)?;
+            }
             look_around(
                 &about.project,
                 &to,
@@ -522,7 +540,7 @@ impl LspService {
                         ),
                         server: language.server().to_owned(),
                         text: subject.text,
-                        trust,
+                        trust: about.trust,
                         confined: about.confined,
                         versions,
                         view,
@@ -605,12 +623,35 @@ impl LspService {
         &self,
         root: &Path,
         language: &LanguageRef,
-        trust: TrustProfile,
         query: &Query,
     ) -> Result<(SyncSender<Event<Cmd>>, About), Refusal> {
-        let key = (root.to_path_buf(), language.server().to_owned());
-        let slot = self.slot(&key);
-        let mut slot = locked(&slot);
+        let name = language.server().to_owned();
+        let key = (root.to_path_buf(), name, query.deny.clone());
+        loop {
+            let slot = self.slot(&key);
+            let mut held = locked(&slot);
+            // Incident: a question that waited here through a restart started a server in a slot
+            // nobody held any more, under the trust the restart had ended.
+            let known = locked(&self.shared.slots).get(&key).cloned();
+            if known.is_some_and(|known| Arc::ptr_eq(&known, &slot)) {
+                return self.server_in(&mut held, &key, language, query);
+            }
+        }
+    }
+
+    fn server_in(
+        &self,
+        slot: &mut Slot,
+        key: &Key,
+        language: &LanguageRef,
+        query: &Query,
+    ) -> Result<(SyncSender<Event<Cmd>>, About), Refusal> {
+        let trust = self.trust_of(&key.0);
+        // A server that may run the project's code cannot be held off the files a wall names.
+        let profile = match key.2.is_empty() {
+            true => trust.profile(),
+            false => TrustProfile::Restricted,
+        };
         if query.cancelled.load(Ordering::SeqCst) {
             return Err(Refusal::Cancelled);
         }
@@ -620,8 +661,8 @@ impl LspService {
                 shown.used = Some(Instant::now());
                 (shown.over, shown.failed.clone())
             };
-            if !over && handle.trust == trust {
-                return Ok((handle.to.clone(), About::of(handle)));
+            if !over && handle.trust == profile {
+                return Ok((handle.to.clone(), About::of(handle, trust)));
             }
             handle.stop();
             slot.handle = None;
@@ -632,27 +673,27 @@ impl LspService {
         {
             return Err(Refusal::Failed(why.clone()));
         }
-        let started = self.start(root, language, trust, &key);
+        let started = self.start(language, profile, key);
         let started = started.inspect_err(|why| {
             if let Refusal::Failed(why) = why {
                 slot.failed = Some((Instant::now(), why.clone()));
             }
         })?;
         slot.failed = None;
-        let found = (started.to.clone(), About::of(&started));
+        let found = (started.to.clone(), About::of(&started, trust));
         slot.handle = Some(started);
         Ok(found)
     }
 
     fn start(
         &self,
-        root: &Path,
         language: &LanguageRef,
         trust: TrustProfile,
         key: &Key,
     ) -> Result<Handle, Refusal> {
         let home = self.shared.home.as_deref();
-        let ready = launch::prepare(language, root, home, trust)?;
+        let (root, _, walls) = key;
+        let ready = launch::prepare(language, root, home, trust, walls)?;
         let permit = match self.shared.admission.admit(root) {
             Ok(permit) => permit,
             Err(why) if self.make_room(key) => self
@@ -687,7 +728,8 @@ impl LspService {
                 tell(moved);
             }
         });
-        let (actor, shown) = Actor::new(server, root.to_path_buf(), tell, self.shared.idle, permit);
+        let limits = (self.shared.idle, self.shared.start);
+        let (actor, shown) = Actor::new(server, root.clone(), tell, limits, permit);
         let thread = std::thread::spawn(move || actor.run(&inbox));
         Ok(Handle {
             to,
@@ -737,7 +779,7 @@ impl LspService {
         let slots: Vec<_> = (locked(&self.shared.slots).iter())
             .map(|(key, slot)| (key.clone(), Arc::clone(slot)))
             .collect();
-        let rows = slots.into_iter().filter_map(|((root, server), slot)| {
+        let rows = slots.into_iter().filter_map(|((root, server, _), slot)| {
             let slot = slot.try_lock().ok()?;
             let handle = slot.handle.as_ref()?;
             let shown = handle.shown();
@@ -850,14 +892,18 @@ fn tell_changes(
 #[derive(Clone)]
 struct About {
     generation: u64,
+    trust: Trust,
+    profile: TrustProfile,
     confined: Confined,
     project: Arc<Mutex<Project>>,
 }
 
 impl About {
-    fn of(handle: &Handle) -> Self {
+    fn of(handle: &Handle, trust: Trust) -> Self {
         Self {
             generation: handle.generation,
+            trust,
+            profile: handle.trust,
             confined: handle.confined,
             project: Arc::clone(&handle.project),
         }

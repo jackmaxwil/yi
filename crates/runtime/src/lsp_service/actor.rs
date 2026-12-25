@@ -101,6 +101,8 @@ pub(super) struct Actor {
     pub(super) shown: Arc<Mutex<Shown>>,
     pub(super) tell: Tell,
     pub(super) idle: Duration,
+    /// When it is given up for one that never answered that it is there, and how long that is.
+    begins: (Instant, Duration),
     pub(super) permit: Permit,
     open: BTreeMap<String, Open>,
     waiting: Vec<Waiting>,
@@ -113,7 +115,7 @@ impl Actor {
         server: Server,
         root: PathBuf,
         tell: Tell,
-        idle: Duration,
+        (idle, start): (Duration, Duration),
         permit: Permit,
     ) -> (Self, Arc<Mutex<Shown>>) {
         let shown = Arc::new(Mutex::new(Shown {
@@ -126,6 +128,7 @@ impl Actor {
             shown: Arc::clone(&shown),
             tell,
             idle,
+            begins: (Instant::now() + start, start),
             permit,
             open: BTreeMap::new(),
             waiting: Vec::new(),
@@ -139,6 +142,9 @@ impl Actor {
         let mut used = Instant::now();
         let why = loop {
             let now = Instant::now();
+            if !self.server.ready() && now >= self.begins.0 {
+                break Some(self.unstarted());
+            }
             if self.waiting.is_empty() && now.duration_since(used) >= self.idle {
                 break None;
             }
@@ -208,7 +214,8 @@ impl Actor {
             .ready_at
             .filter(|at| at.elapsed() < REGISTRATION && !self.waiting.is_empty())
             .and_then(|at| at.checked_add(REGISTRATION));
-        jobs.chain(settled).min()
+        let begins = (!self.server.ready()).then_some(self.begins.0);
+        jobs.chain(settled).chain(begins).min()
     }
 
     /// Sends what can be sent and answers what is over, cancelled or late.
@@ -300,10 +307,12 @@ impl Actor {
             }
         };
         if !self.server.can(method, &language) {
-            let name = self.server.lang.server();
-            return Ok(
-                settled.then(|| Err(Refusal::Other(format!("{name} does not support {method}"))))
-            );
+            // It has no more to say of an item than what it sent already.
+            if method.ends_with("/resolve") {
+                return Ok(settled.then(|| Ok(params)));
+            }
+            let why = format!("{} does not support {method}", self.server.lang.server());
+            return Ok(settled.then(|| Err(Refusal::Unanswered(why))));
         }
         waiting.sent = Some(self.server.request(method, params)?);
         Ok(None)
@@ -518,7 +527,7 @@ impl Actor {
             }
             _ => result,
         };
-        self.answer(&waiting.job, answer.map_err(Refusal::Other));
+        self.answer(&waiting.job, answer.map_err(Refusal::Unanswered));
         Ok(())
     }
 
@@ -537,23 +546,37 @@ impl Actor {
         Ok(())
     }
 
+    /// Ends a server that never said it is there; how long it was given, and its last words.
+    fn unstarted(&mut self) -> String {
+        kill(&mut self.server.child);
+        let limit = self.begins.1.as_secs().max(1);
+        self.with_last_words(format!("did not start within {limit} s"))
+    }
+
+    fn with_last_words(&self, mut why: String) -> String {
+        let said = self.server.said.recv_timeout(yi_lsp::model::GRACE).ok();
+        if let Some(said) = said.filter(|said| !said.is_empty()) {
+            why.push_str(&format!(": {said}"));
+        }
+        why
+    }
+
     fn ended(&mut self, end: End) -> String {
         let grace = yi_lsp::model::GRACE;
         let status = match &end {
             End::Read(ReadError::Eof) | End::Write(_) => reap(&mut self.server.child, grace),
             End::Read(_) => None,
         };
-        let mut why = match (end, status) {
+        let why = match (end, status) {
             (End::Read(ReadError::Eof) | End::Write(_), Some(status)) => exited(status),
             (End::Read(ReadError::Eof), None) => "closed its output".to_owned(),
             (End::Write(error), _) => format!("could not be written to: {error}"),
             (End::Read(error), _) => error.to_string(),
         };
-        let said = status.and_then(|_| self.server.said.recv_timeout(grace).ok());
-        if let Some(said) = said.filter(|said| !said.is_empty()) {
-            why.push_str(&format!(": {said}"));
+        match status {
+            Some(_) => self.with_last_words(why),
+            None => why,
         }
-        why
     }
 
     fn end(mut self, why: Option<String>, inbox: &Receiver<Event<Cmd>>) {

@@ -1,13 +1,13 @@
 ---
 issue: Closes #3210
-growth: +4231 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +4494 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate console +1547
-raise: crate lsp +190
-raise: crate runtime +1277
+raise: crate lsp +259
+raise: crate runtime +1478
 raise: crate tools +8
-raise: crate types +1245
-raise: comments +245
-raise: tests +1506
+raise: crate types +1246
+raise: comments +277
+raise: tests +2254
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there

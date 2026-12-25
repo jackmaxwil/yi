@@ -2,6 +2,7 @@
 name: lsp
 description: Compiler-backed navigation and diagnostics when text search is not enough
 covers: tool:lsp
+needs: lsp
 ---
 
 # lsp
@@ -19,8 +20,14 @@ and ripwire's existing task, test and document layers otherwise.
 An ambiguous symbol returns declaration candidates instead of selecting the first match. Startup
 is lazy. A folder is Restricted until a person says otherwise, once, in any app (`yi trust` lists
 and takes back the answer): the server runs in Yi's sandbox with no network, writes only its own
-cache folder, and runs no build script, macro or plugin of the project. A missing server is an
-installation fact, not a request to install one. `lsp.maxServers` bounds the running servers
+cache folder, and runs no build script, macro, plugin, compiler or program the project names. On
+Linux the sandbox holds its writes and leaves the network open; on a machine with no sandbox only
+the server's settings hold it, and `confined` says so. Where a file of the project could still name
+a program, the question is refused in words until the folder is trusted: formatting beside a
+`rust-analyzer.toml`, and all Rust help under a `rust-project.json`. The answer belongs to the
+folder's own path; a git worktree shares its project's when the project lists it. A session that
+may not read some files is answered by a restricted server of its own that cannot read them either.
+A missing server is an installation fact, not a request to install one. `lsp.maxServers` bounds the running servers
 (default 8) across the daemon's workers; a permit waits at most 250 ms.
 
 Ask at an identifier's one-based line and character column, not at its keyword or surrounding
@@ -88,7 +95,8 @@ lists the current folder's servers with their trust, status and idle time.
 `codeActions` returns checked, unapplied proposals with `applied: false`; any server command is
 marked `commandProhibited`. `rename` requires `newName` and returns `{applied: false, checkedFiles,
 edit}`. Containment, document versions, resource operations, overlap and exact snapshots are
-checked before a proposal is returned. Apply an edit through the normal permission/edit path;
+checked before a proposal is returned. clangd reads only the files that are open, so its rename says
+that others may still use the old name. Apply an edit through the normal permission/edit path;
 the LSP tool never writes a file or runs a server command.
 
 ## ACP
@@ -97,11 +105,11 @@ the LSP tool never writes a file or runs a server command.
 Call `_yi/lsp` with `{sessionId, operation, path?, line?, col?, endLine?, endCol?, newName?, query?,
 over?, id?, ticket?, trusted?}`. Operations are `hover`, `definition`, `references`, `diagnostics`,
 `codeActions`, `rename`, `completion`, `resolve`, `signature`, `format`, `outline`, `symbols`,
-`servers`, `continue` and `trust`; positions count from one, in characters. The answer is about the
+`hints`, `servers`, `restart` and `trust`; positions count from one, in characters. The answer is about the
 unsaved draft when there is one, and `over`, the hash of the text on the asker's screen, makes a
 late one `stale`. The result carries `items` for a screen, `state` (`ready`, `starting`, `stale`,
-`missing`, `full`, `failed`, `cancelled`) with a `note` in words, `trust`, and for the older
-operations the same bounded `text` the tool returns. There is no raw-params passthrough.
+`missing`, `full`, `off`, `failed`, `cancelled`, or `unanswered` when only this question has no
+answer) with a `note` in words, and `trust`. There is no raw-params passthrough.
 
 `_yi/lsp_cancel` takes `{sessionId, ticket?}` and ends that question, or all of the session's.
 `_yi/lsp_changed` says a server has something new about a file, or about all of them.

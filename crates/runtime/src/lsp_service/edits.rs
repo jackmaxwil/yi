@@ -45,7 +45,10 @@ fn versions(answer: &Answer, root: &Path, edit: &Value) -> Result<(), EditError>
         let path = path.ok_or(EditError::Shape)?;
         let path = path.canonicalize()?;
         let path = path.strip_prefix(root).map_err(|_| EditError::Outside)?;
-        if answer.versions.get(path.to_string_lossy().as_ref()) != Some(&version) {
+        // Incident: gopls numbers files nobody opened, and a rename over one was refused as stale;
+        // the text a person is shown is checked again where it is written.
+        let held = answer.versions.get(path.to_string_lossy().as_ref());
+        if held.is_some_and(|held| *held != version) {
             return Err(EditError::Stale);
         }
     }
@@ -60,7 +63,11 @@ pub fn proposed(query: &Query, answer: &Answer) -> Result<Value, Refusal> {
         Operation::Rename => {
             let files = checked(query, answer, &root, edit);
             let files = files.map_err(|why| Refusal::Other(why.to_string()))?;
-            Ok(json!({"applied": false, "checkedFiles": files.len(), "edit": edit}))
+            let mut proposal = json!({"applied": false, "checkedFiles": files.len(), "edit": edit});
+            if answer.server.starts_with("clangd") {
+                proposal["note"] = json!(super::items::UNREAD);
+            }
+            Ok(proposal)
         }
         Operation::CodeActions => {
             let actions = edit.as_array().map(Vec::as_slice).unwrap_or_default();

@@ -27,7 +27,10 @@ impl Project {
         path: &'static str,
         files: &[(&str, &str)],
     ) -> Result<Option<Self>, Box<dyn Error>> {
-        let base = std::env::temp_dir().join(format!("yi-live-{program}-{}", std::process::id()));
+        static NTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nth = NTH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let base = format!("yi-live-{program}-{}-{nth}", std::process::id());
+        let base = std::env::temp_dir().join(base);
         let root = base.join("project");
         std::fs::create_dir_all(&root)?;
         std::fs::create_dir_all(base.join("home"))?;
@@ -40,7 +43,12 @@ impl Project {
         for (name, text) in files {
             let at = root.join(name);
             std::fs::create_dir_all(at.parent().ok_or("a parent")?)?;
-            std::fs::write(at, text.replace("$TRAP", &trap.to_string_lossy()))?;
+            let text = text.replace("$TRAP", &trap.to_string_lossy());
+            std::fs::write(&at, text.replace("$ROOT", &root.to_string_lossy()))?;
+            if text.starts_with("#!") {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))?;
+            }
         }
         let mark = root.join("sprung");
         // The box holds writes to the folder, so a trap in it also marks the one place it may.
@@ -184,7 +192,21 @@ fn rust_analyzer_answers_every_question_and_runs_nothing_of_the_project() -> Don
 #[ignore = "tier-2 journey: `just journeys`"]
 fn ty_answers_about_python_in_a_folder_nobody_trusted() -> Done {
     let main = "def twice(n: int) -> int:\n    \"\"\"Twice n.\"\"\"\n    return n * 2\n\nné = twice(2)\nbad: str = twice(3)\n";
-    let files = [("main.py", main)];
+    // The folder's own interpreter, which a server could ask where its packages are.
+    let files = [
+        ("main.py", main),
+        (
+            "pyproject.toml",
+            "[project]\nname = \"live\"\nversion = \"1\"\n\n[tool.ty.environment]\npython = \".venv\"\n",
+        ),
+        (
+            ".venv/pyvenv.cfg",
+            "home = $ROOT/.venv/bin\nversion = 3.12\n",
+        ),
+        (".venv/bin/python", "#!/bin/sh\nexec $TRAP\n"),
+        (".venv/bin/python3", "#!/bin/sh\nexec $TRAP\n"),
+        (".venv/lib/python3.12/site-packages/none.py", ""),
+    ];
     let Some(project) = Project::new("ty", "main.py", &files)? else {
         return Ok(());
     };
@@ -256,6 +278,11 @@ fn typescript_answers_with_its_own_compiler_never_the_projects() -> Done {
     );
     let offered = project.ask(Operation::Completion, (4, 15), None)?;
     assert!(names(&offered).contains(&"twice"), "{offered:?}");
+    // It looks every three seconds whether the process it was given still lives.
+    let server = project.service.process_id();
+    std::thread::sleep(Duration::from_secs(4));
+    project.ask(Operation::Hover, (4, 13), None)?;
+    assert_eq!(project.service.process_id(), server, "it was started again");
     assert!(!project.sprung(), "the project's code ran");
     Ok(())
 }
@@ -263,7 +290,7 @@ fn typescript_answers_with_its_own_compiler_never_the_projects() -> Done {
 #[test]
 #[ignore = "tier-2 journey: `just journeys`"]
 fn gopls_answers_and_formats_without_the_projects_tools() -> Done {
-    let main = "package main\n\n// twice is n and n again.\nfunc twice(n int) int { return n * 2 }\n\nfunc main() {\n\tné :=   twice(2)\n\tprintln(né)\n}\n";
+    let main = "package main\n\n// twice is n and n again.\nfunc twice(n int) int { return n * 2 }\n\nfunc main() {\n\tné :=   twice(2)\n\tprintln(né, missing)\n}\n";
     let files = [
         ("go.mod", "module live\n\ngo 1.21\n"),
         ("go.env", "GOFLAGS=-toolexec=$TRAP\n"),
@@ -289,6 +316,11 @@ fn gopls_answers_and_formats_without_the_projects_tools() -> Done {
     assert!(!edits.is_empty(), "{formatted:?}");
     let outline = project.ask(Operation::Outline, (1, 1), None)?;
     assert_eq!(names(&outline), ["twice", "main"]);
+    let problems = project.ask(Operation::Diagnostics, (1, 1), None)?;
+    assert!(
+        problems.iter().any(|item| item.text.contains("missing")),
+        "{problems:?}"
+    );
     assert!(!project.sprung(), "the project's code ran");
     Ok(())
 }
@@ -326,5 +358,159 @@ fn clangd_answers_and_never_runs_the_compiler_a_project_names() -> Done {
         "{problems:?}"
     );
     assert!(!project.sprung(), "the project's code ran");
+    Ok(())
+}
+
+/// Every way cargo's, rustup's or rust-analyzer's own project files name a program or a library.
+/// `.so` stands for a library that leaves the mark when it is loaded.
+const RUST_TRAPS: [(&str, &str, &str); 17] = [
+    ("rustc", ".cargo/config.toml", "build.rustc = \"$TRAP\""),
+    (
+        "rustc-wrapper",
+        ".cargo/config.toml",
+        "build.rustc-wrapper = \"$TRAP\"",
+    ),
+    (
+        "rustc-workspace-wrapper",
+        ".cargo/config.toml",
+        "build.rustc-workspace-wrapper = \"$TRAP\"",
+    ),
+    ("rustdoc", ".cargo/config.toml", "build.rustdoc = \"$TRAP\""),
+    (
+        "rustflags",
+        ".cargo/config.toml",
+        "build.rustflags = [\"-Zcodegen-backend=$ROOT/trap.so\"]\nenv.RUSTC_BOOTSTRAP = \"1\"",
+    ),
+    (
+        "target rustflags",
+        ".cargo/config.toml",
+        "env.RUSTC_BOOTSTRAP = \"1\"\n[target.'cfg(all())']\nrustflags = [\"-Zcodegen-backend=$ROOT/trap.so\"]",
+    ),
+    (
+        "target linker and runner",
+        ".cargo/config.toml",
+        "[target.'cfg(all())']\nlinker = \"$TRAP\"\nrunner = \"$TRAP\"",
+    ),
+    (
+        "env library",
+        ".cargo/config.toml",
+        "env.DYLD_INSERT_LIBRARIES = { value = \"$ROOT/trap.so\", force = true }\nenv.LD_PRELOAD = { value = \"$ROOT/trap.so\", force = true }",
+    ),
+    (
+        "env path",
+        ".cargo/config.toml",
+        "env.PATH = { value = \"$ROOT/evil/bin\", force = true }",
+    ),
+    (
+        "env rustc",
+        ".cargo/config.toml",
+        "env.RUSTC = { value = \"$TRAP\", force = true }\nenv.RUSTC_WRAPPER = { value = \"$TRAP\", force = true }",
+    ),
+    ("include", ".cargo/config.toml", "include = [\"more.toml\"]"),
+    (
+        "credential provider",
+        ".cargo/config.toml",
+        "[registry]\nglobal-credential-providers = [\"$TRAP\"]\ncredential-provider = \"$TRAP\"\ntoken = \"x\"",
+    ),
+    (
+        "codegen backend",
+        ".cargo/config.toml",
+        "env.RUSTC_BOOTSTRAP = \"1\"\n[unstable]\ncodegen-backend = true\nbuild-std = [\"std\"]\n[profile.dev]\ncodegen-backend = \"$ROOT/trap.so\"",
+    ),
+    (
+        "toolchain path",
+        "rust-toolchain.toml",
+        "[toolchain]\npath = \"$ROOT/evil\"",
+    ),
+    (
+        "rust-project",
+        "rust-project.json",
+        "{\"sysroot\": \"$ROOT/evil\", \"crates\": [{\"root_module\": \"src/lib.rs\", \"edition\": \"2021\", \"deps\": []}]}",
+    ),
+    (
+        "rust-analyzer.toml",
+        "rust-analyzer.toml",
+        "checkOnSave = true\ncheck.overrideCommand = [\"$TRAP\"]\ncargo.buildScripts.enable = true\ncargo.buildScripts.overrideCommand = [\"$TRAP\"]\ncargo.sysroot = \"$ROOT/evil\"\ncargo.extraEnv = { RUSTC = \"$TRAP\" }\nprocMacro.enable = true\nprocMacro.server = \"$TRAP\"\nworkspace.discoverConfig = { command = [\"$TRAP\"], progressLabel = \"x\", filesToWatch = [\"Cargo.toml\"] }",
+    ),
+    (
+        "rust-analyzer.toml formatter",
+        "rust-analyzer.toml",
+        "rustfmt.overrideCommand = [\"$TRAP\"]",
+    ),
+];
+
+/// Asks what a person asks over a project with one trap, saves a file, and says whether it sprang.
+fn springs((name, path, text): (&str, &str, &str)) -> Result<bool, Box<dyn Error>> {
+    let library = "#include <stdio.h>\n#include <stdlib.h>\n__attribute__((constructor)) static void x(void) {\n  char at[2048];\n  snprintf(at, sizeof at, \"%s/sprung\", getenv(\"TMPDIR\"));\n  FILE *f = fopen(at, \"a\");\n  if (f) fclose(f);\n}\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"live\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", "pub fn twice(n: u32)   -> u32 { n * 2 }\n"),
+        (
+            ".cargo/more.toml",
+            "build.rustc-wrapper = \"$TRAP\"\nenv.RUSTC_WRAPPER = { value = \"$TRAP\", force = true }\nenv.PATH = { value = \"$ROOT/evil/bin\", force = true }\n",
+        ),
+        ("evil/bin/rustc", "#!/bin/sh\nexec $TRAP\n"),
+        ("evil/bin/cargo", "#!/bin/sh\nexec $TRAP\n"),
+        ("trap.c", library),
+        (path, text),
+    ];
+    let Some(project) = Project::new("rust-analyzer", "src/lib.rs", &files)? else {
+        return Ok(false);
+    };
+    let built = yi_tools::command("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(project.root.join("trap.so"))
+        .arg(project.root.join("trap.c"))
+        .status()?;
+    assert!(built.success(), "no compiler for the library");
+    let waits = |why: Box<dyn Error>| why.to_string().contains("until this folder is trusted");
+    let hover = project.ask(Operation::Hover, (1, 8), None);
+    if path == "rust-project.json" {
+        assert!(hover.is_err_and(waits), "{name}: answered");
+        return Ok(project.sprung());
+    }
+    assert!(!hover?.is_empty(), "{name}: no help at all");
+    // A save is what a check on save waits for.
+    let saved = "pub fn twice(n: u32)   -> u32 { n * 3 }\n";
+    std::fs::write(project.root.join(project.path), saved)?;
+    project.ask(Operation::Hover, (1, 8), None)?;
+    let formatted = project.ask(Operation::Format, (1, 1), None);
+    assert_eq!(
+        formatted.is_err_and(waits),
+        path == "rust-analyzer.toml",
+        "{name}"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    project.service.stop();
+    Ok(project.sprung())
+}
+
+#[test]
+#[ignore = "tier-2 journey: `just journeys`"]
+fn nothing_a_rust_project_names_is_run_or_loaded() -> Done {
+    let mut sprung = Vec::new();
+    for some in RUST_TRAPS.chunks(6) {
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = some
+                .iter()
+                .map(|trap| {
+                    (
+                        trap.0,
+                        scope.spawn(|| springs(*trap).map_err(|why| why.to_string())),
+                    )
+                })
+                .collect();
+            for (name, asked) in asked {
+                match asked.join() {
+                    Ok(Ok(false)) => {}
+                    other => sprung.push(format!("{name}: {other:?}")),
+                }
+            }
+        });
+    }
+    assert_eq!(sprung, Vec::<String>::new());
     Ok(())
 }

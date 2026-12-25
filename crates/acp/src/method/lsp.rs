@@ -49,7 +49,7 @@ pub fn capabilities() -> [(String, Value); 2] {
     meta.yi.lsp = Some(yi_types::acp::AcpLspCapabilities {
         version: 2,
         operations: names
-            .chain(["continue", "trust", "restart"])
+            .chain(["trust", "restart"])
             .map(str::to_owned)
             .collect(),
         cancellation: true,
@@ -109,17 +109,16 @@ impl AcpState {
             ticket: asked.ticket.clone(),
             cancelled: Arc::clone(&cancelled),
         });
+        // Before the question is sent on, or a session closed meanwhile would stay in the list.
+        let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+        locked(&FOLDERS).insert(asked.session_id.clone(), real);
         let sink = Arc::clone(&self.sink);
         let heard = Arc::clone(&self.sink);
         tool.service().listen(move |moved| tell(&heard, moved));
         tokio::spawn(async move {
             let flag = Arc::clone(&cancelled);
-            let done = tokio::task::spawn_blocking(move || {
-                let real = root.canonicalize().unwrap_or_else(|_| root.clone());
-                locked(&FOLDERS).insert(asked.session_id.clone(), real);
-                answer(&tool, &asked, &root, deny, flag)
-            })
-            .await;
+            let done =
+                tokio::task::spawn_blocking(move || answer(&tool, &asked, &root, deny, flag)).await;
             locked(&ASKED).retain(|one| !Arc::ptr_eq(&one.cancelled, &cancelled));
             let done = done.unwrap_or_else(|error| {
                 Err((INTERNAL_ERROR, format!("the language task failed: {error}")))
@@ -186,18 +185,13 @@ fn answer(
     if asked.operation == "restart" {
         service.restart(root, asked.query.as_deref());
     }
-    if matches!(asked.operation.as_str(), "continue" | "servers" | "restart") {
-        let mut input = json!(asked);
-        if asked.operation == "restart" {
-            input["operation"] = json!("servers");
-        }
-        let input = input.as_object().cloned().unwrap_or_default();
-        let output = tool.query(&input, root, &deny, None);
-        let mut result = AcpLspResult::default();
-        tool.page_into(&output.map_err(|why| (INVALID_PARAMS, why))?, &mut result);
-        if asked.operation != "continue" {
-            result.items = service.listed(root);
-        }
+    if matches!(asked.operation.as_str(), "servers" | "restart") {
+        let result = AcpLspResult {
+            operation: "servers".to_owned(),
+            state: "ready".to_owned(),
+            items: service.listed(root),
+            ..AcpLspResult::default()
+        };
         return Ok(trust(result, service));
     }
     let operation = Operation::named(&asked.operation).ok_or_else(|| {
@@ -238,10 +232,12 @@ fn answer(
         Ok(told) => told,
         Err(why) => return Ok(trust(refused(asked, &why), service)),
     };
-    let mut result = AcpLspResult {
+    let lacks = answer.confined.lacks().map(str::to_owned);
+    let note = Vec::from_iter(typed.note.into_iter().chain(lacks)).join(" ");
+    let result = AcpLspResult {
         operation: asked.operation.clone(),
         state: "ready".to_owned(),
-        note: answer.confined.lacks().map(str::to_owned),
+        note: Some(note).filter(|note| !note.is_empty()),
         items: typed.items,
         total: typed
             .total
@@ -250,9 +246,5 @@ fn answer(
         server: Some(answer.server.clone()),
         ..AcpLspResult::default()
     };
-    if operation.for_model() {
-        let page = tool.present_answer(&query, &answer);
-        tool.page_into(&page.map_err(|why| (INTERNAL_ERROR, why))?, &mut result);
-    }
     Ok(trust(result, service))
 }

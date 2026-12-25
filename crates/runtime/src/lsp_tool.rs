@@ -5,9 +5,8 @@ use serde_json::{Map, Value, json};
 use yi_lsp::model::Spot;
 use yi_lsp::protocol;
 use yi_tools::{CancelFlag, Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
-use yi_types::acp_method::AcpLspResult;
 
-use crate::lsp_service::{Answer, LspService, Operation, Query, proposed};
+use crate::lsp_service::{LspService, Operation, Query};
 
 const PAGE_BYTES: usize = 16 * 1024;
 
@@ -80,45 +79,6 @@ impl LspTool {
             .as_ref()
             .ok_or("language result was not retained")?;
         render(page, 0)
-    }
-
-    /// The model's view of an answer an app was given.
-    pub fn present_answer(&self, query: &Query, answer: &Answer) -> Result<ToolOutput, String> {
-        let value = proposed(query, answer).map_err(|why| why.to_string())?;
-        let root = query
-            .root
-            .canonicalize()
-            .map_err(|error| error.to_string())?;
-        let provenance = answer.provenance.clone();
-        self.present(query.operation, root, &query.deny, provenance, value)
-    }
-
-    /// The page as `_yi/lsp` carries it beside its items.
-    pub fn page_into(&self, output: &ToolOutput, result: &mut AcpLspResult) {
-        for block in &output.result.content {
-            if let yi_types::message::Content::Text { text, .. } = block {
-                result.text.push_str(text);
-            }
-        }
-        let details = &output.result.details;
-        let word = |name: &str| {
-            details
-                .get(name)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-        };
-        let number = |name: &str| details.get(name).and_then(Value::as_u64);
-        result.operation = word("operation").to_owned();
-        result.provenance = word("provenance").to_owned();
-        result.freshness = word("freshness").to_owned();
-        result.page = number("page");
-        result.offset = number("offset");
-        result.next_offset = number("nextOffset");
-        result.returned_bytes = number("returnedBytes");
-        result.total_bytes = number("totalBytes");
-        if result.state.is_empty() {
-            result.state = "ready".to_owned();
-        }
     }
 
     pub fn query(

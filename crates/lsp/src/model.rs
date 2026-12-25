@@ -280,6 +280,7 @@ pub struct Server {
     pub docs: BTreeMap<String, Doc>,
     pub idle: bool,
     pub said: std::sync::mpsc::Receiver<String>,
+    pub(crate) _watch: crate::server::Watch,
 }
 
 pub enum Event<C> {

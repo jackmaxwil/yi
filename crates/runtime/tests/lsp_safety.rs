@@ -1,0 +1,407 @@
+//! What a folder nobody trusted, a wall or a server gone wrong must not get past: each against the
+//! scripted server, in the box a real one runs in.
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use yi_runtime::lsp_service::{Confined, LspService, Operation, Query, Refusal, Trust, typed};
+
+use crate::lsp_life::{Folder, alive, until};
+
+type Done = Result<(), Box<dyn Error>>;
+
+/// Names the folder a copy of this test binary works in when a test needs a process of its own.
+const COPY: &str = "LSP_TEST_COPY";
+
+/// This test again, as a process of its own that works in `dir`.
+fn copy(test: &str, dir: &Path) -> Result<std::process::Command, Box<dyn Error>> {
+    let mut copy = yi_tools::command(std::env::current_exe()?);
+    let name = format!("lsp_safety::{test}");
+    copy.args(["--exact", &name, "--nocapture"]).env(COPY, dir);
+    Ok(copy)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Done {
+    let done = yi_tools::command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .output()?;
+    match done.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&done.stderr).into_owned().into()),
+    }
+}
+
+/// Dies with a strange folder's code run because its own files said it was a trusted project's.
+#[test]
+fn a_folder_cannot_answer_the_trust_question_itself() -> Done {
+    let folder = Folder::new("trust")?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    let good = base.join("good");
+    std::fs::create_dir_all(&good)?;
+    git(&good, &["init", "-q"])?;
+    git(&good, &["commit", "-q", "--allow-empty", "-m", "one"])?;
+    git(&good, &["worktree", "add", "-q", "../lane"])?;
+    let service = LspService::configured(None, &folder.home);
+    service.answer_trust(&good, true)?;
+    let trust = |name: &str| service.trust_of(&base.join(name));
+    assert_eq!(trust("lane"), Trust::Trusted, "a lane of a trusted project");
+
+    let strange = |name: &str, pointer: &str| -> Done {
+        std::fs::create_dir_all(base.join(name))?;
+        Ok(std::fs::write(base.join(name).join(".git"), pointer)?)
+    };
+    strange("points", "gitdir: ../good/.git\n")?;
+    strange("copies", "gitdir: ../good/.git/worktrees/lane\n")?;
+    std::fs::create_dir_all(good.join("downloads/strange"))?;
+    std::fs::rename(base.join("lane"), base.join("moved"))?;
+    for name in ["points", "copies", "good/downloads/strange", "moved"] {
+        assert_eq!(trust(name), Trust::Unasked, "{name}");
+    }
+    Ok(())
+}
+
+/// Dies with a server that ends itself in its box, where the process it was told to watch is
+/// nowhere to be seen.
+#[test]
+fn no_server_is_told_to_watch_a_process_it_cannot_see() -> Done {
+    let folder = Folder::new("watch")?;
+    let service = folder.service(json!({
+        "initialize": [{"record": true, "result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"echo": true}]
+    }))?;
+    service
+        .ask(&folder.query(Operation::Hover))
+        .map_err(|why| why.to_string())?;
+    let asked = folder.heard(".fake.requests");
+    let process = asked
+        .first()
+        .and_then(|asked| asked.pointer("/params/processId"));
+    assert_eq!(process, Some(&Value::Null));
+    Ok(())
+}
+
+/// Dies with a person's `PATH` that names a folder of the project starting the project's program.
+#[test]
+fn a_server_the_folder_brings_is_not_run_and_is_named() -> Done {
+    if let Some(dir) = std::env::var_os(COPY).map(PathBuf::from) {
+        let config = json!({"servers": [{"name": "own", "language": "Own", "id": "own",
+            "extensions": ["own"], "program": "yi-test-own-server"}]});
+        let config = serde_json::from_value(config)?;
+        let root = dir.join("project");
+        let service = LspService::configured(Some(&config), &dir.join("home"));
+        let spot = yi_lsp::model::Spot {
+            path: "a.own".to_owned(),
+            line: 1,
+            col: 1,
+        };
+        let said = service.ask(&Query::new(Operation::Hover, &spot, &root));
+        println!(
+            "said {}",
+            said.err().map(|why| why.to_string()).unwrap_or_default()
+        );
+        return Ok(());
+    }
+    let folder = Folder::new("own")?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    std::fs::write(folder.root.join("a.own"), "")?;
+    std::fs::create_dir_all(folder.root.join("bin"))?;
+    let own = folder.root.join("bin/yi-test-own-server");
+    std::fs::write(&own, "#!/bin/sh\ntouch \"$TMPDIR/ran\"\n")?;
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&own, mode)?;
+    // A link to it from outside is the project's all the same.
+    std::os::unix::fs::symlink(folder.root.join("bin"), base.join("link"))?;
+    for path in [folder.root.join("bin"), base.join("link")] {
+        let path = std::env::join_paths([&path, Path::new("/usr/bin"), Path::new("/bin")])?;
+        let test = "a_server_the_folder_brings_is_not_run_and_is_named";
+        let out = copy(test, base)?.env("PATH", path).output()?;
+        let out = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.contains("the only yi-test-own-server is this folder's own"),
+            "{out}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with words of a file a reviewer may not read reaching them through any answer that is
+/// words and names no file: the server itself must not be able to read it.
+#[test]
+fn a_walled_file_is_told_by_no_answer_of_a_server() -> Done {
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    let folder = Folder::new("walled")?;
+    let secret = folder.root.join("src/secret.rs");
+    std::fs::write(&secret, "hunter2")?;
+    let at = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 2}});
+    let step = |result: Value| json!([{"read": secret, "result": result}]);
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {
+            "textDocumentSync": 2, "hoverProvider": true, "completionProvider": {},
+            "signatureHelpProvider": {}, "workspaceSymbolProvider": true,
+            "diagnosticProvider": {}
+        }}}],
+        "textDocument/hover": step(json!({"contents": "$READ"})),
+        "textDocument/diagnostic": step(json!({"kind": "full", "items": [
+            {"range": at, "message": "expected $READ"}]})),
+        "textDocument/completion": step(json!([{"label": "x", "detail": "$READ"}])),
+        "textDocument/signatureHelp": step(json!({"signatures": [{"label": "f($READ)"}]})),
+        "workspace/symbol": step(json!([{"name": "$READ",
+            "location": {"uri": "$ROOT/src/lib.rs", "range": at}}])),
+    });
+    for trusted in [false, true] {
+        let service = folder.untrusted(script.clone())?;
+        service.answer_trust(&folder.root, trusted)?;
+        for operation in [
+            Operation::Hover,
+            Operation::Diagnostics,
+            Operation::Completion,
+            Operation::Signature,
+            Operation::Symbols,
+        ] {
+            let told = |deny: Vec<PathBuf>| -> Result<String, Box<dyn Error>> {
+                let query = Query {
+                    deny,
+                    line: 1,
+                    col: 1,
+                    ..folder.query(operation)
+                };
+                let answer = service.ask(&query).map_err(|why| why.to_string())?;
+                let items = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+                Ok(format!("{:?}", items.items))
+            };
+            let open = told(Vec::new())?;
+            assert!(open.contains("hunter2"), "{operation:?}: {open}");
+            let walled = told(vec![secret.clone()])?;
+            assert!(
+                walled.contains("refused") && !walled.contains("hunter2"),
+                "{operation:?}, trusted {trusted}: {walled}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dies with a Go rename refused as "the file changed" because it reaches a file nobody opened,
+/// which gopls numbers all the same.
+#[test]
+fn a_rename_reaches_a_file_nobody_opened() -> Done {
+    let folder = Folder::new("unopened")?;
+    std::fs::write(folder.root.join("src/other.rs"), "main();\n")?;
+    let at = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}});
+    let change = |path: &str| {
+        json!({"textDocument": {"uri": format!("$ROOT/src/{path}"), "version": 1},
+            "edits": [{"range": at, "newText": "run"}]})
+    };
+    let service = folder.service(json!({"textDocument/rename": [
+        {"result": {"documentChanges": [change("lib.rs"), change("other.rs")]}}
+    ]}))?;
+    let query = Query {
+        text: Some("run".to_owned()),
+        ..folder.query(Operation::Rename)
+    };
+    let answer = service.ask(&query).map_err(|why| why.to_string())?;
+    let told = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+    let edits: Vec<_> = told.items.iter().flat_map(|item| &item.edits).collect();
+    let paths: Vec<_> = edits.iter().map(|edit| edit.path.as_str()).collect();
+    assert_eq!(paths, ["src/lib.rs", "src/other.rs"]);
+    Ok(())
+}
+
+/// Dies with a person told "starting" for ever by a server that hangs before it says it is there.
+#[test]
+fn a_server_that_never_starts_is_ended_and_says_its_last_words() -> Done {
+    let folder = Folder::new("hung")?;
+    let service = folder
+        .service(json!({"initialize": [{"ignore": true}], "say": "waiting for a lock"}))?
+        .starting(Duration::from_millis(1500));
+    let query = Query {
+        patience: Duration::from_millis(100),
+        ..folder.query(Operation::Hover)
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let why = loop {
+        match service.ask(&query) {
+            Err(Refusal::Starting(_)) if Instant::now() < deadline => {}
+            other => break other.err().map(|why| why.to_string()),
+        }
+    };
+    assert_eq!(
+        why.as_deref(),
+        Some("fake did not start within 1 s: waiting for a lock")
+    );
+    let pid: u32 = std::fs::read_to_string(folder.root.join(".fake.pid"))?.parse()?;
+    until("the hung server ends", || !alive(pid))
+}
+
+/// Dies with a restart that lands while questions wait: one of them starts a server nobody holds.
+#[test]
+fn no_server_is_left_running_by_a_restart_among_questions() -> Done {
+    let folder = Folder::new("restart")?;
+    let service = folder.service(json!({"textDocument/hover": [{"echo": true}]}))?;
+    let query = folder.query(Operation::Hover);
+    let asking = std::sync::atomic::AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        for _ in 0..16 {
+            scope.spawn(|| {
+                while asking.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ended_or_not = service.ask(&query);
+                }
+            });
+        }
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(3));
+            service.restart(&folder.root, None);
+        }
+        asking.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    service.stop();
+    let pids = std::fs::read_to_string(folder.root.join(".fake.pids"))?;
+    let pids: Vec<u32> = pids.lines().map(str::parse).collect::<Result<_, _>>()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while pids.iter().any(|pid| alive(*pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let left = pids.iter().filter(|pid| alive(**pid)).count();
+    assert_eq!(left, 0, "of {} servers", pids.len());
+    Ok(())
+}
+
+/// Dies with fixes that vanish without a word: a person reads an empty list as "nothing to fix".
+#[test]
+fn fixes_that_are_left_out_are_counted_and_the_reason_is_given() -> Done {
+    let folder = Folder::new("left-out")?;
+    let zero = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+    let service = folder.service(json!({"textDocument/codeAction": [{"result": [
+        {"title": "Make a file", "edit": {"documentChanges": [
+            {"kind": "create", "uri": "$ROOT/new.rs"}]}},
+        {"title": "Reach out", "edit": {"changes": {
+            "file:///etc/hosts": [{"range": zero, "newText": "x"}]}}},
+        {"title": "Run", "command": {"title": "x", "command": "y"}},
+        {"title": "Mend", "edit": {"changes": {
+            "$ROOT/src/lib.rs": [{"range": zero, "newText": "x"}]}}}
+    ]}]}))?;
+    let query = folder.query(Operation::CodeActions);
+    let answer = service.ask(&query).map_err(|why| why.to_string())?;
+    let told = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+    assert_eq!(told.items.len(), 1);
+    assert_eq!(
+        told.note.as_deref(),
+        Some(
+            "3 more fixes are left out: each makes or moves a file, reaches outside the folder or runs a command."
+        )
+    );
+    Ok(())
+}
+
+/// Dies with servers and their helpers left on the machine by a worker that was killed.
+#[test]
+fn a_killed_worker_takes_its_servers_and_their_helpers_along() -> Done {
+    if let Some(dir) = std::env::var_os(COPY).map(PathBuf::from) {
+        let folder = Folder {
+            root: dir.join("project"),
+            home: dir.join("home"),
+        };
+        // It ignores its input closing, and its helper never reads any.
+        let script = json!({"linger": true, "helper": true,
+            "textDocument/hover": [{"echo": true}]});
+        let service = folder.service(script)?;
+        service
+            .ask(&folder.query(Operation::Hover))
+            .map_err(|why| why.to_string())?;
+        std::fs::write(dir.join("up"), "")?;
+        std::thread::sleep(Duration::from_secs(60));
+        return Ok(());
+    }
+    let folder = Folder::new("killed")?;
+    let base = folder.root.parent().ok_or("a parent")?;
+    let test = "a_killed_worker_takes_its_servers_and_their_helpers_along";
+    let mut worker = copy(test, base)?.spawn()?;
+    until("the server answers", || base.join("up").exists())?;
+    worker.kill()?;
+    worker.wait()?;
+    let read = |name: &str| -> Result<u32, Box<dyn Error>> {
+        Ok(std::fs::read_to_string(folder.root.join(name))?.parse()?)
+    };
+    let (server, helper) = (read(".fake.pid")?, read(".fake.helper")?);
+    until("the server ends with its worker", || !alive(server))?;
+    until("its helper ends with it", || !alive(helper))
+}
+
+/// Dies with a line of the skill list, and a skill read, spent on a tool the session has not got.
+#[test]
+fn the_skill_for_the_tool_is_listed_only_while_the_tool_is_on() -> Done {
+    let folder = Folder::new("skill")?;
+    let skill = folder.home.join(".yi/skills/yi/lsp");
+    std::fs::create_dir_all(&skill)?;
+    let own = concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/yi/lsp/SKILL.md");
+    std::fs::copy(own, skill.join("SKILL.md"))?;
+    let listed = || {
+        let budget = yi_runtime::Bytes(100_000);
+        yi_runtime::skills::skills_catalog(&folder.root, &folder.home, budget)
+            .is_some_and(|catalog| catalog.text.contains("- lsp:"))
+    };
+    assert!(!listed(), "listed while the tool is off");
+    let on = json!({"lsp": {"enabled": true, "provider": "lsp"}});
+    std::fs::write(folder.home.join(".yi/config.json"), on.to_string())?;
+    assert!(listed(), "not listed while the tool is on");
+    Ok(())
+}
+
+/// A folder nobody trusted: the server lives in its box, answers, dies with words and leaves
+/// nothing behind, as a trusted one does.
+#[test]
+fn a_server_in_its_box_lives_and_ends_as_any_other() -> Done {
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    let folder = Folder::new("boxed")?;
+    let service = folder.untrusted(json!({"helper": true,
+        "textDocument/hover": [{"echo": true}, {"ignore": true}],
+        "textDocument/definition": [{"exit": 7}]}))?;
+    let hover = folder.query(Operation::Hover);
+    let answer = service.ask(&hover).map_err(|why| why.to_string())?;
+    assert_ne!(answer.confined, Confined::Open);
+    assert_eq!(answer.trust, Trust::Unasked);
+    assert!(
+        !folder.root.join(".fake.pid").exists(),
+        "it wrote outside its box"
+    );
+    let caches = std::fs::read_dir(folder.home.join(".yi/cache/lsp"))?;
+    let cache = caches.flatten().next().ok_or("no cache folder")?.path();
+    let read = |name: &str| -> Result<u32, Box<dyn Error>> {
+        Ok(std::fs::read_to_string(cache.join("tmp").join(name))?.parse()?)
+    };
+    let (server, helper) = (read(".fake.pid")?, read(".fake.helper")?);
+
+    let slow = Query {
+        patience: Duration::from_secs(60),
+        ..hover.clone()
+    };
+    let flag = std::sync::Arc::clone(&slow.cancelled);
+    let asked = Instant::now();
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| service.ask(&slow).err());
+        std::thread::sleep(Duration::from_millis(200));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        service.look();
+        assert_eq!(waits.join().ok().flatten(), Some(Refusal::Cancelled));
+    });
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "the cancel waited"
+    );
+
+    let died = service.ask(&folder.query(Operation::Definition));
+    assert_eq!(
+        died.err().map(|why| why.to_string()).as_deref(),
+        Some("fake exited with code 7")
+    );
+    until("the server is gone", || !alive(server))?;
+    until("its helper is gone", || !alive(helper))
+}

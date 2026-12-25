@@ -9,6 +9,9 @@ const RUST_OFFLINE: &[(&str, &str)] = &[
     ("RUSTC", "rustc"),
     ("RUSTC_WRAPPER", ""),
     ("RUSTC_WORKSPACE_WRAPPER", ""),
+    ("RUSTDOC", "rustdoc"),
+    ("CARGO_ENCODED_RUSTFLAGS", ""),
+    ("CARGO_ENCODED_RUSTDOCFLAGS", ""),
 ];
 // Incident: gopls 0.25 answers "no views" with GOSUMDB=off; GOPROXY=off alone blocks dependency downloads.
 const GO_OFFLINE: &[(&str, &str)] = &[

@@ -97,17 +97,21 @@ impl Server {
 
     /// Whether the server takes `method` for a file of `language`, as it said at the start or since.
     pub fn can(&self, method: &str, language: &str) -> bool {
-        if method.ends_with("/resolve") {
-            return true;
-        }
-        let provider = PROVIDERS.iter().find(|(known, _)| *known == method);
+        // The rest of an item is offered in the options of the list it came in.
+        let (list, rest) = match method {
+            "completionItem/resolve" => ("textDocument/completion", true),
+            "codeAction/resolve" => ("textDocument/codeAction", true),
+            method => (method, false),
+        };
+        let provider = PROVIDERS.iter().find(|(known, _)| *known == list);
         let options = provider.and_then(|(_, key)| self.capabilities.get(*key));
-        let since = self.registrations.get(method).into_iter().flatten();
+        let since = self.registrations.get(list).into_iter().flatten();
         !self.unsupported.contains(method)
             && options
                 .filter(|options| !options.is_null())
                 .into_iter()
                 .chain(since.map(|registration| &registration.options))
+                .filter(|options| !rest || options["resolveProvider"] == true)
                 .any(|options| capability_applies(options, language))
     }
 
@@ -319,6 +323,25 @@ fn capability_applies(options: &Value, lang: &str) -> bool {
 /// The program on `PATH`, then in `~/.cargo/bin` and [`MORE_BINS`], past a rustup proxy
 /// ([`unproxied`]); never a shell lookup.
 pub fn which(program: &str, root: &Path) -> Option<PathBuf> {
+    find(program, root, |_| true)
+}
+
+/// [`which`] past every program the folder itself holds, however `PATH` came to name it.
+pub fn which_outside(program: &str, root: &Path) -> Option<PathBuf> {
+    find(program, root, |at| !of_folder(at, root))
+}
+
+/// Whether `at`, or the folder it is found in, is really under `root`.
+pub fn of_folder(at: &Path, root: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let root = real(root);
+    [Some(at), at.parent()]
+        .into_iter()
+        .flatten()
+        .any(|path| real(path).starts_with(&root))
+}
+
+fn find(program: &str, root: &Path, takes: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     if Path::new(program).is_absolute() {
         return Path::new(program).is_file().then(|| PathBuf::from(program));
     }
@@ -329,14 +352,16 @@ pub fn which(program: &str, root: &Path) -> Option<PathBuf> {
         .chain(MORE_BINS.iter().map(PathBuf::from))
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
-        .find(|at| at.is_file())?;
-    let rustup = std::env::var_os("RUSTUP_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
-    Some(match rustup {
+        .find(|at| at.is_file() && takes(at))?;
+    Some(match rustup_home() {
         Some(rustup) => unproxied(found, &rustup, root),
         None => found,
     })
+}
+
+fn rustup_home() -> Option<PathBuf> {
+    let set = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
+    set.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))
 }
 
 /// The rustup toolchain a folder is worked on with: the one named in the environment, by the
@@ -427,6 +452,13 @@ pub fn start<C: Send + 'static>(
         kill(&mut child);
         return Err(io::Error::other("its pipes were not made"));
     };
+    let watch = match Watch::over(&child) {
+        Ok(watch) => watch,
+        Err(why) => {
+            kill(&mut child);
+            return Err(why);
+        }
+    };
     let (to, queue) = sync_channel(QUEUE);
     let writer = events.clone();
     thread::spawn(move || write_loop(generation, stdin, &queue, &writer));
@@ -451,6 +483,7 @@ pub fn start<C: Send + 'static>(
         docs: BTreeMap::new(),
         idle: false,
         said,
+        _watch: watch,
     };
     let uri = protocol::uri_of(root);
     let name = root
@@ -458,7 +491,8 @@ pub fn start<C: Send + 'static>(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let params = json!({
-        "processId": std::process::id(),
+        // Incident: a server asked to watch this process cannot see it from its box, and ended.
+        "processId": null,
         "clientInfo": {"name": client_name},
         "rootUri": uri,
         "workspaceFolders": [{"uri": uri, "name": name}],
@@ -505,14 +539,18 @@ pub fn start<C: Send + 'static>(
 
 /// The few variables a server in a folder nobody trusted is given: none that names a secret, and
 /// the tools beside its own program ahead of whatever the folder would choose.
-pub fn restricted_environment(lang: &LanguageRef, program: &Path) -> Vec<(OsString, OsString)> {
+pub fn restricted_environment(
+    lang: &LanguageRef,
+    program: &Path,
+    root: &Path,
+) -> Vec<(OsString, OsString)> {
     let mut environment = kept_environment(lang, |key| std::env::var_os(key));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let dirs = program.parent().map(Path::to_path_buf).into_iter();
     let dirs = dirs
         .chain(std::env::split_paths(&path))
         .chain(MORE_BINS.iter().map(PathBuf::from))
-        .filter(|dir| dir.is_absolute());
+        .filter(|dir| dir.is_absolute() && !of_folder(dir, root));
     if let Ok(path) = std::env::join_paths(dirs) {
         environment.push(("PATH".into(), path));
     }
@@ -520,9 +558,10 @@ pub fn restricted_environment(lang: &LanguageRef, program: &Path) -> Vec<(OsStri
         .parent()
         .and_then(Path::parent)
         .filter(|dir| dir.parent().and_then(Path::file_name) == Some("toolchains".as_ref()));
-    if let Some(name) = toolchain.and_then(Path::file_name) {
-        environment.push(("RUSTUP_TOOLCHAIN".into(), name.to_owned()));
-    }
+    let own = toolchain.and_then(Path::file_name).map(OsString::from);
+    // Named even for a server from elsewhere: a proxy reads a `path` from the folder's own file.
+    let named = own.or_else(|| Some(self::toolchain(&rustup_home()?, root)?.into()));
+    environment.extend(named.map(|name| ("RUSTUP_TOOLCHAIN".into(), name)));
     environment
 }
 
@@ -655,6 +694,32 @@ fn shutdown_answered<C>(
             Err(_) => return false,
             Ok(Event::Cmd(_) | Event::Ended(..) | Event::Done) => {}
         }
+    }
+}
+
+/// Ends a server's whole group once this process is gone, however it went: its pipe closes then.
+pub struct Watch(Child);
+
+impl Watch {
+    fn over(server: &Child) -> io::Result<Self> {
+        let mut shell = command(Path::new("/bin/sh"), Path::new("/"));
+        shell
+            .args(["-c", "read -r _; kill -KILL -- \"-$1\"", "sh"])
+            .arg(server.id().to_string())
+            .env_clear()
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        shell.spawn().map(Self)
+    }
+}
+
+/// Invariant: it goes before its pipe does, or it would end a group whose number is another's.
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _gone = self.0.kill();
+        let _reaped = self.0.wait();
     }
 }
 

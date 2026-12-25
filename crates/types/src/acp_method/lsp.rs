@@ -158,16 +158,17 @@ pub struct LspItem {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/lsp` result: what the server said, for a screen, beside the bounded text the model reads.
+/// `_yi/lsp` result: what the server said, for a screen.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpLspResult {
+    /// The model's bounded text and its page, which a host sends no app any more.
     #[serde(default, deserialize_with = "text", skip_serializing_if = "unset")]
     pub text: String,
     #[serde(default, deserialize_with = "text")]
     pub operation: String,
     /// `ready`, or why there is no answer: `starting`, `stale`, `cancelled`, `missing`, `full`,
-    /// `off` or `failed`, with `note` saying it in words.
+    /// `off`, `failed`, or `unanswered` for this one question, with `note` saying it in words.
     #[serde(default, deserialize_with = "text")]
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

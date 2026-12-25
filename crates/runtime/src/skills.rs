@@ -104,15 +104,20 @@ pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
     let (mut global, mut project) = scan_split(cwd, home);
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let checkout = source(home).is_some_and(|path| crate::ext::source_line(&path, "").is_some());
+    let config = crate::settings::user_config(home).unwrap_or_default();
     let present = |skill: &Skill| {
-        let sourced = checkout || skill.frontmatter.get("needs").is_none_or(|n| n != "source");
+        let has = match skill.frontmatter.get("needs").map(String::as_str) {
+            Some("source") => checkout,
+            Some("lsp") => crate::lsp_service::tool_enabled(config.lsp.as_ref()),
+            _ => true,
+        };
         let plugin = skill.frontmatter.get("requires").is_none_or(|name| {
             yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
                 plugin.installed(home).is_some()
                     && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
             })
         });
-        sourced && plugin && within(skill, &root)
+        has && plugin && within(skill, &root)
     };
     global.retain(present);
     project.retain(present);

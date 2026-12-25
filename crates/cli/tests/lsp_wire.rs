@@ -192,3 +192,65 @@ fn one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer() -> TestResu
     );
     Ok(())
 }
+
+/// Dies with a session that was closed while its question was on the way kept in the list of who
+/// is told of news: the list only grew, and a client heard about a session it had closed.
+#[test]
+fn a_closed_session_hears_no_news_of_its_folders_servers() -> TestResult {
+    let dir = Scratch::new("yi-lsp-closed")?;
+    let news = json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+        "params": {"uri": "$ROOT/src/lib.rs", "diagnostics": []}});
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"echo": true, "notify": [news]}],
+    });
+    let root = folder(&dir, script, "convenient")?;
+    let mut command = crate::yi_bin::yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
+    let model = ["--model", "faux/faux-1"];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let mut ids = Vec::new();
+    for id in ["shut", "kept"] {
+        let new = client.request(id, "session/new", json!({"cwd": root}))?;
+        let new = new.last().ok_or("no answer")?;
+        ids.push(
+            new["result"]["sessionId"]
+                .as_str()
+                .ok_or("no session")?
+                .to_owned(),
+        );
+    }
+    let hover = json!({"path": FILE, "operation": "hover", "line": 2, "col": 9});
+    let mut asked = hover.clone();
+    asked["sessionId"] = json!(ids[0]);
+    client.send(&json!({"jsonrpc": "2.0", "id": "late", "method": "_yi/lsp", "params": asked}))?;
+    client.request("close", "session/close", json!({"sessionId": ids[0]}))?;
+
+    let mut heard = Vec::new();
+    while heard
+        .last()
+        .is_none_or(|said: &Value| said["result"]["state"] != "ready")
+    {
+        heard.extend(client.request("lang", "_yi/lsp", {
+            let mut asked = hover.clone();
+            asked["sessionId"] = json!(ids[1]);
+            asked
+        })?);
+    }
+    let kept = json!(ids[1]);
+    let news = |frame: &Value| {
+        let update = &frame["params"]["update"]["sessionUpdate"];
+        update == "_yi/lsp_changed"
+    };
+    if !heard.iter().any(news) {
+        heard.extend(client.read_until(news)?);
+    }
+    heard.extend(client.request("last", "session/list", json!({}))?);
+    let to: Vec<_> = heard.iter().filter(|frame| news(frame)).collect();
+    let strays = to
+        .iter()
+        .filter(|frame| frame["params"]["sessionId"] != kept);
+    assert_eq!(strays.count(), 0, "{to:?}");
+    client.finish()
+}

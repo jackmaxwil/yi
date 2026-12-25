@@ -1,13 +1,16 @@
 //! How a language server is started: which program, and for a folder nobody trusted a box it can
 //! write one cache folder from and reach no network in, with every way to the project's code shut.
 
+use std::ffi::OsString;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{Value, json};
 use yi_lsp::model::{LanguageRef, TrustProfile};
 use yi_lsp::server;
-use yi_tools::Sandbox;
+use yi_tools::{Sandbox, quoted};
 
 use super::Refusal;
 
@@ -35,8 +38,10 @@ impl Confined {
         match self {
             Self::Open => "",
             Self::Boxed => "sandboxed, no network",
-            Self::Writes => "sandboxed; this system cannot shut its network",
-            Self::Settings => "no sandbox on this machine; held by its settings alone",
+            Self::Writes => "sandboxed, but this system leaves its network open",
+            Self::Settings => {
+                "this machine has no sandbox: only settings keep the folder's code from running"
+            }
         }
     }
 }
@@ -68,10 +73,25 @@ pub(super) fn prepare(
     root: &Path,
     home: Option<&Path>,
     trust: TrustProfile,
+    walls: &[PathBuf],
 ) -> Result<Ready, Refusal> {
-    let program = server::which(language.program(), root)
+    let found = server::which(language.program(), root);
+    let program = found
+        .clone()
+        .filter(|at| trust == TrustProfile::Convenient || !server::of_folder(at, root))
+        .or_else(|| server::which_outside(language.program(), root))
         .or_else(|| crate::lsp_distribution::managed_program(home?, language))
-        .ok_or_else(|| Refusal::Missing(install_hint(language)))?;
+        .ok_or_else(|| {
+            let hint = install_hint(language);
+            Refusal::Missing(match found {
+                Some(own) => format!(
+                    "the only {} is this folder's own ({}), which runs only where the folder is trusted; {hint}",
+                    language.program(),
+                    own.display()
+                ),
+                None => hint,
+            })
+        })?;
     let mut args = language.args();
     let mut options = language.options(trust);
     if trust == TrustProfile::Convenient {
@@ -94,8 +114,14 @@ pub(super) fn prepare(
         })?;
         options["tsserver"] = json!({"path": tsserver});
     }
-    let mut environment = server::restricted_environment(language, &program);
-    let cache = home.map(|home| cache(home, language, root));
+    if let Some(own) = own_compiler(language, root) {
+        return Err(Refusal::Failed(format!(
+            "{} names the compiler to run, so there is no Rust help until this folder is trusted",
+            own.display()
+        )));
+    }
+    let mut environment = server::restricted_environment(language, &program, root);
+    let cache = home.map(|home| cache(home, language, root, walls));
     if let Some(cache) = &cache {
         let made = std::fs::create_dir_all(cache.join("tmp"));
         made.map_err(|error| Refusal::Failed(format!("{}: {error}", cache.display())))?;
@@ -107,8 +133,16 @@ pub(super) fn prepare(
         ] {
             environment.push((key.into(), cache.join(folder).into()));
         }
+        if language.program() == "rust-analyzer" {
+            environment.extend(cargo_outside(cache, &program, root)?);
+        }
     }
     let boxed = cache.zip(home).filter(|_| Sandbox::available());
+    if boxed.is_none() && !walls.is_empty() {
+        return Err(Refusal::Other(
+            "this session may not read some files, and nothing on this machine keeps a language server from telling what is in them".to_owned(),
+        ));
+    }
     let (mut command, confined) = match boxed {
         None => {
             let mut command = server::command(&program, root);
@@ -116,7 +150,8 @@ pub(super) fn prepare(
             (command, Confined::Settings)
         }
         Some((cache, home)) => {
-            let sandbox = Sandbox::for_languages(&cache, home);
+            let mut sandbox = Sandbox::for_languages(&cache, home);
+            sandbox.deny_read.extend_from_slice(walls);
             let program = program.to_string_lossy();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let (launcher, args) = sandbox.wrap_offline(&program, &args);
@@ -137,9 +172,84 @@ pub(super) fn prepare(
     })
 }
 
-/// One folder a server a project: two projects' servers never read each other's cache.
-fn cache(home: &Path, language: &LanguageRef, root: &Path) -> PathBuf {
-    let hash = yi_types::draft::hash(root.to_string_lossy().as_bytes());
+/// Cargo started from Yi's own folder. Cargo reads the settings of the folder it stands in, and
+/// those name programs, libraries and variables for the compiler, some past any override.
+fn cargo_outside(
+    cache: &Path,
+    program: &Path,
+    root: &Path,
+) -> Result<Vec<(OsString, OsString)>, Refusal> {
+    let beside = |name: &str| {
+        let own = program.with_file_name(name);
+        let own = Some(own).filter(|at| at.is_file());
+        own.or_else(|| server::which_outside(name, root))
+    };
+    let Some((cargo, rustc)) = beside("cargo").zip(beside("rustc")) else {
+        return Ok(Vec::new());
+    };
+    let bin = cache.join("cargo/bin");
+    let at = bin.join("cargo");
+    let home = std::env::var_os("CARGO_HOME").map_or_else(String::new, |home| {
+        format!(
+            "CARGO_HOME={}; export CARGO_HOME\n",
+            quoted(&home.to_string_lossy())
+        )
+    });
+    let script = format!(
+        "#!/bin/sh\nunset CARGO_HOME\n{home}cd {} || exit 1\nexec {} \"$@\"\n",
+        quoted(&cache.to_string_lossy()),
+        quoted(&cargo.to_string_lossy()),
+    );
+    let made = std::fs::create_dir_all(&bin)
+        .and_then(|()| std::fs::write(&at, script))
+        .and_then(|()| std::fs::set_permissions(&at, Permissions::from_mode(0o755)));
+    made.map_err(|error| Refusal::Failed(format!("{}: {error}", at.display())))?;
+    Ok(vec![
+        ("CARGO".into(), at.into()),
+        // rust-analyzer looks for cargo here before anywhere else.
+        ("CARGO_HOME".into(), cache.join("cargo").into()),
+        ("RUSTC".into(), rustc.into()),
+    ])
+}
+
+/// The file that tells rust-analyzer of a project cargo does not build, and which compiler it has.
+/// The server looks for one from the folder up.
+fn own_compiler(language: &LanguageRef, root: &Path) -> Option<PathBuf> {
+    let mut dirs = root
+        .ancestors()
+        .filter(|_| language.program() == "rust-analyzer");
+    let named = |dir: &Path| {
+        let names = ["rust-project.json", ".rust-project.json"];
+        names.map(|name| dir.join(name)).into_iter()
+    };
+    dirs.find_map(|dir| named(dir).find(|at| at.symlink_metadata().is_ok()))
+}
+
+/// Refuses a formatter the folder itself names: rust-analyzer lets that file win over Yi.
+pub(super) fn formats(language: &LanguageRef, root: &Path, file: &Path) -> Result<(), Refusal> {
+    const OWN: &str = "rust-analyzer.toml";
+    if language.program() != "rust-analyzer" {
+        return Ok(());
+    }
+    let mut dirs = file.ancestors().skip(1);
+    let own = dirs
+        .by_ref()
+        .take_while(|dir| dir.starts_with(root))
+        .find(|dir| dir.join(OWN).symlink_metadata().is_ok());
+    match own {
+        None => Ok(()),
+        Some(dir) => Err(Refusal::Unanswered(format!(
+            "{} may name a program to format with, so nothing is formatted until this folder is trusted",
+            dir.strip_prefix(root).unwrap_or(dir).join(OWN).display()
+        ))),
+    }
+}
+
+/// One folder a server a project and a wall: no server reads what another was let read.
+fn cache(home: &Path, language: &LanguageRef, root: &Path, walls: &[PathBuf]) -> PathBuf {
+    let parts = std::iter::once(root).chain(walls.iter().map(PathBuf::as_path));
+    let parts: Vec<_> = parts.map(|part| part.to_string_lossy()).collect();
+    let hash = yi_types::draft::hash(parts.join("\0").as_bytes());
     let short: String = hash.chars().take(16).collect();
     home.join(".yi/cache/lsp")
         .join(format!("{}-{short}", language.server()))

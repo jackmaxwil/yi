@@ -104,7 +104,8 @@ impl Problems {
         let related = report.get("relatedDocuments").and_then(Value::as_object);
         for (uri, report) in related.into_iter().flatten() {
             if let Some(path) = protocol::path_of(uri).and_then(|abs| rel_of(root, &abs)) {
-                self.report(&path, report)?;
+                // One that cannot be read says nothing against the file that was asked about.
+                let _unread = self.report(&path, report);
             }
         }
         Ok(())
@@ -112,15 +113,14 @@ impl Problems {
 
     fn report(&mut self, path: &str, report: &Value) -> Result<(), String> {
         let word = |key: &str| report.get(key).and_then(Value::as_str);
-        let kind = word("kind").ok_or("a diagnostic report has no kind")?;
         let result_id = word("resultId").map(str::to_owned);
-        match kind {
-            "full" => {
-                let items = report.get("items").and_then(Value::as_array);
-                let items = items.ok_or("a full diagnostic report has no items")?;
-                let file = self.files.entry(path.to_owned()).or_default();
-                (file.pulled, file.result_id) = (items.clone(), result_id);
-            }
+        // Incident: gopls 0.19 sends whole reports with an empty `kind`, so the items decide.
+        if let Some(items) = report.get("items").and_then(Value::as_array) {
+            let file = self.files.entry(path.to_owned()).or_default();
+            (file.pulled, file.result_id) = (items.clone(), result_id);
+            return Ok(());
+        }
+        match word("kind").unwrap_or_default() {
             "unchanged" => {
                 let file = self
                     .files
@@ -131,7 +131,7 @@ impl Problems {
                 )?;
                 file.result_id = result_id.or(file.result_id.take());
             }
-            other => return Err(format!("unsupported diagnostic report kind {other}")),
+            other => return Err(format!("a problems report of kind {other:?} has no items")),
         }
         Ok(())
     }

@@ -49,7 +49,12 @@ pub struct Typed {
     pub items: Vec<LspItem>,
     /// How many there were, when `items` holds fewer.
     pub total: Option<usize>,
+    /// What is missing from the answer, in words.
+    pub note: Option<String>,
 }
+
+pub(super) const UNREAD: &str =
+    "clangd reads only the files that are open here, so others may still use the old name.";
 
 /// The texts places are in, each read once, as the asker reads it.
 struct Texts<'a> {
@@ -222,6 +227,7 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
         query,
     };
     let value = &answer.value;
+    let mut note = None;
     let keep = |items: Vec<Value>| service.kept().keep(query.operation, items);
     let items = match query.operation {
         Operation::Hover => {
@@ -271,14 +277,16 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             return Ok(Typed {
                 items,
                 total: (total > COMPLETED).then_some(total),
+                note: None,
             });
         }
         Operation::Resolve => {
             let typed = typed_so_far(&answer.text, query);
             let held = query.id.clone().unwrap_or_default();
-            let of = service.kept().get(&held).map(|(operation, _)| operation);
+            let (of, item) = service.kept().get(&held).ok_or(Refusal::Stale)?;
+            let value = &filled(item, value);
             vec![match of {
-                Some(Operation::Completion) => texts.completion(&asked, value, &typed, query, held),
+                Operation::Completion => texts.completion(&asked, value, &typed, query, held),
                 _ => texts.fix(&asked, value, Some(held))?,
             }]
         }
@@ -286,15 +294,21 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
             let raw: Vec<Value> = list(value).into_iter().cloned().collect();
             let kept = keep(raw.clone());
             let fixes = raw.iter().enumerate();
-            fixes
+            let fixes: Vec<LspItem> = fixes
                 .filter_map(|(at, fix)| texts.fix(&asked, fix, Some(format!("{kept}:{at}"))).ok())
-                .collect()
+                .collect();
+            note = left_out(raw.len().saturating_sub(fixes.len()));
+            fixes
         }
         Operation::Rename => {
             if value.is_null() {
                 return Err(Refusal::Other("this cannot be renamed".to_owned()));
             }
             let (edits, files) = texts.edits(&asked, value)?;
+            note = answer
+                .server
+                .starts_with("clangd")
+                .then(|| UNREAD.to_owned());
             vec![LspItem {
                 text: query.text.clone().unwrap_or_default(),
                 edits,
@@ -337,7 +351,29 @@ pub fn typed(service: &LspService, query: &Query, answer: &Answer) -> Result<Typ
     Ok(Typed {
         items: items.into_iter().take(ITEMS).collect(),
         total: (total > ITEMS).then_some(total),
+        note,
     })
+}
+
+fn left_out(fixes: usize) -> Option<String> {
+    let (count, each) = match fixes {
+        0 => return None,
+        1 => ("1 more fix is".to_owned(), "it"),
+        many => (format!("{many} more fixes are"), "each"),
+    };
+    Some(format!(
+        "{count} left out: {each} makes or moves a file, reaches outside the folder or runs a command."
+    ))
+}
+
+/// `item` with what its server added since: an answer names some of the fields, or none.
+fn filled(mut item: Value, more: &Value) -> Value {
+    for (key, value) in more.as_object().into_iter().flatten() {
+        if !value.is_null() {
+            item[key] = value.clone();
+        }
+    }
+    item
 }
 
 /// The word the caret stands at the end of.

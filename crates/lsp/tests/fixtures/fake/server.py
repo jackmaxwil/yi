@@ -6,9 +6,11 @@ The script maps a method to a list of steps; each message of that method takes t
 position it asked for), "hold" (answer nothing yet), "release" (first answer every held
 request with this result), "notify" (messages to send after), "raw" (bytes to write), "exit",
 "ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own
-and writes its pid to .fake.helper. It writes its pid to .fake.pid
-and the initializationOptions it was given to .fake.init.
-"$ROOT" in what is sent is the root uri the client gave.
+and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
+.fake.pid and at the end of .fake.pids, and the initializationOptions it was given to .fake.init;
+in the restricted box all of these are in its own temporary folder.
+"$ROOT" in what is sent is the root uri the client gave, and "$READ" what the file a step names
+in "read" holds, or "refused".
 """
 
 import json
@@ -34,10 +36,11 @@ def read():
 
 
 ROOT = [""]
+READ = ["refused"]
 
 
 def write(message):
-    body = json.dumps(message).replace("$ROOT", ROOT[0]).encode()
+    body = json.dumps(message).replace("$ROOT", ROOT[0]).replace("$READ", READ[0]).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
     sys.stdout.buffer.flush()
 
@@ -48,13 +51,17 @@ def leave(name, text, mode="w"):
         with open(name, mode) as f:
             f.write(text)
     except PermissionError:
-        pass
+        with open(os.path.join(os.environ["TMPDIR"], name), mode) as f:
+            f.write(text)
 
 
 def main():
     with open(sys.argv[1]) as f:
         script = json.load(f)
     leave(".fake.pid", str(os.getpid()))
+    leave(".fake.pids", "%d\n" % os.getpid(), "a")
+    if script.get("say"):
+        print(script["say"], file=sys.stderr, flush=True)
     if script.get("helper"):
         helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         leave(".fake.helper", str(helper.pid))
@@ -89,6 +96,12 @@ def main():
             leave(".fake.requests", json.dumps(message) + "\n", "a")
         if step.get("ignore"):
             continue
+        if "read" in step:
+            try:
+                with open(step["read"]) as f:
+                    READ[0] = f.read()
+            except OSError:
+                READ[0] = "refused"
         if "exit" in step:
             return step["exit"]
         if "raw" in step:

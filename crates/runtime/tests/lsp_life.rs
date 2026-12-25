@@ -19,13 +19,13 @@ const FAKE: &str = concat!(
 );
 const LIB: &str = "fn main() {\n    let café = \"🦀\"; let x = 1;\n    let y = x + 1;\n}\n";
 
-struct Folder {
-    root: PathBuf,
-    home: PathBuf,
+pub(crate) struct Folder {
+    pub(crate) root: PathBuf,
+    pub(crate) home: PathBuf,
 }
 
 impl Folder {
-    fn new(name: &str) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn new(name: &str) -> Result<Self, Box<dyn Error>> {
         let base = std::env::temp_dir().join(format!("yi-lsp-life-{name}-{}", std::process::id()));
         let (root, home) = (base.join("project"), base.join("home"));
         std::fs::create_dir_all(root.join("src"))?;
@@ -38,7 +38,23 @@ impl Folder {
     }
 
     /// A server that can do everything and answers as `script` says.
-    fn service(&self, script: Value) -> Result<LspService, Box<dyn Error>> {
+    pub(crate) fn service(&self, script: Value) -> Result<LspService, Box<dyn Error>> {
+        let language = LanguageRef::Custom(Arc::new(self.language(script)?));
+        Ok(LspService::with_language_refs(vec![language]).at_home(&self.home))
+    }
+
+    /// The same server, in a folder nobody was asked about yet.
+    pub(crate) fn untrusted(&self, script: Value) -> Result<LspService, Box<dyn Error>> {
+        let server = self.language(script)?;
+        let config = json!({"servers": [{
+            "name": server.server, "language": server.language, "id": server.id,
+            "extensions": server.extensions, "program": server.program, "args": server.args
+        }]});
+        let config = serde_json::from_value(config)?;
+        Ok(LspService::configured(Some(&config), &self.home))
+    }
+
+    fn language(&self, script: Value) -> Result<CustomLanguage, Box<dyn Error>> {
         let mut whole = json!({"initialize": [{"result": {"capabilities": {
             "textDocumentSync": 2, "hoverProvider": true, "definitionProvider": true,
             "referencesProvider": true, "renameProvider": true, "completionProvider": {},
@@ -49,7 +65,7 @@ impl Folder {
         }
         let at = self.home.join("script.json");
         std::fs::write(&at, whole.to_string())?;
-        let language = LanguageRef::Custom(Arc::new(CustomLanguage {
+        Ok(CustomLanguage {
             server: "fake".to_owned(),
             language: "Rust".to_owned(),
             id: "rust".to_owned(),
@@ -62,18 +78,17 @@ impl Folder {
             options: None,
             restricted_options: None,
             convenient_options: None,
-        }));
-        Ok(LspService::with_language_refs(vec![language]).at_home(&self.home))
+        })
     }
 
-    fn heard(&self, file: &str) -> Vec<Value> {
+    pub(crate) fn heard(&self, file: &str) -> Vec<Value> {
         let text = std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
         text.lines()
             .map(|line| serde_json::from_str(line).unwrap_or_else(|_| json!(line)))
             .collect()
     }
 
-    fn query(&self, operation: Operation) -> Query {
+    pub(crate) fn query(&self, operation: Operation) -> Query {
         let spot = Spot {
             path: "src/lib.rs".to_owned(),
             line: 2,
@@ -83,7 +98,7 @@ impl Folder {
     }
 }
 
-fn until(what: &str, mut done: impl FnMut() -> bool) -> Done {
+pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) -> Done {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !done() {
         if Instant::now() > deadline {
@@ -94,7 +109,7 @@ fn until(what: &str, mut done: impl FnMut() -> bool) -> Done {
     Ok(())
 }
 
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     let out = yi_tools::command("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output();
@@ -528,5 +543,82 @@ fn a_slow_first_answer_is_a_server_starting_and_a_slow_later_one_is_not() -> Don
     };
     until("it answers", || state(&patient).is_none())?;
     assert_eq!(state(&query), Some("failed"));
+    Ok(())
+}
+
+/// Incident: gopls 0.19 sends its whole reports with an empty `kind`, and one refused question
+/// about problems then ended all help for the file.
+#[test]
+fn a_report_is_read_by_its_items_and_one_without_any_refuses_only_itself() -> Done {
+    let folder = Folder::new("kinds")?;
+    let problem = json!({"message": "é is unused", "range": {
+        "start": {"line": 1, "character": 8}, "end": {"line": 1, "character": 12}}});
+    let service = folder.service(json!({
+        "initialize": [{"result": {"capabilities": {
+            "textDocumentSync": 2, "hoverProvider": true, "diagnosticProvider": {}
+        }}}],
+        "textDocument/diagnostic": [
+            {"result": {"kind": "", "items": [problem]}},
+            {"result": {"kind": "partial"}},
+        ],
+        "textDocument/hover": [{"echo": true}],
+    }))?;
+    let query = folder.query(Operation::Diagnostics);
+    let answer = service.ask(&query).map_err(|why| why.to_string())?;
+    let read = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+    let read: Vec<&str> = read.items.iter().map(|item| &*item.text).collect();
+    assert_eq!(read, ["é is unused"]);
+    let refused = service.ask(&query).err().ok_or("it was read")?;
+    assert_eq!(refused.state(), "unanswered");
+    let hover = service.ask(&folder.query(Operation::Hover));
+    assert_eq!(hover.err().map(|why| why.state()), None);
+    Ok(())
+}
+
+/// Dies with a chosen row that goes blank because its server had nothing to add.
+#[test]
+fn an_item_keeps_what_it_had_where_its_server_adds_nothing() -> Done {
+    let item = json!({"label": "print", "detail": "fn()", "kind": 3, "data": 1});
+    let more = json!({"result": {"documentation": "Prints é.", "detail": null}});
+    let mut asked = Vec::new();
+    for (name, offers, answer) in [
+        ("null", true, json!({"result": null})),
+        ("some", true, more),
+        (
+            "never",
+            false,
+            json!({"error": {"code": 1, "message": "asked all the same"}}),
+        ),
+    ] {
+        let folder = Folder::new(name)?;
+        let service = folder.service(json!({
+            "initialize": [{"result": {"capabilities": {
+                "textDocumentSync": 2, "completionProvider": {"resolveProvider": offers}
+            }}}],
+            "textDocument/completion": [{"result": [item]}],
+            "completionItem/resolve": [answer],
+        }))?;
+        let mut query = Query {
+            line: 1,
+            col: 1,
+            ..folder.query(Operation::Completion)
+        };
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let read = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        query.operation = Operation::Resolve;
+        query.id = read.items.first().and_then(|item| item.id.clone());
+        let answer = service.ask(&query).map_err(|why| why.to_string())?;
+        let read = typed(&service, &query, &answer).map_err(|why| why.to_string())?;
+        let read = read.items.first().ok_or("no item")?;
+        asked.push((read.text.clone(), read.detail.clone(), read.docs.clone()));
+    }
+    let print = |docs: Option<&str>| {
+        (
+            "print".to_owned(),
+            Some("fn()".to_owned()),
+            docs.map(str::to_owned),
+        )
+    };
+    assert_eq!(asked, [print(None), print(Some("Prints é.")), print(None)]);
     Ok(())
 }

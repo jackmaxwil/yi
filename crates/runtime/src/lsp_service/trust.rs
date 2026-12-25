@@ -37,13 +37,27 @@ impl Trust {
     }
 }
 
-/// A lane is a checkout of the project it was cut from, so it shares that project's answer.
+/// What an answer is kept under: the folder's own real path, or for a lane the project it was cut
+/// from, which was asked about already.
 fn project(root: &Path) -> PathBuf {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    lane_of(&root).unwrap_or(root)
+}
+
+/// The project whose own git names `root` as a checkout of it. Invariant: a `.git` file in the
+/// folder is the folder's word alone, so it counts only where the project points back at it.
+fn lane_of(root: &Path) -> Option<PathBuf> {
+    let link = root.join(".git").canonicalize().ok()?;
     let dirs = yi_permission::git_dirs(root);
-    let common = dirs.last().filter(|dir| dir.ends_with(".git"));
-    let project = common.and_then(|dir| dir.parent()).unwrap_or(root);
-    let project = project.canonicalize();
-    project.unwrap_or_else(|_| root.to_path_buf())
+    let [own, common] = dirs.as_slice() else {
+        return None;
+    };
+    let (own, common) = (own.canonicalize().ok()?, common.canonicalize().ok()?);
+    let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
+    let back = own.join(back.trim()).canonicalize().ok()?;
+    let named = own.parent() == Some(&common.join("worktrees")) && back == link;
+    let project = common.parent().filter(|_| common.ends_with(".git"))?;
+    named.then(|| project.to_path_buf())
 }
 
 pub(super) fn of(set: Option<TrustProfile>, home: Option<&Path>, root: &Path) -> Trust {
