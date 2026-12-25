@@ -1,15 +1,15 @@
 ---
 issue: Closes #3210
-growth: +5240 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+growth: +5339 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate acp +26
-raise: crate lsp +77
+raise: crate lsp +108
 raise: crate cli +7
-raise: crate console +1836
-raise: crate runtime +1608
+raise: crate console +1840
+raise: crate runtime +1654
 raise: crate tools +21
-raise: crate types +1766
-raise: comments +318
-raise: tests +3602
+raise: crate types +1784
+raise: comments +325
+raise: tests +3730
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -63,7 +63,7 @@ checks on a save runs. A host too old for language help says so and what to do.
 A rename, a quick fix or a format of one file changes its unsaved text, and one undo takes it back.
 One that reaches other files is shown first, every line with a tick, and is made through the edit
 set of the search and replace change: every file, or none if one of them changed meanwhile or has a
-clash still to settle. The timeline of each file says what it was, "Renamed in an editor" and not
+clash still to settle. A rename begins on a name and nowhere else. The timeline of each file says what it was, "Renamed in an editor" and not
 "Saved". While a file's clashes or its timeline stand where its text was, these commands say so
 instead of changing words nobody sees. A server hears of every file Yi writes itself: a replace and
 its undo, main brought into a chat's copy, and that copy merged into the project.
@@ -76,7 +76,8 @@ and may write only its own cache, and the settings that run build scripts, plugi
 own compiler are off. A program from the project's own folders, from the repository around them or
 from the one a chat's copy was cut from is not run either, nor one that a chain of links leads to
 through them. A place that may not be read stays closed to the server where it is a link into the
-project. Some help needs that code: the file then
+project, and one linked there later ends the server that could read it. No rename or fix is written
+into git's own files. Some help needs that code: the file then
 shows one short question, the same in every app, answered once in any of them and remembered by the
 host. Where a machine has no sandbox the settings alone hold, and the question and the list of
 servers say so. A server that reports its progress may take five minutes to start; a silent one is

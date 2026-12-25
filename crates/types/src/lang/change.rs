@@ -16,10 +16,16 @@ const LOST: &str = "No answer came. Look at the files to see what was changed.";
 pub const SETTLE_FIRST: &str = "Settle this file first, then ask again.";
 pub const UNDER_TIMELINE: &str = "Close the timeline first, then ask again.";
 
+const UNNAMED: &str = "Put the cursor on a name to rename it.";
+
 impl Help {
     /// Why the text may not be changed now, which the app says before each question it asks here:
     /// what would change it says so in place of doing it.
     pub fn shut(&mut self, why: Option<String>) {
+        if self.shut != why {
+            let shut = self.shut.as_ref();
+            self.refusal.take_if(|said| Some(&*said) == shut);
+        }
         self.shut = why;
     }
 
@@ -32,22 +38,33 @@ impl Help {
     }
 
     /// The name at the byte `at`, which a person now types a new one for: kept in sight, since
-    /// other words may go in before it until [`Ask::Rename`] is answered.
+    /// other words may go in before it until [`Ask::Rename`] is answered. None where no name is.
     pub fn renames(&mut self, at: usize) -> Option<String> {
-        let at = word(&self.text, at);
-        let name = self.text.get(at.clone()).filter(|name| !name.is_empty())?;
-        self.renaming = Some((Some(at.start), name.to_owned()));
         // The new name given for the one before is for that one.
         self.drop_asks(|ask| matches!(ask, Ask::Rename(_)));
-        self.renaming.as_ref().map(|(_, name)| name.clone())
+        self.renaming = None;
+        let at = word(&self.text, at);
+        let name = self.text.get(at.clone()).filter(|name| !name.is_empty());
+        let Some(name) = name.map(str::to_owned) else {
+            self.refusal = Some(UNNAMED.to_owned());
+            return None;
+        };
+        self.renaming = Some((Some(at.start), name.clone()));
+        Some(name)
     }
 
-    /// Where the name to change is, asked at `at`; none when another word stands there now.
-    pub(super) fn rename_at(&self, at: usize) -> Option<usize> {
-        let Some((at, name)) = &self.renaming else {
-            return Some(at);
-        };
+    /// Where the name to change is; none when none was picked, or another word stands there now.
+    pub(super) fn rename_at(&self) -> Option<usize> {
+        let (at, name) = self.renaming.as_ref()?;
         at.filter(|at| self.text.get(word(&self.text, *at)) == Some(name))
+    }
+
+    /// Lets go of a name nobody gave a new one for; one that is asked about is kept for its answer.
+    pub(super) fn unnamed(&mut self) {
+        let mut asked =
+            (self.out.iter().map(|out| &out.ask)).chain(self.wants.iter().map(|w| &w.1));
+        let asked = asked.any(|ask| matches!(ask, Ask::Rename(_)));
+        self.renaming.take_if(|_| !asked);
     }
 
     /// Lets the old name go once `ask`, answered, was its rename and is not to be asked again.

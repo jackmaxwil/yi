@@ -6,6 +6,7 @@ use yd_core::address::uri::Address;
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::feed::{FILES, FeedEvent};
+use yd_core::ids::Millis;
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::row::Row;
@@ -119,6 +120,33 @@ fn a_rename_keeps_to_its_word_while_another_app_types() -> Check {
         assert_eq!(said, asked.is_none());
         assert_eq!(desk.text(), theirs);
     }
+    Ok(())
+}
+
+/// Dies with a field for a new name opened where no name is, whose Enter renames the word a rename
+/// was given up on.
+#[test]
+fn a_rename_where_no_name_is_opens_nothing_and_says_so() -> Check {
+    let mut desk = on(TWO, "[]")?;
+    let wide = rune::text::advance("m", yd_ui::theme::look::CODE_LINE);
+    let [x, y, _, h] = desk.rect("code-0.row.L3").ok_or("no line")?;
+    desk.press_at(x + wide * 9.2, y + h / 2.0)?;
+    desk.runs(lsp::RENAME)?;
+    assert!(desk.rect("code-0.help.field").is_some());
+    press(&mut desk.rt, Key::Escape, false);
+    desk.pass(100)?;
+    assert!(desk.rect("code-0.help.field").is_none(), "Escape");
+    // Home stands before `let`, and one step on there are blanks on both sides.
+    press(&mut desk.rt, Key::Home, false);
+    press(&mut desk.rt, Key::Left, false);
+    desk.pass(50)?;
+    desk.runs(lsp::RENAME)?;
+    assert!(desk.rect("code-0.help.field").is_none());
+    assert!(desk.says("Put the cursor on a name to rename it."));
+    press(&mut desk.rt, Key::Left, false);
+    desk.pass(100)?;
+    assert!(!desk.says("Put the cursor on a name to rename it."));
+    assert_eq!(desk.asked("rename"), 0, "{:?}", desk.host.code_asks);
     Ok(())
 }
 
@@ -367,5 +395,16 @@ fn what_changes_a_covered_file_is_refused_in_words() -> Check {
         assert!(desk.says("Settle that first, then ask again."));
     }
     never(&desk);
+    // The words go with the clash that they are about.
+    desk.tap("code-0.compare")?;
+    desk.tap("code-0.settle.yours-0.use")?;
+    desk.tap("code-0.save")?;
+    let hub = desk.rt.state.hub.clone();
+    let poll = WireEvent::Poll { at: Millis(20_000) };
+    step(&mut hub.try_borrow_mut()?.model, Msg::Wire(poll));
+    desk.pass(100)?;
+    assert!(desk.rect("code-0.settle").is_none());
+    assert!(!desk.says("Settle that first, then ask again."));
+    assert!(!desk.says("Settle this file first, then ask again."));
     Ok(())
 }

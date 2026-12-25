@@ -453,7 +453,7 @@ impl Help {
         let due: Vec<(u64, Ask, usize)> = due;
         for (_, ask, at) in due {
             let at = match ask {
-                Ask::Rename(_) => self.rename_at(at),
+                Ask::Rename(_) => self.rename_at(),
                 _ => Some(at),
             };
             let Some(at) = at else {
@@ -769,6 +769,7 @@ impl Help {
     /// Closes what is open at the caret and what was found; false when nothing was.
     pub fn close(&mut self) -> bool {
         self.refusal = None;
+        self.unnamed();
         self.drop_asks(|ask| {
             matches!(
                 ask,

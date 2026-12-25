@@ -247,6 +247,7 @@ fn a_rename_past_this_file_waits_to_be_looked_at_and_is_never_sent_twice() -> Ch
             "files": [file(PATH), file("src/other.rs")]});
         host.finds.insert("rename", json!([item]));
     });
+    desk.act(LangAct::Renames(0));
     desk.act(LangAct::Ask(Ask::Rename("z".to_owned()), 0));
     desk.pass(50);
     assert_eq!(desk.draft(), TEXT, "no file is changed by halves");

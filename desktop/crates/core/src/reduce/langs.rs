@@ -428,7 +428,11 @@ impl Wire {
             self.lang_folder(FOLDER, None, now, out);
         }
         let mut sent = Vec::new();
-        for (id, file) in &mut self.langs.files {
+        let files = self.langs.files.keys();
+        let shut: Vec<_> = files.map(|id| self.lang_shut(id)).collect();
+        for ((id, file), shut) in self.langs.files.iter_mut().zip(shut) {
+            // What was refused for a cover is no longer said once the cover is gone.
+            file.help.shut(shut);
             if file.help.due(now.0) != Some(0) {
                 continue;
             }

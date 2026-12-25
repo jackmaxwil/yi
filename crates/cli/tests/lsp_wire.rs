@@ -408,6 +408,7 @@ fn a_windows_file_keeps_its_line_ends_through_every_change() -> TestResult {
     // The save lands while the rename's answer is on the way.
     help.look(&text, 0);
     let at = text.find("main").ok_or("the name")?;
+    help.renames(at).ok_or("no name")?;
     help.ask(Ask::Rename("总".to_owned()), at, 0);
     let sent = help.next(&app.session, 0);
     let mut rename = sent

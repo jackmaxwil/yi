@@ -142,6 +142,7 @@ struct Handle {
     generation: u64,
     pid: u32,
     confined: Confined,
+    barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
 }
 
@@ -534,6 +535,8 @@ impl LspService {
             let wait = query.patience.saturating_add(Duration::from_secs(10));
             let until = asked.checked_add(wait).filter(|_| sent);
             match self.wait_for(&answer, query, until.unwrap_or(asked)) {
+                // What it read is no answer once a store or wall was linked to where it read.
+                Ok(Ok(_)) if *about.barred != *self.barred(&query.deny, about.profile) => {}
                 Ok(Ok(Told { value, versions })) => {
                     let revision = versions.get(&subject.path).copied().unwrap_or_default();
                     return Ok(Answer {
@@ -702,7 +705,8 @@ impl LspService {
                 shown.used = Some(Instant::now());
                 (shown.over, shown.failed.clone())
             };
-            if !over && handle.trust == profile {
+            let bars = || self.barred(&key.2, profile);
+            if !over && handle.trust == profile && *handle.barred == *bars() {
                 return Ok((handle.to.clone(), About::of(handle, trust)));
             }
             handle.stop();
@@ -726,6 +730,16 @@ impl LspService {
         Ok(found)
     }
 
+    /// Where the stores and walls a server is held off really are now: its box is closed to them
+    /// where they were when it started.
+    fn barred(&self, walls: &[PathBuf], trust: TrustProfile) -> Arc<[PathBuf]> {
+        let home = self.shared.home.as_deref();
+        let home = home.filter(|_| trust == TrustProfile::Restricted);
+        let stores = home.map(yi_permission::credential_stores);
+        let all = stores.iter().flatten().chain(walls);
+        all.map(|at| yi_permission::resolve_links(at)).collect()
+    }
+
     fn start(
         &self,
         language: &LanguageRef,
@@ -734,6 +748,7 @@ impl LspService {
     ) -> Result<Handle, Refusal> {
         let home = self.shared.home.as_deref();
         let (root, _, walls) = key;
+        let barred = self.barred(walls, trust);
         let ready = launch::prepare(language, root, home, trust, walls)?;
         let permit = match self.shared.admission.admit(root) {
             Ok(permit) => permit,
@@ -780,6 +795,7 @@ impl LspService {
             generation: serial,
             pid,
             confined: ready.confined,
+            barred,
             project: Arc::new(Mutex::new(Project {
                 looked: Instant::now(),
                 seen,
@@ -918,6 +934,7 @@ struct About {
     trust: Trust,
     profile: TrustProfile,
     confined: Confined,
+    barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
 }
 
@@ -928,6 +945,7 @@ impl About {
             trust,
             profile: handle.trust,
             confined: handle.confined,
+            barred: Arc::clone(&handle.barred),
             project: Arc::clone(&handle.project),
         }
     }

@@ -362,13 +362,19 @@ fn cut(
     if all <= tall.min(CARD) {
         return lines;
     }
-    let says = |kept: usize| {
-        let says = format!("[…] {kept} of {all} lines shown (limit {kept}); {rest}");
+    let says = |kept: usize, shown: &str| {
+        let says = format!("[…] {kept} of {all}{shown} (limit {kept}); {rest}");
         wrap_line(&Line::styled(says, theme.muted_style()), width, "")
     };
-    let kept = tall.saturating_sub(says(CARD).len()).min(CARD);
+    let kept = tall.saturating_sub(says(CARD, " lines shown").len());
+    // Of two rows one is the card's, however little of the word on the rest is left then.
+    let (kept, shown) = match kept {
+        0 if tall > 1 => (1, ""),
+        kept => (kept.min(CARD), " lines shown"),
+    };
     lines.truncate(kept);
-    lines.extend(says(kept));
+    lines.extend(says(kept, shown));
+    lines.truncate(tall.max(1));
     lines
 }
 
@@ -770,6 +776,8 @@ mod tests {
                 26,
                 &["2 é", "[…] 2 of 9 lines shown", "(limit 2); ⌥o opens it"],
             ),
+            (4, 2, 40, &["1 é", "[…] 1 of 4 (limit 1); ⌥o opens it"]),
+            (4, 2, 26, &["1 é", "[…] 1 of 4 (limit 1); ⌥o"]),
         ] {
             let said: Vec<String> = (1..=all).map(|n| format!("{n} é  ")).collect();
             let mut editor = Editor::new("a.rs", TEXT, "/repo".to_owned());

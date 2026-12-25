@@ -200,7 +200,7 @@ impl Maps {
         }
         let held = self.0.entry(path.to_owned()).or_default();
         if !held.iter().any(|m| same(&m.was, was) && same(&m.now, now)) {
-            let (lines, _) = yi_tools::diff::line_map(was, now);
+            let lines = line_map(was, now);
             let (was, now) = (Arc::clone(was), Arc::clone(now));
             held.push_front(Map { was, now, lines });
             held.truncate(MAPS);
@@ -208,6 +208,32 @@ impl Maps {
         let map = held.iter().find(|m| same(&m.was, was) && same(&m.now, now));
         map.and_then(|map| map.moved(line)).unwrap_or((line, true))
     }
+}
+
+/// Where each line of `was` is in `now`. One that is in no place whole is looked for between the
+/// lines around it by its words alone: a format indents a whole file anew and adds lines to it.
+fn line_map(was: &str, now: &str) -> Vec<Option<u64>> {
+    let (mut lines, _) = yi_tools::diff::line_map(was, now);
+    if lines.iter().all(Option::is_some) {
+        return lines;
+    }
+    let bare = |text: &str| {
+        let words: Vec<&str> = text.lines().map(str::trim_start).collect();
+        words.join("\n")
+    };
+    let (words, _) = yi_tools::diff::line_map(&bare(was), &bare(now));
+    let mut next = u64::MAX;
+    let under = lines.iter().rev().map(|to| {
+        next = to.unwrap_or(next);
+        next
+    });
+    let under: Vec<u64> = under.collect();
+    let mut over = 0;
+    for ((to, word), under) in lines.iter_mut().zip(words).zip(under.into_iter().rev()) {
+        *to = to.or(word.filter(|word| over < *word && *word < under));
+        over = to.unwrap_or(over);
+    }
+    lines
 }
 
 impl Map {
@@ -254,6 +280,8 @@ mod tests {
             ("a\né\none\ntwo\nc", 4, (4, true)),
             ("a\né\none\ntwo\nthree\nc", 4, (4, false)),
             ("", 4, (1, false)),
+            ("new\na\n{\n  é\n  b\n  b\nc", 3, (5, true)),
+            ("new\na\n{\n  é\n  b\n  b\nc", 2, (4, true)),
             (was, 9, (9, true)),
         ] {
             let mut maps = Maps::default();

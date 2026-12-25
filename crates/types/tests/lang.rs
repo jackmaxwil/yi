@@ -198,6 +198,7 @@ fn leaving_the_word_ends_its_question() -> Result<(), Box<dyn Error>> {
 fn edits_for_text_that_moved_are_not_offered() -> Result<(), Box<dyn Error>> {
     for (typed, found) in [("ab", true), ("abc", false)] {
         let mut help = open("ab")?;
+        help.renames(0).ok_or("no name")?;
         help.ask(Ask::Rename("z".to_owned()), 0, 10);
         let one = asked(&help.next("s", 10), "rename")?;
         assert_eq!(one.new_name.as_deref(), Some("z"));
@@ -357,6 +358,7 @@ fn a_real_servers_answers_land_on_their_words() -> Result<(), Box<dyn Error>> {
     assert_eq!(words, [Some("()")]);
 
     let call = text.find("twice(2)").ok_or("the call")?;
+    help.renames(call).ok_or("no name")?;
     help.ask(Ask::Rename("double".to_owned()), call, 1_020);
     let rename = asked(&help.next("s", 1_020), "rename")?;
     assert_eq!((rename.line, rename.col), (Some(7), Some(29)));
@@ -385,6 +387,7 @@ fn a_real_servers_answers_land_on_their_words() -> Result<(), Box<dyn Error>> {
 fn a_change_to_several_files_waits_for_a_word_and_is_made_whole() -> Result<(), Box<dyn Error>> {
     let mut help = open_as("src/lib.rs", CAFES)?;
     help.typed(CAFES, CAFES.find("café").ok_or("the name")?, 10);
+    help.renames(help.caret()).ok_or("no name")?;
     help.ask(Ask::Rename("thé".to_owned()), help.caret(), 10);
     let rename = asked(&help.next("s", 10), "rename")?;
     help.answered(ticket(&rename), recorded("rename", &rename)?, 20);
@@ -740,12 +743,52 @@ fn a_rename_keeps_to_its_word_until_it_is_answered() -> Result<(), Box<dyn Error
     assert_eq!(help.note(), Some(MOVED));
     // The next one is for the word it names, and the one before it is given up.
     help.look(text, 9_100);
+    help.renames(at).ok_or("no name")?;
     help.ask(Ask::Rename("total".to_owned()), at, 9_100);
+    assert!(!help.close(), "nothing was open");
     let one = asked(&help.next("s", 9_100), "rename")?;
-    assert_eq!((one.line, one.old_name.as_deref()), (Some(2), None));
+    assert_eq!((one.line, one.old_name.as_deref()), (Some(2), Some("é")));
     help.answered(ticket(&one), stale(&one), 9_100);
     help.renames(5).ok_or("no name")?;
     assert!(asked(&help.next("s", 20_000), "rename").is_err());
+    Ok(())
+}
+
+/// Dies with the word of a rename that was given up renamed two lines down, once a new one was
+/// begun where no name is, or with a rename sent that does not say which word it is for.
+#[test]
+fn a_rename_that_was_given_up_keeps_no_word() -> Result<(), Box<dyn Error>> {
+    let mut help = open("let é = 1;\n\n    é\n")?;
+    let none = |help: &mut Help, at: usize| {
+        help.ask(Ask::Rename("total".to_owned()), at, 0);
+        asked(&help.next("s", 0), "rename").is_err()
+    };
+    assert!(none(&mut help, 4), "no word was picked");
+    help.renames(4).ok_or("no name")?;
+    help.close();
+    assert!(none(&mut help, 4), "the word was let go");
+    help.renames(4).ok_or("no name")?;
+    assert_eq!(help.renames(12), None);
+    let note = "Put the cursor on a name to rename it.";
+    assert_eq!(help.note(), Some(note));
+    assert!(none(&mut help, 12), "there is no word there");
+    Ok(())
+}
+
+/// Dies with "Settle this file first" said of a file that is settled, or with another refusal gone
+/// with it.
+#[test]
+fn a_cover_that_goes_takes_its_refusal_along() -> Result<(), Box<dyn Error>> {
+    let mut help = open("né   one\n")?;
+    help.shut(Some(SETTLE_FIRST.to_owned()));
+    help.ask(Ask::Format(None), 0, 0);
+    assert_eq!(help.note(), Some(SETTLE_FIRST));
+    help.shut(None);
+    assert_eq!(help.note(), None);
+    help.renames(4);
+    help.shut(Some(SETTLE_FIRST.to_owned()));
+    help.shut(None);
+    assert!(help.note().is_some(), "another refusal is not the cover's");
     Ok(())
 }
 

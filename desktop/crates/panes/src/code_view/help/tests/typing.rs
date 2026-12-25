@@ -283,7 +283,9 @@ fn a_rename_over_two_files_is_seen_line_by_line_first() -> Check {
         let made = made("src/menü.rs");
         host.find("edits", &format!(r#"{{"files":[{made}],"undo":{undo}}}"#));
     })?;
-    desk.press_line(2)?;
+    let [x, y, _, h] = desk.rect("code-0.row.L3").ok_or("no line")?;
+    let wide = rune::text::advance("m", yd_ui::theme::look::CODE_LINE);
+    desk.press_at(x + wide * 8.2, y + h / 2.0)?;
     let was = desk.text().to_owned();
     desk.runs(lsp::RENAME)?;
     desk.typed("total");

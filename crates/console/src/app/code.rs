@@ -282,11 +282,6 @@ impl App {
             return self.note(&why);
         };
         let named = word(help.text(), help.caret());
-        let name = help
-            .text()
-            .get(named.clone())
-            .unwrap_or_default()
-            .to_owned();
         let (at, caret) = (named.start, help.caret());
         let ask = match what {
             Code::Complete => Ask::Complete(None),
@@ -312,12 +307,13 @@ impl App {
                 let start = ends.map_or(0, |(from, _)| from);
                 return help.ask(Ask::Format(ends.map(|(_, to)| to)), start, ms);
             }
-            Code::Rename if name.is_empty() => {
-                return self.note("put the cursor on a name to rename it");
-            }
             Code::Rename => {
-                help.renames(at);
-                return self.code_box(id, What::Rename(at), name);
+                let picked = help.renames(at);
+                let why = help.note().unwrap_or_default().to_owned();
+                return match picked {
+                    Some(name) => self.code_box(id, What::Rename(at), name),
+                    None => self.note(&why),
+                };
             }
             Code::Symbols => {
                 help.close();

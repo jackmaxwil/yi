@@ -291,6 +291,59 @@ fn a_wall_that_is_a_link_into_the_project_is_one_to_its_server() -> Done {
     Ok(())
 }
 
+/// Dies with a server that goes on reading a store or a wall linked into the project after it
+/// started, or with an answer it had read there already.
+#[test]
+fn a_wall_linked_into_the_project_later_ends_the_server_that_reads_there() -> Done {
+    if !yi_tools::Sandbox::available() {
+        return Ok(());
+    }
+    for (n, (wall, waits)) in [(".aws", 0), (".aws", 4), ("wall", 0)].iter().enumerate() {
+        let (wall, waits) = (*wall, *waits);
+        let folder = Folder::new(&format!("linked-later-{n}"))?;
+        let base = folder.root.parent().ok_or("a parent")?.to_path_buf();
+        std::fs::create_dir_all(folder.root.join("keys"))?;
+        let read = folder.root.join("keys/é.rs");
+        std::fs::write(&read, "hunter2")?;
+        let at = match wall {
+            "wall" => base.join("wall"),
+            store => folder.home.join(store),
+        };
+        let query = Query {
+            deny: (wall == "wall").then(|| at.clone()).into_iter().collect(),
+            ..folder.query(Operation::Hover)
+        };
+        let service = folder.untrusted(json!({"textDocument/hover": [{"read": read,
+            "record": true, "progress": waits, "result": {"contents": "$READ"}}]}))?;
+        service.answer_trust(&folder.root, false)?;
+        let ask = || service.ask(&query).map(|answer| answer.value.to_string());
+        let link = || std::os::unix::fs::symlink(folder.root.join("keys"), &at);
+        // The boxed server leaves its notes in its own folder.
+        let reads = || -> Option<bool> {
+            let mut caches = std::fs::read_dir(folder.home.join(".yi/cache/lsp")).ok()?;
+            let cache = caches.next()?.ok()?.path();
+            Some(cache.join("tmp/.fake.requests").exists())
+        };
+        let said = if waits == 0 {
+            let before = ask().map_err(|why| why.to_string())?;
+            assert!(before.contains("hunter2"), "{before}");
+            link()?;
+            ask()
+        } else {
+            std::thread::scope(|scope| {
+                let asked = scope.spawn(ask);
+                until("it read the file", || reads() == Some(true))?;
+                let linked = link();
+                let said = asked.join().map_err(|_| "the question ended")?;
+                linked.map(|()| said).map_err(Box::<dyn Error>::from)
+            })?
+        };
+        let said = said.map_err(|why| why.to_string())?;
+        assert!(said.contains("refused"), "{wall}, {waits}: {said}");
+    }
+    Ok(())
+}
+
 /// Dies with a Go rename refused as "the file changed" because it reaches a file nobody opened,
 /// which gopls numbers all the same.
 #[test]

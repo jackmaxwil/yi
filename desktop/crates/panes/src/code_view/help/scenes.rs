@@ -179,6 +179,7 @@ fn changes(hub: &mut Hub) {
         &format!(r#"[{{"text":"try_take","files":[{files}]}}]"#),
     );
     let name = at("take(&mut").unwrap_or_default();
+    acts(hub, LangAct::Renames(name));
     acts(hub, LangAct::Ask(Ask::Rename("try_take".to_owned()), name));
     answered(hub, &mut host);
     acts(hub, LangAct::Tick(2));

@@ -10,6 +10,8 @@ use crate::protocol::{byte_of, path_of, position};
 pub enum EditError {
     #[error("the fix names a file outside the working folder")]
     Outside,
+    #[error("the fix changes git's own files, which this app does not do")]
+    Git,
     #[error("the fix creates, renames or deletes a file, which this app does not apply")]
     FileOp,
     #[error("the fix does not have the protocol's shape")]
@@ -33,8 +35,10 @@ pub fn files<'a>(
     let mut add = |uri: &Value, edits: &'a Value| -> Result<(), EditError> {
         let path = path_of(uri.as_str().ok_or(EditError::Shape)?).ok_or(EditError::Shape)?;
         let path = path.canonicalize()?;
-        if !path.starts_with(root) {
-            return Err(EditError::Outside);
+        let within = path.strip_prefix(root).map_err(|_| EditError::Outside)?;
+        // A Mac's disk does not tell `.GIT` from `.git`, and what stands there names programs to run.
+        if (within.iter()).any(|part| part.eq_ignore_ascii_case(".git")) {
+            return Err(EditError::Git);
         }
         let edits = edits.as_array().ok_or(EditError::Shape)?;
         match out.iter_mut().find(|(at, _)| *at == path) {
@@ -121,6 +125,33 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Dies with a server's rename or fix written into git's settings, which name programs that git
+    /// runs: those of a repository inside the project, spelled another way or by a link.
+    #[test]
+    fn no_fix_reaches_what_git_reads() -> Result<(), Box<dyn Error>> {
+        let root = std::env::temp_dir().join(format!("yi-lsp-git-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub/.GIT"))?;
+        std::fs::create_dir_all(root.join("é.git"))?;
+        for name in ["sub/.GIT/config", "é.git/config", ".gitignore"] {
+            std::fs::write(root.join(name), "")?;
+        }
+        std::os::unix::fs::symlink("sub/.GIT/config", root.join("link"))?;
+        let root = root.canonicalize()?;
+        let said = |name: &str| {
+            let uri = crate::protocol::uri_of(&root.join(name));
+            let edit = json!({"changes": {uri: []}});
+            files(&root, &edit).map(|found| found.len())
+        };
+        for name in ["sub/.GIT/config", "link"] {
+            assert!(matches!(said(name), Err(EditError::Git)), "{name}");
+        }
+        for name in ["é.git/config", ".gitignore"] {
+            assert_eq!(said(name)?, 1, "{name}");
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn edits_on_a_line_with_an_astral_character_land_on_their_characters()

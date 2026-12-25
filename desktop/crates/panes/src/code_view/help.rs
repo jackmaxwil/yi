@@ -321,6 +321,11 @@ fn ask(
         lsp::FORMAT => Ask::Format((!on.is_empty()).then_some(on.end)),
         // Asked with the name it has, it says why there is no field for a new one.
         lsp::RENAME if shut => Ask::Rename(name),
+        lsp::RENAME if name.is_empty() => {
+            with(win, pane, |shows| (shows.fill, shows.card) = (None, None));
+            tell(win, pane, LangAct::Renames(at), tx);
+            return true;
+        }
         lsp::RENAME | lsp::SYMBOLS => {
             let (fill, words) = match command {
                 lsp::RENAME => (Fill::Rename(at), name),
