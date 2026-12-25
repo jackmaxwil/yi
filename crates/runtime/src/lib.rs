@@ -227,9 +227,12 @@ pub use yi_tools::{
     discover_exec_tools, edit_file, list_files,
 };
 
-/// Every job running in this process, whoever started it: an empty root prefixes every path.
+/// Every job running in this process but a test run's, which [`testing::live`] tells of.
 pub fn running_jobs() -> Vec<String> {
-    yi_tools::jobs::registry().running_under(std::path::Path::new(""))
+    // An empty root prefixes every path.
+    let mut jobs = yi_tools::jobs::registry().running_under(std::path::Path::new(""));
+    jobs.retain(|command| !testing::runs(command));
+    jobs
 }
 
 pub fn documents(home: &std::path::Path) -> Documents {

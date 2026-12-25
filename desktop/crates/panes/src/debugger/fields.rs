@@ -1,15 +1,16 @@
 //! The pane's typed lines: what to run, a watch, a breakpoint's condition, and the console.
 
-use rune::{El, TextEdit, Tx, text_input};
+use rune::{El, TextEdit, Tx};
 use yd_core::command::run::shown_path;
 use yd_core::ids::{PaneId, ThreadId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{DebugAsk, DebugField, DebugHeld, quoted};
 use yd_ui::a11y;
+use yd_ui::code::edit::code_input;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
-use yd_ui::theme::look::{CODE_LINE, colour};
+use yd_ui::theme::look::colour;
 use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Hub, Win, dispatch, field as field_of};
 
@@ -117,9 +118,8 @@ pub fn input(pane: &PaneCx<'_>, name: &'static str, label: &str, hint: &str) -> 
     let edit = edits.and_then(|edits| edits.get(&field_of(pane.pane, name)));
     let tokens = pane.tokens();
     let id = pane.pane;
-    text_input(edit.unwrap_or(&blank), CODE_LINE)
+    code_input(edit.unwrap_or(&blank))
         .key(key(id, name))
-        .single_line()
         .label(label)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)

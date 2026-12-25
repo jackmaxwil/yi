@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, Tx, col, row, spacer, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
@@ -389,7 +389,11 @@ fn breadcrumb(
         .flat_map(|folder| [folder, " / "])
         .collect();
     // A phone has no room for them beside how safe the words are.
-    let folders = || text(folders).font(CODE_LINE).color(colour(tokens.faint));
+    let folders = || {
+        let folders = text(folders).font(CODE_LINE).color(colour(tokens.faint));
+        // They give way before the words on the right do.
+        folders.truncate().min_w(0.0).shrink_by(100.0)
+    };
     row()
         .key(format!("{key}.breadcrumb"))
         .w_full()
@@ -402,13 +406,14 @@ fn breadcrumb(
         .clip_rounded(0.0)
         .children((!typed || !touch(tokens)).then(folders))
         .child(text(name).font(CODE_LINE).color(colour(tokens.fg)))
+        .child(spacer())
         .child(right_part(right))
 }
 
 /// The right of the path's row; words in it fill the room before the rest.
 fn right_part(right: Vec<El>) -> El {
-    let part = row().grow(1.0).min_w(0.0).pl(12.0).gap(6.0).center_y();
-    part.justify_end().children(right)
+    let part = row().shrink().pl(12.0).gap(6.0).center_y();
+    part.children(right)
 }
 
 /// The open file on the code surface, with what the pane's state and the language server
@@ -512,9 +517,11 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let mut right = bars::standing_part(pane, &key);
         let typed = !right.is_empty();
         right.extend(past::opens(pane, &key));
-        right.extend(marks::server(pane.hub, &key, file));
-        right.extend(help::view::note(pane, &key));
         let draft = edit::draft_of(pane.hub, pane.pane);
+        // Beside words that are not saved, how safe they are is worth more than the name.
+        let short = touch(tokens) && draft.is_some_and(Draft::dirty);
+        right.extend(marks::server(pane.hub, &key, file, short));
+        right.extend(help::view::note(pane, &key));
         let editable = draft.is_some_and(Draft::writable);
         breadcrumb(tokens, &key, file, right, (editable, typed))
     });

@@ -178,6 +178,9 @@ impl App {
             return;
         };
         self.dirty = true;
+        if let Some(hits) = &self.hits {
+            menu.keep(&hits.overlays);
+        }
         match key.code {
             KeyCode::Up => menu.step(false),
             KeyCode::Down => menu.step(true),

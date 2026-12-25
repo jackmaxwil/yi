@@ -1,7 +1,7 @@
 //! What stands over a file that is typed into: how safe its words are, the file having changed
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::ids::{CommandId, Millis};
@@ -11,7 +11,7 @@ use yd_core::reduce::langs::Help;
 use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::code::edit;
+use yd_ui::code::edit::{self, code_input};
 use yd_ui::kit::button::{Button, WORDS, button, finger, hides_keyboard};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
@@ -72,16 +72,16 @@ fn ago(then: Millis, now: Millis) -> String {
 
 /// How the person's words stand, for the row over the file; nothing for a file at rest. `up` is
 /// whether the server is there to keep them.
-fn standing(now: Millis, draft: &Draft, up: bool) -> Option<String> {
+fn standing(now: Millis, draft: &Draft, up: bool, small: bool) -> Option<String> {
     if !draft.dirty() {
         return None;
     }
     if let Some(why) = &draft.refused {
         return Some(format!("Not saved: {why}"));
     }
-    Some(match draft.kept.filter(|_| draft.safe()) {
+    Some(match draft.kept.filter(|_| draft.safe() && !small) {
         Some(at) => format!("Unsaved · kept safe {}", ago(at, now)),
-        // Kept before this app looked: how long ago is not known.
+        // A phone has no room for how long ago, and what was kept before this app looked has none.
         None if draft.safe() => "Unsaved · kept safe".to_owned(),
         None if up => "Unsaved".to_owned(),
         None => "Unsaved · not kept, no connection".to_owned(),
@@ -107,7 +107,7 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
         None => tokens.faint,
     };
     let up = matches!(pane.model().wire.link, Link::Up { .. });
-    part.extend(standing(now, draft, up).map(|said| {
+    part.extend(standing(now, draft, up, touch(tokens)).map(|said| {
         text(said)
             .key(format!("{key}.standing"))
             .font(META)
@@ -312,9 +312,8 @@ pub(super) fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'
         .edits
         .and_then(|edits| edits.get(&field))
         .unwrap_or(&blank);
-    text_input(edit, CODE_LINE)
+    code_input(edit)
         .key(key)
-        .single_line()
         .label(hint)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)
@@ -469,7 +468,8 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
 /// The row of keys over a touch screen's keyboard while the file has it.
 pub(super) fn keys(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
-    if !touch(tokens) || !typing(pane) || settle::shows(pane) {
+    let over = settle::shows(pane) || super::past::shows(pane);
+    if !touch(tokens) || !typing(pane) || over {
         return None;
     }
     let cap = |part: &str, name: &'static str, shown: &str| {

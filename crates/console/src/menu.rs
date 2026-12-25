@@ -62,6 +62,26 @@ pub struct Item {
 pub struct Level {
     pub items: Vec<Item>,
     pub cursor: usize,
+    /// The first row drawn in a box with fewer rows than items.
+    top: usize,
+}
+
+impl Level {
+    fn new(items: Vec<Item>) -> Self {
+        Self {
+            items,
+            cursor: 0,
+            top: 0,
+        }
+    }
+
+    /// The first row drawn in a box this high: the cursor's row is always one of them.
+    fn first(&self, height: u16) -> usize {
+        let rows = usize::from(height.saturating_sub(2)).max(1);
+        let least = self.cursor.saturating_add(1).saturating_sub(rows);
+        let last = self.items.len().saturating_sub(rows);
+        self.top.max(least).min(self.cursor).min(last)
+    }
 }
 
 pub struct Menu {
@@ -231,7 +251,7 @@ impl Menu {
         Self {
             target,
             at,
-            levels: vec![Level { items, cursor: 0 }],
+            levels: vec![Level::new(items)],
         }
     }
 
@@ -246,7 +266,7 @@ impl Menu {
         };
         let opened = !items.is_empty();
         if opened {
-            self.levels.push(Level { items, cursor: 0 });
+            self.levels.push(Level::new(items));
         }
         opened
     }
@@ -262,6 +282,13 @@ impl Menu {
                     .checked_sub(1)
                     .unwrap_or(count.saturating_sub(1))
             };
+        }
+    }
+
+    /// Keeps what the boxes last drawn show in place until the cursor leaves it.
+    pub fn keep(&mut self, rects: &[Rect]) {
+        for (level, rect) in self.levels.iter_mut().zip(rects) {
+            level.top = level.first(rect.height);
         }
     }
 
@@ -310,7 +337,9 @@ pub fn rects(menu: &Menu, screen: Rect) -> Vec<Rect> {
         let (width, height) = (width.min(screen.width), height.min(screen.height));
         let (x, y) = match (out.last(), depth.checked_sub(1)) {
             (Some(parent), Some(up)) => {
-                let cursor = menu.levels.get(up).map_or(0, |level| level.cursor);
+                let cursor = menu.levels.get(up).map_or(0, |level| {
+                    level.cursor.saturating_sub(level.first(parent.height))
+                });
                 let row = parent.y.saturating_add(u16::try_from(cursor).unwrap_or(0));
                 if parent.right().saturating_add(width) <= screen.right() {
                     (parent.right(), row)
@@ -334,16 +363,29 @@ pub fn hit(menu: &Menu, rects: &[Rect], x: u16, y: u16) -> Option<(usize, Option
         .rev()
         .find(|(_, rect)| rect.contains(Position::new(x, y)))?;
     let row = y.checked_sub(rect.y.saturating_add(1)).map(usize::from);
-    let count = menu.levels.get(depth).map_or(0, |level| level.items.len());
-    Some((depth, row.filter(|row| *row < count)))
+    let row = row.filter(|row| *row < usize::from(rect.height.saturating_sub(2)));
+    let row = row.zip(menu.levels.get(depth)).and_then(|(row, level)| {
+        let row = row.saturating_add(level.first(rect.height));
+        (row < level.items.len()).then_some(row)
+    });
+    Some((depth, row))
 }
 
 pub fn render(menu: &Menu, rects: &[Rect], frame: &mut Frame<'_>, theme: &Theme) {
     for (level, rect) in menu.levels.iter().zip(rects) {
         frame.render_widget(Clear, *rect);
+        let first = level.first(rect.height);
+        let rows = usize::from(rect.height.saturating_sub(2));
+        let under = (level.items.len()).saturating_sub(first.saturating_add(rows));
+        let more = |arrow: &str, rows: usize| match rows {
+            0 => String::new(),
+            _ => format!(" {arrow} {rows} more "),
+        };
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(theme.muted_style())
+            .title_top(more("↑", first))
+            .title_bottom(more("↓", under))
             .style(Style::default().bg(theme.selection_bg()));
         let label_width = level
             .items
@@ -356,6 +398,7 @@ pub fn render(menu: &Menu, rects: &[Rect], frame: &mut Frame<'_>, theme: &Theme)
             .items
             .iter()
             .enumerate()
+            .skip(first)
             .map(|(row, item)| {
                 let hint = shown_hint(item);
                 let pad = inner
@@ -395,6 +438,65 @@ mod tests {
             pinned: false,
             code: None,
         }
+    }
+
+    /// Dies with the cursor on a row nobody sees, rows cut with no word of them, or a press that
+    /// takes another row than the one under it.
+    #[test]
+    fn a_menu_taller_than_the_screen_scrolls_to_its_cursor_and_says_what_is_cut()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pane = crate::layout::PaneIds::default().allocate();
+        let facts = Facts {
+            file: true,
+            code: Some(true),
+            ..facts()
+        };
+        let mut menu = Menu::new(Target::Pane(pane), (4, 2), &facts);
+        let labels: Vec<String> = (menu.levels.iter())
+            .flat_map(|level| level.items.iter().map(|item| item.label.clone()))
+            .collect();
+        let count = labels.len();
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        for height in [20_u16, 16, 8] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, height))?;
+            // Up from the first row goes to the last, and up again through every row.
+            for turn in 0..=count {
+                let mut boxes = Vec::new();
+                terminal.draw(|frame| {
+                    boxes = rects(&menu, frame.area());
+                    render(&menu, &boxes, frame, &theme);
+                })?;
+                menu.keep(&boxes);
+                let buffer = terminal.backend().buffer();
+                let rows: Vec<String> = (0..height)
+                    .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+                    .collect();
+                let on = menu.current().ok_or("no row")?.label.clone();
+                let y = (rows.iter().position(|row| row.contains(&on)))
+                    .ok_or_else(|| format!("{turn}: {on} is not shown in {rows:#?}"))?;
+                let cell = (10, u16::try_from(y)?);
+                assert!(buffer[cell].modifier.contains(Modifier::REVERSED), "{on}");
+                let hit = hit(&menu, &boxes, 10, cell.1);
+                let cursor = labels.iter().position(|label| *label == on);
+                assert_eq!(hit, Some((0, cursor)), "{on}");
+                let seen = |label: &&String| rows.iter().any(|row| row.contains(label.as_str()));
+                let shown = labels.iter().filter(seen).count();
+                let said = |arrow: &str| -> usize {
+                    let row = rows.iter().find_map(|row| row.split_once(arrow));
+                    let said = row.and_then(|(_, rest)| rest.trim().split(' ').next());
+                    said.and_then(|n| n.parse().ok()).unwrap_or(0)
+                };
+                let cut = said("\u{2191} ") + said("\u{2193} ");
+                assert_eq!(shown + cut, count, "{height}, {turn}: {rows:#?}");
+                assert!(cut > 0, "nothing was cut at {height}");
+                let last = boxes.first().ok_or("no box")?;
+                let edge = super::hit(&menu, &boxes, 10, last.bottom() - 1);
+                assert_eq!(edge, Some((0, None)), "the frame is no row");
+                menu.step(false);
+            }
+        }
+        Ok(())
     }
 
     #[test]

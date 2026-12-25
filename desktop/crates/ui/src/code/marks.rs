@@ -68,6 +68,25 @@ pub(super) fn grave(tone: Tone) -> u8 {
     }
 }
 
+/// What a line may be marked with beside its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Beside {
+    Problem(Tone),
+    Stop,
+    Test(Sign),
+}
+
+/// Which of a line's marks a finger's screen shows, where all share one column: the highest. A
+/// failed test is news; else what was set by hand, then what can be run. A wave tells a problem.
+pub(super) fn rank(mark: Beside) -> u8 {
+    match mark {
+        Beside::Test(Sign::Failed) => 5,
+        Beside::Stop => 4,
+        Beside::Test(_) => 3,
+        Beside::Problem(tone) => grave(tone),
+    }
+}
+
 impl GutterMark {
     pub fn icon(self) -> &'static Icon {
         match self {

@@ -8,7 +8,7 @@ mod tests;
 
 use std::time::Duration;
 
-use rune::{Cursor, Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, col, row, spacer, text, text_input};
+use rune::{Cursor, Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, col, row, spacer, text};
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
@@ -20,6 +20,7 @@ use yd_core::reduce::searches::{Count, Finder, Query, SearchAct, SearchMsg};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs::{Tab, Tabs};
+use yd_ui::code::edit::code_input;
 use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::{focused, preview_file};
 use yd_ui::kit::button::{Button, WORDS, button, finger};
@@ -28,7 +29,7 @@ use yd_ui::line_icon;
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Stage};
 use yd_ui::shown;
 use yd_ui::states::status;
-use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, META, NONE, colour, white};
+use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{PRESS, RADIUS_BUTTON, RADIUS_CHIP, SOFT, WELL, touch, zoom};
 use yd_ui::win::{Edits, Field, Hub, Win, dispatch, field};
 
@@ -489,9 +490,8 @@ fn words_field(
     let blank = TextEdit::new(held);
     let edit = pane.edits.and_then(|edits| edits.get(&at));
     let (rows, touch) = (key.to_owned(), touch(tokens));
-    text_input(edit.unwrap_or(&blank), CODE_LINE)
+    code_input(edit.unwrap_or(&blank))
         .key(format!("{key}.{name}"))
-        .single_line()
         .label(label)
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)

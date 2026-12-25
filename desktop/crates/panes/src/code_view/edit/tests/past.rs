@@ -67,12 +67,15 @@ fn a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out() -> Check {
     Ok(())
 }
 
-/// Dies with a phone's timeline showing two columns, no way back to the list, or a press too
-/// small for a thumb.
+/// Dies with a phone's timeline showing two columns, no way back to the list, a press too small
+/// for a thumb, or the keys for code under a list nobody can type in.
 #[test]
 fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     let mut desk = at((402.0, 780.0), true)?;
+    desk.tap("code-0.begin")?;
+    assert!(desk.rect("code-0.keys").is_some());
     desk.tap("code-0.timeline")?;
+    assert!(desk.rect("code-0.keys").is_none(), "over the list");
     assert!(desk.rect("code-0.past.title").is_none());
     let step = row(&desk, "Saved in an editor")?;
     let [_, _, w, h] = desk.rect(&step).ok_or("no row")?;
@@ -80,6 +83,7 @@ fn a_phone_shows_the_list_then_the_change_and_goes_back() -> Check {
     assert!(w > 380.0 && h * k > 43.5, "{w} by {h}");
     desk.tap(&step)?;
     assert!(desk.rect("code-0.past.rows").is_none());
+    assert!(desk.rect("code-0.keys").is_none(), "over a version");
     let [_, y, _, h] = desk.rect("code-0.past.restore").ok_or("no press")?;
     assert!(h * k > 43.5 && y > 600.0, "{h} at {y}, under the thumb");
     desk.tap("code-0.past.list")?;

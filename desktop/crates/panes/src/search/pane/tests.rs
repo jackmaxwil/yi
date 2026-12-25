@@ -135,6 +135,7 @@ fn typed_words_are_found_left_out_replaced_and_put_back() -> Check {
     let mut desk = Desk::open(listed)?;
     assert!(desk.says("Type what to find in this folder."));
     desk.tap("search-0.find")?;
+    assert_eq!(desk.rt.core().focused_editable_autocorrect(), Some(false));
     desk.typed("LIMIT")?;
     desk.tap("search-0.switch.Aa")?;
     desk.tap("search-0.switch.Word")?;

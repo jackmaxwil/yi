@@ -184,8 +184,8 @@ pub fn origin_of(said: &str) -> (Option<String>, String) {
 }
 
 /// The server that reads the file at `path`, as its row's dot and name (record 6.4.2); none
-/// while no server of the file's language has a row.
-pub fn server(hub: &Hub, key: &str, path: &str) -> Vec<El> {
+/// while no server of the file's language has a row. A row that is `short` of room has the dot.
+pub fn server(hub: &Hub, key: &str, path: &str, short: bool) -> Vec<El> {
     let tokens = &hub.model.tokens;
     let language = Lang::for_path(path).title();
     let all = hub.model.tables.get(LSP).into_iter().flat_map(rows);
@@ -199,8 +199,12 @@ pub fn server(hub: &Hub, key: &str, path: &str) -> Vec<El> {
         _ => (None, false),
     };
     let state = state.map(|dot| dot.key(format!("{key}.breadcrumb.server")).help(status));
+    if short {
+        return state.into_iter().collect();
+    }
     let name = server.words("server").unwrap_or_default();
     let name = text(name).font(LABEL).color(colour(tokens.dim));
+    let name = name.truncate().min_w(0.0).shrink();
     // A server that is not running says why on the line, not only in its tooltip.
     let why = text(status).font(LABEL).color(colour(tokens.faint));
     let why = (!running).then(|| why.truncate().grow(1.0).min_w(0.0));

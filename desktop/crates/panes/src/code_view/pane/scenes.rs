@@ -86,6 +86,8 @@ pub(super) const SCENES: &[Scene] = &[
     super::super::past::scenes::SCENES[3],
     super::super::past::scenes::SCENES[4],
     super::super::past::scenes::SCENES[5],
+    super::super::past::scenes::SCENES[6],
+    super::super::past::scenes::SCENES[7],
     super::super::help::scenes::SCENES[0],
     super::super::help::scenes::SCENES[1],
     super::super::help::scenes::SCENES[2],
@@ -94,6 +96,7 @@ pub(super) const SCENES: &[Scene] = &[
     super::super::help::scenes::SCENES[5],
     super::super::help::scenes::SCENES[6],
     super::super::help::scenes::SCENES[7],
+    super::super::help::scenes::SCENES[8],
 ];
 
 /// Folds a sample's rows into `feed` as its source would.

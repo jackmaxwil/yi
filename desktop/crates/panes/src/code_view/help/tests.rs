@@ -17,6 +17,7 @@ use super::super::refs;
 use crate::test_support::press;
 
 mod meanwhile;
+mod reading;
 mod typing;
 
 type Check = Result<(), Box<dyn Error>>;

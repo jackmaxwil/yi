@@ -21,11 +21,8 @@ const TEXT: &str = "// Pago único 🦀 café\npub struct Bucket { left: u32 }\n
     pub fn take(&mut self, n: u32) -> bool {\n        self.left = self.left.saturating_sub(n);\n        \
     self.left > 0\n    }\n}\n\nfn upload(bucket: &mut Bucket) -> bool {\n    let néw = 3;\n    bucket.take(néw)\n}\n";
 
-pub(in crate::code_view) const SCENES: &[Scene; 8] = &[
-    scene("code/carded", |hub| {
-        warned(hub);
-        shows(hub, |shows| shows.card = at("saturating_sub"));
-    }),
+pub(in crate::code_view) const SCENES: &[Scene; 9] = &[
+    scene("code/carded", carded),
     scene("code/renaming", |hub| {
         warned(hub);
         shows(hub, |shows| shows.fill = at("néw)").map(Fill::Rename));
@@ -33,6 +30,7 @@ pub(in crate::code_view) const SCENES: &[Scene; 8] = &[
     scene("code/outlined", outlined),
     scene("code/trust", trust),
     scene("code/changes", changes),
+    scene("code/carded-phone", |hub| on_phone(hub, carded)),
     scene("code/outlined-phone", |hub| on_phone(hub, outlined)),
     scene("code/trust-phone", |hub| on_phone(hub, trust)),
     scene("code/changes-phone", |hub| on_phone(hub, changes)),
@@ -107,13 +105,18 @@ pub(in crate::code_view) fn wrong(hub: &mut Hub, host: &mut Host, rows: [Wrong; 
     answered(hub, host);
 }
 
+fn carded(hub: &mut Hub) {
+    warned(hub);
+    shows(hub, |shows| shows.card = at("saturating_sub"));
+}
+
 fn warned(hub: &mut Hub) {
     let mut host = shown(hub, "[]");
     let row = r#"{"at":{"line":6,"col":31,"endLine":6,"endCol":45},"text":"the count can go no lower than zero","kind":"warning"}"#;
     host.find("diagnostics", &format!("[{row}]"));
     host.find(
         "hover",
-        r#"[{"text":"```rust\ncore::num\n```\n```rust\npub const fn saturating_sub(self, rhs: u32) -> u32\n```\nSubtracts, and stops at zero."}]"#,
+        r#"[{"text":"```rust\ncore::num\n```\n```rust\npub const fn saturating_sub(self, rhs: u32) -> u32\n```\n\n---\n\nSubtracts, and stops at zero."}]"#,
     );
     acts(hub, LangAct::Look(TEXT.to_owned()));
     let ask = at("saturating_sub").unwrap_or_default();

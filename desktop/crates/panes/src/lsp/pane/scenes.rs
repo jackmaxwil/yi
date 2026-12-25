@@ -293,7 +293,7 @@ fn code(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     let head = header(
         tokens,
         vec![glyph(&FILE, 11.0, tokens.faint), crumb(hub)],
-        marks::server(hub, &key, PATH),
+        marks::server(hub, &key, PATH, false),
     )
     .key(format!("{key}.pane-header"));
     let warnings = text("1 warning").font(LABEL).color(colour(tokens.faint));

@@ -1,7 +1,7 @@
 //! The file being typed into: unsaved, changed on disk under the words, and both texts shown.
 //! A stand-in for the server answers what the app really asks, so the state is the reducer's.
 
-use yd_core::feed::{FILES, FeedEvent};
+use yd_core::feed::{FILES, FeedEvent, LSP};
 use yd_core::ids::{Millis, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -11,7 +11,7 @@ use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
 use yd_core::reduce::langs::LangMsg;
 use yd_core::reduce::past::{PastAct, stand_in as past};
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::theme::scale::phone;
@@ -158,6 +158,12 @@ fn margin(hub: &mut Hub) {
     let rows = [(14, (12, 15), "warning"), (20, (25, 45), "error")];
     wrong(hub, &mut host, rows);
     marks(hub);
+    let server = Row::new("server:rust-analyzer")
+        .cell("state", Value::Dot(Dot::Run))
+        .text("server", "rust-analyzer")
+        .text("language", "Rust")
+        .text("status", "running");
+    step(&mut hub.model, Msg::Feed(LSP, FeedEvent::Upsert(server)));
     let asks = step(&mut hub.model, Msg::Past(shown_file(), PastAct::Who(1)));
     past::answers(&mut hub.model, asks);
 }

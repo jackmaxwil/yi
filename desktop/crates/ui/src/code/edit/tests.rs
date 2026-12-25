@@ -10,7 +10,9 @@ use yd_core::row::Tone;
 use super::{Hears, Over, editor, unit};
 use crate::code::doc::Lang;
 use crate::code::marks::GutterMark;
-use crate::win::{Field, Hub, Win};
+use crate::win::{Field, Hub, Shared, Win};
+
+mod margin;
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -40,7 +42,11 @@ fn open(text: &str) -> Runtime<Win> {
 }
 
 fn opened(text: &str, wide: f32, view: fn(&Win, &mut Cx<Win>) -> El) -> Runtime<Win> {
-    let mut win = Win::new(Hub::new(&[], Vec::new()), WindowId(0));
+    shown(Hub::new(&[], Vec::new()), text, wide, view)
+}
+
+fn shown(hub: Shared, text: &str, wide: f32, view: fn(&Win, &mut Cx<Win>) -> El) -> Runtime<Win> {
+    let mut win = Win::new(hub, WindowId(0));
     win.edits.insert(FIELD, TextEdit::new(text));
     let mut rt = Runtime::new(win, view, (wide, 420.0), Env::new(true, 1.0));
     for _ in 0..30 {

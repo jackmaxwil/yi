@@ -5,8 +5,8 @@ use std::ops::Range;
 
 use rune::el::{InputPress, PointerEvent};
 use rune::{
-    El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem, PopupMenu, ScrollSpec,
-    TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col,
+    Autocapitalize, El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem,
+    PopupMenu, ScrollSpec, TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col, text_input,
 };
 use rune_kit::{
     CodeEditor, GutterEvent, GutterLineFill, GutterMarker, GutterPhase, IndentStyle, MarkerEvent,
@@ -16,11 +16,11 @@ use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 
 use super::doc::{Lang, LineNo};
-use super::marks::{GutterMark, PROBLEM, grave};
-use super::view::Look;
+use super::marks::{Beside, GutterMark, PROBLEM, rank};
+use super::view::{INSET, Look, narrow};
 use crate::kit::signs::Sign;
-use crate::theme::look::{NONE, colour, kit};
-use crate::theme::scale::code_line;
+use crate::theme::look::{CODE_LINE, NONE, colour, kit};
+use crate::theme::scale::{code_line, touch};
 use crate::win::{Field, Win};
 
 /// How wide the bar beside a changed line is.
@@ -99,6 +99,14 @@ pub fn unit(text: &str) -> String {
     " ".repeat(steps.min().unwrap_or(4))
 }
 
+/// A one-line box that holds code: a phone puts no capital, correction or curly quote into it.
+pub fn code_input(edit: &TextEdit) -> El {
+    text_input(edit, CODE_LINE)
+        .single_line()
+        .autocapitalize(Autocapitalize::None)
+        .autocorrect(false)
+}
+
 /// `edit` as code, keyed `key`, in a viewport keyed `<key>.code` as the viewer's is, so a file
 /// stays where it was scrolled to.
 pub fn editor(
@@ -133,8 +141,22 @@ pub fn editor(
     });
     let named = format!("{key}.edit");
     let breaks = over.breakpoints.is_some();
-    let lanes = [over.problems, breaks, !over.tests.is_empty()];
-    let ends: Vec<usize> = match over.problems && !over.waves.is_empty() {
+    // A finger's screen has no room for a column each: there the first in rank shows.
+    let small = touch(tokens);
+    let lane = |before: &[bool]| match small {
+        true => 0,
+        false => before.iter().map(|kept| u8::from(*kept)).sum(),
+    };
+    let lined = over.breakpoints.iter().any(|marks| !marks.is_empty()) || !over.tests.is_empty();
+    let margin = small.then(|| {
+        let lines = edit.text.matches('\n').count().saturating_add(1);
+        narrow(lines, lined, code_line(tokens))
+    });
+    let kept = [over.problems, breaks, !over.tests.is_empty()];
+    let (stop_lane, test_lane) = (lane(&kept[..1]), lane(&kept[..2]));
+    let lanes = if small { u8::from(lined) } else { lane(&kept) };
+    let problems = over.problems && (lined || !small);
+    let ends: Vec<usize> = match problems && !over.waves.is_empty() {
         true => edit.text.match_indices('\n').map(|(at, _)| at).collect(),
         false => Vec::new(),
     };
@@ -143,13 +165,14 @@ pub fn editor(
         GutterMarker::new(format!("problem-{line}"), line, &PROBLEM)
             .color(look.tone(*tone))
             .label("Problem")
-            .priority(i32::from(grave(*tone)))
+            .priority(i32::from(rank(Beside::Problem(*tone))))
     };
-    let problems = over.waves.iter().filter(|_| over.problems).map(problem);
+    let problems = over.waves.iter().filter(|_| problems).map(problem);
     let problems: Vec<_> = problems.collect();
     let breakpoint = |(line, mark): (usize, GutterMark)| {
         GutterMarker::new(format!("breakpoint-{line}"), line, mark.icon())
-            .lane(u8::from(over.problems))
+            .lane(stop_lane)
+            .priority(i32::from(rank(Beside::Stop)))
             .color(look.breakpoint)
             .label(mark.label())
     };
@@ -159,7 +182,8 @@ pub fn editor(
     };
     let sign = |(line, name, sign): (usize, String, Sign)| {
         GutterMarker::new(format!("test:{name}"), line, sign.icon())
-            .lane(u8::from(over.problems).saturating_add(u8::from(breaks)))
+            .lane(test_lane)
+            .priority(i32::from(rank(Beside::Test(sign))))
             .color(look.tone(sign.tone()))
             .label(format!("Run {name}"))
     };
@@ -183,7 +207,7 @@ pub fn editor(
         .style(code_line(tokens))
         .selection_color(look.selection)
         .caret_color(look.accent)
-        .padding(4.0, 0.0)
+        .padding(INSET, 0.0)
         .plain()
         .indent(match unit(&edit.text) {
             tab if tab == "\t" => IndentStyle::Tabs,
@@ -191,7 +215,8 @@ pub fn editor(
         })
         .internal_scroll(false)
         .gutter_line_fills(over.changed.iter().map(bar))
-        .gutter_marker_lanes(lanes.map(usize::from).iter().sum())
+        .gutter_width(margin.unwrap_or_default())
+        .gutter_marker_lanes(usize::from(lanes))
         .markers(breakpoints.chain(problems).chain(signs))
         .line_fills(over.stop.map(stop))
         .on_marker_press(move |win: &mut Win, at: MarkerEvent, _: &mut Tx| {

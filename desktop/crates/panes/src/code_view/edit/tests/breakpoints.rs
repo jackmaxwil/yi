@@ -135,7 +135,7 @@ fn opened(wide: f32, small: bool, plain: bool) -> Result<Desk, Box<dyn Error>> {
 fn a_phone_keeps_room_only_for_a_file_that_has_one() -> Check {
     let (with, without) = (opened(402.0, true, false)?, opened(402.0, true, true)?);
     assert_eq!((with.marks().len(), without.marks().len()), (4, 0));
-    assert_eq!(number(&with)? - number(&without)?, 13.0);
+    assert_eq!(number(&with)? - number(&without)?, 12.0);
     Ok(())
 }
 

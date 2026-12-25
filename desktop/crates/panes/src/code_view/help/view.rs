@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Align, Cursor, Cx, El, KeyEvent, ScrollSpec, Side, Span, TextEdit, Tx, col, rich, row, spacer,
-    text,
+    Align, Cursor, Cx, El, KeyEvent, PointerButton, PointerEvent, ScrollSpec, Side, Span, TextEdit,
+    Tx, col, rich, row, spacer, text,
 };
 use yd_core::command::tools::lsp;
 use yd_core::ids::PaneId;
@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win};
 use super::super::bars::{bar, words_field};
 use super::super::edit::{editing, text_of, typing};
 use super::{
-    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, tell,
+    Fill, Shows, ask, close, fill, filled, help_of, hold, list_keys, take, take_row, tell, with,
 };
 use crate::lsp::marks::{origin_of, wavy};
 
@@ -264,7 +264,14 @@ fn carded(
     let stays = move |win: &mut Win, over: bool, tx: &mut Tx| {
         hold(win, id, over.then_some(at), tx);
     };
-    card(pane.tokens(), &format!("{key}.hover"), &shown).on_hover_change(stays)
+    // A card opened from a menu goes with the next press outside it; that press does its own too.
+    let away = move |win: &mut Win, _: PointerButton, at: PointerEvent, _: &mut Tx| {
+        let inside = (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y);
+        with(win, id, |shows| shows.card.take_if(|_| !inside));
+    };
+    card(pane.tokens(), &format!("{key}.hover"), &shown)
+        .on_hover_change(stays)
+        .on_any_press(away)
 }
 
 /// The call being typed, its next part in bright.
@@ -337,10 +344,14 @@ fn trust(pane: &PaneCx<'_>, key: &str, limits: Option<&str>) -> El {
                 tell(win, id, LangAct::Ask(Ask::Trust(yes), 0), tx);
             })
     };
+    // Together, so that where they do not fit beside the words both go under them.
+    let answers = row()
+        .gap(8.0)
+        .child(answer("no", Button::Plain, "Keep it off", false))
+        .child(answer("yes", Button::Plain, "Run it", true));
     bar(tokens, format!("{key}.trust"))
         .child(col().grow(1.0).min_w(200.0).child(words).children(limits))
-        .child(answer("no", Button::Plain, "Keep it off", false))
-        .child(answer("yes", Button::Plain, "Run it", true))
+        .child(answers)
 }
 
 /// The field a rename or a symbol's name is typed in.

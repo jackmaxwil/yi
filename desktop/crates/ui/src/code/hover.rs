@@ -59,6 +59,8 @@ fn prose(tokens: &Tokens) -> MarkdownStyle {
         .plain_code_text(colour(tokens.fg))
         .syntax_highlight(false)
         .code_margin(0.0, 0.0)
+        // A server draws a line under the signature; its usual room makes two blank gaps here.
+        .rule_margin(6.0, 6.0)
 }
 
 fn link(tokens: &Tokens, key: &str, link: &Link) -> El {
