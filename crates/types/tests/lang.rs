@@ -798,3 +798,28 @@ fn a_question_waits_with_the_words_it_is_about() -> Result<(), Box<dyn Error>> {
     assert_eq!(help.note(), Some(MOVED));
     Ok(())
 }
+
+/// Dies with every command gone from a phone's keys, and refused in the terminal, while a server
+/// that has answered works over the file again.
+#[test]
+fn a_server_that_works_over_a_file_again_can_still_be_asked() -> Result<(), Box<dyn Error>> {
+    let starting = |asked: &AcpLspParams, server: Option<&str>| AcpLspResult {
+        state: "starting".to_owned(),
+        note: Some("fake is still checking this file".to_owned()),
+        server: server.map(str::to_owned),
+        ..ready(asked, Vec::new())
+    };
+    let mut help = Help::new("é.rs", "app");
+    help.look("né\n", 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    help.answered(ticket(&one), starting(&one, None), 0);
+    assert!(!help.ready(), "it never answered");
+    let one = asked(&help.next("s", 10_000), "diagnostics")?;
+    help.answered(ticket(&one), ready(&one, Vec::new()), 10_000);
+    help.typed("né é\n", 5, 20_000);
+    let one = asked(&help.next("s", 30_000), "diagnostics")?;
+    help.answered(ticket(&one), starting(&one, None), 30_000);
+    assert_eq!((help.state(), help.ready()), ("starting", true));
+    assert_eq!(help.note(), Some("fake is still checking this file"));
+    Ok(())
+}
