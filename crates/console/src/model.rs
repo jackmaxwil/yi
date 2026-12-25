@@ -279,6 +279,7 @@ pub enum PaneContent {
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
     Tests(Box<crate::tests_view::TestsPane>),
+    Debugger(Box<crate::debugger::Debugger>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -386,7 +387,7 @@ impl Pane {
     }
 
     pub fn scroll_by(&mut self, delta: isize) -> bool {
-        let mut follows = false;
+        let mut follows = crate::debugger::moved(&mut self.content, delta);
         if delta < 0
             && self.scroll_from_bottom == 0
             && let PaneContent::Session {
@@ -407,20 +408,12 @@ impl Pane {
     }
 
     pub fn session(&self) -> Option<&SessionId> {
-        match &self.content {
-            PaneContent::Session { session, .. } | PaneContent::Notebook { session, .. } => {
-                session.as_ref()
-            }
-            PaneContent::Markdown { .. }
-            | PaneContent::Diff { .. }
-            | PaneContent::Child { .. }
-            | PaneContent::SessionDiff { .. }
-            | PaneContent::Terminal(_)
-            | PaneContent::Editor(_)
-            | PaneContent::Settings(_)
-            | PaneContent::Browser(_)
-            | PaneContent::Tests(_) => None,
-        }
+        let (PaneContent::Session { session, .. } | PaneContent::Notebook { session, .. }) =
+            &self.content
+        else {
+            return None;
+        };
+        session.as_ref()
     }
 
     pub(crate) fn fills_frame(&self) -> bool {

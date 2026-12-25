@@ -690,6 +690,7 @@ impl AgentSession {
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
         crate::testing::retire(self.shared.job_owner);
+        crate::debug::retire(self.shared.job_owner);
         for report in yi_tools::jobs::registry().retire(self.shared.job_owner) {
             let _settled_once = self.tasks().settle_job(&report);
         }

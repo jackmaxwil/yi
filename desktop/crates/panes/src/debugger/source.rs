@@ -1,111 +1,69 @@
 //! The paused source on the code surface: the stop, the breakpoints and the values on its line.
 
-use std::path::PathBuf;
-
-use rune::{El, Tx};
+use rune::{El, Tx, col, el};
 use yd_core::address::thing::Thing;
-use yd_core::address::uri::Address;
-use yd_core::command::table::{Run, Target};
-use yd_core::command::tools::debug::BREAK;
-use yd_core::feed::{DEBUGGER, FILES, SourceCmd, Table};
-use yd_core::ids::{PaneId, RowId};
-use yd_core::kind::Kind;
+use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
-use yd_core::row::{Row, Rows, Value};
+use yd_core::reduce::debug::{DebugStatus, DebugView, toggled};
+use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg};
+use yd_core::reduce::threads::Thread;
 use yd_ui::code::colour::{Loaded, Wake, load};
 use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::marks::{GutterMark, Marks, Tint};
 use yd_ui::code::pointer::CodeEvent;
 use yd_ui::code::rows::{Lines, line_of, thing};
-use yd_ui::code::view::{CodeView, Gutter};
-use yd_ui::list::state::Lists;
-use yd_ui::menu::command_box;
+use yd_ui::code::view::{CodeView, Gutter, centre};
 use yd_ui::pane::PaneCx;
-use yd_ui::win::{Hub, Win, ask};
+use yd_ui::shown;
+use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::desc::{FRAME, STACK_PART};
-use super::pane::session::Session;
+use super::fields;
+use super::rows::mark;
 
 pub mod plain;
 
-/// Where the debugger stands in a file: the stop, or the frame the reader opened.
-pub struct Stand {
-    /// The path as the adapter names it; breakpoints are set and matched by it.
-    pub path: String,
-    pub line: Option<u32>,
-    pub function: String,
-    /// The top frame is the only one whose variables the source sends.
-    pub top: bool,
+/// The frame every app shows, when it is in a file.
+pub struct Stand<'a> {
+    pub path: &'a str,
+    pub line: u64,
+    pub function: &'a str,
 }
 
-fn frames(hub: &Hub) -> Option<&Table> {
-    hub.model.tables.get(DEBUGGER)
-}
-
-/// The frame the reader opened in the call stack, else the stop itself.
-pub fn stand(hub: &Hub, pane: PaneId, session: &Session) -> Option<Stand> {
-    let open = hub
-        .panes
-        .get::<Lists>(Some(pane))
-        .and_then(|lists| lists.list(STACK_PART))
-        .and_then(|list| list.open());
-    let opened = open
-        .and_then(|id| frames(hub)?.find(id))
-        .filter(|row| row.id.as_str().starts_with(FRAME));
-    if let Some(row) = opened {
-        let path = row.words("path").unwrap_or_default();
-        return (!path.is_empty()).then(|| Stand {
-            path: path.to_owned(),
-            line: row.words("line").and_then(|line| line.parse().ok()),
-            function: row.words("function").unwrap_or_default().to_owned(),
-            top: row.get("current") == Some(&Value::Flag(true)),
-        });
-    }
-    let top = frames(hub)?.find(&RowId::new("frame:0"));
-    (!session.path.is_empty()).then(|| Stand {
-        path: session.path.clone(),
-        line: session.line,
-        function: top
-            .and_then(|row| row.words("function"))
-            .unwrap_or_default()
-            .to_owned(),
-        top: true,
+pub fn stand(view: &DebugView) -> Option<Stand<'_>> {
+    let state = &view.state;
+    let paused = state.status == DebugStatus::Paused;
+    let frame = state.frames.get(state.frame).filter(|_| paused)?;
+    Some(Stand {
+        path: frame.path.as_deref()?,
+        line: frame.line,
+        function: &frame.name,
     })
 }
 
-/// The path the files source reads: relative to the shown thread's folder when it is under it.
-fn relative(hub: &Hub, pane: PaneId, path: &str) -> String {
-    let folder = yd_ui::shown::of_pane(hub, pane).map(|thread| yd_ui::shown::works_in(hub, thread));
-    let under = folder.and_then(|folder| path.strip_prefix(folder.trim_end_matches('/')));
-    under
-        .map_or(path, |rest| rest.trim_start_matches('/'))
-        .to_owned()
+/// The file at `path` as the thread's drafts name it. The debugger reads its text there, words not
+/// saved among them: the host counts a stop's line and a breakpoint's in the same words.
+fn id_of(hub: &Hub, thread: &Thread, view: &DebugView, path: &str) -> DraftId {
+    let path = match view.relative(path) {
+        whole if whole.starts_with('/') => whole.to_owned(),
+        under => format!("{}/{under}", shown::works_in(hub, thread)),
+    };
+    DraftId {
+        thread: thread.id.clone(),
+        path,
+    }
 }
 
-fn file_row<'a>(hub: &'a Hub, rel: &str) -> Option<&'a Row> {
-    hub.model
-        .tables
-        .get(FILES)?
-        .find(&RowId::new(format!("file:{rel}")))
-}
-
-fn loaded(hub: &Hub, row: &Row, rel: &str) -> Option<Loaded> {
-    let stamp = hub.model.tables.get(FILES)?.version();
+fn loaded(hub: &Hub, path: &str, draft: &Draft) -> Loaded {
     let wake = hub.wins.first().map(|(_, app)| {
         let app = app.clone();
         Box::new(move || app.update(|_, _| {})) as Wake
     });
-    Some(load(
-        row.id.as_str(),
-        stamp,
-        row.words("text")?,
-        Lang::for_path(rel),
-        wake,
-    ))
+    let id = format!("debugger:{path}");
+    load(&id, draft.stamp, &draft.text, Lang::for_path(path), wake)
 }
 
-fn line_no(line: u32) -> Option<LineNo> {
-    LineNo::try_from(line).ok()
+fn line_no(line: u64) -> Option<LineNo> {
+    LineNo::try_from(u32::try_from(line).ok()?).ok()
 }
 
 /// Whether `line` names `path` as a whole word, not as part of a longer name or field.
@@ -121,11 +79,11 @@ fn mentions(line: &str, path: &str) -> bool {
 }
 
 /// The values of the variables a line names, as `self.tokens = 0`.
-fn values(vars: &[(String, String)], line: &str) -> Option<String> {
-    let said: Vec<String> = vars
-        .iter()
-        .filter(|(path, _)| mentions(line, path))
-        .map(|(path, value)| format!("{path} = {value}"))
+fn values(view: &DebugView, line: &str) -> Option<String> {
+    let held = view.state.variables.iter();
+    let said: Vec<String> = held
+        .filter(|variable| !variable.value.is_empty() && mentions(line, &variable.id))
+        .map(|variable| format!("{} = {}", variable.id, variable.value))
         .collect();
     (!said.is_empty()).then(|| said.join("   "))
 }
@@ -144,101 +102,127 @@ fn opens(doc: &Doc, stop: LineNo, function: &str) -> Option<LineNo> {
         .find(|line| doc.line(*line).is_some_and(|text| text.contains(&call)))
 }
 
-fn marks(table: &Table, doc: &Doc, at: &Stand) -> Marks {
-    let rows: Vec<&Row> = (0..table.len()).filter_map(|n| table.get(n)).collect();
-    let mut marks = Marks::new();
-    let stop = at.line.and_then(line_no);
-    if let Some(stop) = stop {
-        marks = marks.tint(stop, Tint::Current);
+/// Whether the file a pane names `path`, from the session's folder or whole, is the one at the
+/// whole path `held`.
+fn same(view: &DebugView, held: &str, path: &str) -> bool {
+    held == path || view.relative(held) == view.relative(path)
+}
+
+/// The breakpoints of the file at `path`.
+pub fn marked(view: &DebugView, path: &str) -> impl Iterator<Item = (LineNo, GutterMark)> {
+    let held = view.state.breakpoints.iter();
+    held.filter(|on| same(view, &on.path, path))
+        .filter_map(|on| Some((line_no(on.line)?, mark(on))))
+}
+
+/// The line the program stands on, when it stands in the file at `path`.
+pub fn stopped(view: &DebugView, path: &str) -> Option<LineNo> {
+    let stop = stand(view).filter(|at| same(view, at.path, path))?;
+    line_no(stop.line)
+}
+
+/// The breakpoints of the file at `path` and where the program stands in it, over `marks`.
+pub fn onto(marks: Marks, view: &DebugView, path: &str) -> Marks {
+    let marks = marked(view, path).fold(marks, |marks, (line, mark)| marks.gutter(line, mark));
+    match stopped(view, path) {
+        Some(stop) => marks.tint(stop, Tint::Current),
+        None => marks,
     }
-    for row in rows.iter().filter(|row| row.id.as_str().starts_with("bp:")) {
-        let on = row.get("enabled") == Some(&Value::Flag(true));
-        let line = row
-            .words("line")
-            .and_then(|line| line.parse().ok())
-            .and_then(line_no);
-        if let (true, true, Some(line)) = (on, row.words("path") == Some(at.path.as_str()), line) {
-            marks = marks.gutter(line, GutterMark::Breakpoint);
-        }
-    }
-    let Some(stop) = stop.filter(|_| at.top) else {
+}
+
+fn marks(view: &DebugView, doc: &Doc, at: &Stand<'_>) -> Marks {
+    let mut marks = onto(Marks::new(), view, at.path);
+    let Some(stop) = line_no(at.line) else {
         return marks;
     };
-    let vars: Vec<(String, String)> = rows
-        .iter()
-        .filter_map(|row| {
-            let path = row.id.as_str().strip_prefix("var:")?;
-            let value = row.words("value").filter(|value| !value.is_empty())?;
-            Some((path.to_owned(), value.to_owned()))
-        })
-        .collect();
-    for line in [Some(stop), opens(doc, stop, &at.function)]
-        .into_iter()
-        .flatten()
-    {
-        if let Some(said) = doc.line(line).and_then(|text| values(&vars, text)) {
+    let lines = [Some(stop), opens(doc, stop, at.function)];
+    for line in lines.into_iter().flatten() {
+        if let Some(said) = doc.line(line).and_then(|text| values(view, text)) {
             marks = marks.value(line, said);
         }
     }
     marks
 }
 
-/// A press in the gutter sets a breakpoint on the line, or takes the one there away.
-fn toggle(win: &mut Win, tx: &mut Tx, path: &str, line: LineNo) {
-    let Ok(address) = Address::new(Kind::Lines, path) else {
+/// A press beside a line number sets a breakpoint there, or takes the one there away.
+pub fn toggle(win: &mut Win, pane: PaneId, path: &str, line: LineNo) {
+    let line = u64::from(line.get());
+    let Ok(hub) = win.hub.try_borrow() else {
         return;
     };
-    let line = address.part(format!("L{}", line.get()));
-    command_box::run(win, tx, Run::new(BREAK).on(Target::Thing(line)));
+    let Some((thread, held)) = fields::debugger(&hub, pane) else {
+        return;
+    };
+    let thread = thread.clone();
+    let view = held.map(|held| &held.view);
+    let on = view.and_then(|view| {
+        let mut held = view.state.breakpoints.iter();
+        held.find(|on| on.line == line && same(view, &on.path, path))
+    });
+    let path = on.map_or(path, |on| &on.path);
+    let ask = toggled(on, path, line);
+    drop(hub);
+    dispatch(win, Msg::Debug(thread, ask));
 }
 
 /// The source area: the file on the code surface, or the plain words of why there is none.
-pub fn view(pane: &PaneCx<'_>, key: &str, session: Option<&Session>) -> El {
+pub fn view(pane: &PaneCx<'_>, key: &str, thread: &Thread, view: &DebugView) -> El {
     let tokens = pane.tokens();
     let key = format!("{key}.source");
     let state = format!("{key}.state");
-    let nothing = || {
-        let (heading, line) = plain::words(session);
-        plain::plain(tokens, &state, &heading, &line)
+    let Some(at) = stand(view) else {
+        return plain::view(pane, &state, view);
     };
-    let Some(at) = session.and_then(|session| stand(pane.hub, pane.pane, session)) else {
-        return nothing();
+    let shown = view.relative(at.path);
+    let id = id_of(pane.hub, thread, view, at.path);
+    let draft = pane.model().wire.drafts.get(&id);
+    let Some(draft) = draft.filter(|draft| draft.ready()) else {
+        let (heading, why) = match draft.and_then(|draft| draft.refused.as_deref()) {
+            Some(why) => (format!("Cannot show {shown}"), why),
+            None => (format!("Reading {shown}"), ""),
+        };
+        let note = plain::plain(tokens, &state, &heading, why);
+        let open = format!("{key}.read.{}", at.path);
+        return note.child(ask(open, Msg::Draft(DraftMsg::Act(id, DraftAct::Open))));
     };
-    let rel = relative(pane.hub, pane.pane, &at.path);
-    let Some(row) = file_row(pane.hub, &rel) else {
-        let read = Msg::Source(FILES, SourceCmd::Read(PathBuf::from(&rel)));
-        let note = plain::plain(tokens, &state, &format!("Reading {rel}"), "");
-        return note.child(ask(format!("{key}.read"), read));
-    };
-    if let Some(why) = row.words("error") {
-        return plain::plain(tokens, &state, &format!("Cannot show {rel}"), why);
-    }
-    let Some(file) = loaded(pane.hub, row, &rel) else {
-        return nothing();
-    };
-    let table = frames(pane.hub).cloned().unwrap_or_default();
-    let (marks, path) = (marks(&table, &file.doc, &at), at.path.clone());
-    CodeView::new(&key, tokens, file.doc, file.colours)
+    let file = loaded(pane.hub, at.path, draft);
+    let marks = marks(view, &file.doc, &at);
+    let (id, path) = (pane.pane, at.path.to_owned());
+    // The view cannot scroll: each new place the program stands at brings its own line into sight.
+    let follow = line_no(at.line).map(|line| {
+        let code = key.clone();
+        el().key(format!("{key}.stand.{}.{}", at.path, at.line))
+            .size(0.0, 0.0)
+            .on_layout_tx(move |_: &mut Win, _, tx: &mut Tx| centre(tx, &code, line))
+    });
+    let code = CodeView::new(&key, tokens, file.doc, file.colours)
         .marks(std::rc::Rc::new(marks))
         .gutter(Gutter {
             marks: true,
             tests: false,
             signs: false,
         })
-        .on_event(move |win, event, tx| {
+        .on_event(move |win, event, _: &mut Tx| {
             if let CodeEvent::GutterPress(line) = event {
-                toggle(win, tx, &path, line);
+                toggle(win, id, &path, line);
             }
         })
-        .build()
+        .build();
+    let area = col().w_full().grow(1.0).min_h(0.0);
+    area.child(code).children(follow)
 }
 
 /// What a keyed line of the source stands for, for pick mode and the right-click menu.
 pub fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
     let line = line_of(key)?;
-    let session = Session::of(frames(hub))?;
-    let at = stand(hub, pane, &session)?;
-    let rel = relative(hub, pane, &at.path);
-    let file = loaded(hub, file_row(hub, &rel)?, &rel)?;
-    thing(&at.path, &file.doc, Lines::new(line, line))
+    let thread = shown::of_pane(hub, pane)?;
+    let view = &fields::debugger(hub, pane)?.1?.view;
+    let at = stand(view)?;
+    let draft = hub
+        .model
+        .wire
+        .drafts
+        .get(&id_of(hub, thread, view, at.path));
+    let file = loaded(hub, at.path, draft.filter(|draft| draft.ready())?);
+    thing(view.relative(at.path), &file.doc, Lines::new(line, line))
 }

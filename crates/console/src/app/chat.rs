@@ -20,7 +20,7 @@ use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::keys::Action;
 use crate::layout::PaneId;
-use crate::model::{Chat, PaneContent, SessionId};
+use crate::model::{Chat, Mode, PaneContent, SessionId, Zone};
 
 const CHILD_ROW_CAP: usize = 32;
 
@@ -65,6 +65,26 @@ fn keep_child_row(
 }
 
 impl App {
+    /// Pasted text, for the pane that has the keyboard to take.
+    pub(super) fn paste(&mut self, text: String) {
+        match &mut self.state.mode {
+            Mode::Navigator { query, selected } => {
+                query.extend(text.chars().filter(|c| !c.is_control()));
+                *selected = 0;
+                self.dirty = true;
+            }
+            Mode::Normal if self.state.zone == Zone::Panes => {
+                if !(self.settings_paste(&text)
+                    || self.editor_paste(&text)
+                    || self.debug_paste(&text))
+                {
+                    self.chat_event(CtEvent::Paste(text));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn chat_for(&mut self, session: &SessionId) -> Box<Chat> {
         match self.state.parked.remove(session) {
             Some(mut chat) => {
@@ -333,7 +353,9 @@ impl App {
             }
             Decoded::Draft(notice) => self.draft_changed(id, &notice),
             Decoded::Tests(notice) => self.tests_changed(id, *notice),
+            Decoded::Debug(changed) => self.debug_changed(id, *changed),
             Decoded::Replaced => {
+                self.look_debug(Some(id));
                 self.look_session(id);
                 let pane = self
                     .state
@@ -942,6 +964,7 @@ impl App {
     pub(super) fn park_prompts(&mut self) {
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
         self.lose_drafts();
+        self.look_debug(None);
     }
 
     /// The prompts a lost link left unanswered, in send order, each under its first request id.

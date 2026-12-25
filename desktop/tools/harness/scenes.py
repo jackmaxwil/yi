@@ -32,6 +32,7 @@ SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 SIZES |= {"shell/narrow-composer": "402x874", "code/changed-under-phone": "402x874"}
 SIZES |= {f"tests/{name}-phone": "402x874" for name in ("listed", "failed")}
 SIZES |= {"code/test-signs-phone": "402x874"}
+SIZES |= {f"{name}-phone": "402x874" for name in ["debugger/mockup", "debugger/not-started", "code/breakpoints"]}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 
 

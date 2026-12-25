@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
-use yi_runtime::draft::{Stamps, answer, changed, stamps};
+use yi_runtime::debug::Place;
+use yi_runtime::draft::{Stamps, answer, answer_in, changed, stamps};
 use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
 
 use crate::update::{draft_changed, update_notification};
@@ -98,6 +99,11 @@ impl AcpState {
         let project = !whole.starts_with(&root) && whole.starts_with(&self.cwd);
         let root = if project { self.cwd.clone() } else { root };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
+        let place = Place {
+            home: home.clone(),
+            root: root.clone(),
+            project: self.cwd.clone(),
+        };
         tokio::spawn(async move {
             let reads = asked.ask == DraftAsk::Open;
             let (at, from) = (home.clone(), root.clone());
@@ -105,7 +111,7 @@ impl AcpState {
                 // Read before the answer, so a write as it is made is still told.
                 let named = from.join(&asked.path).canonicalize().ok();
                 let before = named.map(|file| (stamps(&at, &file), file));
-                let mut result = answer(&at, &from, &asked.path, asked.ask)?;
+                let mut result = answer_in(&place, &asked.path, asked.ask)?;
                 let file = from.canonicalize().unwrap_or_else(|_| from.clone());
                 let file = file.join(&result.path);
                 if project {

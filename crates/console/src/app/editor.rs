@@ -232,8 +232,7 @@ impl App {
             if !quiet {
                 tabs.show(index);
             }
-            if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.path == path))
-            {
+            if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.is(path))) {
                 open.jump(row, 0);
             }
             self.dirty = true;

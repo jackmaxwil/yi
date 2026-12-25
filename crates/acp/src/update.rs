@@ -171,6 +171,10 @@ pub fn plan_progress_update(plan: Option<AcpPlanProgress>) -> acp::SessionUpdate
     }))
 }
 
+pub fn debug_changed(notice: yi_types::debug::AcpDebugChanged) -> acp::SessionUpdate {
+    yi(&AcpYiUpdate::DebugChanged(notice))
+}
+
 pub fn draft_changed(notice: yi_types::draft::AcpDraftChanged) -> acp::SessionUpdate {
     yi(&AcpYiUpdate::DraftChanged(notice))
 }

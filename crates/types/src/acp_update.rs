@@ -72,6 +72,8 @@ pub enum AcpYiUpdate<'a> {
     DraftChanged(crate::draft::AcpDraftChanged),
     #[serde(rename = "_yi/tests_changed")]
     TestsChanged(Box<crate::testing::AcpTestsChanged>),
+    #[serde(rename = "_yi/debug_changed")]
+    DebugChanged(crate::debug::AcpDebugChanged),
     #[serde(untagged)]
     Other(Unknown<AcpYiUpdateTag>),
 }
@@ -103,6 +105,7 @@ impl UnknownTag for AcpYiUpdateTag {
         "_yi/worker_replaced",
         "_yi/draft_changed",
         "_yi/tests_changed",
+        "_yi/debug_changed",
     ];
 }
 
@@ -132,6 +135,7 @@ impl AcpYiUpdate<'_> {
             Self::WorkerReplaced(body) => ("_yi/worker_replaced", encode(body)),
             Self::DraftChanged(body) => (crate::draft::DRAFT_CHANGED, encode(body)),
             Self::TestsChanged(body) => (crate::testing::TESTS_CHANGED, encode(body)),
+            Self::DebugChanged(body) => (crate::debug::DEBUG_CHANGED, encode(body)),
             Self::Other(raw) => {
                 let kind = raw
                     .fields()

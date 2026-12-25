@@ -1,24 +1,15 @@
-//! Empty, loading, offline and error states of this pane: its words, as data.
+//! What this pane says while it knows of no debugger, as data.
 
-use crate::copy::empty::said;
+use crate::copy::empty::{SERVER, said};
 use yd_ui::states::status::Words;
 
-/// What the pane says of its debug runs when it has none to show.
+/// What the pane says while it knows of no debugger.
 pub const WORDS: Words = Words {
-    loading: said("Starting the debugger", "", None),
+    loading: said("Asking how the debugger stands", "", None),
     empty: said(
-        "Nothing is being debugged",
-        "Stop Here in the Debugger, on a line, starts a run.",
+        "No chat is open",
+        "A program is debugged in the folder of a chat.",
         None,
     ),
-    offline: said(
-        "The debug adapter has ended",
-        "Stop Here on a line starts a new run.",
-        None,
-    ),
-    error: said(
-        "The debugger could not start",
-        "Check that the debug adapter is installed, then start again.",
-        None,
-    ),
+    ..SERVER
 };

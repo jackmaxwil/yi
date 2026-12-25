@@ -8,6 +8,7 @@ mod child_result;
 mod client_spans;
 mod config_migrate;
 mod contract;
+mod debug;
 mod diff;
 mod discovered_reasoning;
 mod effort;

@@ -16,7 +16,6 @@ use yd_core::row::{Row, Rows, Tone, rows_from_json};
 use yd_ui::code::doc::{Cols, LineNo};
 use yd_ui::code::marks::{Glyph, GutterMark, Marks, Tint};
 use yd_ui::code::rows::line_of;
-use yd_ui::code::view::Gutter;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{CODE_LINE, LABEL, colour};
@@ -73,6 +72,8 @@ pub(super) const SCENES: &[Scene] = &[
     super::super::edit::scenes::SCENES[4],
     super::super::edit::scenes::SCENES[5],
     super::super::edit::scenes::SCENES[6],
+    super::super::edit::scenes::SCENES[7],
+    super::super::edit::scenes::SCENES[8],
 ];
 
 /// Folds a sample's rows into `feed` as its source would.
@@ -148,11 +149,6 @@ fn marks(hub: &mut Hub) {
         .glyph(line(20), Glyph::Fix);
     if let Some(viewer) = hub.panes.get_mut::<Viewer>(Some(SCENE_PANE)) {
         viewer.marks = Some((FILE.to_owned(), Rc::new(names(marked, false))));
-        viewer.gutter = Gutter {
-            marks: true,
-            tests: false,
-            signs: true,
-        };
     }
 }
 

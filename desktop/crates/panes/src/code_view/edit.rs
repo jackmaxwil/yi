@@ -18,6 +18,7 @@ use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg, Splice, change
 use yd_core::row::{Row, Rows};
 use yd_ui::code::doc::{Doc, Lang, LineNo};
 use yd_ui::code::edit::{self, Hears, Over, editor};
+use yd_ui::code::marks::GutterMark;
 use yd_ui::grid_view::view::focused;
 use yd_ui::kit::signs::Sign;
 use yd_ui::pane::{PaneCx, SCENE_PANE};
@@ -27,6 +28,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use crate::debugger::{fields, source};
 use crate::testing::signs::{self, Signs, Text};
 
 pub(crate) mod scenes;
@@ -57,6 +59,8 @@ pub const FIND_COMMAND: Command = command(FIND, "Find in File…", "cmd+f", "Edi
 
 /// Undo histories kept for files typed into and left.
 const LEFT: usize = 8;
+/// The least width of a file that keeps a column for breakpoints when it has none.
+const ROOMY: f32 = 320.0;
 
 pub(super) const fn text_of(pane: PaneId) -> Field {
     field(pane, "code")
@@ -494,7 +498,12 @@ pub(super) fn editing(pane: &PaneCx<'_>) -> bool {
 
 /// The file as an editor, when the person types into it, looks something up in it, or has words
 /// in it that are not saved. `disk` is the file the language server read.
-pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Option<El> {
+pub(super) fn surface(
+    pane: &PaneCx<'_>,
+    key: &str,
+    disk: Option<&Doc>,
+    wide: Option<f32>,
+) -> Option<El> {
     let id = pane.pane;
     let path = shown_path(pane.model(), id)?;
     let draft = draft_of(pane.hub, id);
@@ -507,6 +516,8 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
     let waits = waits.map(|draft| fresh(&draft.text));
     let edit = held.or(waits.as_ref())?;
     let found = find::found(pane, editor_state, edit);
+    let debugger = fields::debugger(pane.hub, id).and_then(|(_, held)| held);
+    let stop = debugger.and_then(|held| source::stopped(&held.view, path));
     let over = Over {
         changed: draft
             .map(|draft| changed(editor_state, draft).to_vec())
@@ -519,6 +530,8 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         tests: draft
             .map(|draft| tests(pane, editor_state, draft))
             .unwrap_or_default(),
+        breakpoints: marked(pane.hub, id, path, wide),
+        stop: stop.map(|line| lined(&edit.text, line)),
         read_only: held.is_none() || !draft.is_some_and(Draft::writable),
     };
     let hears = Hears {
@@ -526,6 +539,7 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, disk: Option<&Doc>) -> Optio
         typed,
         keys,
         test: signs::press,
+        gutter,
     };
     Some(editor(
         pane.tokens(),
@@ -547,6 +561,52 @@ fn tests(pane: &PaneCx<'_>, editor: &Editor, draft: &Draft) -> Vec<(usize, Strin
         (line, mark.found.name.clone(), Sign::of(&mark.state))
     };
     marks.iter().map(sign).collect()
+}
+
+/// The bytes of `line` in `text`.
+fn lined(text: &str, line: LineNo) -> Range<usize> {
+    byte_at(text, line, 0)..byte_at(text, line, usize::MAX)
+}
+
+/// The breakpoints of the file at `path`, by 0-based line; none when no room is kept for them. A
+/// small screen or a pane under [`ROOMY`] keeps it only for a file that has one.
+pub(super) fn marked(
+    hub: &Hub,
+    pane: PaneId,
+    path: &str,
+    wide: Option<f32>,
+) -> Option<Vec<(usize, GutterMark)>> {
+    let (_, held) = fields::debugger(hub, pane)?;
+    let marks: Vec<_> = held
+        .into_iter()
+        .flat_map(|held| source::marked(&held.view, path))
+        .map(|(line, mark)| (line.index(), mark))
+        .collect();
+    let roomy = !touch(&hub.model.tokens) && wide.is_none_or(|wide| wide >= ROOMY);
+    let room = roomy || !marks.is_empty();
+    (room && held.is_none_or(|held| !held.older)).then_some(marks)
+}
+
+fn gutter(win: &mut Win, pane: PaneId, line: LineNo) {
+    let hub = win.hub.try_borrow().ok();
+    let path = hub.and_then(|hub| shown_path(&hub.model, pane).map(str::to_owned));
+    if let Some(path) = path {
+        source::toggle(win, pane, &path, line);
+    }
+}
+
+/// The file and the line the person is on in this window: the caret's, else the first selected.
+pub fn caret(win: &Win) -> Option<(String, u64)> {
+    let pane = *panes(win).first()?;
+    let hub = win.hub.try_borrow().ok()?;
+    let path = shown_path(&hub.model, pane)?.to_owned();
+    let typed = win.edits.get(&text_of(pane));
+    let typed = typed.filter(|_| held(&hub, pane).is_some()).map(|edit| {
+        let before = edit.text.as_bytes().get(..edit.focus).unwrap_or_default();
+        LineNo::from_index(before.iter().filter(|byte| **byte == b'\n').count())
+    });
+    let line = typed.or_else(|| super::pane::selected(&hub, pane))?;
+    Some((path, u64::from(line.get())))
 }
 
 /// The language server's problems, which are about the file on disk, where their bytes are in

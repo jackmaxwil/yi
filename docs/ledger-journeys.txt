@@ -1049,3 +1049,11 @@ project tests | `tests_wire::a_run_ends_with_the_server_that_started_it` (T2)
 project tests | `tests_wire::the_terminal_lists_runs_shows_and_adds_to_the_chat` (T2)
 desktop app | `testing::pane::tests::nothing_runs_until_a_press_and_each_press_runs_what_it_names` (T0, `just check` inside `desktop/`)
 desktop app | `testing::pane::tests::a_sign_beside_a_test_in_its_file_runs_that_one` (T0, `just check` inside `desktop/`)
+debugger | `debug_wire::two_apps_hold_one_paused_program_in_step`
+debugger | `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`
+debugger | `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`
+debugger | `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`
+debugger | `debug::breakpoints_are_the_projects_and_outlive_yi`
+debugger | `debug::what_the_model_reads_moves_nothing`
+debugger | `debug::the_real_lldb_debugs_the_probe` (T2, skipped where no debugger is installed)
+debugger | `desktop/tests/journeys/daily/fixtures/debugger.json` (T2: `just journey debugger` inside `desktop/`)

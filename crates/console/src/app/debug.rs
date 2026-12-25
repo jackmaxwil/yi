@@ -1,0 +1,554 @@
+//! The debugger over the wire: whose is asked and when, what the answers and notices reach, and
+//! the keys and presses of its pane and of a file's line numbers.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Direction;
+use serde_json::Value;
+use yi_types::debug::{
+    AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugParams, DebugStatus, started, toggled,
+};
+
+use super::{App, Outbound, RequestKind};
+use crate::debugger::{At, Debugger, Field, Held, Press, control, function_key};
+use crate::keys::Action;
+use crate::layout::PaneId;
+use crate::model::{Editor, PaneContent, SessionId};
+
+impl App {
+    fn ask_debug(&mut self, outbound: &Outbound, session: &SessionId, ask: DebugAsk) {
+        let held = self.debugs.entry(session.clone()).or_default();
+        if let Some(why) = held.refused.clone().filter(|_| ask != DebugAsk::Look) {
+            return self.note(&why);
+        }
+        let params = DebugParams {
+            session_id: session.0.clone(),
+            ask,
+        };
+        let params = serde_json::to_value(params).unwrap_or_default();
+        let kind = RequestKind::Debug(session.clone());
+        self.send_request(outbound, kind, DEBUG_METHOD, params);
+    }
+
+    /// Asks again how a session's debugger stands, or each one's: its worker was replaced, or the
+    /// link came back.
+    pub(super) fn look_debug(&mut self, session: Option<&SessionId>) {
+        for (id, held) in &mut self.debugs {
+            if session.is_none_or(|session| session == id) {
+                (held.looked, held.refused) = (false, None);
+            }
+        }
+    }
+
+    /// Each session whose debugger a pane or a file's line numbers show is asked once.
+    pub(super) fn pump_debug(&mut self, outbound: &Outbound) {
+        if !self.connected() {
+            return;
+        }
+        let mut shown: Vec<SessionId> = Vec::new();
+        for pane in self.state.panes.values() {
+            match &pane.content {
+                PaneContent::Debugger(pane) => shown.push(pane.session.clone()),
+                PaneContent::Editor(tabs) => shown.extend(tabs.draft.session.clone()),
+                _ => {}
+            }
+        }
+        for session in shown {
+            let held = self.debugs.entry(session.clone()).or_default();
+            if !std::mem::replace(&mut held.looked, true) {
+                self.ask_debug(outbound, &session, DebugAsk::Look);
+            }
+        }
+    }
+
+    pub(super) fn debug_answered(&mut self, session: &SessionId, reply: &Value) {
+        self.dirty = true;
+        if let Some(error) = reply.get("error") {
+            let why = error.get("message").and_then(Value::as_str);
+            let why = why.unwrap_or("the debugger did not answer").to_owned();
+            if error.get("code").and_then(Value::as_i64) == Some(-32601) {
+                let fix = &self.update_daemon;
+                let why = format!("this Yi is too old to debug · run `{fix}`, then start it again");
+                self.debugs.entry(session.clone()).or_default().refused = Some(why);
+                return;
+            }
+            return self.note(&why);
+        }
+        let result = reply.get("result").cloned().unwrap_or_default();
+        match serde_json::from_value::<AcpDebugChanged>(result) {
+            Ok(changed) => self.debug_changed(session, changed),
+            Err(error) => self.note(&format!("{DEBUG_METHOD}: {error}")),
+        }
+    }
+
+    pub(super) fn debug_changed(&mut self, session: &SessionId, changed: AcpDebugChanged) {
+        let held = self.debugs.entry(session.clone()).or_default();
+        held.view.take(changed);
+        self.dirty = true;
+        self.show_stop(session);
+    }
+
+    /// A program that stopped while its debugger has the keys moves the editor panel that is
+    /// already open to the line; with none open, enter on the frame opens one.
+    fn show_stop(&mut self, session: &SessionId) {
+        let state = self.debugs.get(session).map(|held| &held.view.state);
+        let paused = state.filter(|state| state.status == DebugStatus::Paused);
+        let frame = paused.and_then(|state| state.frames.get(state.frame));
+        let place = frame.and_then(|frame| Some((frame.path.clone()?, frame.line)));
+        let Some(pane) = self.debugger_mut().filter(|pane| pane.session == *session) else {
+            return;
+        };
+        if pane.shown == place {
+            return;
+        }
+        pane.shown.clone_from(&place);
+        if let (Some((path, line)), true) = (place, self.has_editor()) {
+            self.show_line(&path, line, true);
+        }
+    }
+
+    /// Opens `path` at `line`; `stay` leaves the keys with the debugger.
+    fn show_line(&mut self, path: &str, line: u64, stay: bool) {
+        if let Some(host) = self.joined() {
+            let said = format!("{path}:{line} is on {host}");
+            return if stay {
+                self.dirty = true
+            } else {
+                self.note(&said)
+            };
+        }
+        let (home, dir) = (self.state.focused_pane_id(), self.session_dir());
+        let zoomed = self.state.tab().is_some_and(|tab| tab.zoomed);
+        if let Err(error) = self.show_file(path, dir, usize::try_from(line).ok(), false) {
+            self.note(&error);
+        }
+        if let (true, Some(home)) = (stay, home) {
+            self.focus_pane(home);
+            if let Some(tab) = self.state.tab_mut() {
+                tab.zoomed = zoomed;
+            }
+        }
+    }
+
+    fn debugger_mut(&mut self) -> Option<&mut Debugger> {
+        match &mut self.state.focused_pane_mut()?.content {
+            PaneContent::Debugger(pane) => Some(pane),
+            _ => None,
+        }
+    }
+
+    /// The chat a debugger opened now belongs to: the focused pane's, the shown file's, or the
+    /// tab's first.
+    fn debug_session(&self) -> Option<SessionId> {
+        let file = match self.state.focused_pane().map(|pane| &pane.content) {
+            Some(PaneContent::Editor(tabs)) => tabs.draft.session.clone(),
+            Some(PaneContent::Debugger(pane)) => Some(pane.session.clone()),
+            _ => None,
+        };
+        let ids = self.state.tab().map(|tab| tab.layout.pane_ids());
+        let near = || {
+            let mut panes = ids
+                .iter()
+                .flatten()
+                .filter_map(|id| self.state.panes.get(id));
+            panes.find_map(|pane| pane.session().cloned())
+        };
+        file.or_else(|| self.state.focused_session()).or_else(near)
+    }
+
+    pub(super) fn toggle_debugger(&mut self, outbound: &Outbound) {
+        if self.debugger_mut().is_some() {
+            return self.apply_action(outbound, Action::ClosePane);
+        }
+        self.open_debugger();
+    }
+
+    /// The tab's debugger pane with the keys, opened beside the focused pane when there is none.
+    fn open_debugger(&mut self) -> bool {
+        let Some(session) = self.debug_session() else {
+            self.note("open a chat first: a program is debugged in its folder");
+            return false;
+        };
+        let found = self.state.tab().and_then(|tab| {
+            let mut ids = tab.layout.pane_ids().into_iter();
+            ids.find(|id| {
+                let content = self.state.panes.get(id).map(|pane| &pane.content);
+                matches!(content, Some(PaneContent::Debugger(pane)) if pane.session == session)
+            })
+        });
+        self.state.focus_panes();
+        self.dirty = true;
+        if let Some(found) = found {
+            self.focus_pane(found);
+            return true;
+        }
+        let home = self.state.focused_pane_id();
+        self.split_share(Direction::Horizontal, 0.5);
+        if self.state.focused_pane_id() == home {
+            return false;
+        }
+        if let Some(pane) = self.state.focused_pane_mut() {
+            pane.content = PaneContent::Debugger(Box::new(Debugger::new(session)));
+            pane.scroll_from_bottom = 0;
+        }
+        true
+    }
+
+    /// `debug` opens the pane, and `debug LINE` runs what the line names in it.
+    pub(super) fn debug_command(&mut self, outbound: &Outbound, query: &str) -> bool {
+        let line = match query.strip_prefix("debug") {
+            Some("") => "",
+            Some(rest) if rest.starts_with(' ') => rest.trim(),
+            _ => return false,
+        };
+        if self.open_debugger() && !line.is_empty() {
+            self.send_field(outbound, Field::Start, line);
+        }
+        true
+    }
+
+    fn send_field(&mut self, outbound: &Outbound, field: Field, typed: &str) {
+        let text = typed.trim().to_owned();
+        let some = (!text.is_empty()).then(|| text.clone());
+        let ask = match field {
+            Field::Start => match started(&text) {
+                Ok(ask) => ask,
+                Err(why) => return self.note(&why),
+            },
+            Field::Eval if text.is_empty() => return,
+            Field::Eval => DebugAsk::Eval { text },
+            Field::Watch(None) if text.is_empty() => return,
+            Field::Watch(Some(n)) if text.is_empty() => DebugAsk::Unwatch { n },
+            Field::Watch(n) => DebugAsk::Watch {
+                expression: text,
+                n,
+            },
+            Field::Condition(mark) => DebugAsk::Break(Breakpoint {
+                condition: some,
+                ..mark
+            }),
+            Field::Print(mark) => DebugAsk::Break(Breakpoint { log: some, ..mark }),
+        };
+        if let Some(session) = self.debugger_mut().map(|pane| pane.session.clone()) {
+            self.ask_debug(outbound, &session, ask);
+        }
+    }
+
+    pub(super) fn debug_paste(&mut self, text: &str) -> bool {
+        let Some((_, typed)) = self.debugger_mut().and_then(|pane| pane.typing.as_mut()) else {
+            return false;
+        };
+        let line = text.replace(['\r', '\n'], " ");
+        typed.extend(line.chars().filter(|c| !c.is_control()));
+        self.dirty = true;
+        true
+    }
+
+    /// A key the debugger pane, or a file being debugged, takes before the console's own.
+    pub(super) fn debug_key(&mut self, outbound: &Outbound, key: &KeyEvent) -> bool {
+        if self.on_editor() {
+            return self.file_key(outbound, key);
+        }
+        let Some(pane) = self.debugger_mut() else {
+            return false;
+        };
+        let chord = KeyModifiers::ALT | KeyModifiers::CONTROL | KeyModifiers::SUPER;
+        if key.modifiers.intersects(chord) {
+            return false;
+        }
+        if let Some((_, typed)) = &mut pane.typing {
+            match key.code {
+                KeyCode::Char(c) => typed.push(c),
+                KeyCode::Backspace => {
+                    typed.pop();
+                }
+                KeyCode::Esc => pane.typing = None,
+                KeyCode::Enter => {
+                    let Some((field, typed)) = pane.typing.take() else {
+                        return true;
+                    };
+                    if field == Field::Eval && !typed.trim().is_empty() {
+                        pane.typing = Some((Field::Eval, String::new()));
+                    }
+                    self.send_field(outbound, field, &typed);
+                }
+                _ => return false,
+            }
+            self.dirty = true;
+            return true;
+        }
+        match (function_key(key), key.code) {
+            (Some(control), _) | (None, KeyCode::Char(control)) => {
+                self.debug_letter(outbound, control);
+            }
+            (_, KeyCode::Up) => pane.step(-1),
+            (_, KeyCode::Down) => pane.step(1),
+            (_, KeyCode::Home) => pane.at = 0,
+            (_, KeyCode::End) => pane.at = usize::MAX,
+            (_, KeyCode::Enter) => self.debug_enter(outbound),
+            (_, KeyCode::Backspace | KeyCode::Delete) => self.debug_letter(outbound, 'd'),
+            _ => return false,
+        }
+        self.dirty = true;
+        true
+    }
+
+    fn debug_letter(&mut self, outbound: &Outbound, key: char) {
+        let Some(pane) = self.debugger_mut() else {
+            return;
+        };
+        let (session, picked) = (pane.session.clone(), pane.picked().cloned());
+        let state = self.debugs.get(&session).map(|held| &held.view.state);
+        let status = state.map_or(&DebugStatus::Idle, |state| &state.status);
+        if let Some(ask) = control(key, status) {
+            return self.ask_debug(outbound, &session, ask);
+        }
+        let field = match (key, picked) {
+            ('c' | 'r', _) if !status.live() => Some((Field::Start, true)),
+            ('g', _) => Some((Field::Start, true)),
+            ('e', _) => Some((Field::Eval, false)),
+            ('w', Some(At::Variable { id, .. })) => {
+                let ask = DebugAsk::Watch {
+                    expression: id,
+                    n: None,
+                };
+                return self.ask_debug(outbound, &session, ask);
+            }
+            ('w', _) => Some((Field::Watch(None), false)),
+            ('i', Some(At::Break(mark))) => Some((Field::Condition(mark), false)),
+            ('l', Some(At::Break(mark))) => Some((Field::Print(mark), false)),
+            (' ', Some(At::Break(mark))) => {
+                let off = !mark.off;
+                let ask = DebugAsk::Break(Breakpoint { off, ..mark });
+                return self.ask_debug(outbound, &session, ask);
+            }
+            ('d', Some(At::Break(mark))) => {
+                let ask = toggled(Some(&mark), &mark.path, mark.line);
+                return self.ask_debug(outbound, &session, ask);
+            }
+            ('d', Some(At::Watch(n, _))) => {
+                return self.ask_debug(outbound, &session, DebugAsk::Unwatch { n });
+            }
+            _ => None,
+        };
+        let Some((field, start)) = field else { return };
+        let launch = state.and_then(|state| state.launch.as_ref());
+        let typed = match (&field, start) {
+            (_, true) => launch.map(|launch| launch.line()),
+            (Field::Condition(mark), _) => mark.condition.clone(),
+            (Field::Print(mark), _) => mark.log.clone(),
+            _ => None,
+        };
+        let shown = self.shown_file().filter(|_| start && typed.is_none());
+        if let Some(pane) = self.debugger_mut() {
+            let typed = typed.or(shown).unwrap_or_default();
+            pane.typing = Some((field, typed));
+        }
+    }
+
+    /// The file an open editor panel shows, to run when nothing ran before.
+    fn shown_file(&self) -> Option<String> {
+        self.state
+            .panes
+            .values()
+            .find_map(|pane| match &pane.content {
+                PaneContent::Editor(tabs) => Some(yi_types::debug::quoted(&tabs.path)),
+                _ => None,
+            })
+    }
+
+    fn debug_enter(&mut self, outbound: &Outbound) {
+        let Some(pane) = self.debugger_mut() else {
+            return;
+        };
+        let session = pane.session.clone();
+        let ask = match pane.picked().cloned() {
+            Some(At::Thread(id)) => DebugAsk::Thread { id },
+            Some(At::MoreFrames) => DebugAsk::Frames,
+            Some(At::Variable { open: None, .. }) => return,
+            Some(At::Variable {
+                id,
+                open: Some(true),
+            }) => DebugAsk::Fold { id },
+            Some(At::Variable { id, .. } | At::MoreVariables(id)) => DebugAsk::Expand { id },
+            Some(At::Watch(n, expression)) => {
+                pane.typing = Some((Field::Watch(Some(n)), expression));
+                return;
+            }
+            Some(At::Break(mark)) => return self.show_line(&mark.path, mark.line, false),
+            Some(At::Frame(n)) => {
+                let state = self.debugs.get(&session).map(|held| &held.view.state);
+                let frame = state.and_then(|state| state.frames.get(n).cloned());
+                self.ask_debug(outbound, &session, DebugAsk::Frame { n });
+                if let Some((path, line)) = frame.and_then(|frame| Some((frame.path?, frame.line)))
+                {
+                    self.show_line(&path, line, false);
+                }
+                return;
+            }
+            None => return,
+        };
+        self.ask_debug(outbound, &session, ask);
+    }
+
+    pub(super) fn debug_press(&mut self, outbound: &Outbound, pane: PaneId, press: Press) {
+        self.focus_pane(pane);
+        self.dirty = true;
+        match press {
+            Press::Key(key) => self.debug_letter(outbound, key),
+            Press::Row(at) => {
+                let Some(pane) = self.debugger_mut() else {
+                    return;
+                };
+                if std::mem::replace(&mut pane.at, at) == at {
+                    self.debug_enter(outbound);
+                }
+            }
+        }
+    }
+
+    /// F9 on a file's line sets or takes off its breakpoint; the other function keys move the
+    /// program of the file's own chat.
+    fn file_key(&mut self, outbound: &Outbound, key: &KeyEvent) -> bool {
+        let KeyCode::F(pressed) = key.code else {
+            return false;
+        };
+        let Some(editor) = self.editor_mut() else {
+            return false;
+        };
+        let (row, session) = (editor.text.cursor().0, editor.draft.session.clone());
+        if pressed == 9 {
+            self.toggle_mark(outbound, row);
+            return true;
+        }
+        let (Some(control_key), Some(session)) = (function_key(key), session) else {
+            return false;
+        };
+        let state = self.debugs.get(&session).map(|held| &held.view.state);
+        let status = state.map_or(&DebugStatus::Idle, |state| &state.status);
+        match control(control_key, status) {
+            Some(ask) => self.ask_debug(outbound, &session, ask),
+            None if control_key == 'c' && !status.live() => {
+                if self.open_debugger() {
+                    self.debug_letter(outbound, 'g');
+                }
+            }
+            None => {}
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// The breakpoint on the focused file's `row`, counted from 0, is set or taken off.
+    fn toggle_mark(&mut self, outbound: &Outbound, row: usize) {
+        let Some(editor) = self.editor_mut() else {
+            return;
+        };
+        let (path, session) = (editor.real.clone(), editor.draft.session.clone());
+        let Some(session) = session else {
+            return self.note("start a chat in this file's folder to debug it");
+        };
+        let line = u64::try_from(row).unwrap_or(u64::MAX).saturating_add(1);
+        let held = self.debugs.get(&session);
+        let mark = held.and_then(|held| held.view.breakpoint(&path, line));
+        let ask = toggled(mark, &path, line);
+        self.ask_debug(outbound, &session, ask);
+    }
+
+    /// Whether a press landed on a file's line numbers, which is where its breakpoints are.
+    pub(super) fn gutter_press(
+        &mut self,
+        outbound: &Outbound,
+        pane: PaneId,
+        (x, y): (u16, u16),
+    ) -> bool {
+        let Some(tabs) = self.tabs_of(pane) else {
+            return false;
+        };
+        let wide = u16::try_from(tabs.gutter()).unwrap_or(u16::MAX);
+        let room = tabs.room;
+        let inside = (room.x..room.x.saturating_add(wide)).contains(&x)
+            && (room.y..room.bottom()).contains(&y)
+            && tabs.draft.compare.is_none();
+        let row = usize::from(y.saturating_sub(room.y)).saturating_add(tabs.scroll_top);
+        if !inside || row >= tabs.text.lines().len() {
+            return false;
+        }
+        self.toggle_mark(outbound, row);
+        self.dirty = true;
+        true
+    }
+
+    fn has_editor(&self) -> bool {
+        let ids = self.state.tab().map(|tab| tab.layout.pane_ids());
+        let mut panes = ids
+            .iter()
+            .flatten()
+            .filter_map(|id| self.state.panes.get(id));
+        panes.any(|pane| matches!(pane.content, PaneContent::Editor(_)))
+    }
+}
+
+/// What the debugger says about a file's lines, beside their numbers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FileMarks {
+    pub breakpoints: Vec<Breakpoint>,
+    /// Where the paused program stands, when it is in this file.
+    pub stopped: Option<u64>,
+}
+
+impl FileMarks {
+    pub(crate) fn of(held: Option<&Held>, editor: &Editor) -> Self {
+        let Some(state) = held.map(|held| &held.view.state) else {
+            return Self::default();
+        };
+        let marks = state.breakpoints.iter();
+        let frame = (state.frames.get(state.frame))
+            .filter(|_| state.status == DebugStatus::Paused)
+            .filter(|frame| frame.path.as_ref() == Some(&editor.real));
+        Self {
+            breakpoints: marks.filter(|m| m.path == editor.real).cloned().collect(),
+            stopped: frame.map(|frame| frame.line),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn drawn(app: &mut App) -> Result<String, Box<dyn std::error::Error>> {
+        let held = app.debugs.get(&SessionId("s-1".to_owned()));
+        let area = ratatui::layout::Rect::new(0, 0, 60, 20);
+        let id = app.state.focused_pane_id().ok_or("a pane")?;
+        let pane = app.state.panes.get_mut(&id).ok_or("a pane")?;
+        let PaneContent::Debugger(pane) = &mut pane.content else {
+            return Err("not a debugger".into());
+        };
+        let (_, lines) = pane.view(held, area, &app.theme);
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        Ok(lines.join("\n"))
+    }
+
+    /// Dies with a server older than this console leaving the pane blank, or the console sending
+    /// it asks it cannot answer, or going on refusing once a newer one takes its place.
+    #[test]
+    fn an_older_server_is_named_and_a_newer_one_is_used() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        let session = SessionId("s-1".to_owned());
+        if let Some(pane) = app.state.focused_pane_mut() {
+            pane.content = PaneContent::Debugger(Box::new(Debugger::new(session.clone())));
+        }
+        let refusal = json!({"error": {"code": -32601, "message": "_yi/debug: unknown method"}});
+        app.debug_answered(&session, &refusal);
+        let words = "this Yi is too old to debug · run `yi update`, then start it";
+        assert!(drawn(&mut app)?.contains(words), "{}", drawn(&mut app)?);
+        app.look_debug(None);
+        app.debug_answered(&session, &json!({"result": {}}));
+        assert!(drawn(&mut app)?.contains("nothing runs yet"));
+        Ok(())
+    }
+}

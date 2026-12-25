@@ -39,4 +39,5 @@ pub enum RequestKind {
     Draft(u64),
     /// A session's tests, and the number its answer is read by.
     Tests(SessionId, u64),
+    Debug(SessionId),
 }

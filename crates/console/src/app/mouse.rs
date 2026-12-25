@@ -356,6 +356,10 @@ impl App {
                 return self.press_chip(pane, cell, ordinal);
             }
             Some((_, crate::render::Hit::Cut(pane))) => return self.show_every_row(pane),
+            Some((_, crate::render::Hit::Debug(pane, press))) => {
+                self.pending_close = None;
+                return self.debug_press(outbound, pane, press);
+            }
             Some((_, crate::render::Hit::Assist(pane, index))) => {
                 self.pending_close = None;
                 self.press_assist(pane, index);
@@ -412,7 +416,9 @@ impl App {
                 .get(&pane_id)
                 .map_or(0, |pane| pane.scroll_from_bottom);
             self.selection = Some(crate::select::Drag::new(pane_id, x, y, scroll));
-            if let Some((row, col)) = self.editor_cell(pane_id, x, y) {
+            if self.gutter_press(outbound, pane_id, (x, y)) {
+                self.selection = None;
+            } else if let Some((row, col)) = self.editor_cell(pane_id, x, y) {
                 self.selection = None;
                 if let Some(editor) = self.editor_mut() {
                     editor.click(row, col);

@@ -30,6 +30,10 @@ impl App {
             self.tests_answered(session, *ask, reply);
             return true;
         }
+        if let RequestKind::Debug(session) = kind {
+            self.debug_answered(session, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;

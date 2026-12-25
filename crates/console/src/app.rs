@@ -70,6 +70,7 @@ pub struct App {
     pub(crate) update_daemon: String,
     drafts: draft::Drafts,
     pub(crate) tests: testing::Tests,
+    pub(crate) debugs: std::collections::BTreeMap<SessionId, crate::debugger::Held>,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
@@ -141,6 +142,7 @@ impl App {
             update_daemon: "yi update".to_owned(),
             drafts: draft::Drafts::default(),
             tests: testing::Tests::default(),
+            debugs: Default::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
@@ -266,6 +268,7 @@ impl App {
         self.tick_notes(now);
         self.pump_drafts(outbound, now);
         self.pump_tests(outbound, now);
+        self.pump_debug(outbound);
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -488,7 +491,8 @@ impl App {
             | RequestKind::Watch(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
-            | RequestKind::Tests(..) => {}
+            | RequestKind::Tests(..)
+            | RequestKind::Debug(_) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -746,6 +750,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Tests => self.open_tests(),
+            Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
@@ -835,20 +840,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) || self.editor_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
+            CtEvent::Paste(text) => self.paste(text),
             _ => {}
         }
     }
@@ -877,6 +869,9 @@ impl App {
             return;
         }
         if self.state.zone == Zone::Panes && (self.browser_key(&key) || self.terminal_key(&key)) {
+            return;
+        }
+        if self.state.zone == Zone::Panes && self.debug_key(outbound, &key) {
             return;
         }
         let on_chat = self.state.zone == Zone::Panes && self.on_chat();
@@ -966,6 +961,7 @@ mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+mod debug;
 mod diffs;
 mod draft;
 mod editor;
@@ -992,6 +988,7 @@ mod terminal;
 mod testing;
 mod watch;
 
+pub use debug::FileMarks;
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
 pub(crate) use remote::settings_title;

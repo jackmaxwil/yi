@@ -3,8 +3,9 @@
 
 Usage: run.py [NAME ...] (default: every tests/journeys/daily/fixtures/*.json). Each journey runs in
 target/journey/daily-<name>/ with its own HOME, socket and git project, on the offline
-faux/faux-1 model. A journey is `seed` (threads made over the wire before the app starts),
-`project` (files put in it and in its first commit, one that begins `#!` as a program), `worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
+faux/faux-1 model. A journey is `project` (files the project begins with, `{ROOT}` in one standing
+for the desktop folder; one that begins with #! may be run), `seed` (threads made over the wire before the app starts),
+`worker` (true swaps the project's worker for faux-worker.sh beside this file, whose turns ask to
 run a command), and `runs`: one app launch each, with Rune `--script` `steps` and an `expect`
 of `keys`, `texts` (whole element texts) and `contains` (a piece of some element's text) the
 final tree must hold, `files` the project must hold, and `holds`, a file's whole text. Every prompt after the seed is typed
@@ -107,17 +108,17 @@ def idle(frame):
     return update.get("sessionUpdate") == "state_update" and update.get("state") == "idle"
 
 
-def project(work, files):
+def project(work, files={}):
     folder = work / "project"
     folder.mkdir()
-    for name, text in files.items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(text)
-        (folder / name).chmod(0o755 if text.startswith("#!") else 0o644)
     git = ["git", "-C", str(folder)]
     subprocess.run(git + ["init", "-q", "-b", "main"], check=True)
     (folder / "README").write_text("seed\n")
-    subprocess.run(git + ["add", "-A"], check=True)
+    for path, text in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text.replace("{ROOT}", str(ROOT)))
+        (folder / path).chmod(0o755 if text.startswith("#!") else 0o644)
+    subprocess.run(git + ["add", "README", *files], check=True)
     subprocess.run(git + ["-c", "user.name=journey", "-c", "user.email=journey@example.invalid",
                           "commit", "-qm", "Seed"], check=True)
     return folder

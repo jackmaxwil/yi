@@ -38,6 +38,7 @@ pub enum Action {
     OpenEditor,
     OpenBrowser,
     Tests,
+    OpenDebugger,
     Find,
     Save,
     Undo,
@@ -113,6 +114,7 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('g') => Some(Action::ToggleDiff),
         KeyCode::Char('y') => Some(Action::OpenTerminal),
         KeyCode::Char('w') => Some(Action::OpenBrowser),
+        KeyCode::Char('d') => Some(Action::OpenDebugger),
         KeyCode::Char('e') => Some(Action::OpenEditor),
         KeyCode::Char('?') => Some(Action::Keys),
         KeyCode::Char('c') => Some(Action::Menu),
@@ -242,7 +244,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 31] = [
+pub const CHORDS: [Chord; 33] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -317,6 +319,20 @@ pub const CHORDS: [Chord; 31] = [
     ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
     chord("tests, run and read", "⌥⇧T", "⌥⇧T", "", Some(Action::Tests)),
+    chord(
+        "debugger pane: debug a file or program",
+        "⌥d",
+        "⌥d",
+        "",
+        Some(Action::OpenDebugger),
+    ),
+    chord(
+        "debug: continue, over, into, out · breakpoint in a file",
+        "F5 F10 F11 ⇧F11 · F9",
+        "F5 F10 F11 ⇧F11 · F9",
+        "",
+        None,
+    ),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
     chord(
         "pin or unpin the session",

@@ -23,6 +23,7 @@ fn root(win: &Win, _: &mut Cx<Win>) -> El {
         typed: |_, _, _| {},
         keys: |_, _, _, _| false,
         test: |_, _, _| {},
+        gutter: |_, _, _| {},
     };
     editor(tokens, "e", FIELD, edit, Lang::RUST, Over::default(), hears)
 }

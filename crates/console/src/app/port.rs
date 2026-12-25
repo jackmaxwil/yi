@@ -227,6 +227,7 @@ pub struct Config {
 pub enum Decoded {
     Draft(yi_types::draft::AcpDraftChanged),
     Tests(Box<yi_types::testing::AcpTestsChanged>),
+    Debug(Box<yi_types::debug::AcpDebugChanged>),
     Event {
         seq: EventSeq,
         child: Option<String>,
@@ -415,6 +416,11 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
                 .map(|notice| Decoded::Tests(Box::new(notice)))
                 .map_err(|_| Malformed)
         }
+        yi_types::debug::DEBUG_CHANGED => {
+            serde_json::from_value(Value::Object(fields.into_iter().collect()))
+                .map(|changed| Decoded::Debug(Box::new(changed)))
+                .map_err(|_| Malformed)
+        }
         "_yi/subagent_update" => {
             serde_json::from_value::<ChildUpdate>(Value::Object(fields.into_iter().collect()))
                 .map(|child| Decoded::Child(Box::new(child)))
@@ -442,6 +448,7 @@ pub fn writes_transcript(update: &acp::SessionUpdate) -> bool {
                 | "_yi/worker_replaced"
                 | yi_types::draft::DRAFT_CHANGED
                 | yi_types::testing::TESTS_CHANGED
+                | yi_types::debug::DEBUG_CHANGED
         ),
         _ => true,
     }
