@@ -136,7 +136,9 @@ impl Step {
         Self(parts.collect())
     }
 
-    fn len(&self) -> usize {
+    /// The words it takes out and puts in, in bytes.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
         self.0.iter().fold(0, |len, swap| {
             len.saturating_add(swap.here.len())
                 .saturating_add(swap.there.len())
@@ -233,11 +235,11 @@ pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
     let mut less = 0_usize;
     for step in std::mem::take(steps) {
         let mut step = step.parted();
-        let len = step.len();
+        let bytes = step.bytes();
         for out in &mut outs {
             (step, *out) = step.past(out.clone());
         }
-        less = less.saturating_add(usize::from(step.len() < len));
+        less = less.saturating_add(usize::from(step.bytes() < bytes));
         steps.extend(Some(step).filter(|step| !step.0.is_empty()));
     }
     less

@@ -2,7 +2,7 @@
 //! edit is read out of it as it is typed and held here, where a change made elsewhere can move it.
 
 use tui_textarea::{CursorMove, TextArea};
-use yi_types::draft::Splice;
+use yi_types::draft::{MAX_DRAFT, Splice};
 use yi_types::steps::{Step, Swap, carry};
 
 pub(crate) fn area(text: &str) -> TextArea<'static> {
@@ -60,6 +60,8 @@ fn part(lines: &[String], at: usize, len: usize) -> String {
 
 /// Edits one text takes back.
 const MOST: usize = 1_000;
+/// Bytes of words all of them hold: four pastes over a whole file of the largest size edited.
+const BYTES: usize = 8 * MAX_DRAFT;
 /// The area's own history holds only what [`Steps::read`] has yet to take over.
 const UNREAD: usize = 50;
 
@@ -103,9 +105,20 @@ impl Steps {
         made.reverse();
         self.back
             .extend(made.into_iter().map(|swap| Step(vec![swap])));
-        let over = self.back.len().saturating_sub(MOST);
-        self.back.drain(..over);
+        self.trim();
+    }
+
+    /// After an edit: nothing is left to redo, and the oldest steps past a limit go.
+    fn trim(&mut self) {
         self.again.clear();
+        let mut bytes = 0_usize;
+        let newest = self.back.iter().rev().take(MOST);
+        let kept = newest.take_while(|step| {
+            bytes = bytes.saturating_add(step.bytes());
+            bytes <= BYTES
+        });
+        let over = self.back.len().saturating_sub(kept.count());
+        self.back.drain(..over);
     }
 
     /// One undo, or one redo; whether there was one.
@@ -142,7 +155,7 @@ impl Steps {
         let was = part(area.lines(), at, cut);
         if was != put {
             self.back.push(Step::one(at, &put, &was));
-            self.again.clear();
+            self.trim();
         }
         set(area, text);
     }
@@ -313,6 +326,39 @@ mod tests {
             let theirs: String = pane.text().chars().filter(|c| !typed_here(c)).collect();
             assert_eq!(pane.all_undone(), theirs, "round {round}");
         }
+    }
+
+    /// Dies with pasted blocks held without end, or with one lost while they still fit.
+    #[test]
+    fn the_steps_kept_are_held_to_a_size_and_the_oldest_go_first() {
+        let block = format!("{}\n", "x".repeat(MAX_DRAFT - 1));
+        for (one_more, kept) in [(false, 8), (true, 8)] {
+            let mut pane = Pane::new("");
+            for _ in 0..8 {
+                pane.paste(&block);
+            }
+            if one_more {
+                pane.key(KeyCode::Char('Q'));
+            }
+            let mut undone = 0;
+            while pane.step(true) {
+                undone += 1;
+            }
+            assert_eq!(undone, kept);
+            let left = if one_more { block.as_str() } else { "" };
+            assert!(pane.text() == left, "one more: {one_more}");
+        }
+        // The file's text taken over one's words is held to it too.
+        let mut pane = Pane::new("");
+        for n in 0..5 {
+            let text = n.to_string().repeat(MAX_DRAFT);
+            pane.1.put(&mut pane.0, &text);
+        }
+        let mut undone = 0;
+        while pane.step(true) {
+            undone += 1;
+        }
+        assert_eq!(undone, 4);
     }
 
     /// Dies with a key or a change made elsewhere holding the window up, however much was typed, or
