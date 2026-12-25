@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use yi_types::dap::{Message, parse};
 use yi_types::debug::{AcpDebugChanged, DebugAsk, DebugRole};
 
@@ -132,14 +132,18 @@ impl Process {
     /// The program that has the number `pid`, and whether this adapter or a child of it started it.
     /// Invariant: a debugger is the parent of what it attached to as well, so that one is older.
     pub(super) fn named(&self, pid: u64) -> Option<Named> {
-        let program = Program::of(pid)?;
+        let program = Program::of(pid);
+        if program.is_none() && !runs(pid) {
+            return None;
+        }
         let number = u32::try_from(pid).ok()?;
         let below = yi_tools::descendants(self.child.id()).unwrap_or_default();
-        let age = seconds(&told("etime=", pid)?)?;
+        let age = told("etime=", pid).and_then(|age| seconds(&age));
+        let new = age.is_some_and(|age| latest(age, yi_session::now_ms()) >= self.began);
         Some(Named {
             program,
             pid,
-            ours: latest(age, yi_session::now_ms()) >= self.began && below.contains(&number),
+            ours: new && below.contains(&number),
         })
     }
 
@@ -243,6 +247,12 @@ fn told(what: &str, pid: u64) -> Option<String> {
     (!said.trim().is_empty()).then_some(said)
 }
 
+/// Whether any program has the number `pid`, asked of the system itself since `ps` may fail.
+fn runs(pid: u64) -> bool {
+    let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
+    pid.is_some_and(|pid| test_kill_process(pid) != Err(rustix::io::Errno::SRCH))
+}
+
 /// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
 pub(super) fn started(pid: u32) -> Option<u64> {
     let now = yi_session::now_ms();
@@ -301,7 +311,8 @@ impl Program {
 
 /// The program an adapter says it runs, which is ended with the session only if it is the adapter's.
 pub(super) struct Named {
-    program: Program,
+    /// None where `ps` did not say, and then it is not known to be the adapter's.
+    program: Option<Program>,
     pid: u64,
     ours: bool,
 }
@@ -310,13 +321,19 @@ impl Named {
     /// Ends the program, or says that it was left running. Incident: replaying a recorded session
     /// ended whichever process had been given the recorded number since.
     pub(super) fn end(&self) -> Option<String> {
-        if self.ours {
-            self.program.end();
+        let (was, pid) = (self.program.as_ref(), self.pid);
+        if let Some(program) = was.filter(|_| self.ours) {
+            program.end();
             return None;
         }
-        let pid = self.pid;
-        (Program::of(pid).as_ref() == Some(&self.program)).then(|| {
-            format!("the debugger named process {pid}, which it did not start: it was left running")
+        let left = match (was, &Program::of(pid)) {
+            (Some(was), Some(now)) => was == now,
+            _ => runs(pid),
+        };
+        left.then(|| {
+            format!(
+                "the debugger named process {pid}, which it is not known to have started: it was left running"
+            )
         })
     }
 }

@@ -1449,6 +1449,37 @@ fn no_line_is_claimed_in_a_file_newer_than_the_program() -> TestResult {
 /// anyone's, and its group with it.
 #[test]
 fn a_process_the_debugger_did_not_start_is_left_running_and_said() -> TestResult {
+    left_running_and_said()
+}
+
+/// Dies with a program nobody ends and nobody hears of, since `ps` could not say whose it is. The
+/// `ps` that fails is on the `PATH` of a process of its own, so no other test meets it.
+#[test]
+fn a_process_ps_says_nothing_of_is_left_running_and_said() -> TestResult {
+    if std::env::var_os("FAILING_PS_TEST").is_some() {
+        assert!(!yi_tools::command("ps").status()?.success());
+        return left_running_and_said();
+    }
+    let dir = Scratch::new("yi-debug-ps")?;
+    script(&dir.join("ps"), "exit 1")?;
+    let path = std::env::var_os("PATH").ok_or("no PATH")?;
+    let first = std::iter::once(dir.to_path_buf());
+    let path = std::env::join_paths(first.chain(std::env::split_paths(&path)))?;
+    let name = "debug::a_process_ps_says_nothing_of_is_left_running_and_said";
+    let again = yi_tools::command(std::env::current_exe()?)
+        .args(["--exact", name, "--nocapture"])
+        .env("PATH", path)
+        .env("FAILING_PS_TEST", "1")
+        .output()?;
+    let said = [again.stdout, again.stderr].map(|out| String::from_utf8_lossy(&out).into_owned());
+    assert!(
+        again.status.success() && said[0].contains("1 passed"),
+        "{said:?}"
+    );
+    Ok(())
+}
+
+fn left_running_and_said() -> TestResult {
     let mut theirs = yi_tools::command("sleep");
     let mut theirs = theirs.arg("600").process_group(0).spawn()?;
     let pid = theirs.id().to_string();
@@ -1465,8 +1496,9 @@ fn a_process_the_debugger_did_not_start_is_left_running_and_said() -> TestResult
     theirs.kill()?;
     theirs.wait()?;
     assert!(left, "somebody else's process was ended");
-    let words =
-        format!("the debugger named process {pid}, which it did not start: it was left running");
+    let words = format!(
+        "the debugger named process {pid}, which it is not known to have started: it was left running"
+    );
     let view = view?;
     assert!(said(&view, &words), "{view:?}");
     Ok(())
