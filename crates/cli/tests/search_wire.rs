@@ -248,6 +248,39 @@ fn looking_through_a_search_leaves_open_files_watched() -> TestResult {
     Ok(())
 }
 
+/// Dies with a worker swapped under a replace, which leaves files changed, the app that asked
+/// never told, and no undo.
+#[test]
+fn a_worker_is_not_swapped_under_a_replace() -> TestResult {
+    let dir = Scratch::new("yi-search-swap")?;
+    let home = dir.home()?;
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("a.rs"), "LIMIT\n")?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let mut app = Served::join(&socket, &root)?;
+    // The replace waits for the lock this test holds, so it is running when the swap is asked.
+    let lock = std::fs::File::create(home.join(".yi/drafts.lock"))?;
+    lock.lock()?;
+    let edit = json!({"id": "1", "at": 0, "cut": 5, "put": "é"});
+    let file = json!({"path": "a.rs", "hash": hash(b"LIMIT\n"), "edits": [edit]});
+    let edits = json!({"sessionId": app.session, "do": "apply", "files": [file]});
+    app.client.send("edits", "_yi/edits", edits)?;
+    let binary = crate::yi_bin::yi_command(&home);
+    let swap = json!({"cwd": root, "binary": Path::new(binary.get_program())});
+    let refused = app.client.request("swap", "_yi/worker_replace", swap)?;
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    let running = "a replace or an undo over several files is running";
+    assert!(why.contains(running), "{refused}");
+    drop(lock);
+    let made = app.client.read_until(|frame| frame["id"] == "edits")?;
+    let made = made.last().ok_or("no answer")?;
+    assert_eq!(made["result"]["files"][0]["state"], "made", "{made}");
+    assert_eq!(std::fs::read_to_string(root.join("a.rs"))?, "é\n");
+    Ok(())
+}
+
 /// Dies with the terminal's pane replacing a line that was dropped, sending the replace twice,
 /// losing its undo, or leaving the chat without the lines added to it.
 #[test]

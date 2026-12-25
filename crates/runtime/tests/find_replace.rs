@@ -8,8 +8,8 @@ use yi_runtime::find::search;
 use yi_types::draft::{DraftAsk, MAX_DRAFT, hash};
 use yi_types::edits::{Edit, EditState, EditsAsk, EditsParams, EditsResult, FileEdits};
 use yi_types::search::{
-    Count, Finder, PATTERN_LINE, Query, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT, SEARCH_TOTAL,
-    SearchAfter, SearchResult, Tick,
+    Count, Finder, PATTERN_LINE, Query, SEARCH_BYTES, SEARCH_LINE, SEARCH_PAGE, SEARCH_PUT,
+    SEARCH_TOTAL, SearchAfter, SearchResult, Tick,
 };
 
 use crate::scratch::Scratch;
@@ -648,6 +648,115 @@ fn a_replacement_past_its_limit_is_refused_by_name() -> TestResult {
             "The replacement is 1001 bytes, and a search takes one of 1000 (SEARCH_PUT). Shorten it."
         )
     );
+    Ok(())
+}
+
+/// Dies with `$0` typed nine times over long lines sent as one answer of tens of megabytes, which
+/// drops the terminal's connection, or with the list cut and not said.
+#[test]
+fn a_list_ends_where_what_it_becomes_passes_the_limit() -> TestResult {
+    let line = format!("{}\n", "é".repeat(500));
+    let lines = 512;
+    // What a line is and becomes: 1,000 bytes, nine times those, and 240 more.
+    assert_eq!(lines * 10_240, SEARCH_BYTES);
+    let put = format!("{}{}", "$0".repeat(9), "x".repeat(240));
+    let grown = |query: &str| Query {
+        regex: true,
+        ..replacing(query, &put)
+    };
+    for (first, second, capped) in [
+        (lines, 0, false),
+        (lines + 1, 0, true),
+        (200, lines - 200, false),
+        (200, lines - 199, true),
+    ] {
+        let (first, second) = (line.repeat(first), line.repeat(second));
+        let desk = Desk::new(&[("a.txt", first.as_bytes()), ("b.txt", second.as_bytes())])?;
+        let mut app = App::searched(&desk, Query::default());
+        app.finder.want(grown("é+"));
+        while let Some((ask, params)) = app.finder.ask("s") {
+            let page = desk.page(&params.query, params.after)?;
+            let bytes = serde_json::to_vec(&page)?.len();
+            assert!(bytes < 2 * SEARCH_BYTES, "an answer of {bytes} bytes");
+            app.finder.answered(ask, Ok(page));
+        }
+        assert_eq!(app.finder.found().matches, lines);
+        let row = "[… the first 512 matches are listed, and there are more: matches and what they become are listed up to 5 MiB (SEARCH_BYTES 5242880 bytes); shorten the replacement, or replace these and search again]";
+        let rows: &[&str] = if capped { &[row] } else { &[] };
+        assert_eq!(app.finder.cut(), rows);
+    }
+    let desk = Desk::new(&[("a.txt", line.repeat(lines + 1).as_bytes())])?;
+    let plain = Query {
+        regex: true,
+        ..words("é+")
+    };
+    let app = App::searched(&desk, plain);
+    assert_eq!(app.finder.found().matches, lines + 1, "nothing is replaced");
+    Ok(())
+}
+
+/// Dies with every file of a batch held for a page its first ones fill, or with a match lost or
+/// shown twice where the reading ended early.
+#[test]
+fn a_full_page_reads_no_more_files() -> TestResult {
+    let text = "é LIMIT\n".repeat(SEARCH_PAGE);
+    let desk = Desk::new(&[])?;
+    for at in 0..200 {
+        desk.put(&format!("{at:03}.txt"), text.as_bytes())?;
+    }
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let stop = || {
+        looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    };
+    search(&desk.home, &desk.root, &words("LIMIT"), None, &stop)?;
+    let looks = looks.into_inner();
+    assert!(looks < 20 * SEARCH_PAGE, "{looks} lines read for one page");
+    let app = App::searched(&desk, words("LIMIT"));
+    let listed = SEARCH_TOTAL / SEARCH_PAGE;
+    assert_eq!(app.finder.found(), count(SEARCH_TOTAL, listed));
+    let lines = app
+        .lines()
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(lines.len(), SEARCH_TOTAL);
+    Ok(())
+}
+
+/// Dies with a page in a folder that is slow to walk reading for less time than it walked.
+#[test]
+fn a_page_reads_for_as_long_as_it_walked() -> TestResult {
+    let desk = Desk::new(&[])?;
+    for at in 0..600 {
+        desk.put(&format!("{at:04}.txt"), b"none\n")?;
+    }
+    // Every look sleeps: 600 one after another in the walk, then under 300 for each reader.
+    let stop = || {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        false
+    };
+    let page = search(&desk.home, &desk.root, &words("LIMIT"), None, &stop)?;
+    assert_eq!(page.next, None, "both batches fit the time the walk took");
+    Ok(())
+}
+
+/// Dies with an undo that a file it cannot write blocks on every press.
+#[test]
+fn an_undo_goes_past_a_file_that_takes_no_edit() -> TestResult {
+    let files = ["a.txt", "b.txt", "c.txt"].map(|name| (name, b"LIMIT\n".as_slice()));
+    let desk = Desk::new(&files)?;
+    let mut app = App::searched(&desk, replacing("LIMIT", "é"));
+    app.replace(&desk)?;
+    desk.put("b.txt", b"\xe9\n")?;
+    app.undo(&desk)?;
+    assert_eq!(
+        app.said(),
+        "Nothing was put back: b.txt stays as it is (this file is not UTF-8 text, so it is shown and not edited). Undo again puts back the others."
+    );
+    app.undo(&desk)?;
+    assert_eq!(app.said(), "Put back 2 in 2 files");
+    assert_eq!(desk.file("a.txt")? + &desk.file("c.txt")?, "LIMIT\nLIMIT\n");
+    assert!(!app.finder.can_undo());
     Ok(())
 }
 

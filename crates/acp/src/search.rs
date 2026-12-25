@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -35,6 +35,13 @@ fn end(app: &str, stop: &Arc<AtomicBool>) {
     if let Some(running) = running().as_mut() {
         running.retain(|held, flag| held != app || !Arc::ptr_eq(flag, stop));
     }
+}
+
+/// Changes being made. A worker replaced under one leaves nobody to say what it did.
+static CHANGING: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn changing() -> bool {
+    CHANGING.load(Ordering::Relaxed) > 0
 }
 
 type Refused = (i64, String);
@@ -101,6 +108,7 @@ impl AcpState {
             Err(error) => return Some(Err((INVALID_PARAMS, error.to_string()))),
         };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
+        CHANGING.fetch_add(1, Ordering::Relaxed);
         tokio::spawn(async move {
             let done = tokio::task::spawn_blocking(move || {
                 yi_runtime::draft::edits::answer(&home, &root, &asked.files, &asked.ask)
@@ -112,6 +120,7 @@ impl AcpState {
             };
             let answer = answer.map(|result| serde_json::to_value(result).unwrap_or(Value::Null));
             crate::respond(&sink, request, answer);
+            CHANGING.fetch_sub(1, Ordering::Relaxed);
         });
         None
     }

@@ -217,7 +217,6 @@ impl Slot {
             return Ok(Written::Moved);
         }
         yi_tools::overwrite(&file, &self.file, &bytes).map_err(failed)?;
-        file.sync_all().map_err(failed)?;
         Ok(saved)
     }
 }
@@ -266,13 +265,23 @@ fn standing(path: String, draft: Option<&StoredDraft>, found: &Found, whole: boo
 /// Answers one `_yi/draft` ask about `path` under `root`.
 pub fn answer(home: &Path, root: &Path, path: &str, ask: DraftAsk) -> Result<DraftResult, String> {
     // ponytail: one lock for every draft on this machine; a lock a file if saves ever queue.
-    let _lock = yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
-        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    let lock = || {
+        yi_session::lock_file(&drafts_dir(home).with_extension("lock"))
+            .map_err(|error| format!("the drafts are not reachable: {error}"))
+    };
+    let reads = matches!(ask, DraftAsk::Open | DraftAsk::Peek);
+    let mut _lock = (!reads).then(lock).transpose()?;
     let (file, path) = placed(root, path)?;
     let at = draft_file(home, &file);
     let slot = Slot { at, file };
     let gate = ReadGate::new(&CatastrophicContext::detect(root));
-    let (draft, found) = (slot.load()?, look(&gate, &slot.file)?);
+    let stand = || Ok::<_, String>((slot.load()?, look(&gate, &slot.file)?));
+    let (mut draft, mut found) = stand()?;
+    // A save writes the file and then drops its draft: between the two they look like a clash.
+    if reads && (draft.as_ref()).is_some_and(|draft| draft.base != found.hash()) {
+        _lock = Some(lock()?);
+        (draft, found) = stand()?;
+    }
     let stale = |draft: Option<&StoredDraft>, path: String| DraftResult {
         stale: true,
         ..standing(path, draft, &found, true)
