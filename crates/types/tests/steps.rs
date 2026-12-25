@@ -121,7 +121,9 @@ fn undo_takes_back_only_what_was_typed_here() -> TestResult {
         let mut hand = Hand::on("one two\r\nthree\r\n");
         hand.types(&[(4, 0, "日本🦀")])?;
         assert_eq!(hand.text, typed);
-        assert_eq!(hand.elsewhere(theirs), 0, "{name}");
+        // Words of the person's that the other side took are gone, and that is said.
+        let part = name.contains("across") || name == "part taken";
+        assert_eq!(hand.elsewhere(theirs), usize::from(part), "{name}");
         assert_eq!(hand.all(true)?, undone, "{name}");
         assert_eq!(hand.all(false)?, theirs, "{name}: and back again");
     }
@@ -142,6 +144,49 @@ fn a_step_whose_place_is_gone_is_dropped_and_counted() -> TestResult {
     // Words of the person's that are gone leave nothing to take back.
     assert_eq!(hand.elsewhere("all new\n"), 1);
     assert_eq!(hand.all(true)?, "all new\n");
+    Ok(())
+}
+
+/// Dies with a change of many places, or a block put over another, holding the lines between that
+/// it left alone: another app's words there would be moved, taken out or put back.
+#[test]
+fn a_change_of_many_lines_is_only_the_words_it_changed() -> TestResult {
+    let before = "use(LIMIT);\r\nb = 2\nc = 3\nLIMIT 日本\nLIMIT\n";
+    let after = before.replace("LIMIT", "CAP");
+    let changed = |theirs: &str, undone: &str, less: usize| -> TestResult {
+        let mut hand = Hand::on(before);
+        hand.types(&[(0, before.len(), &after)])?;
+        assert_eq!(hand.elsewhere(theirs), less, "{theirs:?}");
+        assert!(hand.step(true)?);
+        assert_eq!(hand.text, undone, "{theirs:?}");
+        assert!(hand.step(false)?);
+        assert_eq!(hand.text, theirs, "and again");
+        Ok(())
+    };
+    for (old, new) in [
+        ("b = 2\n", "b = 25\n"),
+        ("c = 3\n", "c = 3\n// 漢\n"),
+        ("c = 3\n", ""),
+    ] {
+        changed(&after.replace(old, new), &before.replace(old, new), 0)?;
+    }
+    // Between two changed lines, and in one: that one is left as they have it, and said.
+    let theirs = after.replace("日本\n", "日本\nnew\n");
+    changed(&theirs, &before.replace("日本\n", "日本\nnew\n"), 0)?;
+    let theirs = after.replace("CAP 日本", "MOST 日本");
+    changed(&theirs, &before.replace("LIMIT 日本", "MOST 日本"), 1)?;
+    // More places than another app's change is told apart in.
+    let many = |word: &str| {
+        (0..600)
+            .map(|n| format!("{word} {n}\nkept {n}\n"))
+            .collect::<String>()
+    };
+    let mut hand = Hand::on(&many("LIMIT"));
+    let (old, new) = (many("LIMIT"), many("CAP"));
+    hand.types(&[(0, old.len(), &new)])?;
+    let theirs = |text: &str| text.replace("kept 300\n", "kept 300\nnew\n");
+    assert_eq!(hand.elsewhere(&theirs(&new)), 0);
+    assert_eq!(hand.all(true)?, theirs(&old));
     Ok(())
 }
 
@@ -193,7 +238,7 @@ fn changes_apart_are_told_apart_up_to_a_limit() -> TestResult {
             .map(|n| format!("line {n}\nkept {n}\n"))
             .collect::<String>()
     };
-    for (places, found) in [(64, 64), (65, 1)] {
+    for (places, found) in [(512, 512), (513, 1)] {
         let old = old(places);
         let new = old.replace("line", "日本");
         let all = Splice::all_between(&old, &new);
@@ -357,7 +402,21 @@ fn every_step_undone_leaves_exactly_the_others_text() -> TestResult {
                             all[*at].gone = true;
                         }
                     }
-                    lost += hand.elsewhere(&text(&all, done));
+                    let held = |hand: &Hand| {
+                        let steps = hand.undo.iter().chain(&hand.redo);
+                        let put_back: usize = steps
+                            .clone()
+                            .flat_map(|step| &step.0)
+                            .map(|swap| swap.there.len())
+                            .sum();
+                        (steps.count(), put_back)
+                    };
+                    let before = held(&hand);
+                    let less = hand.elsewhere(&text(&all, done));
+                    // A step that only takes less out than it did still leaves the right text.
+                    let whole = held(&hand) == before;
+                    assert!(whole || less > 0, "round {round} says nothing");
+                    lost += usize::from(!whole);
                 }
             }
             if lost > 0 {

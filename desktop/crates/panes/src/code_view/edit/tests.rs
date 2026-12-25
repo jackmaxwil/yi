@@ -22,7 +22,7 @@ use yd_ui::win::{Hub, Win};
 use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
 use super::scenes::{opened, shown_file};
-use super::{Editor, FIND, SAVE, carry, follow, text_of};
+use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
 use crate::test_support::{press, tap};
 
 type Check = Result<(), Box<dyn Error>>;
@@ -279,12 +279,72 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     desk.pass(500)?;
     let changed = desk.host.text.replacen("= 7;", "= 1000;", 1);
     desk.other_types(&changed)?;
-    assert!(desk.says("Undo skips some of your edits: the same words were changed elsewhere."));
+    assert!(desk.says("Undo skips some of your edits."));
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), changed);
     desk.pass(9_000)?;
     assert!(!desk.says("Undo skips"));
     assert_ne!(desk.host.text, disk);
+    Ok(())
+}
+
+/// Dies with a Replace All, or the file's text taken, giving another app's line between its places
+/// back or away when undone, on the Mac or on the phone.
+#[test]
+fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
+    for small in [false, true] {
+        let open = || {
+            Desk::open(|hub, host| {
+                if small {
+                    hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+                }
+                host.yi_writes(&mut hub.model, "use(LIMIT);\nb = 2;\nc = 3;\nuse(LIMIT);\n");
+            })
+        };
+        let mut desk = open()?;
+        let before = desk.host.disk.clone();
+        desk.rt
+            .update(|win, tx| _ = carry(win, tx, FIND, &Target::App));
+        desk.pass(200)?;
+        desk.typed("LIMIT");
+        desk.pass(100)?;
+        desk.tap("code-0.find.swap")?;
+        let field = swap_of(SCENE_PANE);
+        desk.rt.state.edits.insert(field, TextEdit::new("CAP"));
+        desk.tap("code-0.find.all")?;
+        desk.pass(500)?;
+        assert_eq!(desk.text(), before.replace("LIMIT", "CAP"));
+        let theirs = |text: &str| text.replace("b = 2;\n", "b = 25;\n// theirs\n");
+        let changed = theirs(&desk.host.text);
+        desk.other_types(&changed)?;
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        assert_eq!(desk.text(), theirs(&before), "Replace All, {small}");
+
+        let mut desk = open()?;
+        if small {
+            desk.tap("code-0.begin")?;
+        } else {
+            desk.press_line(1)?;
+        }
+        for line in ["use(LIMIT);", "c = 3;\nuse(LIMIT);"] {
+            let at = desk.text().find(line).ok_or("no line")? + line.len();
+            let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+            edit.ok_or("no editor")?.set_caret(at);
+            desk.typed("Q");
+        }
+        desk.pass(500)?;
+        let mine = desk.text().to_owned();
+        assert_eq!(mine.matches(";Q\n").count(), 2, "{mine}");
+        let disk = before.replace("LIMIT", "CAP");
+        desk.yi_writes(&disk)?;
+        desk.tap("code-0.take")?;
+        desk.pass(500)?;
+        assert_eq!(desk.text(), disk);
+        desk.other_types(&theirs(&disk))?;
+        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        assert_eq!(desk.text(), theirs(&mine), "Take the file's, {small}");
+        assert!(!desk.says("Undo skips"));
+    }
     Ok(())
 }
 

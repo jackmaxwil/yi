@@ -795,7 +795,7 @@ impl Composer {
     }
 }
 /// `Some(true)` for an undo chord, `Some(false)` for a redo one.
-fn history_key(key: &KeyEvent) -> Option<bool> {
+pub fn history_key(key: &KeyEvent) -> Option<bool> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let cmd = key.modifiers.contains(KeyModifiers::SUPER);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);

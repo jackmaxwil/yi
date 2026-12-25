@@ -1,9 +1,9 @@
-//! The text area's undo steps: it keeps its last fifty to itself, so they are read by walking them
-//! and written by making the same edits again, which copies no text and holds up no key press.
+//! The editor's undo steps. The text area keeps its own to itself, as single cuts and puts, so each
+//! edit is read out of it as it is typed and held here, where a change made elsewhere can move it.
 
 use tui_textarea::{CursorMove, TextArea};
 use yi_types::draft::Splice;
-use yi_types::steps::{Step, carry};
+use yi_types::steps::{Step, Swap, carry};
 
 pub(crate) fn area(text: &str) -> TextArea<'static> {
     let mut area = TextArea::from(text.split('\n'));
@@ -58,89 +58,115 @@ fn part(lines: &[String], at: usize, len: usize) -> String {
     part.unwrap_or_default().to_owned()
 }
 
-/// Every step `area` would take, back or again, the next one first; it is left past the last.
-fn walk(area: &mut TextArea<'_>, back: bool) -> Vec<Step> {
-    let go = |area: &mut TextArea<'_>, back| if back { area.undo() } else { area.redo() };
-    let mut steps = Vec::new();
-    let mut was = len(area.lines());
-    while go(area, back) {
-        let is = len(area.lines());
-        let (gone, grown) = (was.saturating_sub(is), is.saturating_sub(was));
-        // Invariant: a step only puts in or only takes out, and what it puts in ends at the cursor.
-        let at = byte(area.lines(), area.cursor()).saturating_sub(grown);
-        let there = part(area.lines(), at, grown);
-        go(area, !back);
-        let here = part(area.lines(), at, gone);
-        go(area, back);
-        steps.push(Step::one(at, &here, &there));
-        was = is;
-    }
-    steps
+/// Edits one text takes back.
+const MOST: usize = 1_000;
+/// The area's own history holds only what [`Steps::read`] has yet to take over.
+const UNREAD: usize = 50;
+
+/// What undo and redo do next, the nearest last, each leading on from the text as it is.
+#[derive(Default)]
+pub(crate) struct Steps {
+    back: Vec<Step>,
+    again: Vec<Step>,
 }
 
-/// Types `step` into `area`; says how many of the area's own steps it is.
-fn play(area: &mut TextArea<'_>, step: &Step) -> usize {
-    let mut made = 0_usize;
-    for swap in step.0.iter().rev() {
-        let (row, col) = place(area.lines(), swap.at);
+impl Steps {
+    /// Takes over the edit just typed into `area` as one step, though the area made it as two when
+    /// words were put in place of others.
+    pub(crate) fn read(&mut self, area: &mut TextArea<'_>) {
+        let mut made = Vec::new();
+        let mut was = len(area.lines());
+        while area.undo() {
+            let is = len(area.lines());
+            let (gone, grown) = (was.saturating_sub(is), is.saturating_sub(was));
+            // Invariant: an edit only puts in or only takes out, and undone it ends at the cursor.
+            let at = byte(area.lines(), area.cursor()).saturating_sub(grown);
+            let there = part(area.lines(), at, grown);
+            area.redo();
+            let here = part(area.lines(), at, gone);
+            area.undo();
+            made.push(Swap { at, here, there });
+            was = is;
+        }
+        if made.is_empty() {
+            return;
+        }
+        while area.redo() {}
+        area.set_max_histories(UNREAD);
+        made.dedup_by(|cut, put| {
+            let one = cut.at == put.at && cut.here.is_empty() && put.there.is_empty();
+            if one {
+                put.there = std::mem::take(&mut cut.there);
+            }
+            one
+        });
+        made.reverse();
+        self.back
+            .extend(made.into_iter().map(|swap| Step(vec![swap])));
+        let over = self.back.len().saturating_sub(MOST);
+        self.back.drain(..over);
+        self.again.clear();
+    }
+
+    /// One undo, or one redo; whether there was one.
+    pub(crate) fn step(&mut self, area: &mut TextArea<'static>, undo: bool) -> bool {
+        self.read(area);
+        let (from, to) = match undo {
+            true => (&mut self.back, &mut self.again),
+            false => (&mut self.again, &mut self.back),
+        };
+        let text = area.lines().join("\n");
+        let Some((step, text)) = from.pop().and_then(|step| {
+            let text = step.apply(&text)?;
+            Some((step, text))
+        }) else {
+            return false;
+        };
+        set(area, &text);
+        let first = step.0.first();
+        let at = first.map_or(0, |swap| swap.at.saturating_add(swap.there.len()));
+        let (row, col) = place(area.lines(), at);
         area.move_cursor(CursorMove::Jump(
             u16::try_from(row).unwrap_or(u16::MAX),
             u16::try_from(col).unwrap_or(u16::MAX),
         ));
-        for did in [
-            area.delete_str(swap.here.chars().count()),
-            area.insert_str(&swap.there),
-        ] {
-            made = made.saturating_add(usize::from(did));
+        to.push(step.back());
+        true
+    }
+
+    /// Makes `area` hold `text` as one more edit of the person's.
+    pub(crate) fn put(&mut self, area: &mut TextArea<'static>, text: &str) {
+        self.read(area);
+        let now = area.lines().join("\n");
+        let Splice { at, cut, put } = Splice::between(&now, text);
+        let was = part(area.lines(), at, cut);
+        if was != put {
+            self.back.push(Step::one(at, &put, &was));
+            self.again.clear();
         }
+        set(area, text);
     }
-    made
+
+    /// Makes `area` hold `text`, which came from elsewhere, with the steps moved through that
+    /// change. Says how many of them no longer take back all they did.
+    pub(crate) fn take_in(&mut self, area: &mut TextArea<'static>, text: &str) -> usize {
+        self.read(area);
+        let now = area.lines().join("\n");
+        let less = [&mut self.back, &mut self.again].map(|steps| {
+            steps.reverse();
+            let less = carry(steps, &now, text);
+            steps.reverse();
+            less
+        });
+        set(area, text);
+        less.iter().sum()
+    }
 }
 
-/// Makes `area` hold `text` as one more edit, or, where it cannot be made, with no steps.
-pub(crate) fn put(area: &mut TextArea<'static>, text: &str) {
-    let now = area.lines().join("\n");
-    let Splice { at, cut, put } = Splice::between(&now, text);
+fn set(area: &mut TextArea<'static>, text: &str) {
     let yank = area.yank_text();
-    play(area, &Step::one(at, &part(area.lines(), at, cut), &put));
-    if area.lines().join("\n") != text {
-        *area = self::area(text);
-    }
+    *area = self::area(text);
     area.set_yank_text(yank);
-}
-
-/// Makes `area` hold `text`, which came from elsewhere, with its steps moved through that change.
-/// Says how many of them are lost.
-pub(crate) fn take_in(area: &mut TextArea<'static>, text: &str) -> usize {
-    let now = area.lines().join("\n");
-    let mut again = walk(area, false);
-    for _ in &again {
-        area.undo();
-    }
-    let mut back = walk(area, true);
-    let had = back.len().saturating_add(again.len());
-    carry(&mut back, &now, text);
-    carry(&mut again, &now, text);
-    let mut made = self::area(text);
-    for step in &back {
-        play(&mut made, step);
-    }
-    // The way there is no step of the person's.
-    made.set_max_histories(area.max_histories());
-    for step in back.iter().rev() {
-        play(&mut made, &step.back());
-    }
-    let ahead: usize = again.iter().map(|step| play(&mut made, step)).sum();
-    for _ in 0..ahead {
-        made.undo();
-    }
-    // A row or a column the area cannot jump to, or a `\r` it will not take: none are kept.
-    let held = made.lines().join("\n") == text;
-    let yank = area.yank_text();
-    *area = if held { made } else { self::area(text) };
-    area.set_yank_text(yank);
-    let kept = back.len().saturating_add(again.len());
-    had.saturating_sub(if held { kept } else { 0 })
 }
 
 #[cfg(test)]
@@ -150,50 +176,97 @@ mod tests {
 
     use super::*;
 
-    fn text_of(area: &TextArea<'_>) -> String {
-        area.lines().join("\n")
-    }
+    struct Pane(TextArea<'static>, Steps);
 
-    fn keys(area: &mut TextArea<'_>, keys: &[KeyCode]) {
-        for key in keys {
-            edit_key(area, KeyEvent::from(*key));
+    impl Pane {
+        fn new(text: &str) -> Self {
+            Self(area(text), Steps::default())
+        }
+
+        fn text(&self) -> String {
+            self.0.lines().join("\n")
+        }
+
+        fn key(&mut self, key: impl Into<KeyEvent>) {
+            edit_key(&mut self.0, key.into());
+            self.1.read(&mut self.0);
+        }
+
+        fn paste(&mut self, words: &str) {
+            self.0.insert_str(words);
+            self.1.read(&mut self.0);
+        }
+
+        fn at(&mut self, row: usize, col: usize) {
+            self.0.move_cursor(CursorMove::Jump(row as u16, col as u16));
+        }
+
+        fn step(&mut self, undo: bool) -> bool {
+            self.1.step(&mut self.0, undo)
+        }
+
+        fn theirs(&mut self, text: &str) -> usize {
+            self.1.take_in(&mut self.0, text)
+        }
+
+        fn all_undone(&mut self) -> String {
+            while self.step(true) {}
+            self.text()
         }
     }
 
-    fn all_undone(area: &mut TextArea<'_>) -> String {
-        while area.undo() {}
-        text_of(area)
-    }
-
-    /// Dies with a step of any key read wrong, or lost, by a change made elsewhere.
+    /// Dies with a step of any key read wrong, or lost, by a change made elsewhere, or with one
+    /// edit taking more than one press to undo.
     #[test]
     fn every_kind_of_edit_is_taken_back_past_a_change_made_elsewhere() {
-        use KeyCode::{Backspace, Char, Delete, Down, End, Enter, Home, Tab, Up};
+        use KeyCode::{Backspace, Char, Delete, Down, End, Enter, Home, Tab};
         let old = "一 one\r\ntwo\nthree 🦀\n\nend";
-        let mut area = area(old);
-        keys(
-            &mut area,
-            &[End, Char('é'), Enter, Char('🦀'), Tab, Backspace],
-        );
-        keys(&mut area, &[Down, Home, Backspace, Delete, End, Delete]);
-        area.insert_str("pasted\nthree\nlines");
-        edit_key(&mut area, KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
-        area.start_selection();
-        keys(&mut area, &[Up, Up, Char('x')]);
-        area.insert_str("a\r");
-        let all = text_of(&area);
-        area.undo();
-        area.undo();
-        let (typed, yank) = (text_of(&area), area.yank_text());
-        let theirs = format!("new\n{typed}\nlast");
-        assert_eq!(take_in(&mut area, &theirs), 0);
-        assert_eq!((text_of(&area), area.yank_text()), (theirs, yank));
-        assert_eq!(all_undone(&mut area), format!("new\n{old}\nlast"));
-        while area.redo() {}
-        assert_eq!(text_of(&area), format!("new\n{all}\nlast"));
-        area.undo();
-        area.undo();
-        assert_eq!(text_of(&area), format!("new\n{typed}\nlast"));
+        let mut pane = Pane::new(old);
+        let mut texts = vec![pane.text()];
+        let keys = [
+            End,
+            Char('é'),
+            Enter,
+            Char('🦀'),
+            Tab,
+            Backspace,
+            Down,
+            Home,
+            Backspace,
+            Delete,
+            End,
+            Delete,
+        ];
+        for key in keys {
+            pane.key(key);
+            texts.push(pane.text());
+        }
+        pane.paste("pasted\nthree\nlines");
+        texts.push(pane.text());
+        pane.key(KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+        texts.push(pane.text());
+        pane.0.start_selection();
+        pane.0.move_cursor(CursorMove::Up);
+        pane.0.move_cursor(CursorMove::Up);
+        for words in ["x", "a\r"] {
+            pane.paste(words);
+            texts.push(pane.text());
+        }
+        texts.dedup();
+        let all = pane.text();
+        pane.step(true);
+        pane.step(true);
+        let (typed, yank) = (pane.text(), pane.0.yank_text());
+        let wrap = |text: &str| format!("new\n{text}\nlast");
+        assert_eq!(pane.theirs(&wrap(&typed)), 0);
+        assert_eq!((pane.text(), pane.0.yank_text()), (wrap(&typed), yank));
+        while pane.step(false) {}
+        assert_eq!(pane.text(), wrap(&all));
+        for text in texts.iter().rev().skip(1) {
+            assert!(pane.step(true));
+            assert_eq!(pane.text(), wrap(text));
+        }
+        assert!(!pane.step(true));
     }
 
     /// Dies with a letter of another app's moved, taken or left behind by this app's undo, or one
@@ -208,21 +281,21 @@ mod tests {
         };
         let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
         for round in 0..300 {
-            let mut area = area("一 one\r\ntwo\nthree 🦀\n");
+            let mut pane = Pane::new("一 one\r\ntwo\nthree 🦀\n");
             for _ in 0..30 {
-                let now = text_of(&area);
+                let now = pane.text();
                 let at = roll(now.chars().count() + 1);
                 match roll(5) {
                     0 | 1 => {
                         let line_end = now.chars().nth(at.wrapping_sub(1)) == Some('\r');
                         let at: usize = now.chars().take(at).map(char::len_utf8).sum();
                         let at = at.saturating_sub(usize::from(line_end));
-                        let (row, col) = place(area.lines(), at);
-                        area.move_cursor(CursorMove::Jump(row as u16, col as u16));
-                        area.insert_str(["A", "BC", "DEF"][roll(3)]);
+                        let (row, col) = place(pane.0.lines(), at);
+                        pane.at(row, col);
+                        pane.paste(["A", "BC", "DEF"][roll(3)]);
                     }
-                    2 => _ = area.undo(),
-                    3 => _ = area.redo(),
+                    2 => _ = pane.step(true),
+                    3 => _ = pane.step(false),
                     _ => {
                         let mut text: Vec<char> = now.chars().collect();
                         if roll(3) == 0 && text.get(at).is_some_and(|c| !c.is_ascii()) {
@@ -231,45 +304,44 @@ mod tests {
                             text.splice(at..at, others[roll(others.len())].chars());
                         }
                         let text: String = text.into_iter().collect();
-                        take_in(&mut area, &text);
-                        assert_eq!(text_of(&area), text, "round {round}");
+                        pane.theirs(&text);
+                        assert_eq!(pane.text(), text, "round {round}");
                     }
                 }
             }
             let typed_here = |c: &char| matches!(c, 'A'..='F');
-            let theirs: String = text_of(&area).chars().filter(|c| !typed_here(c)).collect();
-            assert_eq!(all_undone(&mut area), theirs, "round {round}");
+            let theirs: String = pane.text().chars().filter(|c| !typed_here(c)).collect();
+            assert_eq!(pane.all_undone(), theirs, "round {round}");
         }
     }
 
-    /// Dies with a change made elsewhere holding a key press up, however much was typed, or with a
-    /// step within the fifty the area keeps lost to it. The time is of the whole change taken in.
+    /// Dies with a key or a change made elsewhere holding the window up, however much was typed, or
+    /// with one of the last thousand steps lost to it.
     #[test]
-    fn a_long_history_moves_within_a_frame_and_keeps_the_last_fifty() {
-        for typed in [50, 51, 5_000] {
-            let old: String = (0..10_000)
-                .map(|n| format!("let line_{n} = {n};\n"))
-                .collect();
-            let mut area = area(&old);
+    fn a_long_history_moves_quickly_and_keeps_the_last_thousand() {
+        let old: String = (0..10_000)
+            .map(|n| format!("let line_{n} = {n};\n"))
+            .collect();
+        for typed in [1_000, 1_001] {
+            let mut pane = Pane::new(&old);
+            let began = std::time::Instant::now();
             for n in 0..typed {
-                area.move_cursor(CursorMove::Jump((n * 7 % 9_000) as u16, 0));
-                area.insert_char('Q');
+                pane.at(n * 7 % 9_000, 0);
+                pane.key(KeyCode::Char('Q'));
             }
+            let a_key = began.elapsed() / typed as u32;
             let mut best = std::time::Duration::MAX;
             for _ in 0..5 {
-                let theirs = format!("// one more\n{}", text_of(&area));
+                let theirs = format!("// one more\n{}", pane.text());
                 let began = std::time::Instant::now();
-                assert_eq!(take_in(&mut area, &theirs), 0);
+                assert_eq!(pane.theirs(&theirs), 0);
                 best = best.min(began.elapsed());
             }
-            let mut undone = 0;
-            while area.undo() {
-                undone += 1;
-            }
-            assert_eq!(undone, 50, "of {typed}");
-            assert_eq!(text_of(&area).matches('Q').count(), typed - 50);
-            eprintln!("{typed} typed: {best:?}");
+            eprintln!("{typed} typed: {best:?}, a key {a_key:?}");
             assert!(best.as_millis() < 400, "{typed} typed: {best:?}");
+            assert!(a_key.as_millis() < 16, "{a_key:?}");
+            let left = pane.all_undone();
+            assert_eq!(left.matches('Q').count(), typed - 1_000);
         }
     }
 }

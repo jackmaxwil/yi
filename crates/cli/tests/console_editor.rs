@@ -602,11 +602,52 @@ fn undo_takes_back_only_what_was_typed_in_this_app() -> TestResult {
     right.play("key down\nkey end\nkey backspace")?;
     right.rest()?;
     left.stir()?;
-    let said = "undo skips some of your edits: the same words were changed elsewhere";
+    let said = "undo skips some of your edits";
     assert_eq!(left.says(), said);
     left.play("cmd-u")?;
     assert_eq!(left.says(), "nothing to undo");
     assert_eq!(left.text()?, right.text()?);
+    Ok(())
+}
+
+/// Dies with the file's text taken, or a block pasted over a selection, moving another app's line
+/// when undone, or taking more than one press.
+#[test]
+fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> TestResult {
+    let start = "use(LIMIT);\nb = 2;\nc = 3;\nuse(LIMIT);\n";
+    let theirs = |text: &str| text.replace("b = 2;\n", "b = 25;\n// 漢\n");
+    for paste in [false, true] {
+        let mut left = Desk::open(start)?;
+        let mut right = Desk::join(Rc::clone(&left.dir), "two.sock")?;
+        right.show(FILE)?;
+        right.rest()?;
+        let after = start.replace("LIMIT", "CAP");
+        let mut before = start.to_owned();
+        if paste {
+            left.play("key shift-down\nkey shift-down\nkey shift-down\nkey shift-down")?;
+            let paste = input_event(&ConsoleStep::Paste(after.clone()));
+            left.app
+                .handle_event(&left.outbound, paste.ok_or("no paste")?);
+        } else {
+            left.play("key end\ntype Q\nkey down\nkey down\nkey down\nkey end\ntype Q")?;
+            left.rest()?;
+            before = left.text()?;
+            assert_eq!(before.matches(";Q\n").count(), 2, "{before}");
+            std::fs::write(left.root().join(FILE), &after)?;
+            left.stir()?;
+            left.pause()?;
+            left.play("type r")?;
+        }
+        left.rest()?;
+        assert_eq!(left.text()?, after);
+        right.stir()?;
+        right.play("key down\nkey end\nkey backspace\ntype 5;\nkey enter\ntype // 漢")?;
+        right.rest()?;
+        left.stir()?;
+        assert_eq!(left.text()?, theirs(&after));
+        left.play("cmd-u")?;
+        assert_eq!(left.text()?, theirs(&before), "pasted: {paste}");
+    }
     Ok(())
 }
 

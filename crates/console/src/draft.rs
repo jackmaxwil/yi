@@ -21,7 +21,7 @@ const RETRY: Duration = Duration::from_secs(2);
 /// long, so an `r` meant as text never throws the text away.
 const SETTLE: Duration = Duration::from_millis(700);
 const OLDER: &str = "this Yi server is older and cannot keep edits; restart it to edit";
-const LOST: &str = "undo skips some of your edits: the same words were changed elsewhere";
+const LOST: &str = "undo skips some of your edits";
 
 /// The two texts of a clash, shown in place of the file.
 #[derive(Default)]
@@ -224,7 +224,13 @@ impl Editor {
         draft.turn = draft.turn.wrapping_add(1);
     }
 
+    /// One undo or redo; whether there was one.
+    pub(crate) fn step_history(&mut self, undo: bool) -> bool {
+        self.steps.step(&mut self.text, undo)
+    }
+
     pub(crate) fn touched(&mut self, row: usize, at: Instant) {
+        self.steps.read(&mut self.text);
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
@@ -402,10 +408,10 @@ impl Editor {
         self.scroll_top = row_after(&all, &now, text, self.scroll_top);
         self.text.cancel_selection();
         let lost = if own {
-            steps::put(&mut self.text, text);
+            self.steps.put(&mut self.text, text);
             0
         } else {
-            steps::take_in(&mut self.text, text)
+            self.steps.take_in(&mut self.text, text)
         };
         let ends = if cursor < to {
             [end, start]
@@ -585,7 +591,7 @@ mod tests {
                 assert_eq!(file.text.lines().join("\n"), theirs);
                 assert_eq!(marked(&file), was, "{new:?}");
             }
-            file.text.undo();
+            file.step_history(true);
             assert!(!file.text.lines().join("\n").contains('Q'));
         }
     }

@@ -175,16 +175,11 @@ pub(super) fn put(edit: &mut TextEdit, text: &str) {
     if edit.text == text {
         return;
     }
-    let Splice { at, cut, put } = Splice::between(&edit.text, text);
-    let end = at.saturating_add(cut);
-    let moved = |byte: usize| match byte {
-        byte if byte >= end => byte.saturating_sub(cut).saturating_add(put.len()),
-        byte => byte.min(at),
-    };
-    let (anchor, focus) = (moved(edit.anchor), moved(edit.focus));
+    let one = Splice::between(&edit.text, text);
+    let (anchor, focus) = (one.moved(edit.anchor), one.moved(edit.focus));
     edit.undo_group(|edit| {
-        edit.set_selection(at, end);
-        edit.insert(&put);
+        edit.set_selection(one.at, one.at.saturating_add(one.cut));
+        edit.insert(&one.put);
     });
     edit.set_selection(anchor, focus);
 }
