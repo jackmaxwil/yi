@@ -24,6 +24,7 @@ fn hash_of(saved: &Saved) -> Option<String> {
         Saved::File { bytes, mode } => {
             Some(hash(&[format!("{mode:o}\0").as_bytes(), bytes].concat()))
         }
+        Saved::Absent => Some(ABSENT.to_owned()),
         _ => None,
     }
 }

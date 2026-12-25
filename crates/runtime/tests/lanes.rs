@@ -1330,6 +1330,39 @@ fn a_discard_reply_counts_the_paths_it_dropped() -> TestResult {
     Ok(())
 }
 
+/// Dies when a branch that could not be made to follow, or could not be dropped, is told as if it
+/// was: both lines are in the settings, whose lock somebody else has.
+#[test]
+fn a_landing_and_a_discard_say_what_the_settings_lock_kept_back() -> TestResult {
+    let rig = Rig::new("settings-lock")?;
+    let bare = rig.root.join("origin.git");
+    std::fs::create_dir_all(&bare)?;
+    git(&bare, &["init", "-q", "--bare", "-b", "main"])?;
+    let far = bare.to_string_lossy();
+    git(&rig.repo, &["remote", "add", "origin", &far])?;
+    git(&rig.repo, &["push", "-q", "-u", "origin", "main"])?;
+    let lane = rig.pool(1)?.claim("s-lock", ClaimBase::Main)?;
+    let (handle, steers) = handle_for(Some(lane), None);
+    let lock = rig.repo.join(".git/config.lock");
+    std::fs::write(&lock, "")?;
+    handle.land("Title")?;
+    let steer = steers.recv_timeout(std::time::Duration::from_secs(60))?;
+    let unset = "origin has yi/s-lock, but what yi/s-lock follows was not set: ";
+    assert!(steer.contains(unset), "{steer}");
+    // No forge is there to open a pull request on.
+    let steer = steers.recv_timeout(std::time::Duration::from_secs(60))?;
+    assert!(steer.contains("landing failed: "), "{steer}");
+    std::fs::remove_file(&lock)?;
+    let pushed = ["rev-parse", "yi/s-lock"];
+    assert_eq!(git(&bare, &pushed)?, git(&rig.repo, &pushed)?);
+    git(&rig.repo, &["config", "branch.yi/s-lock.remote", "origin"])?;
+    std::fs::write(&lock, "")?;
+    let said = handle.discard()?;
+    assert!(said.contains("; its branch stays: "), "{said}");
+    assert!(git(&rig.repo, &pushed).is_ok());
+    Ok(())
+}
+
 /// A quit over a dirty tree prints where the work stayed and the one call that discards it;
 /// a clean quit prints nothing.
 #[test]

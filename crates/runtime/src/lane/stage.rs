@@ -29,6 +29,18 @@ pub fn folds(text: &str) -> bool {
     git_version(text).is_some_and(|at| at >= ATTR_SOURCE_SINCE)
 }
 
+/// The first git whose `merge-tree` has `--write-tree`.
+const MERGES_SINCE: (u32, u32) = (2, 38);
+
+/// Why the git at `at` cannot bring `from` into a chat, and what a person can do; none where it can.
+pub(crate) fn too_old(at: &Path, from: &str) -> Option<String> {
+    let text = git(at, &["--version"]).ok()?;
+    let (major, minor) = git_version(&text).filter(|at| *at < MERGES_SINCE)?;
+    Some(format!(
+        "Bringing {from} into this chat needs git 2.38 or newer, and the computer Yi runs on has {major}.{minor}. Update git there, or ask the agent to merge {from} into this chat."
+    ))
+}
+
 fn native(parent: &Path) -> bool {
     static NEW_ENOUGH: OnceLock<bool> = OnceLock::new();
     *NEW_ENOUGH.get_or_init(|| native_road(git(parent, &["--version"]).ok().as_deref()))

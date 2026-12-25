@@ -147,15 +147,19 @@ fn host_program_on(
         .find(|real| outside(real))
 }
 
-/// Config the host's git never takes from a repository: each of these runs code, and a contained
-/// process can reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
-const HOST_GIT_CONFIG: [(&str, &str); 5] = [
+/// Config the host's git takes from nobody: most of these run code, and a contained process can
+/// reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
+const HOST_GIT_CONFIG: [(&str, &str); 7] = [
     ("core.fsmonitor", "false"),
     // A planted gitlink's `.git` would send `status` into a git with that repository's config.
     ("diff.ignoreSubmodules", "dirty"),
     ("core.hooksPath", "/dev/null"),
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
+    // By a person's own choice of these, git writes the shared config as it makes a worktree or a
+    // branch, and another Yi puts that back.
+    ("worktree.useRelativePaths", "false"),
+    ("branch.autoSetupMerge", "true"),
 ];
 
 /// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
@@ -405,7 +409,7 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
 /// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
 #[cfg(unix)]
-fn descendants(root: u32) -> Result<Vec<u32>, String> {
+pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
     let table = process_table()?;
     let mut found = Vec::new();
     let mut frontier = vec![root];

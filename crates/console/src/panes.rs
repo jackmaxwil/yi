@@ -355,10 +355,8 @@ pub fn review_parts(
             theme.muted_style(),
         ));
     }
-    head.push(Line::styled(
-        "s scope · ↑/↓ file · w why each hunk · b bring main in · l land under the session's title",
-        theme.dim_style(),
-    ));
+    let keys = crate::app::draft::settle::review_keys(diff.map(|diff| &diff.bring));
+    head.push(Line::styled(keys, theme.dim_style()));
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();
     if patches.is_empty() {

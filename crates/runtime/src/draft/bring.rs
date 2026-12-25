@@ -18,11 +18,8 @@ use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
 use crate::commit::{steady, surely};
 use crate::lane::hostgit::writes::{By, Held as Folder, hold, stop};
 use crate::lane::hostgit::{git_capped, identity, trunk};
-use crate::lane::stage::{MergedTree, merge_commits};
-use crate::lane::{PLUMBING_CAP, git, git_capture, git_fed};
-
-/// Said where a merge git cannot make is asked of an old git.
-const OLD_GIT: &str = "this needs git 2.38 or newer";
+use crate::lane::stage::{MergedTree, merge_commits, too_old};
+use crate::lane::{LaneError, PLUMBING_CAP, git, git_capture, git_fed};
 
 /// A side's commit has 41 bytes a file here, so this is 1.6 million files.
 const TREE_CAP: usize = 64 << 20;
@@ -137,7 +134,7 @@ impl Merge {
         if !blob.mode.starts_with("100") || size > MAX_DRAFT as u64 {
             return Ok(None);
         }
-        let failed = |error: crate::lane::LaneError| error.to_string();
+        let failed = |error: LaneError| error.to_string();
         let text = git(&self.root, &["cat-file", "blob", &blob.oid]).map_err(failed)?;
         // What is no text was read as U+FFFD, which can be as long as what it stands for.
         if text.contains('\u{fffd}') {
@@ -355,7 +352,11 @@ impl Merge {
         if moved || missing {
             merge.ours = head;
             let found = merge_commits(&self.root, &merge.ours, &merge.theirs);
-            self.follow(merge, found.map_err(|error| error.to_string())?)?;
+            let failed = |error: LaneError| {
+                too_old(&self.root, &merge.from).unwrap_or_else(|| error.to_string())
+            };
+            let found = found.map_err(failed)?;
+            self.follow(merge, found)?;
         }
         Ok(moved)
     }
@@ -777,18 +778,15 @@ fn answer(
             into: merge.into.clone(),
             ..BringResult::default()
         };
-        if ask != BringAsk::Start {
+        told.refused = too_old(&at.root, &merge.from);
+        told.old_git = told.refused.is_some();
+        if ask != BringAsk::Start || told.old_git {
             return Ok(told);
         }
         let found = match merge_commits(&at.root, &merge.ours, &merge.theirs) {
             Ok(found) => found,
             Err(error) => {
-                let old = error.to_string().contains("usage: git merge-tree");
-                told.refused = Some(if old {
-                    OLD_GIT.to_owned()
-                } else {
-                    error.to_string()
-                });
+                told.refused = Some(error.to_string());
                 return Ok(told);
             }
         };

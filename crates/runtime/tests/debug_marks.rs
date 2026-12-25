@@ -10,8 +10,9 @@ use yi_types::debug::{Breakpoint, DebugAsk};
 use yi_types::draft::{DraftAsk, hash};
 use yi_types::search::{Finder, Query};
 use yi_types::settle::{BringAsk, SettleAsk, Side};
+use yi_types::steps::{Step, carry};
 
-use crate::settle::{Desk, FILE, Repo, TestResult, clashes, type_into};
+use crate::settle::{Desk, FILE, Repo, TestResult, brings, clashes, type_into};
 
 const WAS: &str =
     "// é\nconst LIMIT: u32 = 1;\nconst B: u32 = 2;\n\nfn go() {\n    use(LIMIT);\n}\n";
@@ -129,6 +130,28 @@ fn a_breakpoint_follows_typing_in_a_file_of_mixed_line_ends() -> TestResult {
     stands(&debug, &typed, &on)
 }
 
+/// Dies with a breakpoint off its line as an undo goes past lines another app put above it.
+#[test]
+fn a_breakpoint_keeps_its_line_through_an_undo_past_anothers_words() -> TestResult {
+    let desk = Desk::clash(WAS, WAS, WAS)?;
+    let debug = debugger(&desk.home, &desk.root, &desk.root);
+    mark(&debug, 3)?;
+    mark(&debug, 6)?;
+    let mine = "// 日本\n\n";
+    let typed = WAS.replacen("fn go()", &format!("{mine}fn go()"), 1);
+    desk.type_text(&typed)?;
+    let theirs = format!("// theirs\n{typed}");
+    desk.type_text(&theirs)?;
+    let mut steps = vec![Step::one(typed.find(mine).ok_or("not typed")?, mine, "")];
+    assert_eq!(carry(&mut steps, &typed, &theirs), 0);
+    let undone = steps.first().and_then(|step| step.apply(&theirs));
+    let undone = undone.ok_or("the step was lost")?;
+    assert_eq!(undone, format!("// theirs\n{WAS}"));
+    desk.type_text(&undone)?;
+    let on = [("const B: u32 = 2;", None), ("    use(LIMIT);", None)];
+    stands(&debug, &undone, &on)
+}
+
 /// Dies with a breakpoint thrown out with its file, or on its old number when an older version of
 /// the file is put back in a draft; one that version does not have says so.
 #[test]
@@ -240,6 +263,9 @@ fn a_breakpoint_stays_when_a_late_pick_is_refused() -> TestResult {
 fn a_breakpoint_follows_main_being_brought_in() -> TestResult {
     for end in [BringAsk::Finish, BringAsk::Abandon] {
         let repo = Repo::new()?;
+        if !brings(&repo)? {
+            return Ok(());
+        }
         let file = repo.lane.join(FILE);
         let was = std::fs::read_to_string(&file)?;
         type_into(&repo.home, &repo.lane, FILE, &was)?;

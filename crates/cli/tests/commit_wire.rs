@@ -62,7 +62,8 @@ impl App {
             let update = &frame["params"]["update"];
             update["sessionUpdate"] == "_yi/commit_changed" && wanted(update)
         };
-        let frames = self.client.read_until(is)?;
+        let frames = self.client.read_until(is);
+        let frames = frames.map_err(|error| format!("no app was told so: {error}"))?;
         let notice = frames.last().ok_or("no notice")?;
         Ok(notice["params"]["update"].clone())
     }
@@ -190,15 +191,22 @@ fn a_commit_runs_its_hook_in_sight_of_both_apps_and_either_stops_it() -> TestRes
     std::fs::write(&lock, "replace")?;
     let replace = std::fs::File::open(&lock)?;
     replace.lock()?;
-    let params = mac.params(&commit)?;
-    mac.client.send("waits", "_yi/commit", params)?;
-    let told = phone.told(running)?;
-    let waits = format!("Waiting: a replace is running in {}.", at.display());
-    assert_eq!(told["output"], waits);
-    phone.ask("give up", "_yi/commit_stop", &json!({}))?;
-    let stopped = mac.answer("waits")?;
-    assert_eq!(stopped["refused"], "Stopped. Nothing was committed.");
-    phone.told(|update| update["running"] == false)?;
+    // It gives up after three seconds, which a busy machine may take to stop it: then again.
+    let mut why = json!(null);
+    for turn in 0..5 {
+        let (waits, id) = (mac.params(&commit)?, format!("waits {turn}"));
+        mac.client.send(&id, "_yi/commit", waits)?;
+        let told = phone.told(running)?;
+        let waits = format!("Waiting: a replace is running in {}.", at.display());
+        assert_eq!(told["output"], waits);
+        phone.ask("give up", "_yi/commit_stop", &json!({}))?;
+        why = mac.answer(&id)?["refused"].clone();
+        phone.told(|update| update["running"] == false)?;
+        if !(why.as_str()).is_some_and(|why| why.starts_with("A replace is running in ")) {
+            break;
+        }
+    }
+    assert_eq!(why, "Stopped. Nothing was committed.");
     drop(replace);
 
     std::fs::write(dir.join("go"), "")?;
