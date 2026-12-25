@@ -1140,6 +1140,9 @@ fn a_merge_is_listed_where_its_text_is_its_own() -> TestResult {
 #[test]
 fn a_finished_merge_is_one_commit_a_file_and_no_turns_work() -> TestResult {
     let repo = settle::Repo::new()?;
+    if !settle::brings(&repo)? {
+        return Ok(());
+    }
     let desk = Desk {
         home: repo.home.clone(),
         root: repo.lane.clone(),

@@ -1,6 +1,7 @@
 //! Settling clashes in the console: one at a time in the editor, and a merge's from the review.
 use super::*;
 use crate::acp_protocol::git_in;
+use crate::settle_wire::too_old;
 use yi_types::settle::BringAsk;
 
 const FAR: &str = "use std::time;\n// 日本 naïve\nconst LIMIT: u32 = 20;\n\n\n\n\n\n\n\n\n\nfn end() {}\nlet at = 1;\n";
@@ -342,7 +343,7 @@ fn a_second_app_sees_what_the_first_settled() -> TestResult {
 
 /// A console over a session's own copy of a project, main and the session both past their base.
 /// Each of `files` clashes.
-fn parted(files: &[String]) -> Result<Desk, Box<dyn Error>> {
+fn parted(files: &[String]) -> Result<Option<Desk>, Box<dyn Error>> {
     let dir = Scratch::new("yi-desk-bring")?;
     dir.home()?;
     let (main, lane) = (dir.join("main"), dir.join("repo"));
@@ -368,7 +369,55 @@ fn parted(files: &[String]) -> Result<Desk, Box<dyn Error>> {
     desk.rest()?;
     desk.play("cmd-shift-r")?;
     desk.rest()?;
-    Ok(desk)
+    if let Some(why) = too_old(&main)? {
+        old_git_said(&mut desk, &why)?;
+        desk.play("type b")?;
+        desk.rest()?;
+        old_git_said(&mut desk, &why)?;
+        let text = std::fs::read_to_string(desk.root().join(&files[0]))?;
+        assert_eq!(text, TEXT.replace("limit", "mine"));
+        return Ok(None);
+    }
+    Ok(Some(desk))
+}
+
+/// The review says `why` main cannot come in and what to do, and does not offer it.
+fn old_git_said(desk: &mut Desk, why: &str) -> TestResult {
+    let one = |text: &str| text.split_whitespace().collect::<String>();
+    let rows = review(desk)?;
+    let all = one(&rows.concat());
+    assert!(
+        all.contains(&one(&format!("{why} b looks again."))),
+        "{rows:#?}"
+    );
+    assert!(!all.contains("bringitinto"), "{rows:#?}");
+    Ok(())
+}
+
+/// Dies with main offered where git is too old to bring it in, with that said only after a press,
+/// or with no way to look again once git is updated.
+#[test]
+fn an_old_git_is_said_before_anybody_presses() -> TestResult {
+    let Some(mut desk) = parted(&[FILE.to_owned()])? else {
+        return Ok(());
+    };
+    desk.held = true;
+    desk.play("cmd-shift-r\ncmd-shift-r")?;
+    desk.rest()?;
+    let looks = |ask: &Value| ask["params"]["do"] == "look";
+    let at = desk.asks.iter().position(looks).ok_or("no look")?;
+    let look = desk.asks.remove(at).ok_or("no look")?;
+    let why = "Update git there, or ask the agent to merge main into this chat.";
+    let stands = json!({"from": "main", "into": "yi/0f3e", "refused": why, "oldGit": true});
+    desk.reply(&look, json!({"result": stands}));
+    desk.rest()?;
+    old_git_said(&mut desk, why)?;
+    desk.asks.clear();
+    desk.play("type b")?;
+    desk.rest()?;
+    assert!(desk.asks.iter().any(looks), "{:?}", desk.asks);
+    assert!(!desk.asks.iter().any(|ask| ask["params"]["do"] == "start"));
+    Ok(())
 }
 
 fn focus(desk: &mut Desk, pane: yi_console::layout::PaneId) -> TestResult {
@@ -401,7 +450,9 @@ fn review(desk: &mut Desk) -> Result<Vec<String>, Box<dyn Error>> {
 /// session's copy written before the end, or one press throwing the answers away.
 #[test]
 fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
-    let mut desk = parted(&[FILE.to_owned()])?;
+    let Some(mut desk) = parted(&[FILE.to_owned()])? else {
+        return Ok(());
+    };
     row(
         &review(&mut desk)?,
         "main has moved on · b bring it into this chat",
@@ -477,7 +528,9 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
 fn the_review_says_when_it_lists_only_some_of_the_files_that_clash() -> TestResult {
     let names = |many: usize| (0..many).map(|n| format!("é{n}.rs")).collect::<Vec<_>>();
     for (many, cut) in [(6, None), (7, Some("  […] 6 of 7 files listed"))] {
-        let mut desk = parted(&names(many))?;
+        let Some(mut desk) = parted(&names(many))? else {
+            return Ok(());
+        };
         desk.play("type b")?;
         desk.rest()?;
         let rows = review(&mut desk)?;
@@ -496,7 +549,9 @@ fn the_review_says_when_it_lists_only_some_of_the_files_that_clash() -> TestResu
 /// Dies with the review stuck for good on a merge asked for as the connection dropped.
 #[test]
 fn a_merge_asked_for_as_the_connection_drops_is_looked_at_again() -> TestResult {
-    let mut desk = parted(&[FILE.to_owned()])?;
+    let Some(mut desk) = parted(&[FILE.to_owned()])? else {
+        return Ok(());
+    };
     desk.held = true;
     desk.play("type b")?;
     desk.rest()?;
@@ -519,8 +574,10 @@ fn a_merge_asked_for_as_the_connection_drops_is_looked_at_again() -> TestResult 
 const COMING: &str = "main is coming in · B stop, answers kept";
 
 /// The review of a settled merge whose finish the server has not answered.
-fn finishing() -> Result<Desk, Box<dyn Error>> {
-    let mut desk = parted(&[FILE.to_owned()])?;
+fn finishing() -> Result<Option<Desk>, Box<dyn Error>> {
+    let Some(mut desk) = parted(&[FILE.to_owned()])? else {
+        return Ok(None);
+    };
     desk.play("type b")?;
     desk.rest()?;
     let pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
@@ -533,14 +590,16 @@ fn finishing() -> Result<Desk, Box<dyn Error>> {
     desk.play("type b")?;
     desk.rest()?;
     row(&review(&mut desk)?, COMING)?;
-    Ok(desk)
+    Ok(Some(desk))
 }
 
 /// Dies with a finish that takes longer than any other ask given up on, so that `B` asks about
 /// answers instead of ending git; or waited for though the worker that was asked is gone.
 #[test]
 fn a_finish_is_waited_for_until_its_worker_goes() -> TestResult {
-    let mut desk = finishing()?;
+    let Some(mut desk) = finishing()? else {
+        return Ok(());
+    };
     std::thread::sleep(Duration::from_millis(10_200));
     desk.rest()?;
     row(&review(&mut desk)?, COMING)?;
@@ -561,7 +620,9 @@ fn a_finish_is_waited_for_until_its_worker_goes() -> TestResult {
 /// the command that puts back what git left cut off, or gone at the next look.
 #[test]
 fn a_finish_that_hangs_is_stopped_by_one_press() -> TestResult {
-    let mut desk = finishing()?;
+    let Some(mut desk) = finishing()? else {
+        return Ok(());
+    };
     desk.play("type B")?;
     desk.rest()?;
     let asks: Vec<Value> = desk.asks.drain(..).collect();

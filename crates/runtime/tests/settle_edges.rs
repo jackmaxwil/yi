@@ -8,7 +8,7 @@ use yi_types::settle::{BringAsk, SettleAsk, Side, WHOLE, left, text_of};
 
 use crate::git_lane::git;
 use crate::scratch::Scratch;
-use crate::settle::{Desk, Repo, TestResult, clashes, first, pick, type_into};
+use crate::settle::{Desk, Repo, TestResult, brings, clashes, first, pick, type_into};
 use crate::settle_writes::merge;
 
 pub(crate) const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n日\n";
@@ -69,6 +69,9 @@ fn a_clash_in_a_renamed_file_is_refused_before_it_is_begun() -> TestResult {
         (onto, "b.txt was renamed while both sides changed it"),
         (kind, "日本 is a file on one side and something else"),
     ] {
+        if !brings(&repo)? {
+            return Ok(());
+        }
         let begun = repo.bring(BringAsk::Start)?;
         let said = begun.refused.unwrap_or_default();
         assert!(!begun.active && said.contains(why), "{said}");
@@ -94,6 +97,9 @@ fn a_file_one_side_renamed_is_settled_by_line() -> TestResult {
         },
         |at| put(at, "a.txt", five("mainline")),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     let begun = repo.bring(BringAsk::Start)?;
     assert_eq!(
         begun.files.first().map(|f| (&*f.path, f.left)),
@@ -168,6 +174,9 @@ fn a_file_with_broken_text_is_settled_whole() -> TestResult {
         |at| put(at, "f", with("mine\n")),
         |at| put(at, "f", with("main\n")),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     assert!(repo.settle("f", START)?.whole.is_some());
     repo.settle("f", pick(WHOLE, Side::Yours, None))?;
@@ -215,6 +224,9 @@ fn finishing_never_stashes_what_the_agent_is_writing() -> TestResult {
         |at| both(at, &five("mine"), TEN),
         |at| both(at, &five("main"), &five("main")),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     git(&repo.project, &["config", "merge.autostash", "true"])?;
     repo.bring(BringAsk::Start)?;
     repo.all("f", &Side::Theirs)?;
@@ -248,6 +260,9 @@ fn a_link_both_sides_changed_is_settled_whole() -> TestResult {
         |at| link(at, "2"),
         |at| link(at, "3"),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     let whole = repo.settle("link", START)?.whole.ok_or("not whole")?;
     assert_eq!(
@@ -268,6 +283,9 @@ fn a_link_both_sides_changed_is_settled_whole() -> TestResult {
 #[test]
 fn answers_are_kept_while_the_copy_is_on_no_branch() -> TestResult {
     let repo = clashing()?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     repo.bring(BringAsk::Start)?;
     repo.all("f", &Side::Theirs)?;
     git(&repo.lane, &["checkout", "-q", "--detach"])?;
@@ -325,6 +343,9 @@ fn typing_elsewhere_does_not_wait_for_git() -> TestResult {
         |at| put(at, "f", five("mine")),
         |at| put(at, "f", five("main")),
     )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
     let dir = Scratch::new("yi-wait")?;
     let [began, go, ended] = ["began", "go", "ended"].map(|name| dir.join(name));
     let wait = format!(
@@ -372,6 +393,9 @@ fn copy(from: &Path, to: &Path) -> TestResult {
 fn a_merge_that_is_in_already_is_only_put_away() -> TestResult {
     for typed in [false, true] {
         let repo = clashing()?;
+        if !brings(&repo)? {
+            return Ok(());
+        }
         repo.bring(BringAsk::Start)?;
         repo.all("f", &Side::Theirs)?;
         let (drafts, kept) = (drafts_dir(&repo.home), repo.home.join("kept"));

@@ -728,6 +728,9 @@ pub struct BringResult {
     pub refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncommitted: bool,
+    /// Git there is too old for this, and `refused` says so before anybody asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_git: bool,
     /// How the last ask went, in a person's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
