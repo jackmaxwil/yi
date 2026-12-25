@@ -9,7 +9,7 @@ use yi_tui::colors::Theme;
 use yi_tui::wrap::{fit, wrap_line};
 use yi_types::debug::{
     Breakpoint, DebugAsk, DebugField, DebugHeld, DebugRole, DebugState, DebugStatus, DebugView,
-    more,
+    FEW_FRAMES, more,
 };
 
 use crate::model::{PaneContent, SessionId};
@@ -30,6 +30,8 @@ fn label(field: &DebugField) -> &'static str {
 pub enum At {
     Thread(String),
     Frame(usize),
+    /// The rest of the frames that are here, to open or to put away.
+    RestOfFrames,
     MoreFrames,
     /// `open` is absent for a plain value, which has nothing under it.
     Variable {
@@ -55,6 +57,8 @@ pub struct Debugger {
     pub at: usize,
     /// The line the editor panel was last moved to; none while the program runs.
     pub shown: Option<(String, u64)>,
+    /// Every frame is listed, not only the first few.
+    pub(crate) deep: bool,
     picks: Vec<At>,
     top: usize,
     out_top: usize,
@@ -151,7 +155,7 @@ impl Rows<'_> {
 }
 
 /// The lists as rows, one per thing the program has.
-fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
+fn lists<'a>(view: &DebugView, deep: bool, theme: &'a Theme) -> Vec<Row> {
     let state = &view.state;
     let text = Style::default().fg(theme.text);
     let (dim, muted) = (theme.dim_style(), theme.muted_style());
@@ -162,7 +166,9 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
     };
     if !state.frames.is_empty() {
         out.heading("call stack");
-        for (n, frame) in state.frames.iter().enumerate() {
+        let (few, held) = (state.few_frames(), state.frames.len());
+        let listed = if deep { held } else { few };
+        for (n, frame) in state.frames.iter().enumerate().take(listed) {
             let line = frame.place().map(|(_, line)| format!(":{line}"));
             let place = match &frame.path {
                 Some(path) => format!("  {}{}", short_path(path), line.unwrap_or_default()),
@@ -178,9 +184,19 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
             spans.extend(why);
             out.row(At::Frame(n), spans);
         }
-        let next = "enter brings the next";
-        let cut = more(state.frames.len(), state.frames_total, "frames", next);
-        out.cut(At::MoreFrames, cut, 2);
+        if listed == held {
+            let next = "enter brings the next";
+            let cut = more(held, state.frames_total, "frames", next);
+            out.cut(At::MoreFrames, cut, 2);
+        }
+        let all = (state.frames_total).map_or_else(|| held.to_string(), |all| all.to_string());
+        let rest = match deep {
+            true => format!("enter shows the first {few} only"),
+            false => {
+                format!("[… {few} of {all} frames; enter shows more ({FEW_FRAMES} at first)]")
+            }
+        };
+        out.cut(At::RestOfFrames, (few < held).then_some(rest), 2);
     }
     if !state.variables.is_empty() {
         out.heading("variables");
@@ -384,6 +400,7 @@ impl Debugger {
             typing: None,
             at: 0,
             shown: None,
+            deep: false,
             picks: Vec::new(),
             top: 0,
             out_top: 0,
@@ -462,6 +479,8 @@ impl Debugger {
         let keys = match self.picked() {
             Some(At::Thread(_)) => "enter shows this thread",
             Some(At::Frame(_)) => "enter opens the line · w watch",
+            Some(At::RestOfFrames) if self.deep => "enter puts the rest away",
+            Some(At::RestOfFrames) => "enter shows more frames",
             Some(At::MoreFrames | At::MoreVariables(_)) => "enter brings the next",
             Some(At::Variable { open, .. }) => match open {
                 Some(true) => "enter closes it · w watch it",
@@ -490,7 +509,7 @@ impl Debugger {
         out.push(Line::default());
         let blank = DebugHeld::default();
         let view = &held.unwrap_or(&blank).view;
-        let rows = lists(view, theme);
+        let rows = lists(view, self.deep, theme);
         self.picks = rows.iter().filter_map(|row| row.at.clone()).collect();
         let wrote = output(view, width, theme);
         let last = self.picks.len().saturating_add(wrote.len());

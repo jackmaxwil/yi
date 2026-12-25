@@ -232,7 +232,8 @@ class Act:
         if "deaf" not in self.words:
             if self.program:
                 self.program.kill()
-                self.program.wait()
+                self.event("exited", exitCode=-self.program.wait())
+                self.event("terminated")
             self.answer(to)
             sys.exit()
 

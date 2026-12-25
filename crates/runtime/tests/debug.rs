@@ -1445,6 +1445,17 @@ fn no_line_is_claimed_in_a_file_newer_than_the_program() -> TestResult {
     Ok(())
 }
 
+/// Dies with the signal that Stop sent told as the program's own end: "exited, exit code 9".
+#[test]
+fn a_program_a_person_stopped_was_stopped() -> TestResult {
+    let (rig, _) = acting(C_LINE)?;
+    rig.ask(DebugAsk::Stop)?;
+    let view = rig.until("its end", |_| !rig.debug.live())?;
+    let state = (view.state.status, view.state.reason.as_str());
+    assert_eq!(state, (DebugStatus::Stopped, ""));
+    Ok(())
+}
+
 /// Dies with a process ended that the debugger only named: the number told for the program may be
 /// anyone's, and its group with it.
 #[test]

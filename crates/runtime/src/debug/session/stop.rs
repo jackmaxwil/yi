@@ -226,6 +226,27 @@ impl Debugger {
         self.send(self.focus, "stackTrace", args, Pending::Stack(thread));
     }
 
+    /// The program is over: nothing it paused at is shown any more, and its output stays.
+    pub(super) fn exited(&mut self, reason: &str) {
+        self.shown = self.shown.wrapping_add(1);
+        self.frame_ids.clear();
+        self.variables.forget();
+        self.pending.retain(|_, waiting| !waiting.what.shows());
+        let state = self.change();
+        *state = DebugState {
+            status: DebugStatus::Exited,
+            reason: reason.to_owned(),
+            threads: Vec::new(),
+            thread: None,
+            frames: Vec::new(),
+            frames_total: None,
+            frame: 0,
+            variables: Vec::new(),
+            variables_total: None,
+            ..mem::take(state)
+        };
+    }
+
     /// A thread with no stack to read has ended: it leaves the list, and the one that stopped is
     /// shown, or the next one when that is the one that ended.
     pub(super) fn no_stack(&mut self, conn: u32, thread: u64, why: &str) {
@@ -288,7 +309,7 @@ impl Debugger {
         let any = !got.stack_frames.is_empty();
         let frames: Vec<DebugFrame> = (got.stack_frames.into_iter())
             .map(|frame| DebugFrame {
-                name: clip(&frame.name),
+                name: clip(&spelled(&frame.name)),
                 line: frame.line,
                 path: frame.source.as_ref().and_then(dap::Source::file),
                 unbound: None,
@@ -376,6 +397,93 @@ impl Debugger {
             if !was.is_empty() && was != watch.value {
                 watch.was.get_or_insert(was);
             }
+        }
+    }
+}
+
+/// A function's name as its source spells it: LLDB gives a Rust one as the compiler wrote it into
+/// the program, a hash at its end and the signs a symbol cannot hold spelled out.
+fn spelled(name: &str) -> String {
+    let hashed = name.rsplit_once("::h").and_then(|(bare, end)| {
+        let (hash, tail) = end.split_at_checked(16)?;
+        let ends = !tail.starts_with(char::is_alphanumeric);
+        (ends && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some((bare, tail))
+    });
+    if hashed.is_none() && !name.contains('$') {
+        return name.to_owned();
+    }
+    let (bare, tail) = hashed.unwrap_or((name, ""));
+    let mut said = String::new();
+    let mut parts = bare.split('$').peekable();
+    while let Some(words) = parts.next() {
+        let sign = parts.next();
+        // A name that begins with a sign has a `_` before it.
+        let words = match words.strip_suffix('_').filter(|_| sign.is_some()) {
+            Some(before) if before.is_empty() && said.is_empty() || before.ends_with("::") => {
+                before
+            }
+            _ => words,
+        };
+        said.push_str(&words.replace("..", "::"));
+        let Some(sign) = sign else { break };
+        let written = match sign {
+            "LT" => Some('<'),
+            "GT" => Some('>'),
+            "LP" => Some('('),
+            "RP" => Some(')'),
+            "RF" => Some('&'),
+            "BP" => Some('*'),
+            "SP" => Some('@'),
+            "C" => Some(','),
+            code => (code.strip_prefix('u'))
+                .and_then(|code| u32::from_str_radix(code, 16).ok())
+                .and_then(char::from_u32),
+        };
+        // What no compiler wrote, a JavaScript name with two `$`, stays as it is.
+        match written.filter(|_| parts.peek().is_some()) {
+            Some(written) => said.push(written),
+            None => return name.to_owned(),
+        }
+    }
+    said + tail
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spelled;
+
+    /// Dies with a frame named in the compiler's spelling, or a JavaScript name taken for one.
+    #[test]
+    fn a_frame_is_named_as_its_source_spells_it() {
+        // What LLDB 21 says of the frames of a Rust 1.94 test, one compiled with `[opt]` put after.
+        for (told, says) in [
+            ("shop::Basket::add::h144119b8208f849d", "shop::Basket::add"),
+            (
+                "shop::adds::_$u7b$$u7b$closure$u7d$$u7d$::h4d6d2df5ec043474",
+                "shop::adds::{{closure}}",
+            ),
+            (
+                "_$LT$$LP$T$C$u32$RP$$u20$as$u20$shop..Total$GT$::total::_$u7b$$u7b$closure$u7d$$u7d$::hb6adddb57d8fdb82",
+                "<(T,u32) as shop::Total>::total::{{closure}}",
+            ),
+            (
+                "core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::h3cdfab2e71d5a0b4 [opt]",
+                "core::ops::function::FnOnce::call_once{{vtable.shim}} [opt]",
+            ),
+        ] {
+            assert_eq!(spelled(told), says);
+        }
+        for own in [
+            "_pthread_start",
+            "print(char const*, ...)",
+            "$",
+            "_$onClick",
+            "a$b$c",
+            "é$u110000$",
+            "shop::hash",
+            "shop::hdeadbeefdeadbeefs",
+        ] {
+            assert_eq!(spelled(own), own);
         }
     }
 }
