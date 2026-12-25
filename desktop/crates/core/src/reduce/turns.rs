@@ -10,7 +10,7 @@ use yi_types::entry::Entry;
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
 use yi_types::json_salvage::parse_streaming_json;
 pub use yi_types::message::Content;
-use yi_types::message::{AgentMessage, UserContent, join_text};
+use yi_types::message::{AgentMessage, Attribution, HostSource, UserContent, join_text};
 use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};
@@ -322,6 +322,14 @@ impl Message {
             },
             Body::Raw(_) => false,
         }
+    }
+
+    /// A job's or a watcher's result, which wakes a turn already answered.
+    fn wakes(&self) -> bool {
+        let Body::Message(body) = &self.body else {
+            return false;
+        };
+        self.watched().is_some() || body.attribution() == Attribution::Host(HostSource::Job)
     }
 
     /// An answer's blocks as written, newest last; none for any other kind of message.
@@ -857,15 +865,22 @@ impl Transcript {
             };
             let body = self.messages[index].body.clone();
             let done = self.messages[index].done;
-            let Some(target) = self
+            let Some(at) = self
                 .messages
-                .iter_mut()
-                .find(|message| message.entry.as_ref() == Some(&target_id))
+                .iter()
+                .position(|message| message.entry.as_ref() == Some(&target_id))
             else {
                 return;
             };
-            target.body = body;
-            target.done = done;
+            // Incident: older sessions recorded a wake's note as a revision, and it hid the
+            // answer; after a wake only a revision marked `edited` takes the answer's place.
+            let edited = data.get("edited").and_then(Value::as_bool) == Some(true);
+            let woken = (self.messages.get(at..index).unwrap_or_default())
+                .iter()
+                .any(Message::wakes);
+            if let Some(target) = self.messages.get_mut(at).filter(|_| edited || !woken) {
+                (target.body, target.done) = (body, done);
+            }
             self.projection_sources.insert(target_id, candidate_id);
         }
         if matches!(outcome, "revised" | "unchanged")
@@ -1147,6 +1162,55 @@ mod tests {
         }
         assert_eq!(transcript.messages.len(), 1);
         assert_eq!(reconciled_body_text(&transcript), "The count is 356.");
+        Ok(())
+    }
+
+    /// Dies with the note a wake left drawn over the answer it followed: only an edit of the
+    /// answer takes its place, and a session recorded before edits were marked shows its answer.
+    #[test]
+    fn a_note_after_a_wake_never_covers_the_answer() -> Result<(), Box<dyn Error>> {
+        for (edited, shown) in [
+            (false, "The count is 336.\nThe scan runs."),
+            (true, "The scan ended."),
+        ] {
+            let mut transcript = Transcript::default();
+            let mut record = reconciled_projection("first", "second", "revised", 5);
+            if let yi_types::entry::Entry::Message {
+                message:
+                    AgentMessage::Custom {
+                        details: Some(details),
+                        ..
+                    },
+                ..
+            } = &mut record
+                && edited
+            {
+                details["edited"] = serde_json::json!(true);
+            }
+            let job = yi_types::entry::Entry::Message {
+                id: "job".to_owned(),
+                message: AgentMessage::host_text(
+                    yi_types::message::HostSource::Job,
+                    "<async_result job=\"7\">job 7 finished (exit 0): grep</async_result>",
+                    3,
+                ),
+                terminate: None,
+                parent_id: None,
+                seq: 3,
+                timestamp: 3,
+            };
+            for entry in [
+                reconciled_assistant("first", "The count is 336.\nThe scan runs.", 1)?,
+                reconciled_projection("first", "first", "candidate", 2),
+                job,
+                reconciled_assistant("second", "The scan ended.", 4)?,
+                record,
+            ] {
+                transcript.absorb(super::Kept::Known(entry), false);
+            }
+            assert_eq!(transcript.messages.len(), 2, "the answer and the job");
+            assert_eq!(reconciled_body_text(&transcript), shown);
+        }
         Ok(())
     }
 

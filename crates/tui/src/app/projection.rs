@@ -14,19 +14,19 @@ pub(crate) fn custom_message(
         let outcome = details
             .and_then(|value| value["outcome"].as_str())
             .unwrap_or("");
-        app.apply_projection(outcome);
+        let edited = details.is_some_and(|value| value["edited"] == true);
+        app.apply_projection(outcome, edited);
         return;
     }
-    if !display {
-        return;
-    }
-    if custom_type == "heartbeat_prompt"
-        && crate::transcript::user_text(content).contains("<watcher")
-    {
-        app.answer.reconcile();
-        if app.answer.reconciling() {
-            return;
+    if custom_type == "heartbeat_prompt" {
+        if crate::transcript::user_text(content).contains("<watcher") {
+            app.answer.reconcile();
+        } else {
+            app.settle_wake();
         }
+    }
+    if !display || app.answer.reconciling() {
+        return;
     }
     let cell = crate::app::custom_cell(custom_type, content, details);
     app.commit_cell(&cell);
@@ -37,8 +37,15 @@ impl App {
     /// printed the reply twice; that prose leaves scrollback when the copy starts.
     pub(crate) fn take_back(&mut self, cells: &[usize]) {
         if self.history.blank_prose(cells) {
+            self.refresh_answer_commit();
             self.pending_repaint = true;
         }
+    }
+
+    /// Ends a turn a job or watcher woke: what it said beside the answer leaves the screen.
+    pub(crate) fn settle_wake(&mut self) {
+        let aside = self.answer.settle();
+        self.take_back(&aside);
     }
 }
 
@@ -53,6 +60,12 @@ pub(crate) fn host_message(app: &mut App, attribution: &Attribution, text: &str)
             }
         }
         Attribution::Unproven | Attribution::Host(_) => {
+            if !matches!(
+                attribution,
+                Attribution::Host(HostSource::Notice | HostSource::Deadline)
+            ) {
+                app.settle_wake();
+            }
             let carded = text.starts_with("[subagent ")
                 && (app.tasks.keys().chain(&app.retired_tasks))
                     .any(|id| text.contains(&format!("({id})")));

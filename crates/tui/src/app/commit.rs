@@ -95,13 +95,13 @@ impl App {
         self.scheduler.request();
     }
 
-    pub(crate) fn apply_projection(&mut self, outcome: &str) {
+    pub(crate) fn apply_projection(&mut self, outcome: &str, edited: bool) {
         if outcome == "candidate" {
-            self.answer.projection(outcome);
+            self.answer.projection(outcome, edited);
             self.begin_answer_hold();
             return;
         }
-        let Some((canonical, candidate, revised)) = self.answer.projection(outcome) else {
+        let Some((canonical, candidate, revised)) = self.answer.projection(outcome, edited) else {
             return;
         };
         if revised {
@@ -127,7 +127,7 @@ impl App {
         self.answer_start = Some(start);
     }
 
-    fn refresh_answer_commit(&mut self) {
+    pub(super) fn refresh_answer_commit(&mut self) {
         let Some(start) = self.answer_start else {
             return;
         };

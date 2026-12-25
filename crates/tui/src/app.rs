@@ -496,6 +496,7 @@ impl App {
     }
 
     pub(crate) fn open_user_turn(&mut self) {
+        self.settle_wake();
         self.flush_answer_commit();
         self.answer.seal();
         if self.user_turns > 0 {
@@ -596,6 +597,7 @@ impl App {
                 self.pen_command_cache = crate::result_paint::CommandCache::default();
                 self.flush_explored();
                 self.commit_turn_footer();
+                self.settle_wake();
                 self.open_questions();
                 self.scheduler.request();
             }
@@ -794,7 +796,7 @@ impl App {
     }
     fn start_turn(&mut self) {
         self.composer.suggest.cancel();
-        self.answer = AnswerTrack::default();
+        self.answer.start_run();
         self.running = true;
         self.seen_turn = true;
         self.started_turns = self.started_turns.saturating_add(1);

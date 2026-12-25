@@ -617,6 +617,7 @@ impl App {
                         self.answer.reconcile();
                         continue;
                     } else {
+                        self.settle_wake();
                         self.answer.seal();
                     }
                     let cell = user_cell(&self.history, user_text(content), typed, attribution);
@@ -705,6 +706,7 @@ impl App {
                 _ => {}
             }
         }
+        self.settle_wake();
         self.resume_quiet = false;
         self.saved_at(None, false);
     }

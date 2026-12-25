@@ -502,6 +502,7 @@ pub(crate) struct AnswerTrack {
     withheld: Vec<usize>,
     canonical: Vec<usize>,
     candidate: Vec<usize>,
+    /// Invariant: a job or watcher woke the answered turn, so only an edit of the answer shows.
     reconciling: bool,
 }
 
@@ -512,6 +513,26 @@ impl AnswerTrack {
     pub(crate) fn reconcile(&mut self) {
         if !self.canonical.is_empty() {
             self.reconciling = true;
+            // The prose of a plain-text answer is the answer now, not a draft to take back.
+            (self.withheld, self.bodied) = (Vec::new(), false);
+        }
+    }
+
+    /// Incident: this forgot the delivered answer too, and a job's turn is a run of its own, so
+    /// an edit of the answer had nothing to change and its note stood below as a second answer.
+    pub(crate) fn start_run(&mut self) {
+        let canonical = std::mem::take(&mut self.canonical);
+        *self = Self {
+            canonical,
+            ..Self::default()
+        };
+    }
+
+    /// Ends the woken turn, and returns the cells it wrote beside the answer.
+    pub(crate) fn settle(&mut self) -> Vec<usize> {
+        match std::mem::take(&mut self.reconciling) {
+            true => std::mem::take(&mut self.candidate),
+            false => Vec::new(),
         }
     }
 
@@ -523,17 +544,21 @@ impl AnswerTrack {
         &self.canonical
     }
 
-    pub(crate) fn projection(&mut self, outcome: &str) -> Option<(Vec<usize>, Vec<usize>, bool)> {
-        self.reconciling = false;
+    /// Incident: older sessions recorded a wake's note as `revised`, and it hid the answer; after
+    /// a wake only a revision marked `edited` takes the answer's place.
+    pub(crate) fn projection(
+        &mut self,
+        outcome: &str,
+        edited: bool,
+    ) -> Option<(Vec<usize>, Vec<usize>, bool)> {
         let candidate = std::mem::take(&mut self.candidate);
         if outcome == "candidate" {
-            self.canonical = candidate;
+            (self.canonical, self.reconciling) = (candidate, false);
             return None;
         }
-        if matches!(outcome, "revised" | "unchanged") {
-            return Some((self.canonical.clone(), candidate, outcome == "revised"));
-        }
-        None
+        let revised = outcome == "revised" && (edited || !self.reconciling);
+        (revised || self.reconciling || outcome == "unchanged")
+            .then(|| (self.canonical.clone(), candidate, revised))
     }
 
     pub(super) fn turn(&mut self) {
@@ -544,16 +569,17 @@ impl AnswerTrack {
     pub(crate) fn open_message(&mut self, appended: bool) -> Vec<usize> {
         (self.parent, self.appended) = (true, appended);
         self.message.clear();
-        let withheld = std::mem::take(&mut self.withheld);
-        if !appended {
-            self.withheld = withheld;
-            return Vec::new();
+        let mut stale = match self.reconciling {
+            true => std::mem::take(&mut self.candidate),
+            false => Vec::new(),
+        };
+        if appended {
+            let withheld = std::mem::take(&mut self.withheld);
+            if std::mem::take(&mut self.bodied) {
+                stale.extend(withheld);
+            }
         }
-        if std::mem::take(&mut self.bodied) {
-            withheld
-        } else {
-            Vec::new()
-        }
+        stale
     }
 
     /// Live, the loop appends the answer inside the turn whose reply called it; a stream with no
@@ -575,14 +601,17 @@ impl AnswerTrack {
     }
 
     pub(crate) fn close_message(&mut self, message: &AgentMessage) {
-        self.candidate = self.message.clone();
-        if let AgentMessage::Assistant {
+        // Live, a tool result ends here too, and would forget the prose its call was made beside.
+        let AgentMessage::Assistant {
             content,
             stop_reason,
             ..
         } = message
-            && !self.appended
-        {
+        else {
+            return;
+        };
+        self.candidate = self.message.clone();
+        if !self.appended {
             let calls = content
                 .iter()
                 .filter(|b| matches!(b, Content::ToolCall { .. }));

@@ -167,6 +167,119 @@ fn a_live_reconciliation_replaces_the_answer_once() -> TestResult {
     );
     Ok(())
 }
+
+fn edited(mut entry: Entry) -> Entry {
+    if let Entry::Message {
+        message: AgentMessage::Custom {
+            details: Some(details),
+            ..
+        },
+        ..
+    } = &mut entry
+    {
+        details["edited"] = json!(true);
+    }
+    entry
+}
+
+const DELIVERED: &str = "Done: the compaction did not error.\n\nThe summary failed twice — then the run trimmed old messages.\n\nThe log scan is still running.";
+const NOTE: &str = "Done: the log scan found nothing beyond the runs already reported.";
+
+fn says(text: &str) -> Result<AgentMessage, Box<dyn Error>> {
+    reply(json!([{"type": "text", "text": text}]), 900, false)
+}
+
+/// An answer, the job that woke the session after it, a read, `words`, and the record of them.
+fn wake_turn(words: &str, record: Entry) -> Result<Vec<Entry>, Box<dyn Error>> {
+    let read = json!([
+        {"type": "toolCall", "id": "c9", "name": "read", "arguments": {"path": "late.log"}},
+    ]);
+    let job = AgentMessage::host_text(
+        yi_types::message::HostSource::Job,
+        "<async_result job=\"7\">job 7 finished (exit 0): grep</async_result>",
+        0,
+    );
+    Ok(vec![
+        entry(1, typed("did the compaction fail")),
+        entry(2, says(DELIVERED)?),
+        projection(3, 2, 2, 2, "candidate"),
+        entry(4, job),
+        entry(5, says(words)?),
+        record,
+        entry(7, reply(read, 900, false)?),
+        entry(8, result("c9", "read", "1:late")?),
+    ])
+}
+
+fn drawn(entries: &[Entry], live: bool) -> Vec<String> {
+    let mut app = app();
+    if live {
+        app.reduce_agent(AgentEvent::AgentStart);
+        for entry in entries {
+            let Entry::Message { message, .. } = entry else {
+                continue;
+            };
+            app.reduce_agent(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
+            if matches!(message, AgentMessage::Assistant { .. }) {
+                for event in yi_runtime::faux::stream_with_deltas(message) {
+                    app.reduce_agent(AgentEvent::MessageUpdate {
+                        assistant_message_event: event,
+                    });
+                }
+            }
+            app.reduce_agent(AgentEvent::MessageEnd {
+                message: message.clone(),
+            });
+        }
+    } else {
+        app.replay_entries(entries);
+    }
+    app.reduce_agent(AgentEvent::MessageStart {
+        message: typed("next"),
+    });
+    flat(&app.take_commits())
+}
+
+/// Dies with the note a wake left drawn over the answer, live or on resume: sessions recorded
+/// before the runtime took edits alone hold such notes, and the answer is what they must show.
+#[test]
+fn a_note_after_a_wake_never_covers_the_answer() -> TestResult {
+    for live in [false, true] {
+        for outcome in ["revised", "unchanged"] {
+            let entries = wake_turn(NOTE, projection(6, 2, 2, 5, outcome))?;
+            let lines = drawn(&entries, live);
+            let has = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
+            assert_eq!(
+                has("trimmed old messages"),
+                1,
+                "{live} {outcome}: {lines:#?}"
+            );
+            assert_eq!(has("still running"), 1, "{live} {outcome}: {lines:#?}");
+            assert_eq!(has("nothing beyond"), 0, "{live} {outcome}: {lines:#?}");
+            assert_eq!(has("late.log"), 0, "{live} {outcome}: {lines:#?}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with an edit drawn as a second answer, or not at all: the edited answer takes the place
+/// of the one it edits, with the lines the edit kept.
+#[test]
+fn an_edit_after_a_wake_takes_the_answers_place() -> TestResult {
+    let after = DELIVERED.replace("is still running", "found nothing more");
+    for live in [false, true] {
+        let entries = wake_turn(&after, edited(projection(6, 2, 2, 5, "revised")))?;
+        let lines = drawn(&entries, live);
+        let has = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
+        assert_eq!(has("trimmed old messages"), 1, "{live}: {lines:#?}");
+        assert_eq!(has("found nothing more"), 1, "{live}: {lines:#?}");
+        assert_eq!(has("still running"), 0, "{live}: {lines:#?}");
+    }
+    Ok(())
+}
+
 fn status_row(app: &mut App) -> Result<String, Box<dyn Error>> {
     let area = Rect::new(0, 0, 100, 12);
     let mut buffer = Buffer::empty(area);

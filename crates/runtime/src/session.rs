@@ -25,7 +25,7 @@ mod tasks;
 use save::{failed_save, persist_message};
 mod toolset;
 
-pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
+pub(crate) use answer::{AnswerHandle, Draft, FINISH, StatusLine, headed};
 use deadline::Deadline;
 use prompt::{assembled_prompt, dispatch_ext, extensions_of, prompt_text, start_ext, store_of};
 use run::Queued;
@@ -97,11 +97,8 @@ struct Shared {
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
     answer: Mutex<answer::Answering>,
-    answer_write: Mutex<Option<Arc<dyn yi_tools::Tool>>>,
     spills: Mutex<Option<std::path::PathBuf>>,
     projection: Mutex<Option<projection::Candidate>>,
-    projection_dirty: Mutex<bool>,
-    projection_calls: Mutex<std::collections::HashMap<String, Option<String>>>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
     /// Fenced MCP prompt text for the current turn's request tail only.
@@ -269,11 +266,8 @@ impl AgentSession {
                 coupling: Mutex::new(None),
                 on_turn_end: Mutex::new(None),
                 answer: Mutex::default(),
-                answer_write: Mutex::new(None),
                 spills: Mutex::new(None),
                 projection: Mutex::new(None),
-                projection_dirty: Mutex::new(false),
-                projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
                 deadline: Arc::default(),
                 turn_cap: Mutex::new(None),
