@@ -3,6 +3,14 @@ use std::sync::LazyLock;
 
 use regex::bytes::{Captures, Regex};
 
+/// What a name has in it when its value is a secret whatever it looks like. `token` is not one: a
+/// parser's tokens are `'if'` and `'('`.
+macro_rules! names {
+    () => {
+        "secret|passw(?:or)?d|api_?key|access_?key|private_?key"
+    };
+}
+
 /// Key-shaped tokens, named in the mark that replaces them. A value under a secret-looking name
 /// needs 16 token characters, and a digit unless it is written as `.env` writes it (`NAME=v`).
 const SHAPES: [(&str, &str); 9] = [
@@ -28,7 +36,11 @@ const SHAPES: [(&str, &str); 9] = [
     ),
     (
         "assigned-secret",
-        r#"(?i)\b(?P<name>[A-Z0-9_]*(?:secret|token|passw(?:or)?d|api_?key|access_?key|private_?key)[A-Z0-9_]*)["']?(?P<sep>\s*[=:]\s*)["']?(?P<value>[A-Za-z0-9_/+=-]{16,})"#,
+        concat!(
+            r"(?i)\b(?P<name>[A-Z0-9_]*(?:token|",
+            names!(),
+            r#")[A-Z0-9_]*)["']?(?P<sep>\s*[=:]\s*)["']?(?P<value>[A-Za-z0-9_/+=-]{16,})"#
+        ),
     ),
 ];
 
@@ -38,6 +50,26 @@ static COMPILED: LazyLock<Option<Vec<(&'static str, Regex)>>> = LazyLock::new(||
         .map(|(name, pattern)| Regex::new(pattern).ok().map(|regex| (*name, regex)))
         .collect()
 });
+
+/// The words in quotes after such a name, with what a debugger puts between: a pointer, and the
+/// letters of a string's kind. A string that was cut has no last quote.
+static QUOTED: LazyLock<Option<regex::Regex>> = LazyLock::new(|| {
+    let pattern = concat!(
+        r"(?i)\b[A-Z0-9_]*(?:",
+        names!(),
+        r#")[A-Z0-9_]*["']?\s*[=:]\s*(?:0x[0-9a-f]+\s+)?[A-Z0-9]{0,2}"#,
+        r#"(?:"((?:[^"\\]|\\.)+)|'((?:[^'\\]|\\.)+))"#
+    );
+    regex::Regex::new(pattern).ok()
+});
+
+/// Where `text` has a string of any length under a secret's name.
+pub fn quoted_secrets(text: &str) -> Vec<std::ops::Range<usize>> {
+    let hits = QUOTED.iter().flat_map(|regex| regex.captures_iter(text));
+    hits.filter_map(|hit| hit.get(1).or_else(|| hit.get(2)))
+        .map(|value| value.range())
+        .collect()
+}
 
 /// A line longer than this is flushed in pieces, so a token can straddle the cut; a minified
 /// bundle would otherwise be held in memory whole.
@@ -196,5 +228,21 @@ mod tests {
         assert_eq!(&hits[0].kind, &"github-token");
         assert_eq!(hits[0].start, 4);
         assert_eq!(hits[0].end, 4 + token.len());
+    }
+
+    /// Dies with a pointer, a string's kind or a quote taken for the secret, or half a string left.
+    #[test]
+    fn a_string_under_a_secrets_name_is_found_whole() {
+        for (text, held) in [
+            ("db_password = 0x1f00 \"é\"", vec!["é"]),
+            ("cfg = {secret: 'a b', \"apiKey\": b'c'}", vec!["a b", "c"]),
+            ("passwd = 'it\\'s", vec!["it\\'s"]),
+            ("secret = \"\"", vec![]),
+            ("token = 'if', password = 12", vec![]),
+        ] {
+            let found = quoted_secrets(text).into_iter();
+            let found: Vec<_> = found.filter_map(|at| text.get(at)).collect();
+            assert_eq!(found, held, "{text}");
+        }
     }
 }

@@ -1147,14 +1147,8 @@ console.log('using', api_token);
 const last = 1;
 ";
 
-/// What the model reads where `text`, the program `file`, stands on `line`.
-fn page_of(
-    rig: &Rig,
-    (file, text): (&str, &str),
-    argv: &[&str],
-    line: u64,
-) -> Result<String, Box<dyn Error>> {
-    std::fs::write(rig.file(file), text)?;
+/// What the model reads where the program of `file` stands on `line`.
+fn page_of(rig: &Rig, file: &str, argv: &[&str], line: u64) -> Result<String, Box<dyn Error>> {
     rig.mark(file, line)?;
     rig.launch(argv[0], &argv[1..])?;
     rig.stop(line)?;
@@ -1166,7 +1160,7 @@ fn page_of(
 }
 
 fn key_c(rig: &Rig) -> TestResult {
-    let page = page_of(rig, ("key.c", KEY_C), &["probe"], 7)?;
+    let page = page_of(rig, "key.c", &["probe"], 7)?;
     let row = page.lines().find(|row| row.starts_with("token = "));
     let row = row.ok_or("no token")?;
     assert!(
@@ -1177,7 +1171,8 @@ fn key_c(rig: &Rig) -> TestResult {
 }
 
 fn key_js(rig: &Rig, node: &str) -> TestResult {
-    let page = page_of(rig, ("key.js", KEY_JS), &[node, "key.js"], 4)?;
+    std::fs::write(rig.file("key.js"), KEY_JS)?;
+    let page = page_of(rig, "key.js", &[node, "key.js"], 4)?;
     let mut rows = page.lines();
     assert!(
         rows.any(|row| row.starts_with("token = 12345678901234568")),
@@ -1190,10 +1185,50 @@ fn key_js(rig: &Rig, node: &str) -> TestResult {
 /// took a C string's pointer or its quotes along, or with a pointer hidden for its name's sake.
 #[test]
 fn the_model_reads_a_pointer_named_token_and_no_token() -> TestResult {
-    key_c(&Rig::new(fake("lldb-key"))?)?;
+    let rig = Rig::new(fake("lldb-key"))?;
+    std::fs::write(rig.file("key.c"), KEY_C)?;
+    script(&rig.place.root.join("probe"), "")?;
+    key_c(&rig)?;
     let rig = Rig::new(BARE)?;
     fake_node(&rig, "js-debug-key.jsonl")?;
     key_js(&rig, "./node")
+}
+
+/// Dies with a password shown because it is short or has no digit, a short one hidden wherever its
+/// letters stand, or a parser's token hidden for its name.
+#[test]
+fn a_string_named_a_password_is_hidden_however_short() -> TestResult {
+    let (rig, _) = acting(C_LINE)?;
+    for (name, value) in [
+        ("password", "'hunter2'"),
+        ("db_passwd", "0x1f00 \"sieben\""),
+        ("my_secret", "b'fünf5'"),
+        ("API_KEY", "'it\\'s'"),
+        ("config", "{password: 'hunter2', secret: 'abc'}"),
+        ("token", "'if'"),
+        ("secret_count", "12"),
+    ] {
+        eval(&rig, &format!("{name} = {value}"))?;
+    }
+    let page = rig.debug.page("")?;
+    for row in [
+        "password = '[redacted]' (kind)",
+        "db_passwd = 0x1f00 \"[redacted]\" (kind)",
+        "my_secret = b'[redacted]' (kind)",
+        "API_KEY = '[redacted]' (kind)",
+        "config = {password: '[redacted]', secret: '[redacted]'} (kind)",
+        "token = 'if' (kind)",
+        "secret_count = 12 (kind)",
+    ] {
+        assert!(page.lines().any(|line| line == row), "no {row} in {page}");
+    }
+    // The console answered with each: six letters are hidden there, five are not.
+    assert!(
+        !page.contains("hunter2") && !page.contains("sieben"),
+        "{page}"
+    );
+    assert!(page.contains("b'fünf5'"), "{page}");
+    Ok(())
 }
 
 /// Dies with a console's assignment not shown, a value told as changed from another frame's, or a
@@ -1270,6 +1305,26 @@ fn lines_are_found_in_the_file_as_it_is_and_sent_as_it_was_launched() -> TestRes
     Ok(())
 }
 
+/// Dies with what a file said at the start of the run forgotten because nothing stopped in it yet.
+#[test]
+fn a_breakpoint_turned_on_later_is_sent_on_the_line_the_run_began_with() -> TestResult {
+    let rig = Rig::new(leaked(&["python3", &fixture("adapter.py"), "act"]))?;
+    rig.ask(DebugAsk::Break(Breakpoint {
+        off: true,
+        ..at("take.py", PY_LINE)
+    }))?;
+    rig.launch("probe", &[])?;
+    rig.until("a whole stop", stands)?;
+    let text = std::fs::read_to_string(rig.file("take.py"))?;
+    std::fs::write(rig.file("take.py"), format!("# é\n\n{text}"))?;
+    rig.until("it two lines down", |view| {
+        view.state.breakpoints[0].line == PY_LINE + 2
+    })?;
+    rig.mark("take.py", PY_LINE + 2)?;
+    assert_eq!(eval(&rig, "lines")?.0, format!("[{PY_LINE}]"));
+    Ok(())
+}
+
 /// A breakpoint's line, and why it is not set.
 type Stand = (u64, Option<String>);
 
@@ -1281,6 +1336,7 @@ fn marks(rig: &Rig) -> Result<Vec<Stand>, Box<dyn Error>> {
 }
 
 const GONE: &str = "its line is not found in this file as it is now";
+const NEWER: &str = "its file may be newer than the program; build or start it again";
 
 /// Dies with a breakpoint moved to another line and no word of it: in a file too long to compare
 /// whole, on a branch that does not have its line, and in one saved since the run began.
@@ -1291,7 +1347,7 @@ fn a_breakpoint_that_cannot_be_set_says_why_and_is_not_sent() -> TestResult {
     std::fs::write(rig.file("long.py"), &long)?;
     // The debugger has nothing for a line of this file, whatever is asked of it.
     rig.mark("long.py", 1_200)?;
-    let newer = "saved after this run began; restart".to_owned();
+    let newer = NEWER.to_owned();
     assert_eq!(marks(&rig)?[1], (1_200, Some(newer.clone())));
     assert_eq!(eval(&rig, "lines")?.0, "[]", "it was sent all the same");
     rig.ask(DebugAsk::Stop)?;
@@ -1314,6 +1370,108 @@ fn a_breakpoint_that_cannot_be_set_says_why_and_is_not_sent() -> TestResult {
     assert_eq!(view.state.breakpoints[1].unbound.as_deref(), Some(GONE));
     std::fs::write(rig.file("long.py"), &long)?;
     rig.until("its line again", line((1_200, Some(newer))))?;
+    Ok(())
+}
+
+/// What the shown frame and the first breakpoint say of their lines, and the lines sent.
+type Claims = ((u64, Option<String>), Stand, String);
+
+fn claims(rig: &Rig) -> Result<Claims, Box<dyn Error>> {
+    let (sent, view) = eval(rig, "lines")?;
+    let frame = view.state.frames.first().ok_or("no frame")?;
+    let mark = marks(rig)?.first().cloned().ok_or("no breakpoint")?;
+    Ok(((frame.line, frame.unbound.clone()), mark, sent))
+}
+
+/// Dies with a line named in a file that was saved after the program was built, or while it was
+/// being started: by its breakpoint, by the stop's arrow, or to the model.
+#[test]
+fn no_line_is_claimed_in_a_file_newer_than_the_program() -> TestResult {
+    let newer = Some(NEWER.to_owned());
+    let nothing = |line: u64| ((0, newer.clone()), (line, newer.clone()), "[]".to_owned());
+    let rig = Rig::new(leaked(&["python3", &fixture("adapter.py"), "act"]))?;
+    let text = std::fs::read_to_string(rig.file("probe.c"))?;
+    let built = std::fs::metadata(rig.file("probe"))?.modified()?;
+    // Times are compared in milliseconds, and some disks tell fewer apart.
+    while std::fs::metadata(rig.file("probe.c"))?.modified()? < built + Duration::from_millis(1) {
+        std::fs::write(rig.file("probe.c"), format!("// 日本\n\n{text}"))?;
+    }
+    rig.mark("probe.c", C_LINE + 2)?;
+    rig.launch("probe", &[])?;
+    assert_eq!(claims(&rig)?, nothing(C_LINE + 2), "built before");
+    let page = rig.debug.page("")?;
+    let path = rig.file("probe.c");
+    assert!(
+        page.contains(&format!(
+            "#0 take {path} ({NEWER}) (shown)\n#1 main {path}\n"
+        )),
+        "{page}"
+    );
+
+    // Built again, it is known, until the line it stands on is taken out.
+    rig.ask(DebugAsk::Stop)?;
+    rig.until("the end", |_| !rig.debug.live())?;
+    script(&rig.place.root.join("probe"), "")?;
+    rig.launch("probe", &[])?;
+    let known = (C_LINE + 2, None);
+    assert_eq!(
+        claims(&rig)?,
+        (known.clone(), known, format!("[{}]", C_LINE + 2))
+    );
+    std::fs::write(rig.file("probe.c"), "// é\n")?;
+    rig.until("a frame with no line", |view| {
+        let frame = view.state.frames.first();
+        frame.is_some_and(|frame| (frame.line, frame.unbound.as_deref()) == (0, Some(GONE)))
+    })?;
+
+    let rig = Rig::new(BARE)?;
+    let (take, adapter) = (rig.file("take.py"), fixture("adapter.py"));
+    let saves = format!("echo '# é' >> '{take}'; exec python3 '{adapter}' act");
+    own_python(&rig, "exit 0", &saves)?;
+    rig.mark("take.py", PY_LINE)?;
+    rig.launch("take.py", &[])?;
+    assert_eq!(claims(&rig)?, nothing(PY_LINE), "saved while it started");
+    Ok(())
+}
+
+/// Dies with a program that ran already taken for one that starts when it is attached to, or with
+/// none of its lines known however long it ran.
+#[test]
+fn a_file_saved_since_an_attached_program_started_claims_no_line() -> TestResult {
+    let rig = Rig::new(leaked(&["python3", &fixture("adapter.py"), "act"]))?;
+    rig.mark("probe.c", C_LINE)?;
+    let known = (C_LINE, None);
+    let until = Instant::now() + Duration::from_secs(30);
+    // `ps` counts in seconds, so one started right after the file was saved is not known to be.
+    let mut theirs = loop {
+        let mut theirs = yi_tools::command("sleep").arg("600").spawn()?;
+        rig.ask(DebugAsk::Attach { pid: theirs.id() })?;
+        let pid = Some(u64::from(theirs.id()));
+        rig.until("their program", |view| {
+            view.state.pid == pid && stands(view)
+        })?;
+        let (frame, ..) = claims(&rig)?;
+        if frame == known || Instant::now() > until {
+            assert_eq!(frame, known);
+            break theirs;
+        }
+        theirs.kill()?;
+        theirs.wait()?;
+    };
+    let seen = (|| {
+        rig.ask(DebugAsk::Stop)?;
+        rig.until("the end", |_| !rig.debug.live())?;
+        let text = std::fs::read_to_string(rig.file("probe.c"))?;
+        std::fs::write(rig.file("probe.c"), format!("//\n{text}"))?;
+        rig.ask(DebugAsk::Attach { pid: theirs.id() })?;
+        rig.until("their program", stands)?;
+        claims(&rig)
+    })();
+    theirs.kill()?;
+    theirs.wait()?;
+    let newer = Some(NEWER.to_owned());
+    let nothing = ((0, newer.clone()), (C_LINE + 1, newer), "[]".to_owned());
+    assert_eq!(seen?, nothing);
     Ok(())
 }
 

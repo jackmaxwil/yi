@@ -14,7 +14,7 @@ use super::session::{Debugger, Goal, Once, Pending, clip};
 
 /// Why a breakpoint is not set, when the text says so before any debugger does.
 const GONE: &str = "its line is not found in this file as it is now";
-const NEWER: &str = "saved after this run began; restart";
+const NEWER: &str = "its file may be newer than the program; build or start it again";
 
 #[derive(Debug, Clone)]
 pub(super) struct Mark {
@@ -162,7 +162,8 @@ impl Debugger {
                 (Some(now), Some(was)) => self.maps.moved(path, was, &now, line),
                 _ => (line, true),
             };
-            mark.shown = (mark.at).map_or(now, |at| self.shown_line(path, at));
+            let at = mark.at.and_then(|at| self.shown_line(path, at).ok());
+            mark.shown = at.unwrap_or(now);
             let there = |one: &Breakpoint| (&one.path, one.line) == (path, mark.shown);
             if !shown.iter().any(there) {
                 let run = mark.kept.unbound.clone().filter(|_| self.live());
@@ -177,7 +178,9 @@ impl Debugger {
         self.held = held;
         let mut frames = self.state.frames.clone();
         for (frame, (_, ran)) in frames.iter_mut().zip(self.frame_ids.clone()) {
-            frame.line = (frame.path.as_ref()).map_or(ran, |path| self.shown_line(path, ran));
+            let line = (frame.path.as_ref()).map_or(Ok(ran), |path| self.shown_line(path, ran));
+            frame.line = line.unwrap_or_default();
+            frame.unbound = line.err().map(str::to_owned);
         }
         if (&frames, &shown) != (&self.state.frames, &self.state.breakpoints) {
             let state = self.change();
@@ -185,12 +188,21 @@ impl Debugger {
         }
     }
 
+    /// Whether the file may say more than the program was made from, so no line of it is known.
+    fn newer(&self, path: &str) -> bool {
+        let plan = self.plan.as_ref();
+        plan.is_some_and(|plan| written_since(path, plan.made))
+    }
+
     /// The text this run was launched from. A file nobody had marked is read when it is first met,
-    /// and nobody can say what one written since had in it.
+    /// and nobody can say what a newer one had in it.
     pub(super) fn launched(&mut self, path: &str) -> Option<Arc<str>> {
-        let text = self.launched.entry(path.to_owned());
-        let read = || saved(path).filter(|_| !written_since(path, self.launched_at));
-        text.or_insert_with(read).clone()
+        if let Some(text) = self.launched.get(path) {
+            return text.clone();
+        }
+        let text = saved(path).filter(|_| !self.newer(path));
+        self.launched.insert(path.to_owned(), text.clone());
+        text
     }
 
     /// The line of what runs that `mark` is on, or why there is none.
@@ -201,16 +213,21 @@ impl Debugger {
                 (line, true) => Ok(line),
                 _ => Err(NEWER),
             },
-            (None, _) if written_since(path, self.launched_at) => Err(NEWER),
+            (None, _) if self.newer(path) => Err(NEWER),
             _ => Ok(line),
         }
     }
 
-    fn shown_line(&mut self, path: &str, ran: u64) -> u64 {
+    /// Where the program's line `ran` is in what the file says now, or why nobody can say.
+    fn shown_line(&mut self, path: &str, ran: u64) -> Result<u64, &'static str> {
         let now = self.texts.now(&self.place.home, path);
         match (self.launched(path), now) {
-            (Some(was), Some(now)) => self.maps.moved(path, &was, &now, ran).0,
-            _ => ran,
+            (Some(was), Some(now)) => match self.maps.moved(path, &was, &now, ran) {
+                (line, true) => Ok(line),
+                _ => Err(GONE),
+            },
+            (None, _) if self.newer(path) => Err(NEWER),
+            _ => Ok(ran),
         }
     }
 

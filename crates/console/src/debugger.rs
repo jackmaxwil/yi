@@ -163,15 +163,19 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
     if !state.frames.is_empty() {
         out.heading("call stack");
         for (n, frame) in state.frames.iter().enumerate() {
+            let line = frame.place().map(|(_, line)| format!(":{line}"));
             let place = match &frame.path {
-                Some(path) => format!("  {}:{}", short_path(path), frame.line),
+                Some(path) => format!("  {}{}", short_path(path), line.unwrap_or_default()),
                 None => "  no source".to_owned(),
             };
-            let spans = vec![
+            let why = frame.unbound.iter().filter(|_| n == state.frame);
+            let why = why.map(|why| Span::styled(format!("  {why}"), muted));
+            let mut spans = vec![
                 mark(n == state.frame),
                 Span::styled(frame.name.clone(), text),
                 Span::styled(place, muted),
             ];
+            spans.extend(why);
             out.row(At::Frame(n), spans);
         }
         let next = "enter brings the next";

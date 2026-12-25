@@ -79,6 +79,10 @@ const CONTEXT: usize = 3;
 // once in both texts, and one with no such line degrades to one replace-everything hunk.
 const MAX_REGION_LINES: usize = 2_000;
 
+/// Incident: 16,000 places one inside the other, each cut out of the last, overflowed the stack.
+/// A region cut this many times and still too wide is replaced whole.
+const MAX_CUTS: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Keep,
@@ -100,7 +104,7 @@ impl EditScript {
         let before = split_lines(pre);
         let after = split_lines(post);
         Self {
-            steps: edit_script(&before, &after)
+            steps: edit_script(&before, &after, MAX_CUTS)
                 .into_iter()
                 .map(|(op, line)| (op, line.to_owned()))
                 .collect(),
@@ -292,7 +296,7 @@ fn render_hunk(slice: &[(Op, &str)], before_start: usize, after_start: usize) ->
     out
 }
 
-fn edit_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> {
+fn edit_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(Op, &'a str)> {
     let prefix = common_prefix(before, after);
     let before_tail = before.get(prefix..).unwrap_or_default();
     let after_tail = after.get(prefix..).unwrap_or_default();
@@ -309,7 +313,7 @@ fn edit_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> 
         .get(..after_tail.len().saturating_sub(suffix))
         .unwrap_or_default();
     if before_mid.len().max(after_mid.len()) > MAX_REGION_LINES {
-        script.extend(anchored_script(before_mid, after_mid));
+        script.extend(anchored_script(before_mid, after_mid, cuts));
     } else {
         script.extend(lcs_script(before_mid, after_mid));
     }
@@ -322,21 +326,22 @@ fn edit_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> 
     script
 }
 
-fn anchored_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> {
-    let mut held = anchors(before, after);
-    if held.is_empty() {
+fn anchored_script<'a>(before: &[&'a str], after: &[&'a str], cuts: usize) -> Vec<(Op, &'a str)> {
+    let left = cuts.checked_sub(1);
+    let mut held = left.map_or_else(Vec::new, |_| anchors(before, after));
+    let (false, Some(left)) = (held.is_empty(), left) else {
         let removed = before.iter().map(|line| (Op::Remove, *line));
         return removed
             .chain(after.iter().map(|line| (Op::Add, *line)))
             .collect();
-    }
+    };
     held.push((before.len(), after.len()));
     let mut script = Vec::new();
     let mut from = (0_usize, 0_usize);
     for (row, column) in held {
         let above = before.get(from.0..row).unwrap_or_default();
         let below = after.get(from.1..column).unwrap_or_default();
-        script.extend(edit_script(above, below));
+        script.extend(edit_script(above, below, left));
         script.extend(before.get(row).map(|line| (Op::Keep, *line)));
         from = (row.saturating_add(1), column.saturating_add(1));
     }
@@ -548,5 +553,28 @@ mod tests {
             "nothing tells its lines apart"
         );
         assert_eq!(added.len(), 2_002);
+    }
+
+    /// Dies with the stack overflowed by places that stand one inside the other, each found only
+    /// once the last is cut out, or with a cut left out below the limit.
+    #[test]
+    fn places_inside_each_other_are_cut_to_a_limit() {
+        let nested = |places: usize| {
+            let one = |n: usize, was: bool| match was {
+                true => format!("U{}\nx{n}\nU{n}\n", n + 1),
+                false => format!("y{n}\nU{}\nU{n}\n", n + 1),
+            };
+            let text = |was| (0..places).map(|n| one(n, was)).collect::<String>();
+            let (map, _) = super::line_map(
+                &format!("p\n{}e\n", text(true)),
+                &format!("é\n{}f\n", text(false)),
+            );
+            map.iter().flatten().count()
+        };
+        // A cut takes a place of three lines off each end, and keeps the two lines of both.
+        let fits = super::MAX_REGION_LINES / 3 + 2 * super::MAX_CUTS;
+        assert_eq!(nested(fits), 2 * fits, "at the limit");
+        assert_eq!(nested(fits + 1), 4 * super::MAX_CUTS, "one past it");
+        assert_eq!(nested(16_000), 4 * super::MAX_CUTS);
     }
 }

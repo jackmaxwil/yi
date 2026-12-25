@@ -22,7 +22,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::session::{Control, asks};
 use super::{DEF, scenes};
-use crate::debugger::{desc, rows};
+use crate::debugger::{desc, rows, source};
 use crate::test_support::settle;
 
 type Check = Result<(), Box<dyn Error>>;
@@ -664,6 +664,44 @@ fn a_row_says_why_a_breakpoint_is_not_set() -> Check {
     let row = marks.find(&yd_core::ids::RowId::new(id));
     let says = row.and_then(|row| row.words("says"));
     assert_eq!(says, Some("when n > 3 · no code on line 14"));
+    Ok(())
+}
+
+/// Dies with an arrow on a line of a file that may be newer than the program, or no word of why
+/// there is none, on the Mac and on a phone.
+#[test]
+fn a_frame_with_no_known_line_draws_no_arrow_and_says_why_once() -> Check {
+    let why = "its file may be newer than the program; build or start it again";
+    for (name, size) in [
+        ("debugger/mockup", (1_400.0, 1_400.0)),
+        ("debugger/mockup-phone", (402.0, 1_400.0)),
+    ] {
+        let (mut rt, _) = sized(name, size)?;
+        tell(&mut rt, |state| {
+            state.rev += 1;
+            for frame in state.frames.iter_mut().take(2) {
+                (frame.line, frame.unbound) = (0, Some(why.to_owned()));
+            }
+        });
+        settle(&mut rt, 60, 1.0 / 60.0);
+        assert_eq!(
+            stacked(&rt, &format!("{PANE}.source.state"))?,
+            format!("No known line in rate_limit.rs {why}"),
+            "{name}"
+        );
+        assert!(find(&rt, &format!("{PANE}.source.code")).is_err(), "{name}");
+        let row = words(&rt, &format!("{PANE}.stack.row.frame:0"))?;
+        assert!(row.ends_with(" rate_limit.rs"), "{name}: {row}");
+        let shown = rt.state.hub.try_borrow()?;
+        let held = shown.model.wire.debugs.get(&scenes::thread());
+        let view = &held.ok_or("no debugger")?.view;
+        let path = view
+            .state
+            .frames
+            .first()
+            .and_then(|frame| frame.path.as_deref());
+        assert_eq!(source::stopped(view, path.ok_or("no path")?), None);
+    }
     Ok(())
 }
 

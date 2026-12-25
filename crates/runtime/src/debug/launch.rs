@@ -1,11 +1,14 @@
 //! Which debugger runs a file, where it is installed, and what is built before it starts.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use yi_types::debug::{DebugLaunch, DebugRole, quoted};
+
+use super::link::started;
 
 /// How an adapter is spoken to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,8 @@ pub(super) struct Plan {
     pub(super) adapter: Adapter,
     pub(super) request: &'static str,
     pub(super) arguments: Value,
+    /// When what runs was made of the files on disk, in ms: a file written since is not in it.
+    pub(super) made: u64,
 }
 
 /// Why nothing was started; `missing` is a debugger to install.
@@ -105,6 +110,8 @@ pub(super) struct Site<'a> {
     pub(super) tools: Tools,
     pub(super) stopped: yi_tools::CancelFlag,
     pub(super) say: &'a dyn Fn(DebugRole, String),
+    /// When the run was asked for, before anything is built or read for it.
+    pub(super) asked: u64,
 }
 
 pub(super) fn attach(site: &Site<'_>, pid: u32) -> Result<Plan, Refused> {
@@ -112,6 +119,7 @@ pub(super) fn attach(site: &Site<'_>, pid: u32) -> Result<Plan, Refused> {
         adapter: native(site)?,
         request: "attach",
         arguments: json!({"pid": pid}),
+        made: started(pid).unwrap_or_default(),
     })
 }
 
@@ -155,7 +163,10 @@ pub(super) fn plan(site: &Site<'_>, launch: &DebugLaunch) -> Result<Plan, Refuse
             Some(Interpreter::Python(false)) => python(site, &line, None),
             Some(Interpreter::Node(true)) => node(site, &line, Some(&program)),
             Some(Interpreter::Node(false)) => node(site, &line, None),
-            None => built(site, &line, &program),
+            None => Ok(Plan {
+                made: program.metadata().map_or(0, |meta| changed(&meta)),
+                ..built(site, &line, &program)?
+            }),
         },
     }
 }
@@ -166,6 +177,13 @@ struct Line<'a> {
     args: &'a [String],
     cwd: &'a Path,
     launch: &'a DebugLaunch,
+}
+
+/// When a program was built, by its text's own time: a link to it made since is no build.
+fn changed(meta: &std::fs::Metadata) -> u64 {
+    let part = meta.mtime_nsec().div_euclid(1_000_000);
+    let at = meta.mtime().saturating_mul(1000).saturating_add(part);
+    u64::try_from(at).unwrap_or_default()
 }
 
 fn text(path: &Path) -> String {
@@ -283,6 +301,7 @@ fn built(site: &Site<'_>, line: &Line<'_>, program: &Path) -> Result<Plan, Refus
             "program": text(program), "args": line.args, "cwd": text(line.cwd),
             "env": line.launch.env, "stopOnEntry": false,
         }),
+        made: site.asked,
     })
 }
 
@@ -436,6 +455,7 @@ fn python(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Pl
         },
         request: "launch",
         arguments,
+        made: site.asked,
     })
 }
 
@@ -523,5 +543,6 @@ fn node(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan
         },
         request: "launch",
         arguments,
+        made: site.asked,
     })
 }

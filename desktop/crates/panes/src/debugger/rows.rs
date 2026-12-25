@@ -52,12 +52,13 @@ pub fn frames(view: &DebugView) -> Table {
             .text("frame", format!("#{n}"))
             .text("function", &frame.name)
             .cell("current", Value::Flag(here));
-        let row = match &frame.path {
-            Some(path) => row
-                .text("at", place(path, frame.line))
+        let row = match (&frame.path, frame.place()) {
+            (_, Some((path, line))) => row
+                .text("at", place(path, line))
                 .text("path", view.relative(path))
-                .text("line", frame.line.to_string()),
-            None => row.text("at", "no source"),
+                .text("line", line.to_string()),
+            (Some(path), None) => row.text("at", base_name(path)),
+            (None, None) => row.text("at", "no source"),
         };
         Row {
             tone: here.then_some(Tone::Fg),

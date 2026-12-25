@@ -1,6 +1,7 @@
 //! The source area with no stop to show: how the run stands, and the line that starts one.
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
+use yd_core::path::base_name;
 use yd_core::reduce::debug::{DebugState, DebugStatus, DebugView};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::button::{Button, button};
@@ -33,10 +34,16 @@ pub fn words(state: &DebugState) -> (String, String) {
             format!("{program} is running"),
             "Its source shows when it stops at a breakpoint.".to_owned(),
         ),
-        DebugStatus::Paused => (
-            "No source for this frame".to_owned(),
-            "Step out to reach your code.".to_owned(),
-        ),
+        DebugStatus::Paused => {
+            let frame = state.frames.get(state.frame);
+            match frame.and_then(|frame| Some((frame.path.as_deref()?, frame.unbound.clone()?))) {
+                Some((path, why)) => (format!("No known line in {}", base_name(path)), why),
+                None => (
+                    "No source for this frame".to_owned(),
+                    "Step out to reach your code.".to_owned(),
+                ),
+            }
+        }
         DebugStatus::Exited => (format!("{program} exited"), because("")),
         DebugStatus::Stopped => (format!("{program} was stopped"), because("")),
         DebugStatus::Failed => (format!("{program} could not go on"), because("")),

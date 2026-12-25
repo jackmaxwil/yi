@@ -291,6 +291,7 @@ impl Debugger {
                 name: clip(&frame.name),
                 line: frame.line,
                 path: frame.source.as_ref().and_then(dap::Source::file),
+                unbound: None,
             })
             .collect();
         let state = self.change();

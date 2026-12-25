@@ -134,7 +134,7 @@ pub(super) struct Debugger {
     /// Counts the starts, so a late word from one that ended is not taken for the next one's.
     run: u32,
     cancel: Arc<AtomicBool>,
-    plan: Option<Plan>,
+    pub(super) plan: Option<Plan>,
     process: Option<Process>,
     pub(super) sessions: BTreeMap<u32, Session>,
     /// The first connection, whose end is the run's, and the one shown.
@@ -153,8 +153,7 @@ pub(super) struct Debugger {
     pub(super) next_mark: u64,
     pub(super) texts: Texts,
     pub(super) maps: Maps,
-    /// When this run was asked for, and the text of each file it was started from.
-    pub(super) launched_at: u64,
+    /// The text of each file this run was started from; none for one written since.
     pub(super) launched: HashMap<String, Option<Arc<str>>>,
     /// The adapter's number for each frame, and its line in the launched text.
     pub(super) frame_ids: Vec<(u64, u64)>,
@@ -209,7 +208,6 @@ impl Debugger {
             next_mark: 0,
             texts: Texts::default(),
             maps: Maps::default(),
-            launched_at: yi_session::now_ms(),
             launched: HashMap::new(),
             frame_ids: Vec::new(),
             variables: Variables::default(),
@@ -402,7 +400,7 @@ impl Debugger {
         self.cancel = Arc::default();
         self.variables = Variables::default();
         self.held.clear();
-        (self.launched_at, self.maps) = (yi_session::now_ms(), Maps::default());
+        self.maps = Maps::default();
         self.launched.clear();
         let launch = match &goal {
             Goal::Launch(launch, _) => Some(launch.clone()),
@@ -437,10 +435,6 @@ impl Debugger {
         }
         self.goal = Some(goal.clone());
         self.look_at_marks();
-        let marked = self.held.iter().map(|mark| mark.kept.path.clone());
-        for path in marked.chain(self.runs()).collect::<Vec<_>>() {
-            self.launched(&path);
-        }
         let (run, inputs, cancel) = (self.run, self.inputs.clone(), Arc::clone(&self.cancel));
         let (place, tools) = (self.place.clone(), self.tools);
         // A build takes as long as it takes, so it never holds the thread people's asks come to.
@@ -454,6 +448,7 @@ impl Debugger {
                 say: &|role, text| {
                     let _debugger_gone = said.send(Input::Said { run, role, text });
                 },
+                asked: yi_session::now_ms(),
             };
             let plan = match &goal {
                 Goal::Launch(launch, _) => launch::plan(&site, launch),
@@ -958,11 +953,16 @@ impl Debugger {
             .collect()
     }
 
+    /// The program starts: from here on its files are what they are now, whatever is saved.
     fn configure(&mut self, conn: u32) {
         // `js-debug` says it is ready twice in one session.
         match self.sessions.get_mut(&conn) {
             Some(session) if !session.configured => session.configured = true,
             _ => return,
+        }
+        let marked = self.held.iter().map(|mark| mark.kept.path.clone());
+        for path in marked.chain(self.runs()).collect::<Vec<_>>() {
+            self.launched(&path);
         }
         let paths: BTreeSet<String> = (self.held.iter())
             .filter(|mark| !mark.kept.off)

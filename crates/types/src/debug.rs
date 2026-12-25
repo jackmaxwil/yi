@@ -316,7 +316,19 @@ pub struct DebugFrame {
     /// The whole path; absent for a frame with no source on this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// 0 when `unbound` says why there is none.
     pub line: u64,
+    /// Why no line of the file as it is now is known to be this frame's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbound: Option<String>,
+}
+
+impl DebugFrame {
+    /// The file and the line to show it at, when both are known.
+    pub fn place(&self) -> Option<(&str, u64)> {
+        let path = self.path.as_deref()?;
+        self.unbound.is_none().then_some((path, self.line))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

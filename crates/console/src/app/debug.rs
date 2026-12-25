@@ -5,8 +5,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Direction;
 use serde_json::Value;
 use yi_types::debug::{
-    AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugField, DebugHeld, DebugParams,
-    DebugStatus, toggled,
+    AcpDebugChanged, Breakpoint, DEBUG_METHOD, DebugAsk, DebugField, DebugFrame, DebugHeld,
+    DebugParams, DebugStatus, toggled,
 };
 
 use super::{App, Outbound, RequestKind};
@@ -103,7 +103,8 @@ impl App {
         let state = self.debugs.get(session).map(|held| &held.view.state);
         let paused = state.filter(|state| state.status == DebugStatus::Paused);
         let frame = paused.and_then(|state| state.frames.get(state.frame));
-        let place = frame.and_then(|frame| Some((frame.path.clone()?, frame.line)));
+        let place = frame.and_then(DebugFrame::place);
+        let place = place.map(|(path, line)| (path.to_owned(), line));
         let Some(pane) = self.debugger_mut().filter(|pane| pane.session == *session) else {
             return;
         };
@@ -374,9 +375,8 @@ impl App {
                 let state = self.debugs.get(&session).map(|held| &held.view.state);
                 let frame = state.and_then(|state| state.frames.get(n).cloned());
                 self.ask_debug(outbound, &session, DebugAsk::Frame { n });
-                if let Some((path, line)) = frame.and_then(|frame| Some((frame.path?, frame.line)))
-                {
-                    self.show_line(&path, line, false);
+                if let Some((path, line)) = frame.as_ref().and_then(DebugFrame::place) {
+                    self.show_line(path, line, false);
                 }
                 return;
             }
@@ -499,10 +499,11 @@ impl FileMarks {
         let marks = state.breakpoints.iter();
         let frame = (state.frames.get(state.frame))
             .filter(|_| state.status == DebugStatus::Paused)
-            .filter(|frame| frame.path.as_ref() == Some(&editor.real));
+            .and_then(DebugFrame::place)
+            .filter(|(path, _)| *path == editor.real);
         Self {
             breakpoints: marks.filter(|m| m.path == editor.real).cloned().collect(),
-            stopped: frame.map(|frame| frame.line),
+            stopped: frame.map(|(_, line)| line),
         }
     }
 }
@@ -630,6 +631,43 @@ mod tests {
         asked(&sent);
         app.pump_debug(&outbound, at(99_000));
         assert!(asked(&sent).is_empty(), "it is known");
+        Ok(())
+    }
+
+    /// Dies with a line drawn or opened for a frame whose line nobody knows, no word of why, or the
+    /// same words under every frame of the file.
+    #[test]
+    fn a_frame_with_no_known_line_says_why_once_and_marks_none()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("frame")?;
+        let real = app.editor_mut().ok_or("no file")?.real.clone();
+        let frame = |name: &str| json!({"name": name, "path": real, "line": 0, "unbound": "newer"});
+        let stands = json!({
+            "began": 1, "rev": 1, "status": "paused", "frames": [frame("take"), frame("main")],
+        });
+        let session = SessionId("s-1".to_owned());
+        app.debug_answered(&session, true, &json!({"result": {"state": stands}}));
+        let marks = |app: &mut App| -> Result<FileMarks, &str> {
+            let held = app.debugs.get(&SessionId("s-1".to_owned())).cloned();
+            Ok(FileMarks::of(
+                held.as_ref(),
+                app.editor_mut().ok_or("no file")?,
+            ))
+        };
+        assert_eq!(marks(&mut app)?.stopped, None);
+        app.open_debugger();
+        let shown = drawn(&mut app)?;
+        assert!(shown.contains("▸ take  take.py  newer"), "{shown}");
+        assert!(
+            shown
+                .lines()
+                .any(|row| row.trim_end().ends_with("main  take.py")),
+            "{shown}"
+        );
+        asked(&sent);
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
+        assert_eq!(asked(&sent), ["frame"]);
+        assert!(app.debugger_mut().is_some(), "it opened the file");
         Ok(())
     }
 

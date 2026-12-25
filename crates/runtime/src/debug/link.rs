@@ -217,13 +217,36 @@ pub(super) struct Program {
     began: String,
 }
 
+/// One word `ps` has of a program, unless there is no such program.
+fn told(what: &str, pid: u64) -> Option<String> {
+    let mut ps = yi_tools::keyless_command("ps");
+    ps.args(["-o", what, "-p", &pid.to_string()]);
+    let said = String::from_utf8(ps.output().ok()?.stdout).ok()?;
+    (!said.trim().is_empty()).then_some(said)
+}
+
+/// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
+pub(super) fn started(pid: u32) -> Option<u64> {
+    let now = yi_session::now_ms();
+    let age = seconds(&told("etime=", u64::from(pid))?)?;
+    Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
+}
+
+/// `[[days-]hours:]minutes:seconds`.
+fn seconds(age: &str) -> Option<u64> {
+    let (days, clock) = age.trim().split_once('-').unwrap_or(("0", age.trim()));
+    let clock = clock.split(':').try_fold(0_u64, |held, part| {
+        held.checked_mul(60)?.checked_add(part.parse().ok()?)
+    });
+    let days: u64 = days.parse().ok()?;
+    days.checked_mul(86_400)?.checked_add(clock?)
+}
+
 impl Program {
     pub(super) fn of(pid: u64) -> Option<Self> {
+        let began = told("lstart=", pid)?;
         let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
-        let mut ps = yi_tools::keyless_command("ps");
-        ps.args(["-o", "lstart=", "-p", &pid.as_raw_nonzero().to_string()]);
-        let began = String::from_utf8(ps.output().ok()?.stdout).ok()?;
-        (!began.trim().is_empty()).then_some(Self { pid, began })
+        Some(Self { pid, began })
     }
 
     /// Ends the program and what it started in its group. What it left there keeps the group's
@@ -284,5 +307,21 @@ impl Conn {
             }
         });
         Self { writer }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Dies with a program that runs for days taken for a new one.
+    #[test]
+    fn an_age_is_read_with_its_hours_and_its_days() {
+        for (age, seconds) in [
+            ("00:07\n", Some(7)),
+            (" 01:02:03", Some(3_723)),
+            ("10-00:00:01", Some(864_001)),
+            ("-", None),
+        ] {
+            assert_eq!(super::seconds(age), seconds, "{age:?}");
+        }
     }
 }

@@ -40,15 +40,23 @@ impl Debug {
         let named = named.map(|v| (row(v), &v.id, &v.value));
         let watches = view.state.watches.iter();
         let watches = watches.map(|w| (watched(w), &w.expression, &w.value));
-        let (mut text, mut open) = (text, HashSet::new());
+        let (mut text, mut open, mut alone) = (text, HashSet::new(), Vec::new());
         for (row, name, value) in named.chain(watches) {
             let secrets = secrets(name, value);
             if secrets.is_empty() {
                 open.insert(row);
+                continue;
             }
-            for secret in secrets {
-                text = text.replace(&secret, "[redacted]");
+            let mut own = row.clone();
+            for hit in yi_tools::quoted_secrets(&row).into_iter().rev() {
+                own.replace_range(hit, HIDDEN);
             }
+            text = text.replace(&row, &own);
+            alone.extend(secrets.into_iter().filter(|s| s.chars().count() >= ALONE));
+        }
+        // Only now: a row is found by all of its text, another's secret in it too.
+        for secret in alone {
+            text = text.replace(&secret, HIDDEN);
         }
         let mut clean = Vec::new();
         redactor.push(text.as_bytes(), &mut clean);
@@ -62,6 +70,11 @@ impl Debug {
         Ok(rows.collect::<Vec<_>>().join("\n"))
     }
 }
+
+const HIDDEN: &str = "[redacted]";
+/// The characters a secret needs to be hidden where no name is beside it: a shorter one is a word
+/// the output has for other reasons.
+const ALONE: usize = 6;
 
 /// What stands after the row of a variable nobody opened.
 const CLOSED: &str = " …";
@@ -84,8 +97,11 @@ fn secrets(name: &str, value: &str) -> Vec<String> {
         let word = hit.kind == "assigned-secret" && !held.bytes().any(|b| b.is_ascii_digit());
         (!word).then(|| held.to_owned())
     };
+    let quoted = yi_tools::quoted_secrets(&said).into_iter();
+    let quoted = quoted.filter_map(|hit| said.get(hit).map(str::to_owned));
     let hits = yi_tools::find_secrets(&said);
-    hits.into_iter().filter_map(secret).collect()
+    let hits = hits.into_iter().filter_map(secret);
+    hits.chain(quoted).collect()
 }
 
 /// The value right after the name, which is how a secret is known by its name.
@@ -157,11 +173,12 @@ fn whole(view: &DebugView) -> String {
         rows.push("\nframes".to_owned());
         rows.extend(state.frames.iter().enumerate().map(|(n, frame)| {
             let shown = if n == state.frame { " (shown)" } else { "" };
-            let at = frame
-                .path
-                .as_deref()
-                .map_or_else(String::new, |path| format!(" {path}:{}", frame.line));
-            format!("#{n} {}{at}{shown}", frame.name)
+            let line = frame.place().map(|(_, line)| format!(":{line}"));
+            let path = frame.path.as_ref().map(|path| format!(" {path}"));
+            let why = frame.unbound.as_ref().filter(|_| n == state.frame);
+            let at =
+                [path, line, why.map(|why| format!(" ({why})"))].map(Option::unwrap_or_default);
+            format!("#{n} {}{}{shown}", frame.name, at.concat())
         }));
         rows.extend(more(state.frames.len(), state.frames_total, "frames", NEXT));
         rows.push("\nvariables".to_owned());
@@ -183,12 +200,14 @@ fn whole(view: &DebugView) -> String {
             let only = mark.condition.as_ref().map(|only| format!(" when {only}"));
             let log = mark.log.as_ref().map(|log| format!(" logs {log}"));
             let off = if mark.off { " (off)" } else { "" };
+            let why = mark.unbound.as_ref().map(|why| format!(" ({why})"));
             format!(
-                "{}:{}{}{}{off}",
+                "{}:{}{}{}{off}{}",
                 mark.path,
                 mark.line,
                 only.unwrap_or_default(),
-                log.unwrap_or_default()
+                log.unwrap_or_default(),
+                why.unwrap_or_default()
             )
         }));
     }
