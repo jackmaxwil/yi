@@ -396,7 +396,9 @@ fn old_git_said(desk: &mut Desk, why: &str) -> TestResult {
         all.contains(&one(&format!("{why} b looks again."))),
         "{rows:#?}"
     );
-    assert!(!all.contains("bringitinto"), "{rows:#?}");
+    for offer in ["bringitinto", "bringmainin"] {
+        assert!(!all.contains(offer), "{offer}: {rows:#?}");
+    }
     Ok(())
 }
 

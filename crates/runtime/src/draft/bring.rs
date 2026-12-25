@@ -18,7 +18,7 @@ use super::{Disk, Found, Slot, disk, drafts_dir, lock, look};
 use crate::lane::hostgit::writes::{By, Held as Folder, hold, stop};
 use crate::lane::hostgit::{git_capped, identity, trunk};
 use crate::lane::stage::{MergedTree, merge_commits, too_old};
-use crate::lane::{PLUMBING_CAP, git, git_capture, git_fed};
+use crate::lane::{LaneError, PLUMBING_CAP, git, git_capture, git_fed};
 
 /// A side's commit has 41 bytes a file here, so this is 1.6 million files.
 const TREE_CAP: usize = 64 << 20;
@@ -133,7 +133,7 @@ impl Merge {
         if !blob.mode.starts_with("100") || size > MAX_DRAFT as u64 {
             return Ok(None);
         }
-        let failed = |error: crate::lane::LaneError| error.to_string();
+        let failed = |error: LaneError| error.to_string();
         let text = git(&self.root, &["cat-file", "blob", &blob.oid]).map_err(failed)?;
         // What is no text was read as U+FFFD, which can be as long as what it stands for.
         if text.contains('\u{fffd}') {
@@ -351,7 +351,11 @@ impl Merge {
         if moved || missing {
             merge.ours = head;
             let found = merge_commits(&self.root, &merge.ours, &merge.theirs);
-            self.follow(merge, found.map_err(|error| error.to_string())?)?;
+            let failed = |error: LaneError| {
+                too_old(&self.root, &merge.from).unwrap_or_else(|| error.to_string())
+            };
+            let found = found.map_err(failed)?;
+            self.follow(merge, found)?;
         }
         Ok(moved)
     }
