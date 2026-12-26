@@ -1,6 +1,5 @@
 //! The diff as rows: a header per file, a row per line, comments under their lines.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
@@ -18,14 +17,13 @@ use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
-use super::foot::act;
+use super::back::written;
 use super::pieces::{OFF, Ticked, coloured};
-use super::{Commit, Draft, FEED, File, State, change, faint};
+use super::{Asked, Commit, Draft, FEED, File, State, change, faint};
 use crate::chat_doc::view::ago;
 use yd_core::command::table::Run;
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
 use yd_core::ids::Millis;
-use yd_core::reduce::commits::CommitAct;
 use yd_ui::theme::scale::HIT;
 
 /// One drawn row. Lines are found by file, hunk and index in the hunk.
@@ -152,7 +150,11 @@ fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State
     items.push(Item::Header(f));
     let hunks = file.diff.as_ref().map_or(0, |diff| diff.hunks.len());
     for h in 0..hunks {
-        let asks = state.confirm.as_ref() == Some(&(file.path.clone(), h));
+        let asked = |on: &Asked| {
+            let hunk = file.diff.as_ref().and_then(|diff| diff.hunks.get(h));
+            on.path == file.path && on.hunk == h && hunk.is_some_and(|h| written(h) == on.lines)
+        };
+        let asks = state.confirm.as_ref().is_some_and(asked);
         let talk = (f >= fixed).then_some((state, asks));
         hunk_items(items, file, (f, h), usize::MAX, talk);
     }
@@ -199,7 +201,7 @@ pub fn hunk_items(
 }
 
 /// The one number a line shows: a removed line its old number, any other its new one.
-fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
+pub(super) fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
     if kind == LineKind::Removed { old } else { new }
 }
 
@@ -497,17 +499,10 @@ impl Draw {
     }
 
     /// The hunk's lines as the source's `body` spells them, so it reverts only what was shown.
-    fn shown(&self, file: usize, hunk: usize) -> Option<String> {
-        let hunk = self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?;
-        let lines = hunk.lines.iter().map(|line| {
-            let sign = match line.kind {
-                LineKind::Added => "+",
-                LineKind::Removed => "-",
-                LineKind::Context => " ",
-            };
-            [sign, line.text.as_str()].concat()
-        });
-        Some(lines.collect::<Vec<_>>().join("\n"))
+    pub(super) fn shown(&self, file: usize, hunk: usize) -> Option<String> {
+        Some(written(
+            self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?,
+        ))
     }
 
     /// The lines a hunk spans in the file as it is now, as an address part: `L3-L9`.
@@ -532,7 +527,7 @@ impl Draw {
                 true => format!("L{first}"),
                 false => format!("L{first}-L{last}"),
             };
-            let (path, hunk) = (path.clone(), Some((part, shown)));
+            let (path, hunk) = (path.clone(), Some((part, shown.clone())));
             control("Comment", tokens.faint).on_press(move |win: &mut Win, tx: &mut Tx| {
                 let draft_of = Draft {
                     path: path.clone(),
@@ -549,12 +544,17 @@ impl Draw {
             Some(_) => "Put back",
             None => "Revert",
         };
+        let asked = Asked {
+            path,
+            hunk,
+            lines: shown,
+        };
         // A file ticked only whole has no piece to put back.
         let revert = (!self.fresh(file) && piece != Some(None)).then(|| {
             control(words, tokens.faint).on_press(move |win: &mut Win| {
                 change(win, pane, |s| match piece.clone().flatten() {
                     Some(id) => s.put_back = Some(id),
-                    None => s.confirm = Some((path.clone(), hunk)),
+                    None => s.confirm = Some(asked.clone()),
                 });
             })
         });
@@ -564,45 +564,6 @@ impl Draw {
             .gap(8.0)
             .children(comment)
             .children(revert)
-    }
-
-    /// The question a pressed Revert waits on, on a row of its own so it wraps.
-    fn asked(&self, key: String, file: usize, hunk: usize) -> El {
-        let tokens = &self.tokens;
-        let (pane, path) = (self.pane, self.path(file).to_owned());
-        let shown = self.shown(file, hunk);
-        let piece = self.ticked.get(file);
-        let whole = piece.and_then(|t| t.whole.clone());
-        let words = match &whole {
-            Some(_) => "Put this file back as it was?",
-            None => "Put these lines back as they were?",
-        };
-        let piece = whole.or_else(|| piece?.ids.get(hunk).cloned());
-        let button = control;
-        let quiet = |s: &mut State| (s.confirm, s.put_back) = (None, None);
-        let yes = button("Put back", tokens.bad).on_press(move |win: &mut Win, tx: &mut Tx| {
-            change(win, pane, quiet);
-            if let Some(id) = &piece {
-                act(win, pane, CommitAct::PutBack(path.clone(), id.clone()), tx);
-            } else if let Some(hunk) = shown.clone() {
-                let file = PathBuf::from(&path);
-                dispatch(win, Msg::Source(FEED, SourceCmd::Revert { file, hunk }));
-            }
-        });
-        let no = button("Keep", tokens.dim).on_press(move |win: &mut Win| change(win, pane, quiet));
-        let question = faint(tokens, words);
-        row()
-            .key(key)
-            .w_full()
-            .min_w(0.0)
-            .flex_wrap()
-            .pl(39.0)
-            .pr(8.0)
-            .py(2.0)
-            .gaps(2.0, 8.0)
-            .child(question.wrap().shrink().min_w(0.0))
-            .child(yes)
-            .child(no)
     }
 
     fn note(&self, key: String) -> El {

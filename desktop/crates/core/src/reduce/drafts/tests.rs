@@ -513,6 +513,12 @@ fn the_question_for_yi_never_replaces_words_that_wait() -> Check {
     thread.ok_or("no thread")?.prefill = Some("mine 日本".to_owned());
     assert_eq!(ask(&mut it, false)?.as_deref(), Some(CHAT_FULL));
     assert_eq!(words(&it).as_deref(), Some("mine 日本"));
+    // A prompt that went back has its words on the way to the same box.
+    let thread = it.app.0.wire.threads.get_mut(&id().thread);
+    let thread = thread.ok_or("no thread")?;
+    (thread.prefill, thread.unsent) = (None, Some("taken back".to_owned()));
+    assert_eq!(ask(&mut it, false)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it), None);
     Ok(())
 }
 

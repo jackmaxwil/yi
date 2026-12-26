@@ -51,23 +51,22 @@ pub const RUN: CommandId = CommandId("trace.run");
 pub const DENY: CommandId = CommandId("trace.deny");
 pub const ATTACH: CommandId = CommandId("trace.attach");
 
-/// The buttons of an opened step, in the record's words. The pane carries out run, deny
-/// and attach (`super::pane::carry`); the rest say they are not available when pressed.
+pub const LOGS: CommandId = CommandId("trace.logs");
+pub const CHANGES: CommandId = CommandId("trace.changes");
+pub const OPEN_FILE: CommandId = CommandId("trace.open-file");
+pub const OPEN_CHANGE: CommandId = CommandId("trace.open-change");
+pub const OPEN_THREAD: CommandId = CommandId("trace.open-thread");
+
+/// The buttons of an opened step, in the record's words: `super::pane::carry` does them.
 pub const COMMANDS: &[Command] = &[
-    does("trace.logs", "Show its logs"),
-    does("trace.changes", "Open the changes"),
-    does("trace.wrote", "Show what it wrote"),
-    does("trace.open-file", "Open the file"),
-    does("trace.again", "Run it again"),
-    does("trace.matches", "Show the matches"),
-    does("trace.open-change", "Open the change"),
-    does("trace.put-back", "Put it back"),
-    does("trace.open-thread", "Open its thread"),
-    does("trace.show-trace", "Show its trace"),
-    does("trace.edit", "Edit"),
-    does("trace.run", "Run it ↵"),
-    does("trace.deny", "Deny"),
-    does("trace.attach", labels::ATTACH),
+    does(LOGS.0, "Show its logs"),
+    does(CHANGES.0, "Open the changes"),
+    does(OPEN_FILE.0, "Open the file"),
+    does(OPEN_CHANGE.0, "Open the change"),
+    does(OPEN_THREAD.0, "Open its thread"),
+    does(RUN.0, "Run it ↵"),
+    does(DENY.0, "Deny"),
+    does(ATTACH.0, labels::ATTACH),
 ];
 
 /// A button is the command whose title is the words in the row's `actions` cell.

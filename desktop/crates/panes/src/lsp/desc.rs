@@ -8,17 +8,14 @@ use yd_core::command::tools::lsp::{APPLY_FIX, FIXES, RESTART};
 use yd_core::feed::LSP;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
-use yd_core::list::{Col, Detail, LabelWidth, ListDesc, Main, RowHeight, Text, Width};
+use yd_core::list::{Col, Detail, ListDesc, Main, RowHeight, Text, Width};
 use yd_core::row::{Row, Value};
 
 pub use yd_core::command::by_kind::SERVER_LOGS as LOGS;
 
 use crate::copy::labels;
 
-/// Room for a server's longest label, "Agent may ask it", which 56 points cut.
-const SERVER_LABEL: f32 = 78.0;
 pub const SETTINGS: CommandId = CommandId("lsp.settings");
-pub const IGNORE: CommandId = CommandId("lsp.ignore-here");
 pub const OPEN_FINDING: CommandId = CommandId("lsp.open-finding");
 
 const fn command(id: CommandId, title: &'static str, kind: Kind, route: Route) -> Command {
@@ -56,7 +53,6 @@ pub const COMMANDS: &[Command] = &[
         Kind::LanguageServer,
         Route::Model,
     ),
-    command(IGNORE, "Ignore Problem Here", Kind::Problem, Route::Model),
     command(OPEN_FINDING, "Open Finding", Kind::Problem, Route::Model),
 ];
 
@@ -102,7 +98,7 @@ pub const PROBLEMS: ListDesc = ListDesc {
 };
 
 /// What each word a row's `actions` cell offers does. A word the table lacks is not drawn.
-const ACTIONS: [(&str, CommandId); 8] = [
+const ACTIONS: [(&str, CommandId); 7] = [
     ("Restart", RESTART),
     ("Start now", RESTART),
     ("Logs", LOGS),
@@ -110,7 +106,6 @@ const ACTIONS: [(&str, CommandId); 8] = [
     (labels::ATTACH, ATTACH),
     ("Ask agent", ASK),
     ("Open finding", OPEN_FINDING),
-    ("Ignore here", IGNORE),
 ];
 
 fn tags<'a>(row: &'a Row, field: &str) -> &'a [String] {
@@ -164,27 +159,21 @@ fn buttons(row: &Row) -> Detail {
     detail
 }
 
-/// The state line, what the server can do, and whether the agent may ask it; none of the
-/// buttons is the main one.
+/// The state line and what the server can do; none of the buttons is the main one.
 fn server(row: &Row) -> Detail {
     let fact = |label: &str, field: &str| Some((label.to_owned(), row.get(field)?.clone()));
     Detail {
-        facts: [
-            fact("Status", "status"),
-            fact("Can do", "can_do"),
-            fact("Agent may ask it", "agent_may_ask"),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        facts: [fact("Status", "status"), fact("Can do", "can_do")]
+            .into_iter()
+            .flatten()
+            .collect(),
         main: Main::Neither,
-        label: LabelWidth(SERVER_LABEL),
         ..buttons(row)
     }
 }
 
 /// Why it matters, the fix and where it comes from, as far as the row says; the quick fix
-/// is the main button and ignoring it here is quiet.
+/// is the main button.
 fn problem(row: &Row) -> Detail {
     let fact = |label: &str, field: &str| Some((label.to_owned(), row.get(field)?.clone()));
     Detail {
@@ -192,7 +181,6 @@ fn problem(row: &Row) -> Detail {
             .into_iter()
             .flatten()
             .collect(),
-        quiet: vec![IGNORE],
         ..buttons(row)
     }
 }
@@ -229,7 +217,7 @@ mod tests {
             .iter()
             .map(|(label, _)| label.as_str())
             .collect();
-        assert_eq!(labels, ["Status", "Can do", "Agent may ask it"]);
+        assert_eq!(labels, ["Status", "Can do"]);
         assert_eq!(titles(&detail), ["Restart", "Logs", "Settings", "Attach"]);
         assert_eq!(detail.main, Main::Neither);
         assert_eq!(titles(&server(off)), ["Start now", "Settings", "Attach"]);
@@ -242,12 +230,9 @@ mod tests {
         let rows = rows_from_json(PROBLEMS_ROWS)?;
         let details: Vec<Detail> = rows.iter().map(problem).collect();
         let named = |at: usize| details.get(at).map(titles);
-        let ask = ["Quick fix", "Ask agent", "Attach", "Ignore here"];
+        let ask = ["Quick fix", "Ask agent", "Attach"];
         assert_eq!(named(0), Some(ask.to_vec()));
-        assert_eq!(
-            named(1),
-            Some(vec!["Quick fix", "Open finding", "Attach", "Ignore here"])
-        );
+        assert_eq!(named(1), Some(vec!["Quick fix", "Open finding", "Attach"]));
         Ok(())
     }
 

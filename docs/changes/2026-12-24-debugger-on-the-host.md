@@ -48,3 +48,5 @@ and continues, F9 sets a breakpoint. A debugger that is not installed shows the 
 installs it. Yi can read at `debug://` what your debugger shows and still cannot move the program.
 A debugged program runs with your own rights, outside the chat's sandbox, as the terminal pane
 does. The two Mac buttons that stopped a program when a value changed are gone.
+Every button, menu row and key of the debugger does something or is off with the reason, such as
+"Nothing is paused" or "Put the caret in a line first".
