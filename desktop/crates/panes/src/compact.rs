@@ -17,7 +17,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{X, icon_of};
-use yd_ui::grid_view::view::narrow::{self, One, Screen};
+use yd_ui::grid_view::view::narrow::{self, One, Screen, leaving, read};
 use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
 use yd_ui::kit::icons::{DOWN, SEARCH, glyph};
 use yd_ui::kit::status::thread_dot;
@@ -137,6 +137,11 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    if kind == PaneKind::Chat {
+        returned(win);
+    } else {
+        leaving(win);
+    }
     // New chat is drawn over the narrow view: a panel pressed there leaves it to be seen.
     if kind != PaneKind::Chat {
         shown::leave(win);
@@ -174,7 +179,24 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     }
 }
 
+/// The chat comes back: drawn from nothing it would open on its newest line, so it is put where
+/// its reader left it, unless another session's took its place meanwhile.
+fn returned(win: &mut Win) {
+    let mut left = None;
+    narrow::change(win, |one| left = one.left.take());
+    let Some((hub, left)) = win.hub.try_borrow().ok().zip(left) else {
+        return;
+    };
+    let same = shown::thread(&hub, win.window).is_some_and(|thread| thread.id == left);
+    if same && read(&hub, win.window).is_none() {
+        crate::chat::pane::rewind(&hub);
+    }
+}
+
 fn screen(win: &mut Win, to: Screen) {
+    if to == Screen::All {
+        leaving(win);
+    }
     narrow::change(win, |one| {
         // The list is drawn again from nothing: its first layout puts it where it was.
         if to == Screen::Threads && one.screen != Screen::Threads {
@@ -184,10 +206,12 @@ fn screen(win: &mut Win, to: Screen) {
     });
 }
 
-/// A panel picked from All, which is then its back.
-fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+/// Fills the window with the panel of `kind`, whose back is All or none.
+fn open(win: &mut Win, tx: &mut Tx, kind: PaneKind, from_all: bool) {
     go(win, tx, kind);
-    narrow::change(win, |one| (one.from_all, one.trail) = (true, Vec::new()));
+    narrow::change(win, |one| {
+        (one.from_all, one.trail) = (from_all, Vec::new())
+    });
 }
 
 /// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
@@ -197,8 +221,7 @@ pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
 
 /// A bar tab: a top level, with no back.
 fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    go(win, tx, kind);
-    narrow::change(win, |one| (one.from_all, one.trail) = (false, Vec::new()));
+    open(win, tx, kind, false);
 }
 
 /// Whether a button of the phone's own rows, over or under the panel, has the keyboard: it keeps
@@ -443,7 +466,7 @@ fn tile(look: &Look<'_>, kind: PaneKind) -> El {
                 .truncate()
                 .min_w(0.0)
         }))
-        .on_press(move |win: &mut Win, tx: &mut Tx| from_all(win, tx, kind))
+        .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, kind, true))
 }
 
 /// Items two to a line, the last line padded so every item is half the width.

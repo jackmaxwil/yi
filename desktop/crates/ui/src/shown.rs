@@ -246,9 +246,8 @@ pub fn pick(hub: &mut Hub, window: WindowId, id: ThreadId) {
     let Some(shown) = hub.panes.get_mut::<Shown>(None) else {
         return;
     };
-    // What the last thread's panels were opened from is no place to go back to in this one.
     if shown.picked.insert(window, id.clone()) != Some(id) {
-        narrow::edit(hub, window, |one| one.trail.clear());
+        narrow::repicked(hub, window);
     }
 }
 

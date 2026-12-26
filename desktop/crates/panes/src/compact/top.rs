@@ -54,7 +54,10 @@ fn back(look: &Look<'_>) -> Option<El> {
         Up::All => "Back to All".to_owned(),
         Up::Under(Step { pane, file }) => {
             let name = file.as_deref().and_then(|path| path.rsplit('/').next());
-            let kind = grid.kind(pane).map_or("", PaneKind::title);
+            let kind = match grid.kind(pane) {
+                Some(PaneKind::Chat) => "the chat",
+                kind => kind.map_or("", PaneKind::title),
+            };
             ["Back to ", name.unwrap_or(kind)].concat()
         }
         Up::Chat => "Back to the chat".to_owned(),

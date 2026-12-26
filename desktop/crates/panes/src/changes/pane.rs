@@ -655,11 +655,22 @@ fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, row: &str) {
     tx.scroll_key_to(format!("{key}.row.{row}"), 0.0);
 }
 
-/// Brings the file at `path` to the top of this window's Changes.
+/// Brings the file at `path` to the top of this window's Changes: where the folder's files are
+/// listed, else among the chat's own edits, which a commit leaves there alone.
 pub fn find(win: &mut Win, tx: &mut Tx, path: &str) {
-    if let Some(pane) = foot::panes(win).first() {
-        look(win, tx, *pane, path);
-    }
+    let Some(pane) = foot::panes(win).first().copied() else {
+        return;
+    };
+    let own = win.hub.try_borrow().ok().and_then(|hub| {
+        let here = |files: &Files| files.iter().position(|file| file.path == path);
+        if here(&files(hub.model.tables.get(FEED))).is_some() {
+            return None;
+        }
+        let ours = edits::edits(yd_ui::shown::of_pane(&hub, pane)?);
+        let at = here(&ours)?;
+        Some(lines::row_of(&ours, at, (ours.len(), ours.len(), "")))
+    });
+    look(win, tx, pane, own.as_deref().unwrap_or(path));
 }
 
 /// What a list of files is drawn from beside the pane: a [`Draw`] without what every list shares.

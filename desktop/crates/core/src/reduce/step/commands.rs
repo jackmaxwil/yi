@@ -9,7 +9,8 @@ use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
-use crate::reduce::state::{Asked, Later, Link, Wire};
+use crate::reduce::state::{Asked, Back, Held, Later, Link, Wire};
+use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
 use crate::reduce::step::suggest::Suggestion;
 use crate::reduce::threads::Thread;
@@ -51,8 +52,15 @@ pub const PIN: CommandId = CommandId("thread.pin");
 pub const SEEN: CommandId = CommandId("thread.seen");
 /// A new thread from a message: leaving it out, or keeping it when the text is `at`.
 pub const FORK: CommandId = CommandId("thread.fork");
+/// Takes the unsent prompt that is the text out of the queue, or back from the turn it was typed
+/// into; [`TAKE_BACK`] puts its words in the box.
+pub const UNQUEUE: CommandId = CommandId("thread.unqueue");
+pub const TAKE_BACK: CommandId = CommandId("thread.take-back");
 /// Back to before a message; the text `files` puts the files back too.
 pub const REWIND: CommandId = CommandId("thread.rewind");
+/// The text and the attached things, sent in place of a message: the thread goes back to before it
+/// first, and they are sent only once it has.
+pub const PROMPT_AGAIN: CommandId = CommandId("thread.prompt-again");
 /// Asks for the thread's plan ledger, which `/plantree` draws.
 pub const PLAN_READ: CommandId = CommandId("thread.plan-read");
 /// The text is a note this app puts in the thread itself, as it shows a slash line's answer.
@@ -130,7 +138,7 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// The blocks of a prompt: the words, then what each attached thing adds.
-fn blocks(text: &str, attached: &[Thing]) -> Vec<Value> {
+pub(crate) fn blocks(text: &str, attached: &[Thing]) -> Vec<Value> {
     let mut blocks = vec![json!({"type": "text", "text": text})];
     blocks.extend(attach::blocks(attached));
     blocks
@@ -260,6 +268,19 @@ impl Wire {
                     self.call(request::REWIND, params, at, out);
                 }
             }
+            PROMPT_AGAIN => {
+                if let (Some((thread, entry)), Some(text)) = (message(&run.target), text) {
+                    let params = request::rewind(&thread, &entry, false);
+                    let id = self.call(request::REWIND, params, at, out);
+                    if let Some(pending) = self.pending.get_mut(&id) {
+                        pending.asked = Asked::Again {
+                            thread,
+                            text: text.to_owned(),
+                            things: attached.to_vec(),
+                        };
+                    }
+                }
+            }
             CHILD_REPLAY | CHILD_STOP => {
                 if let Some((thread, child)) = child_of(&run.target) {
                     let method = match run.command {
@@ -299,20 +320,18 @@ impl Wire {
             (OPEN, _) => return self.open(thread, at, out),
             (CLOSE, _) => return self.close(thread, out),
             (PROMPT, Some(text)) => {
-                self.thread(thread).suggestion = Suggestion::Quiet;
-                let blocks = blocks(text, attached);
-                if self.busy(thread) {
-                    let (thread, text) = (thread.clone(), text.to_owned());
-                    return self.later.push(Later {
-                        thread,
-                        text,
-                        blocks,
-                    });
-                }
-                (request::PROMPT, request::prompt(thread, &blocks))
+                return self.prompt(thread, text.to_owned(), attached.to_vec(), at, out);
             }
             (CANCEL, _) => {
-                if self.later.iter().any(|later| &later.thread == thread) {
+                // Invariant: words lent to a turn stay the server's until it gives them back or
+                // shows them, so no refusal loses them. Newest first, as `reclaim` asks.
+                let lent = self.steered.iter().filter(|held| !held.kept);
+                let lent = lent.filter(|held| &held.thread == thread);
+                let lent: Vec<String> = lent.map(|held| held.text.clone()).collect();
+                for text in lent.iter().rev() {
+                    self.unsteer(thread, text, Back::Sent, at, out);
+                }
+                if self.waits_unsent(thread) {
                     self.stopped.insert(thread.clone());
                 }
                 self.call(request::CANCEL, request::of_thread(thread), at, out);
@@ -348,7 +367,30 @@ impl Wire {
                 Some(params) => (request::REWRITE_LENGTH, params),
                 None => return,
             },
-            (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
+            (STEER, Some(text)) => {
+                self.thread(thread).suggestion = Suggestion::Quiet;
+                let id = self.call(request::STEER, request::steer(thread, text), at, out);
+                let before = self.pending.get(&id).map(|pending| pending.before.clone());
+                return self.steered.push(Held {
+                    thread: thread.clone(),
+                    text: text.to_owned(),
+                    before: before.unwrap_or_default(),
+                    gone: false,
+                    kept: false,
+                });
+            }
+            (UNQUEUE | TAKE_BACK, Some(text)) => {
+                let boxed = command == TAKE_BACK;
+                let to = if boxed { Back::Boxed } else { Back::Dropped };
+                match self.unsent(thread, text) {
+                    Some(later) if boxed => {
+                        put_back(&mut self.thread(thread).prefill, &later.text);
+                    }
+                    Some(_) => {}
+                    None => self.unsteer(thread, text, to, at, out),
+                }
+                return;
+            }
             (SLASH, Some("recap")) => return self.ask_recap(thread, false, at, out),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {
@@ -368,6 +410,44 @@ impl Wire {
             _ => return,
         };
         self.call(method, params, at, out);
+    }
+
+    pub(crate) fn unsteer(
+        &mut self,
+        thread: &ThreadId,
+        text: &str,
+        back: Back,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        let id = self.call(request::UNSTEER, request::steer(thread, text), at, out);
+        if let Some(pending) = self.pending.get_mut(&id)
+            && let Asked::Unsteer { to, .. } = &mut pending.asked
+        {
+            *to = back;
+        }
+    }
+
+    /// Sends a prompt, or keeps it until the thread takes one.
+    pub(crate) fn prompt(
+        &mut self,
+        thread: &ThreadId,
+        text: String,
+        things: Vec<Thing>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        self.thread(thread).suggestion = Suggestion::Quiet;
+        if self.busy(thread) {
+            let thread = thread.clone();
+            return self.later.push(Later {
+                thread,
+                text,
+                things,
+            });
+        }
+        let blocks = blocks(&text, &things);
+        self.call(request::PROMPT, request::prompt(thread, &blocks), at, out);
     }
 
     /// A view starts showing a thread. Its branch is asked for only if this app does not

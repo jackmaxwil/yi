@@ -29,7 +29,7 @@ const AGAIN: Millis = Millis(2_000);
 /// Files kept; past it the ones looked at longest ago go, never one with words of its own.
 const KEPT: usize = 16;
 /// JSON-RPC's "method not found", from a server that predates drafts.
-const UNKNOWN: i64 = -32601;
+pub(super) const UNKNOWN: i64 = -32601;
 /// JSON-RPC's "invalid params", also from a server that predates the peek.
 const INVALID: i64 = -32602;
 

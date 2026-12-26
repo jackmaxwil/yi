@@ -391,7 +391,7 @@ fn open_as(win: &mut Win, tx: &mut Tx, file: Address, text: Option<String>) {
 }
 
 fn in_viewer(win: &mut Win, tx: &mut Tx, file: Address, text: Option<String>) {
-    narrow::left(win, file.id());
+    narrow::onto(win, file.id());
     let run = Run {
         text,
         ..Run::new(OPEN_FILE).on(Target::Thing(file))

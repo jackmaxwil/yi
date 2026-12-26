@@ -3,6 +3,7 @@ issue: Closes #3220
 growth: +164 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, and the chat a file was opened from, read before the editor takes the keys; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
 raise: comments +4, crate console +223
 raise: tests +238
+shares: #3247 it adds tools to the console and changes files of it this branch changes too; whichever lands second keeps both sides
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
 cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_one_word_says_it_does` holds the row that took its place
@@ -29,7 +30,8 @@ The first sign of the row opens the files list with the file found and in view, 
 the file at the lines the reader left, with the words that were not saved. Back from a file opened
 over another one, by the list or from its text, is the file before it at its lines, and then the
 place that one was opened from. A file is one step however often it was opened, and picking another
-chat leaves the steps behind. A pane shows each of the last 32 files at the lines it was read at, on
+chat leaves the steps behind. The answer a file or a trace was opened from is such a place too: back
+from it is the chat at the lines that were read. A pane shows each of the last 32 files at the lines it was read at, on
 the Mac too, one whose text has to be read again included.
 
 A language server that failed is a mark on the three dots, and why is a line under Restart in the
@@ -53,6 +55,7 @@ at the end of the file. While a file's menu or a phone's list of chats is open, 
 until it is closed; a tap on the file closes it and types. On the Mac and a wide iPad a list that
 has the keyboard keeps a letter for itself: a press on a file's row in Files leaves the keyboard in
 the list, so the arrows go on there, until the text or its tab is pressed.
+While a sent message is written again, letters go to its box, and never into a file beside it.
 
 The terminal's menu of a file calls the rows it shares with the apps by the same words: Find,
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach to chat
@@ -62,4 +65,5 @@ folder, the one the file was opened from, or the one whose agent showed it. In t
 debugger, keys pressed right after enter on "shows more frames" move nothing until the
 list is drawn, so they no longer take off a breakpoint that was never seen picked. The Mac loses the line at the foot
 of Files, Changes and Code, the Restart button and the clock over a file, and has the three dots. A
-menu is never wider than the window, so large text on a phone does not cut it.
+menu is never wider than the window, so large text on a phone does not cut it. Changes there finds a
+file that only the chat's own edits list, as once it is committed.

@@ -351,3 +351,51 @@ fn a_letter_after_a_press_on_the_files_tab_goes_into_it() -> Check {
     assert_eq!(took.len(), 1, "one tab is the file's on show");
     Ok(())
 }
+
+/// Dies with the letters of a sent message that is written again in the file beside the chat, or
+/// with the ones typed once its box has lost the keyboard.
+#[test]
+fn a_message_written_again_keeps_its_letters_from_the_file_beside_it() -> Check {
+    let mut read = Read::mac()?;
+    read.answered()?;
+    {
+        let mut hub = read.runtime.state.hub.try_borrow_mut()?;
+        for thread in hub.model.wire.threads.values_mut() {
+            thread.state = yd_core::reduce::threads::Run::Idle { stop: None };
+            for message in &mut thread.transcript.messages {
+                message.entry = Some(yd_core::ids::EntryId::new("stored"));
+            }
+        }
+    }
+    read.looked_at();
+    let shown = read.runtime.elements();
+    let mut keys = shown.iter().filter(|e| !e.exiting);
+    let mut key = |end: &str| {
+        let ours = |key: &&str| key.contains(".message.") && key.ends_with(end);
+        let key = keys.find_map(|e| e.key.as_deref().filter(ours));
+        key.map(str::to_owned).ok_or("no message to edit")
+    };
+    let edit = key(".edit")?;
+    let reveal = rune::rune_a11y::Action::ScrollIntoView;
+    read.runtime.accessibility_action(&edit, reveal, None);
+    settle(&mut read.runtime);
+    read.press(&edit)?;
+    let chat = one(&read.runtime, PaneKind::Chat)?;
+    let boxed = |read: &Read| {
+        let edits = &read.runtime.state.edits;
+        let own = edits.iter().filter(|(field, _)| field.0 == Some(chat));
+        own.map(|(_, edit)| edit.text.clone()).collect::<String>()
+    };
+    let words = boxed(&read);
+    assert!(!words.is_empty(), "the message is in the box");
+    read.typed("ñ");
+    read.waits();
+    assert_eq!(read.said()?, SAID);
+    assert_eq!(boxed(&read), words + "ñ");
+    read.runtime.update(|_, tx| tx.blur());
+    settle(&mut read.runtime);
+    read.typed("ñ");
+    read.waits();
+    assert_eq!(read.said()?, SAID, "its box has no keyboard");
+    Ok(())
+}

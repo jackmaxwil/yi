@@ -6,11 +6,12 @@ use std::rc::Rc;
 
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, WindowId};
+use yd_core::ids::{PaneId, ThreadId, WindowId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 
 use super::focused;
+use crate::shown;
 use crate::win::{Hub, Win, dispatch};
 
 /// What a narrow window draws between its top row and its bar.
@@ -40,6 +41,8 @@ pub struct One {
     pub from_all: bool,
     /// What presses opened what fills from, the last at the end: its back, before All is.
     pub trail: Vec<Step>,
+    /// The session whose chat a panel or All took the place of: that chat opens where it was read.
+    pub left: Option<ThreadId>,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
 }
@@ -72,9 +75,38 @@ pub fn here(hub: &Hub, window: WindowId) -> Option<Step> {
     Some(Step { pane, file })
 }
 
+/// The session whose chat `window` draws, none under All, the list or another panel.
+pub fn read(hub: &Hub, window: WindowId) -> Option<ThreadId> {
+    of(hub, window).filter(|one| one.screen == Screen::Pane)?;
+    let front = hub.model.grid.kind(hub.model.grid.fills(window)?);
+    let shown = shown::thread(hub, window).map(|thread| thread.id.clone());
+    shown.filter(|_| front == Some(PaneKind::Chat))
+}
+
+/// Keeps which session's chat goes off the screen, if one does.
+pub fn leaving(win: &mut Win) {
+    let left = (win.hub.try_borrow().ok()).and_then(|hub| read(&hub, win.window));
+    if left.is_some() {
+        change(win, |one| one.left = left);
+    }
+}
+
+/// Another session is picked: what the last one's panels were opened from is no place to go back
+/// to in this one. The window's own chat still is, as it shows the new session's.
+pub(crate) fn repicked(hub: &mut Hub, window: WindowId) {
+    let grid = &hub.model.grid;
+    let chats = grid.listed(window).into_iter();
+    let chats = chats.filter(|e| e.kind == PaneKind::Chat && grid.thing(e.pane).is_none());
+    let chats: Vec<PaneId> = chats.map(|entry| entry.pane).collect();
+    edit(hub, window, |one| {
+        one.trail.retain(|step| chats.contains(&step.pane))
+    });
+}
+
 /// The file at `to` opens over what the window shows, which becomes its back.
 /// Invariant: a file is in the trail once, so going back never comes by it twice.
-pub(super) fn left(win: &mut Win, to: &str) {
+pub(super) fn onto(win: &mut Win, to: &str) {
+    leaving(win);
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };

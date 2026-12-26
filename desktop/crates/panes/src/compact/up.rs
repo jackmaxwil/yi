@@ -59,6 +59,10 @@ pub(super) fn back(win: &mut Win, tx: &mut Tx) {
         Some(Up::List) => screen(win, Screen::Threads),
         Some(Up::All) => screen(win, Screen::All),
         Some(Up::Under(Step { pane, file })) => {
+            let grid = |hub: &Hub| hub.model.grid.kind(pane);
+            if (win.hub.try_borrow()).is_ok_and(|hub| grid(&hub) == Some(PaneKind::Chat)) {
+                returned(win);
+            }
             dispatch(win, Msg::Grid(GridMsg::Front(pane)));
             act(win, tx, Act::Focus(pane));
             screen(win, Screen::Pane);
