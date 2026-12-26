@@ -1,6 +1,6 @@
 ---
 issue: Closes #3220
-growth: +164 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, and the chat a file was opened from, read before the editor takes the keys; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
+growth: +223 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, and the chat a file was opened from, read before the editor takes the keys; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
 raise: comments +4, crate console +223
 raise: tests +238
 shares: #3247 it adds tools to the console and changes files of it this branch changes too; whichever lands second keeps both sides
@@ -39,7 +39,9 @@ the Mac too, one whose text has to be read again included.
 
 A language server that failed is a mark on the three dots, and why is a line under Restart in the
 menu, so nothing stands over the text or moves it. The whole reason is on the Language servers page,
-to copy. The question whether a folder's code may run is one line with its answers.
+to copy. Every row and button over a file does something or stands dim and says why: Undo with
+nothing typed since the file opened, Rename with no name yet, Save with a clash left to settle. The
+question whether a folder's code may run is one line with its answers.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
 the match over the keyboard, and "All files" takes the same words and switches to the search panel.
