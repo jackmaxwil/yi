@@ -33,8 +33,9 @@ pub const SCENES: &[Scene] = &[
         stage: Stage::View(mockup),
         setup: |hub| {
             sample(hub);
+            let asked = super::Asked::of(hub, "src/routes/upload.rs", 0);
             if let Some(state) = hub.panes.get_mut::<State>(Some(SCENE_PANE)) {
-                state.confirm = Some(("src/routes/upload.rs".to_owned(), 0));
+                state.confirm = asked;
             }
         },
     },

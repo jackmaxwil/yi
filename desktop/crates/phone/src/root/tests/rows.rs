@@ -127,3 +127,13 @@ fn every_stop_of_a_child_asks_once() -> Check {
 fn the_change_put_back_is_the_one_pressed() -> Check {
     does::the_change_put_back_is_the_one_pressed(&APP)
 }
+
+#[test]
+fn a_question_never_moves_to_another_change() -> Check {
+    does::a_question_never_moves_to_another_change(&APP)
+}
+
+#[test]
+fn a_menus_question_goes_with_its_agent() -> Check {
+    does::a_menus_question_goes_with_its_agent(&APP)
+}

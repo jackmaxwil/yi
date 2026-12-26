@@ -374,7 +374,10 @@ impl Table<'_> {
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
+        // Said under what it is doing, where that is drawn; else under the row, below the name.
+        let now = !(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks);
         let said = asked.then(|| lost(tokens, &key));
+        let (within, under) = if now { (said, None) } else { (None, said) };
         let open = yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
@@ -389,13 +392,20 @@ impl Table<'_> {
             .child(self.cell(framed, 0, lead))
             .child(self.cell(framed, 1, named))
             .child(self.cell(framed, 2, state))
-            .children(
-                (!(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks))
-                    .then(|| self.cell(framed, 3, self.doing(&key, agent, standing))),
-            )
+            .children(now.then(|| {
+                let doing = self.doing(&key, agent, standing);
+                let doing = match within {
+                    Some(said) => col().w_full().gap(4.0).child(doing).child(said),
+                    None => doing,
+                };
+                self.cell(framed, 3, doing)
+            }))
             .child(time);
-        match said {
-            Some(said) => col().w_full().child(open).child(said),
+        match under {
+            Some(said) => col()
+                .w_full()
+                .child(open)
+                .child(said.pl(MARK + 8.0).pb(6.0)),
             None => open,
         }
     }

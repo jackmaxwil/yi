@@ -106,6 +106,26 @@ fn tab(pane: &PaneCx<'_>) -> Tabs {
     }
 }
 
+/// A hunk a question is about: its file, its place among the file's hunks, and its lines.
+/// Incident: with its place alone, a question moved to the next change as one before it left.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Asked {
+    pub path: String,
+    pub hunk: usize,
+    pub lines: String,
+}
+
+impl Asked {
+    /// The question about a hunk of `path` as the pane lists it now; none when there is none.
+    fn of(hub: &Hub, path: &str, hunk: usize) -> Option<Self> {
+        let files = files(hub.model.tables.get(FEED));
+        let file = files.iter().find(|file| file.path == path)?;
+        let lines = lines::written(file.diff.as_ref()?.hunks.get(hunk)?);
+        let path = path.to_owned();
+        Some(Self { path, hunk, lines })
+    }
+}
+
 /// A comment being written under a line: the file, the line and the words so far.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Draft {
@@ -125,8 +145,8 @@ pub struct State {
     /// `body`: there is no store for them yet, so they live with the pane.
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
-    /// The hunk whose revert waits for a yes: its file and number.
-    pub confirm: Option<(String, usize)>,
+    /// The hunk whose revert waits for a yes.
+    pub confirm: Option<Asked>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
     pub merge: Option<(Option<ThreadId>, merge::Merge)>,
@@ -551,9 +571,11 @@ pub(crate) fn hunk_at(
 pub(crate) fn offer(win: &mut Win, tx: &mut Tx, path: String, hunk: usize) {
     let pane = crate::acts::front(win);
     let key = format!("{}-{}.ask.{path}:{hunk}", PaneKind::Changes.slug(), pane.0);
+    let hub = win.hub.try_borrow().ok();
+    let asked = hub.and_then(|hub| Asked::of(&hub, &path, hunk));
     change(win, pane, |state| {
-        state.file = Some(path.clone());
-        state.confirm = Some((path, hunk));
+        state.file = Some(path);
+        state.confirm = asked;
     });
     tx.scroll_key_to(key, 60.0);
 }

@@ -554,7 +554,11 @@ impl Drawn<'_> {
             card = card.children((at > 0).then(|| self.rule()));
             card = card.children(group.iter().map(|item| self.item(item)));
         }
-        let said = self.open.said.as_ref().map(|said| {
+        // A question goes once its row cannot run: the agent it was about ended by itself.
+        let on = Target::Thing(self.open.thing.address.clone());
+        let why = |command| command_box::why(self.hub, self.win.window, command, &on);
+        let moot = self.open.sure.is_some_and(|command| why(command).is_some());
+        let said = self.open.said.as_ref().filter(|_| !moot).map(|said| {
             let line = text(said.as_str()).font(META).color(colour(tokens.dim));
             col()
                 .key(format!("{KEY}.said"))

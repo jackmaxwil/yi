@@ -18,7 +18,7 @@ use yd_ui::theme::look::{CODE, CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{FILE_HEAD, NOTE, SEMIBOLD, code_line};
 use yd_ui::win::{Win, dispatch};
 
-use super::{Commit, Draft, FEED, File, State, change, faint};
+use super::{Asked, Commit, Draft, FEED, File, State, change, faint};
 use crate::chat_doc::view::ago;
 use yd_core::command::table::Run;
 use yd_core::command::tools::changes::{COMMIT_OPEN, COMMITS_MORE};
@@ -134,7 +134,9 @@ fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State
             if f < fixed {
                 continue;
             }
-            if l == 0 && state.confirm.as_ref() == Some(&(file.path.clone(), h)) {
+            let asked =
+                |on: &Asked| on.path == file.path && on.hunk == h && on.lines == written(hunk);
+            if l == 0 && state.confirm.as_ref().is_some_and(asked) {
                 items.push(Item::Asked { file: f, hunk: h });
             }
             let Some(at) = number(line.kind, line.old, line.new) else {
@@ -430,16 +432,9 @@ impl Draw {
 
     /// The hunk's lines as the source's `body` spells them, so it reverts only what was shown.
     fn shown(&self, file: usize, hunk: usize) -> Option<String> {
-        let hunk = self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?;
-        let lines = hunk.lines.iter().map(|line| {
-            let sign = match line.kind {
-                LineKind::Added => "+",
-                LineKind::Removed => "-",
-                LineKind::Context => " ",
-            };
-            [sign, line.text.as_str()].concat()
-        });
-        Some(lines.collect::<Vec<_>>().join("\n"))
+        Some(written(
+            self.files.get(file)?.diff.as_ref()?.hunks.get(hunk)?,
+        ))
     }
 
     /// The lines a hunk spans in the file as it is now, as an address part: `L3-L9`.
@@ -464,7 +459,7 @@ impl Draw {
                 true => format!("L{first}"),
                 false => format!("L{first}-L{last}"),
             };
-            let (path, hunk) = (path.clone(), Some((part, shown)));
+            let (path, hunk) = (path.clone(), Some((part, shown.clone())));
             control("Comment", tokens.faint).on_press(move |win: &mut Win, tx: &mut Tx| {
                 let draft_of = Draft {
                     path: path.clone(),
@@ -476,9 +471,14 @@ impl Draw {
                 tx.focus_when_shown(draft.clone(), false);
             })
         });
+        let asked = Asked {
+            path,
+            hunk,
+            lines: shown,
+        };
         let revert = (!self.fresh(file)).then(|| {
             control("Revert", tokens.faint).on_press(move |win: &mut Win| {
-                change(win, pane, |s| s.confirm = Some((path.clone(), hunk)));
+                change(win, pane, |s| s.confirm = Some(asked.clone()));
             })
         });
         row()
@@ -493,12 +493,16 @@ impl Draw {
     fn asked(&self, key: String, file: usize, hunk: usize) -> El {
         let tokens = &self.tokens;
         let (pane, path) = (self.pane, self.path(file).to_owned());
-        let shown = self.shown(file, hunk);
+        let lines = self.shown(file, hunk).unwrap_or_default();
+        let asked = Asked { path, hunk, lines };
         let button = control;
         let yes = button("Put back", tokens.bad).on_press(move |win: &mut Win| {
             change(win, pane, |s| s.confirm = None);
-            if let Some(hunk) = shown.clone() {
-                let file = PathBuf::from(&path);
+            // The list may have changed since this was drawn.
+            let hub = win.hub.try_borrow().ok();
+            let now = hub.and_then(|hub| Asked::of(&hub, &asked.path, asked.hunk));
+            if now.as_ref() == Some(&asked) {
+                let (file, hunk) = (PathBuf::from(&asked.path), asked.lines.clone());
                 dispatch(win, Msg::Source(FEED, SourceCmd::Revert { file, hunk }));
             }
         });
@@ -704,4 +708,17 @@ fn attach(win: &mut Win, draft: &Draft) {
         win,
         Msg::Attach(yd_core::address::attach::AttachMsg::Toggle(thing)),
     );
+}
+
+/// A hunk's lines as its diff writes them.
+pub(super) fn written(hunk: &rune_kit::diff::Hunk) -> String {
+    let lines = hunk.lines.iter().map(|line| {
+        let sign = match line.kind {
+            LineKind::Added => "+",
+            LineKind::Removed => "-",
+            LineKind::Context => " ",
+        };
+        [sign, line.text.as_str()].concat()
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
