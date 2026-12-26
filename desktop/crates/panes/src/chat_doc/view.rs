@@ -711,6 +711,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, Some(thread)),
         back: back::standing(pane.hub, pane.pane, Some(thread)),
+        limits: crate::chat::composer::limits::standing(pane, Some(thread)),
         secret: crate::chat::composer::secret::standing(pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,

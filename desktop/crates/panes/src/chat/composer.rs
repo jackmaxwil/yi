@@ -45,6 +45,7 @@ mod boxed;
 pub mod editor;
 pub(crate) mod history;
 mod image;
+pub(crate) mod limits;
 mod list;
 mod lists;
 mod options;
@@ -995,6 +996,8 @@ pub struct Composer<'a> {
     /// Going back to an earlier point is offered, and whether it asks about the files:
     /// [`back::standing`].
     pub back: Option<bool>,
+    /// The usage limits a `/quota` shows: [`limits::standing`].
+    pub limits: Option<&'a yd_core::reduce::state::Limits>,
     /// The value a `/secret` asks for: [`secret::standing`].
     pub secret: Option<secret::Card<'a>>,
     pub form: Form,
@@ -1113,6 +1116,7 @@ impl Composer<'_> {
             .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
+            .children((self.limits).map(|shown| limits::card(tokens, self.key, pane, shown)))
             .children((self.secret.as_ref()).map(|card| secret::card(tokens, self.key, pane, card)))
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))

@@ -132,3 +132,65 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     assert_eq!(holding(&dir, VALUE.as_bytes())?, [home.join("kept")]);
     Ok(())
 }
+
+/// Kimi Code's own reference reply (packages/oauth/test/managed-usage.test.ts:97-103), its reset
+/// times a year on, and one limit almost untouched.
+const KIMI_USAGES: &str = r#"{"goods_version":2,"usages":{
+    "limit_5h":{"used_ratio":0.3,"reset_time":"2099-09-11T18:00:00Z"},
+    "limit_7d":{"used_ratio":0.004,"reset_time":"2099-09-17T00:00:00Z"},
+    "limit_month_code":{"used_ratio":0.92}}}"#;
+
+/// Dies with a subscription's limits an app can only read as text, with a provider that cannot be
+/// read hiding the rest, or with the server held while a provider is slow to answer.
+#[test]
+fn an_app_reads_what_a_subscription_has_left() -> TestResult {
+    let provider = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let at = format!("http://{}", provider.local_addr()?);
+    let profile = json!({
+        "kind": "device-code", "client_id": "x", "device_authorization": at, "token": at,
+        "api_base": at,
+    });
+    let login = json!({"version": 1, "kind": "oauth", "access": "a"}).to_string();
+    let (_dir, _daemon, mut client, session) = served(
+        json!({}),
+        &[
+            (".yi/oauth/kimi.json", &profile.to_string()),
+            (".yi/providers/tokens/kimi.json", &login),
+        ],
+    )?;
+    let of = |provider: &str| json!({"sessionId": session, "provider": provider});
+    let own = client.request("o", "_yi/quota", of(""))?;
+    let why = own["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.starts_with("faux has no subscription quota"), "{own}");
+
+    client.send("k", "_yi/quota", of("kimi"))?;
+    let (mut asks, _) = provider.accept()?;
+    let line = json!({"sessionId": session, "line": "queue"});
+    let meanwhile = client.request("m", "_yi/slash", line)?;
+    assert!(meanwhile["result"]["text"].is_string(), "{meanwhile}");
+    let reply = crate::loopback::reply("200 OK", "application/json", KIMI_USAGES);
+    std::io::Write::write_all(&mut asks, reply.as_bytes())?;
+    let read = client.read_until(|frame| frame["id"] == "k")?;
+    let read = read.last().ok_or("no answer")?;
+    let kimi = &read["result"]["sections"][0];
+    let limits = kimi["groups"][0]["windows"].as_array().ok_or("no limits")?;
+    let said: Vec<_> = (limits.iter())
+        .map(|limit| (limit["label"].as_str(), limit["percent"].as_str()))
+        .collect();
+    let want = [("monthly code", "92%"), ("5-hour", "30%"), ("7-day", "<1%")];
+    assert_eq!(
+        said,
+        want.map(|(label, percent)| (Some(label), Some(percent)))
+    );
+    assert_eq!(limits[1]["used"], 0.3);
+    let resets = limits[1]["resets"].as_str().unwrap_or_default();
+    assert!(resets.contains("2099-09-11"), "{resets}");
+    assert!(limits[0].get("resets").is_none(), "{read}");
+
+    let refused = client.request("a", "_yi/quota", of("anthropic"))?;
+    let section = &refused["result"]["sections"][0];
+    assert_eq!(section["provider"], "anthropic");
+    let why = section["error"].as_str().unwrap_or_default();
+    assert!(why.contains("yi login anthropic"), "{refused}");
+    Ok(())
+}

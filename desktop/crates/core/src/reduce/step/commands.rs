@@ -9,7 +9,7 @@ use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
-use crate::reduce::state::{Asked, Back, Given, Held, Later, Link, Secret, Wire};
+use crate::reduce::state::{Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Wire};
 use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
 use crate::reduce::step::suggest::Suggestion;
@@ -44,6 +44,10 @@ pub const SECRET_ASK: CommandId = CommandId("thread.secret-ask");
 /// The text is the value of the secret asked for: it goes to Yi's keychain and is kept nowhere here.
 pub const SECRET_KEEP: CommandId = CommandId("thread.secret-keep");
 pub const SECRET_DROP: CommandId = CommandId("thread.secret-drop");
+/// Shows the usage limits of the provider the text names: none for the thread's own, `all` for
+/// every one with a login.
+pub const LIMITS_ASK: CommandId = CommandId("thread.limits");
+pub const LIMITS_CLOSE: CommandId = CommandId("thread.limits-close");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
 /// Takes the next prompt Yi offered away: shown, taken or typed over.
@@ -397,6 +401,15 @@ impl Wire {
             }
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SECRET_ASK, Some(name)) => return self.secret_ask(thread, name, at),
+            (LIMITS_ASK, Some(of)) => {
+                self.limits = Some(Limits {
+                    thread: thread.clone(),
+                    of: of.to_owned(),
+                    read: Read::Asked,
+                });
+                (request::QUOTA, request::quota(thread, of))
+            }
+            (LIMITS_CLOSE, _) => return self.limits = None,
             (SECRET_DROP, _) => return self.secret = None,
             (SECRET_KEEP, Some(value)) => {
                 let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {

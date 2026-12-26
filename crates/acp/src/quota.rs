@@ -1,5 +1,5 @@
 use serde_json::Value;
-use yi_types::acp_app::AcpSecretParams;
+use yi_types::acp_app::{AcpQuotaParams, AcpSecretParams};
 use yi_types::acp_method::AcpSlashParams;
 
 use crate::{AcpState, respond};
@@ -53,10 +53,12 @@ impl AcpState {
         None
     }
 
-    /// `_yi/secret`: the keychain's own tool runs, so it is waited for off the request loop.
-    pub(crate) fn secret(
+    /// `_yi/secret` and `_yi/quota`: the keychain's own tool runs, a provider is asked over the
+    /// network, so each is waited for off the request loop.
+    pub(crate) fn aside(
         &mut self,
         request: Value,
+        method: &str,
         params: &Value,
     ) -> Option<Result<Value, (i64, String)>> {
         if let Ok(id) = Self::session_id(params) {
@@ -68,6 +70,18 @@ impl AcpState {
         };
         let session = std::sync::Arc::clone(&handle.session);
         let sink = std::sync::Arc::clone(&self.sink);
+        if method == "_yi/quota" {
+            let asked: AcpQuotaParams = crate::method::parse(params);
+            tokio::task::spawn_blocking(move || {
+                let provider = session.model().provider;
+                let read = yi_runtime::quota_view::collect(&provider, &asked.provider);
+                let now = yi_runtime::session_store::now_ms();
+                let rows = read.map(|read| yi_runtime::quota_view::rows(read, now));
+                let answer = rows.map(crate::method::quota);
+                respond(&sink, request, answer.map_err(|error| (-32602, error)));
+            });
+            return None;
+        }
         let asked: AcpSecretParams = crate::method::parse(params);
         tokio::task::spawn_blocking(move || {
             let kept = session.keep_secret(&asked.name, asked.value.expose());

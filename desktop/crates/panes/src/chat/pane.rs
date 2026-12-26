@@ -39,7 +39,7 @@ use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused, secret};
+use crate::chat::composer::{Composer, Form, Send, again, back, drawn, limits, refused, secret};
 use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
@@ -438,6 +438,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/back",
             stage: Stage::View(framed),
             setup: back::scene,
+        },
+        Scene {
+            name: "chat/limits",
+            stage: Stage::View(framed),
+            setup: limits::scene,
         },
         Scene {
             name: "chat/secret",
@@ -902,6 +907,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, thread),
         back: back::standing(pane.hub, pane.pane, thread),
+        limits: limits::standing(pane, thread),
         secret: secret::standing(pane, thread),
         form: Form::Pane,
         room: 0.0,

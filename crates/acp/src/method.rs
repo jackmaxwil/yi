@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use yi_types::acp_app::AcpSecretResult;
+use yi_types::acp_app::{AcpQuota, AcpQuotaResult, AcpSecretResult};
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
@@ -41,6 +41,13 @@ pub fn secret(kept: Result<String, String>) -> Value {
     reply!(&AcpSecretResult {
         ok,
         text,
+        extra: Map::new(),
+    })
+}
+
+pub fn quota(sections: Vec<AcpQuota>) -> Value {
+    reply!(&AcpQuotaResult {
+        sections,
         extra: Map::new(),
     })
 }

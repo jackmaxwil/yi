@@ -62,6 +62,8 @@ pub struct Wire {
     pub settings_refused: Option<String>,
     /// The one secret being asked for, by `/secret`.
     pub secret: Option<Secret>,
+    /// The usage limits being shown, by `/quota`.
+    pub limits: Option<Limits>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
     /// The request that drew `square`: the daemon's end notice for another code leaves it.
@@ -197,6 +199,8 @@ pub enum Asked {
     Slash(ThreadId),
     /// A secret given to a thread; its value is not told again.
     Secret(ThreadId),
+    /// A thread's usage limits, and of which provider.
+    Limits(ThreadId, String),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
     /// A next prompt for the thread: `_yi/suggest`.
@@ -273,6 +277,32 @@ pub enum Given {
     Refused(String),
 }
 
+/// The usage limits `thread` shows, of the provider `of`: empty for its own, `all` for every login.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limits {
+    pub thread: ThreadId,
+    pub of: String,
+    pub read: Read,
+}
+
+/// Where a [`Limits`] stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Read {
+    Asked,
+    Said(Vec<yi_types::acp_app::AcpQuota>),
+    Refused(String),
+}
+
+impl Read {
+    /// The server's answer, or what about it this build cannot read.
+    pub fn of(result: Value) -> Self {
+        match serde_json::from_value::<yi_types::acp_app::AcpQuotaResult>(result) {
+            Ok(read) => Self::Said(read.sections),
+            Err(error) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
 /// A request that got no result, for whoever asked to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -326,6 +356,9 @@ impl Asked {
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
             (request::SECRET, Some(thread)) => Self::Secret(thread),
+            (request::QUOTA, Some(thread)) => {
+                Self::Limits(thread, text("/provider").unwrap_or_default().to_owned())
+            }
             (request::PLAN, Some(thread)) => Self::Plan(thread),
             (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
             (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
@@ -405,6 +438,7 @@ impl Wire {
             | Asked::Unsteer { .. }
             | Asked::Slash(_)
             | Asked::Secret(_)
+            | Asked::Limits(..)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }
             | Asked::Child { .. }

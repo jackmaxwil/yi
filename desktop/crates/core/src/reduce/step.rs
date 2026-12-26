@@ -17,7 +17,7 @@ use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{
-    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Wire,
+    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Wire,
 };
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::turns::words_of;
@@ -340,6 +340,16 @@ impl Wire {
         };
         let result = match result {
             Ok(result) => result,
+            Err(Refusal::Server { code: UNKNOWN, .. })
+                if let Asked::Limits(thread, of) = &pending.asked =>
+            {
+                // An older Yi has the limits as text alone.
+                self.limits = None;
+                let line = format!("quota {of}");
+                let params = request::slash(thread, line.trim());
+                self.call(request::SLASH, params, at, out);
+                return;
+            }
             Err(why) => return self.fail(id, pending, why, at),
         };
         let asked = pending.asked;
@@ -489,6 +499,7 @@ impl Wire {
                 let kept = result.pointer("/ok") == Some(&Value::Bool(true));
                 self.secret_told(&thread, kept, said, at);
             }
+            Asked::Limits(thread, of) => self.limited(&thread, &of, Read::of(result)),
             Asked::Plan(read) => {
                 self.thread(&read).ledger = Some(match serde_json::from_value(result) {
                     Ok(ledger) => Ledger::Read(Box::new(ledger)),
@@ -525,6 +536,14 @@ impl Wire {
         let agents = &mut self.thread(thread).agents;
         if let Some(agent) = crate::reduce::agents::agent(agents, child, at) {
             agent.gone = gone;
+        }
+    }
+
+    /// An answer to the limits still shown; one closed, or asked of another provider since, is let go.
+    fn limited(&mut self, thread: &ThreadId, of: &str, read: Read) {
+        let shown = self.limits.as_mut();
+        if let Some(shown) = shown.filter(|shown| shown.thread == *thread && shown.of == of) {
+            shown.read = read;
         }
     }
 
@@ -619,6 +638,12 @@ impl Wire {
             }
             (Asked::Secret(thread), other) => {
                 self.secret_told(thread, false, other.to_string(), at);
+            }
+            (Asked::Limits(thread, of), Refusal::Server { message, .. }) => {
+                self.limited(thread, of, Read::Refused(message.clone()));
+            }
+            (Asked::Limits(thread, of), other) => {
+                self.limited(thread, of, Read::Refused(other.to_string()));
             }
             (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
             (Asked::Plan(read), Refusal::Server { message, .. }) => {

@@ -79,6 +79,8 @@ pub const STEER: &str = "_yi/steer";
 pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const SECRET: &str = "_yi/secret";
+/// What a subscription has left.
+pub const QUOTA: &str = "_yi/quota";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
 /// The recap of the span since the thread's last user message: `_yi/recap`.
@@ -140,6 +142,7 @@ pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
 }
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
+pub use yi_types::acp_app::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 pub use yi_types::lane::CommitsResult;
 pub use yi_types::secret::{SecretName, host_header};
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
@@ -208,6 +211,10 @@ pub fn slash(thread: &ThreadId, line: &str) -> Value {
 
 pub fn secret(thread: &ThreadId, name: &str, value: &str) -> Value {
     json!({"sessionId": thread, "name": name, "value": value})
+}
+
+pub fn quota(thread: &ThreadId, provider: &str) -> Value {
+    json!({"sessionId": thread, "provider": provider})
 }
 
 pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {

@@ -1,7 +1,7 @@
 //! The `_yi/*` verbs an app asks for what the terminal reads or does in its own process.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 /// `_yi/secret` params: a value typed at an app, for the broker of the session's host.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +22,71 @@ pub struct AcpSecretParams {
 pub struct AcpSecretResult {
     pub ok: bool,
     pub text: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/quota` params. `provider` is empty for the session's own, `all` for every one with a
+/// login, else one provider's id.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpQuotaParams {
+    #[serde(default, deserialize_with = "crate::acp_method::text")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "crate::acp_method::text")]
+    pub provider: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/quota`: what each subscription says is left.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaResult {
+    #[serde(default)]
+    pub sections: Vec<AcpQuota>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One provider's limits; `error` in their place when it could not be read.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuota {
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<AcpQuotaGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Models that share their limits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaGroup {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<AcpQuotaWindow>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One limit: `used` is the share of it gone, 0 to 1, `percent` that in words, and `resets` when
+/// it starts over, on the host's clock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AcpQuotaWindow {
+    pub label: String,
+    pub used: Number,
+    pub percent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

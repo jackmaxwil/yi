@@ -32,14 +32,24 @@ fn asked(sent: &Sent, method: &str) -> Result<Value, Fault> {
 
 /// The server's answer to `request`: `result` or `error`, and what it holds.
 fn answer(runtime: &mut Runtime<Win>, request: &Value, part: &str, holds: &Value) -> Check {
+    answered(runtime, request, part, holds).map(|_| ())
+}
+
+/// The same, and what the app asked for because of it.
+fn answered(
+    runtime: &mut Runtime<Win>,
+    request: &Value,
+    part: &str,
+    holds: &Value,
+) -> Result<String, Fault> {
     let frame =
         json!({"dir": "recv", "frame": {"jsonrpc": "2.0", "id": request["id"], part: holds}});
-    play(
+    let then = play(
         &mut runtime.state.hub.try_borrow_mut()?.model,
         &frame.to_string(),
     )?;
     settle(runtime);
-    Ok(())
+    Ok(format!("{then:?}"))
 }
 
 fn write(runtime: &mut Runtime<Win>, words: &str) {
@@ -327,5 +337,65 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
     assert!(ending(&runtime, ".composer.secret").is_err());
     assert!(says(&runtime, "a name may only use letters"));
     assert!(sent.borrow().iter().all(|line| !line.contains("ghp-")));
+    Ok(())
+}
+
+/// What a real server said of a Kimi login, and of a provider with none: request, then reply.
+const QUOTA: &str =
+    include_str!("../../../../../crates/types/tests/fixtures/acp/methods/quota-v1.jsonl");
+
+/// `/quota` opens what each subscription has left as a card: a share, a reset, every login on one
+/// press; a provider that cannot be read says why, and an older server is asked for its text.
+pub fn usage_limits_open_as_a_card(app: &App, least: f32) -> Check {
+    let replies = QUOTA.lines().skip(1).step_by(2);
+    let replies: Vec<Value> = replies
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let [own, kimi, anthropic, all] = replies.as_slice() else {
+        return Err("four replies".into());
+    };
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    say(&mut runtime, "/quota")?;
+    assert!(says(&runtime, "Reading…"));
+    let ask = asked(&sent, "_yi/quota")?;
+    assert_eq!(ask["params"]["provider"], "");
+    answer(&mut runtime, &ask, "error", &own["error"])?;
+    assert!(says(&runtime, "faux has no subscription quota"));
+    tap(&mut runtime, ".composer.limits.all")?;
+    let ask = asked(&sent, "_yi/quota")?;
+    assert_eq!(ask["params"]["provider"], "all");
+    answer(&mut runtime, &ask, "result", &all["result"])?;
+    for words in ["92% used", "<1% used", "resets in", "2027-09-11 18:00 UTC"] {
+        assert!(says(&runtime, words), "{words}");
+    }
+    let small: Vec<_> = heights(&runtime, ".composer.limits.")
+        .into_iter()
+        .filter(|(_, tall)| *tall < least)
+        .collect();
+    assert!(small.is_empty(), "too small to press: {small:?}");
+    tap(&mut runtime, ".composer.limits.close")?;
+    assert!(ending(&runtime, ".composer.limits").is_err());
+
+    say(&mut runtime, "/quota anthropic")?;
+    let ask = asked(&sent, "_yi/quota")?;
+    assert_eq!(ask["params"]["provider"], "anthropic");
+    answer(&mut runtime, &ask, "result", &anthropic["result"])?;
+    assert!(says(&runtime, "no credential for provider anthropic"));
+    // An answer to what was asked before the last ask is not shown under the new one.
+    say(&mut runtime, "/quota kimi")?;
+    let late = asked(&sent, "_yi/quota")?;
+    say(&mut runtime, "/quota anthropic")?;
+    answer(&mut runtime, &late, "result", &kimi["result"])?;
+    assert!(says(&runtime, "Reading…"));
+
+    say(&mut runtime, "/quota kimi")?;
+    let ask = asked(&sent, "_yi/quota")?;
+    let old = json!({"code": -32601, "message": "unknown method: _yi/quota"});
+    let then = answered(&mut runtime, &ask, "error", &old)?;
+    assert!(
+        then.contains("_yi/slash") && then.contains("quota kimi"),
+        "{then}"
+    );
+    assert!(ending(&runtime, ".composer.limits").is_err());
     Ok(())
 }

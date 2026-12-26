@@ -144,3 +144,8 @@ fn a_servers_prompt_is_a_command_on_a_phone() -> Check {
 fn a_secret_is_shown_nowhere_on_a_phone() -> Check {
     gaps::a_secret_is_shown_nowhere(&APP, 43.9)
 }
+
+#[test]
+fn usage_limits_open_as_a_card_on_a_phone() -> Check {
+    gaps::usage_limits_open_as_a_card(&APP, 43.9)
+}

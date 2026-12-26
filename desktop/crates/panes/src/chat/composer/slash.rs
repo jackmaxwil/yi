@@ -16,7 +16,7 @@ use crate::settings::pane::act;
 use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the ten [`run`] opens here; Yi refuses any other word in its own words.
+/// `_yi/slash` but the eleven [`run`] opens here; Yi refuses any other word in its own words.
 pub(crate) const COMMANDS: [(&str, &str); 28] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
@@ -129,6 +129,7 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
             let name = line.trim().strip_prefix("secret").unwrap_or_default();
             super::secret::open(win, tx, pane, key, name);
         }
+        "quota" => super::limits::open(win, pane, line.trim().trim_start_matches("quota")),
         "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
         "editor" => {

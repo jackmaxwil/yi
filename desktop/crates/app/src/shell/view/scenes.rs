@@ -243,6 +243,11 @@ pub const SCENES: &[Scene] = &[
         setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/list"),
     },
     Scene {
+        name: "shell/narrow-limits",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/limits"),
+    },
+    Scene {
         name: "shell/narrow-secret",
         stage: Stage::View(yd_panes::compact::view),
         setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/secret"),

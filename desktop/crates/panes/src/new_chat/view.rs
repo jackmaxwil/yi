@@ -741,6 +741,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         unattached: None,
         again: None,
         back: None,
+        limits: None,
         secret: None,
         form,
         room,
