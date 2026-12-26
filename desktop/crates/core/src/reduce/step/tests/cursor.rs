@@ -95,6 +95,87 @@ fn a_reply_cut_off_mid_stream_is_replaced_by_the_one_stored() -> Check {
     same_as_whole(&resumed(gone_quiet(42)?)?)
 }
 
+/// The second reply's stream, one event after its start and first words.
+fn streams(model: &mut Model, seq: u64, event: &Value) {
+    let event = json!({"type": "message_update", "assistantMessageEvent": event});
+    let told = json!({"sessionUpdate": "_yi/event", "seq": seq, "event": event});
+    feed(model, LATER, &update(SESSION, told));
+}
+
+/// The whole replay's entries `range`, its leaf named by the frame that is the last.
+fn part(range: std::ops::Range<usize>, last: bool) -> Result<Value, Box<dyn std::error::Error>> {
+    let recorded = rows(NAME)?;
+    let mut frame = recorded.get(57).ok_or("no row 58")?.1.clone();
+    let update = &mut frame["params"]["update"];
+    let entries = update["entries"].as_array().ok_or("no entries")?;
+    let entries = entries.get(range.clone()).ok_or("fewer entries")?.to_vec();
+    (update["from"], update["entries"]) = (range.start.into(), entries.into());
+    if last {
+        update["leafId"] = update["entries"][range.len() - 1]["id"].clone();
+    } else {
+        (update["leafId"], update["stats"]) = (Value::Null, Value::Null);
+    }
+    Ok(frame)
+}
+
+/// Dies with the reply gone until its end, half a minute on: a session read again while a turn
+/// runs brings what is stored, which the reply being written is not.
+#[test]
+fn a_reply_being_written_stays_while_the_session_is_read_again() -> Check {
+    const WORDS: &str = "Größe: sieben";
+    // The second prompt is stored as entry 9 of the whole replay, its reply as entry 11.
+    let parts: [&[(usize, usize)]; 3] = [&[(0, 11)], &[(0, 4), (4, 11)], &[(8, 11)]];
+    for frames in parts {
+        let mut model = played(&head(NAME, 42)?)?.0;
+        model.wire.far = Some("studio".to_owned());
+        run(&mut model, OPEN, address(Kind::Thread, SESSION)?, None);
+        streams(
+            &mut model,
+            16,
+            &json!({"type": "text_start", "contentIndex": 0}),
+        );
+        let delta = json!({"type": "text_delta", "contentIndex": 0, "delta": WORDS});
+        streams(&mut model, 17, &delta);
+        let before = said(&thread(&model, SESSION)?.transcript);
+        assert!(before.last().is_some_and(|reply| reply.contains(WORDS)));
+        let why = Down::Closed("the phone slept".to_owned());
+        let at = Millis(LATER);
+        step(&mut model, Msg::Wire(WireEvent::Down { at, why }));
+        back(&mut model);
+        for (n, &(from, to)) in frames.iter().enumerate() {
+            let last = n + 1 == frames.len();
+            feed(&mut model, LATER, &part(from..to, last)?);
+            let shown = said(&thread(&model, SESSION)?.transcript);
+            assert_eq!(shown.last(), before.last(), "to {to}");
+            if last {
+                assert_eq!(shown, before, "{frames:?}");
+            }
+        }
+        // What was missed is not known, so later words are not joined to those shown.
+        streams(
+            &mut model,
+            30,
+            &json!({"type": "text_delta", "contentIndex": 0, "delta": "!"}),
+        );
+        assert_eq!(said(&thread(&model, SESSION)?.transcript), before);
+        // Its end was missed too, and the entry stored for it is the one that shows.
+        let mut ended = model.clone();
+        feed(&mut ended, LATER, &part(11..12, true)?);
+        assert_eq!(
+            said(&thread(&ended, SESSION)?.transcript),
+            said(&thread(&whole()?, SESSION)?.transcript)
+        );
+        // A turn that ends with nothing stored leaves no reply open.
+        let idle = json!({"sessionUpdate": "state_update", "state": "idle"});
+        feed(&mut model, LATER, &update(SESSION, idle));
+        assert_eq!(
+            said(&thread(&model, SESSION)?.transcript).len(),
+            before.len() - 1
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn offline_from_a_far_host_nothing_is_asked_and_no_answer_waits_to_be_sent() -> Check {
     // Rows 1 to 29 of `approval-allow.jsonl`: a bash call's ask waits.

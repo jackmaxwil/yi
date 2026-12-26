@@ -11,11 +11,17 @@ use super::*;
 /// Two prompts, each answered, in its first [`ALL`] lines.
 const TWO: &str = include_str!("../../../../../fixtures/wire/session-tree.jsonl");
 const ALL: usize = 45;
+/// The lines before the one that holds both turns as stored.
+const REPLAY: usize = 43;
 
 /// The app at `size` with the recording's session shown, its first `lines` played.
 fn played(size: (f32, f32), lines: usize) -> Result<Runtime<Win>, Box<dyn Error>> {
-    let mut win = init();
+    let win = init();
     plays(&win, 0, lines)?;
+    shows(win, size)
+}
+
+fn shows(mut win: Win, size: (f32, f32)) -> Result<Runtime<Win>, Box<dyn Error>> {
     let id = {
         let hub = win.hub.try_borrow()?;
         let first = hub.model.wire.threads.keys().next();
@@ -35,6 +41,31 @@ fn plays(win: &Win, from: usize, to: usize) -> Check {
         play_line(&mut hub.model, line)?;
     }
     Ok(())
+}
+
+/// The recording's session with six turns more, each answer a screen or two of words: taller
+/// than a turn not drawn yet is taken to be.
+fn long_answers() -> Result<Win, Box<dyn Error>> {
+    let win = init();
+    plays(&win, 0, REPLAY)?;
+    let replay = TWO.lines().nth(REPLAY).ok_or("no replay")?;
+    let replay = replay.replace("faux: ", &"Äpfel wiegen und die Kisten zählen. ".repeat(40));
+    let mut line: serde_json::Value = serde_json::from_str(&replay)?;
+    let update = &mut line["frame"]["params"]["update"];
+    let entries = update["entries"].as_array().ok_or("no entries")?;
+    let said = entries.iter().filter(|entry| entry["type"] == "message");
+    let turn: Vec<_> = said.take(2).cloned().collect();
+    let mut all = entries.clone();
+    for n in 0..12 {
+        let mut entry = turn.get(n % 2).ok_or("no turn")?.clone();
+        entry["parentId"] = update["leafId"].take();
+        entry["id"] = format!("more-{n}").into();
+        update["leafId"] = entry["id"].clone();
+        all.push(entry);
+    }
+    update["entries"] = all.into();
+    play_line(&mut win.hub.try_borrow_mut()?.model, &line.to_string())?;
+    Ok(win)
 }
 
 /// Runs the menu's row on the first answer.
@@ -92,13 +123,20 @@ fn a_turn_begun_after_an_answers_trace_was_opened_takes_its_place() -> Check {
     Ok(())
 }
 
-/// Dies with a phone left on Trace, or back on its newest line: a chat not drawn for a while is
-/// forgotten by the framework, so the test stays on Trace longer than a panel takes to go.
+/// Dies with a phone left on Trace, or back on its newest line, for a chat of long answers alone:
+/// one not drawn for a while is forgotten, so the test stays longer than a panel takes to go.
 #[test]
 fn back_from_an_answers_trace_is_the_chat_where_it_was_left() -> Check {
     let low = (SIZE.0, 420.0);
-    for by in ["narrow.back", "narrow.bar.chat"] {
-        let mut runtime = played(low, ALL)?;
+    for (by, long) in [
+        ("narrow.back", false),
+        ("narrow.bar.chat", false),
+        ("narrow.back", true),
+    ] {
+        let mut runtime = match long {
+            true => shows(long_answers()?, low)?,
+            false => played(low, ALL)?,
+        };
         let [x, y, w, h] = place(&runtime, ".conversation")?;
         let newest = offset(&runtime)?;
         runtime.wheel(x + w / 2.0, y + h / 2.0, newest / 2.0);
@@ -121,7 +159,7 @@ fn back_from_an_answers_trace_is_the_chat_where_it_was_left() -> Check {
         let back = offset(&runtime)?;
         assert!(
             (back - left).abs() < 1.0,
-            "{by}: {back} where {left} was read"
+            "{by}, long {long}: {back} where {left} was read"
         );
     }
     Ok(())

@@ -86,29 +86,41 @@ fn both_turns() -> Result<Value, Box<dyn std::error::Error>> {
 /// Dies with half a conversation shown: another app went back to the branch left while this one
 /// was away, and the server sends a returning client only what is newer than it has.
 #[test]
-fn a_return_to_a_branch_left_while_away_is_read_again_from_the_start() -> Check {
+fn a_return_to_a_branch_left_while_away_shows_it_again_with_nothing_asked() -> Check {
+    let shown = |model: &crate::model::Model| -> Result<_, Box<dyn std::error::Error>> {
+        let of = &thread(model, THREAD)?.transcript;
+        let entries: Vec<_> = of.messages.iter().map(|m| m.entry.clone()).collect();
+        Ok((entries, of.tools.keys().cloned().collect::<Vec<_>>()))
+    };
     let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
     run(&mut model, OPEN, address(Kind::Thread, THREAD)?, None);
-    assert_eq!(thread(&model, THREAD)?.transcript.messages.len(), 2);
+    // The second answer calls a tool, which goes and comes with it.
+    let mut all = both_turns()?;
+    let entries = all["params"]["update"]["entries"].as_array_mut();
+    let mut entries = entries.ok_or("no entries")?.iter_mut().rev();
+    let last = entries.find(|entry| entry["message"]["role"] == "assistant");
+    let call = json!({"type": "toolCall", "id": "c1", "name": "bash", "arguments": {}});
+    last.ok_or("no answer")?["message"]["content"] = json!([call]);
+    feed(&mut model, 9, &all);
+    let whole = shown(&model)?;
+    assert_eq!((whole.0.len(), whole.1.len()), (4, 1));
+    let mut back = all.clone();
+    let first = whole.0[1].as_ref().ok_or("not stored")?.as_str();
+    back["params"]["update"]["leafId"] = first.into();
+    feed(&mut model, 9, &back);
+    assert_eq!(shown(&model)?, (whole.0[..2].to_vec(), Vec::new()));
     reconnect(&mut model);
-    let mut newer = both_turns()?;
-    let update = &mut newer["params"]["update"];
+    let update = &mut all["params"]["update"];
     update["from"] = update["entries"].as_array().map_or(0, Vec::len).into();
     update["entries"] = json!([]);
-    feed(&mut model, 9, &newer);
+    feed(&mut model, 9, &all);
     let at = Millis(10);
-    let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
-    let resume = asked.iter().find(|f| f["method"] == "session/resume");
-    let resume = resume.ok_or("the thread was not read again")?;
-    assert_eq!(resume["params"]["replayFrom"], 0);
-    feed(&mut model, 11, &both_turns()?);
-    assert_eq!(thread(&model, THREAD)?.transcript.messages.len(), 4);
-    let at = Millis(12);
     let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
     assert!(
         asked.iter().all(|f| f["method"] != "session/resume"),
-        "it is read once: {asked:?}"
+        "nothing is read again: {asked:?}"
     );
+    assert_eq!(shown(&model)?, whole);
     Ok(())
 }
 

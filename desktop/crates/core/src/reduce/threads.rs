@@ -379,6 +379,7 @@ impl Thread {
             .into_iter()
             .filter_map(|entry| self.transcript.absorb(entry, true))
             .collect();
+        self.transcript.rejoin(false);
         self.facts(facts)
     }
 
@@ -402,10 +403,8 @@ impl Thread {
                 for agent in &mut self.agents {
                     agent.transcript.lapsed();
                 }
-                // A resume past zero brings the stored form of what streamed before the link
-                // fell: the unstored copy goes, as a whole replay's rebuild lets it go.
-                if !whole && !self.sync.live() {
-                    self.transcript.keep_stored();
+                if !self.sync.live() {
+                    self.transcript.lose_stream();
                 }
                 self.sync = Sync::Live(None);
                 self.title = replay.name.or(self.title.take());
@@ -429,9 +428,10 @@ impl Thread {
                 }
                 let facts = fold(&mut self.transcript, replay.entries, whole);
                 ended(&mut self.transcript, ends);
-                if ends && self.transcript.keep_branch(self.entries.branch().as_ref()) {
-                    (self.cursor, self.sync) = (0, Sync::Broken);
+                if ends {
+                    self.transcript.keep_branch(&self.entries);
                 }
+                self.transcript.rejoin(ends);
                 facts
             }
         };
@@ -623,7 +623,10 @@ impl Wire {
                 thread.state = said;
                 let id = thread.id.clone();
                 match &thread.state {
-                    Run::Idle { .. } => drop(over.insert(id)),
+                    Run::Idle { .. } => {
+                        thread.transcript.forget_cut();
+                        over.insert(id);
+                    }
                     Run::NeedsYou if thread.sync.live() => waits.push(id),
                     Run::Running | Run::NeedsYou | Run::Other(_) => {}
                 }

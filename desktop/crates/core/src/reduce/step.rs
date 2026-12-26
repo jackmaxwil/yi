@@ -238,6 +238,7 @@ impl Wire {
         let over = matches!(run, Run::Idle { .. });
         let was = std::mem::replace(&mut thread.state, run);
         if over {
+            thread.transcript.forget_cut();
             self.arm(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
             self.asks.retain(|ask| &ask.thread != id);
@@ -263,6 +264,8 @@ impl Wire {
             since: at,
             latency,
         };
+        // The server may be a newer one, which can give them back.
+        self.steered.iter_mut().for_each(|held| held.kept = false);
         let shown = self.threads.values().filter(|thread| thread.views > 0);
         let shown: Vec<ThreadId> = shown.map(|thread| thread.id.clone()).collect();
         for id in shown {

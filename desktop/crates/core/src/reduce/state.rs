@@ -609,7 +609,7 @@ impl Wire {
         let mut over = self.steered.clone();
         over.retain(|Held { thread, kept, .. }| {
             let synced = self.threads.get(thread).map(|thread| thread.sync);
-            let known = !matches!(synced, Some(Sync::Resuming | Sync::Broken));
+            let known = synced.is_none_or(Sync::live);
             known && !kept && !self.runs(thread) && !asked.contains(thread)
         });
         for Held { thread, text, .. } in over.iter().filter(|held| held.gone) {

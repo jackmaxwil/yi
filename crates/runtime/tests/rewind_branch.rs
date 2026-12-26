@@ -425,7 +425,8 @@ async fn a_return_from_an_empty_branch_keeps_the_model_in_use() -> TestResult {
     Ok(())
 }
 
-/// Dies with that summary lost: the rewind records the model in use again, which moves the leaf.
+/// Dies with that summary lost: the rewind records the model in use again, and the person picks
+/// another while it is written, each of which moves the leaf.
 #[tokio::test]
 async fn a_branch_the_model_was_changed_on_still_leaves_its_summary() -> TestResult {
     let seeded = seeded("rewind-switched").await?;
@@ -436,6 +437,9 @@ async fn a_branch_the_model_was_changed_on_still_leaves_its_summary() -> TestRes
     let stub = yi_runtime::rewind_to(&seeded.session, &target)?
         .abandoned
         .ok_or("expected an abandoned span")?;
+    let mut other = faux_model(128_000);
+    "faux-2".clone_into(&mut other.id);
+    seeded.session.set_model(other);
     let summary = faux_assistant_message(vec![faux_text("It deadlocked.")], StopReason::Stop);
     seeded.provider.queue_faux(vec![summary]);
     yi_runtime::summarize_branch(&seeded.session, stub).await;

@@ -286,6 +286,38 @@ fn words_an_older_server_cannot_give_back_still_wait() -> Check {
     Ok(())
 }
 
+/// Dies with a row under the box for ever: the server was updated, and it can give the words back.
+#[test]
+fn words_an_older_server_kept_are_asked_back_once_it_returns_newer() -> Check {
+    let mut model = running()?;
+    asks(&mut model, OPEN, None)?;
+    asks(&mut model, STEER, Some(WORDS))?;
+    let frames = asks(&mut model, TAKE_BACK, Some(WORDS))?;
+    unknown(&mut model, &frames[0])?;
+    super::commands::reconnect(&mut model);
+    feed(&mut model, 11, &replayed(Vec::new())?);
+    assert!(methods(&ends(&mut model)?).contains(&"_yi/unsteer"));
+    Ok(())
+}
+
+/// Dies with words the turn did read back in the box: their chat was not on screen as the link
+/// fell, so nothing had asked what is stored when the server refused to give them back.
+#[test]
+fn words_of_a_chat_off_screen_wait_for_it_to_be_read_after_the_link_fell() -> Check {
+    let mut model = running()?;
+    let steer = asks(&mut model, STEER, Some(WORDS))?;
+    answers(&mut model, &steer[0], None)?;
+    super::commands::reconnect(&mut model);
+    assert_eq!(methods(&ends(&mut model)?), [""; 0], "nothing is known yet");
+    asks(&mut model, OPEN, None)?;
+    let entry = stored("01a1de97-ffff-7000-8000-00000000000a", WORDS)?;
+    let asked = sent(&feed(&mut model, 11, &replayed(vec![entry])?))?;
+    assert!(!methods(&asked).contains(&"_yi/unsteer"));
+    assert_eq!(queued(&model), [""; 0]);
+    assert_eq!(thread(&model, TURN)?.prefill, None);
+    Ok(())
+}
+
 /// Dies with the words in no list and not in the box: a server whose worker was being replaced
 /// refused both to take them and to give them back, and the second was read as "already read".
 #[test]

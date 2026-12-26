@@ -469,11 +469,8 @@ impl Frame<'_> {
     fn settled(&self, turn: &Turn) -> Option<u64> {
         let end = turn.first.saturating_add(turn.len);
         let messages = self.transcript.messages.get(turn.first..end)?;
-        if self
-            .live
-            .as_ref()
-            .is_some_and(|(at, ..)| (turn.first..end).contains(at))
-        {
+        let mut live = self.live.iter();
+        if live.any(|(at, ..)| (turn.first..end).contains(at)) || pace::waits(&(turn.first..end)) {
             return None;
         }
         let mut hasher = std::hash::DefaultHasher::new();
@@ -934,7 +931,7 @@ impl Frame<'_> {
         said: &Said,
         place: Place,
     ) -> El {
-        let answer = self.answer(key, words, message.done.is_none());
+        let answer = self.answer((key, place.at), words, message.done.is_none());
         match self.touch {
             true => {
                 let line = self.meta_words(message, said, place);
@@ -1055,8 +1052,8 @@ impl Frame<'_> {
 
     /// Incident: finished answers were parsed again every frame, 9 ms a keystroke for sixty.
     /// A whole answer is kept until its words or the theme change.
-    fn answer(&self, key: &str, words: &str, streaming: bool) -> El {
-        let (part, waits) = pace::shown(words);
+    fn answer(&self, (key, at): (&str, usize), words: &str, streaming: bool) -> El {
+        let (part, waits) = pace::shown(at, words);
         if streaming || waits {
             // Words fade in as they arrive; under reduced motion they are simply there.
             let fades = self.moving || waits;
@@ -1372,7 +1369,7 @@ pub(crate) fn thinking(
         .font(META)
         .color(faint);
     let head = head.key(key).truncate();
-    let lines = text(newest(pace::shown(words).0))
+    let lines = text(newest(pace::shown(usize::MAX, words).0))
         .key(format!("{key}.live"))
         .font(BODY);
     let lines = lines.w_full().color(faint).wrap();

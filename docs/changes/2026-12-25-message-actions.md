@@ -1,14 +1,18 @@
 ---
 issue: Closes #3222
-raise: tests +201, crate runtime +16, crate acp +43
+raise: tests +228, crate runtime +24, crate acp +43
 ledger+: desktop app | a message copies as it was written, whole, from a button under it that a finger always sees and a pointer brings up (`chat::pane::tests::acts::a_message_is_copied_whole_as_it_was_written_and_says_so_for_a_moment`, T0)
 cut: none crates/runtime/src/rewind.rs
+cut: none crates/runtime/tests/rewind_branch.rs
+cut: none crates/runtime/tests/undo_to.rs
 cut: none desktop/crates/core/src/reduce/state.rs
 cut: none desktop/crates/core/src/reduce/step/commands.rs
 cut: none desktop/crates/core/src/reduce/step/tests/commands.rs
+cut: none desktop/crates/core/src/reduce/threads.rs
 cut: none desktop/crates/core/src/reduce/turns.rs
 cut: none desktop/crates/panes/src/chat/composer/again.rs
 cut: none desktop/crates/panes/src/chat/messages.rs
+cut: none desktop/crates/panes/src/chat/pane/anchor.rs
 cut: none desktop/crates/panes/src/chat/pane/tests/tree.rs
 cut: none desktop/crates/panes/src/chat/pane/tree.rs
 cut: none desktop/crates/panes/src/chat_doc/hover.rs
@@ -30,7 +34,7 @@ Every message in the Mac and phone apps has a Copy button in the row under it. A
 
 Your own messages also have an Edit button. It puts the words and pictures of the message back in the box, under a line that says it is an edit. Send takes the conversation back to before that message and sends the new words there; files on disk stay as they are. Cancel, or Escape, brings back what was in the box. The message's pictures stand under that line and can be taken off one by one. While a turn runs the button is dim and says why. Once Send is pressed Escape does nothing until Yi has answered. If Yi refuses, or another app went on with the conversation meanwhile, the words stay in the box and the reason is over it.
 
-After going back, the chat shows only the messages of the branch it is on, as the terminal does. It used to go on showing the ones gone back past. They are still in the session tree. The summary Yi writes of what was left is dropped when a new turn has begun meanwhile: it could land between a tool's call and its result, and the next reopen then had lost the result.
+After going back, the chat shows only the messages of the branch it is on, as the terminal does. It used to go on showing the ones gone back past. They are still in the session tree. The summary Yi writes of what was left is dropped when a new turn has begun meanwhile: it could land between a tool's call and its result, and the next reopen then had lost the result. Putting the files back too, or picking another model, does not drop it.
 
 "Go back to before this answer" in an answer's menu asks over the box what goes back: the conversation, or the conversation and the files, and the files only after one more press. The words of the prompt it goes back past return to the box when it is empty; a draft in it stays, as in the terminal. In the session tree Return goes back to the picked entry, as does a second click on it; a finger taps an entry once, pages with Up and Down and has a Close button. An entry of a branch that was left can be gone back to as well, in the terminal too: the tree listed it, and Yi refused it with "the new leaf is not on the main branch".
 
@@ -40,4 +44,6 @@ On a phone the row of buttons under a message is 28 points high and stands close
 
 While Yi works, Return sends your words into the running turn, as it does in the terminal, and Yi reads them at its next step. They used to wait for the turn's end. Until Yi has read them they stand over the box as "joins this turn". If the turn ends before it reads them, the app takes them back and sends them as the next prompt, once each and in order; Yi used to keep such words unread until somebody wrote again. A message with something attached still waits for the turn's end, as "queued". Each message that waits has Edit and Remove beside it, and Up in an empty box takes the newest back. If the turn read it first, the line over the box says so. A press there leaves a phone's keyboard up, so the lines do not move under the finger. Stop still keeps what was waiting until you send it. A Yi from before 7 December cannot give words back: the row then says "read with your next message".
 
-"Show the trace of this answer" in an answer's menu used to do nothing. It opens Trace on the turn the answer is in; when a new turn begins, Trace shows that one. On a phone, Back returns to the chat where it was left.
+"Show the trace of this answer" in an answer's menu used to do nothing. It opens Trace on the turn the answer is in; when a new turn begins, Trace shows that one. On a phone, Back returns to the chat where it was left, however long its answers are.
+
+An older answer that begins with the same words as the one being written stays whole. It was cut to the words the new one had shown, until the turn ended. An answer being written also stays on screen when the connection falls and returns during it; it stands still at the words that had come, and is whole at its end. It used to vanish until then.

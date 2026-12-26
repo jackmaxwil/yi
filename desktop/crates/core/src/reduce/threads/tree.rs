@@ -138,6 +138,12 @@ impl Entries {
         path
     }
 
+    /// Where each entry stands in the store.
+    pub(crate) fn order(&self) -> HashMap<&EntryId, usize> {
+        let nodes = self.nodes.iter().enumerate();
+        nodes.map(|(at, node)| (&node.id, at)).collect()
+    }
+
     /// The entries of the leaf's branch, when some are held off it. None too for a store that
     /// lost entries, whose walk stops short: all of it is shown, as the terminal shows it.
     pub(crate) fn branch(&self) -> Option<HashSet<EntryId>> {

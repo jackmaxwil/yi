@@ -83,20 +83,21 @@ pub fn rewind_to(session: &AgentSession, entry_id: &str) -> Result<Rewound, Stri
     })
 }
 
+fn main_branch(store: &yi_session::SessionStore) -> Result<Vec<Entry>, String> {
+    let query = yi_session::EntryQuery {
+        order: yi_session::EntryOrder::OldestFirst,
+        ..yi_session::EntryQuery::default()
+    };
+    store
+        .find_entries_on_branch("main", &query, &yi_session::BranchBounds::default())
+        .map_err(|error| error.to_string())
+}
+
 fn abandoned_span(
     store: &yi_session::SharedSession,
     new_leaf: Option<&str>,
 ) -> Result<(Option<BranchStub>, bool), String> {
-    let entries = yi_session::lock_session(store)
-        .find_entries_on_branch(
-            "main",
-            &yi_session::EntryQuery {
-                order: yi_session::EntryOrder::OldestFirst,
-                ..yi_session::EntryQuery::default()
-            },
-            &yi_session::BranchBounds::default(),
-        )
-        .map_err(|error| error.to_string())?;
+    let entries = main_branch(&yi_session::lock_session(store))?;
     let from_id = entries.last().map(|last| last.id().to_owned());
     let mut joined = Vec::new();
     let mut above = new_leaf.map(str::to_owned);
@@ -171,9 +172,16 @@ pub async fn summarize_branch(session: &AgentSession, stub: BranchStub) {
         return;
     }
     // Incident: stored between a running call and its result, a summary lost the result on reopen.
+    let running = session.status() == Status::Running;
     let mut main = yi_session::lock_session(&store);
-    let stands = main.leaf_id("main").is_ok_and(|leaf| leaf == stub.leaf);
-    if !stands
+    let mut since = main_branch(&main).unwrap_or_default().into_iter();
+    let found = stub
+        .leaf
+        .is_none_or(|leaf| since.any(|entry| entry.id() == leaf));
+    let spoke = since.any(|entry| matches!(entry, Entry::Message { .. }));
+    if running
+        || !found
+        || spoke
         || main
             .append_branch_summary("main", stub.from_id, summary)
             .is_err()

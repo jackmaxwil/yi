@@ -1,7 +1,7 @@
 //! Agent events into turns, messages and tool calls.
 
 use std::borrow::{Borrow, Cow};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
@@ -15,6 +15,7 @@ use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};
 use crate::reduce::said::ANSWER_TOOL;
+use crate::reduce::threads::tree::Entries;
 use crate::reduce::usage::Spend;
 use crate::wire::frame::{Kept, MAX_FRAME};
 
@@ -64,8 +65,10 @@ pub struct Transcript {
     /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
-    /// Those of them that [`Transcript::keep_branch`] let go.
-    left: BTreeSet<EntryId>,
+    /// What [`Transcript::keep_branch`] hides: messages, and the calls they made.
+    left: (Vec<Message>, BTreeMap<CallId, ToolCall>),
+    /// The message before the reply that was being written as its stream was lost.
+    cut: Option<EntryId>,
     projection_sources: BTreeMap<EntryId, EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -143,6 +146,15 @@ impl Message {
     /// Whether its block `at` of `blocks` is still being reasoned: the newest of an open message.
     pub fn thinks(&self, at: usize, blocks: usize) -> bool {
         self.done.is_none() && at.saturating_add(1) == blocks
+    }
+
+    fn replies(&self) -> bool {
+        matches!(&self.body, Body::Message(body) if matches!(body.as_ref(), AgentMessage::Assistant { .. }))
+    }
+
+    /// Whether it is a reply still being written.
+    fn writes(&self) -> bool {
+        self.done.is_none() && self.replies()
     }
 
     /// The bytes of the words it draws, which a pane's byte budget counts: read without building
@@ -426,32 +438,78 @@ impl Transcript {
         self.moved();
     }
 
-    /// Drops the messages seen live that no entry stored: a resume from past zero brings the
-    /// stored form of what streamed before the link fell.
-    pub(crate) fn keep_stored(&mut self) {
-        self.messages.retain(|message| message.entry.is_some());
+    /// Its stream was lost: drops the messages seen live that no entry stored, which the replay
+    /// brings. Only the reply being written stays, as far as it came, until its end does.
+    pub(crate) fn lose_stream(&mut self) {
+        let writes = self.messages.last().is_some_and(Message::writes);
+        let mut stored = self.messages.iter().rev();
+        let before = stored.find_map(|message| message.entry.clone());
+        self.cut = before.filter(|_| writes);
+        let kept = self.cut.is_some();
+        self.messages
+            .retain(|message| message.entry.is_some() || (kept && message.writes()));
         self.moved();
     }
 
-    /// Drops the stored messages off the leaf's `branch`, none being the whole store, with their
-    /// calls. True when the branch has one dropped before, which only a whole replay brings back.
-    pub(crate) fn keep_branch(&mut self, branch: Option<&HashSet<EntryId>>) -> bool {
-        let off = |entry: &EntryId| branch.is_some_and(|branch| !branch.contains(entry));
-        if self.left.iter().any(|entry| !off(entry)) {
-            return true;
+    /// Lets the reply cut short go once what is stored after the message before it holds the
+    /// whole of it, or once all is in (`ends`) and that message is not.
+    pub(crate) fn rejoin(&mut self, ends: bool) {
+        let Some(before) = &self.cut else {
+            return;
+        };
+        let mut after = self.messages.iter();
+        let whole = match after.any(|message| message.entry.as_ref() == Some(before)) {
+            true => after.any(|message| message.entry.is_some() && message.replies()),
+            false => ends,
+        };
+        if whole {
+            self.forget_cut();
         }
-        let gone = |message: &Message| message.entry.as_ref().is_some_and(off);
-        for message in self.messages.iter().filter(|message| gone(message)) {
-            for call in message.calls() {
-                self.tools.remove(call);
-            }
+    }
+
+    /// Drops the reply cut short, whose turn is over.
+    pub(crate) fn forget_cut(&mut self) {
+        if self.cut.take().is_some() {
+            self.messages.retain(|message| !message.writes());
+            self.moved();
         }
-        self.messages.retain(|message| !gone(message));
-        let left = self.stored.iter().filter(|entry| off(entry));
-        self.left.extend(left.cloned());
-        self.stored.retain(|entry| !off(entry));
+    }
+
+    /// Hides the stored messages off the leaf's branch, with their calls, and shows those hidden
+    /// before that are on it again.
+    pub(crate) fn keep_branch(&mut self, entries: &Entries) {
+        let branch = entries.branch();
+        let off = |message: &Message| {
+            let entry = message.entry.as_ref();
+            entry.is_some_and(|entry| branch.as_ref().is_some_and(|b| !b.contains(entry)))
+        };
+        let live = self
+            .messages
+            .extract_if(.., |message| message.entry.is_none());
+        let live: Vec<Message> = live.collect();
+        let (mut all, mut calls) = mem::take(&mut self.left);
+        if !all.is_empty() {
+            all.append(&mut self.messages);
+            let order = entries.order();
+            all.sort_by_key(|message| {
+                message
+                    .entry
+                    .as_ref()
+                    .and_then(|entry| order.get(entry).copied())
+            });
+            self.messages = all;
+        }
+        self.tools.append(&mut calls);
+        let left: Vec<Message> = self
+            .messages
+            .extract_if(.., |message| off(message))
+            .collect();
+        for call in left.iter().flat_map(Message::calls) {
+            calls.extend(self.tools.remove_entry(call));
+        }
+        self.left = (left, calls);
+        self.messages.extend(live);
         self.moved();
-        false
     }
 
     /// The stored user messages that begin with `text`. The server stores a prompt's
@@ -677,6 +735,10 @@ impl Transcript {
     }
 
     fn grow(&mut self, event: &AssistantMessageEvent, at: Millis) {
+        // Words of it were missed, so the next ones would join the wrong place.
+        if self.cut.is_some() {
+            return;
+        }
         let Some(Message {
             done: None,
             body: Body::Message(message),
@@ -772,6 +834,7 @@ impl Transcript {
             self.since.add(&message);
             last.body = Body::Message(Box::new(message));
             last.done = Some(at);
+            self.cut = None;
         }
     }
 
@@ -983,6 +1046,9 @@ impl Transcript {
             .into_iter()
             .filter_map(|entry| self.absorb(entry, false))
             .collect();
+        let writing = old.messages.last().filter(|_| old.cut.is_some());
+        self.messages.extend(writing.cloned());
+        self.cut = old.cut;
         let seen: BTreeMap<&EntryId, &Message> = old
             .messages
             .iter()

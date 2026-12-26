@@ -436,15 +436,17 @@ pub(crate) fn scene(hub: &mut Hub) {
         return;
     };
     thread.state = yd_core::reduce::threads::Run::Idle { stop: None };
-    let edit = Edit {
-        entry: EntryId::new("prompt"),
-        newest: None,
-        pictures: Vec::new(),
-        draft: String::new(),
-        attached: Vec::new(),
-        sent: None,
-    };
     let chat = (model.grid.panes.iter()).find(|pane| pane.kind == PaneKind::Chat);
-    let pane = chat.map_or(SCENE_PANE, |chat| chat.id);
-    edits.0.insert((pane, thread.id.clone()), edit);
+    // The narrow shell draws its grid's chat, a scene of the pane alone one of its own.
+    for pane in chat.map(|chat| chat.id).into_iter().chain([SCENE_PANE]) {
+        let edit = Edit {
+            entry: EntryId::new("prompt"),
+            newest: None,
+            pictures: Vec::new(),
+            draft: String::new(),
+            attached: Vec::new(),
+            sent: None,
+        };
+        edits.0.insert((pane, thread.id.clone()), edit);
+    }
 }
