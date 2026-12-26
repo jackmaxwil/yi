@@ -71,6 +71,11 @@
  },
  {
   "pane": "lsp-code",
+  "string": "rust-analyzer",
+  "reason": "#3220: the owner, 25 December: \"too much text should be hidden behind action menu or cut: revisions, lsp, restart button\"; a file names its language server only when it failed or asks"
+ },
+ {
+  "pane": "lsp-code",
   "contains": "48 lines",
   "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (23 lines in the file)"
  },
@@ -517,7 +522,7 @@
  {
   "pane": "frame 1",
   "string": "pub fn routes() -> Router {",
-  "reason": "dogfood round 2: the Code pane's foot names the copy it shows (the agent's checkout or the project folder), which takes one row, so this line sits below the pane's fold in the everything frame"
+  "reason": "dogfood round 2: Changes wraps a long diff line instead of cutting it and each hunk carries Comment, so in the everything frame the hunk's last lines sit below the pane's fold"
  },
  {
   "pane": "frame 1",
