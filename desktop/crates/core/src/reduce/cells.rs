@@ -19,11 +19,23 @@ pub enum Mime<'a> {
     Other(&'a str),
 }
 
-/// A picture a cell showed: its type and its base64 body, as Yi sent them.
+/// A picture a cell showed or a prompt carries: its type and its base64 body, as Yi sent them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Picture<'a> {
     pub mime: &'a str,
     pub data: &'a str,
+}
+
+impl<'a> Picture<'a> {
+    pub(crate) fn of(block: &'a Content) -> Option<Self> {
+        match block {
+            Content::Image { data, mime_type } => Some(Self {
+                mime: mime_type,
+                data,
+            }),
+            _ => None,
+        }
+    }
 }
 
 /// One output of a cell, in the order a notebook draws them.
@@ -72,23 +84,9 @@ impl ToolCall {
 
     /// The pictures the result carried that a page can take as written, by their place in it.
     pub fn pictures(&self) -> impl Iterator<Item = (usize, Picture<'_>)> {
-        self.output
-            .iter()
-            .enumerate()
-            .filter_map(|(at, block)| match block {
-                Content::Image { data, mime_type }
-                    if yi_types::image::is_page_picture(mime_type, data) =>
-                {
-                    Some((
-                        at,
-                        Picture {
-                            mime: mime_type,
-                            data,
-                        },
-                    ))
-                }
-                _ => None,
-            })
+        let whole = self.output.iter().enumerate();
+        let whole = whole.filter_map(|(at, block)| Some((at, Picture::of(block)?)));
+        whole.filter(|(_, picture)| yi_types::image::is_page_picture(picture.mime, picture.data))
     }
 
     /// What a finished kernel cell put out, read from its result's details and images; none
@@ -101,13 +99,7 @@ impl ToolCall {
         }
         outputs.extend(text("stdout").map(Output::Stdout));
         outputs.extend(text("stderr").map(Output::Stderr));
-        let pictures = self.output.iter().filter_map(|block| match block {
-            Content::Image { data, mime_type } => Some(Picture {
-                mime: mime_type,
-                data,
-            }),
-            _ => None,
-        });
+        let pictures = self.output.iter().filter_map(Picture::of);
         outputs.extend(pictures.map(Output::Picture));
         let shown = self.details.get("displays").and_then(Value::as_array);
         outputs.extend(shown.into_iter().flatten().filter_map(|display| {

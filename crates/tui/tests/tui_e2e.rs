@@ -2829,6 +2829,7 @@ fn a_rewind_onto_the_leaf_adds_no_notice_but_one_that_abandons_does() {
     let messages = vec![yi_runtime::session::user_input("ping")];
     let stub = yi_runtime::BranchStub {
         from_id: "leaf".to_owned(),
+        leaf: None,
         messages,
     };
     assert!(
