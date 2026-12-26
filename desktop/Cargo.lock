@@ -2628,6 +2628,7 @@ dependencies = [
  "rune-kit",
  "rune-notify",
  "rune-psychoscript",
+ "serde_json",
  "yd-core",
  "yd-mac",
  "yd-panes",

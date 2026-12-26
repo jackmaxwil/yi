@@ -217,9 +217,14 @@ fn back(win: &Win, hub: &Hub) -> El {
         .children(hosts::wanted(win, hub).then(|| hosts::chip(win, hub)))
 }
 
-/// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
-fn on_pane(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
-    narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane)
+/// Whether a narrow window draws New chat: fresh, and on its pane, not the list or All.
+/// Incident: with no chat on the host yet, Settings pressed in All opened New chat.
+fn on_new_chat(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
+    let pane = narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane);
+    let grid = &hub.model.grid;
+    let front = grid.fills(window).and_then(|pane| grid.kind(pane));
+    let own = front.is_some_and(yd_core::pane::PaneKind::wide) && !shown::asked(hub, window);
+    shown::fresh(hub, window) && pane && !own
 }
 
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -245,7 +250,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     } else if hosts::showing(win) {
         cx.zoom(1.0);
         (hosts::view(win, &hub), [top, right, under, left], 1.0)
-    } else if narrow && shown::fresh(&hub, win.window) && on_pane(&hub, win.window) {
+    } else if narrow && on_new_chat(&hub, win.window) {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);

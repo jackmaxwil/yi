@@ -77,11 +77,15 @@ pub struct Shown {
 /// Whether `window` shows New chat: it was asked for, or the server's thread list came and
 /// had no thread in it. Before the first list, no thread known is not yet no thread at all.
 pub fn fresh(hub: &Hub, window: WindowId) -> bool {
-    let shown = hub.panes.get::<Shown>(None);
-    let asked = shown.is_some_and(|shown| shown.fresh.contains_key(&window));
     let wire = &hub.model.wire;
     let none = matches!(wire.link, Link::Up { .. }) && wire.listed && wire.threads.is_empty();
-    asked || none
+    asked(hub, window) || none
+}
+
+/// Whether New chat was asked for in `window`, not only shown for want of a thread.
+pub fn asked(hub: &Hub, window: WindowId) -> bool {
+    let shown = hub.panes.get::<Shown>(None);
+    shown.is_some_and(|shown| shown.fresh.contains_key(&window))
 }
 
 fn set_fresh(win: &mut Win, to: impl FnOnce(&Wire) -> Option<Fresh>) -> bool {

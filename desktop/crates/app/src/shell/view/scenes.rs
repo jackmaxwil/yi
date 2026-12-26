@@ -238,6 +238,11 @@ pub const SCENES: &[Scene] = &[
         setup: phone_threads,
     },
     Scene {
+        name: "shell/narrow-list-setting",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/list"),
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -485,13 +490,27 @@ fn phone_switch(hub: &mut Hub) {
 
 /// The IPython panel fills the phone's window.
 fn on_book(hub: &mut Hub) {
-    used(hub, &[PaneKind::IPython]);
-    let book = hub
-        .model
-        .grid
-        .panes
-        .iter()
-        .find(|pane| pane.kind == PaneKind::IPython);
+    fill(hub, PaneKind::IPython);
+}
+
+/// The scene `of` of a panel, as a phone draws it: the panel fills the window.
+fn panel_on_phone(hub: &mut Hub, kind: PaneKind, of: &'static str) {
+    crate::root::blank(hub, MAIN);
+    let mut scenes = yd_panes::registry::scenes();
+    if let Some(scene) = scenes.find(|scene| scene.name == of) {
+        (scene.setup)(hub);
+    }
+    let thread = hub.model.wire.threads.keys().next().cloned();
+    narrowed(hub, thread);
+    if let Some(pane) = fill(hub, kind) {
+        hub.panes.adopt(SCENE_PANE, pane);
+    }
+}
+
+/// `kind` fills the phone's window.
+fn fill(hub: &mut Hub, kind: PaneKind) -> Option<yd_core::ids::PaneId> {
+    used(hub, &[kind]);
+    let book = hub.model.grid.panes.iter().find(|pane| pane.kind == kind);
     let book = book.map(|pane| pane.id);
     if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
         let mut grip = grips.of(MAIN);
@@ -500,6 +519,7 @@ fn on_book(hub: &mut Hub) {
     }
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::Pane);
+    book
 }
 
 /// All with every pane of Everything fed, as a host that sends each kind would leave it.

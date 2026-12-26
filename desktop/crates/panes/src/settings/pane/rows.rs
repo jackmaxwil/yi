@@ -11,7 +11,7 @@ use yd_core::ids::{PaneId, SettingKey};
 use yd_core::msg::Msg;
 use yd_core::reduce::state::LocalEngine;
 use yd_core::reduce::step::commands::LOCAL_RUN;
-use yd_core::settings::schema::Setting;
+use yd_core::settings::schema::{Control, Setting};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::bars::header;
 use yd_ui::kit::chip::{Chip, chip};
@@ -22,6 +22,7 @@ use yd_ui::win::{Win, dispatch, field};
 
 use super::act;
 use super::controls::{self, Drawn};
+use super::list;
 use super::state::Part;
 
 pub const ROW: f32 = 64.0;
@@ -113,15 +114,19 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
     let (tokens, pane) = (&look.tokens, look.pane);
     let skey = setting.key.as_str();
     let editing = look.editing.as_ref() == Some(&setting.key);
-    let field = editing
-        .then(|| win.edits.get(&field(pane, Part::Row.name())))
-        .flatten();
+    // A scene has no field of its own to type into, and draws an empty one.
+    let field = editing.then(|| {
+        let own = win.edits.get(&field(pane, Part::Row.name()));
+        own.cloned().unwrap_or_default()
+    });
+    let field = field.as_ref();
+    let named = format!("{}.control.{skey}", look.key);
     let control = match yd_core::local_engine_of(skey).filter(|_| !editing) {
         Some(engine) => engine_control(look, engine, setting.key.clone()),
         None => controls::control(
             &Drawn {
                 pane,
-                key: &format!("{}.control.{skey}", look.key),
+                key: &named,
                 tokens,
                 field,
                 models: &look.models,
@@ -185,7 +190,23 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         true => line.min_h(ROW).py(10.0),
         false => line.h(ROW),
     };
-    line.pl(12.0)
+    let opens = matches!(setting.control, Control::List | Control::Json);
+    let open = field.filter(|_| opens);
+    // A finger opens it anywhere on its line: the value alone is too low to press.
+    let line = match opens && look.phone {
+        true => {
+            let (setting, open) = (setting.clone(), open.is_some());
+            line.cursor(Cursor::Pointer)
+                .on_press(move |win: &mut Win| act::turn(win, pane, &setting, open))
+        }
+        false => line,
+    };
+    let line = match open {
+        Some(_) => line.key(format!("{}.line.{skey}", look.key)),
+        None => line,
+    };
+    let line = line
+        .pl(12.0)
         .pr(8.0)
         .gap(16.0)
         .center_y()
@@ -195,7 +216,16 @@ fn setting_row(look: &Look, win: &Win, setting: &Setting, first: bool) -> El {
         )
         .children(mark)
         .child(lines)
-        .child(control)
+        .child(control);
+    let Some(edit) = open else {
+        return line;
+    };
+    let editor = list::editor(tokens, pane, &named, setting, edit);
+    col()
+        .key(format!("{}.row.{skey}", look.key))
+        .w_full()
+        .child(line)
+        .child(editor)
 }
 
 /// A phone's name and description wrap to two lines before they are cut; a Mac's take one.

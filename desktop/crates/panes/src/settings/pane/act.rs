@@ -2,10 +2,13 @@
 //! row being typed into.
 
 use rune::{Key, KeyEvent, TextEdit};
+use yd_core::command::table::{Route, Run};
 use yd_core::ids::{PaneId, SettingKey, TabId};
+use yd_core::model::Model;
 use yd_core::msg::Msg;
-use yd_core::settings::schema::{Setting, SettingValue};
-use yd_core::settings::store::value::{shown, typed};
+use yd_core::reduce::step::commands::SETTINGS_READ;
+use yd_core::settings::schema::{Control, Setting, SettingValue};
+use yd_core::settings::store::value::{listed, shown, texts, typed};
 use yd_core::settings::store::{self, SettingsMsg};
 use yd_ui::win::{Win, dispatch, field as field_of};
 
@@ -127,14 +130,113 @@ pub fn reset(win: &mut Win, pane: PaneId, keys: Vec<SettingKey>) {
     keys.iter().for_each(|key| set(win, pane, key, None));
 }
 
-/// Opens the row's own field on what it holds now.
+/// Opens the row's own field on what it holds now. A list's adds an entry, so it opens empty;
+/// Yi is asked for the list again, since another app may have changed it.
 pub fn begin(win: &mut Win, pane: PaneId, setting: &Setting) {
-    *field(win, pane, Part::Row) = TextEdit::new(shown(setting));
-    with_state(win, pane, |state| state.editing = Some(setting.key.clone()));
+    let words = match setting.control {
+        Control::List => String::new(),
+        Control::Json if setting.effective().is_none() => String::new(),
+        _ => shown(setting),
+    };
+    *field(win, pane, Part::Row) = TextEdit::new(words);
+    with_state(win, pane, |state| {
+        (state.editing, state.list) = (Some(setting.key.clone()), None);
+        state.problem = None;
+    });
+    if setting.control == Control::List {
+        dispatch(win, Msg::Command(Route::Wire, Run::new(SETTINGS_READ)));
+    }
 }
 
 pub fn cancel(win: &mut Win, pane: PaneId) {
-    with_state(win, pane, |state| state.editing = None);
+    with_state(win, pane, |state| {
+        (state.editing, state.list) = (None, None);
+        state.problem = None;
+    });
+}
+
+/// A press on a row that opens: it opens, or shuts when it is `open`.
+pub fn turn(win: &mut Win, pane: PaneId, setting: &Setting, open: bool) {
+    match open {
+        true => cancel(win, pane),
+        false => begin(win, pane, setting),
+    }
+}
+
+/// An entry of a list as it was drawn: where it stands and what it says.
+pub type Entry = (usize, String);
+
+/// The setting `key` as the pane draws it: with the entries last sent while Yi has not answered.
+pub fn drawn(model: &Model, state: Option<&State>, mut setting: Setting) -> Setting {
+    let sent = state.and_then(|state| state.list.as_ref());
+    if let Some((key, list)) = sent.filter(|_| model.wire.setting())
+        && *key == setting.key
+    {
+        setting.value = Some(texts(list));
+    }
+    setting
+}
+
+/// Changes the list `key` holds and sends it whole. The last entry gone puts the default back, as
+/// an empty list does in the terminal.
+fn relist(
+    win: &mut Win,
+    pane: PaneId,
+    key: &SettingKey,
+    change: impl FnOnce(&mut Vec<String>) -> bool,
+) {
+    let Some(mut list) = held(win, pane, key) else {
+        return;
+    };
+    if !change(&mut list) {
+        return;
+    }
+    let value = (!list.is_empty()).then(|| texts(&list));
+    set(win, pane, key, value);
+    with_state(win, pane, |state| state.list = Some((key.clone(), list)));
+}
+
+fn held(win: &Win, pane: PaneId, key: &SettingKey) -> Option<Vec<String>> {
+    let hub = win.hub.try_borrow().ok()?;
+    let mut rows = store::all(&hub.model).into_iter();
+    let row = rows.find(|row| &row.key == key)?;
+    let row = drawn(&hub.model, hub.panes.get::<State>(Some(pane)), row);
+    Some(listed(&row).unwrap_or_default())
+}
+
+/// Takes `at` out of the list; a list that changed meanwhile keeps what now stands there.
+pub fn remove(win: &mut Win, pane: PaneId, key: &SettingKey, at: &Entry) {
+    relist(win, pane, key, |list| {
+        let there = list.get(at.0) == Some(&at.1);
+        if there {
+            list.remove(at.0);
+        }
+        there
+    });
+}
+
+pub fn raise(win: &mut Win, pane: PaneId, key: &SettingKey, at: &Entry) {
+    relist(win, pane, key, |list| {
+        let over = at.0.checked_sub(1);
+        let there = over.filter(|_| list.get(at.0) == Some(&at.1));
+        if let Some(over) = there {
+            list.swap(over, at.0);
+        }
+        there.is_some()
+    });
+}
+
+/// Adds the field's words to the list as one entry and empties the field for the next.
+fn add(win: &mut Win, pane: PaneId, key: &SettingKey, words: &str) {
+    if words.trim().is_empty() {
+        let why = "Type an entry first, then Add".to_owned();
+        return with_state(win, pane, |state| state.problem = Some(why));
+    }
+    field(win, pane, Part::Row).clear();
+    relist(win, pane, key, |list| {
+        list.push(words.trim().to_owned());
+        true
+    });
 }
 
 /// Sets the row from its field; a word its control refuses is said and the field stays open.
@@ -159,6 +261,13 @@ pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
     let Some(row) = row else {
         return cancel(win, pane);
     };
+    if row.control == Control::List {
+        return add(win, pane, key, &words);
+    }
+    if row.control == Control::Json && words.trim().is_empty() {
+        cancel(win, pane);
+        return set(win, pane, key, None);
+    }
     match typed(&row, &words) {
         Ok(value) => {
             cancel(win, pane);

@@ -6,6 +6,7 @@ mod controls;
 pub mod fields;
 pub mod file;
 mod groups;
+mod list;
 mod manage;
 mod rows;
 mod scenes;
@@ -235,7 +236,10 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let rows = listed(model);
     let fresh = State::default();
     let state = pane.state::<State>().unwrap_or(&fresh);
-    let shown: Vec<_> = state.shown(&rows).into_iter().cloned().collect();
+    let shown = state.shown(&rows).into_iter().cloned();
+    let shown: Vec<_> = shown
+        .map(|row| act::drawn(model, Some(state), row))
+        .collect();
     let search = fields::drawn(pane, Part::Search, &state.search);
     let words = text::shown(model, pane.state::<State>());
     let as_text = fields::drawn(pane, Part::Text, &words);
@@ -247,6 +251,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .clone()
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
+    let problem = problem.or_else(|| model.wire.settings_refused.clone());
     let link = down(pane);
     let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
     let add = fields::drawn(pane, Part::Add, "");
@@ -261,7 +266,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         tab: state.tab,
         rows: &model.wire.manage,
         add: &add,
-        problem: state.problem.as_deref(),
+        problem: problem.as_deref(),
         loading: model.wire.manage.is_empty() && link.is_none(),
     });
     let said = match problem {

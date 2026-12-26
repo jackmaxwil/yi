@@ -8,7 +8,7 @@ use yd_core::command::table::Run;
 use yd_core::ids::{PaneId, SettingKey};
 use yd_core::pane::PaneKind;
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue};
-use yd_core::settings::store::value::{listed, reading, shown};
+use yd_core::settings::store::value::{listed, reading, shown, table};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
 use yd_ui::grid_view::picker;
@@ -75,6 +75,8 @@ fn said(setting: &Setting, models: &[(String, String)]) -> String {
             few(names().map(|name| read(last(&name))).collect())
         }
         ("models.recent", Some(SettingValue::Number(n))) => format!("{n} models"),
+        _ if setting.control == Control::List => few(names().collect()),
+        _ if setting.control == Control::Json => few(table(setting)),
         _ => shown(setting),
     }
 }
@@ -197,7 +199,9 @@ fn swatch(tokens: &Tokens, hex: &str) -> Option<El> {
 /// The value as a chip of mono text that opens the row's own field when pressed.
 fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
     let (pane, tokens) = (d.pane, d.tokens);
-    if let Some(edit) = d.field {
+    // A list and a table are edited under their row, where there is room for them.
+    let below = matches!(control, Control::List | Control::Json);
+    if let Some(edit) = d.field.filter(|_| !below) {
         let key = setting.key.clone();
         return text_input(edit, LABEL.family(CODE))
             .single_line()
@@ -220,7 +224,13 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
                 leave
             });
     }
-    let value = text(said(setting, d.models))
+    let open = d.field.is_some();
+    let words = match (open, control) {
+        // Its entries are drawn under it, whole.
+        (true, Control::List) => format!("{} set", listed(setting).unwrap_or_default().len()),
+        _ => said(setting, d.models),
+    };
+    let value = text(words)
         .font(LABEL.family(CODE))
         .color(colour(tokens.dim))
         .truncate()
@@ -245,7 +255,7 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
     }
     let setting = setting.clone();
     chip.cursor(Cursor::Pointer)
-        .on_press(move |win: &mut Win| act::begin(win, pane, &setting))
+        .on_press(move |win: &mut Win| act::turn(win, pane, &setting, open))
 }
 
 /// The control for `setting`, keyed `d.key`.

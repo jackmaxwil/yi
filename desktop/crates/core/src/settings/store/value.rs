@@ -48,6 +48,8 @@ pub fn wants(control: &Control) -> String {
         Control::Colour => "a colour such as #78d2c6".to_owned(),
         Control::Text => "text".to_owned(),
         Control::Model => "a model written provider/name".to_owned(),
+        Control::List => "a list of texts".to_owned(),
+        Control::Json => "a table or a list, written as JSON".to_owned(),
         Control::Other(kind) => format!("a {kind}, which is edited in Yi's config file"),
     }
 }
@@ -76,7 +78,14 @@ pub fn read(setting: &Setting, json: &Value) -> Result<SettingValue, Refused> {
         (Control::Colour, Value::String(text)) => {
             is_colour(text).then(|| SettingValue::Text(text.clone().into()))
         }
-        (Control::Other(_), Value::Array(_)) => Some(SettingValue::Json(json.to_string().into())),
+        (Control::Other(_), Value::Array(_))
+        | (Control::Json, Value::Array(_) | Value::Object(_)) => {
+            Some(SettingValue::Json(json.to_string().into()))
+        }
+        (Control::List, Value::Array(items)) => items
+            .iter()
+            .all(Value::is_string)
+            .then(|| SettingValue::Json(json.to_string().into())),
         (Control::Text, Value::String(text)) => Some(SettingValue::Text(text.clone().into())),
         (Control::Model, Value::String(text)) => text
             .split_once('/')
@@ -104,6 +113,7 @@ pub fn typed(setting: &Setting, words: &str) -> Result<SettingValue, Refused> {
             .ok()
             .and_then(Number::from_f64)
             .map_or(Value::Null, Value::Number),
+        Control::Json => serde_json::from_str(words).unwrap_or(Value::Null),
         _ => Value::String(words.to_owned()),
     };
     read(setting, &json)
@@ -139,6 +149,20 @@ pub fn listed(setting: &Setting) -> Option<Vec<String>> {
         item => item.as_str().map(str::to_owned),
     };
     Some(items.iter().filter_map(name).collect())
+}
+
+/// `list` as the value a list setting holds.
+pub fn texts(list: &[String]) -> SettingValue {
+    SettingValue::Json(Value::from(list).to_string().into())
+}
+
+/// What a table setting holds, in few words: its names, or how many entries it has.
+pub fn table(setting: &Setting) -> Vec<String> {
+    match setting.effective().map(to_json) {
+        Some(Value::Object(table)) => table.keys().cloned().collect(),
+        Some(Value::Array(items)) if !items.is_empty() => vec![format!("{} set", items.len())],
+        _ => Vec::new(),
+    }
 }
 
 /// A value in words, as a row shows it. `label` names the choice a text value stands for.

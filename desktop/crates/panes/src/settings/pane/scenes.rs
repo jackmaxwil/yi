@@ -28,6 +28,7 @@ pub const SCENES: &[Scene] = &[
     scene("settings/yi", yi),
     scene("settings/manage", manage),
     scene("settings/local", local),
+    scene("settings/list", list),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
     scene("settings-text/mockup", mockup),
@@ -230,6 +231,36 @@ fn yi(hub: &mut Hub) {
     }
     if let Some(state) = state(hub) {
         state.group = Some("Permissions".to_owned());
+    }
+}
+
+/// Permissions with the allowed calls opened: a long call, words in another script, and the
+/// other lists shut.
+pub(super) fn list(hub: &mut Hub) {
+    yi(hub);
+    let held = [
+        (
+            "permissions.allow",
+            r#"["bash cargo test*",
+                "bash git -C ~/Development/yi log --oneline --graph --decorate --all*",
+                "read ~/Größe/日本語/*"]"#,
+        ),
+        (
+            "permissions.allowWrite",
+            r#"["~/notes", "~/scratch", "/tmp/out"]"#,
+        ),
+        ("sandbox.egress", r#"["example.com"]"#),
+        ("sandbox.hostRecipes", r#"{"just check": ["justfile"]}"#),
+    ];
+    for row in &mut hub.model.wire.settings {
+        if let yd_core::wire::frame::Kept::Known(row) = row
+            && let Some((_, value)) = held.iter().find(|(id, _)| *id == row.id)
+        {
+            row.value = value.parse().unwrap_or_default();
+        }
+    }
+    if let Some(state) = state(hub) {
+        state.editing = Some(yd_core::ids::SettingKey::fixed("permissions.allow"));
     }
 }
 

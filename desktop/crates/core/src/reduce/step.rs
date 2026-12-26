@@ -617,6 +617,9 @@ impl Wire {
                 self.square = Some(Err(message.clone()));
             }
             (Asked::Square, other) => self.square = Some(Err(other.to_string())),
+            (Asked::Settings | Asked::Manage, Refusal::Server { message, .. }) => {
+                self.settings_refused = Some(message.clone());
+            }
             // A folder the server refuses to list does not hold back the rest of the round.
             (Asked::Threads(_), Refusal::Server { .. }) => self.listed |= !self.listing(),
             (

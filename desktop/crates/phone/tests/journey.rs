@@ -27,6 +27,9 @@ use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
 use yi_phone::root::{init, poll, view};
 
+#[path = "journey/gaps.rs"]
+mod gaps;
+
 type Check = Result<(), Box<dyn Error>>;
 
 const SIZE: (f32, f32) = (390.0, 844.0);

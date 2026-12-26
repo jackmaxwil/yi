@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use serde_json::Value;
-use yi_types::settings::{SettingKind, SettingRow};
+use yi_types::settings::{SettingKind, SettingRow, pane_edits};
 
 use crate::address::uri::Address;
 use crate::command::table::{Run, Target};
@@ -24,8 +24,26 @@ fn value_of(json: &Value) -> Option<SettingValue> {
     }
 }
 
-fn control_of(kind: &SettingKind) -> Control {
-    match kind {
+/// The control of a list or a table Yi sends whole: a list only when every entry is text. An
+/// older server sends how many it holds, which nothing can be edited from.
+fn editable(row: &SettingRow) -> Option<Control> {
+    let texts = |items: &Vec<Value>| items.iter().all(Value::is_string);
+    match (&row.kind, &row.value) {
+        (SettingKind::List | SettingKind::Json, _) if !pane_edits(&row.id) => None,
+        (SettingKind::List, Value::Null) => Some(Control::List),
+        (SettingKind::List, Value::Array(items)) if texts(items) => Some(Control::List),
+        (SettingKind::Json, Value::Null | Value::Array(_) | Value::Object(_)) => {
+            Some(Control::Json)
+        }
+        _ => None,
+    }
+}
+
+fn control_of(row: &SettingRow) -> Control {
+    if let Some(control) = editable(row) {
+        return control;
+    }
+    match &row.kind {
         SettingKind::Toggle => Control::Toggle,
         SettingKind::Choice { options } => {
             let choices = options.iter().map(|option| Choice {
@@ -61,7 +79,7 @@ fn setting(row: &SettingRow) -> Setting {
         group: row.tab.clone().into(),
         name: row.label.clone().into(),
         description: row.help.clone().into(),
-        control: control_of(&row.kind),
+        control: control_of(row),
         store: Store::Yi,
         default: value_of(&row.default),
         value: value_of(&row.value),
@@ -125,6 +143,35 @@ mod tests {
         );
         assert!(matches!(&made[2].control, Control::Other(kind) if kind == "list"));
         assert_eq!(made[0].group, "Models", "a row's tab is its group");
+        Ok(())
+    }
+
+    /// Dies with a list a person cannot add to, or with one an older server counted, a key's
+    /// table or a list of other things offered for an edit that would lose what it holds.
+    #[test]
+    fn only_a_list_yi_sends_whole_is_edited() -> Result<(), Box<dyn Error>> {
+        let made = |id: &str, kind: &str, value: Value| -> Result<Control, Box<dyn Error>> {
+            let row = sent(json!({"id": id, "label": id, "tab": "Models", "help": "h",
+                "kind": {"type": kind}, "applies": "live", "value": value, "default": null}))?;
+            let mut rows = rows(&row);
+            Ok(rows.pop().ok_or("the row was not read")?.control)
+        };
+        let list = made("routing.order", "list", json!(["DeepInfra", "Größe"]))?;
+        assert_eq!(list, Control::List);
+        assert_eq!(made("lanes.land", "list", Value::Null)?, Control::List);
+        assert_eq!(
+            made("open", "json", json!([{"name": "Zed"}]))?,
+            Control::Json
+        );
+        for (id, kind, value) in [
+            ("routing.order", "list", json!(3)),
+            ("routing.order", "list", json!(["a", 1])),
+            ("models.recent", "list", json!(["a/b"])),
+            ("providers", "json", json!({})),
+        ] {
+            let control = made(id, kind, value)?;
+            assert!(matches!(control, Control::Other(_)), "{id}: {control:?}");
+        }
         Ok(())
     }
 }

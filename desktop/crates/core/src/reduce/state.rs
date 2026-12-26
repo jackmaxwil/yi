@@ -58,6 +58,8 @@ pub struct Wire {
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
+    /// Why Yi refused the last change to a setting, a plugin or a server; gone with the next ask.
+    pub settings_refused: Option<String>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
     /// The request that drew `square`: the daemon's end notice for another code leaves it.
@@ -364,9 +366,8 @@ impl Wire {
             }
             // A square asked for again hides the last one, which may be spent.
             Asked::Square => (self.square, self.square_asked) = (None, None),
+            Asked::Settings | Asked::Manage => self.settings_refused = None,
             Asked::Threads(_)
-            | Asked::Settings
-            | Asked::Manage
             | Asked::Local
             | Asked::Job(_)
             | Asked::Handoff
@@ -386,6 +387,12 @@ impl Wire {
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }
+    }
+
+    /// Whether a settings read or write is still unanswered, so the rows may be behind.
+    pub fn setting(&self) -> bool {
+        let ours = |pending: &Pending| matches!(pending.asked, Asked::Settings);
+        self.pending.values().any(ours)
     }
 
     /// Whether any thread list is still unanswered.

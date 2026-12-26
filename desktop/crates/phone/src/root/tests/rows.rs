@@ -6,6 +6,9 @@ mod walk;
 #[path = "../../../../panes/tests/support/does.rs"]
 mod does;
 
+#[path = "../../../../panes/tests/support/gaps.rs"]
+mod gaps;
+
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 
 use super::Check;
@@ -115,4 +118,14 @@ fn lines_are_put_back_only_after_a_question_on_a_phone() -> Check {
 #[test]
 fn a_step_and_a_finding_open_their_agent_on_a_phone() -> Check {
     does::a_step_and_a_finding_open_their_agent(&APP)
+}
+
+#[test]
+fn a_list_setting_is_edited_in_place_on_a_phone() -> Check {
+    gaps::a_list_setting_is_edited_in_place(&APP, 43.9)
+}
+
+#[test]
+fn a_counted_list_is_only_read_on_a_phone() -> Check {
+    gaps::a_counted_list_is_only_read(&APP)
 }

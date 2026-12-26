@@ -48,10 +48,10 @@ pub struct App {
     pub size: (f32, f32),
 }
 
-type Sent = Rc<RefCell<Vec<String>>>;
+pub type Sent = Rc<RefCell<Vec<String>>>;
 
 /// The app over the recording's first `to` lines, its session shown, and what it sends.
-fn playing(app: &App, recording: &str, to: usize) -> Result<(Runtime<Win>, Sent), Fault> {
+pub fn playing(app: &App, recording: &str, to: usize) -> Result<(Runtime<Win>, Sent), Fault> {
     let mut win = (app.init)();
     let first = {
         let mut hub = win.hub.try_borrow_mut()?;
@@ -64,7 +64,7 @@ fn playing(app: &App, recording: &str, to: usize) -> Result<(Runtime<Win>, Sent)
     begun(app, win)
 }
 
-fn begun(app: &App, win: Win) -> Result<(Runtime<Win>, Sent), Fault> {
+pub fn begun(app: &App, win: Win) -> Result<(Runtime<Win>, Sent), Fault> {
     let mut runtime = Runtime::new(win, app.view, app.size, Env::new(true, 1.0));
     runtime.poll = Some(app.poll);
     (app.ready)(&mut runtime)?;
@@ -79,7 +79,7 @@ fn begun(app: &App, win: Win) -> Result<(Runtime<Win>, Sent), Fault> {
     Ok((runtime, sent))
 }
 
-fn settle(runtime: &mut Runtime<Win>) {
+pub fn settle(runtime: &mut Runtime<Win>) {
     runtime.update(|_, _| {});
     for _ in 0..120 {
         if !runtime.frame(1.0 / 60.0) {
@@ -88,14 +88,14 @@ fn settle(runtime: &mut Runtime<Win>) {
     }
 }
 
-fn ending(runtime: &Runtime<Win>, end: &str) -> Result<ElementInfo, Fault> {
+pub fn ending(runtime: &Runtime<Win>, end: &str) -> Result<ElementInfo, Fault> {
     let all = runtime.elements();
     let mut live = all.into_iter().filter(|element| !element.exiting);
     let found = live.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
     found.ok_or_else(|| format!("nothing drawn ends {end}").into())
 }
 
-fn tap(runtime: &mut Runtime<Win>, end: &str) -> Check {
+pub fn tap(runtime: &mut Runtime<Win>, end: &str) -> Check {
     let [x, y, w, h] = ending(runtime, end)?.rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     runtime.pointer_move(x, y);
@@ -106,7 +106,7 @@ fn tap(runtime: &mut Runtime<Win>, end: &str) -> Check {
 }
 
 /// Opens the menu on the thing at `address`, as a right-click or a held finger does.
-fn menu(runtime: &mut Runtime<Win>, address: &Address) {
+pub fn menu(runtime: &mut Runtime<Win>, address: &Address) {
     let address = address.clone();
     runtime.update(move |win, _| {
         let window = win.window;
@@ -118,12 +118,12 @@ fn menu(runtime: &mut Runtime<Win>, address: &Address) {
     settle(runtime);
 }
 
-fn row(command: CommandId) -> String {
+pub fn row(command: CommandId) -> String {
     format!("{}.row.{}", context::KEY, command.0)
 }
 
 /// Every word on screen, for a line a person would read.
-fn says(runtime: &Runtime<Win>, words: &str) -> bool {
+pub fn says(runtime: &Runtime<Win>, words: &str) -> bool {
     let all = runtime.elements();
     let live = all.iter().filter(|element| !element.exiting);
     let said = live.filter_map(|element| element.text.as_deref());

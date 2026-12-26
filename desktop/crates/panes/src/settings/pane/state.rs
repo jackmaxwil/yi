@@ -42,6 +42,8 @@ pub struct State {
     pub tab: Tab,
     /// The text, number or colour row being typed into.
     pub editing: Option<SettingKey>,
+    /// The open list as last sent, which stands in for Yi's until it answers.
+    pub list: Option<(SettingKey, Vec<String>)>,
     /// The search box's words; the window's own field holds them while it has the keyboard.
     pub search: String,
     /// The text view as last typed, with the text the model gave when it was typed. It is
