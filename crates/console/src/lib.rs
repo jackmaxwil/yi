@@ -9,6 +9,9 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+#[cfg(test)]
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
 mod draft;
 mod editor_model;
 mod editor_view;
