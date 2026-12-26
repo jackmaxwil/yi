@@ -1,9 +1,15 @@
 //! The entry tree `/tree` lists, against a real rewind: both branches, the leaf's lit.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{Check, head, played, recording, thread};
+use super::commands::reconnect;
+use super::{Check, address, feed, head, played, recording, rows, run, sent, thread};
+use crate::ids::Millis;
+use crate::kind::Kind;
+use crate::msg::{Msg, step};
+use crate::reduce::step::commands::OPEN;
 use crate::reduce::threads::tree::{Entries, Filter, Row, shown, start};
+use crate::wire::event::WireEvent;
 use crate::wire::frame::Kept;
 
 const THREAD: &str = "01a25458-a0ab-7797-bfe8-df250b087cf7";
@@ -67,6 +73,75 @@ fn a_rewound_thread_shows_only_the_messages_of_the_leafs_branch() -> Check {
     assert_eq!(asked(REWOUND - 1)?, [1, 1, 0, 4]);
     assert_eq!(asked(REWOUND)?, [1, 0, 0, 2], "gone back past");
     assert_eq!(asked(usize::MAX)?, [1, 0, 1, 4], "and gone on from there");
+    Ok(())
+}
+
+/// The update of the recording's first whole replay: both turns, the second one's end the leaf.
+fn both_turns() -> Result<Value, Box<dyn std::error::Error>> {
+    let mut frames = rows("session-tree.jsonl")?.into_iter();
+    let replay = frames.find(|(_, frame)| frame["params"]["update"]["entries"].is_array());
+    Ok(replay.ok_or("the recording has no replay")?.1)
+}
+
+/// Dies with half a conversation shown: another app went back to the branch left while this one
+/// was away, and the server sends a returning client only what is newer than it has.
+#[test]
+fn a_return_to_a_branch_left_while_away_is_read_again_from_the_start() -> Check {
+    let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
+    run(&mut model, OPEN, address(Kind::Thread, THREAD)?, None);
+    assert_eq!(thread(&model, THREAD)?.transcript.messages.len(), 2);
+    reconnect(&mut model);
+    let mut newer = both_turns()?;
+    let update = &mut newer["params"]["update"];
+    update["from"] = update["entries"].as_array().map_or(0, Vec::len).into();
+    update["entries"] = json!([]);
+    feed(&mut model, 9, &newer);
+    let at = Millis(10);
+    let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
+    let resume = asked.iter().find(|f| f["method"] == "session/resume");
+    let resume = resume.ok_or("the thread was not read again")?;
+    assert_eq!(resume["params"]["replayFrom"], 0);
+    feed(&mut model, 11, &both_turns()?);
+    assert_eq!(thread(&model, THREAD)?.transcript.messages.len(), 4);
+    let at = Millis(12);
+    let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
+    assert!(
+        asked.iter().all(|f| f["method"] != "session/resume"),
+        "it is read once: {asked:?}"
+    );
+    Ok(())
+}
+
+/// Dies with every message still shown after going back to before the first prompt: the server
+/// then names no leaf, and the one from before was kept.
+#[test]
+fn a_thread_gone_back_past_its_first_prompt_shows_no_message() -> Check {
+    let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
+    let mut back = both_turns()?;
+    back["params"]["update"]["leafId"] = Value::Null;
+    let mut part = back.clone();
+    let update = &mut part["params"]["update"];
+    update["from"] = update["entries"].as_array().map_or(0, Vec::len).into();
+    (update["entries"], update["stats"]) = (json!([]), Value::Null);
+    feed(&mut model, 9, &part);
+    let leaf = thread(&model, THREAD)?.entries.leaf.clone();
+    assert!(leaf.is_some(), "a frame with more to come names none");
+    let mut unsaid = both_turns()?;
+    let update = unsaid["params"]["update"].as_object_mut();
+    update.ok_or("no update")?.remove("leafId");
+    feed(&mut model, 9, &unsaid);
+    assert_eq!(
+        thread(&model, THREAD)?.transcript.messages.len(),
+        4,
+        "a server that says nothing of a leaf"
+    );
+    feed(&mut model, 9, &back);
+    let gone = thread(&model, THREAD)?;
+    assert_eq!(gone.transcript.messages.len(), 0);
+    assert_eq!(gone.entries.leaf, None);
+    assert!(gone.entries.rows().iter().all(|row| !row.on_path));
+    feed(&mut model, 9, &both_turns()?);
+    assert_eq!(thread(&model, THREAD)?.transcript.messages.len(), 4);
     Ok(())
 }
 

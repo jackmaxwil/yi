@@ -141,6 +141,9 @@ impl Entries {
     /// The entries of the leaf's branch, when some are held off it. None too for a store that
     /// lost entries, whose walk stops short: all of it is shown, as the terminal shows it.
     pub(crate) fn branch(&self) -> Option<HashSet<EntryId>> {
+        if self.leaf.is_none() {
+            return Some(HashSet::new());
+        }
         let held: HashMap<&EntryId, &Node> = self.nodes.iter().map(|n| (&n.id, n)).collect();
         let path = self.walk(&held);
         let root = held.get(path.last()?)?;

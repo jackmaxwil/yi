@@ -64,6 +64,8 @@ pub struct Transcript {
     /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
+    /// Those of them that [`Transcript::keep_branch`] let go.
+    left: BTreeSet<EntryId>,
     projection_sources: BTreeMap<EntryId, EntryId>,
     /// Bytes streamed into the message being written.
     streamed: usize,
@@ -431,10 +433,13 @@ impl Transcript {
         self.moved();
     }
 
-    /// Incident: a replay sends every entry of the store, so what a person had gone back past was
-    /// drawn again. Drops the stored messages off the leaf's `branch`, with their calls.
-    pub(crate) fn keep_branch(&mut self, branch: &HashSet<EntryId>) {
-        let off = |entry: &EntryId| !branch.contains(entry);
+    /// Drops the stored messages off the leaf's `branch`, none being the whole store, with their
+    /// calls. True when the branch has one dropped before, which only a whole replay brings back.
+    pub(crate) fn keep_branch(&mut self, branch: Option<&HashSet<EntryId>>) -> bool {
+        let off = |entry: &EntryId| branch.is_some_and(|branch| !branch.contains(entry));
+        if self.left.iter().any(|entry| !off(entry)) {
+            return true;
+        }
         let gone = |message: &Message| message.entry.as_ref().is_some_and(off);
         for message in self.messages.iter().filter(|message| gone(message)) {
             for call in message.calls() {
@@ -442,8 +447,11 @@ impl Transcript {
             }
         }
         self.messages.retain(|message| !gone(message));
+        let left = self.stored.iter().filter(|entry| off(entry));
+        self.left.extend(left.cloned());
         self.stored.retain(|entry| !off(entry));
         self.moved();
+        false
     }
 
     /// The stored user messages that begin with `text`. The server stores a prompt's

@@ -151,6 +151,37 @@ fn a_cancelled_edit_leaves_the_box_as_it_was_and_asks_nothing() -> Check {
     Ok(())
 }
 
+/// Dies with the words lost, or sent after what looked like a cancel: Esc and the edit button of
+/// another message both ended an edit that was already on its way.
+#[test]
+fn an_edit_on_its_way_is_neither_cancelled_nor_replaced() -> Check {
+    for esc in [true, false] {
+        let mut rt = edited(two_prompts)?;
+        let sent = sent(&rt)?;
+        key(&mut rt, Key::Enter, false);
+        let asks = asked(&sent, "_yi/rewind");
+        match esc {
+            true => key(&mut rt, Key::Escape, false),
+            false => rt.update(|win: &mut Win, tx| {
+                crate::chat::composer::again::begin(win, tx, SCENE_PANE, 0);
+            }),
+        }
+        settle(&mut rt, 3, 0.016);
+        assert_eq!(words(&rt, BOX)?, format!("second question{MORE}"));
+        assert!(drawn(&rt, LINE), "esc: {esc}");
+        let refused = format!(
+            r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":-32602,"message":"the current turn is still running"}}}}"#,
+            id(asks.first().ok_or("no rewind")?)?
+        );
+        hears(&mut rt, &refused);
+        assert_eq!(words(&rt, BOX)?, format!("second question{MORE}"));
+        key(&mut rt, Key::Escape, false);
+        settle(&mut rt, 3, 0.016);
+        assert_eq!(words(&rt, BOX)?, "ein Entwurf", "refused, it can be left");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_refused_edit_keeps_the_words_and_says_what_the_server_said() -> Check {
     let mut rt = edited(two_prompts)?;
@@ -311,15 +342,27 @@ fn an_edited_message_takes_all_its_words_and_its_picture_along() -> Check {
         crate::chat::composer::again::begin(win, tx, SCENE_PANE, 0);
     });
     settle(&mut rt, 3, 0.016);
-    {
-        let hub = rt.state.hub.try_borrow()?;
-        let things = &hub.model.attached.things;
-        let labels: Vec<&str> = things.iter().map(|thing| thing.label.as_str()).collect();
-        assert_eq!(labels, ["Übersicht.png"]);
-    }
+    // What every chat's next prompt takes along holds nothing of it, before and after a refusal.
+    let shared = |rt: &Runtime<Win>| -> Result<usize, Box<dyn Error>> {
+        Ok(rt.state.hub.try_borrow()?.model.attached.things.len())
+    };
+    let picture = format!("{LINE}.picture.0");
+    assert_eq!(words(&rt, &picture)?, "Übersicht.png ×");
+    assert_eq!(shared(&rt)?, 0);
+    key(&mut rt, Key::Enter, false);
+    assert_eq!(shared(&rt)?, 0);
+    let asks = asked(&sent, "_yi/rewind");
+    let refused = r#""error":{"code":-32602,"message":"the current turn is still running"}"#;
+    let ask = id(asks.first().ok_or("no rewind")?)?;
+    hears(
+        &mut rt,
+        &format!(r#"{{"jsonrpc":"2.0","id":{ask},{refused}}}"#),
+    );
+    assert_eq!(words(&rt, &picture)?, "Übersicht.png ×");
+    assert_eq!(shared(&rt)?, 0);
     key(&mut rt, Key::Enter, false);
     let asks = asked(&sent, "_yi/rewind");
-    let id = id(asks.first().ok_or("no rewind")?)?;
+    let id = id(asks.get(1).ok_or("not sent again")?)?;
     let answer = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"unsent":"größer"}}}}"#);
     hears(&mut rt, &answer);
     let prompts = asked(&sent, "session/prompt");
@@ -331,6 +374,30 @@ fn an_edited_message_takes_all_its_words_and_its_picture_along() -> Check {
     assert_eq!(prompt.matches("Attached: Übersicht.png").count(), 1);
     let hub = rt.state.hub.try_borrow()?;
     assert!(hub.model.attached.things.is_empty(), "and stays with it");
+    Ok(())
+}
+
+#[test]
+fn a_picture_taken_off_an_edited_message_is_not_sent() -> Check {
+    let mut rt = draw(pictured, SIZE)?;
+    let sent = sent(&rt)?;
+    rt.update(|win: &mut Win, tx| {
+        crate::chat::composer::again::begin(win, tx, SCENE_PANE, 0);
+    });
+    settle(&mut rt, 30, 0.016);
+    press(&mut rt, &format!("{LINE}.picture.0"))?;
+    settle(&mut rt, 30, 0.016);
+    assert!(!drawn(&rt, &format!("{LINE}.picture.0")));
+    press(&mut rt, "chat-0.composer.send")?;
+    let asks = asked(&sent, "_yi/rewind");
+    let id = id(asks.first().ok_or("no rewind")?)?;
+    let answer = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"unsent":"größer"}}}}"#);
+    hears(&mut rt, &answer);
+    let prompts = asked(&sent, "session/prompt");
+    assert_eq!(
+        prompts.first().ok_or("no prompt")?.matches(PIXEL).count(),
+        0
+    );
     Ok(())
 }
 

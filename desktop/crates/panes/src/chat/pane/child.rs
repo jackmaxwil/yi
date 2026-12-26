@@ -364,7 +364,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         draft: drawn(pane),
         refused: refused(pane),
         queued: Vec::new(),
-        joining: 0,
+        joining: (0, true),
         recall: Vec::new(),
         held: false,
         files: None,

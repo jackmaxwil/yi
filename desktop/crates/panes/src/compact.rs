@@ -8,7 +8,7 @@ use rune::{
 
 use yd_core::command::table::Run;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, WindowId};
+use yd_core::ids::{PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -131,6 +131,11 @@ impl Look<'_> {
 /// Shows the panel of `kind`, which fills the window. With no
 /// pane of the kind alone, a pane about one thing is it: a file's code, not a new empty viewer.
 fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
+    if kind == PaneKind::Chat {
+        returned(win);
+    } else {
+        leaving(win);
+    }
     // New chat is drawn over the narrow view: a panel pressed there leaves it to be seen.
     if kind != PaneKind::Chat {
         shown::leave(win);
@@ -168,7 +173,40 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     }
 }
 
+/// The session whose chat `window` draws, none under All, the list or another panel.
+fn read(hub: &Hub, window: WindowId) -> Option<ThreadId> {
+    narrow::of(hub, window).filter(|one| one.screen == Screen::Pane)?;
+    let front = hub.model.grid.kind(hub.model.grid.fills(window)?);
+    let shown = shown::thread(hub, window).map(|thread| thread.id.clone());
+    shown.filter(|_| front == Some(PaneKind::Chat))
+}
+
+/// Keeps which session's chat goes off the screen, if one does.
+fn leaving(win: &mut Win) {
+    let left = (win.hub.try_borrow().ok()).and_then(|hub| read(&hub, win.window));
+    if left.is_some() {
+        narrow::change(win, |one| one.left = left);
+    }
+}
+
+/// The chat comes back: drawn from nothing it would open on its newest line, so it is put where
+/// its reader left it, unless another session's took its place meanwhile.
+fn returned(win: &mut Win) {
+    let mut left = None;
+    narrow::change(win, |one| left = one.left.take());
+    let Some((hub, left)) = win.hub.try_borrow().ok().zip(left) else {
+        return;
+    };
+    let same = shown::thread(&hub, win.window).is_some_and(|thread| thread.id == left);
+    if same && read(&hub, win.window).is_none() {
+        crate::chat::pane::rewind(&hub);
+    }
+}
+
 fn screen(win: &mut Win, to: Screen) {
+    if to == Screen::All {
+        leaving(win);
+    }
     narrow::change(win, |one| {
         // The list is drawn again from nothing: its first layout puts it where it was.
         if to == Screen::Threads && one.screen != Screen::Threads {

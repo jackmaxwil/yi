@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, WindowId};
+use yd_core::ids::{PaneId, ThreadId, WindowId};
 use yd_core::msg::{Msg, step};
 
 use super::focused;
@@ -45,6 +45,8 @@ pub struct One {
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,
     pub from: From,
+    /// The session whose chat a panel or All took the place of: that chat opens where it was read.
+    pub left: Option<ThreadId>,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
 }

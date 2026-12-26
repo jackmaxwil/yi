@@ -17,6 +17,8 @@ use crate::wire::event::WireEvent;
 const TURN: &str = "01a1de97-bf6c-7514-9fae-b57db1eaa7e1";
 const WORDS: &str = "größer, bitte 🙂";
 const NEXT: &str = "und die Doku";
+/// Why the server gives [`WORDS`] back no more.
+const READ: &str = "größer, bitte 🙂 already reached the model";
 
 /// The recorded turn after the server took its prompt: it runs.
 fn running() -> Result<Model, Box<dyn std::error::Error>> {
@@ -54,6 +56,26 @@ fn answers(
     sent(&feed(model, 8, &reply))
 }
 
+/// The turn reads `words` and shows them as its own next message.
+fn shows(model: &mut Model, words: &str) -> Check {
+    let seq = match thread(model, TURN)?.sync {
+        crate::wire::replay::Sync::Live(last) => last.map_or(0, |last| last + 1),
+        _ => return Err("the thread is not followed".into()),
+    };
+    let message = json!({"role": "user", "content": words, "timestamp": 1, "attribution": "user"});
+    let shown = json!({"sessionUpdate": "_yi/event", "seq": seq,
+        "event": {"type": "message_start", "message": message}});
+    feed(model, 8, &update(TURN, shown));
+    Ok(())
+}
+
+/// The refusal of a server that has no such verb.
+fn unknown(model: &mut Model, asked: &Value) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let error = json!({"code": -32601, "message": "method not found"});
+    let reply = json!({"jsonrpc": "2.0", "id": asked["id"], "error": error});
+    sent(&feed(model, 8, &reply))
+}
+
 fn ends(model: &mut Model) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     let idle = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"});
     sent(&feed(model, 9, &update(TURN, idle)))
@@ -78,14 +100,7 @@ fn words_typed_into_a_turn_wait_until_the_turn_shows_them() -> Check {
     assert_eq!(queued(&model), [WORDS]);
     assert_eq!(answers(&mut model, &frames[0], None)?, [Value::Null; 0]);
     assert_eq!(queued(&model), [WORDS], "taken is not read");
-    let seq = match thread(&model, TURN)?.sync {
-        crate::wire::replay::Sync::Live(last) => last.map_or(0, |last| last + 1),
-        _ => return Err("the thread is not followed".into()),
-    };
-    let message = json!({"role": "user", "content": WORDS, "timestamp": 1, "attribution": "user"});
-    let shown = json!({"sessionUpdate": "_yi/event", "seq": seq,
-        "event": {"type": "message_start", "message": message}});
-    feed(&mut model, 8, &update(TURN, shown));
+    shows(&mut model, WORDS)?;
     assert_eq!(queued(&model), [""; 0]);
     assert_eq!(ends(&mut model)?, [Value::Null; 0], "it is not sent twice");
     assert!(!model.wire.busy(&ThreadId::new(TURN)));
@@ -117,14 +132,12 @@ fn a_stop_takes_unread_words_back_and_keeps_them_for_the_person() -> Check {
         methods(&frames),
         ["_yi/unsteer", "_yi/unsteer", "session/cancel"]
     );
-    assert_eq!(frames[0]["params"]["text"], WORDS);
-    // The turn had read the first one before the Stop came.
-    answers(
-        &mut model,
-        &frames[0],
-        Some("größer, bitte 🙂 already reached the model"),
-    )?;
-    answers(&mut model, &frames[1], None)?;
+    assert_eq!(frames[0]["params"]["text"], NEXT, "newest first");
+    answers(&mut model, &frames[0], None)?;
+    // The turn had read the first one before the Stop came, and shows it.
+    answers(&mut model, &frames[1], Some(READ))?;
+    assert_eq!(queued(&model), [WORDS, NEXT], "until it is shown");
+    shows(&mut model, WORDS)?;
     assert_eq!(ends(&mut model)?, [Value::Null; 0], "nothing goes unasked");
     assert_eq!(queued(&model), [NEXT]);
     assert!(model.wire.holds(&to));
@@ -159,6 +172,7 @@ fn words_taken_back_are_the_boxs_once_the_server_gave_them_up() -> Check {
         Some("und die Doku already reached the model"),
     )?;
     assert!(model.wire.failed(&ticket).is_some(), "the person is told");
+    shows(&mut model, NEXT)?;
     assert_eq!(queued(&model), [""; 0], "it waits no longer");
     assert_eq!(thread(&model, TURN)?.prefill.as_deref(), Some(WORDS));
     Ok(())
@@ -240,8 +254,7 @@ fn words_gone_from_the_server_are_the_boxs_only_if_they_were_never_said() -> Che
         answers(&mut model, &steer[0], None)?;
         let back = ends(&mut model)?;
         assert_eq!(methods(&back), ["_yi/unsteer"]);
-        let why = Some("größer, bitte 🙂 already reached the model");
-        assert_eq!(answers(&mut model, &back[0], why)?, [Value::Null; 0]);
+        assert_eq!(answers(&mut model, &back[0], Some(READ))?, [Value::Null; 0]);
         assert_eq!(queued(&model), [WORDS], "until it is known");
         let at = Millis(10);
         let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
@@ -266,11 +279,81 @@ fn words_an_older_server_cannot_give_back_still_wait() -> Check {
     asks(&mut model, STEER, Some(WORDS))?;
     let ticket = model.wire.ticket();
     let frames = asks(&mut model, TAKE_BACK, Some(WORDS))?;
-    let error = json!({"code": -32601, "message": "method not found"});
-    let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "error": error});
-    feed(&mut model, 8, &reply);
+    unknown(&mut model, &frames[0])?;
     assert!(model.wire.failed(&ticket).is_some());
     assert_eq!(queued(&model), [WORDS]);
     assert_eq!(thread(&model, TURN)?.prefill, None);
+    Ok(())
+}
+
+/// Dies with the words in no list and not in the box: a server whose worker was being replaced
+/// refused both to take them and to give them back, and the second was read as "already read".
+#[test]
+fn words_the_server_never_took_are_kept_when_it_refuses_to_give_them_back() -> Check {
+    let mut model = running()?;
+    let steer = asks(&mut model, STEER, Some(WORDS))?;
+    let frames = asks(&mut model, CANCEL, None)?;
+    assert_eq!(methods(&frames), ["_yi/unsteer", "session/cancel"]);
+    let swapped = Some("the session is moving to a new worker");
+    answers(&mut model, &steer[0], swapped)?;
+    answers(&mut model, &frames[0], swapped)?;
+    assert_eq!(queued(&model), [WORDS]);
+    assert_eq!(ends(&mut model)?, [Value::Null; 0], "nothing goes unasked");
+    assert_eq!(queued(&model), [WORDS]);
+    assert!(model.wire.holds(&ThreadId::new(TURN)));
+    let sent = asks(&mut model, SEND_QUEUED, None)?;
+    assert_eq!(sent[0]["params"]["prompt"][0]["text"], WORDS);
+    Ok(())
+}
+
+/// Dies with the row gone from a Stop on a server that has steer and no unsteer: it still holds
+/// the words and reads them with the next prompt, which nothing on screen said.
+#[test]
+fn a_stop_leaves_words_an_older_server_still_holds_in_sight_until_they_are_read() -> Check {
+    let mut model = running()?;
+    let to = ThreadId::new(TURN);
+    let steer = asks(&mut model, STEER, Some(WORDS))?;
+    answers(&mut model, &steer[0], None)?;
+    let frames = asks(&mut model, CANCEL, None)?;
+    unknown(&mut model, &frames[0])?;
+    assert_eq!(ends(&mut model)?, [Value::Null; 0], "it is not asked again");
+    assert_eq!(queued(&model), [WORDS]);
+    assert_eq!(model.wire.joining(&to), (1, false), "the next turn's");
+    let next = asks(&mut model, PROMPT, Some(NEXT))?;
+    assert_eq!(methods(&next), ["session/prompt"], "nothing blocks it");
+    let running = json!({"sessionUpdate": "state_update", "state": "running"});
+    feed(&mut model, 8, &update(TURN, running));
+    assert_eq!(model.wire.joining(&to), (1, true));
+    shows(&mut model, WORDS)?;
+    assert_eq!(model.wire.joining(&to), (0, true));
+    Ok(())
+}
+
+/// Dies with words the turn had read listed as waiting for ever: the link fell with the Stop, and
+/// what the server stored was not held against them.
+#[test]
+fn words_read_as_the_link_falls_are_not_still_waiting_after_it() -> Check {
+    for (said, far) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut model = running()?;
+        model.wire.far = far.then(|| "studio".to_owned());
+        asks(&mut model, OPEN, None)?;
+        let steer = asks(&mut model, STEER, Some(WORDS))?;
+        answers(&mut model, &steer[0], None)?;
+        asks(&mut model, CANCEL, None)?;
+        super::commands::reconnect(&mut model);
+        assert_eq!(queued(&model), [WORDS], "until it is known");
+        let entry = stored("01a1de97-ffff-7000-8000-00000000000a", WORDS)?;
+        let more = if said { vec![entry] } else { Vec::new() };
+        feed(&mut model, 11, &replayed(more)?);
+        let asked = ends(&mut model)?;
+        let left: &[&str] = if said { &[] } else { &[WORDS] };
+        assert_eq!(queued(&model), left, "said: {said}");
+        if !said {
+            let back = asked.iter().find(|frame| frame["method"] == "_yi/unsteer");
+            let back = back.ok_or("the words were not asked back")?;
+            assert_eq!(answers(&mut model, back, None)?, [Value::Null; 0]);
+            assert!(model.wire.holds(&ThreadId::new(TURN)), "a Stop holds them");
+        }
+    }
     Ok(())
 }

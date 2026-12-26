@@ -434,7 +434,7 @@ fn queued(model: &Model) -> Vec<&str> {
 }
 
 /// The connection goes and comes back while a view shows the recorded turn's thread.
-fn reconnect(model: &mut Model) {
+pub(super) fn reconnect(model: &mut Model) {
     let lost = WireEvent::Down {
         at: Millis(4),
         why: Down::Closed("the server went away".to_owned()),
@@ -599,17 +599,33 @@ fn a_slash_line_the_server_refuses_says_why_in_its_thread() -> Check {
     Ok(())
 }
 
+/// The words of a prompt the server refused wait for an empty box: a rewind that undid no prompt
+/// wiped them.
 #[test]
-fn a_rewind_puts_the_prompt_it_took_back_in_the_composer() -> Check {
+fn a_rewind_gives_the_prompt_it_undid_and_leaves_words_already_waiting() -> Check {
     let message = Target::Thing(message_address(&ThreadId::new(LIVE), &EntryId::new(ENTRY))?);
-    // The shape Yi's `acp` crate gives `_yi/rewind`; `unsent` is the prompt it undid.
-    let result = json!({"leafId": "01a1de97-d0c7-783f-a543-626bf8dbdd06",
-        "unsent": "something to fork", "summarizing": false, "restored": null});
-    let model = answered(REWIND, message, "", result)?;
-    assert_eq!(
-        thread(&model, LIVE)?.prefill.as_deref(),
-        Some("something to fork")
-    );
+    for unsent in [Some("something to fork"), None] {
+        let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+        let frames = sent(&run(
+            &mut model,
+            PROMPT,
+            address(Kind::Thread, LIVE)?,
+            Some("größer"),
+        ))?;
+        let error = json!({"code": -32000, "message": "busy"});
+        let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "error": error});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        assert_eq!(thread(&model, LIVE)?.prefill.as_deref(), Some("größer"));
+        let frames = sent(&run(&mut model, REWIND, message.clone(), None))?;
+        // The shape Yi's `acp` crate gives `_yi/rewind`; `unsent` is the prompt it undid.
+        let result = json!({"leafId": "01a1de97-d0c7-783f-a543-626bf8dbdd06",
+            "unsent": unsent, "summarizing": false, "restored": null});
+        let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "result": result});
+        step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+        let back = thread(&model, LIVE)?;
+        assert_eq!(back.unsent.as_deref(), unsent);
+        assert_eq!(back.prefill.as_deref(), Some("größer"));
+    }
     Ok(())
 }
 

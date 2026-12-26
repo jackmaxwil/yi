@@ -13,6 +13,7 @@ const BRANCH_SUMMARY_PROMPT: &str = "The transcript below is an abandoned attemp
 pub struct BranchStub {
     /// The leaf the lane left.
     pub from_id: String,
+    pub leaf: Option<String>,
     pub messages: Vec<AgentMessage>,
 }
 
@@ -58,18 +59,22 @@ pub fn rewind_to(session: &AgentSession, entry_id: &str) -> Result<Rewound, Stri
         ),
         other => (Some(other.id().to_owned()), None),
     };
-    // Collected before the move: afterwards the orphaned span is off the lane
-    // and the branch walk can no longer reach it.
-    let (abandoned, switched) = abandoned_span(&store, leaf.as_deref())?;
+    // Collected before the move: afterwards the branch walk no longer reaches the orphaned span.
+    let (mut abandoned, switched) = abandoned_span(&store, leaf.as_deref())?;
     yi_session::lock_session(&store)
         .move_lane("main", leaf.as_deref())
         .map_err(|error| error.to_string())?;
     let (model, effort) = (session.model(), session.effort());
     session
-        .attach_store(store)
+        .attach_store(std::sync::Arc::clone(&store))
         .map_err(|error| error.to_string())?;
     if switched {
         session.restore_choice(model, effort);
+    }
+    if let Some(stub) = &mut abandoned {
+        stub.leaf = yi_session::lock_session(&store)
+            .leaf_id("main")
+            .map_err(|error| error.to_string())?;
     }
     Ok(Rewound {
         leaf,
@@ -92,10 +97,7 @@ fn abandoned_span(
             &yi_session::BranchBounds::default(),
         )
         .map_err(|error| error.to_string())?;
-    let Some(last) = entries.last() else {
-        return Ok((None, false));
-    };
-    let from_id = last.id().to_owned();
+    let from_id = entries.last().map(|last| last.id().to_owned());
     let mut joined = Vec::new();
     let mut above = new_leaf.map(str::to_owned);
     let start = loop {
@@ -120,10 +122,13 @@ fn abandoned_span(
         )
     });
     let messages = yi_context::project(tail);
-    Ok((
-        (!messages.is_empty()).then_some(BranchStub { from_id, messages }),
-        switched,
-    ))
+    let stub = from_id.filter(|_| !messages.is_empty());
+    let stub = stub.map(|from_id| BranchStub {
+        from_id,
+        leaf: None,
+        messages,
+    });
+    Ok((stub, switched))
 }
 
 /// Best-effort by design: a rewind that already moved the lane must not be
@@ -165,12 +170,17 @@ pub async fn summarize_branch(session: &AgentSession, stub: BranchStub) {
     if summary.is_empty() {
         return;
     }
-    if yi_session::lock_session(&store)
-        .append_branch_summary("main", stub.from_id, summary)
-        .is_err()
+    // Incident: stored between a running call and its result, a summary lost the result on reopen.
+    let mut main = yi_session::lock_session(&store);
+    let stands = main.leaf_id("main").is_ok_and(|leaf| leaf == stub.leaf);
+    if !stands
+        || main
+            .append_branch_summary("main", stub.from_id, summary)
+            .is_err()
     {
         return;
     }
+    drop(main);
     // Mid-turn the in-memory history belongs to the running turn, so the view
     // waits for the next attach; idle, re-projecting is that same attach.
     if session.status() == Status::Idle {

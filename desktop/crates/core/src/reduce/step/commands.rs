@@ -316,25 +316,15 @@ impl Wire {
                 return self.prompt(thread, text.to_owned(), attached.to_vec(), at, out);
             }
             (CANCEL, _) => {
-                // What the turn has not read waits for the person, as any unsent prompt does.
-                let words: Vec<String> = self
-                    .recallable(thread)
-                    .into_iter()
-                    .map(|(words, _)| words.to_owned())
-                    .collect();
-                let mut kept = Vec::new();
-                for text in words {
-                    if self.unsteered(thread, &text) {
-                        self.unsteer(thread, &text, Back::Kept, at, out);
-                        kept.push(Later {
-                            thread: thread.clone(),
-                            text,
-                            things: Vec::new(),
-                        });
-                    }
+                // Invariant: words lent to a turn stay the server's until it gives them back or
+                // shows them, so no refusal loses them. Newest first, as `reclaim` asks.
+                let lent = self.steered.iter().filter(|held| !held.kept);
+                let lent = lent.filter(|held| &held.thread == thread);
+                let lent: Vec<String> = lent.map(|held| held.text.clone()).collect();
+                for text in lent.iter().rev() {
+                    self.unsteer(thread, text, Back::Sent, at, out);
                 }
-                self.later.splice(0..0, kept);
-                if self.later.iter().any(|later| &later.thread == thread) {
+                if self.waits_unsent(thread) {
                     self.stopped.insert(thread.clone());
                 }
                 self.call(request::CANCEL, request::of_thread(thread), at, out);
@@ -378,6 +368,7 @@ impl Wire {
                     text: text.to_owned(),
                     before: before.unwrap_or_default(),
                     gone: false,
+                    kept: false,
                 });
             }
             (UNQUEUE | TAKE_BACK, Some(text)) => {

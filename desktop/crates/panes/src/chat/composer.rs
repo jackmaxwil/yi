@@ -944,8 +944,8 @@ pub struct Composer<'a> {
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
     pub queued: Vec<&'a str>,
-    /// How many of them, the first ones, the running turn was given.
-    pub joining: usize,
+    /// How many of them, the first ones, Yi has, and whether the running turn is to read them.
+    pub joining: (usize, bool),
     /// Those of them that can still be taken back.
     pub recall: Vec<&'a str>,
     /// The queue waits for a Send, since the turn it waited on was stopped.
@@ -967,7 +967,7 @@ pub struct Composer<'a> {
     /// What became of the last image picked: [`Unattached`].
     pub unattached: Option<&'a str>,
     /// A sent message is written again here, and whether it is on its way: [`again::standing`].
-    pub again: Option<bool>,
+    pub again: Option<(bool, Vec<String>)>,
     /// Going back to an earlier point is offered, and whether it asks about the files:
     /// [`back::standing`].
     pub back: Option<bool>,
@@ -1029,9 +1029,10 @@ impl Composer<'_> {
             false => "queued",
         };
         let queued = self.queued.iter().enumerate().map(|(n, words)| {
-            let said = match n < self.joining {
-                true => "joins this turn",
-                false => said,
+            let said = match self.joining {
+                (given, true) if n < given => "joins this turn",
+                (given, false) if n < given => "read with your next message",
+                _ => said,
             };
             let said = text(format!("{said} · {}", line(words, 200)))
                 .font(META)
@@ -1083,7 +1084,7 @@ impl Composer<'_> {
             .children(held)
             .children(stopping)
             .children(search)
-            .children((self.again).map(|sent| again::line(tokens, self.key, pane, sent)))
+            .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
             .children(self.finder(&draft.text))

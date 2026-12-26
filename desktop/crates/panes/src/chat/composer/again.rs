@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, col, row, text};
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
@@ -11,6 +11,7 @@ use yd_core::command::table::{Route, Run, Target};
 use yd_core::ids::{EntryId, PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::{PROMPT_AGAIN, message_address};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::Message;
@@ -33,6 +34,9 @@ struct Edit {
     /// The newest stored entry as the edit began: another one since means that the conversation
     /// went on, on this machine or another.
     newest: Option<EntryId>,
+    /// The message's own pictures, and once sent what was attached to it: never in the list
+    /// that every chat's next prompt takes from.
+    pictures: Vec<Thing>,
     /// The box as it was, put back when the edit is cancelled or sent.
     draft: String,
     attached: Vec<Thing>,
@@ -88,11 +92,14 @@ fn stored(message: &Message, words: String) -> (String, Vec<Thing>, usize) {
     (words, things, lost)
 }
 
-/// Makes `things` what the next prompt carries.
+/// Attaches those of `things` that are not attached: what another chat attached stays.
 fn attach(win: &mut Win, things: Vec<Thing>) {
-    dispatch(win, Msg::Attach(AttachMsg::Clear));
     for thing in things {
-        dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+        let has = win.hub.try_borrow().ok();
+        let has = has.is_some_and(|hub| hub.model.attached.number(&thing.address).is_some());
+        if !has {
+            dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+        }
     }
 }
 
@@ -111,6 +118,9 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, at: usize) {
             return;
         };
         let words = message.said().map(|said| acts::words(&said, false));
+        if standing(&hub, pane, Some(thread)).is_some_and(|(sent, _)| sent) {
+            return;
+        }
         match (
             refusal(hub.model.wire.busy(&thread.id), message),
             &message.entry,
@@ -121,6 +131,7 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, at: usize) {
                 Edit {
                     entry: entry.clone(),
                     newest: newest(thread),
+                    pictures: Vec::new(),
                     draft,
                     attached: hub.model.attached.things.clone(),
                     sent: None,
@@ -130,13 +141,14 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, at: usize) {
             (why, ..) => Err(why.unwrap_or("This message has no words to edit")),
         }
     };
-    let (thread, edit, (words, pictures, lost)) = match read {
+    let (thread, mut edit, (words, pictures, lost)) = match read {
         Ok(read) => read,
         Err(why) => return super::note(win, pane, Some(why.to_owned())),
     };
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(edits) = hub.panes.get_mut::<Edits>(None)
     {
+        edit.pictures = pictures;
         // Another message picked while one is edited: the box from before both is the one kept.
         let was = edits.0.remove(&(pane, thread.clone()));
         let edit = match was {
@@ -149,7 +161,7 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, at: usize) {
         };
         edits.0.insert((pane, thread), edit);
     }
-    attach(win, pictures);
+    dispatch(win, Msg::Attach(AttachMsg::Clear));
     super::begin(win, tx, pane, &words);
     let said = match lost {
         0 => None,
@@ -159,15 +171,13 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, at: usize) {
     super::note(win, pane, said);
 }
 
-/// The thread the pane shows, when its box writes one of its messages again.
-fn editing(win: &Win, pane: PaneId) -> Option<ThreadId> {
+/// The thread the pane shows, when its box writes one of its messages again, and whether that is
+/// on its way.
+fn editing(win: &Win, pane: PaneId) -> Option<(ThreadId, bool)> {
     let hub = win.hub.try_borrow().ok()?;
-    let thread = shown(&hub, pane)?.id.clone();
-    let edits = hub.panes.get::<Edits>(None)?;
-    edits
-        .0
-        .contains_key(&(pane, thread.clone()))
-        .then_some(thread)
+    let thread = shown(&hub, pane)?;
+    let (sent, _) = standing(&hub, pane, Some(thread))?;
+    Some((thread.id.clone(), sent))
 }
 
 fn take(win: &mut Win, pane: PaneId, thread: &ThreadId) -> Option<Edit> {
@@ -176,9 +186,15 @@ fn take(win: &mut Win, pane: PaneId, thread: &ThreadId) -> Option<Edit> {
     edits.0.remove(&(pane, thread.clone()))
 }
 
-/// Ends the edit with the box as it was before it; false when there is none.
+/// Ends the edit with the box as it was before it; false when there is none. One on its way is
+/// the server's to answer: ended here it would be sent all the same, or its words lost.
 pub(super) fn cancel(win: &mut Win, pane: PaneId) -> bool {
-    let Some(edit) = editing(win, pane).and_then(|thread| take(win, pane, &thread)) else {
+    let edit = match editing(win, pane) {
+        None => return false,
+        Some((_, true)) => return true,
+        Some((thread, false)) => take(win, pane, &thread),
+    };
+    let Some(edit) = edit else {
         return false;
     };
     super::put(win, pane, edit.draft);
@@ -205,10 +221,15 @@ fn ready(hub: &mut Hub, pane: PaneId, id: &ThreadId, words: &str) -> Result<Addr
     let (Some(edit), Some(thread)) = (edit, wire.threads.get(id)) else {
         return Err(Unsent::Nothing);
     };
-    if edit.sent.is_some() || (words.is_empty() && hub.model.attached.things.is_empty()) {
+    let more = &mut hub.model.attached.things;
+    let things = edit.pictures.len().saturating_add(more.len());
+    if edit.sent.is_some() || (words.is_empty() && things == 0) {
         return Err(Unsent::Nothing);
     }
     let stays = |why: &str| Err(Unsent::Stays(format!("Not sent: {why}")));
+    if things > MAX_ATTACHED {
+        return stays("a message takes twelve attached things at most");
+    }
     if wire.offline() {
         return stays("the host does not answer");
     }
@@ -229,12 +250,15 @@ fn ready(hub: &mut Hub, pane: PaneId, id: &ThreadId, words: &str) -> Result<Addr
     let address = message_address(id, &edit.entry);
     let address = address.map_err(|why| Unsent::Stays(format!("Not sent: {why}")))?;
     edit.sent = Some((wire.ticket(), words.to_owned()));
+    // The command sends what is attached; the edit keeps it too, for a refusal.
+    edit.pictures.append(more);
+    more.clone_from(&edit.pictures);
     Ok(address)
 }
 
 /// Return or Send while a message is written again: true when the edit took it.
 pub(super) fn submitted(win: &mut Win, pane: PaneId) -> bool {
-    let Some(thread) = editing(win, pane) else {
+    let Some((thread, _)) = editing(win, pane) else {
         return false;
     };
     let words = super::edit(win, pane).text.trim().to_owned();
@@ -252,16 +276,13 @@ pub(super) fn submitted(win: &mut Win, pane: PaneId) -> bool {
                 text: Some(words),
             };
             dispatch(win, Msg::Command(Route::Wire, run));
+            dispatch(win, Msg::Attach(AttachMsg::Clear));
         }
         Err(Unsent::Stays(why)) => super::note(win, pane, Some(why)),
         Err(Unsent::Gone) => {
             if let Some(edit) = take(win, pane, &thread) {
-                let attached = win.hub.try_borrow().ok();
-                let mut things = attached
-                    .map(|hub| hub.model.attached.things.clone())
-                    .unwrap_or_default();
-                things.extend(edit.attached);
-                attach(win, things);
+                attach(win, edit.pictures);
+                attach(win, edit.attached);
                 super::put(win, pane, joined(&words, &edit.draft));
                 super::sync(win, pane);
             }
@@ -338,15 +359,39 @@ pub(crate) fn tick(win: &mut Win) -> bool {
 }
 
 /// Where the edit of the pane's thread stands: none when its box writes none, else whether it is
-/// on its way.
-pub(crate) fn standing(hub: &Hub, pane: PaneId, thread: Option<&Thread>) -> Option<bool> {
+/// on its way, and the names of what it carries.
+pub(crate) fn standing(
+    hub: &Hub,
+    pane: PaneId,
+    thread: Option<&Thread>,
+) -> Option<(bool, Vec<String>)> {
     let edits = hub.panes.get::<Edits>(None)?;
     let edit = edits.0.get(&(pane, thread?.id.clone()))?;
-    Some(edit.sent.is_some())
+    let names = edit.pictures.iter().map(|thing| thing.label.clone());
+    Some((edit.sent.is_some(), names.collect()))
+}
+
+/// Takes the picture at `at` off the message being written again.
+fn without(win: &mut Win, pane: PaneId, at: usize) {
+    let Some((thread, false)) = editing(win, pane) else {
+        return;
+    };
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(edits) = hub.panes.get_mut::<Edits>(None)
+        && let Some(edit) = edits.0.get_mut(&(pane, thread))
+        && at < edit.pictures.len()
+    {
+        edit.pictures.remove(at);
+    }
 }
 
 /// The line over the box while it writes a sent message again, and the way out of it.
-pub(super) fn line(tokens: &Tokens, key: &str, pane: PaneId, sent: bool) -> El {
+pub(super) fn line(
+    tokens: &Tokens,
+    key: &str,
+    pane: PaneId,
+    (sent, pictures): &(bool, Vec<String>),
+) -> El {
     let words = match (sent, touch(tokens)) {
         (true, _) => "Going back to send it",
         // One line of a phone, beside Cancel.
@@ -361,13 +406,22 @@ pub(super) fn line(tokens: &Tokens, key: &str, pane: PaneId, sent: bool) -> El {
                 cancel(win, pane);
             })
     });
-    row()
+    let line = row()
         .key(format!("{key}.composer.again"))
         .w_full()
         .gap(8.0)
         .center_y()
         .child(said.grow(1.0).min_w(0.0))
-        .children(out)
+        .children(out);
+    let pictures = pictures.iter().enumerate().map(|(at, name)| {
+        let key = format!("{key}.composer.again.picture.{at}");
+        press(tokens, key, &format!("{name} ×"))
+            .label(format!("Remove {name}"))
+            .on_press(move |win: &mut Win| without(win, pane, at))
+    });
+    let pictures: Vec<El> = pictures.collect();
+    let pictures = (!pictures.is_empty()).then(|| row().flex_wrap().gap(14.0).children(pictures));
+    col().w_full().gap(2.0).child(line).children(pictures)
 }
 
 /// The mockup's chat at rest with its last prompt in the box to be written again.
@@ -385,9 +439,12 @@ pub(crate) fn scene(hub: &mut Hub) {
     let edit = Edit {
         entry: EntryId::new("prompt"),
         newest: None,
+        pictures: Vec::new(),
         draft: String::new(),
         attached: Vec::new(),
         sent: None,
     };
-    edits.0.insert((SCENE_PANE, thread.id.clone()), edit);
+    let chat = (model.grid.panes.iter()).find(|pane| pane.kind == PaneKind::Chat);
+    let pane = chat.map_or(SCENE_PANE, |chat| chat.id);
+    edits.0.insert((pane, thread.id.clone()), edit);
 }

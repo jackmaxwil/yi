@@ -166,14 +166,27 @@ fn stopped_with_a_prompt_queued() -> Result<(rune::Runtime<yd_ui::win::Win>, Lin
     key(&mut rt, Key::Enter, false);
     assert!(has(&rt.elements(), "joins this turn · and the docs"));
     press(&mut rt, "chat-0.composer.send")?;
-    // The turn ends as Yi ends it; what the reducer sends then is what the app would send.
-    let ended = {
-        let mut hub = rt.state.hub.try_borrow_mut()?;
-        yd_core::wire::replay::play_line(&mut hub.model, &scenes::idle())?
-    };
-    for effect in ended {
-        if let yd_core::msg::Effect::Wire(request) = effect {
-            sent.borrow_mut().push(request.line);
+    // Yi takes the words and gives them back, then ends the turn as it does; what the reducer
+    // sends then is what the app would send.
+    let mut lines = Vec::new();
+    for method in ["_yi/steer", "_yi/unsteer"] {
+        for ask in super::again::asked(&sent, method) {
+            let id = super::again::id(&ask)?;
+            let answer = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#);
+            lines.push(format!(r#"{{"dir":"recv","frame":{answer}}}"#));
+        }
+    }
+    assert_eq!(lines.len(), 2, "taken, and asked back");
+    lines.push(scenes::idle());
+    for line in lines {
+        let effects = {
+            let mut hub = rt.state.hub.try_borrow_mut()?;
+            yd_core::wire::replay::play_line(&mut hub.model, &line)?
+        };
+        for effect in effects {
+            if let yd_core::msg::Effect::Wire(request) = effect {
+                sent.borrow_mut().push(request.line);
+            }
         }
     }
     rt.invalidate();

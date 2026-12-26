@@ -23,6 +23,15 @@ fn typed(message: &AgentMessage) -> String {
     }
 }
 
+const FORK_OF: &str = "Fork of ";
+
+fn fork_name(named: &str) -> Option<String> {
+    let named = named.strip_prefix(FORK_OF).unwrap_or(named).trim();
+    let room = title::TITLE_CAP.saturating_sub(FORK_OF.len());
+    let short: String = named.lines().next()?.chars().take(room).collect();
+    title::clean(&short).and(title::clean(&format!("{FORK_OF}{short}")))
+}
+
 impl AcpState {
     /// `before` leaves the entry out and hands back what the person typed in it, to ask again;
     /// `at` keeps it, so a side question starts from that answer. The source session is untouched.
@@ -52,13 +61,13 @@ impl AcpState {
         let name = handle.session.store().and_then(|source| {
             let source = lock_session(&source);
             let named = source.name().or_else(|| {
-                source.entries().find_map(|entry| match entry {
-                    Entry::Message { message, .. } => Some(typed(message)),
-                    _ => None,
-                })
+                let typed = source.entries().map(|entry| match entry {
+                    Entry::Message { message, .. } => typed(message),
+                    _ => String::new(),
+                });
+                typed.into_iter().find(|said| !said.trim().is_empty())
             })?;
-            let named = named.strip_prefix("Fork of ").unwrap_or(&named);
-            title::clean(&format!("Fork of {named}"))
+            fork_name(&named)
         });
         let scope = ForkScope::Branch {
             entry_id: Some(asked.entry_id),
@@ -79,5 +88,21 @@ impl AcpState {
         Ok(json!(
             self.session_result(&forked).meta(crate::meta_map(&meta))
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fork_name;
+
+    #[test]
+    fn a_fork_keeps_a_name_that_has_no_spaces_and_makes_none_up() {
+        let long = "https://example.com/über/größe/ein-sehr-langer-pfad-ohne-leerzeichen";
+        let cut = "Fork of https://example.com/über/größe/ein-sehr-";
+        assert_eq!(fork_name(long).as_deref(), Some(cut));
+        let again = fork_name("Fork of Größe 🙂\nzweite Zeile");
+        assert_eq!(again.as_deref(), Some("Fork of Größe 🙂"));
+        assert_eq!(fork_name("\u{200b}"), None);
+        assert_eq!(fork_name(" "), None);
     }
 }

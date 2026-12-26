@@ -109,9 +109,10 @@ pub struct Thread {
     /// The request that made it, for the view that asked for a new thread.
     pub born: Option<RequestId>,
     pub forked_from: Option<ThreadId>,
-    /// Words to put back in the composer: a prompt a rewind or a fork left out, or one the
-    /// server never took.
+    /// Words to put back in the composer: a prompt a fork left out, or one the server never took.
     pub prefill: Option<String>,
+    /// The prompt a rewind left out: for an empty box, as in the terminal; a draft in it stays.
+    pub unsent: Option<String>,
     /// `prefill` is New chat's draft, to be rewritten as soon as the composer holds it.
     pub improve: bool,
     pub workdir: Option<Workdir>,
@@ -198,6 +199,7 @@ impl Thread {
             born: None,
             forked_from: None,
             prefill: None,
+            unsent: None,
             improve: false,
             workdir: None,
             options: Vec::new(),
@@ -383,7 +385,7 @@ impl Thread {
     /// Takes in one replay frame; gives the tool calls whose asks its entries answer.
     pub(crate) fn replay(&mut self, replay: Replay) -> Vec<CallId> {
         let whole = replay.from == 0;
-        let ends = replay.leaf.is_some();
+        let ends = replay.leaf.is_some() || replay.bare;
         let facts = match &replay.child {
             Some(child) => {
                 let at = self.last_activity;
@@ -422,11 +424,13 @@ impl Thread {
                     .entries
                     .iter()
                     .for_each(|entry| self.entries.take(entry));
-                self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
+                if ends {
+                    self.entries.leaf = replay.leaf;
+                }
                 let facts = fold(&mut self.transcript, replay.entries, whole);
                 ended(&mut self.transcript, ends);
-                if let Some(branch) = self.entries.branch().filter(|_| ends) {
-                    self.transcript.keep_branch(&branch);
+                if ends && self.transcript.keep_branch(self.entries.branch().as_ref()) {
+                    (self.cursor, self.sync) = (0, Sync::Broken);
                 }
                 facts
             }

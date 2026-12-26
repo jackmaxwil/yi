@@ -205,8 +205,7 @@ async fn an_empty_abandoned_span_writes_nothing() -> TestResult {
     Ok(())
 }
 
-/// Dies with "the new leaf ... is not on the main branch": the session tree listed the branch a
-/// rewind had left, and nothing could go back to it.
+/// Dies with "the new leaf ... is not on the main branch" for a branch the session tree lists.
 #[tokio::test]
 async fn a_branch_that_was_left_can_be_gone_back_to() -> TestResult {
     let seeded = seeded("rewind-return").await?;
@@ -303,5 +302,147 @@ async fn a_rewind_while_a_turn_streams_is_refused_until_it_ends() -> TestResult 
     seeded.session.wait_idle().await;
     let rewound = yi_runtime::rewind_to(&seeded.session, &target)?;
     assert_eq!(rewound.leaf.as_deref(), Some(target.as_str()));
+    Ok(())
+}
+
+struct Slow {
+    begun: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+}
+
+impl yi_loop::AgentTool for Slow {
+    fn definition(&self) -> yi_types::model::ToolDef {
+        yi_types::model::ToolDef {
+            name: "slow".to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            freeform: None,
+        }
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _id: &'a str,
+        _args: serde_json::Map<String, serde_json::Value>,
+        _signal: &'a yi_loop::interrupt::InterruptSignal,
+    ) -> yi_loop::tool::ToolFuture<'a> {
+        Box::pin(async move {
+            self.begun.notify_one();
+            self.open.notified().await;
+            let result = yi_types::event::ToolResult {
+                content: vec![faux_text("größe: 7")],
+                details: serde_json::Value::Null,
+                usage: None,
+                added_tool_names: None,
+                terminate: None,
+            };
+            yi_loop::ToolOutcome {
+                result,
+                is_error: false,
+            }
+        })
+    }
+}
+
+/// Dies with "No result provided" after a reopen: the summary stood between a call and its result.
+#[tokio::test]
+async fn a_branch_summary_never_lands_inside_the_turn_sent_after_the_rewind() -> TestResult {
+    let seeded = seeded("rewind-midturn").await?;
+    let slow = Arc::new(Slow {
+        begun: tokio::sync::Notify::new(),
+        open: tokio::sync::Notify::new(),
+    });
+    let tool: Arc<dyn yi_loop::AgentTool> = Arc::clone(&slow) as _;
+    seeded.session.set_tools(vec![tool]);
+    let session = Arc::new(seeded.session);
+    let target = first_reply_id(&seeded.store).ok_or("no assistant entry to rewind onto")?;
+    let stub = yi_runtime::rewind_to(&session, &target)?
+        .abandoned
+        .ok_or("expected an abandoned span")?;
+    let call = yi_ai::faux::faux_tool_call("call-1", "slow", serde_json::Map::new());
+    seeded.provider.queue_faux(vec![
+        faux_assistant_message(vec![faux_text("It deadlocked.")], StopReason::Stop),
+        faux_assistant_message(vec![call], StopReason::ToolUse),
+        faux_assistant_message(vec![faux_text("sieben")], StopReason::Stop),
+    ]);
+    seeded.provider.faux_hold.arm("text_delta", 1);
+    let summing = Arc::clone(&session);
+    let summary = tokio::spawn(async move { yi_runtime::summarize_branch(&summing, stub).await });
+    let held = || seeded.provider.faux_hold.reached();
+    assert!(crate::support::wait_until(5_000, held).await, "no summary");
+    session.prompt("the ask, edited")?;
+    slow.begun.notified().await;
+    assert!(seeded.provider.faux_hold.release());
+    summary.await?;
+    slow.open.notify_one();
+    session.wait_idle().await;
+
+    let stored = entries(&seeded.store);
+    let kinds: Vec<&str> = stored
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Message { message, .. } => match message {
+                AgentMessage::User { .. } => Some("asked"),
+                AgentMessage::Assistant { .. } => Some("said"),
+                AgentMessage::ToolResult { .. } => Some("result"),
+                _ => None,
+            },
+            Entry::BranchSummary { .. } => Some("summary"),
+            _ => None,
+        })
+        .collect();
+    let turn = ["asked", "said", "asked", "said", "result", "said"];
+    assert_eq!(kinds, turn);
+    session.attach_store(Arc::clone(&seeded.store))?;
+    let messages = session.messages();
+    let results = messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::ToolResult { .. }));
+    assert_eq!(results.count(), 1, "the reopened session has the result");
+    Ok(())
+}
+
+/// Dies with a model switch on the branch gone back to taking effect with nothing said.
+#[tokio::test]
+async fn a_return_from_an_empty_branch_keeps_the_model_in_use() -> TestResult {
+    let seeded = seeded("rewind-empty").await?;
+    let other = yi_runtime::resolve_model("anthropic", "claude-opus-4-5").ok_or("no model")?;
+    seeded.session.set_model(other);
+    let left = yi_session::lock_session(&seeded.store).leaf_id("main")?;
+    let left = left.ok_or("the switch was not stored")?;
+    yi_session::lock_session(&seeded.store).move_lane("main", None)?;
+    let mine = faux_model(128_000);
+    let config = SessionConfig {
+        system_prompt: "sys".to_owned(),
+        model: mine.clone(),
+        thinking_level: None,
+        tool_execution: ExecutionMode::Sequential,
+    };
+    let session = AgentSession::new(config, Arc::clone(&seeded.provider));
+    session.attach_store(Arc::clone(&seeded.store))?;
+    yi_runtime::rewind_to(&session, &left)?;
+    assert_eq!(session.model().id, mine.id);
+    Ok(())
+}
+
+/// Dies with that summary lost: the rewind records the model in use again, which moves the leaf.
+#[tokio::test]
+async fn a_branch_the_model_was_changed_on_still_leaves_its_summary() -> TestResult {
+    let seeded = seeded("rewind-switched").await?;
+    let other = yi_runtime::resolve_model("anthropic", "claude-opus-4-5").ok_or("no model")?;
+    seeded.session.set_model(other);
+    seeded.session.set_model(faux_model(128_000));
+    let target = first_reply_id(&seeded.store).ok_or("no assistant entry to rewind onto")?;
+    let stub = yi_runtime::rewind_to(&seeded.session, &target)?
+        .abandoned
+        .ok_or("expected an abandoned span")?;
+    let summary = faux_assistant_message(vec![faux_text("It deadlocked.")], StopReason::Stop);
+    seeded.provider.queue_faux(vec![summary]);
+    yi_runtime::summarize_branch(&seeded.session, stub).await;
+    let stored = entries(&seeded.store);
+    let summed = stored
+        .iter()
+        .filter(|entry| matches!(entry, Entry::BranchSummary { .. }));
+    assert_eq!(summed.count(), 1);
     Ok(())
 }

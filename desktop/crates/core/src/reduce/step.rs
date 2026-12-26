@@ -284,7 +284,8 @@ impl Wire {
             for later in std::mem::take(&mut self.later) {
                 put_back(&mut self.thread(&later.thread).prefill, &later.text);
             }
-            self.stopped.clear();
+            let lent = self.steered.iter().filter(|held| !held.kept);
+            self.stopped = lent.map(|held| held.thread.clone()).collect();
         }
         let owed: Vec<RequestId> = self.pending.keys().cloned().collect();
         for id in owed {
@@ -448,7 +449,7 @@ impl Wire {
             }
             Asked::Rewind(rewound) => {
                 let unsent = text(&result, "/unsent").filter(|unsent| !unsent.is_empty());
-                self.thread(&rewound).prefill = unsent;
+                self.thread(&rewound).unsent = unsent;
             }
             // The words the rewind left out were written again: these take their place.
             Asked::Again {
@@ -456,24 +457,23 @@ impl Wire {
                 text,
                 things,
             } => self.prompt(&thread, text, things, at, out),
-            Asked::Unsteer { thread, text, to } => {
-                self.unsteered(&thread, &text);
-                match to {
-                    Back::Dropped | Back::Kept => {}
-                    Back::Boxed => put_back(&mut self.thread(&thread).prefill, &text),
-                    Back::Sent => {
-                        let things = Vec::new();
-                        self.later.insert(
-                            0,
-                            Later {
-                                thread,
-                                text,
-                                things,
-                            },
-                        );
-                    }
+            // Words the turn had shown by now are in the chat, whatever was asked for them.
+            Asked::Unsteer { thread, text, to } if self.unsteered(&thread, &text) => match to {
+                Back::Dropped => {}
+                Back::Boxed => put_back(&mut self.thread(&thread).prefill, &text),
+                Back::Sent => {
+                    let things = Vec::new();
+                    self.later.insert(
+                        0,
+                        Later {
+                            thread,
+                            text,
+                            things,
+                        },
+                    );
                 }
-            }
+            },
+            Asked::Unsteer { .. } => {}
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
@@ -530,6 +530,7 @@ impl Wire {
                     text,
                     before,
                     gone: false,
+                    kept: false,
                 });
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
@@ -546,32 +547,28 @@ impl Wire {
                     });
                 }
             }
-            // A server older than the verb still has the words: they wait on, and are read.
-            (
-                Asked::Unsteer {
-                    to: Back::Dropped | Back::Boxed,
-                    ..
-                },
-                Refusal::Server { code: UNKNOWN, .. },
-            ) => {}
-            // The turn read it first: it is no longer one that waits, kept by a Stop or not.
-            (Asked::Unsteer { thread, text, to }, Refusal::Server { .. }) => match to {
-                // Read as the next turn began, or lost with a server that started over: what is
-                // stored tells, once the next poll has asked for it.
-                Back::Sent => {
-                    let mut steered = self.steered.iter_mut();
-                    let held = steered.find(|held| &held.thread == thread && &held.text == text);
-                    if let Some(held) = held {
+            (Asked::Unsteer { thread, text, to }, Refusal::Server { code, .. }) => {
+                let runs = self.runs(thread);
+                let mut steered = self.steered.iter_mut();
+                let held = steered.find(|held| &held.thread == thread && &held.text == text);
+                match held {
+                    // A server older than the verb still has the words, and reads them.
+                    Some(held) if *code == UNKNOWN => held.kept = true,
+                    // The turn read them and is about to show them, or its end asks again.
+                    Some(_) if runs => {}
+                    Some(_) if *to == Back::Dropped => drop(self.unsteered(thread, text)),
+                    // Read as the next turn began, or lost with a server that started over: what
+                    // is stored tells, once the next poll has asked for it.
+                    Some(held) => {
                         held.gone = true;
+                        let thread = self.thread(thread);
+                        if thread.sync.live() {
+                            thread.sync = Sync::Broken;
+                        }
                     }
-                    let thread = self.thread(thread);
-                    if thread.sync.live() {
-                        thread.sync = Sync::Broken;
-                    }
+                    None => {}
                 }
-                Back::Kept => drop(self.unsent(thread, text)),
-                Back::Dropped | Back::Boxed => drop(self.unsteered(thread, text)),
-            },
+            }
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.
                 let stands = matches!(&why, Refusal::Server { code, .. } if *code != BUSY);

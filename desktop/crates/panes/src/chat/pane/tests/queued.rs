@@ -50,6 +50,59 @@ fn answered(rt: &mut Runtime<Win>, sent: &Sent, method: &str, refused: Option<&s
     Ok(())
 }
 
+/// The running turn reads `words` and shows them as its next message.
+fn shown(rt: &mut Runtime<Win>, words: &str) -> Check {
+    let (thread, seq) = {
+        let hub = rt.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no thread")?;
+        let yd_core::wire::replay::Sync::Live(last) = thread.sync else {
+            return Err("the thread is not followed".into());
+        };
+        (thread.id.clone(), last.map_or(0, |last| last + 1))
+    };
+    let message =
+        format!(r#"{{"role":"user","content":"{words}","timestamp":1,"attribution":"user"}}"#);
+    let event = format!(r#"{{"type":"message_start","message":{message}}}"#);
+    let update = format!(r#"{{"sessionUpdate":"_yi/event","seq":{seq},"event":{event}}}"#);
+    let params = format!(r#"{{"sessionId":"{}","update":{update}}}"#, thread.as_str());
+    let method = "session/update";
+    hears(
+        rt,
+        &format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#),
+    );
+    settle(rt, 30, 0.016);
+    Ok(())
+}
+
+/// Dies with "joins this turn" over a turn that is over: a Yi that takes words into a turn and
+/// cannot give them back reads them with the next message, and the row has to say so.
+#[test]
+fn words_an_older_yi_keeps_past_a_stop_say_when_they_will_be_read() -> Check {
+    let mut rt = draw(running, SIZE)?;
+    let sent = sent(&rt)?;
+    says(&mut rt, FIRST)?;
+    key(&mut rt, Key::Escape, false);
+    key(&mut rt, Key::Escape, false);
+    let ask = asked(&sent, "_yi/unsteer");
+    let ask = id(ask.first().ok_or("not asked back")?)?.to_owned();
+    let error = r#"{"code":-32601,"message":"method not found"}"#;
+    hears(
+        &mut rt,
+        &format!(r#"{{"jsonrpc":"2.0","id":{ask},"error":{error}}}"#),
+    );
+    rt.update(|win: &mut Win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            for thread in hub.model.wire.threads.values_mut() {
+                thread.state = yd_core::reduce::threads::Run::Idle { stop: None };
+            }
+        }
+    });
+    settle(&mut rt, 30, 0.016);
+    let row = format!("read with your next message · {FIRST}");
+    assert!(has(&rt.elements(), &row), "{}", texts(&rt.elements()));
+    Ok(())
+}
+
 #[test]
 fn return_puts_words_into_the_running_turn_and_up_takes_the_newest_back() -> Check {
     let mut rt = draw(running, SIZE)?;
@@ -104,6 +157,7 @@ fn a_queued_message_is_edited_only_into_an_empty_box_and_removed_at_a_press() ->
     )?;
     let why = words(&rt, "chat-0.composer.unattached")?;
     assert_eq!(why, "Not done: und die Doku already reached the model");
+    shown(&mut rt, SECOND)?;
     assert!(!drawn(&rt, &format!("{ROW}.0.remove")));
     Ok(())
 }

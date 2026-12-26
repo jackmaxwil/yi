@@ -92,25 +92,37 @@ fn a_turn_begun_after_an_answers_trace_was_opened_takes_its_place() -> Check {
     Ok(())
 }
 
-/// Dies with a phone left on Trace: the bar's Chat was the only way back.
+/// Dies with a phone left on Trace, or back on its newest line: a chat not drawn for a while is
+/// forgotten by the framework, so the test stays on Trace longer than a panel takes to go.
 #[test]
 fn back_from_an_answers_trace_is_the_chat_where_it_was_left() -> Check {
     let low = (SIZE.0, 420.0);
-    let mut runtime = played(low, ALL)?;
-    let [x, y, w, h] = place(&runtime, ".conversation")?;
-    let newest = offset(&runtime)?;
-    runtime.wheel(x + w / 2.0, y + h / 2.0, newest / 2.0);
-    frames(&mut runtime, low);
-    let left = offset(&runtime)?;
-    assert!(left > 0.0 && left < newest, "{left} of {newest}");
-    asks(&mut runtime, low)?;
-    press(&mut runtime, "narrow.back")?;
-    frames(&mut runtime, low);
-    let hub = runtime.state.hub.try_borrow()?;
-    let front = yd_ui::grid_view::view::focused(&hub, MAIN).and_then(|p| hub.model.grid.kind(p));
-    assert_eq!(front, Some(PaneKind::Chat));
-    drop(hub);
-    let back = offset(&runtime)?;
-    assert!((back - left).abs() < 1.0, "{back} where {left} was read");
+    for by in ["narrow.back", "narrow.bar.chat"] {
+        let mut runtime = played(low, ALL)?;
+        let [x, y, w, h] = place(&runtime, ".conversation")?;
+        let newest = offset(&runtime)?;
+        runtime.wheel(x + w / 2.0, y + h / 2.0, newest / 2.0);
+        frames(&mut runtime, low);
+        let left = offset(&runtime)?;
+        assert!(left > 0.0 && left < newest, "{left} of {newest}");
+        asks(&mut runtime, low)?;
+        for _ in 0..20 {
+            frames(&mut runtime, low);
+        }
+        press(&mut runtime, by)?;
+        for _ in 0..20 {
+            frames(&mut runtime, low);
+        }
+        let hub = runtime.state.hub.try_borrow()?;
+        let front = yd_ui::grid_view::view::focused(&hub, MAIN);
+        let front = front.and_then(|pane| hub.model.grid.kind(pane));
+        assert_eq!(front, Some(PaneKind::Chat));
+        drop(hub);
+        let back = offset(&runtime)?;
+        assert!(
+            (back - left).abs() < 1.0,
+            "{by}: {back} where {left} was read"
+        );
+    }
     Ok(())
 }

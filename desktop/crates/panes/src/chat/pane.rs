@@ -874,7 +874,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         queued: thread
             .map(|t| model.wire.behind(&t.id).collect())
             .unwrap_or_default(),
-        joining: thread.map_or(0, |t| model.wire.joining(&t.id)),
+        joining: thread.map_or((0, true), |t| model.wire.joining(&t.id)),
         recall: thread
             .map(|t| model.wire.recallable(&t.id))
             .into_iter()

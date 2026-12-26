@@ -729,7 +729,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         draft: drawn(&pane),
         refused: refused(&pane),
         queued: Vec::new(),
-        joining: 0,
+        joining: (0, true),
         recall: Vec::new(),
         held: false,
         files: None,

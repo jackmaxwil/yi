@@ -144,9 +144,7 @@ pub enum Back {
     Dropped,
     /// Its words are the box's again.
     Boxed,
-    /// A Stop keeps it for the person to send.
-    Kept,
-    /// The turn ended without reading it: it goes as a prompt.
+    /// The turn stopped or ended without reading it: it is an unsent prompt again.
     Sent,
 }
 
@@ -240,6 +238,8 @@ pub(crate) struct Held {
     pub(crate) before: BTreeSet<EntryId>,
     /// Its turn is over and the server has it no more: it was read, or never came.
     pub(crate) gone: bool,
+    /// The server reads it but cannot give it back: it goes with the next prompt.
+    pub(crate) kept: bool,
 }
 
 /// A prompt not yet sent: its words, and what was attached as it was typed.
@@ -478,9 +478,21 @@ impl Wire {
         self.prompting(thread).filter(move |_| idle)
     }
 
-    /// How many of [`Wire::queued`], its first ones, were given to the running turn.
-    pub fn joining(&self, thread: &ThreadId) -> usize {
-        self.steers(thread).count()
+    /// How many of [`Wire::queued`], its first ones, the server has to read, none once a Stop
+    /// holds them, and whether the running turn reads them; else the next prompt's does.
+    pub fn joining(&self, thread: &ThreadId) -> (usize, bool) {
+        if self.holds(thread) {
+            return (0, true);
+        }
+        let mut steered = self.steered.iter().filter(|held| &held.thread == thread);
+        let next = !self.runs(thread) && steered.any(|held| held.kept);
+        (self.steers(thread).count(), !next)
+    }
+
+    /// The server has words of `thread` that it can still give back.
+    fn lent(&self, thread: &ThreadId) -> bool {
+        let mut steered = self.steered.iter();
+        steered.any(|held| &held.thread == thread && !held.kept)
     }
 
     /// The words the running turn was sent and has not shown yet.
@@ -564,14 +576,19 @@ impl Wire {
         self.runs(thread) || self.prompts(thread, true).next().is_some()
     }
 
-    fn runs(&self, thread: &ThreadId) -> bool {
+    pub(crate) fn runs(&self, thread: &ThreadId) -> bool {
         let busy = |t: &Thread| matches!(t.state, Run::Running | Run::NeedsYou | Run::Other(_));
         self.threads.get(thread).is_some_and(busy)
     }
 
     /// The thread's unsent prompts wait for the person to send them, since it was stopped.
     pub fn holds(&self, thread: &ThreadId) -> bool {
-        self.stopped.contains(thread) && self.later.iter().any(|l| &l.thread == thread)
+        self.stopped.contains(thread) && self.waits_unsent(thread)
+    }
+
+    /// Whether `thread` has words that no turn has read and that this app can still send.
+    pub(crate) fn waits_unsent(&self, thread: &ThreadId) -> bool {
+        self.lent(thread) || self.later.iter().any(|later| &later.thread == thread)
     }
 
     /// Takes back what a turn ended without reading: Yi keeps such words unread until the next
@@ -590,10 +607,10 @@ impl Wire {
         // Every answer is awaited first, else a later message goes back before an earlier one.
         let asked: Vec<ThreadId> = asked.collect();
         let mut over = self.steered.clone();
-        over.retain(|Held { thread, .. }| {
+        over.retain(|Held { thread, kept, .. }| {
             let synced = self.threads.get(thread).map(|thread| thread.sync);
             let known = !matches!(synced, Some(Sync::Resuming | Sync::Broken));
-            known && !self.runs(thread) && !asked.contains(thread)
+            known && !kept && !self.runs(thread) && !asked.contains(thread)
         });
         for Held { thread, text, .. } in over.iter().filter(|held| held.gone) {
             self.unsteered(thread, text);
@@ -610,11 +627,11 @@ impl Wire {
     /// was not stopped with them waiting.
     pub(crate) fn release(&mut self, at: Millis, out: &mut Vec<Request>) {
         self.reclaim(at, out);
-        let later = &self.later;
-        self.stopped
-            .retain(|thread| later.iter().any(|l| &l.thread == thread));
+        let mut stopped = std::mem::take(&mut self.stopped);
+        stopped.retain(|thread| self.waits_unsent(thread));
+        self.stopped = stopped;
         let mut threads: Vec<ThreadId> = self.later.iter().map(|l| l.thread.clone()).collect();
-        threads.retain(|thread| !self.stopped.contains(thread) && self.joining(thread) == 0);
+        threads.retain(|thread| !self.stopped.contains(thread) && !self.lent(thread));
         threads.dedup();
         for thread in threads {
             let unsent = self.later.iter().filter(|l| l.thread == thread).count();

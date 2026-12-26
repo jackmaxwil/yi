@@ -197,7 +197,7 @@ fn taken(win: &mut Win, pane: PaneId, files: bool) {
 }
 
 /// A word that is pressed, as high as a line a finger can hit.
-pub(crate) fn press(tokens: &Tokens, key: String, words: &'static str) -> El {
+pub(crate) fn press(tokens: &Tokens, key: String, words: &str) -> El {
     row()
         .key(key)
         .role("button")

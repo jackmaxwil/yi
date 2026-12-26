@@ -92,7 +92,7 @@ pub async fn title_session(session: &AgentSession) -> Result<Option<String>, Str
     Ok(Some(title))
 }
 
-const TITLE_CAP: usize = 48;
+pub const TITLE_CAP: usize = 48;
 
 pub fn clean(text: &str) -> Option<String> {
     clean_within(text, TITLE_CAP)
