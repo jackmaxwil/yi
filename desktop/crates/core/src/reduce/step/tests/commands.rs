@@ -197,6 +197,22 @@ fn seen_clears_what_was_unseen_and_tells_the_server() -> Check {
     Ok(())
 }
 
+/// Dies with a recap that was paid for and kept as a quiet note, which the chat never draws.
+#[test]
+fn a_thread_opened_with_unseen_work_shows_its_recap_and_next_step() -> Check {
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let frames = sent(&run(&mut model, OPEN, address(Kind::Thread, LIVE)?, None))?;
+    let asked = frames.iter().find(|frame| frame["method"] == "_yi/recap");
+    let result = json!({"text": "Fixed the count.", "next": "Run it on Linux."});
+    let id = &asked.ok_or("no recap asked")?["id"];
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
+    let note = thread(&model, LIVE)?.notes.last().ok_or("no note")?;
+    assert_eq!(note.text, "Fixed the count.\nNext: Run it on Linux.");
+    assert!(note.asked, "a quiet note is never drawn in the chat");
+    Ok(())
+}
+
 #[test]
 fn cancel_steer_slash_and_rewind_name_their_thread() -> Check {
     let (mut model, _) = played(&head("lists.jsonl", 27)?)?;

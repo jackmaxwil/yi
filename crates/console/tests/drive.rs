@@ -1895,7 +1895,10 @@ fn background_session_recaps_when_returned_to() -> TestResult {
             Step::Expect("session/resume", resume_alpha),
             Step::Expect("_yi/seen", |frame| vec![ok(frame, json!({}))]),
             Step::Expect("_yi/recap", |frame| {
-                vec![ok(frame, json!({"text": "Finished the sidebar work."}))]
+                vec![ok(
+                    frame,
+                    json!({"text": "Finished the sidebar work.", "next": "Run it on Linux."}),
+                )]
             }),
         ],
         "wait-frame 5000 1 SA\n\
@@ -1911,6 +1914,7 @@ fn background_session_recaps_when_returned_to() -> TestResult {
          key up\n\
          key enter\n\
          wait-frame 5000 Finished the sidebar work.\n\
+         wait-frame 5000 Next: Run it on Linux.\n\
          quit\n",
         false,
         SidebarMode::Rail,

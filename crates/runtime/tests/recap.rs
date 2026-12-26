@@ -32,13 +32,12 @@ async fn recapped(
         ..CreateOptions::default()
     })?;
     let provider = Arc::new(ProviderStream::new(None));
-    provider.queue_faux(vec![
-        faux_assistant_message(
-            vec![faux_text("Edited the sidebar row and ran the tests.")],
-            StopReason::Stop,
-        ),
-        reply,
-    ]);
+    provider.queue_faux(vec![faux_assistant_message(
+        vec![faux_text("Edited the sidebar row and ran the tests.")],
+        StopReason::Stop,
+    )]);
+    // An instant reply would end the first ask before a second one could overlap it.
+    provider.queue_faux_timed(vec![(reply, std::time::Duration::from_millis(100))]);
     let session = AgentSession::new(config(), provider);
     session.attach_store(Arc::clone(&store))?;
     session.prompt("why is the sidebar wrong")?;
@@ -62,9 +61,35 @@ async fn a_finished_turn_gets_a_recap_of_the_work_since_the_last_message()
     .await?;
     let recap = yi_runtime::recap::recap_session(&session).await?;
     assert_eq!(
-        recap.as_deref(),
+        recap.map(|recap| recap.summary).as_deref(),
         Some("Fixed the sidebar count and ran the tests; they pass.")
     );
+    Ok(())
+}
+
+/// Two apps open on one session ask at once: one model reply is queued, so a second call fails.
+#[tokio::test]
+async fn one_stretch_of_work_is_recapped_once_and_new_work_again() -> Result<(), Box<dyn Error>> {
+    let reply = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+    let first = "Fixed the sidebar count.\nNext: Run it on Linux.";
+    let (session, _root) = recapped("yi-recap-once", reply(first)).await?;
+    let (one, two) = tokio::join!(
+        yi_runtime::recap::recap_session(&session),
+        yi_runtime::recap::recap_session(&session)
+    );
+    let one = one?.ok_or("no recap")?;
+    assert_eq!(one.next.as_deref(), Some("Run it on Linux."));
+    assert_eq!(two?, Some(one.clone()));
+
+    session
+        .provider()
+        .queue_faux(vec![reply("It runs on Linux."), reply("Linux works.")]);
+    session.prompt("run it on linux")?;
+    session.wait_idle().await;
+    let later = yi_runtime::recap::recap_session(&session).await?;
+    let later = later.ok_or("no second recap")?;
+    assert_eq!(later.summary, "Linux works.");
+    assert_ne!(later.through, one.through);
     Ok(())
 }
 

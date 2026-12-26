@@ -78,7 +78,7 @@ pub struct Workdir {
 pub struct Note {
     pub at: Millis,
     pub text: String,
-    /// The answer to a slash line the person sent: shown in the chat whatever its kind.
+    /// A slash line's answer or a recap: shown in the chat whatever its kind.
     pub asked: bool,
 }
 
@@ -300,7 +300,7 @@ impl Thread {
         });
     }
 
-    /// What Yi answered a slash line the person sent, or why it refused it.
+    /// What Yi answered a slash line or a return to the thread, or why it refused it.
     pub(crate) fn answer(&mut self, at: Millis, text: String) {
         let asked = true;
         self.keep_note(Note { at, text, asked });

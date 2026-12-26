@@ -67,6 +67,8 @@ pub type Shower = Arc<dyn Fn(&ShowAsk<'_>) -> Option<AcpShowResult> + Send + Syn
 pub(crate) struct FrontEnd {
     pub(crate) rewriter: std::sync::Mutex<Option<Arc<crate::rewrite::Rewriter>>>,
     pub(crate) suggester: std::sync::Mutex<Option<Arc<crate::suggest::Suggester>>>,
+    /// Held while a recap is written, so a second ask reads the saved one instead of buying it.
+    pub(crate) recapping: tokio::sync::Mutex<()>,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
     pub(crate) lent: std::sync::Mutex<Vec<String>>,
     pub(crate) trial: Arc<crate::lane::trial::Slot>,
