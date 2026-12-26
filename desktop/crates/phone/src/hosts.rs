@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rune::credentials::Credentials;
 use rune::{Cursor, El, Key, KeyEvent, TextEdit, Tx, Waker, col, el, row, text, text_input};
@@ -23,7 +24,7 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::kit::status;
 use yd_ui::theme::look::{BODY, META, READ_GREETING, READ_SMALL, TITLE, colour};
 use yd_ui::theme::scale::{HOVER_QUIET, PRESS, RADIUS_CARD, SOFT};
-use yd_ui::win::{Field, Hub, Win, dispatch};
+use yd_ui::win::{Field, Hub, Win, dispatch, hand_over};
 use yi_types::pairing::{NoiseKey, PairHello, PairLink, PairingCode};
 
 use crate::link::{self, KeySource, Keys, NoiseLink, Refusal};
@@ -48,6 +49,9 @@ pub const NAME_FIELD: Field = (None, "phone.hosts.name");
 const SEEN: &str = "seen.json";
 /// The smallest a finger hits reliably.
 const HIT: f32 = 44.0;
+/// How long a switch waits for the host to take the words typed last.
+/// How long the app holds still for the host to answer for the words typed last.
+pub(crate) const GRACE: Duration = Duration::from_secs(1);
 const HELP: &str = "On the host, run `yi daemon pair` and point the Camera at the square, or run \
                     `yi daemon pair code` and type the code it shows.";
 
@@ -183,6 +187,9 @@ pub struct State {
     pub met: Option<(Host, String)>,
     /// The host whose details are open, by name.
     pub detail: Option<String>,
+    /// The host pressed while words here were not kept yet, and the stamp of those words: pressed
+    /// again, they are given up.
+    leaving: Option<(String, u64)>,
     /// When each host's link last came up, in seconds of the Unix epoch, by key.
     pub seen: BTreeMap<String, u64>,
 }
@@ -277,9 +284,32 @@ pub(crate) fn say(win: &mut Win, why: String) {
 
 pub(crate) fn pick(win: &mut Win, name: &str) {
     let found = held(win).and_then(|state| state.hosts.iter().find(|host| host.name == name));
-    if let Some(host) = found.cloned() {
+    if let Some(host) = found
+        .cloned()
+        .filter(|_| !stays(win, name, &format!("Pick {name}")))
+    {
         join(win, &host);
     }
+}
+
+/// Whether the window stays on its host the first time `press` on `name` would leave it, and says
+/// why: a new hub would take along words the host has not kept.
+fn stays(win: &mut Win, name: &str, press: &str) -> bool {
+    let owed = hand_over(win, GRACE);
+    let asked = owed.as_ref().map(|(_, stamp)| (name.to_owned(), *stamp));
+    let again = held(win).is_some_and(|state| state.leaving == asked);
+    let owed = owed.filter(|_| !again);
+    edit(win, |state| state.leaving = asked.filter(|_| !again));
+    let Some((path, _)) = owed else {
+        return false;
+    };
+    let file = path.rsplit('/').next().unwrap_or(&path);
+    let from = joined(win).unwrap_or_else(|| "this host".to_owned());
+    refuse(
+        win,
+        format!("What you typed in {file} is not kept on {from} yet. {press} again to lose it."),
+    );
+    true
 }
 
 /// Opens `name`'s details, its name ready to edit.
@@ -369,6 +399,9 @@ fn ago(at: u64) -> String {
 /// Drops `name` from the list and its saved view; the host itself still holds this device's
 /// key until `yi daemon unpair` there.
 pub(crate) fn forget(win: &mut Win, name: &str) {
+    if joined(win).as_deref() == Some(name) && stays(win, name, "Unpair") {
+        return;
+    }
     let key = held(win).and_then(|state| state.hosts.iter().find(|host| host.name == name));
     if let Some(key) = key.map(|host| host.key) {
         push::forgot(win, &key);
@@ -528,7 +561,7 @@ fn keep(win: &mut Win, host: Host) {
         win.edits.remove(&CODE);
         // A host paired again is a new row: the token the old one was given is forgotten.
         push::forgot(win, &host.key);
-        join(win, &host);
+        pick(win, &host.name);
     }
 }
 

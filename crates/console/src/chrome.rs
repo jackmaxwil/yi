@@ -416,6 +416,11 @@ pub(crate) fn borders(app: &mut App, frame: &mut Frame<'_>, view: &ViewState, th
         };
         let span = Span::styled(text, style);
         let (end, _) = buffer.set_span(x, r.y, &span, max);
+        let left = right.saturating_sub(end).saturating_sub(1);
+        if !pane.aside.is_empty() && left > 2 {
+            let said = Span::styled(format!(" {} ", pane.aside), theme.muted_style());
+            buffer.set_span(end, r.y, &said, left);
+        }
         if let Some(hits) = app.hits.as_mut() {
             hits.titles
                 .push((pane.id, Rect::new(x, r.y, end.saturating_sub(x), 1)));

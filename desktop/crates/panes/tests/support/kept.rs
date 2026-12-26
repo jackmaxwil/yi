@@ -3,16 +3,24 @@
 
 use std::error::Error;
 
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
+use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
+use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::{Millis, PaneId, SettingKey};
-use yd_core::msg::{Msg, step};
+use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::DraftId;
+use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::row::Row;
 use yd_core::wire::event::{Down, WireEvent};
+use yd_core::wire::request::Request;
+use yd_panes::code_view::edit::SAVE;
 use yd_panes::settings::pane::act;
-use yd_ui::win::Win;
+use yd_ui::menu::command_box;
+use yd_ui::win::{Win, dispatch};
 
-use super::does::{App, Sent, ending, playing, says, settle, tap};
+use super::does::{App, Sent, ending, panel, playing, says, settle, tap};
 use super::gaps::{
     ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, late, press, rows_with, say,
     settings, told, write,
@@ -377,5 +385,87 @@ fn answered_elsewhere(app: &App, back: bool) -> Check {
     let held = ending(&runtime, ".composer.input")?.text;
     assert_eq!(held.as_deref(), Some("halb\nGröße behalten"));
     assert!(asked(&sent, "session/prompt").is_err(), "nothing was sent");
+    Ok(())
+}
+
+/// A file typed into and a card over the box each keep their own keys: Return and Escape in the
+/// file leave the secret's card and its value alone, and the card's are not the file's.
+pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Check {
+    const TEXT: &str = "fn limit() {}\n// 日本\n";
+    let (mut runtime, sent) = playing(app, &CHAT.replace("$PROJECT", "/repo"), usize::MAX)?;
+    say(&mut runtime, "/secret github.token")?;
+    write(&mut runtime, "größe-1");
+    let thread = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.keys().next().cloned();
+        thread.ok_or("no session")?
+    };
+    let id = DraftId {
+        thread,
+        path: "/repo/limit.rs".to_owned(),
+    };
+    let mut host = Host::on(&id, "limit.rs", TEXT);
+    // The server's side of the file, over the pause after a key.
+    let mut serve = |runtime: &mut Runtime<Win>| -> Check {
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            settle(runtime);
+            while let Ok(ask) = asked(&sent, "_yi/draft") {
+                let request = Request {
+                    id: None,
+                    line: ask.to_string(),
+                };
+                let asked = vec![Effect::Wire(request)];
+                host.answer(&mut runtime.state.hub.try_borrow_mut()?.model, asked);
+                settle(runtime);
+            }
+        }
+        Ok(())
+    };
+    let off = |runtime: &Runtime<Win>| -> Result<Option<&'static str>, Fault> {
+        let win = &runtime.state;
+        let hub = win.hub.try_borrow()?;
+        Ok(command_box::why(&hub, win.window, SAVE, &Target::App))
+    };
+    assert_eq!(off(&runtime)?, Some("Open a file first"));
+    let row = Row::new("file:limit.rs").text("path", "limit.rs");
+    let row = FeedEvent::Upsert(row.text("text", TEXT));
+    dispatch(&mut runtime.state, Msg::Feed(FILES, row));
+    let run = Run::new(OPEN_FILE).on(Target::Thing("yi://file/limit.rs".parse()?));
+    dispatch(&mut runtime.state, Msg::Command(Route::Model, run));
+    panel(&mut runtime, PaneKind::Code)?;
+    serve(&mut runtime)?;
+    assert_eq!(off(&runtime)?, None);
+    let line = |e: &ElementInfo| {
+        e.key
+            .clone()
+            .filter(|key| key.starts_with("code-") && key.ends_with(".L2"))
+    };
+    let line = runtime.elements().iter().find_map(line).ok_or("no line")?;
+    tap(&mut runtime, if app.touch { ".begin" } else { &line })?;
+    press(&mut runtime, Key::Enter);
+    write(&mut runtime, "x");
+    serve(&mut runtime)?;
+    let typed = |runtime: &Runtime<Win>| -> Result<String, Fault> {
+        let hub = runtime.state.hub.try_borrow()?;
+        Ok(hub
+            .model
+            .wire
+            .drafts
+            .get(&id)
+            .ok_or("no draft")?
+            .text
+            .clone())
+    };
+    let words = typed(&runtime)?;
+    assert_eq!(words.len(), TEXT.len() + 2, "Return and x: {words:?}");
+    press(&mut runtime, Key::Escape);
+    assert!(asked(&sent, "_yi/secret").is_err(), "the file's Return");
+    panel(&mut runtime, PaneKind::Chat)?;
+    tap(&mut runtime, ".composer.secret.input")?;
+    press(&mut runtime, Key::Enter);
+    let given = asked(&sent, "_yi/secret")?;
+    assert_eq!(given["params"]["value"], "größe-1");
+    assert_eq!(typed(&runtime)?, words, "the card's Return");
     Ok(())
 }

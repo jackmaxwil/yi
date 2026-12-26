@@ -22,6 +22,10 @@ impl App {
     }
 
     pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
+        if let RequestKind::Draft(id) = kind {
+            self.draft_answered(*id, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -61,6 +65,9 @@ impl App {
         }
         if let RequestKind::Recap(session, ask) = kind {
             return self.no_recap(session, *ask, &gone());
+        }
+        if let RequestKind::Draft(id) = kind {
+            return self.lose_draft(*id);
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

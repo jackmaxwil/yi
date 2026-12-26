@@ -278,7 +278,7 @@ pub const CHORDS: [Chord; 30] = [
     ),
     chord(
         "editor: save, find, undo, redo",
-        "",
+        "ctrl+s · ⌥/ / · ctrl+z · ctrl+r",
         "⌘S ⌘⇧L ⌘U ⌘⇧U",
         "",
         None,
@@ -353,6 +353,14 @@ pub const CHORDS: [Chord; 30] = [
         "",
         None,
     ),
+];
+
+/// The editor's own keys, with ⌘ and in a terminal that keeps ⌘ for itself.
+pub(crate) const EDITOR: [(&str, &str, &str); 4] = [
+    ("⌘S", "ctrl+s", "save"),
+    ("⌘⇧L", "⌥/ /", "find"),
+    ("⌘U", "ctrl+z", "undo"),
+    ("⌘⇧U", "ctrl+r", "redo"),
 ];
 
 /// One hint-row key and its drop rank: the row sheds the lowest rank first, whole,

@@ -607,7 +607,7 @@ pub(crate) mod tests {
         let names: BTreeSet<&str> = commands.iter().filter_map(|command| command.menu).collect();
         assert_eq!(
             names,
-            BTreeSet::from(["File", "Help", "Thread", "View", "Window", "Yi"])
+            BTreeSet::from(["Edit", "File", "Help", "Thread", "View", "Window", "Yi"])
         );
         Ok(())
     }

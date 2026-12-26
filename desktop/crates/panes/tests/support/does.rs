@@ -152,7 +152,7 @@ pub fn hold(app: &App, runtime: &mut Runtime<Win>, end: &str) -> Check {
 }
 
 /// Brings a panel to the front, as its row of the command box does.
-fn panel(runtime: &mut Runtime<Win>, kind: PaneKind) -> Check {
+pub fn panel(runtime: &mut Runtime<Win>, kind: PaneKind) -> Check {
     let command = picker::show(kind).ok_or("no command shows it")?;
     runtime.update(move |win, tx| {
         command_box::run(win, tx, Run::new(command));

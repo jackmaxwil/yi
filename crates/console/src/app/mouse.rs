@@ -197,10 +197,14 @@ impl App {
         }
         if let Some(pane) = self.state.panes.get_mut(&pane_id) {
             if let PaneContent::Editor(editor) = &mut pane.content {
-                editor.scroll_top = if delta >= 0 {
-                    editor.scroll_top.saturating_sub(delta.unsigned_abs())
+                let top = match &mut editor.draft.compare {
+                    Some(compare) => &mut compare.top,
+                    None => &mut editor.scroll_top,
+                };
+                *top = if delta >= 0 {
+                    top.saturating_sub(delta.unsigned_abs())
                 } else {
-                    editor.scroll_top.saturating_add(delta.unsigned_abs())
+                    top.saturating_add(delta.unsigned_abs())
                 };
                 self.dirty = true;
                 return;
@@ -216,11 +220,11 @@ impl App {
         let PaneContent::Editor(editor) = &self.state.panes.get(&pane_id)?.content else {
             return None;
         };
-        let row = usize::from(
-            y.checked_sub(inner.y)?
-                .checked_sub(crate::editor_view::TAB_ROWS)?,
-        )
-        .saturating_add(editor.scroll_top);
+        let under = y.checked_sub(editor.room.y)?;
+        if under >= editor.room.height || editor.draft.compare.is_some() {
+            return None;
+        }
+        let row = usize::from(under).saturating_add(editor.scroll_top);
         let col = usize::from(x.checked_sub(inner.x)?)
             .checked_sub(editor.gutter())?
             .saturating_add(editor.scroll_left);

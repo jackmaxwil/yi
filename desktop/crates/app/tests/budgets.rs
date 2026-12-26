@@ -247,6 +247,38 @@ fn opening_a_file_of_long_lines() -> Check {
     Ok(())
 }
 
+/// A key in a file of 10,000 lines and the frame that shows it, with the pane's whole work: the
+/// text told to the model and the changed lines found.
+#[test]
+fn typing_in_a_long_file() -> Check {
+    let mut rt = window("code/unsaved-long")?;
+    for _ in 0..30 {
+        rt.frame(FRAME);
+    }
+    rt.pointer_move(500.0, 300.0);
+    rt.pointer_down(500.0, 300.0);
+    rt.pointer_up(500.0, 300.0);
+    for _ in 0..30 {
+        rt.frame(FRAME);
+    }
+    let mut keys = Vec::new();
+    for _ in 0..40 {
+        let start = Instant::now();
+        rt.key(KeyEvent {
+            key: Key::Text("x".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(FRAME);
+        keys.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    let mut held = rt.state.edits.values().filter(|e| e.text.len() > 400_000);
+    let typed = "x".repeat(40);
+    assert!(held.clone().count() > 0 && held.all(|edit| edit.text.contains(&typed)));
+    keys.sort_by(f64::total_cmp);
+    report("code_typing_10k_lines_ms", keys[keys.len() * 95 / 100]);
+    Ok(())
+}
+
 #[test]
 fn colouring_the_most_a_view_colours_itself() -> Check {
     use yd_ui::code::colour::{Colours, INLINE_MAX};

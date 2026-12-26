@@ -326,3 +326,8 @@ fn a_refused_table_is_put_right_and_saved_on_a_mac() -> Check {
 fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_mac() -> Check {
     kept::an_answer_given_elsewhere_keeps_the_words_typed_here(&APP)
 }
+
+#[test]
+fn a_file_typed_into_and_an_open_card_keep_their_own_keys_on_a_mac() -> Check {
+    kept::a_file_typed_into_and_an_open_card_keep_their_own_keys(&APP)
+}

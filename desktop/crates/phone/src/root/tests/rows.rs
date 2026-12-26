@@ -454,3 +454,8 @@ fn settings_beside_a_chat_can_be_used_on_an_ipad() -> Check {
     }
     Ok(())
 }
+
+#[test]
+fn a_file_typed_into_and_an_open_card_keep_their_own_keys_on_a_phone() -> Check {
+    kept::a_file_typed_into_and_an_open_card_keep_their_own_keys(&APP)
+}

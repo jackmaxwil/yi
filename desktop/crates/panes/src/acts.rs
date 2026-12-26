@@ -41,6 +41,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || settings::pane::pane_word(win, tx, command, target)
         || thread_list::order::carry(win, command, target)
         || starts::carry(win, tx, command, show)
+        || code_view::edit::carry(win, tx, command, target)
         || agents::pane::carry(win, tx, command, target, show)
         || chat::pane::child::carry(win, tx, command, target)
         || chat::pane::moves::carry(win, tx, command, target)
@@ -188,6 +189,7 @@ fn whole(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str
     match command {
         HAND => design::pane::why(hub),
         findings::desc::ACCEPT_ALL => findings::pane::why_all(hub, window),
+        code_view::edit::SAVE | code_view::edit::FIND => code_view::edit::why(hub, window),
         _ => None,
     }
 }

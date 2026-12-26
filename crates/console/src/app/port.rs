@@ -225,6 +225,7 @@ pub struct Config {
 }
 
 pub enum Decoded {
+    Draft(yi_types::draft::AcpDraftChanged),
     Event {
         seq: EventSeq,
         child: Option<String>,
@@ -403,6 +404,11 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
             string(fields.get("text")).ok_or(Malformed)?,
         )),
         "_yi/worker_replaced" => Ok(Decoded::Replaced),
+        yi_types::draft::DRAFT_CHANGED => {
+            serde_json::from_value(Value::Object(fields.into_iter().collect()))
+                .map(Decoded::Draft)
+                .map_err(|_| Malformed)
+        }
         "_yi/subagent_update" => {
             serde_json::from_value::<ChildUpdate>(Value::Object(fields.into_iter().collect()))
                 .map(|child| Decoded::Child(Box::new(child)))
@@ -428,6 +434,7 @@ pub fn writes_transcript(update: &acp::SessionUpdate) -> bool {
                 | "_yi/plan_progress"
                 | "_yi/name"
                 | "_yi/worker_replaced"
+                | yi_types::draft::DRAFT_CHANGED
         ),
         _ => true,
     }

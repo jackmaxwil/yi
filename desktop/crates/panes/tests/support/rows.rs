@@ -513,8 +513,10 @@ pub const DEBUGGER: [&str; 8] = [
 
 /// The rows no scene can run, each with the test that runs it: one needs a second window, a file
 /// on disk or a session under way. A row that is off in every scene and not named here fails.
-const LIVE: [(&str, &str); 11] = [
+const LIVE: [(&str, &str); 13] = [
     ("window.cycle", "windows::hub::tests::apart"),
+    ("code.save", "code_view::edit::tests"),
+    ("code.find", "code_view::edit::tests"),
     ("design.hand", "design::pane::tests"),
     ("findings.accept-all", "findings::pane::tests"),
     ("finding.fix-now", "findings::pane::tests"),
