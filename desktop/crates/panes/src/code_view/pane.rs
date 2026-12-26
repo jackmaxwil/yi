@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Cx, El, Tx, col, row, spacer, text};
+use rune::{Cx, El, Key, KeyEvent, Tx, col, row, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
@@ -16,7 +16,6 @@ use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::Mark;
-use yd_core::reduce::drafts::Draft;
 use yd_core::row::{Row, Rows, Value};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
@@ -26,14 +25,14 @@ use yd_ui::code::marks::{Marks, Tint};
 use yd_ui::code::pointer::CodeEvent;
 use yd_ui::code::rows::{InView, Lines, line_of, thing};
 use yd_ui::code::view::{CodeView, Gutter};
+use yd_ui::grid_view::view::{focused, narrow};
 use yd_ui::kit::signs::Sign;
 use yd_ui::overlay::pick::Finder;
-use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
-use yd_ui::theme::look::{CODE_LINE, META, colour, white};
-use yd_ui::theme::scale::{HIT, touch};
+use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, TabAsk};
+use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, help, past, refs, settle};
+use super::{bars, edit, head, help, past, refs, settle};
 use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
 use crate::testing::signs;
@@ -322,6 +321,54 @@ pub(super) fn selected(hub: &Hub, pane: PaneId) -> Option<LineNo> {
     (Shown::of(hub, pane)?.id == *file).then(|| lines.first())
 }
 
+/// A letter typed while a file is read and no field has the keyboard, as one attached to an iPad
+/// sends it: typing begins there, in the lines in view. A window's key hook asks it last.
+pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // A space alone is a look at the thing pointed at, never the first letter of an edit.
+    let words = match &event.key {
+        Key::Text(words) if words != " " && !event.mods.cmd && !event.mods.ctrl => words,
+        _ => return false,
+    };
+    let read = win.hub.try_borrow().ok().and_then(|hub| {
+        let window = win.window;
+        let pane = match hub.model.grid.window(window) {
+            None => SCENE_PANE,
+            Some(_) => focused(&hub, window)?,
+        };
+        let one = narrow::of(&hub, window);
+        let hid = one.is_some_and(|one| one.screen != narrow::Screen::Pane)
+            || hub
+                .model
+                .grid
+                .kind(pane)
+                .is_some_and(|kind| kind != PaneKind::Code)
+            || yd_ui::shown::fresh(&hub, window)
+            || edit::covering(&hub, pane).is_some();
+        let here = tx.focused().is_none() || tx.focus_within(&bars::key_of(pane));
+        let seen = hub.panes.get::<InView>(Some(pane));
+        let path = shown_path(&hub.model, pane)?;
+        let seen = seen
+            .and_then(|seen| seen.0.as_ref())
+            .filter(|(of, ..)| of == path);
+        // The first line in view is often cut, and a caret on it would scroll the text to show it.
+        let first = seen.map(|(.., lines)| match lines.first().index() {
+            0 => lines.first(),
+            cut => LineNo::from_index(cut.saturating_add(1)).min(lines.last()),
+        });
+        let first = selected(&hub, pane).or(first);
+        // Words not saved have a caret of their own.
+        let first = first.filter(|_| edit::held(&hub, pane).is_none());
+        (here && !hid).then_some((pane, first.map(|line| (line, 0))))
+    });
+    let Some((pane, at)) = read else {
+        return false;
+    };
+    if edit::begin(win, pane, at, tx) {
+        edit::insert(win, pane, words, tx);
+    }
+    true
+}
+
 /// The file a surface was built for, kept by the handler that hears it.
 struct Open {
     pane: PaneId,
@@ -373,49 +420,6 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
     }
 }
 
-/// The path of the open file (record 4.3), its name in bright; at the right how safe its unsaved
-/// words are, and the server that reads it (record 6.4.2).
-fn breadcrumb(
-    tokens: &Tokens,
-    key: &str,
-    path: &str,
-    right: Vec<El>,
-    (editable, typed): (bool, bool),
-) -> El {
-    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let folders: String = folders
-        .split('/')
-        .filter(|folder| !folder.is_empty())
-        .flat_map(|folder| [folder, " / "])
-        .collect();
-    // A phone has no room for them beside how safe the words are.
-    let folders = || {
-        let folders = text(folders).font(CODE_LINE).color(colour(tokens.faint));
-        // They give way before the words on the right do.
-        folders.truncate().min_w(0.0).shrink_by(100.0)
-    };
-    row()
-        .key(format!("{key}.breadcrumb"))
-        .w_full()
-        // Room for Save before a word is typed, so the text never moves under the finger.
-        .min_h(HIT.of(tokens).max(20.0) + if editable { 6.0 } else { 0.0 })
-        .mb(2.0)
-        .px(tokens.gutter)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
-        .clip_rounded(0.0)
-        .children((!typed || !touch(tokens)).then(folders))
-        .child(text(name).font(CODE_LINE).color(colour(tokens.fg)))
-        .child(spacer())
-        .child(right_part(right))
-}
-
-/// The right of the path's row; words in it fill the room before the rest.
-fn right_part(right: Vec<El>) -> El {
-    let part = row().shrink().pl(12.0).gap(6.0).center_y();
-    part.children(right)
-}
-
 /// The open file on the code surface, with what the pane's state and the language server
 /// put on it: the references panel under its line, the quick-fix bar under its own.
 fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -> Option<El> {
@@ -462,7 +466,7 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
         ..needs
     })
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
-    .on_place(move |win, line, col, tx| edit::place(win, id, line, col, tx))
+    .on_place(move |win, line, col, tx| _ = edit::begin(win, id, Some((line, col)), tx))
     .on_visible(move |win, lines| {
         if let Ok(mut hub) = win.hub.try_borrow_mut()
             && let Some(seen) = hub.panes.get_mut::<InView>(Some(id))
@@ -513,18 +517,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Code);
     let shown = Shown::of(pane.hub, pane.pane);
     let file = shown.as_ref().map(|shown| shown.path);
-    let crumb = file.map(|file| {
-        let mut right = bars::standing_part(pane, &key);
-        let typed = !right.is_empty();
-        right.extend(past::opens(pane, &key));
-        let draft = edit::draft_of(pane.hub, pane.pane);
-        // Beside words that are not saved, how safe they are is worth more than the name.
-        let short = touch(tokens) && draft.is_some_and(Draft::dirty);
-        right.extend(marks::server(pane.hub, &key, file, short));
-        right.extend(help::view::note(pane, &key));
-        let editable = draft.is_some_and(Draft::writable);
-        breadcrumb(tokens, &key, file, right, (editable, typed))
-    });
+    let head = file.map(|file| head::view(pane, cx, &key, file));
     let wide = cx.layout_size(&format!("{key}.code")).map(|[wide, _]| wide);
     let whole = cx.layout_size(&key).map(|[wide, _]| wide);
     let files = pane.model().tables.get(FILES);
@@ -563,12 +556,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         });
     // After the body: it is what looks the matches up.
     let found = bars::find_bar(pane, &key);
-    let pane_col = col()
+    col()
         .key(key.clone())
         .w_full()
         .h_full()
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
-        .children(crumb)
+        .children(head.into_iter().flatten())
         .children(debugger::refusal(pane, &key))
         .children(bars::unmarked(pane, &key))
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
@@ -583,6 +576,5 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(debugger::look(pane.hub, pane.pane, &key))
         .children(asked)
         .children(marks::card(pane.hub, cx, &key))
-        .children(help::view::hanging(pane, cx, &key));
-    crate::files::pane::copy::under(pane, &key, pane_col)
+        .children(help::view::hanging(pane, cx, &key))
 }

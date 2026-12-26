@@ -195,7 +195,7 @@ fn a_completion_replaces_the_letters_still_being_composed() -> Check {
             host.find("diagnostics", "[]");
         })?;
         if touched {
-            desk.tap("code-0.begin")?;
+            desk.finger_line(1)?;
         }
         desk.press_at(200.0 / k, 300.0 / k)?;
         desk.typed("é.");
@@ -303,9 +303,9 @@ fn the_reading_cards_fix_can_be_reached_and_pressed() -> Check {
 
 /// Dies with a phone where a server that hangs cannot be started again from the file it is for.
 #[test]
-fn a_finger_restarts_the_server_beside_its_state() -> Check {
+fn a_server_that_failed_is_restarted_from_the_file() -> Check {
     let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
-    for (tokens, shows) in [(phone(theme.clone(), 1.0), true), (theme, false)] {
+    for tokens in [phone(theme.clone(), 1.0), theme] {
         let k = zoom(&tokens);
         let mut desk = Desk::sized((375.0 / k, 700.0 / k), |hub, host| {
             hub.model.tokens = tokens;
@@ -314,14 +314,12 @@ fn a_finger_restarts_the_server_beside_its_state() -> Check {
                 r#"{"text":"rust-analyzer","detail":"Rust","kind":"failed","docs":"é it ended"}"#;
             host.find("servers", &format!("[{server}]"));
         })?;
-        let key = "code-0.breadcrumb.restart";
-        assert_eq!(desk.rect(key).is_some(), shows);
-        if shows {
-            let [x, _, w, _] = desk.rect(key).ok_or("no button")?;
-            assert!(x + w <= 375.0 / k, "it is on the screen");
-            desk.tap(key)?;
-            assert_eq!(desk.asked("restart"), 1, "{:?}", desk.host.code_asks);
-        }
+        assert!(desk.says("rust-analyzer: ") && desk.says("é it ended"));
+        let key = "code-0.server.restart";
+        let [x, _, w, _] = desk.rect(key).ok_or("no button")?;
+        assert!(x + w <= 375.0 / k, "it is on the screen");
+        desk.tap(key)?;
+        assert_eq!(desk.asked("restart"), 1, "{:?}", desk.host.code_asks);
     }
     Ok(())
 }
@@ -375,7 +373,7 @@ fn what_changes_a_covered_file_is_refused_in_words() -> Check {
     };
     let mut desk = warned()?;
     desk.press_line(3)?;
-    desk.tap("code-0.timeline")?;
+    desk.history()?;
     for command in all {
         desk.runs(command)?;
         assert!(desk.says("Close the timeline first, then ask again."));

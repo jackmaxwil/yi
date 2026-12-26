@@ -272,6 +272,8 @@ fn carded(
     card(pane.tokens(), &format!("{key}.hover"), &shown)
         .on_hover_change(stays)
         .on_any_press(away)
+        // Its own words are not the line under it, where a tap begins typing.
+        .on_background_press(|_: &mut Win, _: &mut Tx| {})
 }
 
 /// The call being typed, its next part in bright.
@@ -301,13 +303,10 @@ fn called(tokens: &Tokens, key: &str, item: &Item) -> El {
 /// What help says of itself after a question found nothing, or while it lacks something.
 pub fn note(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let help = help_of(pane.hub, pane.pane)?;
-    // What is slow to start or has no answer says so here; a server that is not there says why
-    // beside its name.
-    let help =
-        Some(help).filter(|help| help.ready() || help.older() || help.state() == "starting")?;
+    // A question with no answer says so here; a server that starts says nothing.
+    let help = Some(help).filter(|help| help.state() == "ready" || help.older())?;
     let said = text(help.note()?).key(format!("{key}.help.note"));
-    let said = said.font(META).color(colour(pane.tokens().faint));
-    Some(said.truncate().min_w(0.0).shrink())
+    Some(said.font(META).color(colour(pane.tokens().faint)))
 }
 
 /// The bars of help above the text.

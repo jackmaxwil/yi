@@ -4,11 +4,10 @@
 use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
-use yd_core::ids::{CommandId, Millis};
+use yd_core::ids::CommandId;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
 use yd_core::reduce::langs::Help;
-use yd_core::reduce::state::Link;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::code::edit::{self, code_input};
@@ -20,7 +19,7 @@ use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{PRESS, RADIUS_CHIP, touch};
 use yd_ui::win::{Field, Win};
 
-use super::edit::{Editor, act, begin, covering, draft_of, editing, insert, typing, undo, with};
+use super::edit::{Editor, act, covering, draft_of, editing, insert, typing, undo, with};
 use super::find::{self, Find, MOST, query_of, swap_of};
 use super::help::{self, help_of};
 use super::settle;
@@ -60,90 +59,6 @@ const HELPS: [(&str, &str, &str, CommandId); 7] = [
         lsp::PROBLEMS,
     ),
 ];
-
-/// `2 s ago`, and by the minute once it is that old.
-fn ago(then: Millis, now: Millis) -> String {
-    match now.0.saturating_sub(then.0) / 1000 {
-        0 => "just now".to_owned(),
-        seconds @ 1..60 => format!("{seconds} s ago"),
-        seconds => format!("{} min ago", seconds / 60),
-    }
-}
-
-/// How the person's words stand, for the row over the file; nothing for a file at rest. `up` is
-/// whether the server is there to keep them.
-fn standing(now: Millis, draft: &Draft, up: bool, small: bool) -> Option<String> {
-    if !draft.dirty() {
-        return None;
-    }
-    if let Some(why) = &draft.refused {
-        return Some(format!("Not saved: {why}"));
-    }
-    Some(match draft.kept.filter(|_| draft.safe() && !small) {
-        Some(at) => format!("Unsaved · kept safe {}", ago(at, now)),
-        // A phone has no room for how long ago, and what was kept before this app looked has none.
-        None if draft.safe() => "Unsaved · kept safe".to_owned(),
-        None if up => "Unsaved".to_owned(),
-        None => "Unsaved · not kept, no connection".to_owned(),
-    })
-}
-
-/// The right of the row over the file: how safe the words are, Undo and Save. A touch screen
-/// begins with Edit.
-pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str) -> Vec<El> {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    let Some(draft) = draft_of(pane.hub, id) else {
-        return Vec::new();
-    };
-    if settle::shows(pane) {
-        return settle::standing_part(pane, key, draft);
-    }
-    let now = pane
-        .state::<Editor>()
-        .map_or(Millis(0), |editor| editor.now);
-    let mut part = Vec::new();
-    let ink = match draft.refused {
-        Some(_) => tokens.warn,
-        None => tokens.faint,
-    };
-    let up = matches!(pane.model().wire.link, Link::Up { .. });
-    part.extend(standing(now, draft, up, touch(tokens)).map(|said| {
-        text(said)
-            .key(format!("{key}.standing"))
-            .font(META)
-            .color(colour(ink))
-            .truncate()
-            .min_w(0.0)
-            .shrink()
-    }));
-    if draft.dirty() {
-        if !touch(tokens) {
-            part.push(
-                button(tokens, Button::Plain, "Undo", None)
-                    .key(format!("{key}.undo"))
-                    .preserve_focus_on_press(true)
-                    .on_press(move |win: &mut Win, tx: &mut Tx| undo(win, id, false, tx)),
-            );
-        }
-        let kind = match draft.clash() {
-            None => Button::Primary,
-            Some(_) => Button::Plain,
-        };
-        part.push(
-            button(tokens, kind, "Save", (!touch(tokens)).then_some("⌘S"))
-                .key(format!("{key}.save"))
-                .preserve_focus_on_press(true)
-                .on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx)),
-        );
-    } else if touch(tokens) && draft.writable() && !editing(pane) && !super::past::shows(pane) {
-        part.push(
-            button(tokens, Button::Plain, "Edit", None)
-                .key(format!("{key}.begin"))
-                .on_press(move |win: &mut Win, tx: &mut Tx| begin(win, id, None, tx)),
-        );
-    }
-    part
-}
 
 pub(super) fn bar(tokens: &Tokens, key: String) -> El {
     row()

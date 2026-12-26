@@ -1,6 +1,7 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
 use rune::{Cx, El};
+use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -12,9 +13,11 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::DebugAsk;
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
+use yd_panes::code_view::edit::scenes as code;
 use yd_ui::grid_view::carried::{Carried, Hands};
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::grid_view::view::{Grip, Grips};
+use yd_ui::menu::context;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::win::{Hub, Win};
 
@@ -233,6 +236,29 @@ pub const SCENES: &[Scene] = &[
         name: "shell/narrow-commit",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_commit,
+    },
+    Scene {
+        name: "shell/narrow-file",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| _ = phone_file(hub, |hub| code::on_phone(hub, false)),
+    },
+    Scene {
+        name: "shell/narrow-file-typed",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| {
+            phone_file(hub, |hub| code::on_phone(hub, true));
+            narrow::edit(hub, MAIN, |one| one.insets = Some((INSETS, KEYBOARD)));
+        },
+    },
+    Scene {
+        name: "shell/narrow-file-long",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| _ = phone_file(hub, code::long),
+    },
+    Scene {
+        name: "shell/narrow-file-menu",
+        stage: Stage::View(phone_menu),
+        setup: phone_file_menu,
     },
     Scene {
         name: "shell/narrow-switch",
@@ -472,6 +498,29 @@ fn phone_changes(hub: &mut Hub) {
     phone(hub);
     on(hub, PaneKind::Changes);
     yd_panes::changes::pane::scenes::uncommitted(hub);
+}
+
+/// A file fills the phone's window, posed by `pose`.
+fn phone_file(hub: &mut Hub, pose: fn(&mut Hub) -> ThreadId) -> Option<PaneId> {
+    phone(hub);
+    let thread = pose(hub);
+    yd_ui::shown::pick(hub, MAIN, thread);
+    on(hub, PaneKind::Code)
+}
+
+/// [`phone_file`] with the file's menu open under its icon.
+fn phone_file_menu(hub: &mut Hub) {
+    phone_file(hub, |hub| code::on_phone(hub, false));
+    let file = Address::new(Kind::File, "src/middleware/rate_limit.rs");
+    if let Ok(file) = file {
+        let thing = Thing::at(&hub.model, file);
+        context::open_in(hub, MAIN, [300.0, 118.0], thing);
+    }
+}
+
+fn phone_menu(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    let page = yd_panes::compact::view(win, hub, cx);
+    rune_kit::root(page, context::view(win, hub, cx))
 }
 
 /// [`phone_changes`] with its commit sheet up.

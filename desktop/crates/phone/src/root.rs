@@ -96,6 +96,7 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         return true;
     }
     yd_panes::starts::carry(win, tx, command, compact::show)
+        || yd_panes::files::pane::menu::carry(win, tx, command, target, compact::show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
         || yd_panes::code_view::past::carry(win, tx, command, target)
         || yd_panes::code_view::help::carry(win, tx, command, target)
@@ -300,7 +301,8 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// Keys nothing focused took: the shortcut map's command, so a hardware keyboard's ⌘ chords
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    lock::open(win) && command_box::keys(win, event, tx)
+    lock::open(win)
+        && (command_box::keys(win, event, tx) || yd_panes::code_view::pane::types(win, event, tx))
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells

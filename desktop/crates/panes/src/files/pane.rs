@@ -1,9 +1,9 @@
 //! Files pane: changed files first, then the full tree; search behind a button.
 
 mod body;
-pub mod copy;
 pub mod frame;
 mod marks;
+pub mod menu;
 pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
@@ -130,7 +130,7 @@ impl State {
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
-    copy::under(pane, &pane.key(PaneKind::Files), listed(pane, cx))
+    menu::named(pane, listed(pane, cx))
 }
 
 fn listed(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {

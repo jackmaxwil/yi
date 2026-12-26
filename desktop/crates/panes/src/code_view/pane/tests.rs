@@ -126,7 +126,7 @@ fn the_open_file_shows_with_its_tabs_its_path_and_its_facts() -> Check {
     );
     assert_eq!(
         words(&rt, "code-0.breadcrumb")?,
-        ["src / middleware / ", "rate_limit.rs"]
+        ["src/middleware/rate_limit.rs"]
     );
     assert_eq!(
         words(&rt, "code-0.L7")?,
@@ -217,10 +217,7 @@ fn pressing_a_tab_shows_that_file_and_asks_the_files_source_for_its_text() -> Ch
         [Effect::Source(FILES, SourceCmd::Read(UPLOAD.into()))],
         "one read is asked for"
     );
-    assert_eq!(
-        words(&rt, "code-0.breadcrumb")?,
-        ["src / routes / ", "upload.rs"]
-    );
+    assert_eq!(words(&rt, "code-0.breadcrumb")?, ["src/routes/upload.rs"]);
     assert!(
         element(&rt, "code-0.L1").is_err(),
         "no line shows until the file is read"
@@ -359,7 +356,7 @@ fn marks_and_a_panel_others_put_on_the_file_draw_on_its_lines() -> Check {
 }
 
 #[test]
-fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check {
+fn a_language_server_that_failed_says_why_under_the_path() -> Check {
     let (mut rt, _) = scene("code/mockup")?;
     let why = "error · exited with code 1: error: Unknown binary 'rust-analyzer' in official toolchain 'stable-aarch64-apple-darwin'.";
     let server = Row::new("server:rust-analyzer")
@@ -374,9 +371,7 @@ fn a_language_server_that_is_not_running_says_why_beside_the_path() -> Check {
         }
     });
     run(&mut rt, 0.2);
-    let crumb = words(&rt, "code-0.breadcrumb")?;
-    assert_eq!(crumb.last().map(String::as_str), Some(why), "{crumb:?}");
-    let dot = element(&rt, "code-0.breadcrumb.server")?;
-    assert_eq!(dot.help.as_deref(), Some(why), "the dot's tooltip");
+    let said = format!("rust-analyzer: {why}");
+    assert_eq!(words(&rt, "code-0.server")?, [said.as_str(), "Restart"]);
     Ok(())
 }

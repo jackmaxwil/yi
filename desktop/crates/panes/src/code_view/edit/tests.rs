@@ -4,30 +4,36 @@ use std::cell::RefCell;
 use std::error::Error;
 use std::rc::Rc;
 
-use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, col};
+use rune::{Cx, El, Env, Ime, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx, col};
+use yd_core::address::uri::Address;
+use yd_core::command::by_kind::TIMELINE;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
-use yd_core::msg::Effect;
+use yd_core::kind::Kind;
+use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{DebugAsk, stand_in as debugs};
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::past::stand_in::{self, answers};
 use yd_core::reduce::state::Link;
-use yd_core::row::Rows;
+use yd_core::row::{Row, Rows};
 use yd_ui::grid_view::view::alone;
+use yd_ui::menu::command_box;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
-use yd_ui::theme::scale::{phone, wide, zoom};
+use yd_ui::theme::scale::{code_line, phone, wide, zoom};
 use yd_ui::win::{Hub, Win};
 
 use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
+use super::super::pane::scenes::FILE;
 use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
 use crate::test_support::{press, tap};
 
 mod breakpoints;
+mod menu;
 mod past;
 mod settle;
 
@@ -39,7 +45,8 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
     };
-    alone(win, &hub, cx, PaneKind::Code)
+    let base = alone(win, &hub, cx, PaneKind::Code);
+    rune_kit::root(base, command_box::layer(win, &hub, cx))
 }
 
 /// A window on the file, the server that answers it, and the clock its poll reads.
@@ -163,6 +170,31 @@ impl Desk {
         self.press_at(x + w.min(600.0) - 5.0, y + h / 2.0)
     }
 
+    /// A finger taps at `x` along line `n`, moving no pointer there first.
+    pub fn finger_at(&mut self, n: u32, x: f32) -> Check {
+        let [_, y, _, h] = self.rect(&format!("code-0.L{n}")).ok_or("no line")?;
+        let (y, at) = (y + h / 2.0, self.rt.clock());
+        self.rt.touch(1, TouchPhase::Started, x, y, at);
+        self.rt.touch(1, TouchPhase::Ended, x, y, at + 0.05);
+        self.pass(100)
+    }
+
+    /// A finger taps past the end of line `n`.
+    pub fn finger_line(&mut self, n: u32) -> Check {
+        let [x, _, w, _] = self.rect("code-0.code").ok_or("no text")?;
+        self.finger_at(n, x + w - 5.0)
+    }
+
+    /// Opens the file's timeline, or closes it, as the row of its menu does.
+    pub fn history(&mut self) -> Check {
+        let file = Address::new(Kind::File, FILE)?;
+        let run = move |win: &mut Win, tx: &mut Tx| {
+            _ = super::past::carry(win, tx, TIMELINE, &Target::Thing(file));
+        };
+        self.rt.update(run);
+        self.pass(100)
+    }
+
     /// Another app of the person's makes the server's text `text`.
     fn other_types(&mut self, text: &str) -> Check {
         text.clone_into(&mut self.host.text);
@@ -190,7 +222,7 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     desk.pass(500)?;
     assert_eq!(desk.host.text, typed, "the server holds the words");
     assert_eq!(desk.host.disk, disk, "and the file does not");
-    assert!(desk.says("Unsaved · kept safe"));
+    assert!(desk.rect("code-0.save").is_some());
     press(&mut desk.rt, Key::Enter, false);
     desk.pass(500)?;
     assert_ne!(desk.host.text, typed);
@@ -202,7 +234,7 @@ fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     });
     desk.pass(500)?;
     assert_eq!(desk.host.disk, desk.text());
-    assert!(!desk.says("Unsaved"));
+    assert!(desk.rect("code-0.save").is_none());
     Ok(())
 }
 
@@ -347,7 +379,7 @@ fn undoing_a_change_of_many_lines_leaves_the_lines_between() -> Check {
 
         let mut desk = open()?;
         if small {
-            desk.tap("code-0.begin")?;
+            desk.finger_line(1)?;
         } else {
             desk.press_line(1)?;
         }
@@ -566,18 +598,34 @@ fn a_search_knows_words_case_and_other_scripts() {
     }
 }
 
-/// Dies with a finger that reads raising the keyboard, no way to begin, or a phone without the
-/// keys code needs.
+/// Dies with a tap that does not begin typing at the letter it is on, as one a finger's press
+/// told nothing of did, or with a phone without the keys code needs.
 #[test]
-fn a_touch_screen_begins_with_edit_and_has_its_own_keys() -> Check {
+fn a_tap_begins_typing_at_the_letter_under_the_finger() -> Check {
     let mut desk = Desk::open(|hub, _| {
         hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
     })?;
-    desk.press_line(3)?;
-    assert_eq!(desk.text(), "", "a touch reads");
     assert!(desk.rect("code-0.keys").is_none());
-    desk.tap("code-0.begin")?;
-    desk.press_at(300.0, 200.0)?;
+    let words = "// naïve 日本 café\nfn left() {}\n";
+    desk.yi_writes(words)?;
+    let read = Row::new(format!("file:{FILE}")).text("text", words);
+    let read = Msg::Feed(FILES, FeedEvent::Upsert(read));
+    step(&mut desk.rt.state.hub.try_borrow_mut()?.model, read);
+    desk.pass(100)?;
+    let before = "// naïve 日本 ca";
+    let [x, ..] = desk.rect("code-0.row.L1").ok_or("no line")?;
+    let face = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens);
+    let at = x + rune::text::advance(before, face) + 1.0;
+    desk.finger_at(1, at)?;
+    let edit = desk.rt.state.edits.get(&text_of(SCENE_PANE));
+    let edit = edit.ok_or("typing did not begin")?;
+    assert_eq!((edit.focus, edit.focused), (before.len(), true));
+    desk.typed("ñ");
+    assert!(
+        desk.text().starts_with("// naïve 日本 cañfé\n"),
+        "{}",
+        desk.text()
+    );
     assert!(desk.rect("code-0.keys").is_some());
     let before = desk.text().len();
     desk.tap("code-0.keys.open")?;
@@ -594,6 +642,72 @@ fn a_touch_screen_begins_with_edit_and_has_its_own_keys() -> Check {
     Ok(())
 }
 
+/// Dies with a finger that only reads on raising the keyboard.
+#[test]
+fn a_drag_over_the_text_scrolls_and_types_nothing() -> Check {
+    let mut desk = Desk::sized((402.0, 240.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    let line = |desk: &Desk| Some(desk.rect("code-0.L8")?[1]);
+    let was = line(&desk).ok_or("no line")?;
+    let at = desk.rt.clock();
+    for (nth, phase) in [
+        TouchPhase::Started,
+        TouchPhase::Moved,
+        TouchPhase::Moved,
+        TouchPhase::Ended,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let step = f32::from(u8::try_from(nth)?);
+        desk.rt.touch(
+            1,
+            phase,
+            200.0,
+            200.0 - 30.0 * step,
+            at + f64::from(step) * 0.05,
+        );
+        desk.pass(16)?;
+    }
+    desk.pass(500)?;
+    assert!(line(&desk).is_none_or(|now| now < was), "it scrolled");
+    assert!(desk.rt.state.edits.is_empty(), "and nothing is typed into");
+    Ok(())
+}
+
+/// Dies with a keyboard attached to an iPad that types nothing until a finger is put on the text,
+/// or whose first letter is lost or put where the person is not looking.
+#[test]
+fn a_letter_typed_over_a_file_begins_typing_in_the_lines_in_view() -> Check {
+    let mut desk = Desk::sized((402.0, 240.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    desk.rt.on_key = Some(super::super::pane::types);
+    desk.rt.wheel(200.0, 200.0, -100.0);
+    desk.pass(500)?;
+    let was = desk.rect("code-0.row.L8").ok_or("no line")?[1];
+    desk.typed("é");
+    desk.pass(200)?;
+    desk.typed("t");
+    desk.pass(200)?;
+    let at = desk.text().find("ét").ok_or_else(|| desk.text())?;
+    let line = desk
+        .text()
+        .get(..at)
+        .unwrap_or_default()
+        .matches('\n')
+        .count();
+    assert!((3..8).contains(&line), "typed in line {line}");
+    let row = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens).line_px();
+    let now = desk.rect("code-0.edit").ok_or("no text")?[1] + 7.0 * row;
+    assert!(
+        (now - was).abs() < 1.0,
+        "the text moved from {was} to {now}"
+    );
+    Ok(())
+}
+
 /// Dies with the words a person typed elsewhere hidden behind the file until they press Edit.
 #[test]
 fn words_kept_from_another_app_show_at_once() -> Check {
@@ -601,7 +715,7 @@ fn words_kept_from_another_app_show_at_once() -> Check {
     let disk = desk.host.disk.clone();
     desk.yi_writes(&disk)?;
     assert_eq!(desk.text(), "from the phone\n");
-    assert!(desk.says("Unsaved · kept safe"), "the server holds them");
+    assert!(desk.rect("code-0.save").is_some(), "to be saved from here");
     let editor = desk.rt.state.hub.try_borrow()?;
     let editor = editor
         .panes
@@ -625,7 +739,7 @@ fn the_text_stays_put_as_save_comes_and_goes() -> Check {
             }
         })?;
         match touched {
-            true => desk.tap("code-0.begin")?,
+            true => desk.finger_line(1)?,
             false => desk.press_line(3)?,
         }
         let top = |desk: &Desk| Some(desk.rect("code-0.code")?[1]);
@@ -684,7 +798,7 @@ fn every_answer_fits_a_phone() -> Check {
     assert!(k > 1.0);
     for (tokens, wide, k) in [(wide(theme, 1.0), 402.0, 1.0), (small, 375.0 / k, k)] {
         let mut desk = Desk::sized((wide, 700.0 / k), |hub, _| hub.model.tokens = tokens)?;
-        desk.tap("code-0.begin")?;
+        desk.finger_line(1)?;
         desk.typed("// mine");
         desk.pass(500)?;
         let theirs = desk.host.disk.replacen("u32 = 20;", "u32 = 25;", 1);
@@ -751,7 +865,7 @@ fn a_file_of_the_same_name_in_another_folder_is_another_file() -> Check {
     desk.typed(" // there");
     desk.pass(200)?;
     assert!(desk.host.text.contains("// there"), "{}", desk.host.text);
-    assert!(desk.says("Unsaved"));
+    assert!(desk.rect("code-0.save").is_some());
     Ok(())
 }
 
@@ -764,7 +878,7 @@ fn words_kept_for_a_file_that_is_gone_still_show() -> Check {
         hub.model.wire.drafts = Default::default();
     })?;
     desk.pass(100)?;
-    assert!(desk.says("Unsaved") && desk.text().contains("// from before"));
+    assert!(desk.rect("code-0.save").is_some() && desk.text().contains("// from before"));
     Ok(())
 }
 
@@ -801,7 +915,7 @@ fn words_typed_with_no_connection_say_they_are_not_kept() -> Check {
     let hub = desk.rt.state.hub.clone();
     hub.try_borrow_mut()?.model.wire.link = Link::Starting;
     desk.pass(100)?;
-    assert!(desk.says("Unsaved · not kept, no connection"));
+    assert!(desk.says("Not kept: no connection"));
     Ok(())
 }
 

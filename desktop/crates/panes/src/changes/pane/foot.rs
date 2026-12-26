@@ -49,7 +49,7 @@ pub fn act(win: &mut Win, pane: PaneId, act: CommitAct, tx: &mut Tx) {
 }
 
 /// The Changes panes in front in this window, the filling one alone where one fills it.
-fn panes(win: &Win) -> Vec<PaneId> {
+pub(super) fn panes(win: &Win) -> Vec<PaneId> {
     let Ok(hub) = win.hub.try_borrow() else {
         return Vec::new();
     };

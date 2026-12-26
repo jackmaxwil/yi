@@ -43,26 +43,12 @@ pub(super) fn about(runtime: &Runtime<Win>, path: &str) -> Result<Option<PaneId>
     Ok(hub.model.grid.panes.iter().find(is).map(|pane| pane.id))
 }
 
-/// The path a code pane's breadcrumb starts with, its folders and name run together. A
-/// narrow pane clips the name, so every word that starts inside the row counts.
+/// The path over a code pane, as it is said: a narrow pane draws less of it.
 fn crumb(runtime: &Runtime<Win>, pane: PaneId) -> Result<String, Box<dyn Error>> {
     let shown = runtime.elements();
-    let key = format!("code-{}.breadcrumb", pane.0);
-    let [x, y, w, h] = by_key(&shown, &key).ok_or(format!("no {key}"))?.rect;
-    // Incident: a longer chat scrolled its clipped words under this row, and they were read.
-    let starts = |e: &&ElementInfo| {
-        let ([ex, ey, ..], [.., seen_w, seen_h]) = (e.rect, e.visible);
-        let seen = seen_w > 0.0 && seen_h > 0.0;
-        e.text.is_some() && seen && ex >= x && ex < x + w && ey >= y && ey < y + h
-    };
-    let mut words: Vec<&ElementInfo> = shown.iter().filter(starts).collect();
-    words.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
-    let path: String = words
-        .iter()
-        .take(2)
-        .filter_map(|e| e.text.as_deref())
-        .collect();
-    Ok(path.replace(' ', ""))
+    let key = format!("code-{}.path", pane.0);
+    let path = by_key(&shown, &key).ok_or(format!("no {key}"))?;
+    Ok(path.label.clone().ok_or("not said")?)
 }
 
 fn frame(runtime: &Runtime<Win>, pane: PaneId) -> Result<[f32; 4], Box<dyn Error>> {

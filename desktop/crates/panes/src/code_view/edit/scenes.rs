@@ -1,8 +1,11 @@
 //! The file being typed into: unsaved, changed on disk under the words, and both texts shown.
 //! A stand-in for the server answers what the app really asks, so the state is the reducer's.
 
+use yd_core::address::uri::Address;
+use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::feed::{FILES, FeedEvent, LSP};
 use yd_core::ids::{Millis, ThreadId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::{self, AcpTestsChanged, Test, TestFile, TestState, TestsAct};
@@ -13,13 +16,12 @@ use yd_core::reduce::langs::LangMsg;
 use yd_core::reduce::past::{PastAct, stand_in as past};
 use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::replay::play;
-use yd_ui::pane::{SCENE_PANE, Scene, Stage};
+use yd_ui::pane::{Scene, Stage};
 use yd_ui::theme::scale::phone;
 use yd_ui::win::Hub;
 
-use super::super::help::scenes::wrong;
+use super::super::help::scenes::{shown as served, wrong};
 use super::super::pane::scenes::{FILE, file};
-use super::Editor;
 use crate::debugger::pane::scenes::{marked, marks};
 
 pub(in crate::code_view) const SCENES: &[Scene; 15] = &[
@@ -130,16 +132,38 @@ pub(crate) fn listed(hub: &mut Hub) {
     let _ = play(&mut hub.model, &listed.join("\n"));
 }
 
+/// A path of 62 letters: longer than one line of any phone.
+pub const LONG: &str = "crates/panes/src/code_view/help/tests/über_the_long_way/mod.rs";
+
+/// The mockup's file for a whole phone's screen, read or typed into, the thread it is of.
+pub fn on_phone(hub: &mut Hub, typed: bool) -> ThreadId {
+    match typed {
+        true => unsaved(hub),
+        false => served(hub, "[]"),
+    };
+    ThreadId::new(THREAD)
+}
+
+/// [`on_phone`]'s text under [`LONG`], in a folder no server keeps drafts of.
+pub fn long(hub: &mut Hub) -> ThreadId {
+    let thread = on_phone(hub, false);
+    let text = super::read(hub, FILE).and_then(|row| row.words("text"));
+    let row = Row::new(format!("file:{LONG}")).text("path", LONG);
+    let row = row.text("text", text.unwrap_or_default());
+    step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(row)));
+    if let Ok(file) = Address::new(Kind::File, LONG) {
+        let run = Run::new(OPEN_FILE).on(Target::Thing(file));
+        step(&mut hub.model, Msg::Command(Route::Model, run));
+    }
+    thread
+}
+
 /// Two lines changed and not saved.
 fn unsaved(hub: &mut Hub) -> Host {
     let mut host = opened(hub, "");
     let typed = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 30");
     let typed = typed.replace("Twenty uploads", "Thirty uploads");
     told(hub, &mut host, DraftAct::Type(typed));
-    let now = Millis(hub.model.now.0.saturating_add(4_000));
-    if let Some(editor) = hub.panes.get_mut::<Editor>(Some(SCENE_PANE)) {
-        editor.now = now;
-    }
     host
 }
 

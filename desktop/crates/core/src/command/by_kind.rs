@@ -37,6 +37,7 @@ pub enum Icon {
     Out,
     X,
     Pin,
+    Clock,
 }
 
 /// What an item shows at its right.
@@ -49,7 +50,8 @@ pub enum Hint {
     Said(&'static str),
     /// The turn of the shown thread that wrote the thing.
     Turn,
-    /// A tick while the item's word on its pane opening by itself is the one in force.
+    /// A tick while what the item says is so: its word on its pane is the one in force, or the
+    /// view it opens shows, and picking it again shuts it.
     Chosen,
 }
 
@@ -86,7 +88,8 @@ ids! {
     COPY_ADDRESS "thing.copy-address", COPY_SELECTION "selection.copy", PASTE "selection.paste",
     REFERENCES "lines.references", WHICH_TURN "lines.which-turn", PUT_BACK "lines.put-back",
     BREAK_HERE "lines.break", REVEAL "file.reveal", FILE_CHANGES "file.changes",
-    FILE_THREADS "file.threads", TIMELINE "file.timeline", THREAD_FORK "thread.fork-end", THREAD_PAUSE "thread.pause",
+    FIND "code.find", PROJECT_FOLDER "file.project-folder", COPY_PATH "file.copy-path",
+    TIMELINE "file.timeline", THREAD_FORK "thread.fork-end", THREAD_PAUSE "thread.pause",
     THREAD_TRACE "thread.trace", AGENT_PAUSE "agent.pause", AGENT_TRACE "agent.trace",
     AGENT_BUDGET "agent.budget", LOG_AROUND "log-line.around", LOG_TURN "log-line.turn",
     LOG_SOURCE "log-line.source", FINDING_ASSIGN "finding.assign",
@@ -225,6 +228,31 @@ pub const ENDS: &[&[Item]] = &[
     ],
 ];
 
+/// Every row of a file's menu, a rule between the groups. They are the whole menu: what the
+/// others open and end with would make it twice as long as a phone shows.
+const FILE: &[&[Item]] = &[
+    &[
+        plain(ATTACH, "Attach to chat", Icon::Plus),
+        item(FIND, "Find", Icon::Search, Hint::Key),
+        item(TIMELINE, "History", Icon::Clock, Hint::Chosen),
+        plain(FILE_CHANGES, "Changes", Icon::Diff),
+        plain(lsp::OUTLINE, "Outline", Icon::Panel),
+        plain(lsp::PROBLEMS, "Problems", Icon::Shield),
+        plain(lsp::SYMBOLS, "Go to symbol", Icon::Target),
+    ],
+    &[
+        item(PROJECT_FOLDER, "Project folder", Icon::Folder, Hint::Chosen),
+        plain(lsp::RESTART, "Restart", Icon::Reload),
+    ],
+    &[plain(COPY_PATH, "Copy path", Icon::File)],
+];
+
+/// The groups of the menu of a kind that has one whole of its own, without [`ASKS`], [`TOP`]
+/// and [`ENDS`].
+pub fn whole(kind: Kind) -> Option<&'static [&'static [Item]]> {
+    (kind == Kind::File).then_some(FILE)
+}
+
 /// The line under the items.
 pub const FOOTER: &str = "Same menu on anything. Hold ⌥ for the system menu.";
 
@@ -254,16 +282,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
                     ),
                     plain(PUT_BACK, "Put these lines back as they were", Icon::Reload),
                     plain(BREAK_HERE, "Stop here in the debugger", Icon::Target),
-                ]
-            }
-        }
-        Kind::File => {
-            const {
-                &[
-                    plain(TIMELINE, "Timeline", Icon::Branch),
-                    plain(REVEAL, "Show in the file tree", Icon::Folder),
-                    plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff),
-                    plain(FILE_THREADS, "Every thread that touched it", Icon::Branch),
                 ]
             }
         }
@@ -438,7 +456,9 @@ pub fn items(kind: Kind) -> &'static [Item] {
             }
         }
         Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
-        Kind::Comment
+        // A file's menu is [`whole`].
+        Kind::File
+        | Kind::Comment
         | Kind::Step
         | Kind::Turn
         | Kind::Card
@@ -504,10 +524,11 @@ pub const COMMANDS: &[Command] = &[
     aimed(WHICH_TURN, "Which Turn Wrote This", &[Kind::Lines]),
     aimed(PUT_BACK, "Put These Lines Back", &[Kind::Lines]),
     aimed(BREAK_HERE, "Stop Here in the Debugger", &[Kind::Lines]),
-    aimed(TIMELINE, "Timeline", &[Kind::File]),
+    aimed(TIMELINE, "File History", &[Kind::File]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
     aimed(FILE_CHANGES, "What This Thread Changed", &[Kind::File]),
-    aimed(FILE_THREADS, "Every Thread That Touched It", &[Kind::File]),
+    aimed(PROJECT_FOLDER, "Project Folder", &[Kind::File]),
+    aimed(COPY_PATH, "Copy Path", &[Kind::File]),
     aimed(THREAD_FORK, "Fork Thread", &[Kind::Thread]),
     aimed(THREAD_PAUSE, "Pause Thread", &[Kind::Thread]),
     aimed(THREAD_TRACE, "Show Thread Trace", &[Kind::Thread]),
@@ -640,8 +661,13 @@ mod tests {
         let table = Commands::new(declared());
         let fixed = TOP.iter().chain(ENDS.iter().copied().flatten());
         let middle = Kind::ALL.iter().flat_map(|kind| items(*kind));
+        // Find, and what language help and a wire command do, are declared by the Code panel.
+        let own = [FIND, lsp::OUTLINE, lsp::PROBLEMS, lsp::SYMBOLS];
+        let files = FILE.iter().copied().flatten();
+        let files = files.filter(|item| !own.contains(&item.command));
         let missing: Vec<&str> = fixed
             .chain(middle)
+            .chain(files)
             .filter(|item| table.find(item.command).is_none())
             .map(|item| item.label)
             .collect();

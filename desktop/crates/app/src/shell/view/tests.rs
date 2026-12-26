@@ -45,6 +45,7 @@ mod paste;
 mod pasted_image;
 mod peek;
 mod phone;
+mod phone_file;
 mod pinned;
 mod places;
 mod plus;

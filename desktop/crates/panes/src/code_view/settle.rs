@@ -12,7 +12,7 @@ use yd_ui::code::doc::LineNo;
 use yd_ui::code::edit;
 use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::look::colour;
 use yd_ui::theme::scale::touch;
 use yd_ui::win::{Hub, Win};
 
@@ -22,6 +22,7 @@ pub(super) use draw::view;
 
 use super::bars::{bar, key_of};
 use super::edit::{act, begin, draft_of, id_of, with};
+use super::head;
 use crate::chat::composer;
 
 /// What a pane keeps of its clashes beside what the wire does.
@@ -144,17 +145,17 @@ pub(super) fn over(hub: &Hub, pane: PaneId) -> bool {
     !writing && draft.is_some_and(|draft| draft.settling().is_some())
 }
 
-/// The right of the row over the clashes: how many are settled, Ask Yi and Save.
-pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str, draft: &Draft) -> Vec<El> {
+/// Of the row over the clashes: how many are settled, then Ask Yi and Save.
+pub(super) fn standing_part(
+    pane: &PaneCx<'_>,
+    key: &str,
+    draft: &Draft,
+) -> (Option<String>, Vec<El>) {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let Some(screen) = draft.settling().and_then(|c| c.screen.as_ref()) else {
-        return Vec::new();
+        return (None, Vec::new());
     };
-    let said = text(screen.standing())
-        .key(format!("{key}.standing"))
-        .font(META)
-        .color(colour(tokens.faint));
-    let mut part = vec![said];
+    let mut part = Vec::new();
     // Under an open timeline neither would be seen to do a thing.
     if !touch(tokens) && !super::past::shows(pane) {
         part.push(
@@ -169,19 +170,13 @@ pub(super) fn standing_part(pane: &PaneCx<'_>, key: &str, draft: &Draft) -> Vec<
     if draft.merging().is_none() {
         part.push(save(tokens, key, id, screen.left() == 0));
     }
-    part
+    (Some(screen.standing()), part)
 }
 
 fn save(tokens: &Tokens, key: &str, id: PaneId, ready: bool) -> El {
-    let kind = if ready {
-        Button::Primary
-    } else {
-        Button::Plain
-    };
-    let save = button(tokens, kind, "Save", (!touch(tokens)).then_some("⌘S"));
-    let save = save.key(format!("{key}.save"));
+    let save = head::save(tokens, key, ready);
     match ready {
-        true => save.on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx)),
+        true => head::saves(save, id),
         false => save.opacity(0.4).cursor(Cursor::Default),
     }
 }

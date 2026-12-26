@@ -271,7 +271,8 @@ pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         && (yd_panes::notifications::view::key(win, event) || yd_ui::shown::leave(win));
     // ⌘+ is ⌘= with Shift on most layouts: the map holds ⌘=, and both zoom in.
     let plus = event.mods.cmd && matches!(&event.key, Key::Text(typed) if typed == "+");
-    leaves || (plus && zoom_to(win, ZOOM_IN)) || command_box::keys(win, event, tx)
+    let ours = leaves || (plus && zoom_to(win, ZOOM_IN)) || command_box::keys(win, event, tx);
+    ours || yd_panes::code_view::pane::types(win, event, tx)
 }
 
 /// The window as `spikes/glass` proved it: titled, see-through, its content under the title

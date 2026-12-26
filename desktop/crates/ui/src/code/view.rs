@@ -710,14 +710,9 @@ impl CodeView {
         }
     }
 
-    /// A press where the pointer was last seen on `line`.
+    /// A press on `line`, where it landed: a finger moves no pointer there first.
     fn press(&self, win: &mut Win, line: LineNo, tx: &mut Tx) {
-        let seen = win
-            .hub
-            .try_borrow()
-            .ok()
-            .and_then(|hub| state::pointer(&hub, &self.key))
-            .filter(|pointer| pointer.line == line);
+        let seen = tx.press_point().map(|at| self.pointer(line, at.x));
         let event = match seen {
             Some(Pointer { gutter: true, .. }) => Some(CodeEvent::GutterPress(line)),
             Some(Pointer { token, .. }) if tx.mods().cmd => token.map(CodeEvent::CommandPress),
@@ -727,7 +722,9 @@ impl CodeView {
         if let Some(event) = event {
             (self.hear)(win, event, tx);
         }
-        let plain = |at: &Pointer| !at.gutter && !at.token.is_some_and(|token| token.follows);
+        // A finger has no Command key to say that it follows a name, so it types there.
+        let follows = |at: &Pointer| !self.small && at.token.is_some_and(|token| token.follows);
+        let plain = |at: &Pointer| !at.gutter && !follows(at);
         if let (Some(at), Some(place)) = (seen.filter(plain), &self.place)
             && !tx.mods().cmd
         {

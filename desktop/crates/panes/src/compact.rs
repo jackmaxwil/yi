@@ -31,6 +31,8 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{changes, has, thread_list};
 
+mod top;
+
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 static ALL: Icon = line_icon!(
     "all",
@@ -343,126 +345,6 @@ fn foot(look: &Look<'_>, under: f32, typing: bool) -> El {
         return el().w_full().h(under);
     }
     bar(look, under)
-}
-
-/// What the top row calls the screen: the session, the child agent whose chat is drawn, or a
-/// panel about the Mac or the app.
-fn title(look: &Look<'_>) -> String {
-    if let Some(kind) = look.drawn().filter(|kind| kind.wide()) {
-        return kind.title().to_owned();
-    }
-    let own = look.thread.map(|thread| look.hub.model.wire.name(thread));
-    let child = look
-        .pane
-        .filter(|_| look.child() && look.kept.screen == Screen::Pane);
-    let named = child.and_then(|(pane, kind)| {
-        let context = PaneCx {
-            hub: look.hub,
-            pane,
-            focused: false,
-            edits: None,
-        };
-        tabs_of(&context, kind)
-            .active()
-            .map(|tab| tab.title.clone())
-    });
-    named.or(own).unwrap_or_else(|| "Yi".to_owned())
-}
-
-/// The session's state in a word, for the right of the top row. Idle says nothing.
-fn state(dot: Dot) -> &'static str {
-    match dot {
-        Dot::Need | Dot::Ask => "Waits on you",
-        Dot::Work | Dot::Run => "Working",
-        Dot::Fail => "Failed",
-        Dot::Done => "Done",
-        Dot::Pause | Dot::Stop => "Stopped",
-        Dot::Idle => "",
-    }
-}
-
-/// The top row: back to the screen's parent where it has one ([`parent`]), what is shown, and
-/// the session's state.
-fn top(look: &Look<'_>) -> El {
-    let tokens = look.tokens;
-    let up = parent(look.hub, look.window);
-    let does = match up {
-        Some(Up::List) => "All sessions",
-        Some(Up::All) => "Back to All",
-        Some(Up::Chat) => "Back to the chat",
-        Some(Up::Group) | None => "All settings",
-    };
-    let back = up.map(|_| {
-        row()
-            .key(format!("{KEY}.back"))
-            .role("button")
-            .label(does)
-            .size(tokens.row, tokens.row)
-            .center()
-            .cursor(Cursor::Pointer)
-            .press(colour(PRESS.of(tokens)))
-            .child(glyph(&BACK, 14.0, tokens.dim))
-            .on_press(self::back)
-    });
-    let dot = look.dot();
-    let said = state(dot);
-    let ink = if matches!(dot, Dot::Need | Dot::Ask) {
-        tokens.need
-    } else {
-        tokens.dim
-    };
-    let standing = row()
-        .key(format!("{KEY}.state"))
-        .gap(5.0)
-        .center_y()
-        .child(thread_dot(tokens, dot, 6.0, false))
-        .children((!said.is_empty()).then(|| text(said).font(META).color(colour(ink))));
-    // A top level has no back: its name starts where the list's heading does.
-    let lead = if back.is_none() {
-        tokens.gutter + 4.0
-    } else {
-        0.0
-    };
-    let top = row()
-        .key(format!("{KEY}.top"))
-        .w_full()
-        .h(tokens.row)
-        .pl(lead)
-        .pr(tokens.gutter + 4.0)
-        .gap(2.0)
-        .center_y()
-        .children(back)
-        .child(named_row(look))
-        .child(standing);
-    match look.edged() {
-        true => top.border_sides([0.0, 0.0, 1.0, 0.0], colour(LINE_BAR.of(tokens))),
-        false => top,
-    }
-}
-
-/// The top row's name; where it names the session, the way to switch to another.
-fn named_row(look: &Look<'_>) -> El {
-    let tokens = look.tokens;
-    let title = title(look);
-    let words = text(title.clone())
-        .key(format!("{KEY}.title"))
-        .font(TITLE)
-        .color(colour(tokens.fg))
-        .truncate()
-        .shrink()
-        .min_w(0.0);
-    let held = row().grow(1.0).min_w(0.0).h(tokens.row).gap(4.0).center_y();
-    let held = held.child(words);
-    if !look.sessioned() {
-        return held;
-    }
-    let open = look.kept.switching;
-    held.key(format!("{KEY}.session"))
-        .role("button")
-        .label(format!("{title}, switch session"))
-        .cursor(Cursor::Pointer)
-        .child(glyph(&DOWN, 12.0, tokens.dim))
-        .on_press(move |win: &mut Win| narrow::change(win, |one| one.switching = !open))
 }
 
 /// The sessions worked in last, under the top row: a press shows one in place, and the panel
@@ -894,7 +776,7 @@ pub fn shell(
             swipe(win, drag, tx, &right, at, false);
         },
     )
-    .child(top(&look).children(host))
+    .child(top::view(&look, cx, host))
     .children(switcher(&look))
     .children(note)
     .child(col().w_full().grow(1.0).min_h(0.0).child(body))

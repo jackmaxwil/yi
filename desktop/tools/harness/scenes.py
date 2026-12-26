@@ -24,6 +24,7 @@ PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-
 # The iPhone 17 Pro the owner read real sessions on.
 PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
 PRO += ["narrow-changes", "narrow-commit", "narrow-bring", "narrow-work-trail", "narrow-work-trail-thinking"]
+PRO += [f"narrow-file{more}" for more in ("", "-typed", "-long", "-menu")]
 PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 SIZES |= {f"shell/{name}": "402x874" for name in PRO}

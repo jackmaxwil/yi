@@ -143,6 +143,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         || (command == PICK && pick::run(win, tx, command, target))
         || yd_panes::settings::pane::pane_word(win, tx, command, target)
         || yd_panes::starts::carry(win, tx, command, show)
+        || yd_panes::files::pane::menu::carry(win, tx, command, target, show)
         || yd_panes::code_view::edit::carry(win, tx, command, target)
         || yd_panes::code_view::past::carry(win, tx, command, target)
         || yd_panes::code_view::help::carry(win, tx, command, target)

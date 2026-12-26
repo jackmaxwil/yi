@@ -15,7 +15,7 @@ use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
     self, ASK, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, HELP, Hint, Icon as Named, Item, PASTE,
-    SELECTION, TOP, items, turn_of,
+    SELECTION, TOP, items, turn_of, whole,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -34,13 +34,14 @@ use crate::kit::chip::{Chip, chip};
 use crate::kit::icons::{SEARCH, glyph};
 use crate::line_icon;
 use crate::menu::command_box::{self, Ran, borrow, table};
+use crate::menu::file;
 use crate::overlay::{boxes, pick};
 use crate::pane::{Scene, Stage};
 use crate::shown;
 use crate::term::view as term;
 use crate::theme::look::{BODY, CODE, LABEL, META, colour};
 use crate::theme::scale::{
-    HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU,
+    HIT, HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU, touch,
 };
 use crate::win::{Hub, Win, dispatch};
 
@@ -62,6 +63,11 @@ const EDGE: f32 = 4.0;
 const ITEM: f32 = 22.0;
 /// The menu paints over every pane and the grid's own menus.
 const OVER_ALL: i16 = 8;
+
+/// How tall a row is: a finger's height where a finger presses it.
+fn item_high(tokens: &Tokens) -> f32 {
+    HIT.of(tokens).max(ITEM)
+}
 
 /// One window's open menu: where it was opened and what it is about.
 #[derive(Debug, Clone, PartialEq)]
@@ -177,6 +183,10 @@ pub fn heading(thing: &Thing) -> String {
                 format!("{name} lines {first}–{last}")
             }
         }
+        (Kind::File, _) => {
+            let name = address.id().rsplit('/').next();
+            name.unwrap_or(address.id()).to_owned()
+        }
         _ => thing.label.clone(),
     }
 }
@@ -195,7 +205,7 @@ fn pinned(hub: &Hub, thing: &Thing) -> bool {
 /// The words at an item's right: its key, its own words, or the turn that wrote the thing.
 fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
     // A finger's theme has no keys to press: a phone shows no chord, only a submenu's `›`.
-    let touch = crate::theme::scale::touch(&hub.model.tokens);
+    let touch = touch(&hub.model.tokens);
     match item.hint {
         Hint::None => None,
         Hint::Said(words) if touch && words != "›" => None,
@@ -204,13 +214,19 @@ fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
         Hint::Key => table(hub).find(item.command)?.key.map(keycap),
         Hint::Chosen => {
             let grid = &hub.model.grid;
-            let pane = by_kind::pane_named(&thing.address)?;
-            let said = || {
-                let (_, kind, word) = by_kind::word(grid, item.command, &thing.address)?;
-                Some(hub.model.settings.opens().get(&kind) == Some(&word))
+            let of_pane = || {
+                let pane = by_kind::pane_named(&thing.address)?;
+                let said = || {
+                    let (_, kind, word) = by_kind::word(grid, item.command, &thing.address)?;
+                    Some(hub.model.settings.opens().get(&kind) == Some(&word))
+                };
+                by_kind::keeps(grid, item.command, pane).or_else(said)
             };
-            let chosen = by_kind::keeps(grid, item.command, pane).or_else(said)?;
-            chosen.then(|| "✓".to_owned())
+            let chosen = match thing.kind() {
+                Kind::File => file::chosen(hub, win.window, item.command, &thing.address),
+                _ => of_pane(),
+            };
+            chosen?.then(|| "✓".to_owned())
         }
         Hint::Turn => {
             let thread = shown::thread(hub, win.window)?;
@@ -287,20 +303,41 @@ fn edits(hub: &Hub, open: &Open) -> Vec<&'static Item> {
     SELECTION.iter().filter(offered).collect()
 }
 
-/// The kind's own rows the menu offers for the thing it is open on.
-fn middle(hub: &Hub, open: &Open) -> Vec<&'static Item> {
+/// The rows the menu offers for the thing it is open on, a rule between the groups.
+fn groups(win: &Win, hub: &Hub, open: &Open) -> Vec<Vec<&'static Item>> {
     let address = &open.thing.address;
-    let offered = |item: &&Item| aimed::offered(hub, item.command, address);
-    let help = open.thing.kind() == Kind::Lines && hub.model.wire.langs.helps(address.id());
+    let kind = open.thing.kind();
+    let offered = |item: &&Item| match whole(kind) {
+        Some(_) => file::offered(hub, win.window, item.command, address),
+        None => aimed::offered(hub, item.command, address),
+    };
+    let help = kind == Kind::Lines && hub.model.wire.langs.helps(address.id());
     let help = HELP.iter().filter(|_| help);
-    let own = items(open.thing.kind()).iter().chain(help);
-    own.filter(offered).collect()
+    let own = items(kind).iter().chain(help).filter(offered).collect();
+    let groups = match whole(kind) {
+        Some(groups) => groups
+            .iter()
+            .map(|group| group.iter().filter(offered).collect())
+            .collect(),
+        None => {
+            let ends = ENDS.iter().map(|group| group.iter().collect());
+            let first = [edits(hub, open), TOP.iter().collect(), own];
+            first.into_iter().chain(ends).collect::<Vec<Vec<_>>>()
+        }
+    };
+    groups
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect()
 }
 
 /// The words of the item that runs `command`, on any kind's menu.
 fn items_titled(command: CommandId) -> Option<&'static str> {
     let all = TOP.iter().chain(HELP).chain(ENDS.iter().copied().flatten());
-    let kinds = Kind::ALL.iter().flat_map(|kind| items(*kind).iter());
+    let whole = |kind: &Kind| whole(*kind).into_iter().flatten().copied().flatten();
+    let kinds = Kind::ALL
+        .iter()
+        .flat_map(|kind| items(*kind).iter().chain(whole(kind)));
     let item = all.chain(kinds).find(|item| item.command == command)?;
     Some(item.label)
 }
@@ -328,11 +365,16 @@ fn icon(named: Named) -> &'static Icon {
         Named::Out => &tabs::OUT,
         Named::X => &tabs::X,
         Named::Pin => &PIN_ICON,
+        Named::Clock => &CLOCK,
     }
 }
 
 pub static PIN_ICON: Icon = line_icon!("pin", r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#);
 
+static CLOCK: Icon = line_icon!(
+    "clock",
+    r#"<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>"#
+);
 static RELOAD: Icon = line_icon!(
     "reload",
     r#"<path d="M20 12a8 8 0 1 1-2.600-5.900M20 4v5h-5"/>"#
@@ -369,10 +411,17 @@ impl Drawn<'_> {
         let hint = hint(self.win, self.hub, item, thing)
             .map(|words| text(words).font(META).color(colour(tokens.faint)));
         let item = *item;
+        // A finger reads and hits larger rows than a pointer does.
+        let (drawn, words) = match touch(tokens) {
+            true => (14.0, BODY),
+            false => (11.0, LABEL),
+        };
         row()
             .key(format!("{KEY}.row.{}", item.command.0))
+            .role("button")
+            .label(label)
             .w_full()
-            .h(ITEM)
+            .h(item_high(tokens))
             .px(8.0)
             .gap(8.0)
             .center_y()
@@ -380,10 +429,10 @@ impl Drawn<'_> {
             .hover(colour(HOVER.of(tokens)))
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
-            .child(glyph(icon(item.icon), 11.0, tokens.dim))
+            .child(glyph(icon(item.icon), drawn, tokens.dim))
             .child(
                 text(label)
-                    .font(LABEL)
+                    .font(words)
                     .color(colour(tokens.fg))
                     .truncate()
                     .min_w(0.0),
@@ -409,10 +458,12 @@ impl Drawn<'_> {
             })
             .color(colour(tokens.fg))
             .truncate();
-        let address = text(thing.address.to_string())
-            .font(META.family(CODE))
-            .color(colour(tokens.faint))
-            .truncate();
+        // A file's row may cut its path in the middle, so its menu has all of it.
+        let address = match thing.kind() {
+            Kind::File => text(thing.address.id()).wrap(),
+            _ => text(thing.address.to_string()).truncate(),
+        };
+        let address = address.font(META.family(CODE)).color(colour(tokens.faint));
         col()
             .key(HEAD)
             .w_full()
@@ -443,9 +494,9 @@ impl Drawn<'_> {
         asks.children(ASKS.iter().map(ask))
     }
 
-    fn card(&self, at: [f32; 2], room: f32) -> El {
+    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: f32) -> El {
         let tokens = &self.hub.model.tokens;
-        let middle = middle(self.hub, self.open);
+        let own = whole(self.open.thing.kind()).is_some();
         let mut card = popover_shadow(
             col()
                 .key(KEY)
@@ -463,19 +514,9 @@ impl Drawn<'_> {
         )
         .on_background_press(|_: &mut Win, _: &mut Tx| {})
         .child(self.head())
-        .child(self.asks());
-        let edits = edits(self.hub, self.open);
-        if !edits.is_empty() {
-            card = card.children(edits.into_iter().map(|item| self.item(item)));
-            card = card.child(self.rule());
-        }
-        card = card.children(TOP.iter().map(|item| self.item(item)));
-        if !middle.is_empty() {
-            card = card.child(self.rule());
-            card = card.children(middle.into_iter().map(|item| self.item(item)));
-        }
-        for group in ENDS {
-            card = card.child(self.rule());
+        .children((!own).then(|| self.asks()));
+        for (at, group) in groups.iter().enumerate() {
+            card = card.children((at > 0).then(|| self.rule()));
             card = card.children(group.iter().map(|item| self.item(item)));
         }
         let said = self.open.said.as_ref().map(|said| {
@@ -488,7 +529,7 @@ impl Drawn<'_> {
                 .child(line.wrap())
         });
         // The footer names ⌥ and a system menu, which a phone has neither of.
-        let keys = !crate::theme::scale::touch(tokens);
+        let keys = !touch(tokens) && !own;
         let footer = text(FOOTER).font(META).color(colour(tokens.faint)).wrap();
         let footer = keys.then(|| col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer));
         card.children(said).children(footer)
@@ -506,9 +547,9 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     };
     // Incident: the menu kept the record's 380 points clear below it whatever its rows, and
     // a bar's seventeen ran 128 points off the bottom of the window.
-    let groups = ENDS.iter().map(|group| group.len()).sum::<usize>();
-    let rows = TOP.len() + middle(hub, open).len() + groups;
-    let tall = CHROME + ITEM * rows as f32;
+    let groups = groups(win, hub, open);
+    let rows = groups.iter().map(Vec::len).sum::<usize>();
+    let tall = CHROME + item_high(&hub.model.tokens) * rows as f32;
     let size = cx.layout_size(SCRIM);
     let room = |axis: usize| size.and_then(|size| size.get(axis).copied());
     let place = |at: f32, axis: usize, reach: f32| {
@@ -521,7 +562,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
         close(win);
     });
     let drawn = Drawn { win, hub, open };
-    vec![scrim, drawn.card(at, room)]
+    vec![scrim, drawn.card(&groups, at, room)]
 }
 
 /// A ground over the whole window that runs `shut` on a press, primary or secondary.

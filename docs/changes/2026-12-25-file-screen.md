@@ -1,0 +1,16 @@
+---
+issue: Closes #3220
+cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
+cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
+cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `edit::tests::menu` holds the row that took its place
+cut: desktop/crates/panes/src/compact.rs | /// The session's state in a word, for the right of the top row. Idle says nothing. | the word moved the name off the middle; `compact/top.rs` draws the row, and the dot carries the state
+cut: none desktop/crates/ui/src/menu/context.rs
+cut: none desktop/crates/ui/src/code/view/tests.rs
+---
+
+A file on the phone has one row over it: its whole path, find, and a menu of three dots. The
+words that stood there, and the line under the file that said whose copy it is, are gone. History,
+Changes, Outline, Problems, Go to symbol, Project folder, Restart and Copy path are rows of the
+menu every app shares. A tap on the text begins typing at the letter under the finger, so there is
+no Edit button, and a keyboard attached to an iPad types straight in. The chat's name stands in the
+middle of the screen with its state's dot before it.

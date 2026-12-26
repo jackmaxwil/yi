@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rune::credentials::Credentials;
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx};
+use yd_core::command::by_kind::TIMELINE;
 use yd_core::command::table::{Route, Run as Ran};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
@@ -571,9 +572,22 @@ impl Phone {
         })
     }
 
+    /// A finger taps before the first letter of the file, and the keyboard comes up.
+    fn begins(&mut self) -> Check {
+        let [x, y, _, h] = self.rect(".row.L1")?;
+        let (x, y, at) = (x + 1.0, y + h / 2.0, self.runtime.clock());
+        self.runtime.touch(1, TouchPhase::Started, x, y, at);
+        self.runtime.touch(1, TouchPhase::Ended, x, y, at + 0.05);
+        self.until("the keyboard is up", |win, _| {
+            win.edits.values().any(|edit| edit.focused)
+        })
+    }
+
     /// Opens [`FILE`]'s timeline and, in it, its newest change, which `title` names.
     fn change(&mut self, title: &str) -> Check {
-        self.press(".timeline")?;
+        self.press(".menu")?;
+        self.rests();
+        self.press(&format!(".row.{}", TIMELINE.0))?;
         self.until("the change is read", |_, model| {
             past(model).is_some_and(|past| past.patch().is_some_and(|patch| patch.is_ok()))
         })?;
@@ -773,10 +787,7 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     phone.joined()?;
     phone.prompted_once(&host.project())?;
     phone.opened()?;
-    phone.press(".begin")?;
-    phone.until("the keyboard is up", |win, _| {
-        win.edits.values().any(|edit| edit.focused)
-    })?;
+    phone.begins()?;
     phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
     phone.until("the host keeps the words", |_, model| {
         draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
@@ -1020,10 +1031,7 @@ fn a_clash_is_settled_on_a_phone_and_saved_by_the_host() -> Check {
     phone.joined()?;
     phone.prompted_once(&host.project())?;
     phone.opened()?;
-    phone.press(".begin")?;
-    phone.until("the keyboard is up", |win, _| {
-        win.edits.values().any(|edit| edit.focused)
-    })?;
+    phone.begins()?;
     phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
     phone.until("the host keeps the words", |_, model| {
         draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
@@ -1068,7 +1076,7 @@ fn a_phone_puts_an_older_version_back_and_brings_a_deleted_file_back() -> Check 
     phone.joined()?;
     phone.prompted_once(&host.project())?;
     phone.opened()?;
-    phone.press(".begin")?;
+    phone.begins()?;
     phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
     phone.until("the host keeps the words", |_, model| {
         draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
@@ -1146,7 +1154,7 @@ fn a_file_renamed_on_the_computer_keeps_its_past_on_the_phone() -> Check {
     // After the session: one made in a repository works in a copy of its own.
     commit("Start")?;
     phone.opened()?;
-    phone.press(".begin")?;
+    phone.begins()?;
     phone.runtime.key(KeyEvent::from(Key::Text("mine ".into())));
     phone.until("the host keeps the words", |_, model| {
         draft(model).is_some_and(|draft| draft.dirty() && draft.safe())
@@ -1221,10 +1229,7 @@ fn language_help_is_in_reach_above_the_phones_keyboard() -> Check {
     phone.joined()?;
     phone.prompted_once(&host.project())?;
     phone.opened()?;
-    phone.press(".begin")?;
-    phone.until("the keyboard is up", |win, _| {
-        win.edits.values().any(|edit| edit.focused)
-    })?;
+    phone.begins()?;
     phone.until("the server is found", |_, model| {
         help(model).is_some_and(|help| !help.state().is_empty())
     })?;

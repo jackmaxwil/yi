@@ -1,10 +1,14 @@
 use std::error::Error;
 
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, col};
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
 use yd_core::feed::FeedEvent;
 use yd_core::ids::WindowId;
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::row::{Row, Rows, Value};
+use yd_ui::menu::{command_box, context};
 use yd_ui::pane::{PaneCx, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
@@ -73,18 +77,7 @@ fn window(search: Option<&str>) -> Result<Runtime<Win>, Box<dyn Error>> {
 }
 
 fn alone(win: &Win, cx: &mut Cx<Win>) -> El {
-    match win.hub.try_borrow() {
-        Ok(hub) => (super::DEF.view)(
-            &PaneCx {
-                hub: &hub,
-                pane: SCENE_PANE,
-                focused: true,
-                edits: None,
-            },
-            cx,
-        ),
-        Err(_) => col(),
-    }
+    drawn(&super::DEF, win, cx)
 }
 
 fn find(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
@@ -303,6 +296,9 @@ fn checkout(def: &'static yd_ui::pane::PaneDef) -> Result<(Runtime<Win>, Sent), 
     let sent = Sent::default();
     {
         let mut hub = shared.try_borrow_mut()?;
+        command_box::install(&mut hub, &[], |win, tx, command, target| {
+            super::menu::carry(win, tx, command, target, |_, _, _| ())
+        });
         let heard: Vec<&str> = ASK.lines().filter(|l| !l.contains("_yi/workdir")).collect();
         yd_core::wire::replay::play(&mut hub.model, &heard.join("\n"))?;
         let id = hub
@@ -336,18 +332,17 @@ fn checkout(def: &'static yd_ui::pane::PaneDef) -> Result<(Runtime<Win>, Sent), 
 type Sent = std::rc::Rc<std::cell::RefCell<Vec<yd_core::msg::Effect>>>;
 
 fn drawn(def: &yd_ui::pane::PaneDef, win: &Win, cx: &mut Cx<Win>) -> El {
-    match win.hub.try_borrow() {
-        Ok(hub) => (def.view)(
-            &PaneCx {
-                hub: &hub,
-                pane: SCENE_PANE,
-                focused: true,
-                edits: None,
-            },
-            cx,
-        ),
-        Err(_) => col(),
-    }
+    let Ok(hub) = win.hub.try_borrow() else {
+        return col();
+    };
+    let pane = PaneCx {
+        hub: &hub,
+        pane: SCENE_PANE,
+        focused: true,
+        edits: None,
+    };
+    let base = (def.view)(&pane, cx);
+    rune_kit::root(base, command_box::layer(win, &hub, cx))
 }
 
 fn alone_code(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -356,20 +351,6 @@ fn alone_code(win: &Win, cx: &mut Cx<Win>) -> El {
 
 fn alone_changes(win: &Win, cx: &mut Cx<Win>) -> El {
     drawn(&crate::changes::DEF, win, cx)
-}
-
-fn line(rt: &Runtime<Win>, key: &str) -> Result<Vec<String>, Box<dyn Error>> {
-    let [x, y, w, h] = find(rt, key)?;
-    let inside =
-        |r: &[f32; 4]| r[1] >= y && r[1] + r[3] <= y + h + 0.5 && r[0] >= x && r[0] <= x + w;
-    let words = rt
-        .elements()
-        .into_iter()
-        .filter(|e| !e.exiting && inside(&e.rect));
-    Ok(words
-        .filter_map(|e| e.text)
-        .filter(|t| !t.is_empty())
-        .collect())
 }
 
 fn roots(sent: &Sent) -> Vec<String> {
@@ -383,47 +364,77 @@ fn roots(sent: &Sent) -> Vec<String> {
     roots.collect()
 }
 
+/// The rows of the menu of `path`, opened as a press on the file does.
+fn menu(rt: &mut Runtime<Win>, path: &str) -> Result<Vec<String>, Box<dyn Error>> {
+    let address = Address::new(Kind::File, path)?;
+    rt.update(move |win: &mut Win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let thing = Thing::at(&hub.model, address);
+            context::open_in(&mut hub, WindowId(0), [10.0, 10.0], thing);
+        }
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let rows = rt.elements().into_iter().filter(|e| {
+        let key = e.key.as_deref().unwrap_or_default();
+        !e.exiting && key.starts_with("window.context-menu.row.")
+    });
+    Ok(rows.filter_map(|e| e.label).collect())
+}
+
+/// Dies with the line under every list and file that named the agent's copy, or with the other
+/// folder out of the menu's reach or shown with no word that it is.
 #[test]
-fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder()
--> Result<(), Box<dyn Error>> {
+fn a_files_menu_shows_the_project_folder_and_one_word_says_it_does() -> Result<(), Box<dyn Error>> {
     for def in [&super::DEF, &crate::code_view::DEF, &crate::changes::DEF] {
         let (rt, _) = checkout(def)?;
-        let key = format!("{}-0.copy", def.kind.slug());
-        let said = line(&rt, &key)?;
-        let first = said.first().ok_or("the line says nothing")?;
+        let said = texts(&rt).join(" ").to_lowercase();
         assert!(
-            first.starts_with("Agent's copy · yi/") && first.ends_with(" · from $PROJECT/main"),
-            "{}: {said:?}",
-            def.kind.slug()
+            !said.contains("copy") && !said.contains("project folder"),
+            "{said}"
         );
     }
     let (mut rt, sent) = checkout(&super::DEF)?;
     assert_eq!(roots(&sent), [LANE]);
-    press(&mut rt, "files-0.copy.show")?;
-    let project = {
+    let cwd = {
         let hub = rt.state.hub.try_borrow()?;
-        hub.model
-            .wire
-            .listed()
-            .first()
-            .ok_or("no thread")?
-            .cwd
-            .clone()
+        let listed = hub.model.wire.listed();
+        listed.first().ok_or("no thread")?.cwd.clone()
     };
-    assert_eq!(roots(&sent), [LANE.to_owned(), project.clone()]);
-    let said = line(&rt, "files-0.copy")?;
+    for (nth, now) in [(0, false), (1, true)] {
+        let rows = menu(&mut rt, "src/lib.rs")?;
+        // No language server reads the file, so what one answers and its Restart are not there.
+        assert_eq!(
+            rows,
+            [
+                "Attach to chat",
+                "History",
+                "Changes",
+                "Project folder",
+                "Copy path"
+            ],
+            "{nth}"
+        );
+        let said = texts(&rt);
+        assert_eq!(said.iter().any(|t| t == "✓"), now, "its row is ticked");
+        assert_eq!(said.iter().any(|t| t == "project folder"), now);
+        press(&mut rt, "window.context-menu.row.file.project-folder")?;
+    }
     assert_eq!(
-        said.first().map(String::as_str),
-        Some("Project folder · $PROJECT")
+        roots(&sent),
+        [LANE.to_owned(), cwd, LANE.to_owned()],
+        "and back"
     );
-    press(&mut rt, "files-0.copy.show")?;
-    assert_eq!(roots(&sent).last(), Some(&LANE.to_owned()), "and back");
     Ok(())
 }
 
+/// Dies with a file of a thread that works in the project folder itself offering to show it.
 #[test]
-fn panes_on_the_project_folder_itself_say_nothing_of_a_copy() -> Result<(), Box<dyn Error>> {
-    let rt = window(None)?;
-    assert!(find(&rt, "files-0.copy").is_err());
+fn a_thread_in_the_project_folder_has_no_other_to_show() -> Result<(), Box<dyn Error>> {
+    let mut rt = window(None)?;
+    rt.state.window = WindowId(0);
+    let rows = menu(&mut rt, "src/lib.rs")?;
+    assert!(!rows.is_empty() && rows.iter().all(|name| name != "Project folder"));
     Ok(())
 }

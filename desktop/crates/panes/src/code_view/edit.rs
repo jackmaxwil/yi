@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
+pub use yd_core::command::by_kind::FIND;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
@@ -37,13 +38,12 @@ use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
 use crate::testing::signs::{self, Signs, Text};
 
-pub(crate) mod scenes;
+pub mod scenes;
 mod steps;
 #[cfg(test)]
 pub(super) mod tests;
 
 pub const SAVE: CommandId = CommandId("code.save");
-pub const FIND: CommandId = CommandId("code.find");
 pub const CARET: CommandId = CommandId("code.caret-below");
 
 const fn command(
@@ -114,8 +114,10 @@ pub struct Editor {
     top: Rc<Cell<f32>>,
     /// How many seconds more the pane says that undo skips some of the person's edits.
     pub(super) skips: u8,
-    /// The time as the last poll that changed what the pane says had it.
-    pub(super) now: Millis,
+    /// How many seconds more the row says that the path was copied.
+    pub(super) copied: u8,
+    /// The time as the last poll that counted those seconds had it.
+    now: Millis,
     changed: RefCell<Option<Changed>>,
     pub(super) signs: Signs,
 }
@@ -493,7 +495,7 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
 }
 
-/// Takes the server's words into the editors, sends what is due and keeps "2 s ago" true. Called
+/// Takes the server's words into the editors, sends what is due and counts the seconds a word stays. Called
 /// from the window's `poll` after its drain; the view runs again when it returns true.
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
@@ -509,6 +511,8 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         let Ok(hub) = win.hub.try_borrow() else {
             return changed;
         };
+        let editor = hub.panes.get::<Editor>(Some(pane));
+        shows |= editor.is_some_and(|editor| editor.skips > 0 || editor.copied > 0);
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
@@ -521,7 +525,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
             continue;
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
-        shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
         let settled = draft.settling().is_none();
         let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
@@ -553,6 +556,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
                 let moved = editor.now.0 / 1000 != now.0 / 1000;
                 editor.now = now;
                 editor.skips = editor.skips.saturating_sub(u8::from(moved));
+                editor.copied = editor.copied.saturating_sub(u8::from(moved));
                 moved
             });
             changed |= moved == Some(true);
@@ -726,20 +730,13 @@ pub fn caret(win: &Win) -> Option<(String, u64)> {
     Some((path, u64::from(line.get())))
 }
 
-/// A press on the code: typing begins there. A finger that reads does not raise the keyboard, so
-/// a touch screen begins with Edit instead.
-pub(super) fn place(win: &mut Win, pane: PaneId, line: LineNo, col: usize, tx: &mut Tx) {
-    let hub = win.hub.try_borrow().ok();
-    let reads = hub.is_none_or(|hub| touch(&hub.model.tokens));
-    if !reads {
-        begin(win, pane, Some((line, col)), tx);
-    }
-}
-
-pub(super) fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, tx: &mut Tx) {
-    if start(win, pane, at, false, tx) {
+/// Typing begins at `at`, or the pane says why the file only shows and this is false.
+pub(super) fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, tx: &mut Tx) -> bool {
+    let begun = start(win, pane, at, false, tx);
+    if begun {
         edit::focus(tx, &key_of(pane));
     }
+    begun
 }
 
 /// Whether the open file at `path` has words that are not saved, in the folder shown or in the

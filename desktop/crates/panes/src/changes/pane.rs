@@ -381,7 +381,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         Some(older) => col().w_full().h_full().child(older).child(body),
         None => body,
     };
-    crate::files::pane::copy::under(pane, &key, body)
+    crate::files::pane::menu::named(pane, body)
 }
 
 /// The pane once the host tells what is uncommitted: the three scopes, and the one picked.
@@ -620,7 +620,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
     let count = |sign: &str, n: &str, ink| {
         (n != "0").then(|| text([sign, n].concat()).font(CODE_LINE).color(colour(ink)))
     };
-    let (path, header) = (file.path.clone(), format!("{key}.row.{}", file.path));
+    let path = file.path.clone();
     row()
         .key(format!("{key}.chip.{}", file.path))
         .h(line_hit(tokens).max(18.0))
@@ -633,10 +633,21 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         .child(text(name).font(CODE_LINE).color(colour(ink)))
         .children(count("+", &file.added, tokens.ok))
         .children(count("−", &file.removed, tokens.bad))
-        .on_press(move |win: &mut Win, tx: &mut Tx| {
-            change(win, pane, |s| s.file = Some(path.clone()));
-            tx.scroll_key_to(header.clone(), 0.0);
-        })
+        .on_press(move |win: &mut Win, tx: &mut Tx| look(win, tx, pane, &path))
+}
+
+/// Brings the file at `path` to the top of what `pane` lists.
+fn look(win: &mut Win, tx: &mut Tx, pane: PaneId, path: &str) {
+    change(win, pane, |s| s.file = Some(path.to_owned()));
+    let key = format!("{}-{}", PaneKind::Changes.slug(), pane.0);
+    tx.scroll_key_to(format!("{key}.row.{path}"), 0.0);
+}
+
+/// Brings the file at `path` to the top of this window's Changes.
+pub fn find(win: &mut Win, tx: &mut Tx, path: &str) {
+    if let Some(pane) = foot::panes(win).first() {
+        look(win, tx, *pane, path);
+    }
 }
 
 /// What a list of files is drawn from beside the pane: a [`Draw`] without what every list shares.

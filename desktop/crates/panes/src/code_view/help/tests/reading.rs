@@ -7,7 +7,6 @@ use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
-use yd_ui::theme::look::META;
 use yd_ui::theme::scale::{phone, zoom};
 
 use super::super::super::edit::tests::Desk;
@@ -116,30 +115,24 @@ fn the_words_of_a_card_stand_right_under_its_signature() -> Check {
     Ok(())
 }
 
-/// Dies with "Unsaved" cut off beside a server's name on a phone, or with the server's state
-/// gone once the words are saved.
+/// Dies with a phone's row that says "Unsaved" beside the Save that says it.
 #[test]
-fn a_phone_says_unsaved_in_full_beside_a_server() -> Check {
+fn a_phones_row_has_only_the_path_and_save() -> Check {
     let mut desk = held()?;
-    assert!(desk.says("rust-analyzer"));
-    desk.tap("code-0.begin")?;
+    desk.finger_line(1)?;
+    assert!(desk.rect("code-0.finds").is_some());
     desk.typed("é");
     desk.pass(500)?;
+    assert!(desk.rect("code-0.finds").is_none(), "Save has its place");
+    let [x, y, w, h] = desk.rect("code-0.breadcrumb").ok_or("no row")?;
     let all = desk.rt.elements();
-    let said = all
-        .iter()
-        .find(|e| e.key.as_deref() == Some("code-0.standing"));
-    let words = said.and_then(|e| e.text.as_deref()).ok_or("not said")?;
-    let wide = desk.rect("code-0.standing").ok_or("not shown")?[2];
-    assert!(words.starts_with("Unsaved · kept safe"), "{words}");
-    assert!(
-        wide + 0.5 >= rune::text::advance(words, META),
-        "{words}: {wide}"
-    );
-    assert!(desk.rect("code-0.breadcrumb.server").is_some(), "its dot");
-    desk.tap("code-0.save")?;
-    desk.pass(500)?;
-    assert!(desk.says("rust-analyzer"));
+    let within = all.iter().filter(|e| {
+        let [ex, ey, ..] = e.rect;
+        !e.exiting && ex >= x && ex < x + w && ey >= y && ey < y + h
+    });
+    let said: Vec<&str> = within.filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(said, [FILE, "Save"]);
+    assert!(!desk.says("Unsaved"));
     Ok(())
 }
 
@@ -151,10 +144,7 @@ fn a_narrow_pane_keeps_undo_clear_of_the_files_name() -> Check {
     desk.press_at(150.0, y + h / 2.0)?;
     desk.typed("é");
     desk.pass(500)?;
-    let all = desk.rt.elements();
-    let name = FILE.rsplit('/').next();
-    let name = all.iter().find(|e| e.text.as_deref() == name);
-    let [x, _, w, _] = name.ok_or("no name")?.rect;
+    let [x, _, w, _] = desk.rect("code-0.path").ok_or("no path")?;
     let [undo, _, _, _] = desk.rect("code-0.undo").ok_or("no Undo")?;
     assert!(
         undo >= x + w,
