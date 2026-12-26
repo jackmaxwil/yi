@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use rune::{El, Tx, col, row, text};
-use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
+use yd_core::address::attach::{ATTACHED, AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
@@ -68,7 +68,7 @@ fn stored(message: &Message, words: String) -> (String, Vec<Thing>, usize) {
     while names.len() < pictures.len() {
         let end = words.trim_end();
         let (before, last) = end.rsplit_once('\n').unwrap_or(("", end));
-        let Some(name) = last.strip_prefix("Attached: ") else {
+        let Some(name) = last.strip_prefix(ATTACHED) else {
             break;
         };
         names.push(name.to_owned());
@@ -77,14 +77,14 @@ fn stored(message: &Message, words: String) -> (String, Vec<Thing>, usize) {
     names.reverse();
     let total = pictures.len();
     let named = pictures.into_iter().enumerate().take(MAX_ATTACHED);
-    let things = named.filter_map(|(n, (mime, data))| {
+    let things = named.filter_map(|(n, picture)| {
         let label = names.get(n).cloned();
         let label = label.unwrap_or_else(|| format!("Picture {}", n.saturating_add(1)));
         Some(Thing {
             address: Address::new(Kind::File, format!("{entry}.{n}/{label}")).ok()?,
             label,
             excerpt: None,
-            image: Some(Inline::new(mime, data.to_owned()).ok()?),
+            image: Some(Inline::new(picture.mime, picture.data.to_owned()).ok()?),
         })
     });
     let things: Vec<Thing> = things.collect();

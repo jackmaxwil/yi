@@ -5,6 +5,7 @@ ledger+: desktop app | a message copies as it was written, whole, from a button 
 cut: none crates/runtime/src/rewind.rs
 cut: none crates/runtime/tests/rewind_branch.rs
 cut: none crates/runtime/tests/undo_to.rs
+cut: none desktop/crates/core/src/reduce/cells.rs
 cut: none desktop/crates/core/src/reduce/jobs.rs
 cut: none desktop/crates/core/src/reduce/state.rs
 cut: none desktop/crates/core/src/reduce/step/commands.rs
