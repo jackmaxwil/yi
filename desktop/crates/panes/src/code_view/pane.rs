@@ -261,11 +261,11 @@ impl<'a> Shown<'a> {
     /// The header's facts: `Rust · 23 lines · new · 1 error`.
     fn meta(&self, hub: &Hub) -> String {
         let mut facts = vec![Lang::for_path(self.path).title().to_owned()];
-        facts.extend(
-            self.loaded
-                .as_ref()
-                .map(|loaded| format!("{} lines", loaded.doc.lines())),
-        );
+        facts.extend(self.loaded.as_ref().map(|loaded| {
+            // The empty line past the last line end is drawn and not counted.
+            let past = usize::from(loaded.doc.text().ends_with('\n'));
+            format!("{} lines", loaded.doc.lines().saturating_sub(past))
+        }));
         facts.extend(self.is_new().then(|| "new".to_owned()));
         facts.extend(marks::counted(&hub.model, self.path));
         facts.join(" · ")

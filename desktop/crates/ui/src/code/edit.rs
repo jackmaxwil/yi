@@ -262,6 +262,10 @@ pub fn editor(
     // The text's own handler would have to know where it is scrolled to.
     let over = move |_: &mut Win, at: PointerEvent, tx: &mut Tx| {
         tx.live_only();
+        // A finger drags over the text and rests on nothing.
+        if at.touch() {
+            return;
+        }
         let find = move |win: &mut Win, at: Option<TextHit>, tx: &mut Tx| {
             tx.live_only();
             // The line numbers are text of the editor too.

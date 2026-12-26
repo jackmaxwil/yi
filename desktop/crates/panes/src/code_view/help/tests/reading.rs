@@ -16,8 +16,13 @@ const DOCS: &str = "```rust\\npub const LIMIT: u32 = 20\\n```\\n\\n---\\n\\nWhat
 
 /// A phone on the file, its server up, whose answers are all of `WORD` on line `LINE`.
 fn held() -> Result<Desk, Box<dyn std::error::Error>> {
+    tall(780.0)
+}
+
+/// The same, `high` points tall.
+fn tall(high: f32) -> Result<Desk, Box<dyn std::error::Error>> {
     let k = zoom(&phone(yd_core::tokens::Tokens::default(), 1.0));
-    let mut desk = Desk::sized((402.0 / k, 780.0 / k), |hub, host| {
+    let mut desk = Desk::sized((402.0 / k, high / k), |hub, host| {
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
         let server =
             r#"{"text":"rust-analyzer","detail":"Rust","kind":"failed","docs":"é it ended"}"#;
@@ -74,6 +79,35 @@ fn a_card_opened_from_the_menu_goes_with_a_touch_outside_it() -> Check {
         desk.finger(ends, x, y - 60.0)?;
         assert!(desk.rect("code-0.hover").is_none(), "{ends:?}");
         desk.finger(TouchPhase::Ended, x, y - 60.0)?;
+    }
+    Ok(())
+}
+
+/// Incident: a swipe up a file too short to scroll opened the card of the name the finger left.
+#[test]
+fn a_drag_that_ends_on_a_name_opens_nothing() -> Check {
+    for (high, typed) in [(780.0, false), (780.0, true), (300.0, false), (300.0, true)] {
+        let mut desk = tall(high)?;
+        let [x, y, _, h] = desk.rect("code-0.row.L3").ok_or("no line")?;
+        if typed {
+            desk.finger_line(1)?;
+            desk.typed("é");
+            desk.pass(300)?;
+            desk.rt.update(|_, tx| tx.blur());
+            desk.pass(300)?;
+        }
+        // Over `LIMIT`, and where the text goes along with the finger, over `tokens`.
+        let x = x + 7.5 * rune::text::advance("m", yd_ui::theme::look::CODE_LINE);
+        let from = y + 5.5 * h;
+        desk.finger(TouchPhase::Started, x, from)?;
+        for step in [0.3, 0.6, 1.0] {
+            desk.finger(TouchPhase::Moved, x, from - 5.0 * h * step)?;
+        }
+        desk.finger(TouchPhase::Ended, x, y + h / 2.0)?;
+        desk.pass(1500)?;
+        let at = format!("{high}, typed into: {typed}");
+        assert!(desk.rect("code-0.hover").is_none(), "a card, {at}");
+        assert_eq!(desk.asked("hover"), 0, "{at}");
     }
     Ok(())
 }

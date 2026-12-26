@@ -590,6 +590,10 @@ impl CodeView {
         let (moved, left, pressed, asked) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         line.on_pointer_move_local(move |win: &mut Win, p: PointerEvent, tx: &mut Tx| {
+            // A finger drags over the text and rests on nothing.
+            if p.touch() {
+                return tx.live_only();
+            }
             let to = moved.pointer(no, p.x);
             state::point(win, &moved.key, Some(to), &moved.hear, tx);
         })

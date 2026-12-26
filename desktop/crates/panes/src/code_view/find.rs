@@ -4,13 +4,19 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{TextEdit, Tx};
+use yd_core::command::table::Run;
 use yd_core::ids::PaneId;
+use yd_core::pane::PaneKind;
 use yd_ui::code::edit::reveal;
+use yd_ui::grid_view::picker;
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
+use yd_ui::theme::scale::touch;
 use yd_ui::win::{Field, Win, field};
 
 use super::bars::key_of;
 use super::edit::{Editor, draft_of, put, start, stop, text_of, typed, with};
+use crate::compact;
 
 /// Matches counted and drawn; the bar says so when there are more.
 pub(super) const MOST: usize = 2_000;
@@ -184,17 +190,42 @@ pub(super) fn close(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let writable = win
-        .hub
-        .try_borrow()
-        .ok()
-        .is_some_and(|hub| draft_of(&hub, pane).is_some_and(|draft| draft.writable()));
-    if writable {
+    // A phone goes back to reading: its keyboard comes up for a tap on the text alone.
+    let typed = win.hub.try_borrow().ok().is_some_and(|hub| {
+        let writable = draft_of(&hub, pane).is_some_and(|draft| draft.writable());
+        writable && !touch(&hub.model.tokens)
+    });
+    if typed {
         yd_ui::code::edit::focus(tx, &key_of(pane));
     } else {
         stop(win, pane, tx);
     }
     true
+}
+
+/// Looks for the same words by the same switches in every file: Search, whose back is this file.
+pub(super) fn everywhere(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let find = with(win, pane, |editor| editor.find).flatten();
+    let words = win.edits.get(&query_of(pane)).map(|edit| edit.text.clone());
+    let (Some(find), Some(search)) = (find, picker::show(PaneKind::Search)) else {
+        return;
+    };
+    compact::over(win, tx, |win, tx| {
+        command_box::run(win, tx, Run::new(search));
+    });
+    crate::search::pane::seek(win, words.unwrap_or_default(), find.case, find.word);
+}
+
+/// Keeps the match shown in view when the text's room changes: a keyboard comes up over it.
+pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) {
+    let less = with(win, pane, |editor| {
+        let tall = editor.tall.get();
+        let was = std::mem::replace(&mut editor.shown_in, tall);
+        editor.find.is_some() && tall < was
+    });
+    if less == Some(true) {
+        reveal(tx, &key_of(pane));
+    }
 }
 
 /// Shows match `at`: selected in the text and in the middle of the view.

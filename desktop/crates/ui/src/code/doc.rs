@@ -163,6 +163,15 @@ impl Doc {
         }
     }
 
+    /// The same text with the empty line past its final line end, as the editor shows it: no
+    /// line may come or go when typing begins.
+    pub fn as_typed(mut self) -> Doc {
+        if self.text.ends_with('\n') {
+            self.starts.push(self.text.len());
+        }
+        self
+    }
+
     /// An upper bound on the widest line, in character cells: how far the text scrolls sideways.
     pub fn widest(&self) -> usize {
         self.widest
@@ -233,6 +242,12 @@ mod tests {
             Some("no end")
         );
         assert_eq!(Doc::new("", Lang::PLAIN, 0).lines(), 0);
+        for (text, last) in [("é\n", 2), ("é\r\n", 2), ("é", 1), ("\n", 2)] {
+            let typed = Doc::new(text, Lang::PLAIN, 0).as_typed();
+            assert_eq!(typed.lines(), last, "{text:?}");
+            let no = |i| typed.line(LineNo::from_index(i));
+            assert_eq!((no(last - 1).is_some(), no(last)), (true, None));
+        }
         Ok(())
     }
 

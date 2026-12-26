@@ -642,6 +642,24 @@ fn a_tap_begins_typing_at_the_letter_under_the_finger() -> Check {
     Ok(())
 }
 
+/// Dies with a last line that shows up, and a file that grows, once typing begins.
+#[test]
+fn a_file_has_as_many_lines_before_the_first_tap_as_after_it() -> Check {
+    let mut desk = Desk::sized((402.0, 1400.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    let last = desk.host.disk.matches('\n').count() + 1;
+    let tall = |desk: &Desk| Some(desk.rect("code-0.code.lines")?[3]);
+    assert!(desk.host.disk.ends_with('\n'));
+    assert!(desk.rect(&format!("code-0.L{last}")).is_some());
+    assert!(desk.rect(&format!("code-0.L{}", last + 1)).is_none());
+    let was = tall(&desk).ok_or("no text")?;
+    desk.finger_line(3)?;
+    let edit = desk.rect("code-0.edit").ok_or("typing did not begin")?;
+    assert!((edit[3] - was).abs() < 1.0, "{was} became {}", edit[3]);
+    Ok(())
+}
+
 /// Dies with a finger that only reads on raising the keyboard.
 #[test]
 fn a_drag_over_the_text_scrolls_and_types_nothing() -> Check {
@@ -1013,5 +1031,38 @@ fn a_file_on_screen_is_typed_into_after_many_others_opened() -> Check {
     desk.typed(" // still");
     desk.pass(200)?;
     assert!(desk.host.text.contains("// still"));
+    Ok(())
+}
+
+/// Dies with a match under the keyboard that comes up for the field, or with a phone left typing,
+/// its keyboard up, when a person who was reading closes the find.
+#[test]
+fn a_find_on_a_phone_shows_its_match_over_the_keyboard_and_closes_to_reading() -> Check {
+    let mut desk = Desk::sized((402.0, 700.0), |hub, _| {
+        hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
+    })?;
+    desk.tap("code-0.finds")?;
+    desk.pass(200)?;
+    desk.typed("refill_at - now");
+    desk.pass(100)?;
+    assert!(desk.says("1 of 1"));
+    desk.rt.set_viewport((402.0, 300.0), 1.0);
+    desk.pass(500)?;
+    let row = code_line(&desk.rt.state.hub.try_borrow()?.model.tokens).line_px();
+    let text = desk.text();
+    let line = text
+        .lines()
+        .position(|line| line.contains("refill_at - now"));
+    let line = f32::from(u8::try_from(line.ok_or("no match")?)?);
+    let at = desk.rect("code-0.edit").ok_or("no text")?[1] + line * row;
+    let bar = desk.rect("code-0.find").ok_or("no find")?;
+    assert!(
+        at >= bar[1] + bar[3] && at + row <= 300.0,
+        "the match is at {at}"
+    );
+
+    desk.tap("code-0.find.close")?;
+    desk.pass(200)?;
+    assert!(desk.rect("code-0.find").is_none() && desk.rect("code-0.edit").is_none());
     Ok(())
 }

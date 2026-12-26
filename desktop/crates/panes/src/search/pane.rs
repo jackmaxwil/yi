@@ -218,6 +218,15 @@ pub fn carry(
     true
 }
 
+/// Looks for `words` by these switches, as the find bar of a file has them.
+pub fn seek(win: &mut Win, words: String, case: bool, word: bool) {
+    for (pane, _) in panes(win) {
+        win.edits
+            .insert(field(pane, FIND), TextEdit::new(words.clone()));
+        want(win, pane, |query| (query.case, query.word) = (case, word));
+    }
+}
+
 /// The Search panes this window draws, and the session each is in.
 fn panes(win: &Win) -> Vec<(PaneId, Option<ThreadId>)> {
     let Ok(hub) = win.hub.try_borrow() else {

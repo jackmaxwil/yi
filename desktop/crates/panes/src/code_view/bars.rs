@@ -1,7 +1,7 @@
 //! What stands over a file that is typed into: how safe its words are, the file having changed
 //! under them, both texts side by side, the find bar and a phone's row of keys.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, spacer, text};
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::ids::CommandId;
@@ -203,20 +203,24 @@ fn press(tokens: &Tokens, key: String, name: &'static str, on: bool, shown: El) 
     } else {
         yd_ui::theme::look::NONE
     };
-    let shown = row()
-        .key(key)
-        .role("button")
-        .label(name)
+    let chip = row()
         .h(18.0)
         .min_w(18.0)
         .px(4.0)
         .center()
         .radius(RADIUS_CHIP.of(tokens))
         .fill(colour(fill))
+        .child(shown);
+    let shown = row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .center()
+        .radius(RADIUS_CHIP.of(tokens))
         .cursor(Cursor::Pointer)
         .press(colour(PRESS.of(tokens)))
         .preserve_focus_on_press(true)
-        .child(shown);
+        .child(chip);
     finger(shown, tokens)
 }
 
@@ -238,7 +242,8 @@ pub(super) fn words_field(pane: &PaneCx<'_>, key: String, field: Field, hint: &'
         .on_edit(move |win: &mut Win| win.edits.entry(field).or_default())
 }
 
-/// The find bar, and its second row once Replace is pressed.
+/// The find bar: the words and the ways through the matches, where and how to look under them,
+/// and what replaces them once Replace is pressed.
 pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let (tokens, id) = (pane.tokens(), pane.pane);
     let editor = pane.state::<Editor>().filter(|_| editing(pane))?;
@@ -305,18 +310,33 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         format!("{key}.find.swap"),
         "Replace in this file",
         find.swap,
-        label("Replace…", find.swap),
+        label("Replace", find.swap),
     )
     .on_press(move |win: &mut Win| {
         with(win, id, |editor| {
             editor.find.as_mut().map(|find| find.swap = !find.swap)
         });
     });
+    let here = press(
+        tokens,
+        format!("{key}.find.here"),
+        "Find in this file",
+        true,
+        label("This file", true),
+    )
+    .on_press(move |win: &mut Win, tx: &mut Tx| find::near(win, id, tx));
+    let everywhere = press(
+        tokens,
+        format!("{key}.find.everywhere"),
+        "Find in all files",
+        false,
+        label("All files", false),
+    )
+    .on_press(move |win: &mut Win, tx: &mut Tx| find::everywhere(win, id, tx));
     let first = row()
         .w_full()
         .gap(4.0)
         .center_y()
-        .wrap()
         .child(glyph(&SEARCH, 11.0, tokens.faint))
         .child(query)
         .child(
@@ -327,14 +347,21 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         )
         .child(turn("Previous match", "back", &BACK, true))
         .child(turn("Next match", "next", &NEXT, false))
+        .child(shut);
+    let how = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(here)
+        .child(everywhere)
+        .child(spacer())
         .child(switch("Match case", "Aa", find.case, |find| {
             find.case = !find.case
         }))
         .child(switch("Whole words", "Word", find.word, |find| {
             find.word = !find.word
         }))
-        .children(writable.then_some(swap))
-        .child(shut);
+        .children(writable.then_some(swap));
     let second = (find.swap && writable).then(|| {
         let with_words = words_field(
             pane,
@@ -376,6 +403,7 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
             .gap(3.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
             .child(first)
+            .child(how)
             .children(second),
     )
 }
