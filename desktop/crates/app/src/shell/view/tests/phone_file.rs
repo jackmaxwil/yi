@@ -1,12 +1,17 @@
 //! A file on a phone as a person holds it: whose chat it is, where the file is, and the way to
 //! what the row over it has no room for.
 
+use rune::TouchPhase;
+use yd_core::address::uri::Address;
 use yd_core::feed::FeedEvent;
 use yd_core::ids::RowId;
+use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::threads::Run as State;
 use yd_core::row::Row;
 use yd_panes::code_view::edit::scenes::LONG;
+use yd_ui::grid_view::view::{narrow, open_here};
+use yd_ui::theme::scale::code_line;
 use yd_ui::win::dispatch;
 
 use super::*;
@@ -120,6 +125,8 @@ fn grown(runtime: &mut Runtime<Win>, path: &'static str) {
         rows.extend(read);
         rows.extend((0..60).map(|n| file(&format!("a{n:02}"), "folder")));
         rows.push(file("é.rs", "file"));
+        let long = "let café = 1;\n".repeat(90);
+        rows.push(Row::new("file:é.rs").text("text", long));
         dispatch(win, Msg::Feed(yd_core::feed::FILES, FeedEvent::Reset(rows)));
         dispatch(
             win,
@@ -172,26 +179,95 @@ fn the_tree_opens_on_the_file_and_back_returns_to_its_place_and_words() -> Check
     Ok(())
 }
 
-/// Dies with a file pressed in the tree that leaves the tree in front, or whose back then goes to
-/// the file it took the place of.
+/// Presses the row of `path` in the file tree.
+fn pressed(runtime: &mut Runtime<Win>, path: &str) -> Check {
+    let shown = runtime.elements();
+    let tree = keys(&shown).into_iter().find_map(|key| {
+        let (tree, _) = key.split_once(".row.")?;
+        tree.starts_with("files-").then(|| tree.to_owned())
+    });
+    let row = format!("{}.row.{path}", tree.ok_or("no tree shows")?);
+    let to = row.clone();
+    runtime.update(move |_, tx| tx.scroll_into_view(to));
+    rest(runtime);
+    tap(runtime, &row)
+}
+
+/// Dies with a file pressed in the tree that leaves the tree in front.
 #[test]
 fn a_file_pressed_in_the_tree_opens_and_the_tree_is_left() -> Check {
     let mut runtime = at("shell/narrow-file", 402.0)?;
     grown(&mut runtime, "src/middleware/rate_limit.rs");
     let sign = part(&runtime, ".tree")?;
     tap(&mut runtime, &sign)?;
-    let shown = runtime.elements();
-    let row = keys(&shown)
-        .into_iter()
-        .find(|key| key.ends_with(".row.é.rs"));
-    let row = row.ok_or("no other file in view")?.to_owned();
-    let name = row.split(".row.").nth(1).unwrap_or_default().to_owned();
-    tap(&mut runtime, &row)?;
-    let path = part(&runtime, ".path")?;
+    pressed(&mut runtime, "é.rs")?;
+    assert_eq!(named(&runtime)?, "é.rs");
+    Ok(())
+}
+
+/// The whole path the file's row says.
+fn named(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
+    let path = part(runtime, ".path")?;
     let shown = runtime.elements();
     let label = by_key(&shown, &path).and_then(|e| e.label.clone());
-    assert_eq!(label.as_deref(), Some(name.as_str()));
-    assert!(!live(&runtime, "narrow.back"), "a tab's screen has no back");
+    Ok(label.ok_or("the row has no path")?)
+}
+
+/// Dies with a back that skips the file the tree was opened over, or loses its place; with a file
+/// that opens at the place another was read to; and with two files that are each other's back.
+#[test]
+fn back_goes_a_file_at_a_time_and_never_in_a_circle() -> Check {
+    const FIRST: &str = "src/middleware/rate_limit.rs";
+    let mut runtime = unframed_at("shell/narrow-file", (402.0, 420.0))?;
+    rest(&mut runtime);
+    grown(&mut runtime, FIRST);
+    let by_tree = |runtime: &mut Runtime<Win>, path: &str| -> Check {
+        let sign = part(runtime, ".tree")?;
+        tap(runtime, &sign)?;
+        pressed(runtime, path)
+    };
+    let text = part(&runtime, ".L2")?;
+    let top = rect(&runtime, &text)?[1];
+    runtime.wheel(200.0, top + 30.0, -70.0);
+    rest(&mut runtime);
+    let was = rect(&runtime, &text)?[1];
+    assert!(was < top - 20.0, "the text scrolled");
+
+    let other = Address::new(Kind::File, "é.rs")?;
+    for tree in [true, false] {
+        if tree {
+            by_tree(&mut runtime, "é.rs")?;
+        } else {
+            // As a definition in another file does, with nothing between the two.
+            let other = other.clone();
+            runtime.update(move |win, tx| open_here(win, tx, other));
+            rest(&mut runtime);
+        }
+        assert_eq!(named(&runtime)?, "é.rs");
+        let now = rect(&runtime, &text)?[1];
+        let at = format!("by the tree: {tree}");
+        assert!((now - top).abs() < 1.0, "{at}: begins at {now}, not {top}");
+        tap(&mut runtime, "narrow.back")?;
+        assert_eq!(named(&runtime)?, FIRST);
+        let now = rect(&runtime, &text)?[1];
+        assert!((now - was).abs() < 1.0, "{at}: from {was} to {now}");
+        assert!(!live(&runtime, "narrow.back"), "nothing opened it");
+    }
+
+    by_tree(&mut runtime, "é.rs")?;
+    by_tree(&mut runtime, FIRST)?;
+    assert!(!live(&runtime, "narrow.back"), "it is not its own back");
+
+    tap(&mut runtime, "narrow.bar.all")?;
+    tap(&mut runtime, "narrow.all.files")?;
+    pressed(&mut runtime, FIRST)?;
+    by_tree(&mut runtime, "é.rs")?;
+    tap(&mut runtime, "narrow.back")?;
+    assert_eq!(named(&runtime)?, FIRST);
+    tap(&mut runtime, "narrow.back")?;
+    assert!(part(&runtime, ".path").is_err(), "it was opened from Files");
+    tap(&mut runtime, "narrow.back")?;
+    assert!(live(&runtime, "narrow.all.files"), "and Files from All");
     Ok(())
 }
 
@@ -240,5 +316,105 @@ fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
         live(&runtime, &part(&runtime, ".find")?),
         "the file as it was, its find open"
     );
+    Ok(())
+}
+
+/// Incident: with a tap at once after Close the words went to another line than the one tapped:
+/// the text slid as the find bar left, and went along with the keyboard on its way down.
+#[test]
+fn a_tap_at_once_after_find_opens_or_closes_types_in_the_line_under_it() -> Check {
+    /// Where the text's first line is drawn, scrolled or not, and how tall a line is.
+    fn text_at(runtime: &Runtime<Win>) -> Result<[f32; 2], Box<dyn Error>> {
+        if let Ok(edit) = part(runtime, ".edit") {
+            let line = code_line(&runtime.state.hub.try_borrow()?.model.tokens);
+            return Ok([rect(runtime, &edit)?[1], line.line_px()]);
+        }
+        let shown = runtime.elements();
+        let mut lines = shown.iter().filter(|e| !e.exiting).filter_map(|e| {
+            let n = e.key.as_deref()?.rsplit_once(".L")?.1.parse::<u8>().ok()?;
+            Some(e.rect[1] - f32::from(n.saturating_sub(1)) * e.rect[3]).zip(Some(e.rect[3]))
+        });
+        let (top, tall) = lines.next_back().ok_or("no line is drawn")?;
+        Ok([top, tall])
+    }
+    fn touch(runtime: &mut Runtime<Win>, x: f32, y: f32) {
+        let at = runtime.clock();
+        runtime.touch(1, TouchPhase::Started, x, y, at);
+        runtime.frame(1.0 / 60.0);
+        runtime.touch(1, TouchPhase::Ended, x, y, at + 0.02);
+        runtime.frame(1.0 / 60.0);
+    }
+    // The file fits the first window and is scrolled in the second.
+    for (tall, keyboard) in [(640.0, 336.0), (340.0, 100.0)] {
+        for (closes, next, wait) in [
+            (true, 0, 0_u8),
+            (true, 0, 4),
+            (true, 3, 0),
+            (true, 3, 6),
+            (false, 0, 0),
+            (false, 0, 5),
+        ] {
+            let mut runtime = unframed_at("shell/narrow-file", (402.0, tall))?;
+            rest(&mut runtime);
+            runtime.update(|win, _| {
+                if let Ok(mut hub) = win.hub.try_borrow_mut() {
+                    narrow::edit(&mut hub, root::MAIN, |one| one.insets = None);
+                }
+            });
+            rest(&mut runtime);
+            let sign = part(&runtime, ".finds")?;
+            let (x, y) = centre(&runtime, &sign)?;
+            touch(&mut runtime, x, y);
+            if closes {
+                runtime.set_keyboard_inset(keyboard);
+                rest(&mut runtime);
+                // One match is still on its way into view as the bar closes.
+                let query = if next == 0 { "m" } else { "}" };
+                runtime.key(KeyEvent {
+                    key: Key::Text(query.to_owned()),
+                    mods: Mods::default(),
+                });
+                for _ in 0..next {
+                    let sign = part(&runtime, ".find.next")?;
+                    let (x, y) = centre(&runtime, &sign)?;
+                    touch(&mut runtime, x, y);
+                }
+                runtime.frame(1.0 / 60.0);
+                let sign = part(&runtime, ".find.close")?;
+                let (x, y) = centre(&runtime, &sign)?;
+                touch(&mut runtime, x, y);
+            }
+            let mut tops = Vec::new();
+            for step in 0..=wait {
+                let up = f32::from(step).min(15.0) / 15.0;
+                let up = if closes { 1.0 - up } else { up };
+                runtime.set_keyboard_inset(keyboard * up);
+                runtime.frame(1.0 / 60.0);
+                tops.push(text_at(&runtime)?[0]);
+            }
+            let at = format!("{tall} closes {closes} next {next} after {wait}");
+            let still = tops.windows(2).all(|two| two[0] == two[1]);
+            assert!(still || !closes, "{at}: the text moves, {tops:?}");
+            let [top, line] = text_at(&runtime)?;
+            let view = rect(&runtime, &part(&runtime, ".code")?)?;
+            let y = view[1] + 2.5 * line;
+            touch(&mut runtime, 150.0, y);
+            let edits = &runtime.state.edits;
+            let edit = edits.iter().find(|(field, _)| field.1 == "code");
+            let edit = edit
+                .ok_or_else(|| format!("{at}: nothing is typed into"))?
+                .1;
+            let before = edit.text.get(..edit.range().0).unwrap_or_default();
+            let caret = before.matches('\n').count();
+            let under = ((y - top) / line).floor();
+            assert_eq!(caret as f32, under, "{at}: the line tapped");
+            if closes {
+                runtime.set_keyboard_inset(0.0);
+                rest(&mut runtime);
+                let now = text_at(&runtime)?[0];
+                assert!((now - top).abs() < 1.0, "{at}: from {top} to {now}");
+            }
+        }
+    }
     Ok(())
 }

@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{TextEdit, Tx};
+use rune::{Curve, Easing, TextEdit, Tx};
 use yd_core::command::table::Run;
 use yd_core::ids::PaneId;
 use yd_core::pane::PaneKind;
@@ -159,6 +159,10 @@ fn now(win: &Win, pane: PaneId) -> Vec<Range<usize>> {
     }
 }
 
+/// The text goes to its new place in one frame as the bar comes or goes. Incident: it slid there
+/// for a third of a second, and a tap meant for one line went to the one under the finger then.
+const AT_ONCE: Curve = Curve::tween(0.0, Easing::Linear);
+
 /// Opens the bar on the file `pane` shows, looking for what is selected in it.
 pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     if !start(win, pane, None, true, tx) {
@@ -179,6 +183,7 @@ pub(super) fn open(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         editor.asked = false;
     });
     tx.focus_when_shown(format!("{}.find.query", key_of(pane)), false);
+    tx.motion_curve(AT_ONCE);
     near(win, pane, tx);
 }
 
@@ -189,6 +194,13 @@ pub(super) fn close(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
         .is_none()
     {
         return false;
+    }
+    tx.motion_curve(AT_ONCE);
+    // A field no longer drawn never hears that the keyboard left it.
+    for field in [query_of(pane), swap_of(pane)] {
+        if let Some(edit) = win.edits.get_mut(&field) {
+            edit.focused = false;
+        }
     }
     // A phone goes back to reading: its keyboard comes up for a tap on the text alone.
     let typed = win.hub.try_borrow().ok().is_some_and(|hub| {

@@ -187,7 +187,7 @@ fn screen(win: &mut Win, to: Screen) {
 /// A panel picked from All, which is then its back.
 fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
-    narrow::change(win, |one| (one.from_all, one.under) = (true, None));
+    narrow::change(win, |one| (one.from_all, one.trail) = (true, Vec::new()));
 }
 
 /// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
@@ -198,7 +198,7 @@ pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
 /// A bar tab: a top level, with no back.
 fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
-    narrow::change(win, |one| (one.from_all, one.under) = (false, None));
+    narrow::change(win, |one| (one.from_all, one.trail) = (false, Vec::new()));
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.
@@ -661,15 +661,23 @@ pub fn shell(
     let k = zoom(tokens);
     cx.zoom(k);
     let kept = narrow::of(hub, win.window).cloned().unwrap_or_default();
+    let grid = &hub.model.grid;
+    let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
+    let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
+    // A file with no caret has done with the keyboard. Incident: its text went along with the
+    // keyboard on its way down, and a tap meant for one line went to another.
+    let read = pane.is_some_and(|(pane, kind)| {
+        let mut own = win.edits.iter().filter(|(field, _)| field.0 == Some(pane));
+        kind == PaneKind::Code && !own.any(|(_, edit)| edit.focused)
+    });
+    let keyboard = cx.keyboard_inset();
+    let keyboard = if read { 0.0 } else { keyboard };
     // The host's insets are the window's points; a scene poses its own for a picture.
-    let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), cx.keyboard_inset()));
+    let (safe, keyboard) = kept.insets.unwrap_or((cx.safe_area(), keyboard));
     let [over, _, under, _] = safe.map(|inset| inset / k);
     let typing = keyboard > 0.0;
     let under = under.max(keyboard / k);
     let room = cx.window_height() - over - under;
-    let grid = &hub.model.grid;
-    let pane = grid.fills(win.window).or_else(|| focused(hub, win.window));
-    let pane = pane.and_then(|pane| Some((pane, grid.kind(pane)?)));
     let look = Look {
         hub,
         tokens,

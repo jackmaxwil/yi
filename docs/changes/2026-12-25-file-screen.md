@@ -23,10 +23,16 @@ no Edit button, and a keyboard attached to an iPad types straight in. The chat's
 middle of the screen with its state's dot before it.
 
 The first sign of the row opens the files list with the file found and in view, and back returns to
-the file at the lines the reader left, with the words that were not saved.
+the file at the lines the reader left, with the words that were not saved. Back from a file opened
+over another one, by the list or from its text, is the file before it at its lines, and then the
+place that one was opened from. A file is one step however often it was opened. Every file a pane
+shows, on the Mac too, comes up at the lines it was last read at.
 
 Find opens from the row, in a file that is only read too. It says which match of how many, keeps
 the match over the keyboard, and "All files" takes the same words and switches to the search panel.
+The match in view has the text's two colours the other way round, so it is read in every theme, on
+the Mac too. When the find opens or closes the text is at rest in one frame, and a file with no
+caret does not follow the keyboard on its way down, so a tap at once lands in the line under it.
 
 A finger that drags over the text selects nothing and opens nothing where it lifts, in a file that
 fits the screen too, and a file shows the empty line after its last line end before typing begins,

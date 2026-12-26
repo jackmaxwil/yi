@@ -29,6 +29,7 @@ use yd_ui::theme::scale::{CODE_MATCH, LINE_PICKED, SEMIBOLD, WELL};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::pane::{DEF, Slot, Viewer};
+use super::place;
 
 const PANEL: &str = "references";
 /// The list scrolls inside itself past this height: the record's 176 less header and padding.
@@ -319,6 +320,7 @@ fn attach_all(win: &mut Win, pane: PaneId) {
 /// Scrolls each pane this window draws to the line the model pointed at, once its file is
 /// read; a tab still behind waits. Call it from the window's poll; true when one moved.
 pub fn follow(win: &mut Win, tx: &mut Tx) -> bool {
+    place::follow(win, tx);
     let window = win.window;
     let ready = with(win, |hub| {
         let read = |pane: PaneId| shown(hub, pane).is_some_and(|(_, text)| text.is_some());
@@ -337,10 +339,9 @@ pub fn follow(win: &mut Win, tx: &mut Tx) -> bool {
     !ready.is_empty()
 }
 
-fn open_at(win: &mut Win, tx: &mut Tx, pane: PaneId, found: &Reference) {
+fn open_at(win: &mut Win, tx: &mut Tx, found: &Reference) {
     if let Ok(file) = Address::new(Kind::File, &found.path) {
-        open_file(win, tx, file);
-        reveal(tx, &surface(pane), found.line);
+        open_file(win, tx, file.part(format!("L{}", found.line.get())));
     }
 }
 
@@ -367,7 +368,7 @@ fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx, pane: PaneId) -> bool {
         Key::Down => at.saturating_add(1).min(last),
         Key::Up => at.saturating_sub(1),
         Key::Enter => {
-            all.get(at).inspect(|found| open_at(win, tx, pane, found));
+            all.get(at).inspect(|found| open_at(win, tx, found));
             return true;
         }
         Key::Escape => {
@@ -428,7 +429,7 @@ fn line_row(tokens: &Tokens, pane: PaneId, found: &Reference, on: bool) -> El {
     } else {
         line
     };
-    pressable(line, move |win, tx| open_at(win, tx, pane, &target))
+    pressable(line, move |win, tx| open_at(win, tx, &target))
 }
 
 fn plural(n: usize) -> &'static str {

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use rune::el::{InputPress, PointerEvent};
 use rune::{
-    Autocapitalize, El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem,
+    Autocapitalize, Color, El, FieldMenuContext, KeyEvent, LineFill, MultiCaretClick, PopupItem,
     PopupMenu, ScrollSpec, TextDecoration, TextEdit, TextHighlight, TextHit, Tx, col, text_input,
 };
 use rune_kit::{
@@ -13,7 +13,7 @@ use rune_kit::{
 };
 use yd_core::ids::PaneId;
 use yd_core::row::Tone;
-use yd_core::tokens::Tokens;
+use yd_core::tokens::{Rgba, Tokens};
 
 use super::doc::{Lang, LineNo};
 use super::marks::{Beside, GutterMark, PROBLEM, rank};
@@ -107,6 +107,16 @@ pub fn code_input(edit: &TextEdit) -> El {
         .autocorrect(false)
 }
 
+/// The match in view, its fill and its letters: the text's own two colours, the other way round.
+/// Incident: a theme's code colours over a tint of `need` were green on near white.
+fn found_inks(tokens: &Tokens) -> [Color; 2] {
+    let window = Rgba {
+        a: 1.0,
+        ..tokens.window
+    };
+    [colour(tokens.fg), colour(window)]
+}
+
 /// `edit` as code, keyed `key`, in a viewport keyed `<key>.code` as the viewer's is, so a file
 /// stays where it was scrolled to.
 pub fn editor(
@@ -123,10 +133,13 @@ pub fn editor(
         let last = lines.end.saturating_sub(1).max(lines.start);
         GutterLineFill::new(lines.start, last).left_bar(BAR, look.accent)
     };
+    let [match_fill, match_ink] = found_inks(tokens);
     let shown = |(n, bytes): (usize, Range<usize>)| {
         match n == over.at {
-            true => TextHighlight::new(bytes, look.need.alpha(0.6)).key(FOUND),
-            false => TextHighlight::new(bytes, look.need.alpha(0.22)),
+            true => TextHighlight::new(bytes, match_fill)
+                .color(match_ink)
+                .key(FOUND),
+            false => TextHighlight::new(bytes, look.need.alpha(0.22)).color(look.fg),
         }
         .pad(0.0)
     };

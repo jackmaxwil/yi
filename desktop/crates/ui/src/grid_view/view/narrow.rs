@@ -4,9 +4,11 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{PaneId, WindowId};
 use yd_core::msg::{Msg, step};
+use yd_core::pane::PaneKind;
 
 use super::focused;
 use crate::win::{Hub, Win, dispatch};
@@ -36,11 +38,18 @@ pub struct One {
     pub insets: Option<([f32; 4], f32)>,
     /// The panel that fills was opened from All, which is then its back; from the bar it has none.
     pub from_all: bool,
-    /// The pane a press in it opened the panel that fills from: the file under its tree. It is
-    /// that panel's back, before All is.
-    pub under: Option<PaneId>,
+    /// What presses opened what fills from, the last at the end: its back, before All is.
+    pub trail: Vec<Step>,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
+}
+
+/// A place a phone's back returns to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub pane: PaneId,
+    /// The path of the file a code pane showed.
+    pub file: Option<String>,
 }
 
 /// Every narrow window. A window with no entry draws a grid.
@@ -50,6 +59,41 @@ pub struct Narrow(BTreeMap<WindowId, One>);
 /// What `window` keeps while it is narrow; none for a window that draws a grid.
 pub fn of(hub: &Hub, window: WindowId) -> Option<&One> {
     hub.panes.get::<Narrow>(None)?.0.get(&window)
+}
+
+/// The pane `window` draws while it is narrow, and the file in it.
+pub fn here(hub: &Hub, window: WindowId) -> Option<Step> {
+    let one = of(hub, window)?;
+    let grid = &hub.model.grid;
+    let pane = grid.fills(window).filter(|_| one.screen == Screen::Pane)?;
+    let code = grid.kind(pane) == Some(PaneKind::Code);
+    let file = code.then(|| shown_path(&hub.model, pane)).flatten();
+    let file = file.map(str::to_owned);
+    Some(Step { pane, file })
+}
+
+/// The file at `to` opens over what the window shows, which becomes its back.
+/// Invariant: a file is in the trail once, so going back never comes by it twice.
+pub(super) fn left(win: &mut Win, to: &str) {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let Some(from) = here(&hub, win.window) else {
+        return;
+    };
+    let tree = hub.model.grid.kind(from.pane) == Some(PaneKind::Files);
+    edit(&mut hub, win.window, |one| {
+        let opens = |step: &Step| step.file.as_deref() == Some(to);
+        // The tree over a file is the way to the next one and no place of its own.
+        let way = tree && one.trail.last().is_some_and(|step| step.file.is_some());
+        if !way && !opens(&from) {
+            one.trail.retain(|step| *step != from);
+            one.trail.push(from);
+        }
+        if let Some(at) = one.trail.iter().position(opens) {
+            one.trail.truncate(at);
+        }
+    });
 }
 
 /// The pane a narrow window should be filled with and is not: the one with the keys.
@@ -113,7 +157,10 @@ pub fn opened(win: &mut Win) {
     let narrow = win.hub.try_borrow().ok();
     if narrow.is_some_and(|hub| of(&hub, win.window).is_some()) {
         super::grip(win, |grip| grip.focus = None);
-        change(win, |one| one.screen = Screen::Pane);
+        change(win, |one| {
+            one.screen = Screen::Pane;
+            one.trail.clear();
+        });
     }
 }
 

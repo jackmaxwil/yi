@@ -1,6 +1,8 @@
 //! The top row of a phone's screens: back at the left, the chat's name in the true middle with
 //! its state before it, and at the right what the app puts there.
 
+use yd_ui::grid_view::view::narrow::Step;
+
 use super::*;
 
 /// What stands on each side of the name: its dot before it, the small down mark after it. The
@@ -46,12 +48,17 @@ fn title(look: &Look<'_>) -> String {
 /// Back to the screen's parent, where it has one ([`parent`]).
 fn back(look: &Look<'_>) -> Option<El> {
     let tokens = look.tokens;
+    let grid = &look.hub.model.grid;
     let does = match parent(look.hub, look.window)? {
-        Up::List => "All sessions",
-        Up::All => "Back to All",
-        Up::Under(_) => "Back to the file",
-        Up::Chat => "Back to the chat",
-        Up::Group => "All settings",
+        Up::List => "All sessions".to_owned(),
+        Up::All => "Back to All".to_owned(),
+        Up::Under(Step { pane, file }) => {
+            let name = file.as_deref().and_then(|path| path.rsplit('/').next());
+            let kind = grid.kind(pane).map_or("", PaneKind::title);
+            ["Back to ", name.unwrap_or(kind)].concat()
+        }
+        Up::Chat => "Back to the chat".to_owned(),
+        Up::Group => "All settings".to_owned(),
     };
     let back = row()
         .key(format!("{KEY}.back"))

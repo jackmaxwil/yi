@@ -34,7 +34,7 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::touch;
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use super::{bars, edit, head, help, past, refs, settle};
+use super::{bars, edit, head, help, past, place, refs, settle};
 use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
 use crate::testing::signs;
@@ -558,7 +558,7 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
         }),
         None => view,
     };
-    Some(edit::followed(view.build(), editor))
+    Some(place::followed(view.build(), editor, shown.path))
 }
 
 /// The most of one file the files source reads (its `MAX_TEXT`); the row says when it cut.

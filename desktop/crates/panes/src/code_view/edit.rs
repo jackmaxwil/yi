@@ -2,11 +2,12 @@
 //! shows over the text (the bars, the find field) is in [`super::bars`].
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
 pub use yd_core::command::by_kind::FIND;
 use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
@@ -35,6 +36,7 @@ use super::find::{self, Find, Found};
 use super::help;
 use super::pane::{Owed, owed};
 use super::past;
+use super::place;
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
 use crate::testing::signs::{self, Signs, Text};
@@ -111,8 +113,10 @@ pub struct Editor {
     pub(super) asked: bool,
     /// F9 was pressed over a text that is covered: why it set nothing shows.
     pub(super) unmarked: bool,
-    /// How far down its viewport is scrolled.
-    top: Rc<Cell<f32>>,
+    /// How far down each file it showed was read.
+    pub(super) tops: Rc<RefCell<BTreeMap<String, f32>>>,
+    /// The file it was seen to show last, [`place::follow`]'s.
+    pub(super) shown: Option<String>,
     /// How tall that viewport is, and how tall it was when a match was last brought into it.
     pub(super) tall: Rc<Cell<f32>>,
     pub(super) shown_in: f32,
@@ -248,6 +252,7 @@ pub fn start(
         Some(draft) => Some(draft.text.clone()),
         None => read(&hub, &path).and_then(|row| Some(row.words("text")?.to_owned())),
     };
+    let top = place::top_of(&hub, pane, &path);
     let on = On {
         window: win.window,
         path,
@@ -267,10 +272,6 @@ pub fn start(
     };
     let was = state.on.replace(on.clone());
     let row = code_line(&hub.model.tokens).line_px();
-    let top = hub
-        .panes
-        .get::<Editor>(Some(pane))
-        .map_or(0.0, |editor| editor.top.get());
     drop(hub);
     let same = was
         .as_ref()
@@ -585,24 +586,6 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     changed
 }
 
-/// Puts the file in `pane` back at the lines the reader left, once it is drawn again.
-pub(crate) fn placed(win: &Win, pane: PaneId, tx: &mut Tx) {
-    let hub = win.hub.try_borrow().ok();
-    let editor = hub.and_then(|hub| Some(hub.panes.get::<Editor>(Some(pane))?.top.get()));
-    if let Some(top) = editor {
-        tx.scroll_to_y(format!("{}.code", key_of(pane)), top);
-    }
-}
-
-/// Hears how far down `drawn` is read, for [`placed`].
-pub(super) fn followed(drawn: El, editor: &Editor) -> El {
-    let (top, tall) = (Rc::clone(&editor.top), Rc::clone(&editor.tall));
-    drawn.on_scroll_offset(move |at: ScrollPos| {
-        top.set(at.offset[1]);
-        tall.set(at.viewport[1]);
-    })
-}
-
 /// The lines of `draft` that are not on disk, worked out once for each text.
 fn changed(editor: &Editor, draft: &Draft) -> Rc<Vec<Range<usize>>> {
     if !draft.dirty() {
@@ -683,7 +666,7 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
     };
     let lang = Lang::for_path(path);
     let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
-    Some(followed(drawn, editor_state))
+    Some(place::followed(drawn, editor_state, path))
 }
 
 /// The tests in the words as they are typed, by their 0-based lines.
