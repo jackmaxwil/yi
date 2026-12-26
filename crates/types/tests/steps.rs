@@ -269,6 +269,7 @@ fn words_put_back_elsewhere_are_not_put_back_twice() -> TestResult {
         let theirs = format!("a\n{old}b\n");
         assert_eq!(hand.elsewhere(&theirs), 1, "{cut:?}");
         assert!(!hand.step(true)?, "{cut:?} is there already");
+        assert_eq!(hand.all(false)?, theirs);
         // The same words typed, undone, and put in by the other side.
         let mut hand = Hand::on(&gone);
         hand.types(&[(at, 0, cut)])?;
@@ -277,11 +278,17 @@ fn words_put_back_elsewhere_are_not_put_back_twice() -> TestResult {
         assert!(!hand.step(false)?, "{cut:?} is there already");
     }
     // Presses side by side, the first of them last: one piece brings back what all of them took.
-    let old = "a\nfoo é\nbar\nend\n";
+    let old = "a\nfoo é\nb);\nend\n";
     let lines: &[(usize, usize, &str)] = &[(2, 7, ""), (2, 4, "")];
-    let letters = &[(11, 1, ""), (10, 1, ""), (9, 1, "")];
+    let signs = &[(11, 1, ""), (10, 1, ""), (9, 1, "")];
+    let letters = &[(6, 2, ""), (5, 1, ""), (4, 1, "")];
     let over = &[(2, 7, ""), (2, 1, "C!")];
-    for (name, presses) in [("lines", lines), ("letters", letters), ("over", over)] {
+    for (name, presses) in [
+        ("lines", lines),
+        ("signs", signs),
+        ("letters", letters),
+        ("over", over),
+    ] {
         let mut hand = Hand::on(old);
         for press in presses {
             hand.types(&[*press])?;
@@ -290,14 +297,14 @@ fn words_put_back_elsewhere_are_not_put_back_twice() -> TestResult {
         assert_eq!(hand.all(true)?, old, "{name}");
         assert_eq!(hand.all(false)?, old, "{name}");
     }
-    // Part of one press, one with a line of theirs under it, one of two places, words of theirs
-    // where it was, and the same words at another place, which are not the ones it took.
+    let old = "a\nfoo é\nbar\nend\n";
+    // Part of one press, one with a line of theirs under it, one of two places, and the same words
+    // at another place, which are not the ones it took.
     let two: &[(usize, usize, &str)] = &[(0, 2, ""), (9, 4, "")];
     let one: &[(usize, usize, &str)] = &[(2, 11, "")];
     for (presses, theirs, less, undone) in [
         (one, "a\nfoo é\nend\n", 1, "a\nfoo é\nend\n"),
         (one, "a\nfoo é\nbar\nX\nend\n", 1, "a\nfoo é\nbar\nX\nend\n"),
-        (one, "a\nX\nend\n", 1, "a\nX\nend\n"),
         (two, "a\nfoo é\nend\n", 1, old),
         (
             one,
@@ -315,8 +322,78 @@ fn words_put_back_elsewhere_are_not_put_back_twice() -> TestResult {
     Ok(())
 }
 
-/// Dies with undo leaving text neither side had: a letter twice, one out of its place, or one of
-/// theirs gone. Presses side by side, and theirs beside them or back whole or in part.
+/// Dies with words a person deleted lost for good as another side writes something else at their
+/// place, or with redo not taking them out again.
+#[test]
+fn other_words_at_their_place_lose_none_of_what_was_deleted() -> TestResult {
+    let old = "a\nfoo bar\nthree\nfour\nfive\nend é\n";
+    let code = "a {\n  b\n}\nend\n";
+    let lines: &[(usize, usize, &str)] = &[(10, 16, "")];
+    let word: &[(usize, usize, &str)] = &[(2, 4, "")];
+    let typed: &[(usize, usize, &str)] = &[(10, 0, "日本 kept"), (10, 11, "")];
+    let block: &[(usize, usize, &str)] = &[(0, 10, "")];
+    for (old, presses, theirs, undone) in [
+        // Another line, a blank one, and one letter, which the deleted lines hold too.
+        (
+            old,
+            lines,
+            "a\nfoo bar\nNEW\nend é\n",
+            "a\nfoo bar\nNEW\nthree\nfour\nfive\nend é\n",
+        ),
+        (
+            old,
+            lines,
+            "a\nfoo bar\n\nend é\n",
+            "a\nfoo bar\n\nthree\nfour\nfive\nend é\n",
+        ),
+        (
+            old,
+            lines,
+            "a\nfoo bar\nfend é\n",
+            "a\nfoo bar\nfthree\nfour\nfive\nend é\n",
+        ),
+        (
+            old,
+            word,
+            "a\nNEW\nbar\nthree\nfour\nfive\nend é\n",
+            "a\nNEW\nfoo bar\nthree\nfour\nfive\nend é\n",
+        ),
+        (
+            old,
+            word,
+            "a\nobar\nthree\nfour\nfive\nend é\n",
+            "a\nofoo bar\nthree\nfour\nfive\nend é\n",
+        ),
+        // A block of theirs that ends as the deleted one did.
+        (
+            code,
+            block,
+            "c {\n  d\n}\nend\n",
+            "c {\n  d\n}\na {\n  b\n}\nend\n",
+        ),
+    ] {
+        let mut hand = Hand::on(old);
+        hand.types(presses)?;
+        assert_eq!(hand.elsewhere(theirs), 0, "{theirs:?}");
+        assert_eq!(hand.all(true)?, undone);
+        assert_eq!(hand.all(false)?, theirs);
+    }
+    // Words typed, deleted and never saved are nowhere else.
+    let mut hand = Hand::on(old);
+    for press in typed {
+        hand.types(&[*press])?;
+    }
+    let theirs = old.replace("three", "NEW\nthree");
+    assert_eq!(hand.elsewhere(&theirs), 0);
+    hand.step(true)?;
+    assert_eq!(hand.text, old.replace("three", "NEW\n日本 keptthree"));
+    assert_eq!(hand.all(true)?, theirs);
+    assert_eq!(hand.all(false)?, theirs);
+    Ok(())
+}
+
+/// Dies with undo leaving text neither side had: a letter twice, one out of its place with nothing
+/// said, or one of theirs gone. Presses side by side, and theirs beside them or what they took back.
 #[test]
 fn undo_never_leaves_text_that_neither_side_had() -> TestResult {
     let mut dice = Dice(20_261_226);
@@ -337,12 +414,14 @@ fn undo_never_leaves_text_that_neither_side_had() -> TestResult {
             let shown = all.iter().filter(|(_, gone)| !gone);
             shown.map(|(letter, _)| told(*letter)).collect()
         };
-        let mut hand = Hand::on(&shown(&all));
+        let old = shown(&all);
+        let mut hand = Hand::on(&old);
         let mut lost = 0;
-        for _ in 0..1 + dice.roll(2) {
+        for last in [false, true].into_iter().skip(dice.roll(2)) {
             for _ in 0..1 + dice.roll(3) {
                 let seen: Vec<usize> = (0..all.len()).filter(|at| !all[*at].1).collect();
-                let len = 1 + dice.roll(2);
+                // Two letters around one that went before them are not in the piece that returns.
+                let len = 1 + dice.roll(1 + round % 2);
                 let from = dice.roll(seen.len() - len);
                 let bytes = |some: &[usize]| -> usize {
                     some.iter().map(|at| told(all[*at].0).len()).sum()
@@ -358,12 +437,13 @@ fn undo_never_leaves_text_that_neither_side_had() -> TestResult {
                 let one = gone[dice.roll(gone.len())];
                 let first = (0..one).rev().take_while(|at| all[*at].1).last();
                 let run = (first.unwrap_or(one)..all.len()).take_while(|at| all[*at].1);
-                let part = dice.roll(2) == 0;
                 for at in run.collect::<Vec<_>>() {
-                    all[at].1 = part && dice.roll(2) == 0;
+                    all[at].1 = false;
                 }
             }
-            if dice.roll(2) == 0 {
+            // Last, as which side of a deleted letter theirs came in on is not known to a piece that
+            // returns after it.
+            if last && dice.roll(2) == 0 {
                 all.insert(dice.roll(all.len() + 1), (fresh(), false));
             }
             lost += hand.elsewhere(&shown(&all));
@@ -371,12 +451,12 @@ fn undo_never_leaves_text_that_neither_side_had() -> TestResult {
         let theirs = hand.text.clone();
         let undone = hand.all(true)?.to_owned();
         let letters = |text: &str| text.replace('\n', "").chars().collect::<Vec<_>>();
-        let mut whole = all.iter().map(|(letter, _)| *letter);
         let some = letters(&undone);
-        assert!(
-            some.iter().all(|one| whole.any(|l| l == *one)),
-            "round {round}: {undone}"
-        );
+        let mut once = some.clone();
+        once.sort_unstable();
+        assert!(once.is_sorted_by(|a, b| a < b), "round {round}: {undone}");
+        let old = some.iter().filter(|one| old.contains(**one));
+        assert!(lost > 0 || old.is_sorted(), "round {round}: {undone}");
         let mut left = some.iter();
         assert!(
             letters(&theirs).iter().all(|one| left.any(|l| l == one)),
@@ -402,7 +482,7 @@ fn undo_never_leaves_text_that_neither_side_had() -> TestResult {
 }
 
 /// Dies with a line or a letter doubled by undo where many are alike and one run of what was
-/// deleted in one press or two comes back, as a review puts a piece back.
+/// deleted in one press comes back, as a review puts a piece back.
 #[test]
 fn undo_doubles_none_of_many_alike() -> TestResult {
     let mut dice = Dice(20_261_228);
@@ -418,23 +498,25 @@ fn undo_doubles_none_of_many_alike() -> TestResult {
         };
         let old = shown(&all);
         let mut hand = Hand::on(&old);
-        for _ in 0..1 + dice.roll(2) {
-            let from = dice.roll(all.len());
-            let to = (from + 1 + dice.roll(2)).min(all.len());
-            let (at, cut) = (shown(&all[..from]).len(), shown(&all[from..to]).len());
-            if cut > 0 {
-                hand.types(&[(at, cut, "")])?;
-                all[from..to].iter_mut().for_each(|one| one.1 = true);
+        let from = dice.roll(all.len());
+        let to = (from + 1 + dice.roll(3)).min(all.len());
+        let (at, cut) = (shown(&all[..from]).len(), shown(&all[from..to]).len());
+        // At times from two carets, whose places stay apart.
+        let other = to + 1 + dice.roll(3);
+        let two = dice.roll(4) == 0 && other < all.len();
+        match all.get(other).filter(|_| two) {
+            Some((line, _)) => {
+                let second = (shown(&all[..other]).len(), line.len() + end.len(), "");
+                hand.types(&[(at, cut, ""), second])?;
+                all[other].1 = true;
             }
+            None => hand.types(&[(at, cut, "")])?,
         }
+        all[from..to].iter_mut().for_each(|one| one.1 = true);
         let gone = hand.text.clone();
-        let run = (0..all.len())
-            .skip_while(|at| !all[*at].1)
-            .take_while(|at| all[*at].1);
-        for at in run.collect::<Vec<_>>() {
-            all[at].1 = false;
-        }
-        // Then with lines of theirs, some like those, which may stand twice: every step still fits.
+        all.iter_mut().for_each(|one| one.1 = false);
+        // Then with lines of theirs, some like those. Those may stand twice, as may one of two
+        // carets: every step still fits.
         let more = round % 4 > 1;
         for _ in 0..if more { 1 + dice.roll(3) } else { 0 } {
             all.insert(dice.roll(all.len() + 1), (["x", "z"][dice.roll(2)], false));
@@ -446,7 +528,7 @@ fn undo_doubles_none_of_many_alike() -> TestResult {
         for one in ["x", "é", "日本"] {
             let (now, then) = (many(&hand.text, one), many(&old, one));
             assert!(
-                more || now <= then,
+                more || two || now <= then,
                 "round {round}: {old:?}, {gone:?}, {theirs:?}, {:?}",
                 hand.text
             );

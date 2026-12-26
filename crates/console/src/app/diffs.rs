@@ -746,7 +746,8 @@ mod tests {
     }
 
     /// Dies with the review of another chat of the tab in front, whose work a commit from there
-    /// would take, with a second one opened, or with a file nobody's chat works on given to one.
+    /// would take, with a second one opened, with a file nobody's chat works on given to one, or
+    /// with a lane's file given to the chat of the repository around it.
     #[test]
     fn the_review_key_opens_the_review_of_the_pane_it_is_pressed_in() {
         let (mut app, alpha) = app_with_session();
@@ -763,7 +764,7 @@ mod tests {
             chat: None,
         };
         let b = open(&mut app, chat);
-        for (id, root) in [(&alpha, "/repo é"), (&beta, "/other")] {
+        for (id, root) in [(&alpha, "/repo é"), (&beta, "/repo é/lanes/b")] {
             app.state.upsert_row(crate::model::SessionRow {
                 id: id.clone(),
                 root: root.to_owned(),
@@ -776,11 +777,14 @@ mod tests {
             });
         }
         let file = |app: &mut App, path: &str| {
-            let editor = crate::model::Editor::new(path, "x\n", "/other".to_owned());
+            let editor = crate::model::Editor::new(path, "x\n", "/repo é".to_owned());
             let tabs = crate::editor_view::Tabs::new(editor);
             open(app, PaneContent::Editor(Box::new(tabs)))
         };
-        let (mine, nobodys) = (file(&mut app, "/other/é.rs"), file(&mut app, "/else/é.rs"));
+        let (mine, nobodys) = (
+            file(&mut app, "/repo é/lanes/b/é.rs"),
+            file(&mut app, "/else/é.rs"),
+        );
         let press = |app: &mut App, pane| {
             app.focus_pane(pane);
             app.toggle_side(&outbound, SideKind::Diff);

@@ -152,31 +152,26 @@ impl Step {
             let head = text.get(..at);
             head.is_some_and(|head| head.is_empty() || head.ends_with('\n'))
         };
-        let whole = |at: usize, words: &str| words.ends_with('\n') && starts(at);
         for swap in self.0.iter_mut().filter(|swap| swap.here.is_empty()) {
             let mine = room(text, swap.at, &swap.there);
-            // Whole lines stay whole: what ends the line before them is not of them.
-            if !starts(swap.at)
-                && let Some(at) = (swap.at..=mine.1).find(|at| starts(*at))
-            {
-                slide(&mut swap.at, &mut swap.there, at);
-            }
             for out in outs.iter_mut().filter(|out| !out.put.is_empty()) {
                 let theirs = match out.cut {
                     0 => room(text, out.at, &out.put),
                     cut => (out.at, out.at.saturating_add(cut)),
                 };
-                let lines = whole(out.at, &out.put) || whole(swap.at, &swap.there);
-                let fits = |at: &usize| match lines {
-                    true => starts(*at),
-                    false => text.is_char_boundary(*at),
-                };
+                // At the start of a line where one is, as whole lines are told by their words.
                 let mut both = mine.0.max(theirs.0)..=mine.1.min(theirs.1);
-                if let Some(at) = both.find(fits) {
-                    slide(&mut swap.at, &mut swap.there, at);
-                    if out.cut == 0 {
-                        slide(&mut out.at, &mut out.put, at);
-                    }
+                let line = both.clone().find(|at| starts(*at));
+                let Some(at) = line.or_else(|| both.find(|at| text.is_char_boundary(*at))) else {
+                    continue;
+                };
+                let (mut took, mut came) = (swap.clone(), out.clone());
+                slide(&mut took.at, &mut took.there, at);
+                if out.cut == 0 {
+                    slide(&mut came.at, &mut came.put, at);
+                }
+                if is_back(&took.there, &came.put) {
+                    (*swap, *out) = (took, came);
                     break;
                 }
             }
@@ -192,9 +187,10 @@ impl Step {
         for mut swap in self.0 {
             let Swap { at, here, there } = &swap;
             let to = at.saturating_add(here.len());
-            // Invariant: words put in where this step would put back what it took may be those very
-            // words; it puts back none there, as a text is never to hold them twice.
-            let again = here.is_empty() && !out.put.is_empty() && out.at <= *at && end >= *at;
+            // Invariant: a step is given up only for its own words; any others that came in at its
+            // place leave it be, as words lost are worse than words that stand twice.
+            let touch = out.at <= *at && end >= *at;
+            let again = here.is_empty() && touch && is_back(there, &out.put);
             if end <= *at && !again {
                 swap.at = out.moved(*at);
                 swaps.push(swap);
@@ -241,6 +237,17 @@ impl Step {
         swaps.retain(|swap| swap.here != swap.there);
         (Self(swaps), past)
     }
+}
+
+/// Whether `put` brings back `took`, or some of it: all of it but a blank line, a line with a word
+/// in it, or, of words within one line, more than a letter.
+fn is_back(took: &str, put: &str) -> bool {
+    let letters = |words: &str| words.chars().filter(|c| c.is_alphanumeric()).count();
+    let mut lines = took.lines().filter(|line| letters(line) > 0);
+    let within = !took.contains('\n');
+    let all = (within || !took.trim().is_empty()) && put.contains(took);
+    let part = within && letters(put) > 1 && took.contains(put);
+    all || part || lines.any(|line| put.lines().any(|one| one == line))
 }
 
 /// The first and the last place where `words`, put in to `text` at `at`, could as well be put in,
@@ -302,17 +309,15 @@ pub fn row_after(all: &[Splice], old: &str, new: &str, row: usize) -> usize {
 pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
     let mut outs = Splice::all_between(old, new);
     let mut less = 0_usize;
-    let all = std::mem::take(steps);
-    // The text before step `at`, worked out only where a step puts words back.
-    let (mut text, mut at) = (old.to_owned(), 0);
-    for (n, step) in all.iter().enumerate() {
-        let mut step = step.clone().parted();
-        if step.0.iter().any(|swap| swap.here.is_empty()) {
-            for one in all.get(at..n).unwrap_or_default() {
-                text = one.apply(&text).unwrap_or_default();
+    let mut text = old.to_owned();
+    for step in std::mem::take(steps) {
+        let mut step = step.parted();
+        step.meet(&mut outs, &text);
+        for Swap { at, here, there } in step.0.iter().rev() {
+            let to = at.saturating_add(here.len());
+            if text.get(*at..to).is_some() {
+                text.replace_range(*at..to, there);
             }
-            at = n;
-            step.meet(&mut outs, &text);
         }
         let bytes = step.bytes();
         for out in &mut outs {

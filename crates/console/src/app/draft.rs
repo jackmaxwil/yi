@@ -1,6 +1,7 @@
 //! The editors' drafts over the wire: which session each file is asked through, when the asks go
 //! out, what the answers and notices reach, and leaving with text the host has yet to keep.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -63,20 +64,20 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: the pane's own, else one on screen, else any whose folder
-    /// holds the file.
+    /// The session a file's asks go to: the one with the deepest folder that holds it, as a lane
+    /// may be inside its repository; of two alike the pane's own, else one on screen.
     pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
         let focused = self.state.focused_session();
-        let mut known = focused.iter().chain(shown).chain(&self.state.order);
+        let known = focused.iter().chain(shown).chain(&self.state.order);
         known
-            .find(|id| {
-                let holds = |folder: PathBuf| file.starts_with(folder);
-                !tried.contains(id) && self.folder_of(id).is_some_and(holds)
-            })
-            .cloned()
+            .filter(|id| !tried.contains(id))
+            .filter_map(|id| Some((id, self.folder_of(id)?)))
+            .filter(|(_, folder)| file.starts_with(folder))
+            .min_by_key(|(_, folder)| Reverse(folder.components().count()))
+            .map(|(id, _)| id.clone())
     }
 
     /// Finds `editor` a session to ask through, or says why it is only shown.
