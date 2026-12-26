@@ -179,11 +179,11 @@ impl App {
         let Some(search) = self.focused_search() else {
             return;
         };
+        let root = search.root.clone();
         let Some((file, hit)) = search.picked() else {
             return;
         };
-        let (path, line) = (Path::new(&search.root).join(&file.path), hit.line);
-        let root = search.root.clone();
+        let (path, line) = (Path::new(&root).join(&file.path), hit.line);
         if let Err(why) = self.show_file(
             &path.display().to_string(),
             root,
