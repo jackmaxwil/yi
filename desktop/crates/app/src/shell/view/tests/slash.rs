@@ -115,15 +115,15 @@ fn a_double_slash_sends_the_words_and_a_path_is_no_command() -> Check {
     typed(&mut runtime, "//goal is a word here")?;
     typed(&mut runtime, "/usr/bin/env is gone")?;
     assert!(slashes(&lines.borrow()).is_empty(), "{:?}", lines.borrow());
-    // The scene's thread is mid-turn, so both wait as queued prompts, as typed words do.
+    // The scene's thread is mid-turn, so both join its turn, as typed words do.
     let shown: Vec<String> = runtime
         .elements()
         .iter()
         .filter_map(|e| e.text.clone())
         .collect();
     for words in [
-        "queued · /goal is a word here",
-        "queued · /usr/bin/env is gone",
+        "joins this turn · /goal is a word here",
+        "joins this turn · /usr/bin/env is gone",
     ] {
         assert!(
             shown.iter().any(|said| said == words),
