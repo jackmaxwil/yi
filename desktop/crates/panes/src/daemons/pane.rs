@@ -11,9 +11,8 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::row::{Dot, Row, Rows, Value, rows_from_json};
 use yd_core::settings::schema::{Control, Setting, SettingValue, Store};
-use yd_ui::chrome::tabs::{PLUS, Tab, Tabs};
+use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::kit::bars::{footer, header, lead};
-use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::list::view::worded;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
@@ -131,17 +130,13 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     }
 }
 
-/// The header bar: the machine, how many run, how many failed and stopped, and the button that adds one.
+/// The header bar: the machine, how many run, and how many failed and stopped.
 fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
     let tokens = pane.tokens();
     let left = vec![
-        chip(
-            tokens,
-            Chip::Plain,
-            far::host(pane.model()).unwrap_or("This Mac"),
-            None,
-            true,
-        ),
+        text(far::host(pane.model()).unwrap_or("This Mac"))
+            .font(LABEL)
+            .color(colour(tokens.dim)),
         lead(tokens, &format!("{} running", count(table, Dot::Run))),
         text(format!("{} failed", count(table, Dot::Fail)))
             .font(LABEL)
@@ -150,8 +145,7 @@ fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
             .font(LABEL)
             .color(colour(tokens.dim)),
     ];
-    let right = vec![chip(tokens, Chip::Plain, "Add", Some(&PLUS), false)];
-    header(tokens, left, right).key(format!("{key}.pane-header"))
+    header(tokens, left, Vec::new()).key(format!("{key}.pane-header"))
 }
 
 fn base(pane: &PaneCx<'_>, key: &str) -> El {

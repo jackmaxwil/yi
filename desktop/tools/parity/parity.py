@@ -19,7 +19,7 @@ TOLERANCE = 1.0
 KEY_PATTERNS = {"row": re.compile(r"\.row\."), "code-line": re.compile(r"\.L\d+$")}
 # A fixture read from one part of a pane measures that part's own lines, which are no list rows.
 PANE_ROWS = {"findings-gate": re.compile(r"\.gate\.check\.\d+$"), "findings-place": re.compile(r"\.place\."),
-             "findings-checks": re.compile(r"\.rule\.[^.]+$"), "settings-groups": re.compile(r"\.group\.")}
+             "settings-groups": re.compile(r"\.group\.")}
 
 
 def squash(s):

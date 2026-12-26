@@ -157,7 +157,8 @@ fn follow(win: &mut Win, pane: PaneId) {
     }
 }
 
-/// Whether a chat box of `thread` holds words: one that shows it, or keeps them for when it does.
+/// Whether a chat box of `thread` is in use: it holds words, keeps them for when it shows it
+/// again, or writes an old message anew, which may have none.
 pub fn holds(hub: &Hub, thread: &ThreadId) -> bool {
     let words = |edit: &TextEdit| !edit.text.trim().is_empty();
     // A closed pane's state stays in the hub, and nobody can clear the words in it.
@@ -167,13 +168,18 @@ pub fn holds(hub: &Hub, thread: &ThreadId) -> bool {
         .all::<Draft>()
         .filter(|(_, draft)| words(&draft.0));
     let mut parked = hub.panes.all::<Parked>();
-    drawn.any(|(pane, _)| {
-        let Some(pane) = open(pane) else { return false };
-        let owner = hub.panes.get::<Parked>(Some(pane));
-        let owner = owner.and_then(|parked| parked.thread.as_ref());
-        owner.or_else(|| Some(&shown(hub, pane)?.id)) == Some(thread)
-    }) || parked
-        .any(|(pane, parked)| open(pane).is_some() && parked.drafts.get(thread).is_some_and(words))
+    let of = hub.model.wire.threads.get(thread);
+    let mut panes = hub.model.grid.panes.iter();
+    panes.any(|pane| again::standing(hub, pane.id, of).is_some())
+        || drawn.any(|(pane, _)| {
+            let Some(pane) = open(pane) else { return false };
+            let owner = hub.panes.get::<Parked>(Some(pane));
+            let owner = owner.and_then(|parked| parked.thread.as_ref());
+            owner.or_else(|| Some(&shown(hub, pane)?.id)) == Some(thread)
+        })
+        || parked.any(|(pane, parked)| {
+            open(pane).is_some() && parked.drafts.get(thread).is_some_and(words)
+        })
 }
 
 /// Whether the window's field is the one to trust: it holds the keyboard, or it still says
@@ -422,6 +428,20 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, words: &str) {
         pane.0
     );
     tx.focus_when_shown(key, false);
+}
+
+/// Puts `words` after what the box of `pane` already holds, and the keyboard there; `key` is the
+/// composer's own. Invariant: what the person wrote is never lost to a question a row begins.
+pub(crate) fn add(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, words: &str) {
+    follow(win, pane);
+    let kept = edit(win, pane).text.trim_end().to_owned();
+    let text = match (kept.is_empty(), words.is_empty()) {
+        (true, _) => words.to_owned(),
+        (false, true) => kept,
+        (false, false) => format!("{kept}\n{words}"),
+    };
+    put(win, pane, text);
+    tx.focus_when_shown(format!("{key}.composer.input"), false);
 }
 
 /// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.

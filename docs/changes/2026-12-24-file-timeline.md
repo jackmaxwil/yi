@@ -26,7 +26,8 @@ Restore puts the version into the editor as unsaved words: it can be read, undon
 and it never overwrites a file that changed meanwhile. A deleted file comes back the same way.
 Asking who wrote a line now also answers for lines that are not committed yet, naming the step,
 the save or the turn, and for a file git does not hold at all; when the look back stops at a
-limit it says so and names the limit. A row names a chat only when that chat's record names the
+limit it says so and names the limit. In the desktop apps "Which turn wrote this" on a line of an
+open file says it there; anywhere else it still opens the turn that last wrote the file. A row names a chat only when that chat's record names the
 file: otherwise it says a turn in this folder changed it. A command that ran while another chat
 was at work in the folder says so. Yi keeps old content 30 days, as it does for undo; past that,
 past the eighth rename, and wherever steps were not recorded, the list says what is missing. An

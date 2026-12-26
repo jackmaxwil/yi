@@ -35,4 +35,4 @@ A merge into the project folder that would clash is now refused before anything 
 
 Replace works in a file you are settling, and leaves out a match inside a clash that is still open, saying how many it left. Two replaces or a merge in one folder wait a few seconds for each other, and one that still cannot run says what is there. Words another app typed into an answer are shown before a press can replace them. A file's timeline opens over its clashes without losing an answer, and an older version goes back only once they are settled. Main brought in is one commit in each file's timeline.
 
-Ask Yi puts the three texts of the clash in the chat for you to send. Its answer is advice: it settles nothing by itself.
+Ask Yi puts the three texts of the clash in the chat for you to send, unless words, or an old message you are editing, wait there. Its answer is advice: it settles nothing by itself.

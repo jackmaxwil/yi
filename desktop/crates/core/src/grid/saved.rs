@@ -1,9 +1,11 @@
 //! The five saved layouts, as data (record 2.7.4), written for chat on the right, and the
 //! layouts a person keeps of their own.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::grid::layout::{Area, Axis, ChatSide, GridError, Layout, Rect, Size, Track, area};
+use crate::grid::layout::{Area, Axis, ChatSide, GridError, Hole, Layout, Rect, Size, Track, area};
 use crate::grid::leave::close_up;
 use crate::grid::place::place;
 use crate::ids::PaneId;
@@ -43,11 +45,52 @@ impl Saved {
 
 /// A layout by pane kind: its tracks, and the kind each slot shows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Kept")]
 pub struct Shape {
     pub cols: Vec<Track>,
     pub rows: Vec<Track>,
-    #[serde(with = "crate::grid::layout::store::kinds")]
+    #[serde(serialize_with = "crate::grid::layout::store::kinds")]
     pub areas: Vec<(PaneKind, Area)>,
+}
+
+/// A shape as a file gives it, each kind by its slug.
+#[derive(Deserialize)]
+struct Kept {
+    cols: Vec<Track>,
+    rows: Vec<Track>,
+    areas: Vec<(String, Area)>,
+}
+
+/// A kind this build lacks leaves as a pane pulled out does, and the others take its room; a
+/// layout of nothing else is the chat. A shape that did not tile still does not.
+impl From<Kept> for Shape {
+    fn from(file: Kept) -> Shape {
+        let kinds = file.areas.iter().map(|(slug, _)| PaneKind::from_slug(slug));
+        let kinds: BTreeMap<PaneId, Option<PaneKind>> = (1..).map(PaneId).zip(kinds).collect();
+        let slots = file.areas.iter().map(|(_, at)| *at);
+        let gone = kinds.iter().filter(|(_, kind)| kind.is_none());
+        let away = gone.map(|(pane, _)| Hole {
+            pane: *pane,
+            beside: Vec::new(),
+            resting: false,
+        });
+        let layout = Layout {
+            areas: kinds.keys().copied().zip(slots).collect(),
+            away: away.collect(),
+            cols: file.cols,
+            rows: file.rows,
+            stacks: Vec::new(),
+        };
+        if !kinds.is_empty() && layout.away.len() == kinds.len() {
+            return JUST_CHAT.shape();
+        }
+        let read = Shape::of(&layout, |pane| kinds.get(&pane).copied().flatten());
+        read.unwrap_or_else(|| Shape {
+            cols: layout.cols,
+            rows: layout.rows,
+            areas: Vec::new(),
+        })
+    }
 }
 
 impl Shape {

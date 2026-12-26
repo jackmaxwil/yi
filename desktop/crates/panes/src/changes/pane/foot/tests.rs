@@ -225,6 +225,49 @@ fn putting_back_asks_first_and_names_the_piece() -> Check {
     Ok(())
 }
 
+/// Dies with a line's "Put these lines back" aimed at the folder's list while the pane shows what
+/// is uncommitted: its question stood in no view, and the piece it found could be another.
+#[test]
+fn a_lines_put_back_asks_under_its_uncommitted_piece() -> Check {
+    use yd_core::address::uri::Address;
+    use yd_core::kind::Kind;
+    let mut desk = Desk::mac()?;
+    let found = |desk: &Desk, path: &str, n: u32| -> Result<_, Box<dyn Error>> {
+        let line = Address::new(Kind::Lines, path)?.part(format!("L{n}"));
+        let hub = desk.rt.state.hub.try_borrow()?;
+        Ok(super::super::hunk_at(&hub, WindowId(0), &line))
+    };
+    let fresh = found(&desk, "src/middleware/rate_limit.rs", 3)?.err();
+    assert_eq!(fresh, Some("A new file has no earlier version"));
+    let same = found(&desk, UPLOAD, 31)?.err();
+    assert_eq!(same, Some("Nothing here changed"));
+    // The second is in a file Yi is still writing, whose lines are folded away.
+    for (path, n, id) in [(UPLOAD, 32, "h2"), ("tests/upload.rs", 42, "h3")] {
+        desk.click("Branch")?;
+        // Pressed in the branch's list, the line is that list's, which is empty here.
+        let key = format!("changes-0.row.{path}:0:1.L{n}");
+        desk.rt.update(|win, _| {
+            _ = yd_ui::menu::context::secondary(win, [0.0, 0.0], &key, None);
+        });
+        assert!(found(&desk, path, n)?.is_err());
+        desk.rt
+            .update(|win, _| _ = yd_ui::menu::context::close(win));
+        let back = found(&desk, path, n)??;
+        desk.rt.update(|win, tx| super::super::offer(win, tx, back));
+        desk.pass();
+        let words = desk.words();
+        assert!(
+            words.contains("Put these lines back as they were?"),
+            "{words}"
+        );
+        assert!(desk.asked("_yi/revert_hunk").is_err(), "sent unasked");
+        let hub = desk.rt.state.hub.try_borrow()?;
+        let state = hub.panes.get::<State>(Some(SCENE_PANE)).ok_or("none")?;
+        assert_eq!(state.put_back.as_deref(), Some(id));
+    }
+    Ok(())
+}
+
 /// Dies with the rest of a long piece out of reach, or the count over it wrong.
 #[test]
 fn a_long_piece_opens_whole() -> Check {

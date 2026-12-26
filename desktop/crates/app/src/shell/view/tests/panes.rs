@@ -230,7 +230,7 @@ fn a_layout_saved_in_the_panel_takes_the_next_key_and_is_listed_everywhere() -> 
         Some("Writing ⌥⌘6")
     );
     let hub = runtime.state.hub.try_borrow()?;
-    let found = command_box::search(&hub, "writing");
+    let found = command_box::search(&hub, root::MAIN, "writing");
     let titles: Vec<String> = found
         .iter()
         .filter_map(|f| match f {

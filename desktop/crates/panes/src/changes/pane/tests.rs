@@ -681,6 +681,42 @@ fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// Dies with one path edited in two checkouts drawn as two rows of one name under This turn: a
+/// press on either went to the first.
+#[test]
+fn one_path_edited_in_two_folders_is_two_rows_of_the_turn() -> Result<(), Box<dyn Error>> {
+    let in_lane = |line: &str| line.replace("$PROJECT/notes.txt", "$LANE/notes.txt");
+    let lines = EDITS.split_inclusive('\n').map(|line| match line {
+        line if line.contains("@@ -1,2 +1,2 @@") => in_lane(line),
+        line => line.to_owned(),
+    });
+    let shared = Hub::new(&[], Vec::new());
+    {
+        let mut hub = shared.try_borrow_mut()?;
+        yd_core::wire::replay::play(&mut hub.model, &lines.collect::<String>())?;
+        let id = hub.model.wire.threads.keys().next().cloned();
+        let id = id.ok_or("no thread")?;
+        yd_ui::shown::pick(&mut hub, WindowId(0), id.clone());
+        yd_core::reduce::commits::stand_in::mockup(&mut hub.model, &id);
+        let state = hub.panes.get_mut::<super::State>(Some(SCENE_PANE));
+        state.ok_or("no state")?.scope = Some((id, super::Scope::Turn));
+    }
+    let win = Win::new(shared, WindowId(1));
+    let mut rt = Runtime::new(win, alone, (660.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let heads: Vec<String> = keys(&rt)
+        .into_iter()
+        .filter_map(|(key, _)| key.strip_prefix("changes-0.row.").map(str::to_owned))
+        .filter(|key| key.ends_with("notes.txt"))
+        .collect();
+    assert_eq!(
+        heads,
+        ["edit:notes.txt", "tree:$LANE:notes.txt"],
+        "{heads:?}"
+    );
+    Ok(())
+}
+
 /// Dies with the list of changed files empty after going back with the conversation alone: the
 /// files are as the calls left them, whichever branch made those.
 #[test]

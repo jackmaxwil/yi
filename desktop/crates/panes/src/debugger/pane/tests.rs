@@ -22,7 +22,7 @@ use yd_ui::pane::PaneDef;
 use yd_ui::win::{Hub, Win};
 
 use super::session::{Control, asks};
-use super::{DEF, scenes};
+use super::{DEF, scenes, why};
 use crate::debugger::{desc, rows, source};
 use crate::test_support::settle;
 
@@ -912,6 +912,30 @@ fn a_key_that_continues_starts_a_program_when_none_runs() -> Check {
         carried(win, tx, debug::CONTINUE, &Target::App);
     });
     assert_eq!(asked(&sent), [DebugAsk::Continue]);
+    Ok(())
+}
+
+/// Dies with a key or a row of the command box that does nothing and says nothing, as F10 did
+/// with no program paused.
+#[test]
+fn a_command_with_nothing_to_do_says_why() -> Check {
+    use DebugStatus::{Idle, Paused, Running};
+    let (mut rt, _) = scene("debugger/mockup")?;
+    let (still, none) = (Some("Nothing is paused"), Some("Nothing is being debugged"));
+    let (on, off) = (Some("It is not paused"), Some("Nothing is running"));
+    for (status, said) in [
+        (Paused, [None, off, None, None]),
+        (Running, [on, None, still, None]),
+        // Continue asks what to start.
+        (Idle, [None, off, still, none]),
+    ] {
+        tell(&mut rt, |state| state.status = status.clone());
+        let win = &rt.state;
+        let hub = win.hub.try_borrow()?;
+        let asks = [debug::CONTINUE, debug::PAUSE, debug::STEP_OVER, debug::STOP];
+        let whys = asks.map(|ask| why(&hub, win.window, ask, &Target::App));
+        assert_eq!(whys, said, "{status:?}");
+    }
     Ok(())
 }
 
