@@ -1,6 +1,7 @@
 //! The pane's header bar (source, levels, text filter, following), its footer line, and the
 //! pill that jumps back to the newest line.
 
+use crate::copy::plural;
 use rune::{Cursor, El, KeyEvent, PopupItem, PopupMenu, Tx, el, row, text, text_input};
 use yd_core::ids::PaneId;
 use yd_core::tokens::Tokens;
@@ -132,10 +133,6 @@ pub fn bar(pane: &PaneCx<'_>, key: &str, shown: &Shown, filters: &Filters) -> El
         .collect();
     header(tokens, left, vec![filter_box(tokens, key, pane), status])
         .key(format!("{key}.pane-header"))
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// The footer: how many sources and lines there are, how many errors and warnings, and the

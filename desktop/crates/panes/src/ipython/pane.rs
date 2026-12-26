@@ -5,6 +5,7 @@ mod scenes;
 #[cfg(test)]
 mod tests;
 
+use crate::copy::plural;
 use std::collections::BTreeSet;
 
 use rune::{Cursor, Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -145,11 +146,9 @@ fn notebook(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> El {
     let tokens = pane.tokens();
     let cells: Vec<&ToolCall> = thread.transcript.cells().collect();
     let title = thread.title.as_deref().unwrap_or("Untitled");
-    let count = match cells.len() {
-        1 => "1 cell".to_owned(),
-        n => format!("{n} cells"),
-    };
-    let count = text(count).font(LABEL).color(colour(tokens.dim));
+    let count = text(plural(cells.len(), "cell", "cells"))
+        .font(LABEL)
+        .color(colour(tokens.dim));
     let bar = header(tokens, vec![lead(tokens, title)], vec![count]);
     let linked = down(pane).map(|link| status::bar(pane, key, &link, &WORDS));
     let page = col()

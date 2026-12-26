@@ -389,19 +389,21 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The code panes of this window, the one the person is in first.
 fn panes(win: &Win) -> Vec<PaneId> {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return Vec::new();
-    };
+    let hub = win.hub.try_borrow().ok();
+    hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
+}
+
+pub(super) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
-    let Some(window) = grid.window(win.window) else {
+    let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
         return vec![SCENE_PANE];
     };
-    let docked = window.layout.docked().map(|(pane, _)| pane);
+    let docked = shown.layout.docked().map(|(pane, _)| pane);
     let mut panes: Vec<_> = docked
         .filter(|pane| grid.kind(*pane) == Some(PaneKind::Code))
         .collect();
-    let front = focused(&hub, win.window);
+    let front = focused(hub, window);
     panes.sort_by_key(|pane| Some(*pane) != front);
     panes
 }
@@ -418,7 +420,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
         Some(pane) => find::open(win, pane, tx),
-        None => {}
+        None => return false,
     }
     true
 }
@@ -429,6 +431,21 @@ pub(super) fn caret_line(win: &Win) -> Option<(PaneId, usize)> {
     let edit = win.edits.get(&text_of(pane))?;
     let before = edit.text.get(..edit.focus)?;
     Some((pane, before.matches('\n').count()))
+}
+
+/// Why Save, Find or the asking who wrote the caret's line has nothing to act on in `window`.
+pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
+    let pane = panes_in(hub, window).first().copied();
+    let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
+    let Some(pane) = file else {
+        return Some("No file is open");
+    };
+    if command == super::past::WHO {
+        let typed = held(hub, pane).is_some_and(|on| on.window == window);
+        return (!typed).then_some("Put the caret in a line first");
+    }
+    let unsaved = draft_of(hub, pane).is_some_and(Draft::dirty);
+    (command == SAVE && !unsaved).then_some("Nothing here is unsaved")
 }
 
 /// Whether the pane's draft has words its editor does not show.

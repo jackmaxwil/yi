@@ -56,7 +56,7 @@ impl ListState {
         self.at_tail
     }
 
-    /// What the open row's buttons last said, such as `Pause is not available yet`.
+    /// What the open row's buttons last said, such as `Pause cannot run on this now`.
     pub fn said(&self) -> Option<&str> {
         self.said.as_deref()
     }
