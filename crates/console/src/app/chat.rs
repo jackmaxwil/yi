@@ -764,6 +764,9 @@ impl App {
             Command::RewriteLength(length) => {
                 self.send_rewrite_length(outbound, session, length);
             }
+            Command::Recap { ask, auto } => {
+                self.ask_recap(outbound, session, Some(ask), auto);
+            }
             Command::Suggest { ask } => self.send_suggest(outbound, session, ask),
             Command::Slash(line) => self.send_request(
                 outbound,

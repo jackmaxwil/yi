@@ -565,6 +565,7 @@ fn chat_wake(app: &App) -> Duration {
                     (Some(*id) == focused && chat.app.orb_animating()).then(|| chat.orb.wake());
                 let wake = (chat.app.reveal_wake().min(chat.app.assist_wake()))
                     .min(chat.app.suggest_wake())
+                    .min(chat.app.recap_wake())
                     .min(chat.app.expiry_wake());
                 Some(wake.min(orb.unwrap_or(Duration::MAX)))
             }

@@ -6,15 +6,17 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
 use serde_json::Value;
-use yi_types::entry::Entry;
+use yi_types::entry::{CustomRecord, Entry};
 use yi_types::event::{AgentEvent, AssistantMessageEvent, RunEnd, Wait, apply, shown_failed};
 use yi_types::json_salvage::parse_streaming_json;
 pub use yi_types::message::Content;
 use yi_types::message::{AgentMessage, UserContent, join_text};
+use yi_types::recap::RecapRecord;
 use yi_types::subagent::{CHILD_ENTRY, ChildExit, ChildTrail};
 
 use crate::ids::{AgentId, EntryId, Millis};
 use crate::reduce::said::ANSWER_TOOL;
+use crate::reduce::step::recap::Recap;
 use crate::reduce::usage::Spend;
 use crate::wire::frame::{Kept, MAX_FRAME};
 
@@ -244,6 +246,8 @@ pub(crate) enum Fact {
     Child(Box<ChildTrail>, Millis),
     /// The host told the parent how a child ended: its name, id and exit.
     Told(Box<(String, AgentId, ChildExit)>),
+    /// A stored recap of the work so far.
+    Recap(Box<Recap>),
 }
 
 impl ToolCall {
@@ -880,6 +884,9 @@ impl Transcript {
             return serde_json::from_value(data)
                 .ok()
                 .map(|trail| Fact::Child(Box::new(trail), at));
+        }
+        if kind == RecapRecord::TYPE {
+            return Recap::stored(data, at).map(|recap| Fact::Recap(Box::new(recap)));
         }
         if kind != "permission" {
             return None;

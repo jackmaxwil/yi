@@ -1,0 +1,12 @@
+#! solo --size 100x40 --faux scripts/proof/tui_see/card-open.jsonl
+# Opening a shell card shows every line it hid, the first one once; this screen opens by key.
+wait-frame 5000 faux-1
+type count to twenty
+key enter
+wait-frame 30000 Twenty rows printed
+wait-idle 30000
+snap folded
+key ctrl-o
+wait-frame 5000 row 12
+snap opened
+quit

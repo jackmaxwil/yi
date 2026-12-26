@@ -129,6 +129,7 @@ pub mod permission;
 pub mod place_state;
 pub mod plan;
 pub mod plan_row;
+pub mod recap;
 pub mod reclaim;
 pub mod record;
 pub mod schedule;

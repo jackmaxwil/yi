@@ -325,6 +325,45 @@ fn seen_lines_guard_reveals_unseen_lines_then_allows_retry() -> TestResult {
     assert!(fixture.content("big.txt")?.contains("changed line 30"));
     Ok(())
 }
+
+/// Dies with "never displayed" over a line the model was shown, after something other than its own
+/// edit changed the file; the line that change rewrote, and one never shown, stay refused.
+#[test]
+fn a_line_shown_before_an_outside_change_still_anchors_and_a_changed_one_does_not() -> TestResult {
+    let fixture = Fixture::new("outside-change")?;
+    let (body, _) = fixture.shown_first_ten("big.txt")?;
+    let outside = body
+        .replace("line 1\n", "added é\nline 1\n")
+        .replace("line 5\n", "LINE 5\n");
+    fixture.write("big.txt", &outside)?;
+    let window = HashlineReadTool::new(std::sync::Arc::clone(&fixture.state)).execute(
+        args(&[
+            ("path", json!("big.txt")),
+            ("offset", json!(40)),
+            ("limit", json!(3)),
+        ]),
+        &fixture.context,
+    );
+    let tag = minted_tag(&output_text(&window), "big.txt")?;
+    // `line 5` is now row 6 and `line 30` row 31: one was rewritten, the other never shown.
+    for row in [6, 31] {
+        let refused = fixture.edit(&format!("[big.txt#{tag}]\nPUT {row}.={row}:\n+x\n"));
+        let text = output_text(&refused);
+        assert!(
+            refused.is_error && text.contains("never displayed"),
+            "{row}: {text}"
+        );
+        assert_eq!(fixture.content("big.txt")?, outside);
+    }
+    let edit = fixture.edit(&format!("[big.txt#{tag}]\nPUT 9.=9:\n+eight\n"));
+    assert!(!edit.is_error, "{}", output_text(&edit));
+    assert_eq!(
+        fixture.content("big.txt")?,
+        outside.replace("line 8\n", "eight\n")
+    );
+    Ok(())
+}
+
 #[test]
 fn unseen_gap_anchors_are_refused_without_changing_the_file() -> TestResult {
     for (name, operation) in [

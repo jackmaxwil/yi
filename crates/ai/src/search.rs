@@ -343,7 +343,7 @@ pub(crate) fn redact(credential: &Secret, text: String) -> String {
 
 pub struct SideSearch {
     model: Model,
-    credential: Secret,
+    credential: Option<Secret>,
     engine: SearchEngine,
     proxy: Option<ProxyConfig>,
     routing: Option<Value>,
@@ -358,7 +358,6 @@ impl SideSearch {
         proxy: Option<ProxyConfig>,
         routing: Option<Value>,
     ) -> Result<Self, SearchError> {
-        let credential = credential.ok_or(SearchError::MissingCredential)?;
         let dialect = Dialect::of(&model.provider)
             .ok_or_else(|| SearchError::UnsupportedProvider(model.provider.clone()))?;
         Ok(Self {
@@ -369,6 +368,15 @@ impl SideSearch {
             routing,
             dialect,
         })
+    }
+
+    fn key(&self) -> Result<Secret, SearchError> {
+        if let Some(seed) = &self.credential {
+            return Ok(Secret::new(seed.expose().to_owned()));
+        }
+        crate::auth::resolve_with_proxy(self.model.provider.as_str(), self.proxy.as_ref())
+            .map(|resolved| resolved.secret)
+            .ok_or(SearchError::MissingCredential)
     }
 
     fn route(&self) -> SearchRoute {
@@ -613,8 +621,8 @@ impl SideSearch {
         ))
     }
 
-    fn wire(&self, request: &SearchRequest) -> WireRequest {
-        let bearer = || format!("Bearer {}", self.credential.expose());
+    fn wire(&self, request: &SearchRequest, credential: &Secret) -> WireRequest {
+        let bearer = || format!("Bearer {}", credential.expose());
         let url = |suffix: &str| format!("{}{suffix}", self.model.base_url.trim_end_matches('/'));
         match self.dialect {
             Dialect::OpenRouter => {
@@ -670,7 +678,7 @@ impl SideSearch {
                     body,
                     url: url("/v1/messages"),
                     headers: vec![
-                        ("x-api-key", self.credential.expose().to_owned()),
+                        ("x-api-key", credential.expose().to_owned()),
                         ("anthropic-version", "2023-06-01".to_owned()),
                     ],
                 }
@@ -684,7 +692,7 @@ impl SideSearch {
                 WireRequest {
                     body,
                     url: url(&format!("/models/{}:generateContent", self.model.id)),
-                    headers: vec![("x-goog-api-key", self.credential.expose().to_owned())],
+                    headers: vec![("x-goog-api-key", credential.expose().to_owned())],
                 }
             }
             Dialect::OpenAi => {
@@ -790,7 +798,8 @@ fn links_in(answer: &str) -> Vec<SearchCitation> {
 
 impl SearchProvider for SideSearch {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
-        let WireRequest { body, url, headers } = self.wire(request);
+        let credential = self.key()?;
+        let WireRequest { body, url, headers } = self.wire(request, &credential);
         let encoded =
             serde_json::to_string(&body).map_err(|error| SearchError::Other(error.to_string()))?;
         let response = crate::request::post_json(
@@ -803,11 +812,11 @@ impl SearchProvider for SideSearch {
         )
         .map_err(|error| match error {
             PostJsonError::Transport(message) => {
-                SearchError::Transport(redact(&self.credential, message))
+                SearchError::Transport(redact(&credential, message))
             }
             PostJsonError::Http { status } => SearchError::Http { status },
             PostJsonError::Protocol(message) => self.billed(
-                SearchError::Protocol(redact(&self.credential, message)),
+                SearchError::Protocol(redact(&credential, message)),
                 Usage::unknown(),
             ),
         })?;
