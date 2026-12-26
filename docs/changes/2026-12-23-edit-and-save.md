@@ -7,13 +7,14 @@ raise: crate runtime +403
 raise: crate tools +24
 raise: crate types +920
 raise: comments +107
-raise: tests +2823
+raise: tests +2822
 cut: crates/console/src/app/editor.rs |     fn save(&mut self) -> Result<String, String> { | the host writes the file, and only while it is still the one the words began from; the console's own write could overwrite a changed one
 cut: crates/console/src/app/editor.rs |     fn check_disk(&mut self) -> Result<bool, String> { | the host watches the file and tells every app, where the console asked the disk itself
 cut: crates/console/src/editor_view.rs |             "file changed on disk · r reload · k keep", | the bar now offers Compare, Keep mine and the file's own text
 cut: crates/console/tests/drive.rs | fn dirty_editor_shows_reload_bar_and_r_reloads() -> TestResult { | the reload bar is gone; `console_editor` runs the bar that took its place through the binary
 cut: crates/console/tests/drive.rs | fn agent_edit_reloads_clean_editor_silently() -> TestResult { | the host's notice reloads it now, tested in `console_editor`
 cut: crates/console/tests/editor_save.rs | fn a_save_after_a_reload_keeps_the_endings_the_agent_wrote() -> TestResult { | the console no longer writes files; the host's write is tested in `crates/runtime/tests/draft.rs`
+cut: crates/tui/tests/streaming.rs | fn next(state: &mut u64) -> u64 { | four tests share one number generator now, `crates/types/tests/support/dice.rs`
 cut: none crates/console/src/app.rs
 cut: none crates/console/src/app/mouse.rs
 cut: none crates/console/src/lib.rs

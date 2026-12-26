@@ -11,6 +11,9 @@ mod chrome;
 pub mod client;
 pub mod commit;
 pub mod debugger;
+#[cfg(test)]
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
 mod draft;
 mod editor_model;
 mod editor_view;
