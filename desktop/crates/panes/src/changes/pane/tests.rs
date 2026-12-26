@@ -827,6 +827,194 @@ fn changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitt
     Ok(())
 }
 
+/// A patch of `path` with `lines` new lines.
+fn grown(path: &str, lines: u32) -> String {
+    let words: String = (1..=lines).map(|n| format!("+línea {n}\n")).collect();
+    format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{words}"
+    )
+}
+
+fn uncommitted(path: &str, lines: u32) -> yd_core::row::Row {
+    yd_core::row::Row::new(format!("change:{path}"))
+        .text("status", "M")
+        .text("added", lines.to_string())
+        .text("removed", "0")
+        .text("patch", grown(path, lines))
+}
+
+fn settle(rt: &mut Runtime<Win>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn place(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
+    let found = keys(rt).into_iter().find(|(k, _)| k == key);
+    Ok(found.ok_or(format!("no {key} in sight"))?.1)
+}
+
+/// Presses the chip of the file on `row`, and says how far under the list's top its header is.
+fn show(rt: &mut Runtime<Win>, row: &str) -> Result<f32, Box<dyn Error>> {
+    let [x, y, w, h] = place(rt, &format!("changes-0.chip.{row}"))?;
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(rt);
+    let header = place(rt, &format!("changes-0.row.{row}"))?;
+    Ok(header[1] - place(rt, "changes-0.rows")?[1])
+}
+
+/// The chips that are lit: the ones filled as the pressed one is.
+fn lit(rt: &Runtime<Win>) -> Vec<String> {
+    let Ok(on) = rt
+        .state
+        .hub
+        .try_borrow()
+        .map(|hub| hub.model.tokens.selected)
+    else {
+        return Vec::new();
+    };
+    let all = rt.elements().into_iter();
+    all.filter(|e| e.fill == super::colour(on))
+        .filter_map(|e| Some(e.key?.strip_prefix("changes-0.chip.")?.to_owned()))
+        .collect()
+}
+
+/// Dies with a press on a file's chip leaving the file before it on screen: each section names
+/// its rows apart, so one path in all three is three rows.
+#[test]
+fn a_press_on_a_files_chip_brings_that_file_to_the_top() -> Result<(), Box<dyn Error>> {
+    let patch = [grown("notes.txt", 80), grown("día.txt", 80)].concat();
+    let (mut rt, _, _) = edited_with(vec![
+        commit_row("2cc2cc2", "Fix the notes", 120).text("patch", patch),
+        commits_row(false),
+        uncommitted("notes.txt", 80),
+        uncommitted("todo.txt", 80),
+        uncommitted("last.txt", 80),
+    ])?;
+    click(&mut rt, "Fix the notes")?;
+    // The commit's own chips push the later ones along: they rest before a press.
+    settle(&mut rt);
+    // Down and back up, so every press has to move the list.
+    for row in [
+        "todo.txt",
+        "edit:notes.txt",
+        "commit:2cc2cc2:día.txt",
+        "notes.txt",
+        "commit:2cc2cc2:notes.txt",
+    ] {
+        let under = show(&mut rt, row)?;
+        assert!(under.abs() <= 1.0, "{row} is {under} under the top");
+        assert_eq!(lit(&rt), [row], "one path has three chips, and one is on");
+    }
+    Ok(())
+}
+
+/// Dies with the chips of new files finding nothing: as many files with as many lines as the ones
+/// before them kept the old rows.
+#[test]
+fn chips_find_their_files_after_others_of_the_same_length_took_their_place()
+-> Result<(), Box<dyn Error>> {
+    let (mut rt, _, _) = edited_with(vec![uncommitted("a.rs", 80), uncommitted("b.rs", 80)])?;
+    show(&mut rt, "b.rs")?;
+    let rows = vec![uncommitted("p.rs", 80), uncommitted("q.rs", 80)];
+    {
+        let mut hub = rt.state.hub.try_borrow_mut()?;
+        let reset = yd_core::msg::Msg::Feed(FEED, yd_core::feed::FeedEvent::Reset(rows));
+        yd_core::msg::step(&mut hub.model, reset);
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(lit(&rt), ["edit:notes.txt"], "the pressed file is gone");
+    // Before a press: a menu on a line reads its file from the row.
+    place(&rt, "changes-0.row.q.rs")?;
+    let under = show(&mut rt, "p.rs")?;
+    assert!(under.abs() <= 1.0, "p.rs is {under} under the top");
+    Ok(())
+}
+
+/// Dies with a press on one checkout's copy of a file showing the other's, and with the pressed
+/// one turning into another when an earlier edit is told late, as after a lost connection.
+#[test]
+fn one_path_edited_in_two_checkouts_is_two_chips_and_two_places() -> Result<(), Box<dyn Error>> {
+    use yd_core::reduce::turns::{CallId, Content};
+    let (mut rt, _, _) = edited_with(vec![uncommitted("last.txt", 80)])?;
+    let edit = |rt: &mut Runtime<Win>, slot: u64, order: u64| -> Result<(), Box<dyn Error>> {
+        {
+            let mut hub = rt.state.hub.try_borrow_mut()?;
+            let thread = hub.model.wire.threads.values_mut().next();
+            let tools = &mut thread.ok_or("no thread")?.transcript.tools;
+            let wrote = tools.values().find(|c| c.details.get("patch").is_some());
+            let mut call = wrote.cloned().ok_or("no write")?;
+            call.id = CallId::new(format!("slot-{slot}"));
+            call.order = order;
+            let patch = grown(&format!("/home/ana/.yi/lanes/aa/{slot}/src/lib.rs"), 80);
+            let details = call.details.as_object_mut().ok_or("no details")?;
+            details.insert("patch".to_owned(), patch.into());
+            if let Some(Content::Text { text, .. }) = call.output.first_mut() {
+                *text = "[src/lib.rs#abcd]\n".to_owned();
+            }
+            tools.insert(call.id.clone(), call);
+        }
+        rt.invalidate();
+        settle(rt);
+        Ok(())
+    };
+    edit(&mut rt, 27, 1_000)?;
+    edit(&mut rt, 28, 1_001)?;
+    let first = "tree:checkout 27:src/lib.rs";
+    for (row, slot) in [("tree:checkout 28:src/lib.rs", "28"), (first, "27")] {
+        let under = show(&mut rt, row)?;
+        assert!(under.abs() <= 1.0, "{row} is {under} under the top");
+        assert_eq!(lit(&rt), [row]);
+        let top = place(&rt, &format!("changes-0.row.{row}"))?[1];
+        let named = rt.elements().into_iter().any(|e| {
+            e.text.as_deref() == Some(&format!("in checkout {slot}"))
+                && (e.rect[1] - top).abs() < 20.0
+        });
+        assert!(named, "{row} is not checkout {slot}'s");
+    }
+    edit(&mut rt, 26, 0)?;
+    assert_eq!(
+        lit(&rt),
+        [first],
+        "an earlier edit took the pressed one's place"
+    );
+    let hub = rt.state.hub.try_borrow()?;
+    let key = "changes-0.row.tree:checkout 27:src/lib.rs:0:3.L4";
+    let thing = super::thing_at(&hub, SCENE_PANE, key).ok_or("no line")?;
+    assert_eq!(thing.address.id(), "src/lib.rs");
+    Ok(())
+}
+
+/// Dies with a press that shows nothing: a short file at the end cannot come to the top, so its
+/// header is marked, and a chip past the bar's edge is reached by scrolling the bar.
+#[test]
+fn a_short_last_file_is_marked_and_a_chip_past_the_edge_is_reached() -> Result<(), Box<dyn Error>> {
+    let named = |n: usize| format!("src/some_module_{n}.rs");
+    let rows = (0..14).map(|n| uncommitted(&named(n), 5)).collect();
+    let (mut rt, _, _) = edited_with(rows)?;
+    settle(&mut rt);
+    let [x, y, w, h] = place(&rt, "changes-0.files")?;
+    rt.wheel_xy(x + w / 2.0, y + h / 2.0, -4000.0, 0.0);
+    settle(&mut rt);
+    let [at, _, wide, _] = place(&rt, &format!("changes-0.chip.{}", named(13)))?;
+    assert!(
+        at >= x && at + wide <= x + w + 1.0,
+        "{at} + {wide} past {x} + {w}"
+    );
+    let fill = |rt: &Runtime<Win>, n: usize| {
+        let key = format!("changes-0.row.{}", named(n));
+        let all = rt.elements();
+        all.into_iter()
+            .find(|e| e.key.as_ref() == Some(&key))
+            .map(|e| e.fill)
+    };
+    show(&mut rt, &named(13))?;
+    assert_ne!(fill(&rt, 13), fill(&rt, 12), "the pressed file is marked");
+    Ok(())
+}
+
 /// Dies with every patch parsed again at each redraw, which a chat being written asks for some
 /// sixty times a second: files that did not change are the same ones, not equal ones.
 #[test]
