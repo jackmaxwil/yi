@@ -13,6 +13,12 @@ cut: none crates/acp/src/daemon/blank.rs
 cut: none crates/acp/src/review.rs
 cut: none desktop/crates/phone/tests/journey.rs
 cut: crates/tools/src/checkpoint.rs | self.git(&["cat-file", "blob", tree.as_str()]) | content answered by its id alone answers under any path, so a wall on the path judged the wrong one; a save is a tree of its one file instead
+cut: none crates/acp/src/draft.rs
+cut: none crates/cli/tests/console_editor.rs
+cut: none crates/console/src/app/draft.rs
+cut: none crates/console/src/app/mouse.rs
+cut: none crates/console/src/editor_view.rs
+cut: none scripts/guardrails/baselines/schemas.lock
 decision: a file's timeline is read from what Yi already records (step and turn snapshots, commits) and one new record, a person's save, whose content goes into the checkpoint store and leaves with its 30-day sweep; an older version only ever goes back through the file's unsaved draft | the owner, 2026-12-23, of the approved plan: a file's history is one list of what Yi, the person and git did to it, with no second store and no second way to write a file; a store of its own would need its own sweep and could disagree with the snapshots undo uses | delete `_yi/history`, `runtime/src/timeline.rs` and the `file_saved` record; the records already written are read by nothing else
 ledger+: console editor and viewers | ⌥h (or `t` on a file in Files) shows everything that changed a file, newest first, over every chat of the project, beside what the picked change did or how it differs from the file now; ↵ puts that version in the editor unsaved, a deleted file included, and ⌥l names the change that wrote a line (`console_timeline::the_built_console_restores_what_a_save_replaced`, T2)
 ledger+: desktop app | a file's timeline opens from the clock over the file, the file's menu or the bar that says who wrote a line, on the Mac, iPhone and iPad, and a version goes back as unsaved words that one undo takes out (`code_view::edit::tests::past::a_version_goes_back_as_unsaved_words_and_one_undo_takes_it_out`, `code_view::edit::tests::past::a_phone_shows_the_list_then_the_change_and_goes_back`, `code_view::edit::tests::past::a_deleted_file_is_brought_back_unsaved`, T0)
