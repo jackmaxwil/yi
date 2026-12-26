@@ -4,9 +4,11 @@ use std::time::Duration;
 
 use rune::{Cursor, El, Icon, LiveRegion, Tx, row, text};
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{ANSWER_COPY, MESSAGE_COPY, MESSAGE_EDIT};
+use yd_core::command::by_kind::{
+    ANSWER_COPY, ANSWER_REWIND, MESSAGE_COPY, MESSAGE_EDIT, MESSAGE_FORK,
+};
 use yd_core::command::table::Target;
-use yd_core::ids::{CommandId, PaneId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::said::{Block, Said};
 use yd_core::reduce::threads::Thread;
@@ -17,12 +19,14 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{HIT, PRESS, RADIUS_CHIP, line_hit, touch};
+use yd_ui::theme::scale::{HIT, PRESS, RADIUS_CHIP, touch};
 use yd_ui::win::{Hub, Win};
 
-use crate::chat::composer::again;
-use crate::chat::messages::typed;
+use crate::chat::composer::{again, back};
+use crate::chat::messages::{GAP, typed};
 use crate::chat::pane::child::bound;
+use crate::chat::pane::shown;
+use yd_core::reduce::step::commands::message_address;
 
 static COPY: Icon = line_icon!(
     "copy",
@@ -32,6 +36,8 @@ static DONE: Icon = line_icon!("copied", r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#
 
 /// Points across a button's icon where there is a finger.
 const ICON: f32 = 13.0;
+/// How much of a finger's 44 points the row under a message is tall: 28.
+const FOOT: f32 = 28.0 / 44.0;
 static PEN: Icon = line_icon!("edit", r#"<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>"#);
 /// What the edit button is called where it says no more.
 pub(crate) const EDIT: &str = "Edit and send again";
@@ -134,11 +140,14 @@ pub(crate) fn find<'a>(hub: &'a Hub, address: &Address) -> Option<(&'a Thread, &
     Some((thread, messages.find(named)?))
 }
 
-/// The pane of `window` that shows its session's own conversation: the focused one, else the first.
-fn chat(hub: &Hub, window: WindowId) -> PaneId {
+/// The pane of `window` that shows the conversation of `thread`: the focused one, else the first.
+fn chat(hub: &Hub, window: WindowId, thread: &ThreadId) -> PaneId {
     let grid = &hub.model.grid;
-    let own =
-        |pane: &PaneId| grid.kind(*pane) == Some(PaneKind::Chat) && bound(hub, *pane).is_none();
+    let own = |pane: &PaneId| {
+        grid.kind(*pane) == Some(PaneKind::Chat)
+            && bound(hub, *pane).is_none()
+            && shown(hub, *pane).is_some_and(|now| now.id == *thread)
+    };
     let docked = grid
         .window(window)
         .into_iter()
@@ -155,15 +164,20 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     let Target::Thing(address) = target else {
         return false;
     };
-    if command == MESSAGE_EDIT {
-        let at = win.hub.try_borrow().ok().and_then(|hub| {
+    if [MESSAGE_EDIT, ANSWER_REWIND, MESSAGE_FORK].contains(&command) {
+        let found = win.hub.try_borrow().ok().and_then(|hub| {
             let (thread, message) = find(&hub, address)?;
             let mut messages = thread.transcript.messages.iter();
             let at = messages.position(|other| std::ptr::eq(other, message))?;
-            Some((chat(&hub, win.window), at))
+            let to = message_address(&thread.id, message.entry.as_ref()?).ok()?;
+            let pane = chat(&hub, win.window, &thread.id);
+            Some((pane, at, to, message.opens_turn()))
         });
-        if let Some((pane, at)) = at {
-            again::begin(win, tx, pane, at);
+        match found {
+            Some((pane, at, _, _)) if command == MESSAGE_EDIT => again::begin(win, tx, pane, at),
+            Some((pane, at, _, _)) if command == ANSWER_REWIND => back::offer(win, pane, at),
+            Some((pane, _, to, prompt)) => back::fork(win, pane, to, !prompt),
+            None => {}
         }
         return true;
     }
@@ -180,10 +194,11 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
-/// One of a message's buttons: an icon a finger's size where there is a finger, and on a Mac one
-/// that shows while the pointer is on the message, taking no more room than its line.
-fn button(tokens: &Tokens, key: String, label: &str, drawing: &'static Icon) -> El {
-    let (hit, line) = (HIT.of(tokens), line_hit(tokens));
+/// One of a message's buttons: a finger's is its size and starts `up` points above its row; a
+/// Mac's shows while the pointer is on the message, taking no more room than its line.
+fn button(tokens: &Tokens, up: f32, key: String, label: &str, drawing: &'static Icon) -> El {
+    let hit = HIT.of(tokens);
+    let down = hit * (1.0 - FOOT) - up;
     let face = row()
         .key(key)
         .role("button")
@@ -194,12 +209,13 @@ fn button(tokens: &Tokens, key: String, label: &str, drawing: &'static Icon) -> 
         .cursor(Cursor::Pointer)
         .press(colour(PRESS.of(tokens)));
     match touch(tokens) {
-        // The line is lower than a finger: the button reaches past it both ways.
-        true => {
-            let over = (line - hit) / 2.0;
-            let face = face.size(hit, hit).mt(over).mb(over);
-            face.child(glyph(drawing, ICON, tokens.faint))
-        }
+        // The row is lower than a finger: the button reaches past it both ways, its icon on it.
+        true => face
+            .size(hit, hit)
+            .mt(-up)
+            .mb(-down)
+            .pb((down - up).max(0.0))
+            .child(glyph(drawing, ICON, tokens.faint)),
         false => face
             .size(20.0, 13.0)
             .child(glyph(drawing, 11.0, tokens.dim)),
@@ -215,6 +231,8 @@ pub(crate) struct Foot<'a> {
     /// Whether it was just copied.
     pub copied: bool,
     pub user: bool,
+    /// The empty space the message ends in, which a finger's buttons may reach into.
+    pub pad: f32,
     /// For a prompt of the person's: its pane, its place in the transcript, and why it cannot be
     /// edited now.
     pub edit: Option<(PaneId, usize, Option<&'static str>)>,
@@ -229,10 +247,15 @@ impl Foot<'_> {
     pub fn view(&self, line: Option<El>, words: String) -> El {
         let tokens = self.tokens;
         let touch = touch(tokens);
+        let hit = HIT.of(tokens);
+        // The buttons cover neither the words above them nor the next message: what the space
+        // between the two lacks is added over the row.
+        let over = (hit * (1.0 - FOOT) - self.pad - GAP).max(0.0);
+        let up = self.pad + over;
         let at = self.key.to_owned();
         let face = match self.copied {
-            true => button(tokens, format!("{at}.copy"), COPIED, &DONE),
-            false => button(tokens, format!("{at}.copy"), "Copy the message", &COPY),
+            true => button(tokens, up, format!("{at}.copy"), COPIED, &DONE),
+            false => button(tokens, up, format!("{at}.copy"), "Copy the message", &COPY),
         };
         let press = face.on_press(move |win: &mut Win, tx: &mut Tx| {
             copy(win, tx, at.clone(), words.clone());
@@ -240,6 +263,7 @@ impl Foot<'_> {
         let edit = self.edit.map(|(pane, at, refused)| {
             let face = button(
                 tokens,
+                up,
                 format!("{}.edit", self.key),
                 refused.unwrap_or(EDIT),
                 &PEN,
@@ -280,7 +304,7 @@ impl Foot<'_> {
             false => foot,
         };
         let foot = match touch {
-            true => foot.h(line_hit(tokens)),
+            true => foot.h(hit * FOOT).mt(over - GAP),
             false => foot,
         };
         // On a Mac the line keeps its place at the edge; a finger's button is there instead.

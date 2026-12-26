@@ -9,43 +9,44 @@ use yd_ui::theme::scale::phone;
 use yd_ui::win::{Hub, Win};
 
 use super::super::{acts, scenes, tree::REWOUND};
+use super::acts::ZOOM;
 use super::tree::{Sent, sent, words};
 use super::{draw, has, key, press, settle, texts};
 
 type Check = Result<(), Box<dyn Error>>;
 
-const BOX: &str = "chat-0.composer.input";
+pub(super) const BOX: &str = "chat-0.composer.input";
 const LINE: &str = "chat-0.composer.again";
 /// The recorded thread's second prompt: its place, its entry and its own turn.
 const SECOND: &str = "chat-0.message.2";
-const SIZE: (f32, f32) = (390.0, 750.0);
+pub(super) const SIZE: (f32, f32) = (390.0, 750.0);
 const MORE: &str = " größer 🙂";
 
 /// The recording's frame at `row`, as it went over the wire.
-fn recorded(row: usize) -> Result<&'static str, Box<dyn Error>> {
+pub(super) fn recorded(row: usize) -> Result<&'static str, Box<dyn Error>> {
     let line = REWOUND.lines().nth(row).ok_or("no such row")?;
     let (_, frame) = line.split_once("\"frame\":").ok_or("no frame")?;
     Ok(frame.strip_suffix('}').ok_or("no end")?)
 }
 
 /// The id of the request `line`, as it is written.
-fn id(line: &str) -> Result<&str, Box<dyn Error>> {
+pub(super) fn id(line: &str) -> Result<&str, Box<dyn Error>> {
     let (_, rest) = line.split_once("\"id\":").ok_or("no id")?;
     Ok(rest.split(',').next().ok_or("no id")?)
 }
 
 /// What the request `line` asks with.
-fn params(line: &str) -> Option<&str> {
+pub(super) fn params(line: &str) -> Option<&str> {
     line.split_once("\"params\":").map(|(_, params)| params)
 }
 
 /// A real server's thread of two answered prompts, just before the client rewound it.
-fn two_prompts(hub: &mut Hub) {
+pub(super) fn two_prompts(hub: &mut Hub) {
     let lines: Vec<&str> = REWOUND.lines().take(45).collect();
     let _ = yd_core::wire::replay::play(&mut hub.model, &lines.join("\n"));
 }
 
-fn hears(rt: &mut Runtime<Win>, frame: &str) {
+pub(super) fn hears(rt: &mut Runtime<Win>, frame: &str) {
     let line = frame.to_owned();
     rt.update(move |win: &mut Win, _| {
         let event = yd_core::wire::event::WireEvent::Line(line.clone());
@@ -59,14 +60,14 @@ fn hears(rt: &mut Runtime<Win>, frame: &str) {
 }
 
 /// What was asked of the server by `method`, each its whole frame.
-fn asked(sent: &Sent, method: &str) -> Vec<String> {
+pub(super) fn asked(sent: &Sent, method: &str) -> Vec<String> {
     let named = format!("\"method\":\"{method}\"");
     let lines = sent.borrow();
     let lines = lines.iter().filter(|line| line.contains(&named));
     lines.cloned().collect()
 }
 
-fn drawn(rt: &Runtime<Win>, key: &str) -> bool {
+pub(super) fn drawn(rt: &Runtime<Win>, key: &str) -> bool {
     let tree = rt.elements();
     tree.iter()
         .any(|e| !e.exiting && e.key.as_deref() == Some(key))
@@ -306,7 +307,7 @@ fn an_edited_message_takes_all_its_words_and_its_picture_along() -> Check {
 fn a_finger_finds_the_edit_button_and_the_way_out_at_its_size() -> Check {
     fn finger(hub: &mut Hub) {
         two_prompts(hub);
-        hub.model.tokens = phone(hub.model.tokens.clone(), 1.35);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }
     let mut rt = draw(finger, SIZE)?;
     let size = |rt: &Runtime<Win>, key: &str| -> Result<[f32; 2], Box<dyn Error>> {
@@ -315,7 +316,7 @@ fn a_finger_finds_the_edit_button_and_the_way_out_at_its_size() -> Check {
             .iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key));
         let [_, _, w, h] = hit.ok_or_else(|| format!("no {key}"))?.rect;
-        Ok([w * 1.35, h * 1.35])
+        Ok([w * ZOOM, h * ZOOM])
     };
     let [w, h] = size(&rt, &format!("{SECOND}.edit"))?;
     assert!(w >= 43.5 && h >= 43.5, "{w} by {h}");
@@ -325,5 +326,35 @@ fn a_finger_finds_the_edit_button_and_the_way_out_at_its_size() -> Check {
     let [w, h] = size(&rt, &format!("{LINE}.cancel"))?;
     assert!(w >= 43.5 && h >= 31.5, "{w} by {h}");
     assert!(acts::copied(&*rt.state.hub.try_borrow()?).is_none());
+    Ok(())
+}
+
+/// On a phone the line over the box took two rows of it.
+#[test]
+fn the_words_over_a_phones_box_take_one_row_of_it() -> Check {
+    fn finger(hub: &mut Hub) {
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }
+    fn editing(hub: &mut Hub) {
+        crate::chat::composer::again::scene(hub);
+        finger(hub);
+    }
+    fn going(hub: &mut Hub) {
+        crate::chat::composer::back::scene(hub);
+        finger(hub);
+    }
+    for (setup, words) in [
+        (editing as fn(&mut Hub), "Editing. Send"),
+        (going, "Go back to before"),
+    ] {
+        let rt = draw(setup, (390.0 / ZOOM, 844.0 / ZOOM))?;
+        let tree = rt.elements();
+        let said = |e: &&rune::ElementInfo| e.text.as_deref().is_some_and(|t| t.starts_with(words));
+        let line = tree.iter().find(said).ok_or("no line")?;
+        assert!(line.rect[3] < 20.0, "{words}: {:?}", line.rect);
+        let cancel = tree.iter().find(|e| e.text.as_deref() == Some("Cancel"));
+        let [x, _, w, _] = cancel.ok_or("no way out")?.rect;
+        assert!((x + w) * ZOOM <= 390.0, "Cancel is on the screen");
+    }
     Ok(())
 }

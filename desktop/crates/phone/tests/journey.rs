@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use rune::credentials::Credentials;
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
-use yd_core::command::table::{Route, Run as Ran};
+use yd_core::command::by_kind::MESSAGE_FORK;
+use yd_core::command::table::{Route, Run as Ran, Target};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::state::Link;
-use yd_core::reduce::step::commands::{ALLOW, NEW};
+use yd_core::reduce::step::commands::{ALLOW, NEW, message_address};
 use yd_core::reduce::threads::Run;
 use yd_core::wire::event::Down;
 use yd_panes::thread_list;
@@ -690,6 +691,15 @@ fn an_edited_message_takes_the_place_of_the_old_one_on_both_phones() -> Check {
     two.holds(&[PROMPT, TYPED, "weiter"])?;
     one.holds(&[PROMPT, TYPED, "weiter"])?;
 
+    let left = {
+        let hub = one.runtime.state.hub.try_borrow()?;
+        let threads = hub.model.wire.threads.values().next();
+        let messages = &threads.ok_or("no session")?.transcript.messages;
+        let left = messages.get(at(&one, "weiter")?);
+        left.and_then(|message| message.entry.clone())
+            .ok_or("not stored")?
+    };
+
     // The chat went on under the edit: the first Send says so, and the next one means it.
     one.press(".composer.send")?;
     one.settled();
@@ -702,5 +712,56 @@ fn an_edited_message_takes_the_place_of_the_old_one_on_both_phones() -> Check {
     two.holds(&[PROMPT, &new])?;
     assert_eq!(one.reads(".composer.input")?, "", "the box is empty again");
     assert_eq!(host.user_messages()?, 4, "nothing stored was deleted");
+
+    // The branch gone back past is still in the session tree, and a tap goes back to it.
+    one.says("/tree")?;
+    one.settled();
+    one.press(&format!(".tree.row.{left}"))?;
+    one.holds(&[PROMPT, TYPED])?;
+    two.holds(&[PROMPT, TYPED])?;
+    assert_eq!(
+        one.reads(".composer.input")?,
+        "weiter",
+        "what was asked there"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_fork_from_a_message_opens_on_the_phone_with_what_was_said_before_it() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.says(TYPED)?;
+    phone.holds(&[PROMPT, TYPED])?;
+    let to = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
+        let asked = said(&hub.model)
+            .iter()
+            .position(|(_, words)| words == TYPED);
+        let message = asked.and_then(|at| thread.transcript.messages.get(at));
+        let entry = message.and_then(|message| message.entry.as_ref());
+        message_address(&thread.id, entry.ok_or("not stored")?)?
+    };
+    phone.runtime.update(|win: &mut Win, tx| {
+        yd_panes::chat::pane::carry(win, tx, MESSAGE_FORK, &Target::Thing(to.clone()));
+    });
+    phone.until("the fork shows", |win, model| {
+        let of = |thread: &yd_core::reduce::threads::Thread| {
+            let asked = thread.transcript.messages.iter();
+            thread.forked_from.is_some()
+                && win.hub.try_borrow().is_ok_and(|hub| {
+                    yd_ui::shown::thread(&hub, win.window).is_some_and(|now| now.id == thread.id)
+                })
+                && asked.filter(|message| message.opens_turn()).count() == 1
+        };
+        model.wire.threads.values().any(of)
+    })?;
+    phone.settled();
+    assert_eq!(phone.reads(".composer.input")?, TYPED);
     Ok(())
 }

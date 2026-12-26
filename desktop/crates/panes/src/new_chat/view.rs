@@ -738,6 +738,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         search: None,
         unattached: None,
         again: None,
+        back: None,
         form,
         room,
         send: Send::New(folder.to_owned()),

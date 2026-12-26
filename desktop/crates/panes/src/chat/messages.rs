@@ -46,6 +46,8 @@ impl Default for Budget {
 }
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
+/// The space over and under the words in a person's bubble.
+const BUBBLE: f32 = 6.0;
 /// Rows folding open and shut in a turn that is over: a quarter of a second, with no bounce.
 pub(super) const FOLD: rune::Spring = rune::Spring::new(0.25, 0.0);
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
@@ -903,7 +905,7 @@ impl Frame<'_> {
         let line = shown.then(|| self.meta(&spoken, message, said, place));
         // A reply still being written is not whole yet: its button comes with its end.
         match message.done {
-            Some(_) => out.push(self.foot(&spoken, (message, said), line, place)),
+            Some(_) => out.push(self.foot(&spoken, (message, said), (line, 0.0), place)),
             None => out.extend(line),
         }
     }
@@ -980,16 +982,18 @@ impl Frame<'_> {
             out.push(self.cut(total));
         }
         let line = (!self.touch || self.revealed == Some(at)).then(|| self.by_you(meta));
-        out.push(self.foot(key, (message, said), line, place));
+        let pad = if total > MAX_CHARS { 0.0 } else { BUBBLE };
+        out.push(self.foot(key, (message, said), (line, pad), place));
         out
     }
 
-    /// The row under a message: `line`, what it was and when, and its buttons.
+    /// The row under a message that ends in `pad` empty points: `line`, what it was and when, and
+    /// its buttons.
     fn foot(
         &self,
         key: &str,
         (message, said): (&Message, &Said),
-        line: Option<El>,
+        (line, pad): (Option<El>, f32),
         place: Place,
     ) -> El {
         let entry = message.entry.as_ref().map(EntryId::as_str);
@@ -1002,6 +1006,7 @@ impl Frame<'_> {
             key,
             copied: self.copied.is_some_and(of),
             user: said.user,
+            pad,
             edit: self.busy.filter(|_| message.opens_turn()).map(|busy| {
                 let refused = again::refusal(busy, message);
                 (self.pane, place.at, refused)
@@ -1019,7 +1024,7 @@ impl Frame<'_> {
                 .shrink()
                 .min_w(0.0)
                 .px(9.0)
-                .py(6.0)
+                .py(BUBBLE)
                 .radius(10.0)
                 .fill(colour(self.tokens.raised))
                 .child(

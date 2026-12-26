@@ -16,6 +16,8 @@ use super::{draw, has, press, settle, texts};
 
 type Check = Result<(), Box<dyn Error>>;
 
+/// How far a phone zooms the view: its 14-point body over the 11.5 every view is set in.
+pub(super) const ZOOM: f32 = 14.0 / 11.5;
 const ASKED: &str = "chat-0.message.0";
 const REPLY: &str = "chat-0.message.1";
 /// What a person types: two lines, not all of it English.
@@ -34,7 +36,7 @@ fn conversation(hub: &mut Hub) {
 
 fn on_a_phone(hub: &mut Hub) {
     conversation(hub);
-    hub.model.tokens = phone(hub.model.tokens.clone(), 1.35);
+    hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
 }
 
 fn opacity(rt: &Runtime<Win>, key: &str) -> Result<f32, Box<dyn Error>> {
@@ -159,8 +161,8 @@ fn a_finger_finds_the_copy_button_at_rest_and_at_its_size() -> Check {
         let key = format!("{key}.copy");
         let button = tree.iter().find(|e| e.key.as_deref() == Some(key.as_str()));
         let [x, _, w, h] = button.ok_or_else(|| format!("no {key}"))?.rect;
-        // 1.35 is the phone's own zoom: 44 points on the glass.
-        assert!(w * 1.35 >= 43.5 && h * 1.35 >= 43.5, "{key}: {w} by {h}");
+        // 44 points on the glass.
+        assert!(w * ZOOM >= 43.5 && h * ZOOM >= 43.5, "{key}: {w} by {h}");
         assert!(x >= 0.0 && x + w <= 390.0, "{key} is on the screen");
         assert!(opacity(&rt, &key)? > 0.95, "{key} is drawn at rest");
     }
@@ -250,5 +252,85 @@ fn a_reply_the_answer_tool_gave_is_an_answer_under_the_pointer() -> Check {
         Some(EntryId::new("e2")),
         "the one the host stored"
     );
+    Ok(())
+}
+
+/// A phone's chat of short messages, laid out in the points of its zoomed view.
+fn short_ones(hub: &mut Hub) {
+    let more = scenes::says(&"Und noch größer. ".repeat(12));
+    let turn = [
+        scenes::asks("Größer? 🙂"),
+        scenes::says("Ja, größer."),
+        more,
+    ];
+    scenes::said(hub, &[turn.clone(), turn].concat());
+    for thread in hub.model.wire.threads.values_mut() {
+        thread.state = yd_core::reduce::threads::Run::Idle { stop: None };
+    }
+    hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+}
+
+/// A phone showed 58 points, mostly empty, from a bubble to the next message's words.
+#[test]
+fn a_phones_buttons_stand_close_and_cover_no_words() -> Check {
+    for glass in [390.0, 320.0] {
+        let mut rt = draw(short_ones, (glass / ZOOM, 1_400.0))?;
+        settle(&mut rt, 40, 1.0 / 60.0);
+        let tree: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting).collect();
+        let rect = |key: &str| {
+            let found = tree.iter().find(|e| e.key.as_deref() == Some(key));
+            let found = found.map(|e| e.rect.map(|side| side * ZOOM));
+            found.ok_or_else(|| format!("no {key}"))
+        };
+        // Where each message is drawn, and how far inside that its words are.
+        let mut drawn = Vec::new();
+        for at in 0..6 {
+            let (part, pad) = match at % 3 {
+                0 => ("bubble", 6.0 * ZOOM),
+                _ => ("answer", 0.0),
+            };
+            let [_, y, _, h] = rect(&format!("chat-0.message.{at}.{part}"))?;
+            drawn.push((y, y + h, pad));
+        }
+        for (at, pair) in drawn.windows(2).enumerate() {
+            let [(_, end, _), (next, ..)] = pair else {
+                return Err("no pair".into());
+            };
+            let space = next - end;
+            assert!(space <= 50.0, "after message {at}, {glass} wide: {space}");
+        }
+        for at in 0..6 {
+            let edit = (at % 3 == 0).then(|| format!("chat-0.message.{at}.edit"));
+            for key in edit
+                .into_iter()
+                .chain([format!("chat-0.message.{at}.copy")])
+            {
+                let [x, y, w, h] = rect(&key)?;
+                assert!(w >= 43.5 && h >= 43.5, "{key}: {w} by {h}");
+                assert!(x >= -0.5 && x + w <= glass + 0.5, "{key} is on the screen");
+                for (n, (top, end, pad)) in drawn.iter().enumerate() {
+                    let apart = y + h <= top + pad + 0.5 || end - pad <= y + 0.5;
+                    assert!(
+                        apart,
+                        "{key}, {y} by {h}, covers message {n}, {top} to {end}"
+                    );
+                }
+            }
+        }
+        // The whole of the 44 points is pressed, not only the part on the row.
+        for (at, words) in [(0, "Größer? 🙂"), (1, "Ja, größer.")] {
+            let [x, y, w, h] = rect(&format!("chat-0.message.{at}.copy"))?.map(|v| v / ZOOM);
+            for edge in [y + 1.0, y + h - 1.0] {
+                let clipboard = rune::clipboard::memory();
+                rt.use_clipboard(&clipboard);
+                rt.pointer_down(x + w / 2.0, edge);
+                rt.pointer_up(x + w / 2.0, edge);
+                rt.frame(0.016);
+                let held = clipboard.text();
+                let held = held.ok_or_else(|| format!("message {at}: nothing at {edge}"))?;
+                assert_eq!(held.to_string(), words);
+            }
+        }
+    }
     Ok(())
 }

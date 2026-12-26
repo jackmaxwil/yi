@@ -6,18 +6,21 @@ mod plan;
 use std::time::{Duration, Instant};
 
 use rune::{Cursor, El, Key, KeyEvent, Tx, col, row, text};
+use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::ids::PaneId;
+use yd_core::ids::{EntryId, PaneId};
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::PLAN_READ;
+use yd_core::reduce::step::commands::{PLAN_READ, message_address};
 use yd_core::reduce::threads::tree::{Filter, Role, Row, shown, start};
 use yd_core::reduce::threads::{Ledger, Thread};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::{HIT, line_hit, touch};
 use yd_ui::win::{Hub, Win, ask, field};
 
 use super::chat_mut;
+use crate::chat::composer::back;
 
 /// Rows drawn at once, around the picked one.
 const ROWS: usize = 12;
@@ -240,8 +243,14 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent) -
         Key::PageDown => id(at.saturating_add(PAGE).min(last)),
         Key::Home => id(0),
         Key::End => id(last),
-        // Invariant: Return picks nothing yet; rewinding to the picked entry is #2726's.
-        Key::Enter => return true,
+        Key::Enter => {
+            let to = super::shown(&hub, pane).and_then(|now| entry(now, &kept.get(at)?.id));
+            drop(hub);
+            if let Some(to) = to {
+                go(win, tx, pane, key, to);
+            }
+            return true;
+        }
         Key::Tab | Key::Backspace | Key::Text(_) => {
             match &event.key {
                 Key::Tab if !plan => open.filter = open.filter.next(),
@@ -270,6 +279,17 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent) -
     true
 }
 
+/// The address of the entry the row `id` names.
+fn entry(thread: &Thread, id: &str) -> Option<Address> {
+    message_address(&thread.id, &EntryId::new(id)).ok()
+}
+
+/// Closes the tree and takes the conversation back to the entry `to`; the files stay.
+fn go(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: Address) {
+    close(win, tx, pane, key);
+    back::go(win, pane, to, false);
+}
+
 fn held(win: &Win, pane: PaneId) -> Option<Open> {
     let hub = win.hub.try_borrow().ok()?;
     let chat = hub.panes.get::<super::Chat>(Some(pane))?;
@@ -283,18 +303,26 @@ fn window(at: usize, total: usize) -> (usize, usize) {
 }
 
 /// The tree's title, its keys, and what it says when it lists no row.
-fn words(thread: &Thread, open: &Open) -> (String, &'static str, String) {
+fn words(thread: &Thread, open: &Open, touch: bool) -> (String, &'static str, String) {
     match open.what {
         What::Session => {
             let none = match thread.entries.is_empty() {
                 true => "No entries yet",
                 false => "No entries match",
             };
-            let help = "↑↓ move · ⌥↑↓ turns · Tab filter · type to search · Esc close";
+            let help = match touch {
+                true => "Tap an entry to go back to it",
+                false => {
+                    "Return goes back · ↑↓ move · ⌥↑↓ turns · Tab filter · type to search · Esc close"
+                }
+            };
             ("Session tree".to_owned(), help, none.to_owned())
         }
         What::Plan => {
-            let help = "↑↓ move · type to filter · Esc close";
+            let help = match touch {
+                true => "",
+                false => "↑↓ move · type to filter · Esc close",
+            };
             let (title, none) = match &thread.ledger {
                 Some(Ledger::Read(read)) => {
                     (plan::summary(&read.plan), "No todos match".to_owned())
@@ -314,7 +342,8 @@ fn words(thread: &Thread, open: &Open) -> (String, &'static str, String) {
 pub(crate) fn view(tokens: &Tokens, key: &str, pane: PaneId, thread: &Thread, open: &Open) -> El {
     let (kept, at) = listed(thread, open);
     let (from, to) = window(at, kept.len());
-    let (title, help, none) = words(thread, open);
+    let touch = touch(tokens);
+    let (title, help, none) = words(thread, open, touch);
     let head = row()
         .w_full()
         .gap(8.0)
@@ -331,8 +360,14 @@ pub(crate) fn view(tokens: &Tokens, key: &str, pane: PaneId, thread: &Thread, op
                 .font(META)
                 .color(colour(tokens.faint))
                 .truncate()
-                .min_w(0.0),
-        );
+                .min_w(0.0)
+                .grow(1.0),
+        )
+        .children(touch.then(|| {
+            let owned = key.to_owned();
+            press(tokens, format!("{key}.tree.close"), "Close")
+                .on_press(move |win: &mut Win, tx: &mut Tx| close(win, tx, pane, &owned))
+        }));
     let search = (!open.query.is_empty()).then(|| {
         let said = format!("Search: {}", open.query);
         text(said)
@@ -345,7 +380,10 @@ pub(crate) fn view(tokens: &Tokens, key: &str, pane: PaneId, thread: &Thread, op
         .enumerate()
         .skip(from)
         .take(to.saturating_sub(from));
-    let rows = rows.map(|(n, line)| drawn(tokens, key, pane, line, n == at));
+    let rows = rows.map(|(n, line)| {
+        let to = (open.what == What::Session).then(|| entry(thread, &line.id));
+        drawn(tokens, key, pane, (line, n == at), to.flatten())
+    });
     let none = kept.is_empty().then(|| {
         text(none)
             .key(format!("{key}.tree.none"))
@@ -355,14 +393,37 @@ pub(crate) fn view(tokens: &Tokens, key: &str, pane: PaneId, thread: &Thread, op
     // A window of a longer list says what it left out and how to reach it.
     let cut = (kept.len() > ROWS).then(|| {
         let said = format!(
-            "[…] rows {}–{to} of {} · ↑↓ PgUp PgDn reach the rest",
+            "[…] rows {}–{to} of {} · {} reach the rest",
             from + 1,
-            kept.len()
+            kept.len(),
+            if touch {
+                "Up and Down"
+            } else {
+                "↑↓ PgUp PgDn"
+            }
         );
-        text(said)
+        let said = text(said)
             .key(format!("{key}.tree.cut"))
             .font(META)
-            .color(colour(tokens.faint))
+            .color(colour(tokens.faint));
+        let step = |part: &str, words: &'static str, at: usize| {
+            let id = kept.get(at).map(|line| line.id.clone());
+            press(tokens, format!("{key}.tree.{part}"), words)
+                .on_press(move |win: &mut Win| pick(win, pane, id.clone()))
+        };
+        let last = kept.len().saturating_sub(1);
+        let steps = touch.then(|| {
+            let up = step("up", "Up", at.saturating_sub(ROWS));
+            [up, step("down", "Down", at.saturating_add(ROWS).min(last))]
+        });
+        let said = said.wrap().grow(1.0).min_w(0.0);
+        let steps = steps.into_iter().flatten();
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(said)
+            .children(steps)
     });
     let filter = (open.what == What::Session).then(|| open.filter.label());
     let filter = filter.flatten().map(|label| {
@@ -402,8 +463,36 @@ pub(crate) fn view(tokens: &Tokens, key: &str, pane: PaneId, thread: &Thread, op
         .children(asks)
 }
 
-/// One row: in by its depth, a connector under its parent, then its runs. A press picks it.
-fn drawn(tokens: &Tokens, key: &str, pane: PaneId, line: &Line, picked: bool) -> El {
+fn pick(win: &mut Win, pane: PaneId, id: Option<String>) {
+    chat_mut(win, pane, |chat| {
+        if let Some(open) = &mut chat.tree {
+            open.picked = id;
+        }
+    });
+}
+
+/// A word a finger can press.
+fn press(tokens: &Tokens, key: String, words: &'static str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(words)
+        .min_h(line_hit(tokens))
+        .min_w(HIT.of(tokens))
+        .center()
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(META).color(colour(tokens.accent)))
+}
+
+/// One row: in by its depth, a connector under its parent, then its runs. A pointer's press picks
+/// it and one on the picked row goes back `to` it; a finger's goes back at once.
+fn drawn(
+    tokens: &Tokens,
+    key: &str,
+    pane: PaneId,
+    (line, picked): (&Line, bool),
+    to: Option<Address>,
+) -> El {
     let joint = (line.depth > 0).then(|| {
         let joint = if line.last { "└─ " } else { "├─ " };
         text(joint).font(META).color(colour(tokens.faint))
@@ -417,6 +506,8 @@ fn drawn(tokens: &Tokens, key: &str, pane: PaneId, line: &Line, picked: bool) ->
         }
     });
     let id = line.id.clone();
+    let to = to.filter(|_| picked || touch(tokens));
+    let owned = key.to_owned();
     let depth = u16::try_from(line.depth.saturating_sub(1)).unwrap_or(u16::MAX);
     let row = row();
     let row = if picked {
@@ -426,18 +517,15 @@ fn drawn(tokens: &Tokens, key: &str, pane: PaneId, line: &Line, picked: bool) ->
     };
     row.key(format!("{key}.tree.row.{}", line.id))
         .w_full()
-        .h(18.0)
+        .h(line_hit(tokens).max(18.0))
         .pl(f32::from(depth) * STEP)
         .center_y()
         .radius(4.0)
         .cursor(Cursor::Pointer)
         .label(said)
-        .on_press(move |win: &mut Win| {
-            chat_mut(win, pane, |chat| {
-                if let Some(open) = &mut chat.tree {
-                    open.picked = Some(id.clone());
-                }
-            });
+        .on_press(move |win: &mut Win, tx: &mut Tx| match &to {
+            Some(to) => go(win, tx, pane, &owned, to.clone()),
+            None => pick(win, pane, Some(id.clone())),
         })
         .children(joint)
         .children(cells)
@@ -456,7 +544,7 @@ pub(crate) fn rewound(hub: &mut Hub) {
     }
 }
 
-fn opened(hub: &mut Hub, what: What) {
+pub(super) fn opened(hub: &mut Hub, what: What) {
     if let Some(chat) = hub
         .panes
         .get_mut::<super::Chat>(Some(yd_ui::pane::SCENE_PANE))

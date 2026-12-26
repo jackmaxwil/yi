@@ -39,7 +39,7 @@ use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, again, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused};
 use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
@@ -57,7 +57,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 /// Steps what the pane shows for a moment only: the word a copy is answered with, and an edited
 /// message on its way.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
-    acts::tick(win, tx) | again::tick(win)
+    acts::tick(win, tx) | again::tick(win) | back::tick(win)
 }
 
 /// What one chat pane remembers: the ask it has up and where it is read. The thread it
@@ -433,6 +433,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/again",
             stage: Stage::View(framed),
             setup: again::scene,
+        },
+        Scene {
+            name: "chat/back",
+            stage: Stage::View(framed),
+            setup: back::scene,
         },
         Scene {
             name: "chat/tree",
@@ -879,6 +884,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             .state::<crate::chat::composer::Unattached>()
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, thread),
+        back: back::standing(pane.hub, pane.pane, thread),
         form: Form::Pane,
         room: 0.0,
         send: Send::Prompt,

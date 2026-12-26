@@ -6,18 +6,16 @@ use rune::{Cursor, El, Shadow, TextStyle, Tx, col, row, text};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::table::{Route, Run, Target};
 use yd_core::ids::{EntryId, PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::FORK;
 use yd_core::reduce::turns::Message;
 use yd_core::tokens::Tokens;
 use yd_ui::theme::look::{CODE, LABEL, colour};
 use yd_ui::theme::scale::{HOVER, LINE_MENU, SHADOW_TIP, TIP};
 use yd_ui::win::{Win, dispatch};
 
-use crate::chat::composer::again;
+use crate::chat::composer::{again, back};
 use crate::chat::messages::line;
 use crate::chat::pane::acts;
 use crate::chat_doc::view::Doc;
@@ -156,6 +154,7 @@ impl Hover<'_> {
         });
         let (at, copied) = (key.to_owned(), words.clone());
         let done = self.copied == Some(key);
+        let (pane, prompt) = (self.pane, said.edit.is_some());
         let fork = said.entry.is_some().then(|| thing.clone()).flatten();
         row()
             .pin(None, Some(-11.0), Some(0.0), None)
@@ -177,7 +176,6 @@ impl Hover<'_> {
                 ),
             )
             .children(said.edit.map(|(at, refused)| {
-                let pane = self.pane;
                 let face = segment("Edit", "edit").label(acts::EDIT);
                 let face = match refused {
                     Some(why) => face.help(why).opacity(0.5),
@@ -193,12 +191,7 @@ impl Hover<'_> {
             .child(
                 segment("Fork from here", "fork").on_press(move |win: &mut Win| {
                     if let Some(thing) = fork.clone() {
-                        let run = Run {
-                            command: FORK,
-                            target: Target::Thing(thing.address),
-                            text: Some("at".to_owned()),
-                        };
-                        dispatch(win, Msg::Command(Route::Wire, run));
+                        back::fork(win, pane, thing.address, !prompt);
                     }
                 }),
             )

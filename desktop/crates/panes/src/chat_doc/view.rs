@@ -23,7 +23,7 @@ use yd_ui::theme::scale::{LINE_BAR, LINE_QUIET, LINE_SOFT, RADIUS_CARET, SEMIBOL
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, again, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused};
 use crate::chat::messages::{
     Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
@@ -703,6 +703,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .state::<crate::chat::composer::Unattached>()
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, Some(thread)),
+        back: back::standing(pane.hub, pane.pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,
         send: Send::Prompt,

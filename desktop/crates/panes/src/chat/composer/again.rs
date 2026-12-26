@@ -19,7 +19,7 @@ use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{HIT, line_hit};
+use yd_ui::theme::scale::{HIT, line_hit, touch};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::chat::pane::{acts, shown};
@@ -347,9 +347,11 @@ pub(crate) fn standing(hub: &Hub, pane: PaneId, thread: Option<&Thread>) -> Opti
 
 /// The line over the box while it writes a sent message again, and the way out of it.
 pub(super) fn line(tokens: &Tokens, key: &str, pane: PaneId, sent: bool) -> El {
-    let words = match sent {
-        true => "Going back to send it",
-        false => "Editing a sent message. Send goes back to before it; files stay as they are",
+    let words = match (sent, touch(tokens)) {
+        (true, _) => "Going back to send it",
+        // One line of a phone, beside Cancel.
+        (_, true) => "Editing. Send replaces what follows; files stay",
+        _ => "Editing a sent message. Send goes back to before it; files stay as they are",
     };
     let said = text(words).font(META).color(colour(tokens.dim)).wrap();
     let out = (!sent).then(|| {

@@ -38,6 +38,7 @@ use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, shown};
 
 pub(crate) mod again;
+pub(crate) mod back;
 mod boxed;
 pub mod editor;
 pub(crate) mod history;
@@ -458,7 +459,8 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if event.key == rune::Key::Escape && list::refuse(win, pane) {
         return true;
     }
-    if event.key == rune::Key::Escape && *to == Send::Prompt && again::cancel(win, pane) {
+    let left = |win: &mut Win| back::cancel(win, pane) || again::cancel(win, pane);
+    if event.key == rune::Key::Escape && *to == Send::Prompt && left(win) {
         return true;
     }
     let empty = edit(win, pane).text.is_empty();
@@ -894,6 +896,9 @@ pub struct Composer<'a> {
     pub unattached: Option<&'a str>,
     /// A sent message is written again here, and whether it is on its way: [`again::standing`].
     pub again: Option<bool>,
+    /// Going back to an earlier point is offered, and whether it asks about the files:
+    /// [`back::standing`].
+    pub back: Option<bool>,
     pub form: Form,
     /// The window's height above the keyboard, in the view's points: a phone's box grows to two
     /// fifths of it before it scrolls. 0 keeps a pane's six lines.
@@ -981,6 +986,7 @@ impl Composer<'_> {
             .children(stopping)
             .children(search)
             .children((self.again).map(|sent| again::line(tokens, self.key, pane, sent)))
+            .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
