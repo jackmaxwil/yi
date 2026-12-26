@@ -668,11 +668,11 @@ fn a_page_shows_five_frames_and_a_press_the_rest() -> Check {
     deepen(&mut rt, 1);
     assert!(find(&rt, &fold).is_err(), "five frames are all of them");
     deepen(&mut rt, 2);
-    assert_eq!(words(&rt, &fold)?, "… 1 more frame");
+    assert_eq!(words(&rt, &fold)?, "5 of 6 frames · show more");
     deepen(&mut rt, 20);
     settle(&mut rt, 60, 1.0 / 60.0);
     assert!(find(&rt, &row(4)).is_ok() && find(&rt, &row(5)).is_err());
-    assert_eq!(words(&rt, &fold)?, "… 19 more frames");
+    assert_eq!(words(&rt, &fold)?, "5 of 24 frames · show more");
     let watch = down(&rt, "watch.section")?;
     rt.update(|_, tx| tx.scroll_into_view(fold.clone()));
     settle(&mut rt, 90, 1.0 / 60.0);
@@ -693,7 +693,7 @@ fn a_page_shows_five_frames_and_a_press_the_rest() -> Check {
     });
     settle(&mut rt, 60, 1.0 / 60.0);
     assert!(find(&rt, &row(6)).is_ok() && find(&rt, &row(7)).is_err());
-    assert_eq!(words(&rt, &fold)?, "… 243 more frames");
+    assert_eq!(words(&rt, &fold)?, "7 of 250 frames · show more");
     assert!(find(&rt, &format!("{PANE}.stack.cut.0")).is_err());
     Ok(())
 }

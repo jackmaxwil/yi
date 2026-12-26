@@ -307,9 +307,12 @@ impl Debugger {
         // An adapter that does not count them has at least one more after a full page.
         let total = got.total_frames.or(more.then(|| held.saturating_add(1)));
         let any = !got.stack_frames.is_empty();
+        let plan = self.plan.as_ref();
+        let lldb = plan.is_some_and(|plan| plan.adapter.id == "lldb-dap");
+        let own = |name: &str| spelled(name).filter(|_| lldb);
         let frames: Vec<DebugFrame> = (got.stack_frames.into_iter())
             .map(|frame| DebugFrame {
-                name: clip(&spelled(&frame.name)),
+                name: clip(&own(&frame.name).unwrap_or(frame.name)),
                 line: frame.line,
                 path: frame.source.as_ref().and_then(dap::Source::file),
                 unbound: None,
@@ -401,18 +404,14 @@ impl Debugger {
     }
 }
 
-/// A function's name as its source spells it: LLDB gives a Rust one as the compiler wrote it into
+/// A Rust function's name as its source spells it: LLDB gives it as the compiler wrote it into
 /// the program, a hash at its end and the signs a symbol cannot hold spelled out.
-fn spelled(name: &str) -> String {
-    let hashed = name.rsplit_once("::h").and_then(|(bare, end)| {
-        let (hash, tail) = end.split_at_checked(16)?;
-        let ends = !tail.starts_with(char::is_alphanumeric);
-        (ends && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some((bare, tail))
-    });
-    if hashed.is_none() && !name.contains('$') {
-        return name.to_owned();
+fn spelled(name: &str) -> Option<String> {
+    let (bare, end) = name.rsplit_once("::h")?;
+    let (hash, tail) = end.split_at_checked(16)?;
+    if tail.starts_with(char::is_alphanumeric) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    let (bare, tail) = hashed.unwrap_or((name, ""));
     let mut said = String::new();
     let mut parts = bare.split('$').peekable();
     while let Some(words) = parts.next() {
@@ -439,20 +438,16 @@ fn spelled(name: &str) -> String {
                 .and_then(|code| u32::from_str_radix(code, 16).ok())
                 .and_then(char::from_u32),
         };
-        // What no compiler wrote, a JavaScript name with two `$`, stays as it is.
-        match written.filter(|_| parts.peek().is_some()) {
-            Some(written) => said.push(written),
-            None => return name.to_owned(),
-        }
+        said.push(written.filter(|_| parts.peek().is_some())?);
     }
-    said + tail
+    Some(said + tail)
 }
 
 #[cfg(test)]
 mod tests {
     use super::spelled;
 
-    /// Dies with a frame named in the compiler's spelling, or a JavaScript name taken for one.
+    /// Dies with a frame named in the compiler's spelling, or a name no Rust compiler wrote taken for one.
     #[test]
     fn a_frame_is_named_as_its_source_spells_it() {
         // What LLDB 21 says of the frames of a Rust 1.94 test, one compiled with `[opt]` put after.
@@ -471,19 +466,19 @@ mod tests {
                 "core::ops::function::FnOnce::call_once{{vtable.shim}} [opt]",
             ),
         ] {
-            assert_eq!(spelled(told), says);
+            assert_eq!(spelled(told).as_deref(), Some(says));
         }
         for own in [
             "_pthread_start",
             "print(char const*, ...)",
-            "$",
-            "_$onClick",
-            "a$b$c",
-            "é$u110000$",
+            "a$C$1",
+            "x$ua$y",
+            "render$u41$x",
+            "é$u110000$::h0123456789abcdef",
             "shop::hash",
             "shop::hdeadbeefdeadbeefs",
         ] {
-            assert_eq!(spelled(own), own);
+            assert_eq!(spelled(own), None, "{own}");
         }
     }
 }
