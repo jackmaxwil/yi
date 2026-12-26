@@ -59,7 +59,7 @@ async fn a_finished_turn_gets_a_recap_of_the_work_since_the_last_message()
         ),
     )
     .await?;
-    let recap = yi_runtime::recap::recap_session(&session).await?;
+    let recap = yi_runtime::recap::recap_session(&session, false).await?;
     assert_eq!(
         recap.map(|recap| recap.summary).as_deref(),
         Some("Fixed the sidebar count and ran the tests; they pass.")
@@ -74,8 +74,8 @@ async fn one_stretch_of_work_is_recapped_once_and_new_work_again() -> Result<(),
     let first = "Fixed the sidebar count.\nNext: Run it on Linux.";
     let (session, _root) = recapped("yi-recap-once", reply(first)).await?;
     let (one, two) = tokio::join!(
-        yi_runtime::recap::recap_session(&session),
-        yi_runtime::recap::recap_session(&session)
+        yi_runtime::recap::recap_session(&session, false),
+        yi_runtime::recap::recap_session(&session, false)
     );
     let one = one?.ok_or("no recap")?;
     assert_eq!(one.next.as_deref(), Some("Run it on Linux."));
@@ -86,7 +86,7 @@ async fn one_stretch_of_work_is_recapped_once_and_new_work_again() -> Result<(),
         .queue_faux(vec![reply("It runs on Linux."), reply("Linux works.")]);
     session.prompt("run it on linux")?;
     session.wait_idle().await;
-    let later = yi_runtime::recap::recap_session(&session).await?;
+    let later = yi_runtime::recap::recap_session(&session, false).await?;
     let later = later.ok_or("no second recap")?;
     assert_eq!(later.summary, "Linux works.");
     assert_ne!(later.through, one.through);
@@ -104,7 +104,10 @@ async fn a_session_with_no_user_message_has_no_recap() -> Result<(), Box<dyn Err
     let provider = Arc::new(ProviderStream::new(None));
     let session = AgentSession::new(config(), provider);
     session.attach_store(Arc::clone(&store))?;
-    assert_eq!(yi_runtime::recap::recap_session(&session).await?, None);
+    assert_eq!(
+        yi_runtime::recap::recap_session(&session, false).await?,
+        None
+    );
     Ok(())
 }
 
@@ -115,6 +118,47 @@ async fn a_blank_recap_reply_is_an_error() -> Result<(), Box<dyn Error>> {
         faux_assistant_message(vec![faux_text("  \n ")], StopReason::Stop),
     )
     .await?;
-    assert!(yi_runtime::recap::recap_session(&session).await.is_err());
+    assert!(
+        yi_runtime::recap::recap_session(&session, false)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+/// Dies with a bill for recapping plain chat, or for recapping the same work every quiet spell.
+#[tokio::test]
+async fn an_automatic_recap_needs_new_tool_work_and_the_setting_on() -> Result<(), Box<dyn Error>> {
+    use yi_runtime::recap::recap_session;
+    let reply = |text: &str| faux_assistant_message(vec![faux_text(text)], StopReason::Stop);
+    let (session, _root) = recapped("yi-recap-auto", reply("Fixed it.")).await?;
+    assert_eq!(recap_session(&session, true).await?, None, "plain chat");
+
+    let store = session.store().ok_or("no store")?;
+    let ran = |at: u64| -> Result<AgentMessage, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "role": "toolResult", "toolCallId": format!("c{at}"), "toolName": "bash",
+            "content": [{"type": "text", "text": "ok"}], "isError": false, "timestamp": at
+        }))
+    };
+    yi_session::lock_session(&store).append_message("main", ran(1)?)?;
+    session.set_auto_recap(false);
+    assert_eq!(recap_session(&session, true).await?, None, "switched off");
+    session.set_auto_recap(true);
+    let first = recap_session(&session, true).await?.ok_or("no recap")?;
+    assert_eq!(first.summary, "Fixed it.");
+
+    session
+        .provider()
+        .queue_faux(vec![reply("You are welcome.")]);
+    session.prompt("thanks")?;
+    session.wait_idle().await;
+    assert_eq!(recap_session(&session, true).await?, None, "no new work");
+    session.provider().queue_faux(vec![reply("Still fixed.")]);
+    let typed = recap_session(&session, false).await?;
+    assert_eq!(
+        typed.map(|recap| recap.summary).as_deref(),
+        Some("Still fixed.")
+    );
     Ok(())
 }

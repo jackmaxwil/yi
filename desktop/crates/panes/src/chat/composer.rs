@@ -17,11 +17,13 @@ use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{
-    CANCEL, CHILD_ANSWER, NEW, NEW_IMPROVED, PROMPT, SEND_QUEUED, SET_OPTION,
+    CANCEL, CHILD_ANSWER, NEW, NEW_IMPROVED, PROMPT, SEND_QUEUED, SET_OPTION, STEER, TAKE_BACK,
+    UNQUEUE,
 };
 use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
+use yd_core::wire::frame::Refusal;
 use yd_ui::a11y;
 use yd_ui::kit::button::hides_keyboard;
 use yd_ui::kit::chip::{Chip, chip};
@@ -37,6 +39,8 @@ use crate::chat::approval;
 use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, shown};
 
+pub(crate) mod again;
+pub(crate) mod back;
 mod boxed;
 pub mod editor;
 pub(crate) mod history;
@@ -240,6 +244,9 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
+    if *to == Send::Prompt && again::submitted(win, pane) {
+        return;
+    }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {
         send(win, tx, pane, key, to);
     }
@@ -268,7 +275,7 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
     let attached = win.hub.try_borrow().ok();
     let attached = attached.is_some_and(|hub| !hub.model.attached.things.is_empty());
     let command = match to {
-        Send::Prompt => PROMPT,
+        Send::Prompt => says(win, pane),
         Send::New(_) if rewrite::eligible(&words, attached) => NEW_IMPROVED,
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
@@ -334,6 +341,26 @@ fn attach_image(tx: &mut Tx, pane: PaneId) {
 #[derive(Default)]
 pub struct Unattached(pub Option<String>);
 
+/// `row` as a line of what waits: a press on it leaves the keyboard as it is, else the lines move
+/// under the finger. Words alone take no press, so the row takes theirs.
+fn waiting(row: El) -> El {
+    row.preserve_focus_on_press(true).on_press(|_: &mut Win| {})
+}
+
+/// Why the server refused, or could not be asked, in words a person can use: none when all it
+/// gave is an entry's id, as a Yi before this one does of a branch that was left.
+fn reason(why: &Refusal) -> Option<String> {
+    let id = |c: char| c.is_ascii_hexdigit() || c == '-';
+    match why {
+        Refusal::Server { code: -32601, .. } => Some("this host's Yi is too old for it".to_owned()),
+        Refusal::Server { message, .. } => {
+            let named = message.split(|c| !id(c)).any(|word| word.len() == 36);
+            (!named).then(|| message.clone())
+        }
+        other => Some(other.to_string()),
+    }
+}
+
 fn note(win: &mut Win, pane: PaneId, why: Option<String>) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane))
@@ -380,9 +407,55 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, words: &str) {
 
 /// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
-    if let Some(run) = thread_run(win, pane, PROMPT, Some(words.to_owned())) {
+    if let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned())) {
         dispatch(win, Msg::Command(Route::Wire, run));
     }
+}
+
+/// How the pane's thread is sent words, as the terminal's Return does: into the turn it runs, else
+/// as a prompt. Words with something attached wait for the turn's end, since a turn takes words.
+fn says(win: &Win, pane: PaneId) -> CommandId {
+    let joins = win.hub.try_borrow().is_ok_and(|hub| {
+        let bare = hub.model.attached.things.is_empty();
+        bare && shown(&hub, pane).is_some_and(|thread| hub.model.wire.joins(&thread.id))
+    });
+    if joins { STEER } else { PROMPT }
+}
+
+/// Takes the queued prompt `words` back, into the empty box when it is to be edited.
+fn take_back(win: &mut Win, pane: PaneId, words: &str, edited: bool) {
+    if edited && !edit(win, pane).text.trim().is_empty() {
+        let why = "Send or clear what is in the box first";
+        return note(win, pane, Some(why.to_owned()));
+    }
+    let things = win.hub.try_borrow().ok().and_then(|hub| {
+        let waiting = hub.model.wire.recallable(&shown(&hub, pane)?.id);
+        let (_, things) = waiting.into_iter().rev().find(|(said, _)| *said == words)?;
+        let off = |thing: &&Thing| hub.model.attached.number(&thing.address).is_none();
+        Some(things.iter().filter(off).cloned().collect::<Vec<_>>())
+    });
+    let command = if edited { TAKE_BACK } else { UNQUEUE };
+    let Some(run) = thread_run(win, pane, command, Some(words.to_owned())) else {
+        return;
+    };
+    note(win, pane, None);
+    for thing in things.into_iter().flatten().filter(|_| edited) {
+        dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+    }
+    back::send(win, pane, run, "Not done", None);
+}
+
+/// Up in the empty box: the newest queued prompt comes back to be edited; false when none waits.
+fn recalled(win: &mut Win, pane: PaneId) -> bool {
+    let newest = win.hub.try_borrow().ok().and_then(|hub| {
+        let waiting = hub.model.wire.recallable(&shown(&hub, pane)?.id);
+        waiting.last().map(|(words, _)| (*words).to_owned())
+    });
+    let Some(words) = newest else {
+        return false;
+    };
+    take_back(win, pane, &words, true);
+    true
 }
 
 fn send_queued(win: &mut Win, pane: PaneId) {
@@ -452,6 +525,10 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         return true;
     }
     if event.key == rune::Key::Escape && list::refuse(win, pane) {
+        return true;
+    }
+    let left = |win: &mut Win| back::cancel(win, pane) || again::cancel(win, pane);
+    if event.key == rune::Key::Escape && *to == Send::Prompt && left(win) {
         return true;
     }
     let empty = edit(win, pane).text.is_empty();
@@ -867,6 +944,10 @@ pub struct Composer<'a> {
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
     pub queued: Vec<&'a str>,
+    /// How many of them, the first ones, Yi has, and whether the running turn is to read them.
+    pub joining: (usize, bool),
+    /// Those of them that can still be taken back.
+    pub recall: Vec<&'a str>,
     /// The queue waits for a Send, since the turn it waited on was stopped.
     pub held: bool,
     /// The draft text a marker was refused over: [`refused`].
@@ -885,6 +966,11 @@ pub struct Composer<'a> {
     pub search: Option<String>,
     /// What became of the last image picked: [`Unattached`].
     pub unattached: Option<&'a str>,
+    /// A sent message is written again here, and whether it is on its way: [`again::standing`].
+    pub again: Option<(bool, Vec<String>)>,
+    /// Going back to an earlier point is offered, and whether it asks about the files:
+    /// [`back::standing`].
+    pub back: Option<bool>,
     pub form: Form,
     /// The window's height above the keyboard, in the view's points: a phone's box grows to two
     /// fifths of it before it scrolls. 0 keeps a pane's six lines.
@@ -942,11 +1028,38 @@ impl Composer<'_> {
             true => "not sent, a lost approval holds the run",
             false => "queued",
         };
-        let queued = self.queued.iter().map(|words| {
-            text(format!("{said} · {}", line(words, 200)))
+        let queued = self.queued.iter().enumerate().map(|(n, words)| {
+            let said = match self.joining {
+                (given, true) if n < given => "joins this turn",
+                (given, false) if n < given => "read with your next message",
+                _ => said,
+            };
+            let said = text(format!("{said} · {}", line(words, 200)))
                 .font(META)
                 .color(colour(tokens.faint))
                 .truncate()
+                .min_w(0.0)
+                .grow(1.0);
+            let press = |part: &str, face: &'static str, label: &str, edited: bool| {
+                let words = (*words).to_owned();
+                let key = format!("{}.composer.queued.{n}.{part}", self.key);
+                back::press(tokens, key, face)
+                    .label(format!("{label}: {}", line(&words, 40)))
+                    .on_press(move |win: &mut Win| take_back(win, pane, &words, edited))
+            };
+            let recall = self.recall.contains(words).then(|| {
+                [
+                    press("edit", "Edit", "Edit the queued message", true),
+                    press("remove", "Remove", "Remove the queued message", false),
+                ]
+            });
+            let recall = recall.into_iter().flatten();
+            waiting(row())
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(said)
+                .children(recall)
         });
         let held = self.held.then(|| self.held_row());
         let stopping = (self.stopping && self.running()).then(|| {
@@ -971,6 +1084,8 @@ impl Composer<'_> {
             .children(held)
             .children(stopping)
             .children(search)
+            .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
+            .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
@@ -1055,7 +1170,7 @@ impl Composer<'_> {
     fn held_row(&self) -> El {
         let (tokens, pane) = (self.tokens, self.pane);
         let words = "stopped · these wait until you send them";
-        row()
+        waiting(row())
             .key(format!("{}.composer.queued", self.key))
             .gap(8.0)
             .center_y()

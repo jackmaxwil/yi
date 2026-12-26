@@ -15,6 +15,7 @@ use crate::ids::{AgentId, ApprovalId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::agents::{self, Agent};
 use crate::reduce::state::Wire;
+use crate::reduce::step::recap::Recap;
 use crate::reduce::todos::Work;
 use crate::reduce::turns::{CallId, Fact, Message, ToolState, Transcript};
 use crate::reduce::usage::{Tokens, Usage};
@@ -78,7 +79,7 @@ pub struct Workdir {
 pub struct Note {
     pub at: Millis,
     pub text: String,
-    /// A slash line's answer or a recap: shown in the chat whatever its kind.
+    /// A slash line's answer: shown in the chat whatever its kind.
     pub asked: bool,
 }
 
@@ -109,9 +110,10 @@ pub struct Thread {
     /// The request that made it, for the view that asked for a new thread.
     pub born: Option<RequestId>,
     pub forked_from: Option<ThreadId>,
-    /// Words to put back in the composer: a prompt a rewind or a fork left out, or one the
-    /// server never took.
+    /// Words to put back in the composer: a prompt a fork left out, or one the server never took.
     pub prefill: Option<String>,
+    /// The prompt a rewind left out: for an empty box, as in the terminal; a draft in it stays.
+    pub unsent: Option<String>,
     /// `prefill` is New chat's draft, to be rewritten as soon as the composer holds it.
     pub improve: bool,
     pub workdir: Option<Workdir>,
@@ -139,6 +141,9 @@ pub struct Thread {
     /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
     pub suggester: bool,
     pub suggestion: Suggestion,
+    pub recap: Option<Recap>,
+    /// When a recap is asked for unless someone acts first.
+    pub recap_due: Option<Millis>,
     pub rewritten: Option<Rewritten>,
 }
 
@@ -198,6 +203,7 @@ impl Thread {
             born: None,
             forked_from: None,
             prefill: None,
+            unsent: None,
             improve: false,
             workdir: None,
             options: Vec::new(),
@@ -215,6 +221,8 @@ impl Thread {
             rewrite_off: false,
             suggester: false,
             suggestion: Suggestion::default(),
+            recap: None,
+            recap_due: None,
             rewritten: None,
         }
     }
@@ -300,7 +308,7 @@ impl Thread {
         });
     }
 
-    /// What Yi answered a slash line or a return to the thread, or why it refused it.
+    /// What Yi answered a slash line or why it refused it.
     pub(crate) fn answer(&mut self, at: Millis, text: String) {
         let asked = true;
         self.keep_note(Note { at, text, asked });
@@ -377,13 +385,14 @@ impl Thread {
             .into_iter()
             .filter_map(|entry| self.transcript.absorb(entry, true))
             .collect();
+        self.transcript.rejoin(false);
         self.facts(facts)
     }
 
     /// Takes in one replay frame; gives the tool calls whose asks its entries answer.
     pub(crate) fn replay(&mut self, replay: Replay) -> Vec<CallId> {
         let whole = replay.from == 0;
-        let ends = replay.leaf.is_some();
+        let ends = replay.leaf.is_some() || replay.bare;
         let facts = match &replay.child {
             Some(child) => {
                 let at = self.last_activity;
@@ -400,10 +409,8 @@ impl Thread {
                 for agent in &mut self.agents {
                     agent.transcript.lapsed();
                 }
-                // A resume past zero brings the stored form of what streamed before the link
-                // fell: the unstored copy goes, as a whole replay's rebuild lets it go.
-                if !whole && !self.sync.live() {
-                    self.transcript.keep_stored();
+                if !self.sync.live() {
+                    self.transcript.lose_stream();
                 }
                 self.sync = Sync::Live(None);
                 self.title = replay.name.or(self.title.take());
@@ -422,9 +429,15 @@ impl Thread {
                     .entries
                     .iter()
                     .for_each(|entry| self.entries.take(entry));
-                self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
+                if ends {
+                    self.entries.leaf = replay.leaf;
+                }
                 let facts = fold(&mut self.transcript, replay.entries, whole);
                 ended(&mut self.transcript, ends);
+                if ends {
+                    self.transcript.keep_branch(&self.entries);
+                }
+                self.transcript.rejoin(ends);
                 facts
             }
         };
@@ -440,6 +453,7 @@ impl Thread {
             match fact {
                 Fact::Permission(tool) => answered.push(tool),
                 Fact::Child(trail, at) => agents::trail(&mut self.agents, *trail, at),
+                Fact::Recap(recap) => self.recap = Some(*recap),
                 Fact::Told(told) => agents::ended(&mut self.agents, *told),
             }
         }
@@ -616,7 +630,10 @@ impl Wire {
                 thread.state = said;
                 let id = thread.id.clone();
                 match &thread.state {
-                    Run::Idle { .. } => drop(over.insert(id)),
+                    Run::Idle { .. } => {
+                        thread.transcript.forget_cut();
+                        over.insert(id);
+                    }
                     Run::NeedsYou if thread.sync.live() => waits.push(id),
                     Run::Running | Run::NeedsYou | Run::Other(_) => {}
                 }

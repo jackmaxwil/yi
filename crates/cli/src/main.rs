@@ -330,6 +330,8 @@ fn build_session(
     session.set_selector(selector);
     session.set_rewriter(roles::rewriter(&provider, &work, &home));
     session.set_suggester(roles::suggester(&provider));
+    let recap = config().recap.as_ref().and_then(|recap| recap.auto);
+    session.set_auto_recap(recap.unwrap_or(true));
     session.set_shower(shower);
     (session.trial_slot()).set_source(shells::yi_source());
     let search = roles::web_search_provider(proxy.clone()).map_err(|reason| Refused {

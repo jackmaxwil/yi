@@ -91,6 +91,7 @@ pub struct UserConfig {
     /// `providers`: endpoints the user declares, each speaking one API, addressed `<id>/<model>`.
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
+    pub recap: Option<RecapConfig>,
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
     /// `yi`: where Yi's own code is on this machine.
@@ -161,6 +162,14 @@ pub struct RewriteConfig {
     pub skill: Option<String>,
     pub length: Option<RewriteLength>,
     pub thinking: Option<crate::model::Effort>,
+}
+
+/// `recap.auto`: recap finished work after a quiet spell and on return; unset is on, and
+/// `/recap` works either way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecapConfig {
+    pub auto: Option<bool>,
 }
 
 /// How much a rewrite may add to the draft and how long it may run.

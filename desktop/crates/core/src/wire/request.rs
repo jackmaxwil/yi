@@ -75,6 +75,8 @@ pub const PERMISSION: &str = "session/request_permission";
 pub const SHOW: &str = yi_types::acp::SHOW_METHOD;
 pub const SET_OPTION: &str = "session/set_config_option";
 pub const STEER: &str = "_yi/steer";
+/// Takes a steer back before the run reads it.
+pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
@@ -179,6 +181,11 @@ pub fn prompt(thread: &ThreadId, blocks: &[Value]) -> Value {
 
 pub fn of_thread(thread: &ThreadId) -> Value {
     json!({"sessionId": thread})
+}
+
+/// `auto` when nobody typed `/recap`: the server then may decline, and stays quiet.
+pub fn recap(thread: &ThreadId, auto: bool) -> Value {
+    json!({"sessionId": thread, "auto": auto})
 }
 
 /// One child agent of a thread: what `_yi/child_replay` and `_yi/child_abort` take.

@@ -7,25 +7,46 @@ use crate::client::Outbound;
 use crate::model::SessionId;
 
 impl App {
-    pub(super) fn ask_recap(&mut self, outbound: &Outbound, session: &SessionId) {
+    /// `ask` is a chat's own request, or `None` on return to a session that finished unseen.
+    pub(super) fn ask_recap(
+        &mut self,
+        outbound: &Outbound,
+        session: &SessionId,
+        ask: Option<u64>,
+        auto: bool,
+    ) {
         if !self.connected() {
-            return;
+            return self.no_recap(session, ask, "not connected to the daemon");
         }
         self.send_request(
             outbound,
-            RequestKind::Recap(session.clone()),
+            RequestKind::Recap(session.clone(), ask),
             "_yi/recap",
-            json!({"sessionId": session.0}),
+            json!({"sessionId": session.0, "auto": auto}),
         );
     }
 
-    pub(super) fn absorb_recap(&mut self, session: &SessionId, reply: &Value) {
-        let result = reply.get("result").cloned().unwrap_or_default();
-        let recap = serde_json::from_value::<AcpRecapResult>(result).ok();
-        if let Some(text) = recap.and_then(AcpRecapResult::note) {
-            self.fan_out(session, || {
-                UiEvent::Reply(Reply::Advisory("recap", text.clone()))
-            });
+    pub(super) fn absorb_recap(&mut self, session: &SessionId, ask: Option<u64>, reply: &Value) {
+        if let Some(why) = reply.pointer("/error/message").and_then(Value::as_str) {
+            return self.no_recap(session, ask, why);
         }
+        let result = reply.get("result").cloned().unwrap_or_default();
+        match serde_json::from_value::<AcpRecapResult>(result) {
+            Ok(result) => self.show_recap(session, ask, &result),
+            Err(error) => self.no_recap(session, ask, &error.to_string()),
+        }
+    }
+
+    pub(super) fn no_recap(&mut self, session: &SessionId, ask: Option<u64>, why: &str) {
+        self.show_recap(session, ask, &AcpRecapResult::of(Err(why.to_owned())));
+    }
+
+    fn show_recap(&mut self, session: &SessionId, ask: Option<u64>, result: &AcpRecapResult) {
+        self.fan_out(session, || {
+            UiEvent::Reply(Reply::Recap {
+                ask,
+                result: result.clone(),
+            })
+        });
     }
 }

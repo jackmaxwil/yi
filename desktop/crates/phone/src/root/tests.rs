@@ -28,7 +28,9 @@ mod all;
 mod far;
 mod folders;
 mod list;
+mod pace;
 mod saved;
+mod trace;
 
 type Check = Result<(), Box<dyn Error>>;
 

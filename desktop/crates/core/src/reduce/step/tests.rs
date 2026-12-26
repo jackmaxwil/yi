@@ -17,8 +17,11 @@ mod parts;
 #[cfg(test)]
 mod pointed;
 #[cfg(test)]
+mod recap;
 mod resume;
 mod rewrite;
+#[cfg(test)]
+mod steer;
 #[cfg(test)]
 mod suggest;
 #[cfg(test)]

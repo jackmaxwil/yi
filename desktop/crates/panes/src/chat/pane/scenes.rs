@@ -759,8 +759,29 @@ pub(crate) fn notices(hub: &mut Hub) {
     )));
 }
 
+/// A person's message saying `words`, and a finished answer saying them.
+#[cfg(test)]
+pub(crate) fn asks(words: &str) -> String {
+    user(&quote(words))
+}
+
+#[cfg(test)]
+pub(crate) fn says(words: &str) -> String {
+    assistant(
+        &format!(r#"{{"type":"text","text":{}}}"#, quote(words)),
+        12,
+        "0.01",
+    )
+}
+
+/// An answer that is one call of the tool `name`.
+#[cfg(test)]
+pub(crate) fn calls(name: &str, args: &str) -> String {
+    assistant(&call("call_0", name, args), 12, "0.01")
+}
+
 /// A thread whose turn holds `messages`, each a message's JSON.
-fn said(hub: &mut Hub, messages: &[String]) {
+pub(crate) fn said(hub: &mut Hub, messages: &[String]) {
     let mut s = Script {
         model: &mut hub.model,
         seq: 0,
@@ -1042,6 +1063,21 @@ pub(crate) fn suggested(hub: &mut Hub) {
     }
 }
 
+/// [`mockup`] with its turn over and the recap Yi writes after five quiet minutes.
+pub(crate) fn recapped(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.recap = Some(yd_core::reduce::step::recap::Recap {
+            at: yd_core::ids::Millis(u64::MAX),
+            summary: "The upload client retries a 429 three times, then gives up. The unit tests \
+                pass; it has not been run against the real server."
+                .to_owned(),
+            next: Some("Run the upload tests against staging.".to_owned()),
+        });
+    }
+}
+
 /// [`mockup`] on a thread with a rewriter model, a draft written: the control under the box.
 pub(crate) fn rewrite(hub: &mut Hub) {
     drafted(hub, "add a retry to the upload test");
@@ -1052,7 +1088,7 @@ pub(crate) fn rewrite(hub: &mut Hub) {
 }
 
 /// [`mockup`] with `words` written in the composer.
-fn drafted(hub: &mut Hub, words: &str) {
+pub(crate) fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);
     if let Some(draft) = hub
         .panes
