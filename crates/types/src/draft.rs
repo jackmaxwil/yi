@@ -209,12 +209,10 @@ pub fn changed_lines(was: &str, now: &str) -> Vec<std::ops::Range<usize>> {
     line_changes(&old, &new).1
 }
 
-/// Whether the text changed and its changed-line runs, with the current text held as lines.
+/// Whether the text changed and its changed-line runs, with both texts held as lines.
 #[must_use]
-pub fn changed_text_lines(was: &[String], now: &[String]) -> (bool, Vec<std::ops::Range<usize>>) {
-    let old: Vec<&str> = was.iter().map(String::as_str).collect();
-    let new: Vec<&str> = now.iter().map(String::as_str).collect();
-    line_changes(&old, &new)
+pub fn changed_text_lines(was: &[&str], now: &[&str]) -> (bool, Vec<std::ops::Range<usize>>) {
+    line_changes(was, now)
 }
 
 fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>>) {

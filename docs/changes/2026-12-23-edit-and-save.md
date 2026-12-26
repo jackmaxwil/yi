@@ -1,13 +1,13 @@
 ---
 issue: Closes #3194
-growth: +2284 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change
+growth: +2285 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change
 raise: crate acp +178
-raise: crate console +1084
+raise: crate console +1087
 raise: crate runtime +394
 raise: crate tools +24
-raise: crate types +604
+raise: crate types +602
 raise: comments +89
-raise: tests +1902
+raise: tests +1915
 cut: crates/console/src/app/editor.rs |     fn save(&mut self) -> Result<String, String> { | the host writes the file, and only while it is still the one the words began from; the console's own write could overwrite a changed one
 cut: crates/console/src/app/editor.rs |     fn check_disk(&mut self) -> Result<bool, String> { | the host watches the file and tells every app, where the console asked the disk itself
 cut: crates/console/src/editor_view.rs |             "file changed on disk · r reload · k keep", | the bar now offers Compare, Keep mine and the file's own text

@@ -52,7 +52,6 @@ pub struct Draft {
     seen: Option<u64>,
     view_seen: Option<u64>,
     marks: Vec<Range<usize>>,
-    base_lines: Vec<String>,
     window: Option<Range<usize>>,
     pub dirty: bool,
     kept: bool,
@@ -82,7 +81,6 @@ impl Draft {
             seen: None,
             view_seen: None,
             marks: Vec::new(),
-            base_lines: vec![String::new()],
             window: None,
             dirty: false,
             kept: false,
@@ -164,41 +162,34 @@ impl Editor {
         if draft.view_seen == Some(self.rev) {
             return;
         }
-        let lines = self.text.lines();
-        let whole = 0..draft.base_lines.len();
-        let window = draft
-            .window
-            .as_ref()
-            .filter(|_| draft.base_lines.len() == lines.len());
-        let old = window
-            .and_then(|range| draft.base_lines.get(range.clone()))
-            .unwrap_or(&draft.base_lines);
-        let new = window
-            .and_then(|range| lines.get(range.clone()))
-            .unwrap_or(lines);
-        let start = window.map_or(0, |range| range.start);
+        let was: Vec<&str> = draft.buffer.was().split('\n').collect();
+        let now: Vec<&str> = self.text.lines().iter().map(String::as_str).collect();
+        let (head, tail) = match &draft.window {
+            Some(range) => (range.start, now.len().saturating_sub(range.end)),
+            None => {
+                let head = was.iter().zip(&now).take_while(|(a, b)| a == b).count();
+                let tail = was
+                    .iter()
+                    .rev()
+                    .zip(now.iter().rev())
+                    .take(was.len().min(now.len()).saturating_sub(head))
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                (head, tail)
+            }
+        };
+        let old = was
+            .get(head..was.len().saturating_sub(tail))
+            .unwrap_or_default();
+        let new = now
+            .get(head..now.len().saturating_sub(tail))
+            .unwrap_or_default();
         let (different, mut marks) = changed_text_lines(old, new);
         for run in &mut marks {
-            run.start = run.start.saturating_add(start);
-            run.end = run.end.saturating_add(start);
+            run.start = run.start.saturating_add(head);
+            run.end = run.end.saturating_add(head);
         }
-        if window.is_none() && draft.base_lines.len() == lines.len() {
-            let head = draft
-                .base_lines
-                .iter()
-                .zip(lines)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let tail = draft
-                .base_lines
-                .iter()
-                .rev()
-                .zip(lines.iter().rev())
-                .take(whole.end.saturating_sub(head))
-                .take_while(|(a, b)| a == b)
-                .count();
-            draft.window = Some(head..whole.end.saturating_sub(tail));
-        }
+        draft.window = Some(head..now.len().saturating_sub(tail));
         draft.dirty = draft.buffer.ready() && draft.buffer.read_only().is_none() && different;
         draft.marks = if draft.dirty { marks } else { Vec::new() };
         if draft.seen != Some(self.rev) {
@@ -270,7 +261,6 @@ impl Editor {
         let answered = draft.buffer.answered(result, &draft.now);
         draft.seen = None;
         draft.view_seen = None;
-        draft.base_lines = draft.buffer.was().split('\n').map(str::to_owned).collect();
         draft.window = None;
         draft.saving &= !answered.saved && answered.refused.is_none();
         draft.saving &= draft.buffer.clash().is_none();
@@ -554,6 +544,19 @@ mod tests {
         assert_eq!(
             tabs.draft.now, "before\nline",
             "drawing copied the whole edited file"
+        );
+    }
+
+    #[test]
+    fn review_window_is_kept_when_a_line_is_added() {
+        let mut tabs = opened();
+        tabs.text.insert_str("\n");
+        tabs.touched(0, Instant::now());
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        crate::editor_view::view(&mut tabs, Rect::new(0, 0, 80, 20), &theme, false);
+        assert!(
+            tabs.draft.window.is_some(),
+            "a line added dropped the diff window until the next save"
         );
     }
 }
