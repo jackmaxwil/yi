@@ -323,11 +323,11 @@ impl History {
         self.cells.get(index)
     }
 
-    /// Whether a press on the cell at `index` opens it: a call and a thought hold more than they show.
+    /// Whether a press on the cell at `index` opens it: these hold more than they show.
     pub fn can_open(&self, index: usize) -> bool {
         matches!(
             self.cells.get(index),
-            Some(Cell::Tool(_) | Cell::Thought { .. })
+            Some(Cell::Tool(_) | Cell::Explored(_) | Cell::Thought { .. })
         )
     }
 
