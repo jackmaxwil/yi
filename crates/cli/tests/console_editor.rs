@@ -37,7 +37,7 @@ pub(crate) struct Desk {
     socket: BufReader<UnixStream>,
     /// `_yi/draft` asks the host has not answered.
     asks: VecDeque<Value>,
-    held: bool,
+    pub(crate) held: bool,
     /// The searches and replaces a test answers itself; none is a server without them.
     found: Option<VecDeque<Value>>,
     /// An older server's answer to `_yi/draft`.
