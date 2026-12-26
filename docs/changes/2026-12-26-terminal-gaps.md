@@ -17,6 +17,9 @@ cut: none crates/console/src/app.rs
 cut: none crates/console/src/notify.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/tui/src/composer.rs
+shares: #3199 the editor stages add their own panes and keys to the console; whichever lands second keeps both sides, and no behaviour of the other changes
+shares: #3141 language help adds its own rows and settings to the console; both sides are kept when the second lands
+shares: #3219 one help sentence of `console.sound` and its line in the generated reference
 ---
 
 The console shows a session's changed lines, but to answer one you had to describe the place by hand.
