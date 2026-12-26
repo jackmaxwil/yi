@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::format::{FileTag, compute_file_hash};
+use super::rebase::LineMap;
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -15,6 +16,41 @@ pub struct Snapshot {
     /// Invariant: lines a kernel program's `read` returned, which only a program's edit may
     /// anchor to; the model's own edits still answer to `seen_lines` alone.
     pub program_lines: HashSet<u64>,
+}
+
+/// What a version had shown, on the line numbers of the text that replaced it.
+#[derive(Default)]
+pub(crate) struct Moved {
+    pub(crate) seen: Vec<u64>,
+    pub(crate) clipped: Vec<u64>,
+    pub(crate) program: Vec<u64>,
+}
+
+impl Snapshot {
+    /// A line whose text changed maps to nothing, so it has to be shown again.
+    pub(crate) fn moved(&self, map: &LineMap) -> Moved {
+        let rebased = |lines: &mut dyn Iterator<Item = &u64>| -> Vec<u64> {
+            lines.filter_map(|line| map.line(*line)).collect()
+        };
+        Moved {
+            seen: rebased(&mut self.seen_lines.iter().flatten()),
+            clipped: rebased(&mut self.clipped_lines.iter()),
+            program: rebased(&mut self.program_lines.iter()),
+        }
+    }
+
+    /// Incident: a formatter or a shell command moved the tag, and 110 of 245 "never displayed"
+    /// refusals cited a line an earlier tag had shown; a view adds to those that did not change.
+    fn show(&mut self, carried: Option<Moved>, view: Option<&[u64]>) {
+        if let Some(carried) = carried {
+            let whole = |line: &u64| view.is_some_and(|view| view.contains(line));
+            merge_seen_lines(self, Some(&carried.seen));
+            self.clipped_lines
+                .extend(carried.clipped.into_iter().filter(|line| !whole(line)));
+            self.program_lines.extend(carried.program);
+        }
+        merge_seen_lines(self, view);
+    }
 }
 
 fn merge_seen_lines(snapshot: &mut Snapshot, lines: Option<&[u64]>) {
@@ -128,6 +164,10 @@ impl SnapshotStore {
         let Some((_, history)) = self.paths.first_mut() else {
             return hash;
         };
+        let carried = seen_lines
+            .and(history.first())
+            .filter(|head| head.text.as_ref() != full_text)
+            .map(|head| head.moved(&LineMap::between(&head.text, full_text)));
         // Dedup requires full-text equality, not tag equality: fusing two texts sharing a
         // 4-hex tag corrupts seen-lines and misresolves which snapshot a tag names.
         if let Some(position) = history
@@ -135,7 +175,7 @@ impl SnapshotStore {
             .position(|version| version.hash == hash && version.text.as_ref() == full_text)
         {
             let mut existing = history.remove(position);
-            merge_seen_lines(&mut existing, seen_lines);
+            existing.show(carried, seen_lines);
             history.insert(0, existing);
             return hash;
         }
@@ -147,7 +187,7 @@ impl SnapshotStore {
             program_lines: HashSet::new(),
             clipped_lines: HashSet::new(),
         };
-        merge_seen_lines(&mut snapshot, seen_lines);
+        snapshot.show(carried, seen_lines);
         history.insert(0, snapshot);
         history.truncate(MAX_VERSIONS_PER_PATH);
         self.evict();

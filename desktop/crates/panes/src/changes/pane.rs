@@ -47,8 +47,9 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
     if row.contains("/#") {
         return None;
     }
-    let commit = row
-        .strip_prefix("commit:")
+    let commit = ["commit:", "tree:"]
+        .into_iter()
+        .find_map(|section| row.strip_prefix(section))
         .and_then(|row| Some(row.split_once(':')?.1));
     let row = commit.or_else(|| row.strip_prefix("edit:")).unwrap_or(row);
     let line = row.rsplit_once(".L").and_then(|(at, n)| {
@@ -103,7 +104,7 @@ pub struct Draft {
 /// The pane's own state; it travels with the pane.
 #[derive(Debug, Default)]
 pub struct State {
-    /// The file whose chip is on; the first file when none.
+    /// The file whose chip is on, as [`lines::row_of`] names it; the first file when none.
     pub file: Option<String>,
     /// Comments on lines, as rows with `path`, `line`, `author`, `at`, `status`, `finding`,
     /// `body`: there is no store for them yet, so they live with the pane.
@@ -347,18 +348,15 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             None => body,
         };
     }
-    let on = state
-        .file
-        .clone()
-        .or_else(|| files.first().map(|f| f.path.clone()));
-    let chips = files.iter().map(|file| {
-        file_chip(
-            tokens,
-            &key,
-            pane.pane,
-            file,
-            on.as_deref() == Some(&file.path),
-        )
+    let sha = state.commit.as_deref().unwrap_or_default();
+    let rows = (0..files.len()).map(|f| lines::row_of(&files, f, (parts.ours, parts.fixed(), sha)));
+    let rows: Vec<String> = rows.collect();
+    // A row that is gone, as a commit's once it is shut, leaves the first one on.
+    let on = state.file.as_ref().filter(|on| rows.contains(on));
+    let on = on.or(rows.first()).cloned();
+    let chips = files.iter().zip(rows).map(|(file, row)| {
+        let on = on.as_ref() == Some(&row);
+        file_chip(tokens, &key, pane.pane, (file, row), on)
     });
     let bar = row()
         .key(format!("{key}.chips"))
@@ -369,7 +367,8 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.lines)));
     // The chips give way first, so a narrow pane keeps the merge button whole.
-    let held = row().gap(5.0).shrink().min_w(0.0).clip_rounded(0.0);
+    let held = row().key(format!("{key}.files")).gap(5.0).shrink();
+    let held = held.min_w(0.0).scroll_x();
     let bar = bar.child(held.children(chips)).child(spacer());
     // The mockup's rule: the narrow bar drops its controls for what the diff is against.
     let bar = if narrow || lane(table).is_some() {
@@ -395,10 +394,24 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(pane, &key, (files, parts), (commits, heading, state)))
+        .child(body(
+            pane,
+            &key,
+            (files, parts),
+            (commits, heading, state),
+            on,
+        ))
 }
 
-fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) -> El {
+/// A file's chip. A press brings its header to the top of the list.
+/// Incident: it went to the path's row, which the chat's own edits and a commit's files lack.
+fn file_chip(
+    tokens: &Tokens,
+    key: &str,
+    pane: PaneId,
+    (file, named): (&File, String),
+    on: bool,
+) -> El {
     let (fill, ink) = if on {
         (tokens.selected, tokens.fg)
     } else {
@@ -411,9 +424,9 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
     let count = |sign: &str, n: &str, ink| {
         (n != "0").then(|| text([sign, n].concat()).font(CODE_LINE).color(colour(ink)))
     };
-    let (path, header) = (file.path.clone(), format!("{key}.row.{}", file.path));
+    let header = format!("{key}.row.{named}");
     row()
-        .key(format!("{key}.chip.{}", file.path))
+        .key(format!("{key}.chip.{named}"))
         .h(line_hit(tokens).max(18.0))
         .px(6.0)
         .gap(4.0)
@@ -425,7 +438,7 @@ fn file_chip(tokens: &Tokens, key: &str, pane: PaneId, file: &File, on: bool) ->
         .children(count("+", &file.added, tokens.ok))
         .children(count("−", &file.removed, tokens.bad))
         .on_press(move |win: &mut Win, tx: &mut Tx| {
-            change(win, pane, |s| s.file = Some(path.clone()));
+            change(win, pane, |s| s.file = Some(named.clone()));
             tx.scroll_key_to(header.clone(), 0.0);
         })
 }
@@ -437,11 +450,21 @@ fn body(
     key: &str,
     (files, parts): (Vec<Rc<File>>, lines::Parts),
     (commits, heading, state): (Vec<Commit>, String, &State),
+    on: Option<String>,
 ) -> El {
     let (tokens, now) = (pane.tokens(), pane.model().now);
     let items = lines::items(&files, state, &parts);
     let mut version = DefaultHasher::new();
     (&items, &state.draft, &state.confirm).hash(&mut version);
+    let (ours, fixed) = (parts.ours, parts.fixed());
+    let open = state.commit.clone().unwrap_or_default();
+    // Incident: other files with as many lines kept the last ones' rows, and no chip found its own.
+    for f in 0..files.len() {
+        lines::row_of(&files, f, (ours, fixed, &open)).hash(&mut version);
+    }
+    for commit in &commits {
+        commit.sha.hash(&mut version);
+    }
     for comment in &state.comments {
         comment.id.hash(&mut version);
     }
@@ -453,9 +476,10 @@ fn body(
         items,
         comments: state.comments.clone(),
         draft: state.draft.clone(),
-        fixed: parts.fixed(),
-        ours: parts.ours,
-        open: state.commit.clone().unwrap_or_default(),
+        fixed,
+        ours,
+        open,
+        on,
         commits,
         heading,
         now,
