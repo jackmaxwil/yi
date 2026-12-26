@@ -144,8 +144,11 @@ pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
 }
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
+/// One host verb and its payload, sent as data: here only the watchers' own.
+pub const HOST: &str = "_yi/host";
 pub use yi_types::acp_app::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 pub use yi_types::lane::CommitsResult;
+pub use yi_types::schedule::{Job, JobStatus, WatcherTrigger};
 pub use yi_types::secret::{SecretName, host_header};
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
@@ -222,6 +225,12 @@ pub fn secret(thread: &ThreadId, name: &str, value: &str) -> Value {
 
 pub fn skills(cwd: &str) -> Value {
     json!({"cwd": cwd})
+}
+
+/// Lists the thread's watchers, or with an id checks or cancels one.
+pub fn watch(thread: &ThreadId, verb: &str, id: Option<&str>) -> Value {
+    let payload = id.map_or_else(|| json!({}), |id| json!({"id": id}));
+    json!({"sessionId": thread, "verb": format!("rlm_watch.{verb}"), "payload": payload})
 }
 
 pub fn quota(thread: &ThreadId, provider: &str) -> Value {

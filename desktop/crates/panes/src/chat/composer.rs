@@ -55,6 +55,7 @@ pub(crate) mod rewrite;
 pub(crate) mod secret;
 mod slash;
 mod suggest;
+pub(crate) mod watching;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static HIDE: Icon = line_icon!(
@@ -1005,6 +1006,8 @@ pub struct Composer<'a> {
     pub skills: Option<&'a yd_core::reduce::state::Skills>,
     /// The usage limits a `/quota` shows: [`limits::standing`].
     pub limits: Option<&'a yd_core::reduce::state::Limits>,
+    /// The watchers a `/watch` shows, and the time they are read against: [`watching::standing`].
+    pub watching: Option<(&'a yd_core::reduce::state::Watching, yd_core::ids::Millis)>,
     /// The value a `/secret` asks for: [`secret::standing`].
     pub secret: Option<secret::Card<'a>>,
     pub form: Form,
@@ -1125,6 +1128,10 @@ impl Composer<'_> {
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
             .children((self.limits).map(|shown| limits::card(tokens, self.key, pane, shown)))
+            .children(
+                self.watching
+                    .map(|(shown, now)| watching::card(tokens, self.key, pane, shown, now)),
+            )
             .children((self.secret.as_ref()).map(|card| secret::card(tokens, self.key, pane, card)))
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))

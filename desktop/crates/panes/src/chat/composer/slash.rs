@@ -18,7 +18,7 @@ use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
 /// `_yi/slash` but those [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 29] = [
+pub(crate) const COMMANDS: [(&str, &str); 30] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
@@ -50,6 +50,7 @@ pub(crate) const COMMANDS: [(&str, &str); 29] = [
     ),
     ("quota", "show subscription quota and when it resets"),
     ("recap", "say where the work stands and what comes next"),
+    ("update", "install the latest release and restart onto it"),
     (
         "local",
         "install, start, stop or remove a local inference engine",
@@ -133,6 +134,8 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
             super::secret::open(win, tx, pane, key, name);
         }
         "quota" => super::limits::open(win, pane, line.trim().trim_start_matches("quota")),
+        // With words after it the line is Yi's to answer: `/watch show <id>`.
+        "watch" if line.trim() == "watch" => super::watching::open(win, pane),
         "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
         "editor" => {

@@ -195,3 +195,8 @@ fn a_question_never_moves_to_another_change() -> Check {
 fn a_menus_question_goes_with_its_agent() -> Check {
     does::a_menus_question_goes_with_its_agent(&APP)
 }
+
+#[test]
+fn watchers_are_checked_and_stopped_on_a_phone() -> Check {
+    gaps::watchers_are_checked_and_stopped(&APP, 43.9)
+}

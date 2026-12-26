@@ -40,7 +40,7 @@ use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{
-    Composer, Form, Send, again, back, drawn, limits, lists, refused, secret,
+    Composer, Form, Send, again, back, drawn, limits, lists, refused, secret, watching,
 };
 use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
@@ -450,6 +450,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/limits",
             stage: Stage::View(framed),
             setup: limits::scene,
+        },
+        Scene {
+            name: "chat/watching",
+            stage: Stage::View(framed),
+            setup: watching::scene,
         },
         Scene {
             name: "chat/secret",
@@ -921,6 +926,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         back: back::standing(pane.hub, pane.pane, thread),
         skills: thread.and_then(|thread| lists::known(&pane.hub.model.wire, &thread.cwd)),
         limits: limits::standing(pane, thread),
+        watching: watching::standing(pane, thread),
         secret: secret::standing(pane, thread),
         form: Form::Pane,
         room: 0.0,

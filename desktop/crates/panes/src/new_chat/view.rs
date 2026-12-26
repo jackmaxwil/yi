@@ -743,6 +743,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         back: None,
         skills: lists::known(&hub.model.wire, folder),
         limits: None,
+        watching: None,
         secret: None,
         form,
         room,

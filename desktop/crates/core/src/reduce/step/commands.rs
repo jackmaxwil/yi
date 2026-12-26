@@ -10,7 +10,7 @@ use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
 use crate::reduce::state::{
-    Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Skills, Wire,
+    Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Skills, Watching, Wire,
 };
 use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
@@ -52,6 +52,13 @@ pub const SKILLS_READ: CommandId = CommandId("skills.read");
 /// every one with a login.
 pub const LIMITS_ASK: CommandId = CommandId("thread.limits");
 pub const LIMITS_CLOSE: CommandId = CommandId("thread.limits-close");
+/// Shows the thread's watchers, read now.
+pub const WATCH_LIST: CommandId = CommandId("thread.watchers");
+/// The text is the id of the watcher to check now.
+pub const WATCH_CHECK: CommandId = CommandId("thread.watcher-check");
+/// The text is the id of the watcher to stop, which the second time in a row does.
+pub const WATCH_STOP: CommandId = CommandId("thread.watcher-stop");
+pub const WATCH_CLOSE: CommandId = CommandId("thread.watchers-close");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
 /// The person is writing: takes the next prompt Yi offered away, and calls a due recap off.
@@ -431,6 +438,32 @@ impl Wire {
                 (request::QUOTA, request::quota(thread, of))
             }
             (LIMITS_CLOSE, _) => return self.limits = None,
+            (WATCH_LIST, _) => {
+                let shown = self.watching.take();
+                let shown = shown.filter(|shown| shown.thread == *thread);
+                self.watching = Some(Watching {
+                    thread: thread.clone(),
+                    jobs: shown.and_then(|shown| shown.jobs),
+                    sure: None,
+                    said: None,
+                });
+                (request::HOST, request::watch(thread, "list", None))
+            }
+            (WATCH_CHECK | WATCH_STOP, Some(id)) => {
+                let shown = self.watching.as_mut();
+                let Some(shown) = shown.filter(|shown| shown.thread == *thread) else {
+                    return;
+                };
+                shown.said = None;
+                let sure = shown.sure.take();
+                let stop = command == WATCH_STOP;
+                if stop && sure.as_deref() != Some(id) {
+                    return shown.sure = Some(id.to_owned());
+                }
+                let verb = if stop { "cancel" } else { "check" };
+                (request::HOST, request::watch(thread, verb, Some(id)))
+            }
+            (WATCH_CLOSE, _) => return self.watching = None,
             (SECRET_DROP, _) => return self.secret = None,
             (SECRET_KEEP, Some(value)) => {
                 let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {

@@ -715,6 +715,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         back: back::standing(pane.hub, pane.pane, Some(thread)),
         skills: crate::chat::composer::lists::known(&pane.hub.model.wire, &thread.cwd),
         limits: crate::chat::composer::limits::standing(pane, Some(thread)),
+        watching: crate::chat::composer::watching::standing(pane, Some(thread)),
         secret: crate::chat::composer::secret::standing(pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,

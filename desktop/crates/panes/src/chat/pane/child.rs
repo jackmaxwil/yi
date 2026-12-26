@@ -416,6 +416,7 @@ pub fn foot(pane: &PaneCx<'_>, key: &str, child: &Child, agent: Option<&Agent>) 
         back: None,
         skills: None,
         limits: None,
+        watching: None,
         secret: None,
         form: Form::Pane,
         room: 0.0,

@@ -18,7 +18,8 @@ use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{
-    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Skills, Wire,
+    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Skills, Watching,
+    Wire,
 };
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::turns::words_of;
@@ -377,6 +378,14 @@ impl Wire {
                 self.call(request::SLASH, params, at, out);
                 return;
             }
+            Err(Refusal::Server { code: UNKNOWN, .. })
+                if let Asked::Watch(thread) = &pending.asked =>
+            {
+                // An older Yi has the watchers as text alone.
+                self.watching = None;
+                self.call(request::SLASH, request::slash(thread, "watch"), at, out);
+                return;
+            }
             Err(why) => return self.fail(id, pending, why, at),
         };
         let asked = pending.asked;
@@ -529,6 +538,7 @@ impl Wire {
             }
             Asked::Skills(cwd) => self.skilled(Skills::of(cwd, result)),
             Asked::Limits(thread, of) => self.limited(&thread, &of, Read::of(result)),
+            Asked::Watch(thread) => self.watched(&thread, result, at, out),
             Asked::Plan(read) => {
                 self.thread(&read).ledger = Some(match serde_json::from_value(result) {
                     Ok(ledger) => Ledger::Read(Box::new(ledger)),
@@ -576,6 +586,23 @@ impl Wire {
         let shown = self.limits.as_mut();
         if let Some(shown) = shown.filter(|shown| shown.thread == *thread && shown.of == of) {
             shown.read = read;
+        }
+    }
+
+    /// The watchers of the thread that shows them. A check or a stop answers for one alone, and
+    /// what it changed is read again.
+    fn watched(&mut self, thread: &ThreadId, result: Value, at: Millis, out: &mut Vec<Request>) {
+        let shown = self.watching.as_mut();
+        let Some(shown) = shown.filter(|shown| shown.thread == *thread) else {
+            return;
+        };
+        if result.get("watchers").is_none() {
+            self.call(request::HOST, request::watch(thread, "list", None), at, out);
+            return;
+        }
+        match Watching::read(result) {
+            Ok(jobs) => shown.jobs = Some(jobs),
+            Err(why) => shown.said = Some(why),
         }
     }
 
@@ -685,6 +712,15 @@ impl Wire {
             }
             (Asked::Limits(thread, of), other) => {
                 self.limited(thread, of, Read::Refused(other.to_string()));
+            }
+            (Asked::Watch(thread), why) => {
+                let shown = self.watching.as_mut();
+                if let Some(shown) = shown.filter(|shown| shown.thread == *thread) {
+                    shown.said = Some(match why {
+                        Refusal::Server { message, .. } => message.clone(),
+                        other => other.to_string(),
+                    });
+                }
             }
             (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
             (Asked::Plan(read), Refusal::Server { message, .. }) => {

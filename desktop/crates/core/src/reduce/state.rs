@@ -67,6 +67,8 @@ pub struct Wire {
     pub skills: Option<Skills>,
     /// The usage limits being shown, by `/quota`.
     pub limits: Option<Limits>,
+    /// The watchers being shown, by `/watch`.
+    pub watching: Option<Watching>,
     /// The update of Yi asked for from here, running or over.
     pub update: Option<Updating>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
@@ -216,6 +218,8 @@ pub enum Asked {
     Update,
     /// A thread's usage limits, and of which provider.
     Limits(ThreadId, String),
+    /// A thread's watchers: all of them, or a check or an end of one.
+    Watch(ThreadId),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
     /// A next prompt for the thread: `_yi/suggest`.
@@ -324,6 +328,26 @@ pub struct Limits {
     pub read: Read,
 }
 
+/// The watchers `thread` shows, once Yi has said them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watching {
+    pub thread: ThreadId,
+    pub jobs: Option<Vec<yi_types::schedule::Job>>,
+    /// The watcher whose Stop was pressed once.
+    pub sure: Option<String>,
+    /// Why the last thing asked was refused.
+    pub said: Option<String>,
+}
+
+impl Watching {
+    /// The server's list, or what about it this build cannot read.
+    pub fn read(result: Value) -> Result<Vec<yi_types::schedule::Job>, String> {
+        serde_json::from_value::<yi_types::host_verb::HostWatchers>(result)
+            .map(|read| read.watchers)
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Yi putting its newest release in its own place, as its machine tells it: its lines so far,
 /// with its answer or why there is none after them once it is over.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -411,6 +435,7 @@ impl Asked {
             (request::QUOTA, Some(thread)) => {
                 Self::Limits(thread, text("/provider").unwrap_or_default().to_owned())
             }
+            (request::HOST, Some(thread)) => Self::Watch(thread),
             (request::PLAN, Some(thread)) => Self::Plan(thread),
             (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
             (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
@@ -494,6 +519,7 @@ impl Wire {
             | Asked::Secret(_)
             | Asked::Skills(..)
             | Asked::Limits(..)
+            | Asked::Watch(_)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }
             | Asked::Child { .. }

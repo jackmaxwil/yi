@@ -46,7 +46,7 @@ fn answer(runtime: &mut Runtime<Win>, request: &Value, part: &str, holds: &Value
     answered(runtime, request, part, holds).map(|_| ())
 }
 
-/// The same, and what the app asked for because of it.
+/// The same, and what the app asked for because of it, a line each.
 fn answered(
     runtime: &mut Runtime<Win>,
     request: &Value,
@@ -60,7 +60,11 @@ fn answered(
         &frame.to_string(),
     )?;
     settle(runtime);
-    Ok(format!("{then:?}"))
+    let lines = then.into_iter().filter_map(|effect| match effect {
+        Effect::Wire(request) => Some(request.line),
+        _ => None,
+    });
+    Ok(lines.collect::<Vec<_>>().join("\n"))
 }
 
 fn write(runtime: &mut Runtime<Win>, words: &str) {
@@ -728,5 +732,93 @@ pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
     settle(&mut runtime);
     assert!(says(&runtime, "Not joined to Yi on B\u{fc}ro-Mac"));
     assert!(ending(&runtime, ".update.go").is_err());
+    Ok(())
+}
+
+/// What a real server answered: two watchers made, listed, one checked, listed again, the other
+/// stopped, an id it does not know, and the list after.
+const WATCH: &str =
+    include_str!("../../../../../crates/types/tests/fixtures/acp/host/watch-v1.jsonl");
+
+/// `/watch` lists the chat's watchers with a check made now and a stop that asks once; with words
+/// after it, and on a Yi that has no list for an app, the line is Yi's to answer.
+pub fn watchers_are_checked_and_stopped(app: &App, least: f32) -> Check {
+    let replies = WATCH.lines().skip(1).step_by(2).map(serde_json::from_str);
+    let replies: Vec<Value> = replies.collect::<Result<_, _>>()?;
+    let [_, _, list, check, checked, cancel, unknown, stopped] = replies.as_slice() else {
+        return Err("eight replies".into());
+    };
+    let verb = |ask: &Value| {
+        let of = |at| ask["params"][at].as_str().unwrap_or_default().to_owned();
+        (of("verb"), ask["params"]["payload"].clone())
+    };
+    let host = "_yi/host";
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    say(&mut runtime, "/watch")?;
+    assert!(says(&runtime, "Reading…"));
+    let ask = asked(&sent, host)?;
+    assert_eq!(verb(&ask), ("rlm_watch.list".to_owned(), json!({})));
+    answer(&mut runtime, &ask, "result", &list["result"])?;
+    for words in ["the export", "test -f done", "every 5m", "not checked yet"] {
+        assert!(says(&runtime, words), "{words}");
+    }
+    let rows = heights(&runtime, ".composer.watching.");
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(rows.iter().all(|(_, tall)| *tall >= least), "{rows:?}");
+
+    tap(&mut runtime, ".watch-74d244fd.check")?;
+    let ask = asked(&sent, host)?;
+    let id = json!({"id": "watch-74d244fd"});
+    assert_eq!(verb(&ask), ("rlm_watch.check".to_owned(), id));
+    let then = answered(&mut runtime, &ask, "result", &check["result"])?;
+    assert!(then.contains("rlm_watch.list"), "read again: {then}");
+    answer(
+        &mut runtime,
+        &serde_json::from_str(&then)?,
+        "result",
+        &checked["result"],
+    )?;
+    assert!(says(&runtime, "3 of 12 pages"));
+
+    tap(&mut runtime, ".watch-44cda966.stop")?;
+    assert!(says(&runtime, "Confirm stop"));
+    assert!(asked(&sent, host).is_err(), "not on one press");
+    // A question asked of one watcher is not an answer for the other.
+    tap(&mut runtime, ".watch-74d244fd.stop")?;
+    tap(&mut runtime, ".watch-44cda966.stop")?;
+    assert!(asked(&sent, host).is_err(), "asked of another");
+    tap(&mut runtime, ".watch-44cda966.stop")?;
+    let ask = asked(&sent, host)?;
+    let id = json!({"id": "watch-44cda966"});
+    assert_eq!(verb(&ask), ("rlm_watch.cancel".to_owned(), id));
+    let then = answered(&mut runtime, &ask, "result", &cancel["result"])?;
+    answer(
+        &mut runtime,
+        &serde_json::from_str(&then)?,
+        "result",
+        &stopped["result"],
+    )?;
+    assert!(says(&runtime, "stopped"));
+    assert!(ending(&runtime, ".watch-44cda966.stop").is_err());
+
+    tap(&mut runtime, ".watch-74d244fd.check")?;
+    let ask = asked(&sent, host)?;
+    answer(&mut runtime, &ask, "error", &unknown["error"])?;
+    assert!(says(&runtime, "no watcher with id") && says(&runtime, "the export"));
+    tap(&mut runtime, ".composer.watching.close")?;
+    assert!(ending(&runtime, ".composer.watching").is_err());
+
+    say(&mut runtime, "/watch show watch-74d244fd")?;
+    let ask = asked(&sent, "_yi/slash")?;
+    assert_eq!(ask["params"]["line"], "watch show watch-74d244fd");
+    say(&mut runtime, "/watch")?;
+    let ask = asked(&sent, host)?;
+    let old = json!({"code": -32601, "message": "unknown method: _yi/host"});
+    let then = answered(&mut runtime, &ask, "error", &old)?;
+    assert!(
+        then.contains("_yi/slash") && then.contains(r#""line":"watch""#),
+        "{then}"
+    );
+    assert!(ending(&runtime, ".composer.watching").is_err());
     Ok(())
 }
