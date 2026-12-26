@@ -394,7 +394,13 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .child(bar)
         .children(said)
-        .child(body(pane, &key, (files, parts), (commits, heading, state)))
+        .child(body(
+            pane,
+            &key,
+            (files, parts),
+            (commits, heading, state),
+            on,
+        ))
 }
 
 /// A file's chip. A press brings its header to the top of the list.
@@ -444,6 +450,7 @@ fn body(
     key: &str,
     (files, parts): (Vec<Rc<File>>, lines::Parts),
     (commits, heading, state): (Vec<Commit>, String, &State),
+    on: Option<String>,
 ) -> El {
     let (tokens, now) = (pane.tokens(), pane.model().now);
     let items = lines::items(&files, state, &parts);
@@ -472,7 +479,7 @@ fn body(
         fixed,
         ours,
         open,
-        on: state.file.clone(),
+        on,
         commits,
         heading,
         now,

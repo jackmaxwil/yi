@@ -11,6 +11,7 @@ use yd_ui::win::{Hub, Win};
 
 use super::FEED;
 use super::scenes::sample;
+use crate::test_support::{settle, tap};
 
 type Sent = Rc<RefCell<Vec<Effect>>>;
 
@@ -843,12 +844,6 @@ fn uncommitted(path: &str, lines: u32) -> yd_core::row::Row {
         .text("patch", grown(path, lines))
 }
 
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
-}
-
 fn place(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
     let found = keys(rt).into_iter().find(|(k, _)| k == key);
     Ok(found.ok_or(format!("no {key} in sight"))?.1)
@@ -856,10 +851,9 @@ fn place(rt: &Runtime<Win>, key: &str) -> Result<[f32; 4], Box<dyn Error>> {
 
 /// Presses the chip of the file on `row`, and says how far under the list's top its header is.
 fn show(rt: &mut Runtime<Win>, row: &str) -> Result<f32, Box<dyn Error>> {
-    let [x, y, w, h] = place(rt, &format!("changes-0.chip.{row}"))?;
-    rt.pointer_down(x + w / 2.0, y + h / 2.0);
-    rt.pointer_up(x + w / 2.0, y + h / 2.0);
-    settle(rt);
+    tap(rt, &format!("changes-0.chip.{row}"), |rt| {
+        settle(rt, 60, 1.0 / 60.0)
+    })?;
     let header = place(rt, &format!("changes-0.row.{row}"))?;
     Ok(header[1] - place(rt, "changes-0.rows")?[1])
 }
@@ -894,7 +888,7 @@ fn a_press_on_a_files_chip_brings_that_file_to_the_top() -> Result<(), Box<dyn E
     ])?;
     click(&mut rt, "Fix the notes")?;
     // The commit's own chips push the later ones along: they rest before a press.
-    settle(&mut rt);
+    settle(&mut rt, 60, 1.0 / 60.0);
     // Down and back up, so every press has to move the list.
     for row in [
         "todo.txt",
@@ -924,7 +918,7 @@ fn chips_find_their_files_after_others_of_the_same_length_took_their_place()
         yd_core::msg::step(&mut hub.model, reset);
     }
     rt.invalidate();
-    settle(&mut rt);
+    settle(&mut rt, 60, 1.0 / 60.0);
     assert_eq!(lit(&rt), ["edit:notes.txt"], "the pressed file is gone");
     // Before a press: a menu on a line reads its file from the row.
     place(&rt, "changes-0.row.q.rs")?;
@@ -957,7 +951,7 @@ fn one_path_edited_in_two_checkouts_is_two_chips_and_two_places() -> Result<(), 
             tools.insert(call.id.clone(), call);
         }
         rt.invalidate();
-        settle(rt);
+        settle(rt, 60, 1.0 / 60.0);
         Ok(())
     };
     edit(&mut rt, 27, 1_000)?;
@@ -994,10 +988,10 @@ fn a_short_last_file_is_marked_and_a_chip_past_the_edge_is_reached() -> Result<(
     let named = |n: usize| format!("src/some_module_{n}.rs");
     let rows = (0..14).map(|n| uncommitted(&named(n), 5)).collect();
     let (mut rt, _, _) = edited_with(rows)?;
-    settle(&mut rt);
+    settle(&mut rt, 60, 1.0 / 60.0);
     let [x, y, w, h] = place(&rt, "changes-0.files")?;
     rt.wheel_xy(x + w / 2.0, y + h / 2.0, -4000.0, 0.0);
-    settle(&mut rt);
+    settle(&mut rt, 60, 1.0 / 60.0);
     let [at, _, wide, _] = place(&rt, &format!("changes-0.chip.{}", named(13)))?;
     assert!(
         at >= x && at + wide <= x + w + 1.0,
