@@ -23,7 +23,7 @@ use yd_ui::theme::scale::{LINE_BAR, LINE_QUIET, LINE_SOFT, RADIUS_CARET, SEMIBOL
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, again, drawn, refused};
 use crate::chat::messages::{
     Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
@@ -312,9 +312,13 @@ impl Page<'_> {
     }
 
     /// The whole message a block is of: a block draws a part of it, or no more than a cap.
-    fn said(&self, message: &Message) -> Said {
+    fn said(&self, at: usize, message: &Message) -> Said {
         let words = message.said().map(|said| acts::words(&said, false));
         Said {
+            edit: message.opens_turn().then(|| {
+                let busy = self.model.wire.busy(&self.thread.id);
+                (at, again::refusal(busy, message))
+            }),
             words: words.unwrap_or_default(),
             thread: self.thread.id.clone(),
             entry: message.entry.clone(),
@@ -430,13 +434,13 @@ impl Page<'_> {
             for (n, (title, body)) in rest.into_iter().enumerate() {
                 out.push(heading(tokens, &title));
                 if closing && n.saturating_add(1) == count {
-                    out.push(self.changes(message, &body, &edits, files, added, removed));
+                    out.push(self.changes((at, message), &body, &edits, files, added, removed));
                 } else {
                     out.push(prose(tokens, &body, false, false));
                 }
             }
             if closing && count == 0 {
-                out.push(self.changes(message, "", &edits, files, added, removed));
+                out.push(self.changes((at, message), "", &edits, files, added, removed));
             }
         }
         let open = self
@@ -520,7 +524,7 @@ impl Page<'_> {
                     .selectable(true)
                     .selection_color(a11y::selection(tokens)),
             );
-        let said = self.said(message);
+        let said = self.said(at, message);
         self.hover.block(Block::Ask(at), &facts, Some(said), body)
     }
 
@@ -566,14 +570,14 @@ impl Page<'_> {
             ),
         ];
         let body = prose(self.tokens(), lead, false, false);
-        let said = self.said(message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Answer(at), &facts, Some(said), body)
     }
 
     fn changes(
         &self,
-        message: &Message,
+        (at, message): (usize, &Message),
         body: &str,
         edits: &[&yd_core::reduce::turns::ToolCall],
         files: usize,
@@ -596,7 +600,7 @@ impl Page<'_> {
             .gap(10.0)
             .children((!body.trim().is_empty()).then(|| prose(tokens, body, false, false)))
             .children(shown);
-        let said = self.said(message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Changes, &facts, Some(said), content)
     }
@@ -695,7 +699,10 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         rewrite: pane.state(),
         improve: crate::chat::composer::rewrite::position(&model.wire, Some(thread), false),
         search: crate::chat::composer::history::line(pane),
-        unattached: None,
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|u| u.0.as_deref()),
+        again: again::standing(pane.hub, pane.pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,
         send: Send::Prompt,

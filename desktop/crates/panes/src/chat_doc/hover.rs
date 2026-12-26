@@ -17,6 +17,7 @@ use yd_ui::theme::look::{CODE, LABEL, colour};
 use yd_ui::theme::scale::{HOVER, LINE_MENU, SHADOW_TIP, TIP};
 use yd_ui::win::{Win, dispatch};
 
+use crate::chat::composer::again;
 use crate::chat::messages::line;
 use crate::chat::pane::acts;
 use crate::chat_doc::view::Doc;
@@ -63,6 +64,8 @@ impl Block {
 /// What a block's actions act on: the message it is of, whole, and which one that is.
 pub struct Said {
     pub words: String,
+    /// For the person's own words, their place in the transcript and why they cannot be edited.
+    pub edit: Option<(usize, Option<&'static str>)>,
     pub thread: ThreadId,
     pub entry: Option<EntryId>,
 }
@@ -173,6 +176,15 @@ impl Hover<'_> {
                     },
                 ),
             )
+            .children(said.edit.map(|(at, refused)| {
+                let pane = self.pane;
+                let face = segment("Edit", "edit").label(acts::EDIT);
+                let face = match refused {
+                    Some(why) => face.help(why).opacity(0.5),
+                    None => face,
+                };
+                face.on_press(move |win: &mut Win, tx: &mut Tx| again::begin(win, tx, pane, at))
+            }))
             .child(segment("Attach", "attach").on_press(move |win: &mut Win| {
                 if let Some(thing) = thing.clone() {
                     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));

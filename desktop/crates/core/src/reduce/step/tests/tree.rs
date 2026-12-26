@@ -9,6 +9,8 @@ use crate::wire::frame::Kept;
 const THREAD: &str = "01a25458-a0ab-7797-bfe8-df250b087cf7";
 /// The lines before the first `session/resume`: two turns, seen only as live commits.
 const LIVE: usize = 42;
+/// The lines up to the replay the rewind brings.
+const REWOUND: usize = 47;
 
 /// A row as the tree draws it: its depth, whether the leaf's branch runs through it, its words.
 fn drawn(rows: &[&Row]) -> Vec<(usize, bool, String)> {
@@ -48,6 +50,23 @@ fn a_rewound_thread_lists_both_branches_and_lights_the_leafs() -> Check {
     assert_eq!(opened, said.last().map(|row| row.id.as_str().to_owned()));
     let users = shown(&rows, Filter::User, "WAY");
     assert_eq!(drawn(&users), [(1, true, "user: another way".to_owned())]);
+    Ok(())
+}
+
+/// Incident: the replay after a rewind sends every entry stored, so the turn gone back past was
+/// drawn again under the ones kept.
+#[test]
+fn a_rewound_thread_shows_only_the_messages_of_the_leafs_branch() -> Check {
+    let asked = |lines: usize| -> Result<[usize; 4], Box<dyn std::error::Error>> {
+        let (model, _) = played(&head("session-tree.jsonl", lines)?)?;
+        let transcript = &thread(&model, THREAD)?.transcript;
+        let of = |words: &str| transcript.prompted(words).count();
+        let all = transcript.messages.len();
+        Ok([of("first"), of("second"), of("another"), all])
+    };
+    assert_eq!(asked(REWOUND - 1)?, [1, 1, 0, 4]);
+    assert_eq!(asked(REWOUND)?, [1, 0, 0, 2], "gone back past");
+    assert_eq!(asked(usize::MAX)?, [1, 0, 1, 4], "and gone on from there");
     Ok(())
 }
 

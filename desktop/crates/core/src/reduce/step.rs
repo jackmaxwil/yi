@@ -441,6 +441,12 @@ impl Wire {
                 let unsent = text(&result, "/unsent").filter(|unsent| !unsent.is_empty());
                 self.thread(&rewound).prefill = unsent;
             }
+            // The words the rewind left out were written again: these take their place.
+            Asked::Again {
+                thread,
+                text,
+                blocks,
+            } => self.prompt(&thread, text, blocks, at, out),
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
@@ -557,6 +563,7 @@ impl Wire {
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
+                | Asked::Again { .. }
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,

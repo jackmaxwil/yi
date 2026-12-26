@@ -4,20 +4,25 @@ use std::time::Duration;
 
 use rune::{Cursor, El, Icon, LiveRegion, Tx, row, text};
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{ANSWER_COPY, MESSAGE_COPY};
+use yd_core::command::by_kind::{ANSWER_COPY, MESSAGE_COPY, MESSAGE_EDIT};
 use yd_core::command::table::Target;
-use yd_core::ids::{CommandId, WindowId};
+use yd_core::ids::{CommandId, PaneId, WindowId};
+use yd_core::pane::PaneKind;
 use yd_core::reduce::said::{Block, Said};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::Message;
 use yd_core::tokens::Tokens;
+use yd_ui::grid_view::view::focused;
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
+use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::{HIT, PRESS, RADIUS_CHIP, line_hit, touch};
 use yd_ui::win::{Hub, Win};
 
+use crate::chat::composer::again;
 use crate::chat::messages::typed;
+use crate::chat::pane::child::bound;
 
 static COPY: Icon = line_icon!(
     "copy",
@@ -27,6 +32,10 @@ static DONE: Icon = line_icon!("copied", r#"<path d="m5 12.5 4.5 4.5L19 7.5"/>"#
 
 /// Points across a button's icon where there is a finger.
 const ICON: f32 = 13.0;
+static PEN: Icon = line_icon!("edit", r#"<path d="M4 20l1-4L16.5 4.5l3 3L8 19z"/>"#);
+/// What the edit button is called where it says no more.
+pub(crate) const EDIT: &str = "Edit and send again";
+
 /// Seconds a copy says that it was made.
 const SAID: f64 = 1.5;
 /// The word a copy is answered with.
@@ -125,12 +134,39 @@ pub(crate) fn find<'a>(hub: &'a Hub, address: &Address) -> Option<(&'a Thread, &
     Some((thread, messages.find(named)?))
 }
 
+/// The pane of `window` that shows its session's own conversation: the focused one, else the first.
+fn chat(hub: &Hub, window: WindowId) -> PaneId {
+    let grid = &hub.model.grid;
+    let own =
+        |pane: &PaneId| grid.kind(*pane) == Some(PaneKind::Chat) && bound(hub, *pane).is_none();
+    let docked = grid
+        .window(window)
+        .into_iter()
+        .flat_map(|window| window.layout.docked());
+    let mut panes = focused(hub, window)
+        .into_iter()
+        .chain(docked.map(|(pane, _)| pane));
+    panes.find(own).unwrap_or(SCENE_PANE)
+}
+
 /// Carries out a message's own menu rows on the message `target` names; false for any other
 /// command.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     let Target::Thing(address) = target else {
         return false;
     };
+    if command == MESSAGE_EDIT {
+        let at = win.hub.try_borrow().ok().and_then(|hub| {
+            let (thread, message) = find(&hub, address)?;
+            let mut messages = thread.transcript.messages.iter();
+            let at = messages.position(|other| std::ptr::eq(other, message))?;
+            Some((chat(&hub, win.window), at))
+        });
+        if let Some((pane, at)) = at {
+            again::begin(win, tx, pane, at);
+        }
+        return true;
+    }
     if ![ANSWER_COPY, MESSAGE_COPY].contains(&command) {
         return false;
     }
@@ -179,6 +215,9 @@ pub(crate) struct Foot<'a> {
     /// Whether it was just copied.
     pub copied: bool,
     pub user: bool,
+    /// For a prompt of the person's: its pane, its place in the transcript, and why it cannot be
+    /// edited now.
+    pub edit: Option<(PaneId, usize, Option<&'static str>)>,
 }
 
 impl Foot<'_> {
@@ -198,6 +237,20 @@ impl Foot<'_> {
         let press = face.on_press(move |win: &mut Win, tx: &mut Tx| {
             copy(win, tx, at.clone(), words.clone());
         });
+        let edit = self.edit.map(|(pane, at, refused)| {
+            let face = button(
+                tokens,
+                format!("{}.edit", self.key),
+                refused.unwrap_or(EDIT),
+                &PEN,
+            );
+            let face = if refused.is_some() {
+                face.opacity(0.4)
+            } else {
+                face
+            };
+            face.on_press(move |win: &mut Win, tx: &mut Tx| again::begin(win, tx, pane, at))
+        });
         let said = self.copied.then(|| {
             let said = text(COPIED).font(META.lh(13.0)).color(colour(tokens.dim));
             said.key(format!("{}.copied", self.key))
@@ -213,7 +266,7 @@ impl Foot<'_> {
         };
         // The buttons keep their places at the message's edge: the word comes on the inner side.
         let buttons = match self.user {
-            true => buttons.children(said).child(press),
+            true => buttons.children(said).children(edit).child(press),
             false => buttons.child(press).children(said),
         };
         // A copy is answered even once the pointer has left.

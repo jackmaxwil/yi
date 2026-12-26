@@ -425,6 +425,9 @@ impl Thread {
                 self.entries.leaf = replay.leaf.or(self.entries.leaf.take());
                 let facts = fold(&mut self.transcript, replay.entries, whole);
                 ended(&mut self.transcript, ends);
+                if let Some(branch) = self.entries.branch().filter(|_| ends) {
+                    self.transcript.keep_branch(&branch);
+                }
                 facts
             }
         };

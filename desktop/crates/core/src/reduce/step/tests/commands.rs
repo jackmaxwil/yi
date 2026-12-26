@@ -14,7 +14,8 @@ use crate::msg::{Msg, step};
 use crate::reduce::state::{Asked, Failure};
 use crate::reduce::step::commands::{
     CANCEL, FORK, LOCAL_RUN, MANAGE_ACT, MANAGE_READ, NEW, NEW_IMPROVED, OPEN, PAIR_SQUARE, PIN,
-    PROMPT, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER, message_address,
+    PROMPT, PROMPT_AGAIN, REWIND, SEEN, SET_OPTION, SETTINGS_READ, SETTINGS_WRITE, SLASH, STEER,
+    message_address,
 };
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::Refusal;
@@ -664,5 +665,54 @@ fn the_plugins_and_mcp_rows_are_asked_for_acted_on_and_kept() -> Check {
     );
     assert_eq!(m.wire.manage.len(), 1);
     assert!(matches!(&m.wire.manage[0], crate::wire::frame::Kept::Known(row) if row.id == "web"));
+    Ok(())
+}
+
+/// An edited message: its words must not reach the conversation it still is in, nor be lost
+/// where the server refuses to go back.
+#[test]
+fn an_edited_message_is_sent_only_once_the_thread_went_back() -> Check {
+    const WORDS: &str = "größer, bitte 🙂";
+    let message = Target::Thing(message_address(&ThreadId::new(LIVE), &EntryId::new(ENTRY))?);
+    let begun = |model: &mut Model| -> Result<Value, Box<dyn std::error::Error>> {
+        let frames = sent(&run(model, PROMPT_AGAIN, message.clone(), Some(WORDS)))?;
+        let [frame] = frames.as_slice() else {
+            return Err(format!("{} frames were sent", frames.len()).into());
+        };
+        assert_eq!(frame["method"], "_yi/rewind");
+        let files_stay = json!({"sessionId": LIVE, "entryId": ENTRY});
+        assert_eq!(frame["params"], files_stay);
+        Ok(frame["id"].clone())
+    };
+    let hears = |model: &mut Model, reply: Value| {
+        sent(&step(model, Msg::Wire(WireEvent::Line(reply.to_string()))))
+    };
+
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let id = begun(&mut model)?;
+    let reply = json!({"jsonrpc": "2.0", "id": id, "result": {"unsent": "the old words"}});
+    let frames = hears(&mut model, reply)?;
+    let [prompt] = frames.as_slice() else {
+        return Err(format!("{} frames were sent", frames.len()).into());
+    };
+    assert_eq!(prompt["method"], "session/prompt");
+    let blocks = json!([{"type": "text", "text": WORDS}]);
+    assert_eq!(prompt["params"]["prompt"], blocks);
+    assert_eq!(
+        thread(&model, LIVE)?.prefill,
+        None,
+        "the old words are done with"
+    );
+
+    let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
+    let ticket = model.wire.ticket();
+    let id = begun(&mut model)?;
+    assert!(model.wire.waits(&ticket));
+    let refused = json!({"jsonrpc": "2.0", "id": id,
+        "error": {"code": -32602, "message": "the current turn is still running"}});
+    assert!(hears(&mut model, refused)?.is_empty(), "nothing goes out");
+    assert!(!model.wire.waits(&ticket));
+    let failure = model.wire.failed(&ticket).ok_or("the refusal is lost")?;
+    assert!(matches!(&failure.asked, Asked::Again { text, .. } if text == WORDS));
     Ok(())
 }

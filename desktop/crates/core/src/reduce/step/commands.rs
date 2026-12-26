@@ -53,6 +53,9 @@ pub const SEEN: CommandId = CommandId("thread.seen");
 pub const FORK: CommandId = CommandId("thread.fork");
 /// Back to before a message; the text `files` puts the files back too.
 pub const REWIND: CommandId = CommandId("thread.rewind");
+/// The text and the attached things, sent in place of a message: the thread goes back to before it
+/// first, and they are sent only once it has.
+pub const PROMPT_AGAIN: CommandId = CommandId("thread.prompt-again");
 /// Asks for the thread's plan ledger, which `/plantree` draws.
 pub const PLAN_READ: CommandId = CommandId("thread.plan-read");
 /// The text is a note this app puts in the thread itself, as it shows a slash line's answer.
@@ -253,6 +256,19 @@ impl Wire {
                     self.call(request::REWIND, params, at, out);
                 }
             }
+            PROMPT_AGAIN => {
+                if let (Some((thread, entry)), Some(text)) = (message(&run.target), text) {
+                    let params = request::rewind(&thread, &entry, false);
+                    let id = self.call(request::REWIND, params, at, out);
+                    if let Some(pending) = self.pending.get_mut(&id) {
+                        pending.asked = Asked::Again {
+                            thread,
+                            text: text.to_owned(),
+                            blocks: blocks(text, attached),
+                        };
+                    }
+                }
+            }
             CHILD_REPLAY | CHILD_STOP => {
                 if let Some((thread, child)) = child_of(&run.target) {
                     let method = match run.command {
@@ -292,17 +308,8 @@ impl Wire {
             (OPEN, _) => return self.open(thread, at, out),
             (CLOSE, _) => return self.close(thread, out),
             (PROMPT, Some(text)) => {
-                self.thread(thread).suggestion = Suggestion::Quiet;
                 let blocks = blocks(text, attached);
-                if self.busy(thread) {
-                    let (thread, text) = (thread.clone(), text.to_owned());
-                    return self.later.push(Later {
-                        thread,
-                        text,
-                        blocks,
-                    });
-                }
-                (request::PROMPT, request::prompt(thread, &blocks))
+                return self.prompt(thread, text.to_owned(), blocks, at, out);
             }
             (CANCEL, _) => {
                 if self.later.iter().any(|later| &later.thread == thread) {
@@ -359,6 +366,27 @@ impl Wire {
             _ => return,
         };
         self.call(method, params, at, out);
+    }
+
+    /// Sends a prompt, or keeps it until the thread takes one.
+    pub(crate) fn prompt(
+        &mut self,
+        thread: &ThreadId,
+        text: String,
+        blocks: Vec<Value>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        self.thread(thread).suggestion = Suggestion::Quiet;
+        if self.busy(thread) {
+            let thread = thread.clone();
+            return self.later.push(Later {
+                thread,
+                text,
+                blocks,
+            });
+        }
+        self.call(request::PROMPT, request::prompt(thread, &blocks), at, out);
     }
 
     /// A view starts showing a thread. Its branch is asked for only if this app does not

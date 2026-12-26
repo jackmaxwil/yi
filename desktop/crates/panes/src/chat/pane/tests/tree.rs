@@ -22,7 +22,7 @@ fn open(rt: &Runtime<Win>) -> Result<Option<tree::Open>, Box<dyn Error>> {
 }
 
 /// The words inside `key`, one space between each.
-fn words(rt: &Runtime<Win>, key: &str) -> Result<String, Box<dyn Error>> {
+pub(super) fn words(rt: &Runtime<Win>, key: &str) -> Result<String, Box<dyn Error>> {
     let found = inside(&rt.elements(), key)?;
     Ok(found.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -191,9 +191,9 @@ fn before_the_read(hub: &mut yd_ui::win::Hub) {
     let _ = yd_core::wire::replay::play(&mut hub.model, &lines.join("\n"));
 }
 
-type Sent = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+pub(super) type Sent = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
-fn sent(rt: &Runtime<Win>) -> Result<Sent, Box<dyn Error>> {
+pub(super) fn sent(rt: &Runtime<Win>) -> Result<Sent, Box<dyn Error>> {
     let sent = Sent::default();
     let log = std::rc::Rc::clone(&sent);
     rt.state.hub.try_borrow_mut()?.set_sink(move |effect| {

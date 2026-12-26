@@ -158,6 +158,12 @@ pub enum Asked {
     Recap(ThreadId),
     Fork(ThreadId),
     Rewind(ThreadId),
+    /// Back to before a message, then this prompt there: a sent message written again.
+    Again {
+        thread: ThreadId,
+        text: String,
+        blocks: Vec<Value>,
+    },
     Slash(ThreadId),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
@@ -332,6 +338,7 @@ impl Wire {
             | Asked::Recap(_)
             | Asked::Fork(_)
             | Asked::Rewind(_)
+            | Asked::Again { .. }
             | Asked::Slash(_)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }
@@ -407,6 +414,11 @@ impl Wire {
         self.failures.iter().rev().find(|fail| &fail.id == ticket)
     }
 
+    /// Whether the request `ticket` is still to be answered.
+    pub fn waits(&self, ticket: &RequestId) -> bool {
+        self.pending.contains_key(ticket)
+    }
+
     /// Prompts sent to `thread` that the server has not taken yet, oldest first.
     pub fn queued(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
         self.prompts(thread, true)
@@ -473,7 +485,7 @@ impl Wire {
 
     /// A thread that runs, or has a prompt not yet taken or not yet sent, takes no prompt now.
     /// Incident: Yi held a prompt sent mid-turn as a follow-up, lost it to a Stop, never answered.
-    pub(crate) fn busy(&self, thread: &ThreadId) -> bool {
+    pub fn busy(&self, thread: &ThreadId) -> bool {
         self.runs(thread) || self.queued(thread).next().is_some()
     }
 

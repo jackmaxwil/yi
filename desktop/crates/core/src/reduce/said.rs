@@ -105,6 +105,25 @@ impl Message {
         crate::reduce::agents::told(body).map(|(_, id, _)| id)
     }
 
+    /// The pictures a prompt carries whole, each its type and its bytes in base64.
+    pub fn pictures(&self) -> Vec<(&str, &str)> {
+        let Body::Message(body) = &self.body else {
+            return Vec::new();
+        };
+        let AgentMessage::User {
+            content: UserContent::Blocks(blocks),
+            ..
+        } = body.as_ref()
+        else {
+            return Vec::new();
+        };
+        let pictures = blocks.iter().filter_map(|block| match block {
+            Content::Image { data, mime_type } => Some((mime_type.as_str(), data.as_str())),
+            _ => None,
+        });
+        pictures.collect()
+    }
+
     /// What the message says; none for a kind no pane shows, a tool's result among them.
     pub fn said(&self) -> Option<Said> {
         let Body::Message(body) = &self.body else {

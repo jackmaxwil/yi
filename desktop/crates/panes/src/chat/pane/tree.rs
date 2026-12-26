@@ -444,7 +444,7 @@ fn drawn(tokens: &Tokens, key: &str, pane: PaneId, line: &Line, picked: bool) ->
 }
 
 /// A real server's thread after a rewind and a new prompt: two branches off one answer.
-const REWOUND: &str = include_str!("../../../../../fixtures/wire/session-tree.jsonl");
+pub(super) const REWOUND: &str = include_str!("../../../../../fixtures/wire/session-tree.jsonl");
 /// A real server's thread whose plan of five was made by `yi ask`, read with `_yi/plan`.
 const PLANNED: &str = include_str!("../../../../../fixtures/wire/plan-tree.jsonl");
 

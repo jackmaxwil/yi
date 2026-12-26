@@ -39,7 +39,7 @@ use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, again, drawn, refused};
 use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
@@ -54,9 +54,10 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     acts::carry(win, tx, command, target) || environment::carry(win, tx, command, target)
 }
 
-/// Steps what the pane shows for a moment only: the word a copy is answered with.
+/// Steps what the pane shows for a moment only: the word a copy is answered with, and an edited
+/// message on its way.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
-    acts::tick(win, tx)
+    acts::tick(win, tx) | again::tick(win)
 }
 
 /// What one chat pane remembers: the ask it has up and where it is read. The thread it
@@ -429,6 +430,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: acts::scene,
         },
         Scene {
+            name: "chat/again",
+            stage: Stage::View(framed),
+            setup: again::scene,
+        },
+        Scene {
             name: "chat/tree",
             stage: Stage::Pane(PaneKind::Chat),
             setup: tree::scene,
@@ -690,6 +696,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             touch: yd_ui::theme::scale::HIT.of(tokens) > 0.0,
             revealed: chat.and_then(|chat| chat.revealed),
             copied: acts::copied(pane.hub),
+            busy: bound.is_none().then(|| model.wire.busy(&thread.id)),
             changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
                 && model
                     .grid
@@ -871,6 +878,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         unattached: pane
             .state::<crate::chat::composer::Unattached>()
             .and_then(|u| u.0.as_deref()),
+        again: again::standing(pane.hub, pane.pane, thread),
         form: Form::Pane,
         room: 0.0,
         send: Send::Prompt,

@@ -401,14 +401,40 @@ impl Phone {
         let place = thread_list::thing(Kind::Place, project).ok_or("no place")?;
         let new = Ran::new(NEW).on(place);
         dispatch(&mut self.runtime.state, Msg::Command(Route::Wire, new));
+        self.opened()?;
+        self.sent()?;
+        self.ended()
+    }
+
+    /// The host's one session, opened from the thread list.
+    fn opened(&mut self) -> Check {
         self.until("the session is listed", |_, model| {
             !model.wire.threads.is_empty()
         })?;
         // The app opens on New chat: the list is one press back.
         self.press("phone.back")?;
-        self.press(".sidebar-row")?;
-        self.sent()?;
-        self.ended()
+        self.press(".sidebar-row")
+    }
+
+    /// Until the session is at rest and the person's stored messages in it are `asked`.
+    fn holds(&mut self, asked: &[&str]) -> Check {
+        self.until(&format!("the session holds {asked:?}"), |_, model| {
+            let rest = |thread: &yd_core::reduce::threads::Thread| {
+                !model.wire.busy(&thread.id) && matches!(thread.state, Run::Idle { .. })
+            };
+            let held = said(model).into_iter().filter(|(user, _)| *user);
+            let held: Vec<String> = held.map(|(_, words)| words).collect();
+            model.wire.threads.values().all(rest) && held == asked
+        })
+    }
+
+    /// The words of the element whose key ends so.
+    fn reads(&self, end: &str) -> Result<String, Box<dyn Error>> {
+        let shown = self.runtime.elements();
+        let mut found = shown.iter().filter(|e| !e.exiting);
+        let found = found.find(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)));
+        let found = found.ok_or_else(|| format!("nothing keyed …{end}"))?;
+        Ok(found.text.as_deref().unwrap_or_default().to_owned())
     }
 
     fn sent(&mut self) -> Check {
@@ -628,5 +654,53 @@ fn a_phone_copies_what_was_said_to_a_real_host() -> Check {
         Some(copied.as_str()),
         all.get(answer).map(|(_, words)| words.as_str())
     );
+    Ok(())
+}
+
+/// Two phones on one session: one edits a message while the other goes on with the chat.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn an_edited_message_takes_the_place_of_the_old_one_on_both_phones() -> Check {
+    let host = Host::start()?;
+    let mut one = Phone::first_run(&host.home.with_file_name("phone"));
+    one.pair(&host.relay, &host.code()?)?;
+    one.joined()?;
+    one.prompted_once(&host.project())?;
+    one.says(TYPED)?;
+    one.holds(&[PROMPT, TYPED])?;
+    let mut two = Phone::first_run(&host.home.with_file_name("second"));
+    two.pair(&host.relay, &host.code()?)?;
+    two.joined()?;
+    two.opened()?;
+    two.holds(&[PROMPT, TYPED])?;
+
+    let at = |phone: &Phone, words: &str| -> Result<usize, Box<dyn Error>> {
+        let all = said(&phone.runtime.state.hub.try_borrow()?.model);
+        let at = all.iter().position(|(user, of)| *user && of == words);
+        Ok(at.ok_or_else(|| format!("no {words:?} in {all:?}"))?)
+    };
+    let edit = at(&one, TYPED)?;
+    one.press(&format!(".message.{edit}.edit"))?;
+    one.settled();
+    assert_eq!(one.reads(".composer.input")?, TYPED, "as it was written");
+    one.runtime
+        .key(KeyEvent::from(Key::Text(" und länger".into())));
+    one.frame();
+    two.says("weiter")?;
+    two.holds(&[PROMPT, TYPED, "weiter"])?;
+    one.holds(&[PROMPT, TYPED, "weiter"])?;
+
+    // The chat went on under the edit: the first Send says so, and the next one means it.
+    one.press(".composer.send")?;
+    one.settled();
+    let told = one.reads(".composer.unattached")?;
+    assert!(told.contains("went on while you edited"), "{told}");
+    let new = format!("{TYPED} und länger");
+    assert_eq!(one.reads(".composer.input")?, new, "the words stay");
+    one.press(".composer.send")?;
+    one.holds(&[PROMPT, &new])?;
+    two.holds(&[PROMPT, &new])?;
+    assert_eq!(one.reads(".composer.input")?, "", "the box is empty again");
+    assert_eq!(host.user_messages()?, 4, "nothing stored was deleted");
     Ok(())
 }

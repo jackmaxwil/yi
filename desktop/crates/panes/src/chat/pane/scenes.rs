@@ -1073,7 +1073,7 @@ pub(crate) fn rewrite(hub: &mut Hub) {
 }
 
 /// [`mockup`] with `words` written in the composer.
-fn drafted(hub: &mut Hub, words: &str) {
+pub(crate) fn drafted(hub: &mut Hub, words: &str) {
     mockup(hub);
     if let Some(draft) = hub
         .panes

@@ -126,6 +126,32 @@ impl Entries {
         self.nodes.is_empty()
     }
 
+    /// The leaf and the entries above it, newest first.
+    fn walk<'a>(&'a self, held: &HashMap<&'a EntryId, &'a Node>) -> Vec<&'a EntryId> {
+        let (mut path, mut met) = (Vec::new(), HashSet::new());
+        let mut cursor = self.leaf.as_ref();
+        // Invariant: a parent cycle in a damaged store ends the walk at the first repeat.
+        while let Some(id) = cursor.filter(|id| met.insert(*id)) {
+            path.push(id);
+            cursor = held.get(id).and_then(|node| node.parent.as_ref());
+        }
+        path
+    }
+
+    /// The entries of the leaf's branch, when some are held off it. None too for a store that
+    /// lost entries, whose walk stops short: all of it is shown, as the terminal shows it.
+    pub(crate) fn branch(&self) -> Option<HashSet<EntryId>> {
+        let held: HashMap<&EntryId, &Node> = self.nodes.iter().map(|n| (&n.id, n)).collect();
+        let path = self.walk(&held);
+        let root = held.get(path.last()?)?;
+        let others = self.nodes.len().saturating_sub(path.len());
+        let roots = self.nodes.iter().filter(|node| node.parent.is_none());
+        let first = self.nodes.first().is_some_and(|first| first.id == root.id);
+        let short =
+            root.parent.is_some() || (!first && roots.count().saturating_sub(1) > others / 2);
+        (others > 0 && !short).then(|| path.into_iter().cloned().collect())
+    }
+
     /// The tree depth first, a fork's branches one step in. An entry whose parent is not
     /// held is a root, so a store that lost an entry still lists what hangs under it.
     pub fn rows(&self) -> Vec<Row> {
@@ -138,12 +164,7 @@ impl Entries {
                 .filter(|parent| held.contains_key(parent));
             children.entry(parent).or_default().push(node);
         }
-        let mut path: HashSet<&EntryId> = HashSet::new();
-        let mut cursor = self.leaf.as_ref();
-        // Invariant: a parent cycle in a damaged store ends the walk at the first repeat.
-        while let Some(id) = cursor.filter(|id| path.insert(*id)) {
-            cursor = held.get(id).and_then(|node| node.parent.as_ref());
-        }
+        let path: HashSet<&EntryId> = self.walk(&held).into_iter().collect();
         let mut rows = Vec::new();
         let mut stack: Vec<(&Node, usize, bool)> = Vec::new();
         push(&mut stack, children.get(&None), 0);

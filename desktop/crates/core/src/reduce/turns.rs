@@ -1,7 +1,7 @@
 //! Agent events into turns, messages and tool calls.
 
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 
@@ -417,6 +417,21 @@ impl Transcript {
     /// stored form of what streamed before the link fell.
     pub(crate) fn keep_stored(&mut self) {
         self.messages.retain(|message| message.entry.is_some());
+        self.moved();
+    }
+
+    /// Incident: a replay sends every entry of the store, so what a person had gone back past was
+    /// drawn again. Drops the stored messages off the leaf's `branch`, with their calls.
+    pub(crate) fn keep_branch(&mut self, branch: &HashSet<EntryId>) {
+        let off = |entry: &EntryId| !branch.contains(entry);
+        let gone = |message: &Message| message.entry.as_ref().is_some_and(off);
+        for message in self.messages.iter().filter(|message| gone(message)) {
+            for call in message.calls() {
+                self.tools.remove(call);
+            }
+        }
+        self.messages.retain(|message| !gone(message));
+        self.stored.retain(|entry| !off(entry));
         self.moved();
     }
 

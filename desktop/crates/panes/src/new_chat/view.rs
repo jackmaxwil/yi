@@ -737,6 +737,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         improve: hub.model.wire.improving(),
         search: None,
         unattached: None,
+        again: None,
         form,
         room,
         send: Send::New(folder.to_owned()),

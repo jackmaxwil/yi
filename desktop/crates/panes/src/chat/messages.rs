@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use crate::chat::composer::again;
 use crate::chat::pane::acts::{self, Foot};
 use crate::chat::pane::child::spawned;
 use crate::chat::pane::{View, chat_mut, toggle};
@@ -254,6 +255,9 @@ pub struct Frame<'a> {
     pub revealed: Option<usize>,
     /// The key of the message just copied, whose button says so.
     pub copied: Option<&'a str>,
+    /// Whether the thread takes no edit of a sent message now; none in a child agent's own
+    /// conversation, whose prompts are not the person's.
+    pub busy: Option<bool>,
 }
 
 impl Frame<'_> {
@@ -397,7 +401,7 @@ impl Frame<'_> {
         let mut hasher = DefaultHasher::new();
         self.transcript.fresh.hash(&mut hasher);
         (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
-        (self.running, self.orb, self.copied).hash(&mut hasher);
+        (self.running, self.orb, self.copied, self.busy).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         pace::hash(&mut hasher);
@@ -484,7 +488,7 @@ impl Frame<'_> {
                 self.folded.contains(&turn.number),
                 self.touch,
                 self.revealed,
-                self.copied,
+                (self.copied, self.busy),
             ),
             self.plans,
             self.stamp,
@@ -783,7 +787,7 @@ impl Frame<'_> {
         let key = format!("{}.message.{}", self.key, place.at);
         if said.user {
             self.speaks((steps, plan, work), false, out);
-            out.extend(self.user(&key, message, said, place.at));
+            out.extend(self.user(&key, message, said, place));
             return;
         }
         if said.stopped {
@@ -899,7 +903,7 @@ impl Frame<'_> {
         let line = shown.then(|| self.meta(&spoken, message, said, place));
         // A reply still being written is not whole yet: its button comes with its end.
         match message.done {
-            Some(_) => out.push(self.foot(&spoken, (message, said), line, place.writes)),
+            Some(_) => out.push(self.foot(&spoken, (message, said), line, place)),
             None => out.extend(line),
         }
     }
@@ -938,7 +942,8 @@ impl Frame<'_> {
         }
     }
 
-    fn user(&self, key: &str, message: &Message, said: &Said, at: usize) -> Vec<El> {
+    fn user(&self, key: &str, message: &Message, said: &Said, place: Place) -> Vec<El> {
+        let at = place.at;
         let words: Vec<&str> = said
             .blocks
             .iter()
@@ -975,7 +980,7 @@ impl Frame<'_> {
             out.push(self.cut(total));
         }
         let line = (!self.touch || self.revealed == Some(at)).then(|| self.by_you(meta));
-        out.push(self.foot(key, (message, said), line, false));
+        out.push(self.foot(key, (message, said), line, place));
         out
     }
 
@@ -985,7 +990,7 @@ impl Frame<'_> {
         key: &str,
         (message, said): (&Message, &Said),
         line: Option<El>,
-        answers: bool,
+        place: Place,
     ) -> El {
         let entry = message.entry.as_ref().map(EntryId::as_str);
         let of = |copied: &str| {
@@ -997,8 +1002,12 @@ impl Frame<'_> {
             key,
             copied: self.copied.is_some_and(of),
             user: said.user,
+            edit: self.busy.filter(|_| message.opens_turn()).map(|busy| {
+                let refused = again::refusal(busy, message);
+                (self.pane, place.at, refused)
+            }),
         }
-        .view(line, acts::words(said, answers))
+        .view(line, acts::words(said, place.writes))
     }
 
     /// The person's words, at the right in their bubble.

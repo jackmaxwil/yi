@@ -12,6 +12,7 @@ use super::{DEF, scenes};
 use crate::test_support::settle;
 
 mod acts;
+mod again;
 mod agents;
 mod ask;
 mod composer;

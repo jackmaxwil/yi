@@ -37,6 +37,7 @@ use crate::chat::approval;
 use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, shown};
 
+pub(crate) mod again;
 mod boxed;
 pub mod editor;
 pub(crate) mod history;
@@ -240,6 +241,9 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
+    if *to == Send::Prompt && again::submitted(win, pane) {
+        return;
+    }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {
         send(win, tx, pane, key, to);
     }
@@ -452,6 +456,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         return true;
     }
     if event.key == rune::Key::Escape && list::refuse(win, pane) {
+        return true;
+    }
+    if event.key == rune::Key::Escape && *to == Send::Prompt && again::cancel(win, pane) {
         return true;
     }
     let empty = edit(win, pane).text.is_empty();
@@ -885,6 +892,8 @@ pub struct Composer<'a> {
     pub search: Option<String>,
     /// What became of the last image picked: [`Unattached`].
     pub unattached: Option<&'a str>,
+    /// A sent message is written again here, and whether it is on its way: [`again::standing`].
+    pub again: Option<bool>,
     pub form: Form,
     /// The window's height above the keyboard, in the view's points: a phone's box grows to two
     /// fifths of it before it scrolls. 0 keeps a pane's six lines.
@@ -971,6 +980,7 @@ impl Composer<'_> {
             .children(held)
             .children(stopping)
             .children(search)
+            .children((self.again).map(|sent| again::line(tokens, self.key, pane, sent)))
             .children(unattached)
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
