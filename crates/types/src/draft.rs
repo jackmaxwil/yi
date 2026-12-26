@@ -221,11 +221,9 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     let mut parts = vec![(0_usize, old, new)];
     while let Some((mut above, mut old, mut new)) = parts.pop() {
-        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let (head, tail) = crate::diff::changed_edges(old, new);
         (old, new) = (old.split_at(head).1, new.split_at(head).1);
         above = above.saturating_add(head);
-        let tail = old.iter().rev().zip(new.iter().rev());
-        let tail = tail.take_while(|(a, b)| a == b).count();
         old = old.split_at(old.len().saturating_sub(tail)).0;
         new = new.split_at(new.len().saturating_sub(tail)).0;
         if let Some((a, b)) = agree(old, new) {
