@@ -324,6 +324,10 @@ impl App {
             self.absorb_watch(*pane, reply);
             return true;
         }
+        if *kind == RequestKind::Sidebar {
+            self.absorb_sidebar(outbound, reply);
+            return true;
+        }
         false
     }
 

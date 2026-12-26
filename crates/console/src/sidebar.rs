@@ -275,6 +275,8 @@ pub struct SideUi {
     pub(crate) scroll: Option<(usize, Slot)>,
     pub(crate) query: Option<String>,
     pub(crate) order: Vec<String>,
+    /// The order config holds as far as this console knows: what a move is made over.
+    pub(crate) saved: Vec<String>,
 }
 
 /// The groups in the owner's project order, and under an inline search only the sessions it matches
@@ -820,17 +822,47 @@ pub(crate) fn render_sidebar(app: &App, frame: &mut Frame<'_>, area: Rect, theme
     }
 }
 
+const ORDER: &str = "console.projectOrder";
+
 impl App {
     /// The project order as the sidebar lists it, written to config so the next console starts in it.
     pub(crate) fn save_order(&mut self, outbound: &Outbound) {
         let roots = saved_order(&self.state);
-        let params = serde_json::json!({"id": "console.projectOrder", "value": roots});
+        let was = std::mem::replace(&mut self.state.side.saved, roots.clone());
+        let params = serde_json::json!({"id": ORDER, "value": roots, "was": was});
         self.send_request(
             outbound,
             crate::app::RequestKind::Sidebar,
             "_yi/set_default",
             params,
         );
+    }
+
+    /// The order config holds, once no later move is on its way; one refused because another
+    /// client saved another is read again and shown.
+    pub(crate) fn absorb_sidebar(&mut self, outbound: &Outbound, reply: &serde_json::Value) {
+        if let Some(why) = reply.pointer("/error/message").and_then(|why| why.as_str()) {
+            self.note(why);
+            if why.contains("changed elsewhere") {
+                let (kind, all) = (crate::app::RequestKind::Sidebar, serde_json::json!({}));
+                self.send_request(outbound, kind, "_yi/settings", all);
+            }
+            return;
+        }
+        let kind = crate::app::RequestKind::Sidebar;
+        if self.pending.values().any(|other| other.kind == kind) {
+            return;
+        }
+        let rows = reply
+            .pointer("/result/rows")
+            .and_then(|rows| rows.as_array());
+        let row = rows.and_then(|rows| rows.iter().find(|row| row["id"] == ORDER));
+        let Some(row) = row else { return };
+        let named = row["value"].as_array().into_iter().flatten();
+        let named = named.filter_map(|root| root.as_str().map(str::to_owned));
+        self.state.side.saved = named.collect();
+        self.state.side.order.clone_from(&self.state.side.saved);
+        self.dirty = true;
     }
 
     /// The wheel over the sidebar slides its rows; the cursor stays where it was.

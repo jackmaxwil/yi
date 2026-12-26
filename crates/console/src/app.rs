@@ -41,7 +41,7 @@ mod kind;
 pub use kind::RequestKind;
 
 pub(crate) struct Pending {
-    kind: RequestKind,
+    pub(crate) kind: RequestKind,
     deadline: Instant,
     sent_us: u64,
 }
