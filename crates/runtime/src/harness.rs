@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use yi_permission::PathGlob;
+use yi_tools::GATES;
 
 use crate::ext::{git_root, project::committed};
 use crate::rules::{RuleDoc, RuleEngine, RuleGap, RuleMode, RuleScope};
@@ -11,14 +11,6 @@ const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
 const CHECK_WORDS: [&str; 9] = [
     "just", "make", "npm", "pnpm", "yarn", "bun", "cargo", "pytest", "go",
 ];
-const GATES: [(&str, &str); 6] = [
-    ("justfile", "just check"),
-    ("Justfile", "just check"),
-    ("Makefile", "make"),
-    ("Cargo.toml", "cargo test"),
-    ("package.json", "npm test"),
-    ("pyproject.toml", "pytest"),
-];
 
 #[derive(Default)]
 struct State {
@@ -26,7 +18,6 @@ struct State {
     asked: bool,
     gate: Option<String>,
     gate_ok: bool,
-    armed: BTreeSet<PathBuf>,
 }
 
 fn states() -> &'static Mutex<std::collections::HashMap<PathBuf, State>> {
@@ -267,11 +258,12 @@ pub fn discover_gate(cwd: &Path) -> Option<String> {
 }
 
 pub fn compile(cwd: &Path, engine: &RuleEngine) {
-    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     for path in instruction_files(cwd) {
-        arm_file(cwd, &root, &path, engine);
+        arm_file(cwd, &path, engine);
     }
-    if let Some(gate) = discover_gate(cwd) {
+    if engine.claim(cwd)
+        && let Some(gate) = discover_gate(cwd)
+    {
         with_state(cwd, |state| {
             if state.gate.is_none() {
                 state.gate = Some(gate);
@@ -281,22 +273,21 @@ pub fn compile(cwd: &Path, engine: &RuleEngine) {
 }
 
 pub fn arm_target(cwd: &Path, target: &Path, engine: &RuleEngine) {
-    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     for path in descendant_files(cwd, target) {
-        arm_file(cwd, &root, &path, engine);
+        arm_file(cwd, &path, engine);
     }
 }
 
-fn arm_file(cwd: &Path, root: &Path, path: &Path, engine: &RuleEngine) {
-    let already = with_state(cwd, |state| !state.armed.insert(path.to_path_buf()));
-    if already || !granted(path) {
+fn arm_file(cwd: &Path, path: &Path, engine: &RuleEngine) {
+    if !engine.claim(path) || !granted(path) {
         return;
     }
     let Ok(body) = std::fs::read_to_string(path) else {
         return;
     };
+    let root = git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     for (index, line) in body.lines().enumerate() {
-        let Some(clear) = extract_line(line, root) else {
+        let Some(clear) = extract_line(line, &root) else {
             continue;
         };
         for rule in rules_for(path, index, &clear) {
@@ -403,11 +394,7 @@ pub fn denial(
     cwd: &Path,
     tool: &str,
     args: &serde_json::Map<String, serde_json::Value>,
-    asked: bool,
 ) -> Option<String> {
-    if asked {
-        with_state(cwd, |state| state.asked = true);
-    }
     if tool == "ask_user" {
         with_state(cwd, |state| state.asked = true);
         return None;

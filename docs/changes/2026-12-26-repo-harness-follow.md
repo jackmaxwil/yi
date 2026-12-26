@@ -1,7 +1,7 @@
 ---
 issue: Closes #3249
-growth: +622 nested instruction walk, clear-rule refuse, discovered gate bind, and stop until that gate exits 0; weighed keeping load-only prompt text and leaving nested files and skips to the model, which the before drive showed misses nested rules, lands a forbidden write, and accepts done with the repo check unrun
-raise: tests +290, crate runtime +622
+growth: +617 nested instruction walk, clear-rule refuse, discovered gate bind, and stop until that gate exits 0; weighed keeping load-only prompt text and leaving nested files and skips to the model, which the before drive showed misses nested rules, lands a forbidden write, and accepts done with the repo check unrun
+raise: tests +290, crate runtime +617
 ledger+: extension system + yard + native voice/method | nested instruction files load on first touch, a clear repo rule refuses the matching call, and done waits for the discovered gate (`harness::nested_instruction`, `harness::clear_skip`, `harness::repo_gate_stop`)
 cut: none crates/runtime/src/ext/project.rs
 shares: #3218 both change session.rs and wiring.rs; this branch adds harness stop wrapping, #3218 keeps the final answer after a late job

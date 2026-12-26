@@ -626,7 +626,7 @@ impl ToolAdapter {
             if tool.name() == "ask_user" {
                 crate::harness::note_ask(&self.cwd);
             }
-            if let Some(denial) = crate::harness::denial(&self.cwd, tool.name(), &args, false) {
+            if let Some(denial) = crate::harness::denial(&self.cwd, tool.name(), &args) {
                 return refuse(denied(&denial));
             }
             // User rules gate before permission: a matching gate rule denies with its body.

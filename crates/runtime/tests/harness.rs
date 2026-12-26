@@ -202,11 +202,11 @@ fn harness_conflict() -> TestResult {
         "content".to_owned(),
         Value::String("import logging\nlogging.info('x')\n".to_owned()),
     );
-    let denial = yi_runtime::harness::denial(&project, "write", &args, false)
+    let denial = yi_runtime::harness::denial(&project, "write", &args)
         .ok_or("print versus logging must ask")?;
     assert!(denial.contains("Ask the user"), "{denial}");
     note_ask(&project);
-    assert!(yi_runtime::harness::denial(&project, "write", &args, false).is_none());
+    assert!(yi_runtime::harness::denial(&project, "write", &args).is_none());
     Ok(())
 }
 
@@ -280,10 +280,10 @@ fn harness_setup() -> TestResult {
         "content".to_owned(),
         Value::String("Follow the tree.\n".to_owned()),
     );
-    let denial = yi_runtime::harness::denial(&project, "write", &args, false)
+    let denial = yi_runtime::harness::denial(&project, "write", &args)
         .ok_or("unasked harness write must be refused")?;
     assert!(denial.contains("Ask the user"), "{denial}");
     note_ask(&project);
-    assert!(yi_runtime::harness::denial(&project, "write", &args, false).is_none());
+    assert!(yi_runtime::harness::denial(&project, "write", &args).is_none());
     Ok(())
 }
