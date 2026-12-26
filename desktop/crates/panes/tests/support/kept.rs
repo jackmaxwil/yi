@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use rune::{Key, Runtime};
+use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use yd_core::ids::{Millis, PaneId, SettingKey};
 use yd_core::msg::{Msg, step};
@@ -203,6 +203,39 @@ pub fn a_table_changed_elsewhere_is_asked_about(app: &App) -> Check {
     Ok(())
 }
 
+/// Dies with a table Yi refused, put right and saved, said to be changed elsewhere and not sent.
+pub fn a_refused_table_is_put_right_and_saved(app: &App) -> Check {
+    let was = json!([{"name": "Lesen", "command": ["open", "{path}"]}]);
+    let (mut runtime, sent) = open(app, "open", &was)?;
+    let types = |runtime: &mut Runtime<Win>, words: Value| -> Check {
+        tap(runtime, ".control.open.add")?;
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        runtime.key(KeyEvent {
+            key: Key::Text("a".into()),
+            mods,
+        });
+        write(runtime, &words.to_string());
+        Ok(())
+    };
+    types(&mut runtime, json!([{"name": "Größe"}]))?;
+    tap(&mut runtime, ".control.open.go")?;
+    let set = asked(&sent, "_yi/set_default")?;
+    let why = json!({"code": -32602, "message": "open: every entry needs a command"});
+    answer(&mut runtime, &set, "error", &why)?;
+    assert!(says(&runtime, "every entry needs a command. Not saved: "));
+    let right = json!([{"name": "Größe", "command": ["wc"]}]);
+    types(&mut runtime, right.clone())?;
+    tap(&mut runtime, ".control.open.go")?;
+    assert!(!says(&runtime, "changed elsewhere"), "nobody else did");
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["value"], right);
+    assert_eq!(set["params"]["was"], was);
+    Ok(())
+}
+
 /// Dies with an entry taken out or moved by where it stood once the list has moved on, or with a
 /// list whose order means nothing offering one.
 pub fn an_entry_goes_only_as_it_was_drawn(app: &App) -> Check {
@@ -313,10 +346,21 @@ pub fn an_earlier_question_is_opened_again(app: &App) -> Check {
     Ok(())
 }
 
-/// Dies with an answer typed here gone without a word when another device answers first.
+/// Dies with an answer typed here gone without a word when another device answers first, on the
+/// question after it or gone back to.
 pub fn an_answer_given_elsewhere_keeps_the_words_typed_here(app: &App) -> Check {
+    for back in [false, true] {
+        answered_elsewhere(app, back)?;
+    }
+    Ok(())
+}
+
+fn answered_elsewhere(app: &App, back: bool) -> Check {
     let (mut runtime, sent) = asking(app)?;
     say(&mut runtime, "Größe behalten")?;
+    if back {
+        tap(&mut runtime, ".question.back")?;
+    }
     tap(&mut runtime, ".composer.input")?;
     write(&mut runtime, "halb");
     // The recording's own next lines: the prompt another client sent, and its turn.

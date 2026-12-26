@@ -473,6 +473,9 @@ impl Wire {
                 let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {
                     return;
                 };
+                if matches!(secret.state, Given::Sent(_)) {
+                    return;
+                }
                 // A key of several lines pasted into the one-line field would lose its breaks.
                 let why = match value.trim().lines().count() {
                     0 => Some("a secret needs a value".to_owned()),

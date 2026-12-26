@@ -1024,11 +1024,10 @@ impl Composer<'_> {
     pub fn view(&self) -> El {
         let whole = col().key(format!("{}.composer.whole", self.key));
         let whole = whole.w_full().shrink().min_h(0.0).gap(4.0);
-        whole.children(self.over()).child(self.under())
+        whole.children(self.list()).child(self.under())
     }
 
-    /// The open card and list, which stand over the box and give up their height before anything
-    /// that waits on an answer does.
+    /// The open card and list, for [`lists::above`]: a list is no taller than what is seen of it.
     pub fn over(&self) -> impl Iterator<Item = El> {
         let (tokens, key, pane) = (self.tokens, self.key, self.pane);
         let limits = self.limits.map(|of| limits::card(tokens, key, pane, of));
@@ -1036,17 +1035,16 @@ impl Composer<'_> {
         let watching = watching.map(|(of, now)| watching::card(tokens, key, pane, of, now));
         let secret = self.secret.as_ref();
         let secret = secret.map(|of| secret::card(tokens, key, pane, of));
+        let list = self.list();
+        let list = list.map(|list| col().w_full().max_h_full().child(list));
+        [limits, watching, secret, list].into_iter().flatten()
+    }
+
+    /// The list the draft's last word opens.
+    fn list(&self) -> Option<El> {
         let draft = self.draft.map_or("", |draft| draft.text.as_str());
-        let picks = lists::menu(tokens, key, pane, draft, self.skills);
-        let over = [
-            limits,
-            watching,
-            secret,
-            self.finder(draft),
-            self.commands(draft),
-            picks,
-        ];
-        over.into_iter().flatten()
+        let picks = || lists::menu(self.tokens, self.key, self.pane, draft, self.skills);
+        (self.finder(draft).or_else(|| self.commands(draft))).or_else(picks)
     }
 
     /// The box, and the lines that belong to it.

@@ -426,6 +426,9 @@ pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
     write(&mut runtime, "größe-1");
     press(&mut runtime, Key::Enter);
     asked(&sent, "_yi/secret")?;
+    runtime.paste("zwei\nZeilen".to_owned());
+    press(&mut runtime, Key::Enter);
+    assert!(asked(&sent, "_yi/secret").is_err(), "one at a time");
     assert!(says(&runtime, "Keeping it"));
     {
         let model = &mut runtime.state.hub.try_borrow_mut()?.model;
@@ -486,9 +489,12 @@ pub fn a_secret_thrown_away_is_not_given_later(app: &App) -> Check {
 const WATCHERS: &str =
     include_str!("../../../../../crates/types/tests/fixtures/acp/host/watch-v1.jsonl");
 
-/// Opens the card `words` asks for, with a real server's long answer in it.
+/// Opens the card `words` asks for, with a real server's long answer in it. Return sends them: a
+/// Mac's button is Stop while a turn runs.
 fn card(runtime: &mut Runtime<Win>, sent: &Sent, words: &str) -> Check {
-    say(runtime, words)?;
+    tap(runtime, ".composer.input")?;
+    write(runtime, words);
+    press(runtime, Key::Enter);
     let (method, reply) = match words {
         "/quota all" => ("_yi/quota", QUOTA.lines().last()),
         "/watch" => ("_yi/host", WATCHERS.lines().nth(9)),
@@ -499,23 +505,35 @@ fn card(runtime: &mut Runtime<Win>, sent: &Sent, words: &str) -> Check {
     answer(runtime, &ask, "result", &reply["result"])
 }
 
-/// How far each card's buttons, a question's, the box and Send are past what the bars leave of a
-/// window. At a larger `text` only the box and Send must fit, and the rest once scrolled to.
-pub fn pushed_off(
-    app: &App,
-    (width, height): (f32, f32),
-    (top, keyboard): (f32, f32),
-    text: f32,
-    question: bool,
-) -> Result<Vec<String>, Fault> {
-    let to = ASK.lines().enumerate();
-    let mut to = to.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
-    let to = to.nth(1).map_or(0, |(at, _)| at);
+/// A window, what its bars and the keyboard cover, the size of its text, and whether the chat is a
+/// document of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    pub size: (f32, f32),
+    pub bars: (f32, f32),
+    pub text: f32,
+    pub document: bool,
+}
+
+const APPROVAL: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
+
+/// Everything over the box that cannot be brought wholly on screen in `room` while `waits` does,
+/// and what of an open card is not there before it is scrolled to.
+pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fault> {
+    let (recording, until) = match waits {
+        "a question" => (ASK, ("\"method\": \"session/prompt\"", 1)),
+        "an approval" => (APPROVAL, ("session/request_permission", 0)),
+        _ => (CHAT, ("no such line", 0)),
+    };
+    let lines = recording.lines().enumerate();
+    let mut lines = lines.filter(|(_, line)| line.contains(until.0));
+    let after = usize::from(waits == "an approval");
+    let to = lines.nth(until.1).map_or(usize::MAX, |(at, _)| at + after);
     let mut found = Vec::new();
     for words in ["/quota all", "/watch", "/secret github.token", "$", "/"] {
-        let recording = if question { ASK } else { CHAT };
-        let to = if question { to } else { usize::MAX };
         let (mut runtime, sent) = playing(app, recording, to)?;
+        // A turn's orb never rests, and each step here would wait it out.
+        runtime.set_system_reduced_motion(true);
         match words {
             "$" | "/" => {
                 tap(&mut runtime, ".composer.input")?;
@@ -523,46 +541,117 @@ pub fn pushed_off(
             }
             _ => card(&mut runtime, &sent, words)?,
         }
+        if words == "$" {
+            let listed: Value = serde_json::from_str(SKILLS.lines().nth(1).ok_or("no reply")?)?;
+            let ask = asked(&sent, "_yi/skills")?;
+            answer(&mut runtime, &ask, "result", &listed["result"])?;
+        }
+        if room.document {
+            runtime.update(|win, tx| view::act(win, tx, view::Act::Show("just-chat")));
+            settle(&mut runtime);
+        }
+        let ((width, height), (top, keyboard)) = (room.size, room.bars);
         runtime.set_viewport((width, height), 1.0);
         runtime.set_safe_area([top, 0.0, 34.0_f32.min(keyboard), 0.0]);
         runtime.set_keyboard_inset(keyboard);
-        runtime.set_system_text_scale(text);
+        runtime.set_system_text_scale(room.text);
         settle(&mut runtime);
+        if words.starts_with("/secret") {
+            // A refusal of more than one line, with the field and its buttons under it.
+            tap(&mut runtime, ".composer.secret.input")?;
+            write(&mut runtime, "größe-1");
+            press(&mut runtime, Key::Enter);
+            let ask = asked(&sent, "_yi/secret")?;
+            let gone = json!({"code": -32603, "message": "worker exited"});
+            answer(&mut runtime, &ask, "error", &gone)?;
+        }
         let zoom = runtime.zoom();
-        let kept = [
-            ".composer.input",
-            ".composer.send",
-            ".question.option",
-            ".question.skip",
-        ];
-        let cards = [
-            ".composer.limits.",
-            ".composer.watching.",
-            ".composer.secret.",
-        ];
-        let drawn = runtime.elements();
-        for element in drawn.iter().filter(|e| !e.exiting) {
-            let key = element.key.as_deref().unwrap_or_default();
-            // What a card's list holds is scrolled to; its own buttons are not.
-            let own = |part: &&str| {
-                let part = key.rsplit_once(*part).map(|(_, part)| part);
-                part.is_some_and(|part| {
-                    ["close", "again", "all", "keep", "cancel", "input"].contains(&part)
-                })
+        // What an element lacks of being wholly seen, or of filling all there is to see it in.
+        let hidden = |runtime: &Runtime<Win>, key: &str| -> Result<f32, Fault> {
+            let all = runtime.elements();
+            let at = all
+                .iter()
+                .position(|e| !e.exiting && e.key.as_deref() == Some(key));
+            let one = at.and_then(|at| all.get(at)).ok_or("gone")?;
+            let mut within = f32::MAX;
+            let mut parent = one.parent.and_then(|at| all.get(at));
+            while let Some(over) = parent {
+                if over.scroll_axes[1] {
+                    within = within.min(over.visible[3]);
+                }
+                parent = over.parent.and_then(|at| all.get(at));
+            }
+            let ([.., h], [_, from, _, seen]) = (one.rect, one.visible);
+            let room = |y: f32| (y * zoom).clamp(top, height - keyboard);
+            let seen = room(from + seen) - room(from);
+            // Words taller than the scroller are read a part at a time, a button's height at least.
+            let least = if one.role == "text" {
+                h.min(within.max(28.0))
+            } else {
+                h
             };
-            if !kept.iter().any(|part| key.contains(part)) && !cards.iter().any(own) {
-                continue;
-            }
-            if text > 1.0 && !key.ends_with(".composer.send") && !key.ends_with("composer.input") {
-                let to = key.to_owned();
+            Ok(least * zoom - seen)
+        };
+        let keys = runtime.elements().into_iter().filter(|e| !e.exiting);
+        let keys = keys.filter_map(|e| {
+            let key = e.key?;
+            let button = matches!(e.role, "button" | "textbox" | "textfield" | "input");
+            let ours = [".composer.", ".question.", ".asks.row."];
+            let ours = ours.iter().any(|part| key.contains(part));
+            let words = [".secret.goes", ".secret.said"];
+            let words = words.iter().any(|end| key.ends_with(end));
+            (ours && (button || words)).then_some(key)
+        });
+        let mut keys: Vec<String> = keys.collect();
+        // There from the start: what shuts a card, a secret's buttons, and what Return takes.
+        let first = |key: &String| {
+            let ends = match words {
+                "$" => [".picks.0", ".composer.input", ".composer.send"].as_slice(),
+                "/" => &[".commands.new", ".composer.input", ".composer.send"],
+                "/quota all" => &[".limits.close", ".composer.input", ".composer.send"],
+                "/watch" => &[".watching.close", ".composer.input", ".composer.send"],
+                _ => &[
+                    ".secret.keep",
+                    ".secret.cancel",
+                    ".composer.input",
+                    ".composer.send",
+                ],
+            };
+            ends.iter().any(|end| key.ends_with(end))
+        };
+        // The rows of a list are alike: its last stands for those between.
+        let row = |key: &String| key.contains(".commands.") || key.contains(".picks.");
+        let last = keys.iter().rposition(row);
+        let mut at = 0..;
+        keys.retain(|key| {
+            let at = at.next();
+            !row(key) || first(key) || at == last
+        });
+        keys.sort_by_key(|key| (!first(key), !key.contains(".composer.")));
+        let own = keys.iter().filter(|key| first(key)).count();
+        assert_eq!(
+            own,
+            3 + usize::from(words.starts_with("/secret")),
+            "{keys:?}"
+        );
+        let deep = match words {
+            "/watch" => ".check",
+            "/secret github.token" => ".secret.goes",
+            _ => ".composer.input",
+        };
+        assert!(keys.iter().any(|key| key.ends_with(deep)), "{keys:?}");
+        for key in keys {
+            // At a larger text a refusal alone may fill what a small phone leaves.
+            if !first(&key) || (room.text > 1.0 && key.contains(".secret.")) {
+                let to = key.clone();
                 runtime.update(move |_, tx| tx.scroll_into_view(to));
-                settle(&mut runtime);
+                (0..3).for_each(|_| _ = runtime.frame(1.0 / 60.0));
             }
-            let [_, y, _, h] = ending(&runtime, key)?.rect.map(|at| at * zoom);
-            let past = (top - y).max(y + h - (height - keyboard));
-            if past > 0.5 {
+            let past = hidden(&runtime, &key)?;
+            // A point is what laying out in whole pixels may take.
+            if past > 1.0 {
                 found.push(format!(
-                    "{words} at {width}x{height} x{text}: {key} by {past:.0}"
+                    "{words} over {waits} in {room:?}: {key} by {past:.1}"
                 ));
             }
         }

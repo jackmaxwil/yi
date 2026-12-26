@@ -719,6 +719,10 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         room: 0.0,
         send: Send::Prompt,
     };
+    let lost = down(pane).map(|down| bar(pane, &key, &down, &SERVER));
+    let above = [lost, crate::chat::tray::view(pane), card, question];
+    let above = above.into_iter().flatten().collect();
+    let above = crate::chat::composer::lists::above(&key, above, composer.over().collect());
     let entries = turn_map::entries(&model.wire, thread, &turns);
     let (id, away) = (
         pane.pane,
@@ -749,19 +753,21 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .child(jump(tokens, &key, id, format!("{key}.doc"), away, doc))
-        .child(column(
-            col()
-                .w(WIDTH)
-                .px(SIDE)
-                .pb(16.0)
-                .gap(10.0)
-                .children(orb)
-                .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
-                .children(crate::chat::tray::view(pane))
-                .children(card)
-                .children(question)
-                .child(composer.view()),
-        ))
+        .child(
+            column(
+                col()
+                    .w(WIDTH)
+                    .px(SIDE)
+                    .pb(16.0)
+                    .gap(10.0)
+                    .min_h(0.0)
+                    .children(orb)
+                    .children(above)
+                    .child(composer.under()),
+            )
+            .shrink()
+            .min_h(0.0),
+        )
         .child(
             row()
                 .pin(Some(0.0), Some(58.0), Some(0.0), None)

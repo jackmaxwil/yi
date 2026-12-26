@@ -67,12 +67,13 @@ pub(super) fn open(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, name: &s
     tx.focus_when_shown(format!("{key}.composer.secret.input"), false);
 }
 
-/// Sends the value and empties the field, which has the keyboard again once it is refused.
-fn keep(win: &mut Win, tx: &mut Tx, pane: PaneId, input: &str) {
-    let value = edit(win, pane).text.trim().to_owned();
-    win.edits.remove(&field_of(pane, FIELD));
+/// Sends the value and empties the field, which keeps the keyboard for when it is refused.
+fn keep(win: &mut Win, pane: PaneId) {
+    let field = edit(win, pane);
+    let (value, focused) = (field.text.trim().to_owned(), field.focused);
+    *field = TextEdit::new("").secure();
+    field.focused = focused;
     tell(win, pane, SECRET_KEEP, value);
-    tx.focus_when_shown(input.to_owned(), false);
 }
 
 fn cancel(win: &mut Win, pane: PaneId) {
@@ -121,12 +122,10 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
     let blank = TextEdit::new("").secure();
     let name = secret.name.as_str();
     let high = HIT.of(tokens).max(30.0);
-    let input = format!("{key}.input");
-    let (entered, pressed) = (input.clone(), input.clone());
     let sent = matches!(secret.state, Given::Sent(_));
     let field = text_input(typed.unwrap_or(&blank), LABEL)
         .single_line()
-        .key(input)
+        .key(format!("{key}.input"))
         .grow(1.0)
         .min_w(0.0)
         .py((high - LABEL.line_height) / 2.0)
@@ -136,9 +135,10 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .spellcheck(false)
         .on_edit(move |win: &mut Win| edit(win, pane))
-        .on_input_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
+        .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
             match event.key {
-                Key::Enter => keep(win, tx, pane, &entered),
+                Key::Enter if sent => {}
+                Key::Enter => keep(win, pane),
                 Key::Escape => cancel(win, pane),
                 _ => return false,
             }
@@ -165,24 +165,14 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
     let act = |part: &str, words: &'static str| {
         press(tokens, format!("{key}.{part}"), words).min_h(HIT.of(tokens))
     };
-    let keeps = (!sent).then(|| {
-        act("keep", "Keep")
-            .on_press(move |win: &mut Win, tx: &mut Tx| keep(win, tx, pane, &pressed))
-    });
+    let keeps = (!sent).then(|| act("keep", "Keep").on_press(move |win: &mut Win| keep(win, pane)));
     let drops = act("cancel", "Cancel").on_press(move |win: &mut Win| cancel(win, pane));
     let buttons = row().gap(16.0).center_y().children(keeps);
-    let said_high = if said.is_some() {
-        META.line_height + 6.0
-    } else {
-        0.0
-    };
-    let field_high = if sent { 0.0 } else { high + 6.0 };
-    let fields = said_high + field_high;
-    let goes = text(goes(secret, place)).font(META);
-    let goes = goes.color(colour(tokens.dim)).wrap();
-    lists::card(tokens, &key, format!("Add a secret · {name}"), fields)
-        .child(lists::rolls(format!("{key}.goes"), vec![goes]))
-        .children((!sent).then_some(field))
+    let goes = text(goes(secret, place)).key(format!("{key}.goes"));
+    let goes = goes.font(META).color(colour(tokens.dim)).wrap();
+    lists::card(tokens, &key, format!("Add a secret · {name}"))
+        .child(goes)
+        .child(field)
         .children(said.map(|(said, ink)| {
             let said = text(said).key(format!("{key}.said")).font(META);
             said.color(colour(ink)).wrap()

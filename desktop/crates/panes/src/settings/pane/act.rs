@@ -326,14 +326,15 @@ fn say(win: &Win, pane: PaneId, why: String) {
     with_state(win, pane, |state| state.problem = Some(why));
 }
 
-/// Empties the field and holds what was in it until Yi has taken it.
-fn sent(win: &mut Win, pane: PaneId, key: &SettingKey) {
+/// Empties the field and holds what was in it, and the value it was written over, until Yi has
+/// taken it.
+fn sent(win: &mut Win, pane: PaneId, row: &Setting) {
     let field = field(win, pane, Part::Row);
     let typed = std::mem::take(&mut field.text);
     field.clear();
     let ticket = win.hub.try_borrow().ok().map(|hub| hub.model.wire.ticket());
     with_state(win, pane, |state| {
-        let (key, base) = (key.clone(), None);
+        let (key, base) = (row.key.clone(), row.value.clone());
         let words = Words { key, typed, base };
         state.sent.extend(ticket.map(|ticket| (ticket, words)));
     });
@@ -351,7 +352,7 @@ fn add(win: &mut Win, pane: PaneId, row: &Setting, words: &str) {
     if held.iter().any(|entry| entry == words) {
         return say(win, pane, format!("“{words}” is in the list already"));
     }
-    sent(win, pane, &row.key);
+    sent(win, pane, row);
     relist(win, pane, &row.key, |list| {
         list.push(words.to_owned());
         true
@@ -455,7 +456,7 @@ pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
             let why = "This was changed elsewhere since you opened it. Press Save again to put yours in its place.";
             return say(win, pane, why.to_owned());
         }
-        sent(win, pane, key);
+        sent(win, pane, &row);
     }
     cancel(win, pane);
     set(win, pane, key, value);

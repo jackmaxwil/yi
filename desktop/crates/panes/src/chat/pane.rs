@@ -870,7 +870,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         tree,
         made,
     ];
-    let above: Vec<El> = above.into_iter().flatten().chain(over).collect();
+    let above = above.into_iter().flatten().collect();
     let body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -886,13 +886,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .shrink()
                 .min_h(0.0)
                 .children(orb)
-                .children((!above.is_empty()).then(|| {
-                    let above = col().key(format!("{key}.above")).children(above);
-                    let above = above.w_full().gap(8.0).shrink().min_h(0.0);
-                    above.scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                }))
+                .children(crate::chat::composer::lists::above(&key, above, over))
                 .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));

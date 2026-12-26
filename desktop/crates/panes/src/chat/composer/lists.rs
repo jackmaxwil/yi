@@ -209,7 +209,7 @@ pub(super) fn over(tokens: &Tokens, key: &str, rows: impl Iterator<Item = El>) -
     let list = col().key(key.to_owned()).w_full().py(3.0).radius(6.0);
     list.fill(colour(tokens.raised))
         .max_h(tall)
-        .shrink_by(YIELDS)
+        .shrink()
         .min_h(0.0)
         .children(rows)
         .scroll(ScrollSpec {
@@ -217,38 +217,32 @@ pub(super) fn over(tokens: &Tokens, key: &str, rows: impl Iterator<Item = El>) -
         })
 }
 
-/// How much sooner a card or list over the box gives up its height than a waiting question.
-const YIELDS: f32 = 1000.0;
-
-/// The frame of a card over the box. Only what [`rolls`] in it gives up height, so its title, its
-/// buttons and its `fields`, that many points, stay on screen.
-pub(super) fn card(tokens: &Tokens, key: &str, title: String, fields: f32) -> El {
+/// The frame of a card over the box, as tall as what it holds: [`above`] scrolls it.
+pub(super) fn card(tokens: &Tokens, key: &str, title: String) -> El {
     let bold = TextStyle {
         weight: SEMIBOLD,
         ..BODY
     };
-    // Its own padding, the title, and the row of buttons, which a finger's height may give.
-    let least = 32.0 + bold.line_height + HIT.of(tokens).max(META.line_height) + fields;
     let title = text(title).font(bold).color(colour(tokens.fg)).truncate();
-    let card = col()
-        .key(key.to_owned())
-        .w_full()
-        .px(10.0)
-        .py(10.0)
-        .gap(6.0);
-    card.radius(8.0)
+    let card = col().key(key.to_owned()).w_full().px(10.0).py(10.0);
+    card.gap(6.0)
+        .radius(8.0)
         .fill(colour(tokens.raised))
-        .shrink_by(YIELDS)
-        .min_h(least)
         .child(title)
 }
 
-/// The part of a [`card`] that scrolls once there is no room for all of it.
-pub(super) fn rolls(key: String, rows: Vec<El>) -> El {
-    let list = col().key(key).w_full().max_h(260.0).gap(10.0);
-    list.shrink().min_h(0.0).children(rows).scroll(ScrollSpec {
-        stick_bottom: false,
-    })
+/// All that stands above the box, in the one place that scrolls once the room is short, so that
+/// the box never leaves. An open card or list, `over`, stands last, and it opens scrolled there.
+pub(crate) fn above(key: &str, waiting: Vec<El>, over: Vec<El>) -> Option<El> {
+    if waiting.is_empty() && over.is_empty() {
+        return None;
+    }
+    let open = !over.is_empty();
+    // Invariant: a scroller starts at its end only as it is first drawn, so an open card has its own.
+    let part = if open { "above.open" } else { "above" };
+    let all = col().key(format!("{key}.{part}")).w_full().gap(8.0);
+    let all = all.children(waiting).children(over).shrink().min_h(0.0);
+    Some(all.scroll(ScrollSpec { stick_bottom: open }))
 }
 
 /// Closes the card open over `pane`'s box; false when none is.

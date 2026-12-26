@@ -105,16 +105,19 @@ fn back(win: &mut Win, pane: PaneId) {
     });
 }
 
-/// The answers given here to questions the chat went on without, as when another device answered
-/// them: a later message is in the thread, and these went nowhere.
+/// The answers given here, those gone back over too, when the chat went on without them, as when
+/// another device answered: a later message is in the thread, and these went nowhere.
 fn unsent<'a>(thread: &Thread, chat: &'a Chat) -> Option<Vec<&'a str>> {
     let transcript = &thread.transcript;
-    let first = &chat.answers.first()?.0;
+    let mut given: Vec<_> = chat.answers.iter().collect();
+    let back = chat.earlier.iter().rev();
+    given.extend(back.filter(|(call, _)| !chat.answers.iter().any(|(c, _)| c == call)));
+    let first = &given.first()?.0;
     let last = transcript.turns().last().copied()?;
     let mut newest = transcript.messages.iter().skip(last.first).take(last.len);
     let open = newest.any(|message| message.calls().any(|call| call == first.as_str()));
     let gone = transcript.tools.contains_key(first) && !open;
-    gone.then(|| chat.answers.iter().map(|(_, said)| said.as_str()).collect())
+    gone.then(|| given.iter().map(|(_, said)| said.as_str()).collect())
 }
 
 /// Says that the chat went on without the answers given here, with this device's own answers to keep.

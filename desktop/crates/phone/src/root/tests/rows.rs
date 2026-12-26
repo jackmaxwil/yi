@@ -311,8 +311,15 @@ fn a_card_over_the_box_leaves_it_and_a_question_on_screen_on_a_phone() -> Check 
         ((375.0, 667.0), (20.0, 260.0)),
     ] {
         for text in [1.0, 1.6] {
-            for question in [false, true] {
-                off.extend(gaps::pushed_off(&APP, size, bars, text, question)?);
+            for waits in ["nothing", "a question", "an approval"] {
+                let document = false;
+                let room = gaps::Room {
+                    size,
+                    bars,
+                    text,
+                    document,
+                };
+                off.extend(gaps::pushed_off(&APP, room, waits)?);
             }
         }
     }
@@ -363,6 +370,11 @@ fn many_settings_are_reset_on_the_second_press_on_a_phone() -> Check {
 #[test]
 fn an_earlier_question_is_opened_again_on_a_phone() -> Check {
     kept::an_earlier_question_is_opened_again(&APP)
+}
+
+#[test]
+fn a_refused_table_is_put_right_and_saved_on_a_phone() -> Check {
+    kept::a_refused_table_is_put_right_and_saved(&APP)
 }
 
 #[test]

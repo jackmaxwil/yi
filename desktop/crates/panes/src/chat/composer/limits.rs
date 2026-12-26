@@ -107,10 +107,8 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
             line("No limits to show".to_owned(), tokens.dim)
         }
         Read::Said(sections) => {
-            let sections: Vec<El> = (sections.iter())
-                .map(|one| section(tokens, &key, one))
-                .collect();
-            lists::rolls(format!("{key}.list"), sections)
+            let sections = sections.iter().map(|one| section(tokens, &key, one));
+            col().w_full().gap(10.0).children(sections)
         }
     };
     let act = |part: &str, words: &'static str, command: CommandId, with: String| {
@@ -126,7 +124,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
         .child(again)
         .children(all)
         .child(act("close", "Close", LIMITS_CLOSE, String::new()));
-    lists::card(tokens, &key, "Usage limits".to_owned(), 0.0)
+    lists::card(tokens, &key, "Usage limits".to_owned())
         .child(body)
         .child(buttons)
 }

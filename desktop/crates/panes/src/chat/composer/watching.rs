@@ -117,8 +117,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, n
                 let sure = shown.sure.as_ref() == Some(&job.id);
                 watcher(tokens, &key, pane, job, sure, now)
             });
-            let rows: Vec<El> = rows.collect();
-            Some(lists::rolls(format!("{key}.list"), rows))
+            Some(col().w_full().gap(10.0).children(rows))
         }
     };
     let act = |part: &str, words: &'static str, command: CommandId| {
@@ -127,7 +126,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, n
             .on_press(move |win: &mut Win, _: &mut Tx| tell(win, pane, command, ""))
     };
     let said = shown.said.clone();
-    lists::card(tokens, &key, "Watching".to_owned(), 0.0)
+    lists::card(tokens, &key, "Watching".to_owned())
         .children(said.map(|why| line("said", why, tokens.need)))
         .children(body)
         .child(

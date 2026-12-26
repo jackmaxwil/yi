@@ -194,13 +194,35 @@ fn a_secret_thrown_away_is_not_given_later_on_a_mac() -> Check {
     gaps::a_secret_thrown_away_is_not_given_later(&APP)
 }
 
+/// In the smallest window, in the pane and as a document of its own.
+fn a_card_over_the_box(waits: &str) -> Check {
+    let mut off = Vec::new();
+    for (text, document) in [(1.0, false), (1.6, false), (1.0, true), (1.6, true)] {
+        let room = gaps::Room {
+            size: (720.0, 480.0),
+            bars: (0.0, 0.0),
+            text,
+            document,
+        };
+        off.extend(gaps::pushed_off(&APP, room, waits)?);
+    }
+    assert_eq!(off, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn a_card_over_the_box_leaves_it_on_screen_on_a_mac() -> Check {
+    a_card_over_the_box("nothing")
+}
+
 #[test]
 fn a_card_over_the_box_leaves_it_and_a_question_on_screen_on_a_mac() -> Check {
-    for question in [false, true] {
-        let off = gaps::pushed_off(&APP, APP.size, (0.0, 0.0), 1.0, question)?;
-        assert_eq!(off, Vec::<String>::new(), "a question waits: {question}");
-    }
-    Ok(())
+    a_card_over_the_box("a question")
+}
+
+#[test]
+fn a_card_over_the_box_leaves_it_and_an_approval_on_screen_on_a_mac() -> Check {
+    a_card_over_the_box("an approval")
 }
 
 /// Two windows on one hub: what is typed for one name in a window is never given for the name
@@ -293,6 +315,11 @@ fn many_settings_are_reset_on_the_second_press_on_a_mac() -> Check {
 #[test]
 fn an_earlier_question_is_opened_again_on_a_mac() -> Check {
     kept::an_earlier_question_is_opened_again(&APP)
+}
+
+#[test]
+fn a_refused_table_is_put_right_and_saved_on_a_mac() -> Check {
+    kept::a_refused_table_is_put_right_and_saved(&APP)
 }
 
 #[test]
