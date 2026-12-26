@@ -151,7 +151,8 @@ pub struct ChildTree {
     pool: Pool,
     session: String,
     dirt: bool,
-    carried: Option<Sha>,
+    /// The top it was copied from and its files as handed over, when it carries dirt.
+    carried: Option<(PathBuf, Sha)>,
     _held: File,
 }
 
@@ -180,10 +181,18 @@ impl ChildTree {
     /// A tree cut with the parent's uncommitted files holds the same files it was handed, so
     /// discarding it loses nothing the child wrote. An unreadable snapshot answers no.
     pub fn unchanged_since_fork(&self) -> bool {
-        let Some(carried) = &self.carried else {
+        let Some((_, carried)) = &self.carried else {
             return false;
         };
-        tree_of_snapshot(&self.path).is_some_and(|now| now == *carried)
+        tree_of_snapshot(&self.path).is_some_and(|now| tree_of(&self.path, carried) == Some(now))
+    }
+
+    /// What a fold into the tree topped at `into` is measured from: the files it was handed when
+    /// that is its source, else its commit, since another tree may lack the work handed to this one.
+    pub fn fold_base(&self, into: &Path) -> &Sha {
+        (self.carried.as_ref())
+            .filter(|(from, _)| from == into)
+            .map_or(&self.base, |(_, files)| files)
     }
 
     /// What a host needs to read the candidate without the tree.
@@ -327,7 +336,11 @@ impl ChildTree {
             ));
         }
         let mut tree = tree;
-        tree.carried = pinned.as_ref().and_then(|files| tree_of(parent, files));
+        // Read off the copy, not the parent: a denied file it was never given is no deletion.
+        if plan.dirt {
+            let files = super::warm::snapshot(tree.path(), None).ok();
+            tree.carried = files.map(|files| (parent.to_path_buf(), files));
+        }
         Ok((tree, rows))
     }
 
