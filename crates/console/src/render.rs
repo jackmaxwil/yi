@@ -330,6 +330,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     });
     crate::editor_view::offer_tabs(app);
     crate::panes::offer_review(app);
+    crate::records::offer(app);
 
     ViewState {
         sidebar,
@@ -531,6 +532,10 @@ fn pane_view_content(
             let options = options.map_or(&[][..], Vec::as_slice);
             let lines = crate::settings::view(settings, options, view.cmd, width, visible, theme);
             (view.settings.clone(), lines, None)
+        }
+        PaneContent::Records(records) => {
+            let label = label_of(sessions, &records.session, width);
+            crate::records::draw(records, &label, inner, &mut pane.scroll_from_bottom, theme)
         }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);

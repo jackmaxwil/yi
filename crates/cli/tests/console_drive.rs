@@ -701,3 +701,40 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
     }
     Ok(())
 }
+
+/// Dies with the lists beside a chat empty of what a real worker sent: the turn's steps from the
+/// entries it stored, and its own log through `_yi/read`, which the console asks for here first.
+#[test]
+fn a_console_lists_a_turns_steps_and_reads_the_workers_log_from_the_daemon() -> TestResult {
+    let dir = Scratch::new("yi-lists")?;
+    let home = dir.home()?;
+    std::fs::write(
+        home.join(".yi/config.json"),
+        r#"{"kernel": {"prewarm": false}}"#,
+    )?;
+    let log = "started\nwarning: the lane naïve-tide has no branch\n";
+    std::fs::write(home.join(".yi/daemon.worker.log"), log)?;
+    let root = dir.join("repo");
+    crate::repo::init_repo(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let script = "wait-frame 8000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 15000 ask below, or start with\n\
+         type hello lists\n\
+         key enter\n\
+         wait-frame 15000 faux:\n\
+         wait-idle 15000\n\
+         key alt-shift-f\n\
+         wait-frame 8000 No findings yet\n\
+         key s\n\
+         wait-frame 8000 Turn 1 · hello lists\n\
+         key enter\n\
+         wait-frame 8000 steps: 1\n\
+         key s\n\
+         wait-frame 8000 log worker · daemon.worker.log\n\
+         wait-frame 8000 worker WARN  warning: the lane naïve-tide has no branch\n\
+         quit\n";
+    let size = ["--size", "180x40"];
+    run_console(&dir, &socket, &root, script, &size)
+}

@@ -46,6 +46,8 @@ pub enum Action {
     Menu,
     Settings,
     Pin,
+    /// The lists pane: findings, the last turn's trace, and logs.
+    Records,
     /// Pick a chat in the palette to attach to this one's prompt.
     AttachChat,
     /// Start a comment on a line of the chat's Review.
@@ -107,6 +109,7 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char(']') => Some(Action::NextTab),
         KeyCode::Char('[') => Some(Action::PrevTab),
         KeyCode::Char('a' | 'A') if shifted => Some(Action::AttachChat),
+        KeyCode::Char('f' | 'F') if shifted => Some(Action::Records),
         KeyCode::Char('n' | 'N') if shifted => Some(Action::NewElsewhere),
         KeyCode::Char('n') => Some(Action::NewSession),
         KeyCode::Char('/') => Some(Action::Navigator),
@@ -246,7 +249,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 33] = [
+pub const CHORDS: [Chord; 34] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord(
@@ -277,13 +280,6 @@ pub const CHORDS: [Chord; 33] = [
         Some(Action::ToggleNotebook),
     ),
     chord("review pane", "⌥g", "⌘⇧R", "", Some(Action::ToggleDiff)),
-    chord(
-        "add another chat to the prompt",
-        "⌥⇧A",
-        "⌥⇧A",
-        "",
-        Some(Action::AttachChat),
-    ),
     chord(
         "comment on a changed line",
         "↵ in review",
@@ -339,6 +335,20 @@ pub const CHORDS: [Chord; 33] = [
         "",
         "",
         Some(Action::StopDaemon),
+    ),
+    chord(
+        "findings, trace and logs",
+        "⌥⇧F",
+        "⌥⇧F",
+        "",
+        Some(Action::Records),
+    ),
+    chord(
+        "add another chat to the prompt",
+        "⌥⇧A",
+        "⌥⇧A",
+        "",
+        Some(Action::AttachChat),
     ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),

@@ -111,6 +111,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
                 act("New session in…", Action::NewElsewhere),
+                act("Findings, trace and logs", Action::Records),
             ];
             review.into_iter().chain(pane).collect()
         }

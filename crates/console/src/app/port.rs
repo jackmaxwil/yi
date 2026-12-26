@@ -40,7 +40,8 @@ pub struct RemotePort {
     leaf: Option<String>,
     /// Entries from the active branch committed since the last replay, in ancestry order.
     committed: Vec<Entry>,
-    goal: Option<GoalView>,
+    /// The goal as the daemon sent it, whole: the status row and the findings read different fields.
+    goal: Option<Value>,
     todos: Option<TodoList>,
     claims: Vec<yi_types::todo::Claim>,
     plan: Option<yi_tui::hud::PlanProgress>,
@@ -121,7 +122,11 @@ impl RemotePort {
         (branch.len() < self.every().len()).then(|| branch.into_iter().cloned().collect())
     }
 
-    pub fn set_goal(&mut self, goal: Option<GoalView>) {
+    pub fn goal_record(&self) -> Option<yi_types::goal::Goal> {
+        serde_json::from_value(self.goal.clone()?).ok()
+    }
+
+    pub fn set_goal(&mut self, goal: Option<Value>) {
         self.goal = goal;
     }
 
@@ -182,7 +187,7 @@ impl SessionPort for RemotePort {
     }
 
     fn goal(&self) -> Option<GoalView> {
-        self.goal.clone()
+        goal_view(self.goal.as_ref()?)
     }
 
     fn todo_list(&self) -> Option<TodoList> {
@@ -206,7 +211,7 @@ pub struct Replay {
     pub last: bool,
     pub leaf: Option<String>,
     pub name: Option<String>,
-    pub goal: Option<GoalView>,
+    pub goal: Option<Value>,
     pub todos: Option<TodoList>,
     pub context_window: Option<u64>,
     pub child: Option<String>,
@@ -232,7 +237,7 @@ pub enum Decoded {
     },
     Gap,
     Replay(Box<Replay>, Vec<Entry>),
-    Goal(Option<GoalView>),
+    Goal(Option<Value>),
     Todo(Option<TodoList>),
     Claims(Vec<yi_types::todo::Claim>),
     Name(String),
@@ -261,11 +266,8 @@ pub fn goal_view(value: &Value) -> Option<GoalView> {
     Some(GoalView {
         objective,
         status: string(value.get("status")).unwrap_or_default(),
-        tokens_used: value
-            .get("tokens_used")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        token_budget: value.get("token_budget").and_then(Value::as_u64),
+        tokens_used: value.get("tokensUsed").and_then(Value::as_u64).unwrap_or(0),
+        token_budget: value.get("tokenBudget").and_then(Value::as_u64),
     })
 }
 
@@ -340,7 +342,7 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
                 last: fields.get("last").and_then(Value::as_bool).unwrap_or(true),
                 leaf: string(fields.get("leafId")),
                 name: string(fields.get("name")),
-                goal: fields.get("goal").and_then(goal_view),
+                goal: fields.remove("goal"),
                 todos: fields
                     .remove("todos")
                     .and_then(|value| serde_json::from_value::<TodoList>(value).ok()),
@@ -356,7 +358,7 @@ pub fn decode(extension: acp::OtherSessionUpdate) -> Result<Decoded, Malformed> 
             cwd: string(fields.get("cwd")).ok_or(Malformed)?,
             lane: string(fields.get("lane")),
         }),
-        "_yi/goal" => Ok(Decoded::Goal(fields.get("goal").and_then(goal_view))),
+        "_yi/goal" => Ok(Decoded::Goal(fields.remove("goal"))),
         "_yi/todo" => {
             Ok(Decoded::Todo(fields.remove("list").and_then(|value| {
                 serde_json::from_value::<TodoList>(value).ok()

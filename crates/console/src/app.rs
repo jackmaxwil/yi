@@ -264,6 +264,7 @@ impl App {
         self.close_idle_notebooks(now);
         self.tick_notes(now);
         self.tick_places(outbound);
+        self.tick_records(outbound, now);
         self.check_editors(now);
         self.poll_terminals();
         self.pump_watches(outbound);
@@ -486,6 +487,7 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
             | RequestKind::Folders(_)
+            | RequestKind::Log(_)
             | RequestKind::Handoff => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
@@ -656,22 +658,6 @@ impl App {
         }
     }
 
-    pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
-        let params = self.new_session_params(&root);
-        self.new_session_with(outbound, pane_id, root, params);
-    }
-
-    fn new_session_with(&mut self, out: &Outbound, pane_id: PaneId, root: String, params: Value) {
-        if !self.connected() {
-            self.note("not connected");
-            return;
-        }
-        self.state.focus_panes();
-        yi_types::trace::opened();
-        let kind = RequestKind::NewSession(pane_id, root);
-        self.send_request(out, kind, "session/new", params);
-    }
-
     pub(super) fn apply_action(&mut self, outbound: &Outbound, action: Action) {
         match action {
             Action::SplitRight => self.open_chat_beside(outbound, Some(Direction::Horizontal)),
@@ -746,6 +732,7 @@ impl App {
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
             Action::NewElsewhere => self.open_navigator(elsewhere::IN),
+            Action::Records => self.toggle_records(outbound),
             Action::AttachChat => self.open_navigator(attach::ATTACH),
             Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
@@ -940,6 +927,7 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -979,6 +967,7 @@ mod navigator;
 mod notebook;
 pub mod port;
 mod recap;
+mod records;
 mod remote;
 mod review;
 mod rewrite;

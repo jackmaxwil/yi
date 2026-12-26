@@ -281,6 +281,7 @@ impl App {
             Some((_, crate::render::Hit::Review(pane, pick))) => {
                 self.review_pick(pane, pick);
             }
+            Some((_, crate::render::Hit::Record(pane, pick))) => self.records_pick(pane, pick),
             _ => self.press_more(outbound, x, y),
         }
     }

@@ -26,6 +26,10 @@ impl App {
             self.absorb_folders(dir, reply);
             return true;
         }
+        if let RequestKind::Log(pane) = kind {
+            self.absorb_log(*pane, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -61,6 +65,9 @@ impl App {
         }
         if let RequestKind::Folders(dir) = kind {
             return self.absorb_folders(dir, &serde_json::json!({}));
+        }
+        if let RequestKind::Log(pane) = kind {
+            return self.absorb_log(*pane, &serde_json::json!({}));
         }
         if let RequestKind::Recap(_) = kind {
             return;

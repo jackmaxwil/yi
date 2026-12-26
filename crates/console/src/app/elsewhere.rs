@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use yi_types::workspace::{FOLDERS_METHOD, FoldersParams, FoldersResult};
 
 use crate::client::Outbound;
+use crate::layout::PaneId;
 use crate::model::Mode;
 
 use super::App;
@@ -265,5 +266,21 @@ impl App {
         if let Some(pane) = self.state.focused_pane_id() {
             self.new_session_with(outbound, pane, root, params);
         }
+    }
+
+    pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
+        let params = self.new_session_params(&root);
+        self.new_session_with(outbound, pane_id, root, params);
+    }
+
+    fn new_session_with(&mut self, out: &Outbound, pane_id: PaneId, root: String, params: Value) {
+        if !self.connected() {
+            self.note("not connected");
+            return;
+        }
+        self.state.focus_panes();
+        yi_types::trace::opened();
+        let kind = RequestKind::NewSession(pane_id, root);
+        self.send_request(out, kind, "session/new", params);
     }
 }

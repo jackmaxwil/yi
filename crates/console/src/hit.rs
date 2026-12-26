@@ -34,6 +34,8 @@ pub enum Hit {
     EditorTab(PaneId, usize),
     /// A scope chip or file row in a review pane's pinned header.
     Review(PaneId, crate::panes::ReviewPick),
+    /// A list's name or a row in a lists pane.
+    Record(PaneId, crate::records::Pick),
     EditorClose(PaneId, usize),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),

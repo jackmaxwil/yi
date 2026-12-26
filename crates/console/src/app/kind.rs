@@ -37,4 +37,6 @@ pub enum RequestKind {
     Handoff,
     /// `_yi/folders` for the folder the palette's query names, as typed.
     Folders(String),
+    /// `_yi/read` of the worker's log, for a lists pane.
+    Log(PaneId),
 }

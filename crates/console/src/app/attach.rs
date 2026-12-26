@@ -22,6 +22,20 @@ impl App {
             .attach(label, words)
     }
 
+    /// Sets a named thing in the draft, its mark short enough to read in one line.
+    pub(super) fn attach_thing(
+        &mut self,
+        session: &SessionId,
+        thing: &str,
+        title: &str,
+        words: &str,
+    ) -> Result<String, String> {
+        let short: String = title.chars().take(24).collect();
+        let cut = if short == title { "" } else { "…" };
+        let words = format!("Attached: {thing} · {title}\n{words}");
+        self.attach(session, &format!("{thing} · {short}{cut}"), &words)
+    }
+
     /// The chats `typed` names, all but the one they would go to.
     pub(super) fn attachable(&self, typed: &str) -> Vec<SessionId> {
         let here = self.state.focused_session();
@@ -41,13 +55,8 @@ impl App {
         }
         let row = self.state.sessions.get(other);
         let title = row.map_or_else(|| other.0.clone(), |row| row.seed().to_owned());
-        let short: String = title.chars().take(24).collect();
-        let cut = if short == title { "" } else { "…" };
-        let words = format!(
-            "Attached: chat · {title}\nread(\"history://{}\") is its transcript",
-            other.0
-        );
-        match self.attach(&here, &format!("chat · {short}{cut}"), &words) {
+        let words = format!("read(\"history://{}\") is its transcript", other.0);
+        match self.attach_thing(&here, "chat", &title, &words) {
             Ok(_) => self.state.focus_panes(),
             Err(why) => self.note(&why),
         }
