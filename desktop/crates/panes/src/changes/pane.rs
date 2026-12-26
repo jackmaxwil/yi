@@ -550,6 +550,7 @@ pub(crate) fn patch_rows(tokens: &Tokens, key: &str, pane: PaneId, patch: &str) 
         commits: Vec::new(),
         heading: String::new(),
         open: String::new(),
+        on: None,
         now: yd_core::ids::Millis(0),
     });
     let mut version = DefaultHasher::new();
