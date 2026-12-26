@@ -2,12 +2,12 @@
 issue: Closes #3194
 growth: +2989 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change; and undo that takes back only one's own words, some 400 lines of code in the three apps: neither editor lets its steps be moved, so the console's are read by walking undo and typed again (`console::steps`) and the Mac's and phone's read and written as the editor's own JSON (`code_view::edit::steps`), round one mover (`yi_types::steps`), which also keeps cursor, selection and scroll on their letters; telling several changes in one write apart was weighed for deletion and kept, as an agent editing above and below one's words is the common case
 raise: crate acp +181
-raise: crate console +1527
+raise: crate console +1460
 raise: crate runtime +403
 raise: crate tools +24
-raise: crate types +854
+raise: crate types +922
 raise: comments +107
-raise: tests +2788
+raise: tests +2823
 cut: crates/console/src/app/editor.rs |     fn save(&mut self) -> Result<String, String> { | the host writes the file, and only while it is still the one the words began from; the console's own write could overwrite a changed one
 cut: crates/console/src/app/editor.rs |     fn check_disk(&mut self) -> Result<bool, String> { | the host watches the file and tells every app, where the console asked the disk itself
 cut: crates/console/src/editor_view.rs |             "file changed on disk · r reload · k keep", | the bar now offers Compare, Keep mine and the file's own text
