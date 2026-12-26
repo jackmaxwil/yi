@@ -1,6 +1,7 @@
 //! Hosts pane: every machine boxes run on, one band each, the boxes under it, and the square
 //! code a phone pairs with this app's own daemon by.
 
+use crate::copy::plural;
 use rune::{Cursor, Cx, El, col, el, row, text};
 use yd_core::command::table::{Route, Run};
 use yd_core::feed::{FeedEvent, FeedStatus, HOSTS, Table};
@@ -82,7 +83,11 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     let total = boxes(pane.model().tables.get(FEED)).count();
     let tab = Tab {
         count: u32::try_from(total).ok().filter(|total| *total > 0),
-        meta: format!("{} hosts", hosts(pane.model().tables.get(FEED)).count()),
+        meta: plural(
+            hosts(pane.model().tables.get(FEED)).count(),
+            "host",
+            "hosts",
+        ),
         ..Tab::of(PaneKind::Hosts)
     };
     Tabs {
@@ -102,7 +107,13 @@ fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
         .filter(|row| matches!(row.get("state"), Some(Value::Dot(Dot::Fail))))
         .count();
     let mut left = vec![
-        chip(tokens, Chip::Plain, &format!("{total} hosts"), None, true),
+        chip(
+            tokens,
+            Chip::Plain,
+            &plural(total, "host", "hosts"),
+            None,
+            true,
+        ),
         lead(tokens, &format!("{running} boxes up")),
     ];
     if down > 0 {

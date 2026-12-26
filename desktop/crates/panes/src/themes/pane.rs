@@ -1,5 +1,6 @@
 //! Themes pane: the theme list and the editor for every value.
 
+use crate::copy::plural;
 use std::borrow::Cow;
 
 use rune::{Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -14,7 +15,6 @@ use yd_ui::grid_view::view::narrow;
 use yd_ui::kit::bars::{footer, header, lead};
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::gallery;
-use yd_ui::kit::label::section;
 use yd_ui::line_icon;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
@@ -250,7 +250,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
     let new = chip(tokens, Chip::Plain, "New", Some(&PLUS), false)
         .key(format!("{key}.new"))
         .on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
-    let count = format!("{} themes", library.themes.len());
+    let count = plural(library.themes.len(), "theme", "themes");
     let head = header(
         tokens,
         vec![
@@ -264,21 +264,6 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
         .themes
         .iter()
         .map(|theme| theme_row(tokens, key, id, theme, *theme.id() == library.active));
-    let share = [
-        "Duplicate",
-        "Import a file",
-        "Export",
-        "Follow light and dark from the Mac",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(n, words)| {
-        let chip = chip(tokens, Chip::Plain, words, None, false).key(format!("{key}.share.{n}"));
-        match n {
-            0 => chip.on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id)),
-            _ => chip.help("not built yet"),
-        }
-    });
     col()
         .key(format!("{key}.list"))
         .w(LIST_W)
@@ -292,18 +277,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
                 })
                 .grow(1.0)
                 .min_h(0.0)
-                .children(rows)
-                .child(section(tokens, "Share", None, None).pt(8.0))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .flex_wrap()
-                        .gap(4.0)
-                        .px(8.0)
-                        .pb(4.0)
-                        .children(share),
-                ),
+                .children(rows),
         )
         .child(
             footer(
@@ -379,7 +353,7 @@ fn pick(win: &mut Win, tx: &mut Tx, pane: PaneId, id: &ThemeId) {
     files::apply(win, Some(tx));
 }
 
-/// New and Duplicate: a copy of the theme in use, put in use to be edited.
+/// New: a copy of the theme in use, put in use to be edited.
 fn copy(win: &mut Win, tx: &mut Tx, pane: PaneId) {
     let made = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
         let library = files::library(&mut hub)?;

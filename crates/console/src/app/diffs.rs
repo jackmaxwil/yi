@@ -133,7 +133,9 @@ impl App {
                 .unwrap_or_else(|| self.state.diffs.get(session).map_or(0, |diff| diff.turn)),
         };
         self.diff_mut(session).insert(path.clone(), file);
-        self.editors_touched(Some(&path));
+        if replayed.is_none() {
+            self.yi_wrote(&path);
+        }
         Some(path)
     }
 

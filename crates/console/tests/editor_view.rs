@@ -7,7 +7,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use yi_console::app::MouseKind;
-use yi_console::model::{Editor, Primes};
+use yi_console::model::Editor;
 use yi_tui::highlight::Token;
 
 use crate::chrome::{draw, row_text};
@@ -20,24 +20,7 @@ fn commented_file(rows: usize) -> Editor {
         lines.push(format!("   still inside the comment, line {n}"));
     }
     lines.push("*/".to_owned());
-    Editor {
-        path: "demo.rs".to_owned(),
-        text: Box::new(tui_textarea::TextArea::from(lines)),
-        dirty: false,
-        mtime: None,
-        stale: false,
-        scroll_top: 0,
-        widest: None,
-        scroll_left: 0,
-        primes: Primes::default(),
-        rev: 0,
-        drawn: None,
-        last_cursor: (0, 0),
-        lang: Some("rs".to_owned()),
-        crlf: false,
-        final_newline: true,
-        workdir: "/repo".to_owned(),
-    }
+    Editor::new("demo.rs", &lines.join("\n"), "/repo".to_owned())
 }
 
 fn first_token(editor: &mut Editor, line: &str) -> Option<Token> {

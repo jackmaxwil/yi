@@ -2,6 +2,7 @@
 //! standard ACP projection beside them, and the child streams the parent adopts.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -313,11 +314,7 @@ impl Parent {
     }
 
     pub(crate) fn watch_workdir(&mut self) {
-        // A released lane hands the session back: say so, or the row names a lane that is gone.
-        let (cwd, lane) = match self.session.lane().and_then(|lane| lane.row()) {
-            Some((path, row)) => (path.to_string_lossy().into_owned(), Some(row)),
-            None => (self.launch_cwd.to_string_lossy().into_owned(), None),
-        };
+        let (cwd, lane) = works_in(&self.session, &self.launch_cwd);
         let now = serde_json::json!({ "cwd": cwd, "lane": lane });
         if changed(&mut self.last_workdir, now) {
             self.forward.emit(crate::update::workdir_update(cwd, lane));
@@ -485,6 +482,14 @@ pub(crate) fn session_name(store: &SharedSession) -> Option<String> {
         } => yi_runtime::session_store::session_title(&crate::update::plain(content, " ")),
         _ => None,
     })
+}
+
+/// The folder a session works in and its lane's row; a released lane hands it back to `launch`.
+pub(crate) fn works_in(session: &AgentSession, launch: &Path) -> (String, Option<String>) {
+    match session.lane().and_then(|lane| lane.row()) {
+        Some((path, row)) => (path.to_string_lossy().into_owned(), Some(row)),
+        None => (launch.to_string_lossy().into_owned(), None),
+    }
 }
 
 #[cfg(test)]

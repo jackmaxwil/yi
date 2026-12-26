@@ -263,7 +263,7 @@ def run(name):
 
 def main():
     names = sys.argv[1:] or sorted(p.stem for p in (HERE / "fixtures").glob("*.json"))
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"all: build failed: {built.stderr.strip().splitlines()[-5:]}")

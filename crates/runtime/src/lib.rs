@@ -16,6 +16,7 @@ pub mod classifier;
 
 mod client_tool;
 pub mod compaction;
+pub mod draft;
 pub mod egress;
 pub mod environment;
 pub mod ext;

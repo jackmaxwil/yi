@@ -9,6 +9,10 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+#[cfg(test)]
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
+mod draft;
 mod editor_model;
 mod editor_view;
 pub mod files;
@@ -33,6 +37,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod sound;
 mod start;
+mod steps;
 mod title;
 
 use std::io::Stdout;
@@ -126,6 +131,22 @@ pub enum ConsoleStep {
     Paste(String),
     /// The window going to the front or leaving it, as a terminal reports it.
     Window(CtEvent),
+}
+
+/// What a terminal sends for `step`; `None` for one that types nothing or many keys.
+pub fn input_event(step: &ConsoleStep) -> Option<CtEvent> {
+    Some(match step {
+        ConsoleStep::Mouse(kind, x, y) => CtEvent::Mouse(mouse_event(*kind, *x, *y)),
+        ConsoleStep::Tui(Step::Key(key)) => CtEvent::Key(key_event(key)),
+        ConsoleStep::Cmd(key) => {
+            let mut event = key_event(key);
+            event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
+            CtEvent::Key(event)
+        }
+        ConsoleStep::Paste(text) => CtEvent::Paste(text.clone()),
+        ConsoleStep::Window(event) => event.clone(),
+        ConsoleStep::Tui(_) => return None,
+    })
 }
 
 /// The drive harness speaks crossterm, so a script runs the same button mapping a terminal does.
@@ -400,7 +421,11 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     stop_input.store(true, std::sync::atomic::Ordering::SeqCst);
     restore_terminal();
     let _ = input.join();
+    let kept = app.kept_line();
     teardown(&mut app, &outbound, events, threads);
+    if let Some(kept) = kept {
+        println!("{kept}");
+    }
     code
 }
 
@@ -417,7 +442,9 @@ fn run_interactive(
     let mut connected = false;
     while !app.state.quit {
         connected |= drain(app, outbound, events);
-        if restart_due(app, std::mem::take(&mut connected), restart) {
+        // Invariant: a restart drops what is typed, so it waits for the host to keep it.
+        let safe = connected && !app.owes_drafts();
+        if safe && restart_due(app, std::mem::take(&mut connected), restart) {
             return 0;
         }
         if app.dirty {
@@ -689,6 +716,7 @@ fn teardown(
     threads: client::ClientThreads,
 ) {
     app.cancel_asks(outbound);
+    app.flush_drafts(outbound);
     outbound.shutdown();
     drop(events);
     join_with_deadline(threads);
@@ -805,22 +833,19 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             },
         };
         match step {
-            (ConsoleStep::Mouse(kind, x, y), _) => {
-                app.handle_event(&outbound, CtEvent::Mouse(mouse_event(kind, x, y)));
-            }
-            (ConsoleStep::Tui(Step::Key(key)), _) => {
-                app.handle_event(&outbound, CtEvent::Key(key_event(&key)));
+            (
+                step @ (ConsoleStep::Mouse(..)
+                | ConsoleStep::Cmd(_)
+                | ConsoleStep::Paste(_)
+                | ConsoleStep::Window(_)
+                | ConsoleStep::Tui(Step::Key(_))),
+                _,
+            ) => {
+                if let Some(event) = input_event(&step) {
+                    app.handle_event(&outbound, event);
+                }
             }
             (ConsoleStep::Tui(Step::Click(..)), _) => {}
-            (ConsoleStep::Cmd(key), _) => {
-                let mut event = key_event(&key);
-                event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
-                app.handle_event(&outbound, CtEvent::Key(event));
-            }
-            (ConsoleStep::Paste(text), _) => {
-                app.handle_event(&outbound, CtEvent::Paste(text.clone()));
-            }
-            (ConsoleStep::Window(event), _) => app.handle_event(&outbound, event),
             (ConsoleStep::Tui(Step::TypeMs(ms)), _) => type_ms = ms,
             (ConsoleStep::Tui(Step::Snap(name)), _) => pending_snap = Some(name),
             (ConsoleStep::Tui(Step::Tick(ms)), _) => tick(&mut app, &outbound, &events, ms),

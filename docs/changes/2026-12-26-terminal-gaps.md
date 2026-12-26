@@ -1,12 +1,12 @@
 ---
 issue: Refs #3224
-growth: +3491 four things the Mac app does with a chat had no way in the console; weighed for deletion: the composer's marks, the palette, the review's drawing and `_yi/read` are reused, no verb is added, and what stays is the line cursor, the places list, the three lists' readers and one pane that draws them all
+growth: +3495 four things the Mac app does with a chat had no way in the console; weighed for deletion: the composer's marks, the palette, the review's drawing and `_yi/read` are reused, no verb is added, and what stays is the line cursor, the places list, the three lists' readers and one pane that draws them all
 decision: the console shows a chat's findings, its last turn's trace and its logs as three lists in one pane, a row opening in place, with no bars or charts, and a turn is timed from the entries the session stored instead of from when frames arrived | the owner: "TUI, IOS, and Desktop need full parity."; stored times read the same after a resume, where the desktop's own clock starts over, and one pane costs one key where three would cost three | delete `records.rs`, its three readers and `app/records.rs`; nothing on the wire or on disk names them
 decision: a console whose window is not in front has its terminal say a question, a failed turn, a finished turn and an approval in the chat that is open, once each holds for a second; a finish is said only for the turns the chime plays for and `console.sound: false` silences both | the owner: "TUI, IOS, and Desktop need full parity."; the Mac app says all four while no window of its is in front, and the console could not tell whether it was; this amends D918, which kept notices to approvals in other chats | drop `app/notices.rs`'s news and the focus report, and approvals in other chats are said as before
 raise: comments +168
-raise: crate console +3158
+raise: crate console +3162
 raise: crate tui +333
-raise: tests +1759
+raise: tests +1783
 ledger=: console review comments | 17.4 | core | M | S | ↵ or a press on a line's number in the console's Review comments on that line; each comment is drawn under its line and waits in the chat's draft as one mark, and the next prompt carries its place, its words and the line as it read when the comment was opened
 ledger=: console new chat elsewhere | 17.4 | core | M | S | ⌥⇧N or `in <path>` in the palette starts a chat in one of the project's checkouts as it stands, no chat's own lane among them, in a known project, or in any folder of the daemon's machine; the folder list names what the host's cap left out
 ledger=: console attached chats | 17.4 | core | M | S | ⌥⇧A (palette `attach <name>`) or a session's menu sets another chat in the draft as one mark, and the prompt carries its title and `history://` address; a draft holds twelve attached things of at most 8 KiB each, and a cut names what was kept

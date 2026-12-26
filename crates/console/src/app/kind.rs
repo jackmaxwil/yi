@@ -39,4 +39,6 @@ pub enum RequestKind {
     Folders(String),
     /// `_yi/read` of the worker's log, for a lists pane.
     Log(PaneId),
+    /// The editor, by its draft's id: its tab may have moved since the ask.
+    Draft(u64),
 }

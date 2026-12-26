@@ -6,6 +6,11 @@ use std::time::{Duration, Instant};
 
 use rune::{KeyEvent, Runtime};
 
+use yd_core::ids::Millis;
+use yd_core::msg::step;
+use yd_core::reduce::drafts::stand_in::Host as Stand;
+use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+
 use super::*;
 use crate::link::tests::{UNPAIRED, holding, refusing, welcoming};
 use crate::root::tests::{INSETS, Phone, SIZE};
@@ -254,9 +259,44 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
         assert_eq!(hub.model.wire.threads.len(), 1);
         assert_eq!(hub.model.wire.far.as_deref(), Some("forge"));
     }
+    // Words typed with forge out of reach go only when the person says so.
+    {
+        let mut hub = phone.runtime.state.hub.try_borrow_mut()?;
+        let thread = hub
+            .model
+            .wire
+            .threads
+            .keys()
+            .next()
+            .cloned()
+            .ok_or("no thread")?;
+        let path = "/repo/limit.rs".to_owned();
+        typed_into(&mut hub.model, DraftId { thread, path });
+    }
     // The list always has the computer; New chat has it only once the relay's refusal is in.
     phone.press("phone.back")?;
     phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.row.studio")?;
+    let stays = state(&phone.runtime)?;
+    assert_eq!(stays.joined.as_deref(), Some("forge"));
+    assert!(
+        stays
+            .said
+            .as_deref()
+            .is_some_and(|said| said.contains("limit.rs"))
+    );
+    // Nor does unpairing it, though studio was refused once: a yes is to one press.
+    phone.runtime.update(|win, _| forget(win, "forge"));
+    let stays = state(&phone.runtime)?;
+    assert_eq!(stays.joined.as_deref(), Some("forge"));
+    assert!(
+        stays
+            .said
+            .as_deref()
+            .is_some_and(|said| said.contains("Unpair again"))
+    );
+    phone.press("phone.hosts.row.studio")?;
+    assert_eq!(state(&phone.runtime)?.joined.as_deref(), Some("forge"));
     phone.press("phone.hosts.row.studio")?;
     let state = state(&phone.runtime)?;
     assert_eq!(
@@ -278,6 +318,22 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
         "forge's session is not studio's"
     );
     Ok(())
+}
+
+/// Opens `id` on a server that answers, then types with the server gone.
+fn typed_into(model: &mut yd_core::model::Model, id: DraftId) {
+    let act = |act| Msg::Draft(DraftMsg::Act(id.clone(), act));
+    let up = state::Link::Up {
+        server: "1".to_owned(),
+        since: Millis(1),
+        latency: None,
+    };
+    let link = std::mem::replace(&mut model.wire.link, up);
+    let _asks_go_with_the_clock = step(model, act(DraftAct::Open));
+    let asked = step(model, Msg::Draft(DraftMsg::Now(Millis(1))));
+    Stand::on(&id, "limit.rs", "fn limit() {}\n").answer(model, asked);
+    model.wire.link = link;
+    step(model, act(DraftAct::Type("fn mine() {}\n".to_owned())));
 }
 
 fn wire_id(host: &Host) -> String {

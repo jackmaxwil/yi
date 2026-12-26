@@ -25,7 +25,7 @@ kinds! {
     Lines "lines", File "file", Comment "comment", Step "step", Command "command",
     Approval "approval", Answer "answer", Message "message", Thread "thread", Turn "turn",
     Card "card", Element "element", Screen "screen", Page "page", Agent "agent", Span "span",
-    LogLine "log-line", Finding "finding", Asset "asset", Container "container", Vm "vm",
+    LogLine "log-line", Finding "finding", Container "container",
     Service "service", Reference "reference", StackFrame "stack-frame", Variable "variable",
     Breakpoint "breakpoint", Notification "notification", Plugin "plugin", Setting "setting",
     Theme "theme", ThemeValue "theme-value", Number "number", Check "check", Place "place",
