@@ -205,6 +205,41 @@ async fn an_empty_abandoned_span_writes_nothing() -> TestResult {
     Ok(())
 }
 
+/// Dies with "the new leaf ... is not on the main branch": the session tree listed the branch a
+/// rewind had left, and nothing could go back to it.
+#[tokio::test]
+async fn a_branch_that_was_left_can_be_gone_back_to() -> TestResult {
+    let seeded = seeded("rewind-return").await?;
+    let old = entries(&seeded.store);
+    let old_leaf = old.last().ok_or("seed wrote nothing")?.id().to_owned();
+    let target = first_reply_id(&seeded.store).ok_or("no assistant entry to rewind onto")?;
+    yi_runtime::rewind_to(&seeded.session, &target)?;
+    seeded.provider.queue_faux(vec![faux_assistant_message(
+        vec![faux_text("Größer gedacht, SECOND-BRANCH")],
+        StopReason::Stop,
+    )]);
+    seeded.session.prompt("ask on the new branch")?;
+    seeded.session.wait_idle().await;
+
+    let left = yi_runtime::rewind_to(&seeded.session, &old_leaf)?;
+    assert_eq!(left.leaf.as_deref(), Some(old_leaf.as_str()));
+    let ids = |entries: &[Entry]| -> Vec<String> {
+        entries.iter().map(|entry| entry.id().to_owned()).collect()
+    };
+    assert_eq!(ids(&entries(&seeded.store)), ids(&old));
+    let spoken = format!("{:?}", seeded.session.messages());
+    assert!(spoken.contains("ABANDONED-PATH"), "{spoken}");
+    assert!(!spoken.contains("SECOND-BRANCH"), "{spoken}");
+    let abandoned = left.abandoned.ok_or("the second branch is what was left")?;
+    let abandoned = format!("{:?}", abandoned.messages);
+    assert!(abandoned.contains("SECOND-BRANCH"), "{abandoned}");
+    assert!(
+        !abandoned.contains("kept reply"),
+        "only what the two do not share: {abandoned}"
+    );
+    Ok(())
+}
+
 /// Dies with the branch summary's spend never booked: a rewind's side call billed the provider
 /// and the session's cost total never moved.
 #[tokio::test]

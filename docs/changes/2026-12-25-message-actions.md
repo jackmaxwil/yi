@@ -1,11 +1,17 @@
 ---
 issue: Closes #3222
+raise: tests +35, crate runtime +6
 ledger+: desktop app | a message copies as it was written, whole, from a button under it that a finger always sees and a pointer brings up (`chat::pane::tests::acts::a_message_is_copied_whole_as_it_was_written_and_says_so_for_a_moment`, T0)
+cut: none crates/runtime/src/rewind.rs
 cut: none desktop/crates/panes/src/chat/messages.rs
+cut: none desktop/crates/panes/src/chat/pane/tree.rs
+cut: none desktop/crates/panes/src/chat_doc/hover.rs
 cut: none desktop/crates/panes/src/chat_doc/view.rs
 cut: none desktop/crates/phone/tests/journey.rs
 ledger+: desktop app | a sent message is edited in the box and sent again from before it, on every app that shows the session, with nothing lost when it is refused (`chat::pane::tests::again::an_edit_goes_back_first_and_sends_the_new_words_once_the_server_has`, T0)
 decision: an edited message goes back to before it only once Send is pressed, and the server is asked to go back first and given the words after it answers | the terminal goes back first and leaves the words in the box, so a person who changes their mind has already lost the later turns from view; here a cancel changes nothing, and a refusal finds the words still in the box | send `_yi/rewind` as the edit begins and let its unsent words fill the box
+ledger+: desktop app | go back to before an answer, with the files or without, by its menu or the session tree, and fork from any stored message into the same pane (`chat::pane::tests::back::going_back_offers_the_terminals_two_choices_and_goes_to_before_the_prompt`, T0)
+ledger+: rewind while a turn runs | goes back to a branch that was left, not only up the branch it is on (`rewind_branch::a_branch_that_was_left_can_be_gone_back_to`, T0)
 ---
 Every message in the Mac and phone apps has a Copy button in the row under it. A finger always sees it, at a size it can press; on a Mac it comes up under the pointer and moves nothing. It copies the words as they were written, Markdown and all, and a message drawn short is still copied whole. The button says "Copied" for a moment.
 
@@ -14,3 +20,9 @@ Every message in the Mac and phone apps has a Copy button in the row under it. A
 Your own messages also have an Edit button. It puts the words and pictures of the message back in the box, under a line that says it is an edit. Send takes the conversation back to before that message and sends the new words there; files on disk stay as they are. Cancel, or Escape, brings back what was in the box. While a turn runs the button is dim and says why. If Yi refuses, or another app went on with the conversation meanwhile, the words stay in the box and the reason is over it.
 
 After going back, the chat shows only the messages of the branch it is on, as the terminal does. It used to go on showing the ones gone back past. They are still in the session tree.
+
+"Go back to before this answer" in an answer's menu asks over the box what goes back: the conversation, or the conversation and the files, and the files only after one more press. The words of the prompt it goes back past return to the box. In the session tree Return goes back to the picked entry, as does a second click on it; a finger taps an entry once, pages with Up and Down and has a Close button. An entry of a branch that was left can be gone back to as well, in the terminal too: the tree listed it, and Yi refused it with "the new leaf is not on the main branch".
+
+"Fork from here" is in the menu of your messages and of answers. The fork opens in the same pane, and on a phone in place of the chat: from before a message of yours, whose words are in its box, or from after an answer. What Yi refuses is said over the box, and the session stays as it is.
+
+On a phone the row of buttons under a message is 28 points high and stands close to it. The buttons still take a finger's 44 points, out of the message's own margin and the space below it.

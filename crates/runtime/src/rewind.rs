@@ -96,18 +96,24 @@ fn abandoned_span(
         return Ok((None, false));
     };
     let from_id = last.id().to_owned();
-    let start = match new_leaf {
-        Some(leaf) => entries
-            .iter()
-            .position(|entry| entry.id() == leaf)
-            .and_then(|index| index.checked_add(1))
-            .ok_or_else(|| format!("the new leaf {leaf} is not on the main branch"))?,
-        None => 0,
+    let mut joined = Vec::new();
+    let mut above = new_leaf.map(str::to_owned);
+    let start = loop {
+        let Some(id) = above else { break 0 };
+        if let Some(index) = entries.iter().position(|entry| entry.id() == id) {
+            break index.saturating_add(1);
+        }
+        let entry = yi_session::lock_session(store)
+            .entry(&id)
+            .filter(|_| !joined.iter().any(|seen: &Entry| seen.id() == id))
+            .ok_or_else(|| format!("no entry {id}"))?;
+        above = entry.parent_id().map(str::to_owned);
+        joined.push(entry);
     };
     let tail = entries
         .get(start..)
         .ok_or("the rewind point is past the main branch")?;
-    let switched = tail.iter().any(|entry| {
+    let switched = tail.iter().chain(&joined).any(|entry| {
         matches!(
             entry,
             Entry::ModelChange { .. } | Entry::ThinkingLevelChange { .. }
