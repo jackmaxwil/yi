@@ -13,7 +13,8 @@ use crate::records::{self, List, Pick, Reads, Records, Row};
 
 use super::{App, RequestKind};
 
-/// The soonest an open lists pane reads its chat again; a key or a click reads it at once.
+/// The soonest an open lists pane reads its chat again; another list, `r` in the logs and the log's
+/// reply are read at once.
 const REFRESH: Duration = Duration::from_millis(250);
 
 impl App {
@@ -123,12 +124,10 @@ impl App {
             }
             List::Trace => {
                 let rows = &mut records.rows;
-                let read = was == reads.rev
-                    || (records.trace).read(rows, &chat.port.drawn(), records::SLICE);
-                records.trace.time(rows, reads.live, crate::model::now_ms());
-                if !read {
-                    return;
+                if was != reads.rev {
+                    records.trace.read(rows, &chat.port.drawn());
                 }
+                records.trace.time(rows, reads.live, crate::model::now_ms());
             }
             List::Logs => records.rows = records::logs(&chat.port.drawn(), records.log.as_ref()),
         }
@@ -218,10 +217,13 @@ impl App {
             return;
         };
         let thing = records.list.thing();
-        let row = records.rows.get(records.at).filter(|row| !row.cut);
-        let Some((text, words)) = row.map(|row| (row.text.clone(), row.words(records.list))) else {
-            return self.note("this row says a list was cut; pick another to attach");
+        let Some(row) = records.rows.get(records.at) else {
+            return self.note("this list is empty; there is nothing to attach");
         };
+        if row.cut {
+            return self.note("this row only tells about the list; pick another to attach");
+        }
+        let (text, words) = (row.text.clone(), row.words(records.list));
         let session = records.session.clone();
         let said = match self.attach_thing(&session, thing, &text, &words) {
             Ok(mark) => format!("{mark} is in the chat's draft"),
@@ -308,17 +310,14 @@ mod tests {
     /// screen for a third of a second four times a second beside a long one.
     #[test]
     fn a_list_is_built_when_its_chat_changes_and_not_while_it_rests() -> Check {
-        let mut app = listing(300, 200)?;
+        let mut app = listing(300, 3_000)?;
         let (outbound, _sent) = Outbound::capture();
         let start = Instant::now();
         // Each round adds one call, so the trace holds 301 of them: a reply and a call each.
         for (list, rows) in [(List::Findings, 0), (List::Trace, 603), (List::Logs, 42)] {
             listed(&mut app)?.show(list);
             let mut at = start;
-            for _ in 0..600 {
-                at += Duration::from_millis(50);
-                app.tick_records(&outbound, at);
-            }
+            app.tick_records(&outbound, at);
             let built = listed(&mut app)?.builds;
             assert_eq!(listed(&mut app)?.rows.len(), rows, "{list:?}");
             for _ in 0..200 {

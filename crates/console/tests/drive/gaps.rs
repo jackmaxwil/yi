@@ -716,6 +716,8 @@ fn the_last_turn_and_the_workers_log_are_read_beside_the_chat() -> TestResult {
          wait-frame 5000 complex usage\n\
          key alt-shift-f\n\
          wait-frame 3000 No findings yet\n\
+         key a\n\
+         wait-frame 3000 this list is empty; there is nothing to attach\n\
          key s\n\
          wait-frame 3000 0      Turn 1 · Show me a complex\n\
          wait-frame 3000 +7.9     child · guardrail-scout\n\

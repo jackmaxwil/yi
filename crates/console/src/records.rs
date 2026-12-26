@@ -18,7 +18,7 @@ mod trace;
 
 pub(crate) use findings::rows as findings;
 pub(crate) use logs::rows as logs;
-pub(crate) use trace::{SLICE, Trace};
+pub(crate) use trace::Trace;
 
 /// Characters of one line kept: another program's output has no bound of its own.
 const LINE_CHARS: usize = 2_000;
@@ -93,7 +93,7 @@ pub struct Row {
     pub tail: String,
     pub tone: Tone,
     pub more: Vec<String>,
-    /// It only says what a list left out: nothing to open or attach.
+    /// It only tells about the list, as what a cap left out: nothing to open or attach.
     pub cut: bool,
     /// When a step of the trace started, and the call or child that is to end it.
     from: u64,
@@ -101,7 +101,7 @@ pub struct Row {
 }
 
 impl Row {
-    /// A row that says what a cap left out.
+    /// A row that only tells about the list.
     pub(crate) fn cut(id: &str, text: String) -> Self {
         Self {
             id: id.to_owned(),

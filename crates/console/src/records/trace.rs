@@ -2,7 +2,6 @@
 //! entry before it to its own, a tool call from there to its result.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use yi_types::entry::Entry;
@@ -58,9 +57,6 @@ fn tokens(count: i64) -> u64 {
     u64::try_from(count).unwrap_or(0)
 }
 
-/// The longest one build reads for; what is left of a long turn is read by the ticks after it.
-pub(crate) const SLICE: Duration = Duration::from_millis(5);
-
 /// The last turn as far as it was read. Its rows stay from one build to the next, so a build reads
 /// only the entries that came since.
 #[derive(Default)]
@@ -98,21 +94,14 @@ fn took(row: &mut Row, tail: String) {
 }
 
 impl Trace {
-    /// Reads what `entries` holds past the last build into `rows`, for one `slice`; says whether it
-    /// read them all.
-    pub(crate) fn read(
-        &mut self,
-        rows: &mut Vec<Row>,
-        entries: &[&Entry],
-        slice: Duration,
-    ) -> bool {
-        let began = Instant::now();
+    /// Reads what `entries` holds past the last build into `rows`.
+    pub(crate) fn read(&mut self, rows: &mut Vec<Row>, entries: &[&Entry]) {
         let last = self.read.checked_sub(1).and_then(|at| entries.get(at));
         if last.is_none_or(|entry| entry.id() != self.at) {
             *self = Self::default();
             rows.clear();
             let Some(first) = entries.iter().rposition(|entry| asked(entry).is_some()) else {
-                return true;
+                return;
             };
             let earlier = entries.iter().take(first);
             self.number = earlier.filter(|entry| asked(entry).is_some()).count();
@@ -122,11 +111,7 @@ impl Trace {
             self.step(entry, rows);
             self.read = self.read.saturating_add(1);
             entry.id().clone_into(&mut self.at);
-            if began.elapsed() >= slice {
-                break;
-            }
         }
-        self.read >= entries.len()
     }
 
     /// Times what still runs. `live` is what a step with no end is waiting for, or none when the
@@ -394,9 +379,9 @@ mod tests {
         include_str!("../../../tui/tests/fixtures/sessions/01a13357.jsonl"),
     ];
 
-    /// Reads `entries` on top of what was read, `slice` by `slice`, and times it at `now`.
-    fn on(trace: &mut Trace, rows: &mut Vec<Row>, entries: &[&Entry], slice: Duration) {
-        while !trace.read(rows, entries, slice) {}
+    /// Reads `entries` on top of what was read, and times it at the last one.
+    fn on(trace: &mut Trace, rows: &mut Vec<Row>, entries: &[&Entry]) {
+        trace.read(rows, entries);
         let now = entries.last().map_or(0, |entry| entry.timestamp());
         trace.time(rows, Some("running"), now);
     }
@@ -404,7 +389,7 @@ mod tests {
     /// Dies with a step lost, doubled or out of place when a turn is read as it runs, a new prompt
     /// adding to the last turn, or a rewound chat keeping the steps it left.
     #[test]
-    fn a_turn_read_piece_by_piece_is_the_turn_read_at_once() {
+    fn a_turn_read_as_it_runs_is_the_turn_read_at_once() {
         let lines = RECORDED.iter().flat_map(|session| session.lines());
         // The recordings hold one masked id for every entry; each has its own in a chat.
         let named = |(at, line): (usize, &str)| {
@@ -419,9 +404,9 @@ mod tests {
 
         let (mut trace, mut rows) = (Trace::default(), Vec::new());
         let mut same = |branch: &[&Entry]| {
-            on(&mut trace, &mut rows, branch, Duration::ZERO);
+            on(&mut trace, &mut rows, branch);
             let (mut fresh, mut whole) = (Trace::default(), Vec::new());
-            on(&mut fresh, &mut whole, branch, Duration::MAX);
+            on(&mut fresh, &mut whole, branch);
             assert_eq!(rows, whole, "{} entries", branch.len());
             assert!(rows.is_sorted_by_key(|row| row.from), "{rows:?}");
         };

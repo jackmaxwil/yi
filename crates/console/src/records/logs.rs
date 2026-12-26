@@ -226,7 +226,7 @@ mod tests {
 
     fn traced(entries: &[&Entry]) -> Vec<Row> {
         let (mut trace, mut rows) = (super::super::Trace::default(), Vec::new());
-        trace.read(&mut rows, entries, super::super::SLICE);
+        trace.read(&mut rows, entries);
         rows
     }
 
