@@ -255,6 +255,7 @@ pub fn editor(
         // ⌘ follows a name, as it does where the file is only read; ⌥ adds a caret.
         .multi_caret_click(MultiCaretClick::Alt)
         .on_input_press(move |win: &mut Win, press: &InputPress, tx: &mut Tx| {
+            crate::menu::shut(win);
             let at = press.glyph_offset().filter(|_| press.mods().cmd);
             at.is_some_and(|at| (hears.follow)(win, pane, at, tx))
         })
@@ -295,6 +296,7 @@ pub fn editor(
     };
     let own = key.to_owned();
     let below = move |win: &mut Win, tx: &mut Tx| {
+        crate::menu::shut(win);
         if let Some(edit) = win.edits.get_mut(&field) {
             edit.set_caret(edit.text.len());
             focus(tx, &own);

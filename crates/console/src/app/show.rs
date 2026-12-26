@@ -174,6 +174,7 @@ impl App {
                     line,
                     super::editor::Show {
                         quiet: !front,
+                        session: Some(session.clone()),
                         ..Default::default()
                     },
                 ) {
@@ -630,6 +631,31 @@ mod tests {
             (AcpShowOutcome::Tab, vec![url])
         );
         std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    /// Dies with a file the second chat's agent points at asked about through the chat in use,
+    /// whose folder holds it too.
+    #[test]
+    fn a_file_an_agent_points_at_is_its_own_chats() -> TestResult {
+        for strength in [AcpShowStrength::Front, AcpShowStrength::Tab] {
+            let (mut app, [first, _]) =
+                super::super::editor::tests::two_chats(Path::new(HERE), "")?;
+            app.focus_pane(first);
+            let mut shows = ask("src/lib.rs", strength.clone());
+            shows.session_id = "s-b".to_owned();
+            assert_ne!(app.shown(&shows).outcome, AcpShowOutcome::Refused);
+            let mut files = app
+                .state
+                .panes
+                .values()
+                .filter_map(|pane| match &pane.content {
+                    PaneContent::Editor(tabs) => tabs.files().next(),
+                    _ => None,
+                });
+            let asks = files.next().and_then(|file| file.draft.session.clone());
+            assert_eq!(asks, Some(SessionId("s-b".to_owned())), "{strength:?}");
+        }
         Ok(())
     }
 }

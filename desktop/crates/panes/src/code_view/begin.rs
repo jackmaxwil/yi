@@ -20,6 +20,7 @@ use super::bars::key_of;
 use super::edit::{self, Editor, draft_of, id_of};
 use super::pane::first;
 use super::place;
+use crate::compact;
 
 /// Incident: a key that overtook the tap it came with was typed at the file's first letter. So
 /// letters wait this long for a tap to say where they go.
@@ -59,7 +60,7 @@ fn answered(win: &Win, pane: PaneId) -> bool {
     hub.is_some_and(|hub| draft_of(&hub, pane).is_some_and(said))
 }
 
-/// A key pressed while a file is read and no field has the keyboard, as one attached to an iPad
+/// A key pressed while a file is read and nothing else has the keyboard, as one attached to an iPad
 /// sends it: a letter begins typing. A window's key hook asks it last.
 pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     let pane = win.hub.try_borrow().ok().and_then(|hub| {
@@ -68,8 +69,8 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
             None => SCENE_PANE,
             Some(_) => focused(&hub, window)?,
         };
-        // A button keeps the keyboard once it is pressed, and has no use for a letter.
-        let here = !tx.text_focused() || tx.focus_within(&key_of(pane));
+        let own = tx.focus_within(&key_of(pane)) || compact::pressed(tx);
+        let here = own || tx.focused().is_none();
         let read = here && edit::covering(&hub, pane).is_none();
         let middle = hub.panes.get::<Editor>(Some(pane))?.middle.get();
         read.then_some((pane, middle))
@@ -157,6 +158,7 @@ fn took(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) {
 
 /// A finger on the text at `at`: typing begins there, with the letters that came before it.
 pub(super) fn tapped(win: &mut Win, pane: PaneId, at: (LineNo, usize), tx: &mut Tx) {
+    menu::shut(win);
     left_behind(win, pane);
     let of = shown(win, pane);
     edit::with(win, pane, |editor| {

@@ -1,6 +1,8 @@
 //! Typing that begins in a file which is read, in the whole window: what lies over a pane there,
 //! and where else the keyboard is, no test of the pane alone can see.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use rune::TouchPhase;
@@ -12,6 +14,7 @@ use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
 use yd_core::row::Row;
 use yd_panes::code_view::edit;
+use yd_ui::grid_view::picker::BUTTON;
 use yd_ui::grid_view::view::{Act, act, narrow};
 use yd_ui::win::dispatch;
 
@@ -264,5 +267,48 @@ fn a_paste_behind_the_first_letter_goes_in_behind_it() -> Check {
     read.runtime.frame(1.0 / 60.0);
     read.waits();
     assert_eq!(read.said()?, format!("ñé\nü{was}"));
+    Ok(())
+}
+
+/// Dies with a letter meant for a list, taken out of it and put in the file that is the pane in
+/// use: the lists of a Mac keep the keyboard once a row of theirs is pressed or reached.
+#[test]
+fn a_letter_for_a_list_stays_out_of_the_file() -> Check {
+    let row = format!("files-1.row.{PATH}");
+    let tab = "changes-2.tab-0.pane-tab";
+    let chat = "shell.thread.rate-limit-uploads.sidebar-row";
+    let mut wrong = Vec::new();
+    for list in [&row, BUTTON, tab, chat] {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        read.looked_at();
+        if list == tab {
+            read.runtime
+                .update(|_, tx| tx.focus("changes-2.tab-0.pane-tab", true));
+            settle(&mut read.runtime);
+        } else {
+            read.press(list)?;
+        }
+        if *list == row {
+            let (key, mods) = (Key::Down, Mods::default());
+            read.runtime.key(KeyEvent { key, mods });
+            settle(&mut read.runtime);
+        }
+        let holds = |read: &mut Read| {
+            let held = Rc::new(RefCell::new(None));
+            let out = held.clone();
+            read.runtime
+                .update(move |_, tx| *out.borrow_mut() = tx.focused().map(str::to_owned));
+            held.take()
+        };
+        let held = holds(&mut read);
+        assert!(held.is_some(), "{list} has no keyboard");
+        read.typed("ñ");
+        read.waits();
+        if read.said()? != SAID || holds(&mut read) != held {
+            wrong.push(list.to_owned());
+        }
+    }
+    assert!(wrong.is_empty(), "the letter left {wrong:?}");
     Ok(())
 }

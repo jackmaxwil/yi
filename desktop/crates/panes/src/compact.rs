@@ -201,6 +201,16 @@ fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     narrow::change(win, |one| (one.from_all, one.trail) = (false, Vec::new()));
 }
 
+/// Whether a button of the phone's own rows, over or under the panel, has the keyboard: it keeps
+/// it once pressed, and has no use for a letter.
+pub fn pressed(tx: &Tx) -> bool {
+    let ours = |key: &str| {
+        key.strip_prefix(KEY)
+            .is_some_and(|key| key.starts_with('.'))
+    };
+    !tx.text_focused() && tx.focused().is_some_and(ours)
+}
+
 /// The dot a button or a tile carries: 5 points, in `ink`.
 fn mark(key: String, ink: Rgba) -> El {
     el().key(key).size(4.0, 4.0).radius(2.0).fill(colour(ink))
