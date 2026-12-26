@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod orb;
 pub mod pointed;
 pub mod said;
+pub mod searches;
 pub mod state;
 pub mod step;
 pub mod threads;

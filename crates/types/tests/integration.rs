@@ -14,6 +14,7 @@ mod diff;
 mod discovered_reasoning;
 mod effort;
 mod encoding;
+mod finder;
 mod graph;
 mod image;
 mod journal_chain;

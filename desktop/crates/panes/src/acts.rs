@@ -25,7 +25,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{
     agents, changes, chat, code_view, containers, daemons, debugger, design, findings, logs, lsp,
-    plugin_kit, plugins, remote, settings, starts, trace,
+    plugin_kit, plugins, remote, search, settings, starts, trace,
 };
 
 /// Brings a panel to the front as the window does: a phone fills with it, a Mac opens it beside.
@@ -48,6 +48,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || logs::pane::carry(win, tx, command, target)
         || settings::pane::carry(win, tx, command, target)
         || findings::pane::carry(win, tx, command, target)
+        || search::pane::carry(win, tx, command, show)
         || code_view::refs::carry(win, tx, command, target)
         || debugger::pane::carry(win, tx, command, target)
         || lsp::pane::carry(win, tx, command, target)
@@ -187,6 +188,7 @@ pub fn why(
 fn whole(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
     match command {
         HAND => design::pane::why(hub),
+        code_view::edit::SAVE | code_view::edit::FIND => code_view::edit::why(hub, window, command),
         findings::desc::ACCEPT_ALL => findings::pane::why_all(hub, window),
         _ => None,
     }

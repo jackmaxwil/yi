@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::edits::FileEdits;
+
 pub const DRAFT_METHOD: &str = "_yi/draft";
 /// The session update sent when a draft or the file under it moved.
 pub const DRAFT_CHANGED: &str = "_yi/draft_changed";
@@ -31,6 +33,8 @@ pub struct DraftParams {
 pub enum DraftAsk {
     /// The text to show: the draft where one is kept, else the file's.
     Open,
+    /// The same text for a passing look: the file is not watched, so no notice of it follows.
+    Peek,
     /// Replaces `cut` bytes at `at` of the text `over` with `put`; `hash` is the whole text then.
     /// `was` and `base` start a draft from a file that changed since this client opened it.
     Edit {
@@ -393,6 +397,8 @@ pub struct Buffer {
     opened: bool,
     clash: Option<Clash>,
     read_only: Option<String>,
+    /// What takes back a change this app made another way, until its text is shown here.
+    mine: Option<FileEdits>,
 }
 
 impl Buffer {
@@ -482,6 +488,15 @@ impl Buffer {
         !known
     }
 
+    /// The person changed the file another way in this app, and `undo` puts it back: the text it
+    /// left is an edit of theirs when it is shown, and it is asked for now.
+    pub fn mine(&mut self, undo: &FileEdits) {
+        if undo.hash.as_ref() != Some(&self.hash) {
+            self.mine = Some(undo.clone());
+            self.wishes.look = true;
+        }
+    }
+
     /// The next ask to send, if any; `now` is the text on screen.
     pub fn next(&mut self, now: &str) -> Option<DraftAsk> {
         if self.out.is_some() {
@@ -532,7 +547,7 @@ impl Buffer {
             DraftAsk::Keep { disk } => self.wishes.keep = Some(disk),
             DraftAsk::Edit { was, hash, .. } => self.doubt(was.is_some(), hash),
             DraftAsk::Drop { .. } => self.wishes.discard = Some(hash(sent.as_bytes())),
-            DraftAsk::Open => {}
+            DraftAsk::Open | DraftAsk::Peek => {}
         }
         self.wishes.look = true;
     }
@@ -580,7 +595,15 @@ impl Buffer {
             let disk = result.disk.clone();
             self.clash = Some(Clash { disk, text });
         }
-        let mut answered = Answered::default();
+        // Another app's words may have come with it, and then it is not all the person's.
+        let ends = |text: &str| text.replace("\r\n", "\n");
+        let mine = (self.mine).take_if(|undo| undo.hash.as_ref() == Some(&self.hash));
+        let mine = mine.and_then(|undo| undo.made_in(result.text.as_deref()?));
+        let own = mine.is_some_and(|before| ends(&before) == ends(&self.synced));
+        let mut answered = Answered {
+            own,
+            ..Answered::default()
+        };
         if self.read_only.is_some() {
             return answered;
         }

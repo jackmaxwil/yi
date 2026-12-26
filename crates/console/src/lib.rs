@@ -31,6 +31,7 @@ pub mod placed;
 mod primes;
 pub mod pty;
 pub mod render;
+pub mod search_view;
 pub mod select;
 pub mod settings;
 pub mod sidebar;

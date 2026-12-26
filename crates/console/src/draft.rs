@@ -129,6 +129,11 @@ impl Draft {
         self.hurry(at);
     }
 
+    pub(crate) fn mine(&mut self, undo: &yi_types::edits::FileEdits, at: Instant) {
+        self.buffer.mine(undo);
+        self.hurry(at);
+    }
+
     pub(crate) fn look(&mut self, at: Instant) {
         self.buffer.look();
         self.hurry(at);

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{El, Key, KeyEvent, ScrollPos, TextEdit, Tx};
-use yd_core::command::run::{PREVIEW, previewed, shown_path};
+use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
@@ -28,7 +28,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 use super::bars::key_of;
 use super::find::{self, Find, Found};
 
-pub(super) mod scenes;
+pub(crate) mod scenes;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -130,11 +130,21 @@ fn read<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
     hub.model.tables.get(FILES)?.find(&id)
 }
 
-/// Asks how the shown file stands, once: another app may hold words of the person's for it.
+/// How the file `pane` shows is asked about: the preview tab's is only looked at.
+fn look(hub: &Hub, pane: PaneId) -> DraftAct {
+    let open = hub.model.tables.get(OPEN_FILES).and_then(opened_last);
+    match hub.model.grid.thing(pane).is_none() && open.is_some_and(previewed) {
+        true => DraftAct::Peek,
+        false => DraftAct::Open,
+    }
+}
+
+/// Asks how the shown file stands, once: another app may hold words of the person's for it. A
+/// preview that is kept is asked about again.
 pub(super) fn opened(hub: &Hub, pane: PaneId, key: &str) -> Option<El> {
-    let id = id_of(hub, pane)?;
-    let named = format!("{key}.draft.{}.{}.ask", id.thread.as_str(), id.path);
-    Some(ask(named, Msg::Draft(DraftMsg::Act(id, DraftAct::Open))))
+    let (id, act) = (id_of(hub, pane)?, look(hub, pane));
+    let named = format!("{key}.draft.{}.{}.{act:?}.ask", id.thread.as_str(), id.path);
+    Some(ask(named, Msg::Draft(DraftMsg::Act(id, act))))
 }
 
 /// Tells the wire what a person did to the file `pane` shows.
@@ -249,6 +259,10 @@ pub fn start(
         let mut edit = kept.unwrap_or_else(|| fresh(&text));
         edit.focused = false;
         win.edits.insert(text_of(pane), edit);
+        // With the caret in it a preview is no passing look: what Yi writes to it must be heard.
+        if let Some(id) = on.draft {
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+        }
     }
     if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
         let mut lost = 0;
@@ -373,19 +387,21 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The code panes of this window, the one the person is in first.
 fn panes(win: &Win) -> Vec<PaneId> {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return Vec::new();
-    };
+    let hub = win.hub.try_borrow().ok();
+    hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
+}
+
+fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
-    let Some(window) = grid.window(win.window) else {
+    let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
         return vec![SCENE_PANE];
     };
-    let docked = window.layout.docked().map(|(pane, _)| pane);
+    let docked = shown.layout.docked().map(|(pane, _)| pane);
     let mut panes: Vec<_> = docked
         .filter(|pane| grid.kind(*pane) == Some(PaneKind::Code))
         .collect();
-    let front = focused(&hub, win.window);
+    let front = focused(hub, window);
     panes.sort_by_key(|pane| Some(*pane) != front);
     panes
 }
@@ -402,9 +418,20 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
         Some(pane) => find::open(win, pane, tx),
-        None => {}
+        None => return false,
     }
     true
+}
+
+/// Why Save or Find has nothing to act on in `window`.
+pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str> {
+    let pane = panes_in(hub, window).first().copied();
+    let file = pane.filter(|pane| shown_path(&hub.model, *pane).is_some());
+    let Some(pane) = file else {
+        return Some("No file is open");
+    };
+    let unsaved = draft_of(hub, pane).is_some_and(Draft::dirty);
+    (command == SAVE && !unsaved).then_some("Nothing here is unsaved")
 }
 
 /// Whether the pane's draft has words its editor does not show.
@@ -444,8 +471,9 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         // One a window, so panes on more files than are kept never push each other out in turn.
         let id = id_of(&hub, pane).filter(|_| nth == 0);
         if let Some(id) = id.filter(|id| hub.model.wire.drafts.get(id).is_none()) {
+            let act = look(&hub, pane);
             drop(hub);
-            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Open)));
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, act)));
             continue;
         }
         let Some(draft) = draft_of(&hub, pane).filter(|draft| draft.ready()) else {

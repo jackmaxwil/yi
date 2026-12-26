@@ -668,7 +668,7 @@ fn the_palette_and_the_settings_tabs_use_no_accent_blue() -> TestResult {
 }
 
 #[test]
-fn the_header_row_carries_four_buttons_that_hover_and_open_their_panes() -> TestResult {
+fn the_header_row_carries_five_buttons_that_hover_and_open_their_panes() -> TestResult {
     use yi_console::keys::Action;
     let mut terminal = Terminal::new(TestBackend::new(140, 30))?;
     let (mut app, _, _) = pair()?;
@@ -680,6 +680,7 @@ fn the_header_row_carries_four_buttons_that_hover_and_open_their_panes() -> Test
         [
             Action::OpenTerminal,
             Action::ToggleDiff,
+            Action::Search,
             Action::OpenBrowser,
             Action::OpenEditor
         ]
@@ -727,6 +728,12 @@ fn the_header_row_carries_four_buttons_that_hover_and_open_their_panes() -> Test
         .filter(|pane| matches!(pane.content, PaneContent::Browser(_)))
         .count();
     assert_eq!(browsers, 1, "the browser button opened no browser pane");
+    let search = at(Action::Search)?;
+    mouse(&mut app, MouseKind::Down, search.x, search.y);
+    let searches = (app.state.panes.values())
+        .filter(|pane| matches!(pane.content, PaneContent::Search(_)))
+        .count();
+    assert_eq!(searches, 1, "the search button opened no search pane");
     Ok(())
 }
 

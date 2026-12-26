@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::Value;
-use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftParams, DraftResult};
+use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 pub use yi_types::draft::{Clash, Splice, changed_lines};
+use yi_types::edits::FileEdits;
 use yi_types::event::AgentEvent;
 pub use yi_types::steps::{Step, Swap, carry, follow, row_after};
 
@@ -23,6 +24,8 @@ const AGAIN: Millis = Millis(2_000);
 const KEPT: usize = 16;
 /// JSON-RPC's "method not found", from a server that predates drafts.
 const UNKNOWN: i64 = -32601;
+/// JSON-RPC's "invalid params", also from a server that predates the peek.
+const INVALID: i64 = -32602;
 /// The server's code for a worker being swapped.
 const BUSY: i64 = -32000;
 
@@ -38,6 +41,8 @@ pub struct DraftId {
 pub enum DraftAct {
     /// The file shows: how it stands is asked, once.
     Open,
+    /// The same for a passing look: a server watches only so many files, and this is not one.
+    Peek,
     /// The text is now this.
     Type(String),
     Save,
@@ -83,6 +88,8 @@ pub struct Draft {
     /// The thread's own agent wrote the file under words not saved, as its edit's result said.
     pub by_yi: bool,
     buffer: Buffer,
+    /// Only looked at so far, so the server does not watch it.
+    peeks: bool,
     /// The path the server names the file by in its notices.
     named: String,
     /// When the first words not yet sent were typed.
@@ -190,6 +197,16 @@ impl Drafts {
         self.files.iter().filter(|(_, draft)| draft.owes())
     }
 
+    /// The person changed files of `thread` another way in this app, and `undo` puts them back.
+    pub(crate) fn mine(&mut self, thread: &ThreadId, undo: &[FileEdits]) {
+        for (id, draft) in &mut self.files {
+            let undo = undo.iter().filter(|_| id.thread == *thread);
+            if let Some(undo) = undo.into_iter().find(|undo| undo.path == draft.named) {
+                draft.buffer.mine(undo);
+            }
+        }
+    }
+
     fn open(&mut self, id: &DraftId) -> &mut Draft {
         self.looks = self.looks.saturating_add(1);
         while self.files.len() >= KEPT && !self.files.contains_key(id) {
@@ -226,11 +243,14 @@ impl Wire {
                 return self.send_drafts(self.seen, out);
             }
         };
+        let fresh = self.drafts.get(&id).is_none();
         let draft = self.drafts.open(&id);
         draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
         match act {
             DraftAct::Type(text) => return draft.typed(text),
+            DraftAct::Open if std::mem::take(&mut draft.peeks) => draft.buffer.look(),
             DraftAct::Open => {}
+            DraftAct::Peek => draft.peeks |= fresh,
             DraftAct::Save => draft.buffer.save(),
             DraftAct::Keep => draft.buffer.keep_mine(),
             DraftAct::Take => draft.buffer.take_theirs(&draft.text),
@@ -262,6 +282,12 @@ impl Wire {
                 continue;
             }
             if let Some(ask) = draft.buffer.next(&draft.text) {
+                let ask = match ask {
+                    DraftAsk::Open if draft.peeks => DraftAsk::Peek,
+                    ask => ask,
+                };
+                // The server watches a file from the first thing done to it.
+                draft.peeks &= ask == DraftAsk::Peek;
                 asks.push(DraftParams {
                     session_id: id.thread.as_str().to_owned(),
                     path: id.path.clone(),
@@ -295,6 +321,10 @@ impl Wire {
                 return draft.lost(again);
             }
             Err(Refusal::Lost | Refusal::Unsent) => return draft.lost(None),
+            Err(Refusal::Server { code: INVALID, .. }) if draft.peeks => {
+                draft.peeks = false;
+                return draft.lost(Some(at));
+            }
             Err(Refusal::Server { code: UNKNOWN, .. }) => Err(format!(
                 "Yi on {host} is older than this app: update it there to edit files"
             )),

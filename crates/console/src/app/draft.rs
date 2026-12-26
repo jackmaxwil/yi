@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
+use yi_types::edits::FileEdits;
 
 use super::{App, Outbound, RequestKind};
 use crate::keys::Action;
@@ -52,7 +53,7 @@ impl App {
     }
 
     /// The folder the host reads a session's files under: its lane where one is known.
-    fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
+    pub(super) fn folder_of(&self, id: &SessionId) -> Option<PathBuf> {
         let lane = self.state.chat(id).map(|chat| chat.app.cwd().to_owned());
         let root = || self.state.sessions.get(id).map(|row| row.root.clone());
         let folder = lane.filter(|cwd| !cwd.is_empty()).or_else(root)?;
@@ -61,7 +62,7 @@ impl App {
 
     /// The session a file's asks go to: the pane's own, else one on screen, else any whose folder
     /// holds the file.
-    fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
+    pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
@@ -140,6 +141,7 @@ impl App {
     }
 
     pub(super) fn lose_drafts(&mut self) {
+        self.searches().for_each(|pane| pane.finder.lost());
         let now = Instant::now();
         self.editors().for_each(|editor| editor.draft.lost(now));
     }
@@ -202,6 +204,18 @@ impl App {
             .filter(|editor| editor.draft.session.as_ref() == Some(session))
             .filter(|editor| editor.draft.place.as_ref() == place)
             .for_each(|editor| editor.draft.told(notice, now));
+    }
+
+    /// The person changed files another way here: in one that is open it is an edit of theirs.
+    pub(super) fn drafts_mine(&mut self, session: &SessionId, undo: &[FileEdits]) {
+        let now = Instant::now();
+        for editor in self.editors() {
+            let ours = editor.draft.session.as_ref() == Some(session);
+            let named = |file: &&FileEdits| editor.draft.place.as_ref() == Some(&file.path);
+            if let Some(file) = undo.iter().filter(|_| ours).find(named) {
+                editor.draft.mine(file, now);
+            }
+        }
     }
 
     /// The session's agent wrote `path`: a clash over it is the agent's, and it is read now.

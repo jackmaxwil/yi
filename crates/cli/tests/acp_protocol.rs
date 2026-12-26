@@ -3830,7 +3830,7 @@ fn a_malformed_method_request_is_refused_as_it_was_recorded() -> TestResult {
             refused = refused.saturating_add(1);
         }
     }
-    assert_eq!(refused, 23, "every recorded refusal");
+    assert_eq!(refused, 24, "every recorded refusal");
     client.finish()
 }
 
