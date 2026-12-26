@@ -575,7 +575,7 @@ fn on(hub: &mut Hub, kind: PaneKind) -> Option<PaneId> {
     let book = book.map(|pane| pane.id);
     if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
         let mut grip = grips.of(MAIN);
-        grip.focus = book;
+        book.into_iter().for_each(|book| grip.go(book));
         grips.set(MAIN, grip);
     }
     narrow::set(hub, MAIN, true);

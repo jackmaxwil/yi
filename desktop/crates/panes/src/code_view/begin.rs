@@ -10,9 +10,8 @@ use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg};
 use yd_ui::chrome::tabs;
 use yd_ui::code::doc::LineNo;
-use yd_ui::grid_view::view::focused;
+use yd_ui::grid_view::view;
 use yd_ui::menu;
-use yd_ui::overlay::boxes::LAYER_BOXES;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::touch;
 use yd_ui::win::{Win, dispatch};
@@ -61,22 +60,39 @@ fn answered(win: &Win, pane: PaneId) -> bool {
     hub.is_some_and(|hub| draft_of(&hub, pane).is_some_and(said))
 }
 
+/// The pane a letter with no field to go to is for: where the person's last press or step was. The
+/// keyboard gone elsewhere is such a step too, so a window's `poll` asks each frame.
+pub(super) fn went(win: &mut Win, tx: &Tx) -> Option<PaneId> {
+    // A button of the phone's own rows is over or under the panel, and in no other.
+    let holds = tx.focused().filter(|_| !compact::pressed(tx));
+    let here = holds.and_then(|holds| {
+        let hub = win.hub.try_borrow().ok()?;
+        let has = |pane: &PaneId| {
+            let key = key_of(*pane);
+            // The tab of the file on show, not one that only waits beside it.
+            let tab = pane::front_tab(&hub, *pane).map(|tab| tabs::key_in(&key, tab));
+            tx.focus_within(&key) || tab.is_some_and(|tab| tab == holds)
+        };
+        edit::panes(win).into_iter().find(has)
+    });
+    // An open menu is of what it was opened from.
+    if view::moved(win, holds) && holds.is_some() && !menu::open(win) {
+        view::goes(win, here);
+    }
+    let panes = edit::panes(win);
+    match holds {
+        Some(_) => here,
+        None if panes == [SCENE_PANE] => Some(SCENE_PANE),
+        None => view::went(win).filter(|pane| panes.contains(pane)),
+    }
+}
+
 /// A key pressed while a file is read and nothing else has the keyboard, as one attached to an iPad
 /// sends it: a letter begins typing. A window's key hook asks it last.
 pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let pane = win.hub.try_borrow().ok().and_then(|hub| {
-        let window = win.window;
-        let pane = match hub.model.grid.window(window) {
-            None => SCENE_PANE,
-            Some(_) => focused(&hub, window)?,
-        };
-        let here = tx.focused().is_none_or(|holds| {
-            let key = key_of(pane);
-            // The tab of the file on show, not one that only waits beside it.
-            let tab = || pane::front_tab(&hub, pane).map(|tab| tabs::key_in(&key, tab));
-            tx.focus_within(&key) || compact::pressed(tx) || tab().is_some_and(|tab| tab == holds)
-        });
-        let read = here && edit::covering(&hub, pane).is_none();
+    let pane = went(win, tx).and_then(|pane| {
+        let hub = win.hub.try_borrow().ok()?;
+        let read = edit::covering(&hub, pane).is_none();
         let middle = hub.panes.get::<Editor>(Some(pane))?.middle.get();
         read.then_some((pane, middle))
     });
@@ -96,14 +112,10 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     if menu::open(win) {
         return true;
     }
-    // Whatever stands over the text is what the person looks at. Invariant: a window's boxes lie
-    // over all of it and take no input, so they are looked through.
+    // Whatever stands over the text is what the person looks at.
     let event = event.clone();
     let free = move |win: &mut Win, over: Vec<Picked>, tx: &mut Tx| {
-        let text = format!("{}.code", key_of(pane));
-        let within = |over: &Picked, key: &str| over.path().split('/').any(|part| part == key);
-        let mut over = over.iter().filter(|over| !within(over, LAYER_BOXES));
-        if over.next().is_some_and(|over| within(over, &text)) {
+        if view::on_top(&over, &format!("{}.code", key_of(pane))) {
             tx.blur();
             took(win, pane, &event, tx);
         }
@@ -116,9 +128,8 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// behind them. It is a window's paste hook.
 pub fn pasted(win: &mut Win, words: &str, tx: &mut Tx) {
     yd_ui::term::view::paste(win, words, tx);
-    let pane = edit::panes(win).first().copied();
     let waits = |pane: &PaneId| edit::with(win, *pane, |editor| editor.owed.waits()) == Some(true);
-    if let Some(pane) = pane.filter(waits) {
+    if let Some(pane) = edit::panes(win).into_iter().find(waits) {
         let (key, mods) = (Key::Text(words.to_owned()), Mods::default());
         took(win, pane, &KeyEvent { key, mods }, tx);
     }

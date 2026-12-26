@@ -39,9 +39,8 @@ fn bring(win: &mut Win, tx: &mut Tx, entry: Listed) {
         Standing::Behind => dispatch(win, Msg::Grid(GridMsg::Front(entry.pane))),
         Standing::Out => act(win, tx, Act::PopOut(entry.pane)),
     }
-    grip(win, |grip| {
-        (grip.focus, grip.picking) = (Some(entry.pane), false);
-    });
+    view::go(win, tx, entry.pane);
+    grip(win, |grip| grip.picking = false);
 }
 
 /// The tab in front on the pane's own bar, when that says more than its name: the file a

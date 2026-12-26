@@ -55,7 +55,8 @@ at the end of the file. While a file's menu or a phone's list of chats is open, 
 until it is closed; a tap on the file closes it and types. On the Mac and a wide iPad a list that
 has the keyboard keeps a letter for itself: a press on a file's row in Files leaves the keyboard in
 the list, so the arrows go on there, until the text or its tab is pressed.
-While a sent message is written again, letters go to its box, and never into a file beside it.
+A letter goes into a file only when the file is what was pressed or stepped to last: a press on
+anything else, or the keyboard going anywhere else, ends that until the file is pressed again.
 
 The terminal's menu of a file calls the rows it shares with the apps by the same words: Find,
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach to chat

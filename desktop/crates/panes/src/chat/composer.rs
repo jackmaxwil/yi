@@ -25,7 +25,6 @@ use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
 use yd_core::wire::frame::Refusal;
 use yd_ui::a11y;
-use yd_ui::grid_view::view::{self as grid, Act};
 use yd_ui::kit::button::hides_keyboard;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::icons::glyph;
@@ -417,8 +416,6 @@ fn choose(tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>) {
 /// Puts `words` in the pane's composer with the caret after them, and the keyboard there.
 pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, words: &str) {
     put(win, pane, words.to_owned());
-    // The person is in this pane now: what they type is not for a file beside it.
-    grid::act(win, tx, Act::Focus(pane));
     let key = format!(
         "{}-{}.composer.input",
         yd_core::pane::PaneKind::Chat.slug(),

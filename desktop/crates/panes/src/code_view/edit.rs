@@ -31,7 +31,7 @@ use yd_ui::theme::scale::{code_line, touch};
 use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
-use super::begin::{Owed, after, owed};
+use super::begin::{self, Owed, after, owed};
 use super::find::{self, Find, Found};
 use super::help;
 use super::past;
@@ -529,6 +529,7 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
+    begin::went(win, tx);
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
         with(win, pane, |_| ());

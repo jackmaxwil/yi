@@ -53,7 +53,7 @@ pub const SCENES: &[Scene] = &[Scene {
 
 pub const KEY: &str = "window.context-menu";
 const HEAD: &str = "window.context-menu-head";
-const SCRIM: &str = "window.context-menu-scrim";
+pub const SCRIM: &str = "window.context-menu-scrim";
 const WIDTH: f32 = 244.0;
 /// How far from the window's right edge the menu's corner may open (record 4.10).
 const REACH: f32 = 252.0;

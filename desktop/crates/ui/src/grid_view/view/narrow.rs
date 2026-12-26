@@ -194,7 +194,7 @@ pub fn keep(win: &mut Win) -> bool {
 pub fn opened(win: &mut Win) {
     let narrow = win.hub.try_borrow().ok();
     if narrow.is_some_and(|hub| of(&hub, win.window).is_some()) {
-        super::grip(win, |grip| grip.focus = None);
+        super::grip(win, |grip| (grip.focus, grip.went) = (None, None));
         change(win, |one| {
             one.screen = Screen::Pane;
             one.trail.clear();

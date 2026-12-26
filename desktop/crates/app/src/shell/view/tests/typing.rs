@@ -399,3 +399,111 @@ fn a_message_written_again_keeps_its_letters_from_the_file_beside_it() -> Check 
     assert_eq!(read.said()?, SAID, "its box has no keyboard");
     Ok(())
 }
+
+/// Dies with a letter in a file the person has left, for a place that took the keyboard or one that
+/// did not, in another pane or in none. A step to the file brings the typing back.
+#[test]
+fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
+    let mut wrong = Vec::new();
+    for left in [
+        "chat-8.composer.input",
+        "chat-8.message.5.meta",
+        "chat-8.agents.unrecorded.headline",
+        "shell.title",
+        "shell.thread.rate-limit-uploads.sidebar-row",
+        "⌘K",
+        "the menu",
+    ] {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        read.looked_at();
+        if left == "⌘K" {
+            for (key, cmd) in [(Key::Text("k".to_owned()), true), (Key::Escape, false)] {
+                let mods = Mods {
+                    cmd,
+                    ..Mods::default()
+                };
+                read.runtime.key(KeyEvent { key, mods });
+                settle(&mut read.runtime);
+            }
+        } else if left == "the menu" {
+            // Closed by a press on the chat beside it.
+            let (sign, chat) = (read.part("menu"), "chat-8.message.5.meta");
+            read.press(&sign)?;
+            read.press(chat)?;
+        } else {
+            read.press(left)?;
+        }
+        read.runtime.update(|_, tx| tx.blur());
+        settle(&mut read.runtime);
+        read.typed("ñ");
+        read.waits();
+        if read.said()? != SAID {
+            wrong.push(left);
+        }
+        read.looked_at();
+        read.typed("ö");
+        read.waits();
+        assert!(read.said()?.contains('ö'), "back from {left}");
+    }
+    assert!(wrong.is_empty(), "left for {wrong:?}");
+    Ok(())
+}
+
+/// Dies with a letter lost after a press on a file's path, on a row of its menu or beside that menu,
+/// while the chat's box had the keyboard until then.
+#[test]
+fn a_press_on_the_file_brings_its_typing_back_from_the_chat() -> Check {
+    for ended in ["", "window.context-menu.row.file.copy-path", "its path"] {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        read.press("chat-8.composer.input")?;
+        let (path, sign) = (read.part("path"), read.part("menu"));
+        read.press(&path)?;
+        if !ended.is_empty() {
+            read.press(&sign)?;
+            read.press(if ended == "its path" { &path } else { ended })?;
+        }
+        read.runtime.update(|_, tx| tx.blur());
+        settle(&mut read.runtime);
+        read.typed("ñ");
+        read.waits();
+        assert!(read.said()?.contains('ñ'), "its menu ended by: {ended:?}");
+    }
+    Ok(())
+}
+
+/// Dies with the first letter lost after a file is opened from a phone's own list of files: a tap
+/// gives the list's row the keyboard in the frame that opens the file.
+#[test]
+fn a_file_opened_from_a_phones_list_takes_the_first_letter() -> Check {
+    let mut read = Read::phone()?;
+    read.runtime.update(|win, _| {
+        let mut scenes = yd_panes::registry::scenes();
+        let files = scenes.find(|scene| scene.name == "files/mockup");
+        if let (Some(files), Ok(mut hub)) = (files, win.hub.try_borrow_mut()) {
+            (files.setup)(&mut hub);
+        }
+    });
+    settle(&mut read.runtime);
+    for key in [
+        "narrow.bar.all",
+        "narrow.all.files",
+        "files-1.row.src/middleware/auth.rs",
+    ] {
+        read.press(key)?;
+    }
+    read.id = edit::id_of(&*read.runtime.state.hub.try_borrow()?, read.pane).ok_or("no file")?;
+    read.runtime.update(|win, _| {
+        let path = "src/middleware/auth.rs";
+        let text = Row::new(format!("file:{path}")).text("path", path);
+        let text = FeedEvent::Upsert(text.text("text", SAID));
+        dispatch(win, Msg::Feed(FILES, text));
+    });
+    assert!(read.id.path.ends_with("auth.rs"), "{:?}", read.id);
+    read.answered()?;
+    read.typed("ñ");
+    read.waits();
+    assert_eq!(read.said()?, format!("ñ{SAID}"));
+    Ok(())
+}
