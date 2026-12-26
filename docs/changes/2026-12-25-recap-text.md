@@ -1,4 +1,5 @@
 ---
+version: 0.1606.0
 issue: Closes #3228
 shares: #3199 four files, different functions: this branch adds one module line in crates/types/src/lib.rs, edits the recap drive test, and the recap reply in the desktop reducer, so git merges them unaided
 shares: #3141 three files, different functions: this branch adds the recap reply builder in crates/acp/src/method.rs, one module line in crates/types/src/lib.rs, and edits the recap drive test, so git merges them unaided
