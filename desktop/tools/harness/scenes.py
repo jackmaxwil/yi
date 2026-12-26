@@ -32,6 +32,7 @@ SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # The owner's iPhone 17 Pro, where the composer's row ran out of room.
 SIZES |= {"shell/narrow-composer": "402x874"}
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
+SIZES |= {"shell/ipad-list-setting": "1024x768", "shell/ipad-update": "1366x1024"}
 
 
 def run(cmd):

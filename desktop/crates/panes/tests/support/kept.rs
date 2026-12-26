@@ -1,0 +1,270 @@
+//! What a person typed or pressed in Settings and over a question is kept, asked about once, and
+//! never written over what another client saved. Driven in either real app.
+
+use std::error::Error;
+
+use rune::{Key, Runtime};
+use serde_json::{Value, json};
+use yd_core::ids::{PaneId, SettingKey};
+use yd_core::pane::PaneKind;
+use yd_panes::settings::pane::act;
+use yd_ui::win::Win;
+
+use super::does::{App, Sent, ending, playing, says, settle, tap};
+use super::gaps::{
+    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, press, rows_with, say, settings,
+    told, write,
+};
+
+type Fault = Box<dyn Error>;
+type Check = Result<(), Fault>;
+
+pub const ORDER: &str = ".control.routing.order";
+
+/// Settings with the row `id` in front, holding `value`, and its list open.
+pub fn open(app: &App, id: &str, value: &Value) -> Result<(Runtime<Win>, Sent), Fault> {
+    let (mut runtime, sent) = playing(app, LISTS, SETTINGS)?;
+    let rows = rows_with(&[(id, value.clone())])?;
+    told(&mut runtime, "_yi/settings", &rows)?;
+    // The table of apps is one of many rows that say "open".
+    settings(
+        app,
+        &mut runtime,
+        if id == "open" { "markdown" } else { id },
+    )?;
+    while let Ok(read) = asked(&sent, "_yi/settings") {
+        answer(&mut runtime, &read, "result", &rows)?;
+    }
+    tap(&mut runtime, &format!(".control.{id}"))?;
+    let read = asked(&sent, "_yi/settings")?;
+    answer(&mut runtime, &read, "result", &rows)?;
+    tap(&mut runtime, &format!(".control.{id}.add"))?;
+    Ok((runtime, sent))
+}
+
+fn typed(runtime: &Runtime<Win>, id: &str) -> Result<String, Fault> {
+    let field = ending(runtime, &format!(".control.{id}.add"))?;
+    Ok(field.text.unwrap_or_default())
+}
+
+pub fn pane(runtime: &Runtime<Win>) -> Result<PaneId, Fault> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let mut panes = hub.model.grid.panes.iter();
+    let pane = panes.find(|pane| pane.kind == PaneKind::Settings);
+    Ok(pane.ok_or("no Settings")?.id)
+}
+
+/// Dies with words typed for a list thrown away by Escape, by the row's own press or by Done, or
+/// with a phone's keyboard putting a capital or a curly quote in a pattern.
+pub fn words_typed_for_a_list_stay(app: &App) -> Check {
+    let (mut runtime, sent) = open(app, "routing.order", &json!(["Größe AG"]))?;
+    assert_eq!(
+        runtime.core().focused_editable_autocorrect(),
+        Some(false),
+        "a provider's name is no word to correct"
+    );
+    write(&mut runtime, "deepInfra");
+    press(&mut runtime, Key::Escape);
+    assert!(typed(&runtime, "routing.order").is_err(), "it shuts");
+    tap(&mut runtime, ORDER)?;
+    assert_eq!(typed(&runtime, "routing.order")?, "deepInfra");
+    tap(&mut runtime, ORDER)?;
+    assert!(typed(&runtime, "routing.order").is_err(), "it shuts");
+    tap(&mut runtime, ORDER)?;
+    assert_eq!(typed(&runtime, "routing.order")?, "deepInfra");
+    assert!(asked(&sent, "_yi/set_default").is_err(), "nothing was sent");
+    tap(&mut runtime, &format!("{ORDER}.done"))?;
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["value"], json!(["Größe AG", "deepInfra"]));
+    assert!(typed(&runtime, "routing.order").is_err(), "Done shuts it");
+    let both = rows_with(&[("routing.order", json!(["Größe AG", "deepInfra"]))])?;
+    answer(&mut runtime, &set, "result", &both)?;
+    tap(&mut runtime, ORDER)?;
+    let left = typed(&runtime, "routing.order")?;
+    assert!(!left.contains("deepInfra"), "saved words are done with");
+    tap(&mut runtime, &format!("{ORDER}.add"))?;
+    write(&mut runtime, "deepInfra");
+    tap(&mut runtime, &format!("{ORDER}.done"))?;
+    assert!(asked(&sent, "_yi/set_default").is_err(), "it is there");
+    assert!(says(&runtime, "“deepInfra” is in the list already"));
+    typed(&runtime, "routing.order")?;
+    Ok(())
+}
+
+/// Dies with a list written over one another client saved: Yi refuses it by name, the app shows
+/// what Yi holds now, says so, and gives the words back.
+pub fn a_list_changed_elsewhere_is_not_written_over(app: &App) -> Check {
+    let (mut runtime, sent) = open(app, "routing.order", &json!(["rm", "Größe AG"]))?;
+    write(&mut runtime, "DeepInfra");
+    press(&mut runtime, Key::Enter);
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["was"], json!(["rm", "Größe AG"]));
+    let why = "routing.order was changed elsewhere, so this change was not saved";
+    let why = json!({"code": -32602, "message": why});
+    let then = super::gaps::answered(&mut runtime, &set, "error", &why)?;
+    let read: Value = serde_json::from_str(&then).map_err(|_| "it was not read again")?;
+    assert_eq!(read["method"], "_yi/settings");
+    let now = rows_with(&[("routing.order", json!(["Größe AG"]))])?;
+    answer(&mut runtime, &read, "result", &now)?;
+    assert!(says(&runtime, "was changed elsewhere"));
+    assert_eq!(typed(&runtime, "routing.order")?, "DeepInfra");
+    assert!(!says(&runtime, " rm "), "the list as Yi holds it now");
+    press(&mut runtime, Key::Enter);
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["was"], json!(["Größe AG"]));
+    assert_eq!(set["params"]["value"], json!(["Größe AG", "DeepInfra"]));
+    Ok(())
+}
+
+/// Dies with a table saved over one that changed while it was typed in, without a word.
+pub fn a_table_changed_elsewhere_is_asked_about(app: &App) -> Check {
+    let was = json!([{"name": "Lesen", "command": ["open", "{path}"]}]);
+    let (mut runtime, sent) = open(app, "open", &was)?;
+    let other = json!([{"name": "Größe", "command": ["wc", "{path}"]}]);
+    told(
+        &mut runtime,
+        "_yi/settings",
+        &rows_with(&[("open", other.clone())])?,
+    )?;
+    tap(&mut runtime, ".control.open.go")?;
+    assert!(says(&runtime, "changed elsewhere since you opened it"));
+    assert!(asked(&sent, "_yi/set_default").is_err(), "not on one press");
+    tap(&mut runtime, ".control.open.go")?;
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["value"], was);
+    assert_eq!(set["params"]["was"], other);
+    Ok(())
+}
+
+/// Dies with an entry taken out or moved by where it stood once the list has moved on, or with a
+/// list whose order means nothing offering one.
+pub fn an_entry_goes_only_as_it_was_drawn(app: &App) -> Check {
+    let held = json!(["bash rm *", "bash ls"]);
+    let (mut runtime, sent) = open(app, "permissions.allow", &held)?;
+    ending(&runtime, ".control.permissions.allow.remove.1")?;
+    assert!(ending(&runtime, ".control.permissions.allow.raise.1").is_err());
+    let (pane, key) = (pane(&runtime)?, SettingKey::new("permissions.allow"));
+    let stale = (0, "bash b*".to_owned());
+    let moved = (1, "bash b*".to_owned());
+    runtime.update(move |win, _| {
+        act::remove(win, pane, &key, &stale);
+        act::raise(win, pane, &key, &moved);
+    });
+    settle(&mut runtime);
+    let set = asked(&sent, "_yi/set_default");
+    assert!(set.is_err(), "another entry stands there now: {set:?}");
+    let (runtime, _) = open(app, "routing.order", &held)?;
+    ending(&runtime, &format!("{ORDER}.raise.1"))?;
+    Ok(())
+}
+
+/// Dies with the line that says where a login goes on still there on the next page, or a press
+/// that waits for its second still armed after one left.
+pub fn what_a_page_asked_goes_with_it(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    let leave = |runtime: &mut Runtime<Win>, back: &str| -> Check {
+        match app.touch {
+            true => {
+                tap(runtime, "narrow.back")?;
+                tap(runtime, &format!(".way.{back}"))
+            }
+            false => {
+                let other = if back == "4" { "3" } else { "4" };
+                tap(runtime, &format!(".tab-{other}.pane-tab"))?;
+                tap(runtime, &format!(".tab-{back}.pane-tab"))
+            }
+        }
+    };
+    say(&mut runtime, "/mcp")?;
+    follow(&mut runtime)?;
+    let read = asked(&sent, "_yi/ext_list")?;
+    let row = json!({"kind": "mcp", "id": "docs", "state": "unauthorized", "applies": "live",
+        "actions": ["login", "probe", "remove"], "summary": "Größe", "source": "file"});
+    answer(&mut runtime, &read, "result", &json!({ "rows": [row] }))?;
+    assert!(says(&runtime, "Check") && !says(&runtime, "Probe"));
+    tap(&mut runtime, ".docs.Remove")?;
+    assert!(says(&runtime, "Confirm"));
+    leave(&mut runtime, "4")?;
+    assert!(!says(&runtime, "Confirm"), "still armed on another visit");
+    tap(&mut runtime, ".docs.Login")?;
+    tap(&mut runtime, ".docs.Login")?;
+    let act = asked(&sent, "_yi/ext_act")?;
+    let why = json!({"code": -32602, "message": "docs: no such server"});
+    answer(&mut runtime, &act, "error", &why)?;
+    assert!(says(&runtime, "docs: no such server"));
+    leave(&mut runtime, "4")?;
+    assert!(!says(&runtime, "docs: no such server"), "said on the next");
+    Ok(())
+}
+
+/// Dies with "Reset these" putting every default back on one press.
+pub fn many_settings_are_reset_on_the_second_press(app: &App) -> Check {
+    let (mut runtime, sent) = open(app, "routing.order", &json!(["Größe AG"]))?;
+    tap(&mut runtime, ORDER)?;
+    let button = |runtime: &Runtime<Win>| -> Result<String, Fault> {
+        let all = heights(runtime, ".reset").into_iter();
+        let mut all = all.filter(|(key, _)| key.ends_with(".reset"));
+        Ok(all.next().ok_or("no reset")?.0)
+    };
+    let reset = button(&runtime)?;
+    tap(&mut runtime, &reset)?;
+    assert!(asked(&sent, "_yi/set_default").is_err(), "not on one press");
+    assert!(says(&runtime, "Reset 1?"));
+    tap(&mut runtime, &reset)?;
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["id"], "routing.order");
+    assert_eq!(set["params"]["value"], Value::Null);
+    Ok(())
+}
+
+/// Up to the prompt that answered two questions, those on screen.
+fn asking(app: &App) -> Result<(Runtime<Win>, Sent), Fault> {
+    let prompts = ASK.lines().enumerate();
+    let mut prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let (until, _) = prompts.nth(1).ok_or("no second prompt")?;
+    playing(app, ASK, until)
+}
+
+/// Dies with a mistaken answer that cannot be gone back to while the next question waits.
+pub fn an_earlier_question_is_opened_again(app: &App) -> Check {
+    let (mut runtime, sent) = asking(app)?;
+    assert!(
+        ending(&runtime, ".question.back").is_err(),
+        "it is the first"
+    );
+    say(&mut runtime, "Weg damit")?;
+    assert!(says(&runtime, "How stale may a read be?"));
+    tap(&mut runtime, ".question.back")?;
+    assert!(says(&runtime, "Keep the reader's cache, or drop it?"));
+    assert!(says(&runtime, "You answered: Weg damit"));
+    say(&mut runtime, "Behalten")?;
+    tap(&mut runtime, ".question.back")?;
+    tap(&mut runtime, ".question.keep")?;
+    say(&mut runtime, "1 s")?;
+    let prompt = asked(&sent, "session/prompt")?["params"]["prompt"].to_string();
+    assert!(prompt.contains("or drop it? → Behalten\\n"), "{prompt}");
+    Ok(())
+}
+
+/// Dies with an answer typed here gone without a word when another device answers first.
+pub fn an_answer_given_elsewhere_keeps_the_words_typed_here(app: &App) -> Check {
+    let (mut runtime, sent) = asking(app)?;
+    say(&mut runtime, "Größe behalten")?;
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "halb");
+    // The recording's own next lines: the prompt another client sent, and its turn.
+    let prompts = ASK.lines().enumerate();
+    let mut prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let (from, _) = prompts.nth(1).ok_or("no second prompt")?;
+    let heard = ASK.lines().skip(from).filter(|line| line.contains("recv"));
+    let heard: Vec<&str> = heard.collect();
+    super::gaps::plays(&mut runtime, &heard.join("\n"))?;
+    assert!(says(&runtime, "perhaps from another device"));
+    assert!(says(&runtime, "Größe behalten"));
+    tap(&mut runtime, ".question.missed.keep")?;
+    assert!(!says(&runtime, "perhaps from another device"));
+    let held = ending(&runtime, ".composer.input")?.text;
+    assert_eq!(held.as_deref(), Some("halb\nGröße behalten"));
+    assert!(asked(&sent, "session/prompt").is_err(), "nothing was sent");
+    Ok(())
+}

@@ -11,8 +11,9 @@ use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::theme::scale::{RADIUS_CARD, SEMIBOLD, SOFT};
 use yd_ui::win::Win;
 
+use crate::chat::composer;
 use crate::chat::messages::line;
-use crate::chat::pane::chat_mut;
+use crate::chat::pane::{Chat, chat_mut};
 
 /// The terminal's words for a skip, so the model reads the same thing from either.
 const SKIPPED: &str = "Skip: go with your recommendation and say which.";
@@ -87,11 +88,75 @@ fn answer(win: &mut Win, pane: PaneId, asked: &[Asked], answer: String) {
                 .collect(),
         };
         reply = Some(lines.join("\n"));
-        chat.answers.clear();
+        (chat.answers, chat.earlier) = (Vec::new(), Vec::new());
     });
     if let Some(reply) = reply {
-        crate::chat::composer::reply(win, pane, &reply);
+        composer::reply(win, pane, &reply);
     }
+}
+
+/// Opens the question before the one on the card, its answer kept to be read there.
+fn back(win: &mut Win, pane: PaneId) {
+    chat_mut(win, pane, |chat| {
+        if let Some(last) = chat.answers.pop() {
+            chat.earlier.retain(|(call, _)| *call != last.0);
+            chat.earlier.push(last);
+        }
+    });
+}
+
+/// The answers given here to questions the chat went on without, as when another device answered
+/// them: a later message is in the thread, and these went nowhere.
+fn unsent<'a>(thread: &Thread, chat: &'a Chat) -> Option<Vec<&'a str>> {
+    let transcript = &thread.transcript;
+    let first = &chat.answers.first()?.0;
+    let last = transcript.turns().last().copied()?;
+    let mut newest = transcript.messages.iter().skip(last.first).take(last.len);
+    let open = newest.any(|message| message.calls().any(|call| call == first.as_str()));
+    let gone = transcript.tools.contains_key(first) && !open;
+    gone.then(|| chat.answers.iter().map(|(_, said)| said.as_str()).collect())
+}
+
+/// Says that the chat went on without the answers given here, with this device's own answers to keep.
+fn missed(tokens: &Tokens, key_root: &str, pane: PaneId, said: &[&str]) -> El {
+    let (key, words) = (format!("{key_root}.question.missed"), said.join("\n"));
+    let shut = |win: &mut Win, pane| {
+        chat_mut(win, pane, |chat| {
+            (chat.answers, chat.earlier) = (Vec::new(), Vec::new());
+        });
+    };
+    let told = format!(
+        "Another message, perhaps from another device, went in before you finished, so these answers were not sent: {}",
+        said.join(" · ")
+    );
+    let keep = wrapping(tokens, Button::Plain, "Put them in the box", None)
+        .key(format!("{key}.keep"))
+        .on_press(move |win: &mut Win| {
+            let draft = composer::edit(win, pane).text.clone();
+            let sep = if draft.is_empty() { "" } else { "\n" };
+            composer::put(win, pane, [draft.as_str(), sep, words.as_str()].concat());
+            shut(win, pane);
+        });
+    let drop = wrapping(tokens, Button::Ghost, "Dismiss", None)
+        .key(format!("{key}.drop"))
+        .on_press(move |win: &mut Win| shut(win, pane));
+    let told = text(told).font(BODY).color(colour(tokens.fg)).wrap();
+    frame(tokens, key)
+        .child(told)
+        .child(row().w_full().gap(8.0).child(keep).child(drop))
+}
+
+fn frame(tokens: &Tokens, key: String) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .gap(6.0)
+        .pl(11.0)
+        .pr(7.0)
+        .py(7.0)
+        .radius(RADIUS_CARD.of(tokens))
+        .fill(colour(SOFT.of(tokens)))
+        .border_sides([0.0, 0.0, 0.0, 3.0], colour(tokens.need))
 }
 
 /// Takes the words sent from the box as the answer to the question on the card, while several wait;
@@ -130,14 +195,21 @@ fn key(win: &mut Win, pane: PaneId, asked: &[Asked], open: &Asked, event: &KeyEv
     true
 }
 
-/// The card for the first question not yet answered; none while nothing waits.
+/// The card for the first question not yet answered, or for the answers another device made
+/// useless; none while nothing waits.
 pub fn card(
     tokens: &Tokens,
     key_root: &str,
     pane: PaneId,
-    asked: Vec<Asked>,
-    answered: &[(CallId, String)],
+    thread: &Thread,
+    chat: Option<&Chat>,
 ) -> Option<El> {
+    if let Some(said) = chat.and_then(|chat| unsent(thread, chat)) {
+        return Some(missed(tokens, key_root, pane, &said));
+    }
+    let asked = waiting(thread);
+    let answered = chat.map_or(&[][..], |chat| &chat.answers);
+    let earlier = chat.map_or(&[][..], |chat| &chat.earlier);
     let at = asked
         .iter()
         .position(|a| !answered.iter().any(|(call, _)| *call == a.call))?;
@@ -182,23 +254,34 @@ pub fn card(
             .key(format!("{card}.skip"))
             .on_press(move |win: &mut Win| answer(win, pane, &all, SKIPPED.to_owned()))
     };
-    let foot = row().w_full().gap(8.0).center_y().child(skip).child(
+    let before = (at > 0).then(|| {
+        wrapping(tokens, Button::Ghost, "‹ Back", None)
+            .key(format!("{card}.back"))
+            .label("Back to the question before")
+            .on_press(move |win: &mut Win| back(win, pane))
+    });
+    let was = earlier.iter().find(|(call, _)| *call == open.call);
+    let was = was.map(|(_, said)| {
+        let (all, again) = (asked.clone(), said.clone());
+        let words = text(format!("You answered: {said}"))
+            .key(format!("{card}.was"))
+            .font(META)
+            .color(colour(tokens.fg));
+        let keep = wrapping(tokens, Button::Plain, "Keep it", None)
+            .key(format!("{card}.keep"))
+            .on_press(move |win: &mut Win| answer(win, pane, &all, again.clone()));
+        let words = words.wrap().grow(1.0).min_w(0.0);
+        row().w_full().gap(8.0).center_y().child(words).child(keep)
+    });
+    let foot = row().w_full().gap(8.0).center_y();
+    let foot = foot.children(before).child(skip).child(
         text("or type your own answer below")
             .font(META)
             .color(colour(tokens.faint)),
     );
     let keyed = (asked, open.clone());
     Some(
-        col()
-            .key(card.clone())
-            .w_full()
-            .gap(6.0)
-            .pl(11.0)
-            .pr(7.0)
-            .py(7.0)
-            .radius(RADIUS_CARD.of(tokens))
-            .fill(colour(SOFT.of(tokens)))
-            .border_sides([0.0, 0.0, 0.0, 3.0], colour(tokens.need))
+        frame(tokens, card.clone())
             .focusable(true)
             .on_key(move |win: &mut Win, event: &KeyEvent, _: &mut rune::Tx| {
                 key(win, pane, &keyed.0, &keyed.1, event)
@@ -211,6 +294,7 @@ pub fn card(
                     .color(colour(tokens.fg))
                     .wrap(),
             )
+            .children(was)
             .children(options)
             .child(foot),
     )

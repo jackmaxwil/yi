@@ -1,7 +1,9 @@
 //! A list setting opened under its row: each entry with what takes it away, and a field to add
 //! one. A table is typed whole, as its JSON.
 
-use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{
+    Autocapitalize, Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, row, text, text_input,
+};
 use yd_core::ids::{PaneId, SettingKey};
 use yd_core::settings::schema::{Control, Setting};
 use yd_core::settings::store::value::listed;
@@ -101,6 +103,7 @@ pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit:
     let entries = listed(setting).filter(|_| list).unwrap_or_default();
     let entries = entries.into_iter().enumerate();
     let (typed, pressed) = (setting.key.clone(), setting.key.clone());
+    let shut = setting.key.clone();
     let field = text_input(edit, LABEL.family(CODE))
         .key(format!("{key}.add"))
         .label(hint)
@@ -115,6 +118,8 @@ pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit:
         .color(colour(tokens.fg))
         .caret(colour(tokens.accent), a11y::selection(tokens))
         .autofocus()
+        .autocapitalize(Autocapitalize::None)
+        .autocorrect(false)
         .on_edit(move |win: &mut Win| act::field(win, pane, Part::Row))
         .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
             match event.key {
@@ -134,7 +139,7 @@ pub fn editor(tokens: &Tokens, pane: PaneId, key: &str, setting: &Setting, edit:
         )
         .child(
             word(tokens, format!("{key}.done"), "Done")
-                .on_press(move |win: &mut Win| act::cancel(win, pane)),
+                .on_press(move |win: &mut Win| act::done(win, pane, &shut)),
         );
     col()
         .key(format!("{key}.list"))

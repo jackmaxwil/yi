@@ -281,8 +281,12 @@ pub fn login_text(id: &str, key: &str) -> String {
     json!({"id": id, "key": key}).to_string()
 }
 
-pub fn set_default(setting: &str, value: Value) -> Value {
-    json!({"id": setting, "value": value})
+/// `was` is what a list or a table held when it was changed: Yi refuses to write over another.
+pub fn set_default(setting: &str, value: Value, was: Option<Value>) -> Value {
+    match was {
+        Some(was) => json!({"id": setting, "value": value, "was": was}),
+        None => json!({"id": setting, "value": value}),
+    }
 }
 
 /// The body of an answer to a permission ask: one option picked, or none.

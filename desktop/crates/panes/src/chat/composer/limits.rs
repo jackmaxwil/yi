@@ -1,7 +1,7 @@
 //! The card `/quota` opens over the box: how much of each subscription's limits is used, and when
 //! each starts over.
 
-use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::{CommandId, PaneId};
 use yd_core::msg::Msg;
@@ -13,14 +13,12 @@ use yd_core::wire::frame::Frame;
 use yd_core::wire::request::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 use yd_ui::kit::meter::meter;
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{HIT, SEMIBOLD};
+use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Win, dispatch};
 
 use super::back::press;
-
-/// Every login's limits together may be long: past this the card scrolls.
-const TALL: f32 = 260.0;
+use super::lists;
 
 fn tell(win: &mut Win, pane: PaneId, command: CommandId, words: &str) {
     if let Some(run) = super::thread_run(win, pane, command, Some(words.to_owned())) {
@@ -57,8 +55,10 @@ fn limit(tokens: &Tokens, key: &str, limit: &AcpQuotaWindow) -> El {
         .children(resets.map(|at| said(at, tokens.dim).wrap()))
 }
 
-fn group(tokens: &Tokens, key: &str, group: &AcpQuotaGroup) -> El {
-    let named = text(group.name.clone()).font(META).color(colour(tokens.fg));
+fn group(tokens: &Tokens, key: &str, of: &str, group: &AcpQuotaGroup) -> El {
+    // A provider with one group names it as itself: "kimi" and "Kimi" one under the other.
+    let named = (!group.name.eq_ignore_ascii_case(of))
+        .then(|| text(group.name.clone()).font(META).color(colour(tokens.fg)));
     let serves = group.models.clone().map(|models| {
         let models = text(models).font(META).color(colour(tokens.dim));
         models.wrap()
@@ -69,7 +69,7 @@ fn group(tokens: &Tokens, key: &str, group: &AcpQuotaGroup) -> El {
     col()
         .w_full()
         .gap(5.0)
-        .child(named)
+        .children(named)
         .children(serves)
         .children(rows)
 }
@@ -82,7 +82,7 @@ fn section(tokens: &Tokens, key: &str, of: &AcpQuota) -> El {
     });
     let line = |words: &String, ink| text(words.clone()).font(META).color(colour(ink)).wrap();
     let groups = of.groups.iter().enumerate();
-    let groups = groups.map(|(n, one)| group(tokens, &format!("{key}.{n}"), one));
+    let groups = groups.map(|(n, one)| group(tokens, &format!("{key}.{n}"), &of.provider, one));
     let groups: Vec<El> = groups.collect();
     col()
         .key(key.clone())
@@ -96,10 +96,6 @@ fn section(tokens: &Tokens, key: &str, of: &AcpQuota) -> El {
 
 pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) -> El {
     let key = format!("{key}.composer.limits");
-    let bold = TextStyle {
-        weight: SEMIBOLD,
-        ..BODY
-    };
     let line = |words: String, ink| {
         let line = text(words).key(format!("{key}.said")).font(META);
         line.color(colour(ink)).wrap()
@@ -114,15 +110,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
             let sections: Vec<El> = (sections.iter())
                 .map(|one| section(tokens, &key, one))
                 .collect();
-            col()
-                .key(format!("{key}.list"))
-                .w_full()
-                .max_h(TALL)
-                .gap(10.0)
-                .children(sections)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
+            lists::rolls(format!("{key}.list"), sections)
         }
     };
     let act = |part: &str, words: &'static str, command: CommandId, with: String| {
@@ -138,15 +126,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
         .child(again)
         .children(all)
         .child(act("close", "Close", LIMITS_CLOSE, String::new()));
-    col()
-        .key(key.clone())
-        .w_full()
-        .px(10.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(colour(tokens.raised))
-        .child(text("Usage limits").font(bold).color(colour(tokens.fg)))
+    lists::card(tokens, &key, "Usage limits".to_owned(), 0.0)
         .child(body)
         .child(buttons)
 }

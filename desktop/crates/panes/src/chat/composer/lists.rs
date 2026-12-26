@@ -1,17 +1,17 @@
 //! The lists over the box, read from the draft's last word as the terminal reads its token
 //! (`crates/tui/src/assist/pick.rs`): `$` skills, `:` emoji and addresses, and their frame.
 
-use rune::{Cursor, El, ScrollSpec, col, row, text};
+use rune::{Cursor, El, ScrollSpec, TextStyle, col, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
 use yd_core::reduce::state::{Skills, Wire};
-use yd_core::reduce::step::commands::SKILLS_READ;
+use yd_core::reduce::step::commands::{LIMITS_CLOSE, SECRET_DROP, SKILLS_READ, WATCH_CLOSE};
 use yd_core::tokens::Tokens;
 use yd_core::wire::frame::Frame;
 use yd_core::wire::request::AcpSkill;
-use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{HIT, touch};
+use yd_ui::theme::look::{BODY, META, colour};
+use yd_ui::theme::scale::{HIT, SEMIBOLD, touch};
 use yd_ui::win::{Hub, Win, dispatch};
 
 use super::{Send, shown};
@@ -47,10 +47,12 @@ fn word_start(text: &str) -> usize {
     last.map_or(0, |(at, c)| at.saturating_add(c.len_utf8()))
 }
 
-/// The skills whose name holds the query: the exact one first, then those it starts.
+/// The skills whose name starts with the query, the exact one first: `$5` is a sum of money, so
+/// Return sends it whatever skill has a 5 further on.
 fn skill_rows(query: &str, skills: &[AcpSkill]) -> Vec<Row> {
-    let mut hits: Vec<&AcpSkill> = skills.iter().filter(|s| s.name.contains(query)).collect();
-    hits.sort_by_key(|skill| (skill.name != query, !skill.name.starts_with(query)));
+    let starts = |skill: &&AcpSkill| skill.name.starts_with(query);
+    let mut hits: Vec<&AcpSkill> = skills.iter().filter(starts).collect();
+    hits.sort_by_key(|skill| skill.name != query);
     let rows = hits.into_iter().map(
         |AcpSkill {
              name, description, ..
@@ -207,10 +209,70 @@ pub(super) fn over(tokens: &Tokens, key: &str, rows: impl Iterator<Item = El>) -
     let list = col().key(key.to_owned()).w_full().py(3.0).radius(6.0);
     list.fill(colour(tokens.raised))
         .max_h(tall)
+        .shrink_by(YIELDS)
+        .min_h(0.0)
         .children(rows)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+}
+
+/// How much sooner a card or list over the box gives up its height than a waiting question.
+const YIELDS: f32 = 1000.0;
+
+/// The frame of a card over the box. Only what [`rolls`] in it gives up height, so its title, its
+/// buttons and its `fields`, that many points, stay on screen.
+pub(super) fn card(tokens: &Tokens, key: &str, title: String, fields: f32) -> El {
+    let bold = TextStyle {
+        weight: SEMIBOLD,
+        ..BODY
+    };
+    // Its own padding, the title, and the row of buttons, which a finger's height may give.
+    let least = 32.0 + bold.line_height + HIT.of(tokens).max(META.line_height) + fields;
+    let title = text(title).font(bold).color(colour(tokens.fg)).truncate();
+    let card = col()
+        .key(key.to_owned())
+        .w_full()
+        .px(10.0)
+        .py(10.0)
+        .gap(6.0);
+    card.radius(8.0)
+        .fill(colour(tokens.raised))
+        .shrink_by(YIELDS)
+        .min_h(least)
+        .child(title)
+}
+
+/// The part of a [`card`] that scrolls once there is no room for all of it.
+pub(super) fn rolls(key: String, rows: Vec<El>) -> El {
+    let list = col().key(key).w_full().max_h(260.0).gap(10.0);
+    list.shrink().min_h(0.0).children(rows).scroll(ScrollSpec {
+        stick_bottom: false,
+    })
+}
+
+/// Closes the card open over `pane`'s box; false when none is.
+pub(super) fn close(win: &mut Win, pane: PaneId) -> bool {
+    let open = win.hub.try_borrow().ok().and_then(|hub| {
+        let (wire, on) = (&hub.model.wire, &shown(&hub, pane)?.id);
+        let secret = wire.secret.as_ref().map(|card| (&card.thread, SECRET_DROP));
+        let limits = wire
+            .limits
+            .as_ref()
+            .map(|card| (&card.thread, LIMITS_CLOSE));
+        let watching = wire
+            .watching
+            .as_ref()
+            .map(|card| (&card.thread, WATCH_CLOSE));
+        let open = [secret, limits, watching].into_iter().flatten();
+        open.into_iter()
+            .find(|(of, _)| *of == on)
+            .map(|(_, close)| close)
+    });
+    let run = open.and_then(|close| super::thread_run(win, pane, close, None));
+    let Some(run) = run else { return false };
+    dispatch(win, Msg::Command(Route::Wire, run));
+    true
 }
 
 /// The list over the composer: each row a press that takes it; Return takes the first.
@@ -258,7 +320,19 @@ pub(super) fn menu(
             .children(what)
             .on_press(move |win: &mut Win| take(win, pane, start, &insert))
     });
-    Some(over(tokens, &key, rows))
+    let cut = skills.filter(|read| read.more > 0 && naming(draft).is_some());
+    let cut = cut.map(|read| {
+        let kept = list.len();
+        let total = u64::try_from(kept)
+            .unwrap_or(u64::MAX)
+            .saturating_add(read.more);
+        let told = format!(
+            "[… {kept} of {total} skills: Yi lists so many at most; type the whole name of another]"
+        );
+        let told = text(told).font(META).color(colour(tokens.faint));
+        told.key(format!("{key}.cut")).px(8.0).wrap()
+    });
+    Some(over(tokens, &key, cut.into_iter().chain(rows)))
 }
 
 /// The mockup's chat with a `$` typed, over the skills a real server listed.
@@ -359,10 +433,7 @@ mod tests {
                 .unwrap_or_default();
             rows.into_iter().map(|row| row.insert).collect::<Vec<_>>()
         };
-        assert_eq!(
-            named("use $deploy"),
-            ["$deploy ", "$deploy-api ", "$pre-deploy "]
-        );
+        assert_eq!(named("use $deploy"), ["$deploy ", "$deploy-api "]);
         assert_eq!(named("$").len(), 4, "a bare sign lists them all");
         assert_eq!(named("$ré"), ["$réviser "]);
         assert_eq!(named("it costs $5"), Vec::<String>::new());

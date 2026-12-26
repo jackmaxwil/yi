@@ -9,6 +9,9 @@ mod does;
 #[path = "../../../../panes/tests/support/gaps.rs"]
 mod gaps;
 
+#[path = "../../../../panes/tests/support/kept.rs"]
+mod kept;
+
 use rune::{Runtime, TouchPhase};
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 use yd_core::command::by_kind::items;
@@ -165,6 +168,16 @@ fn a_secret_is_shown_nowhere_on_a_phone() -> Check {
 }
 
 #[test]
+fn a_secret_says_only_what_it_knows_on_a_phone() -> Check {
+    gaps::a_secret_says_only_what_it_knows(&APP)
+}
+
+#[test]
+fn a_secret_of_several_lines_is_refused_on_a_phone() -> Check {
+    gaps::a_secret_of_several_lines_is_refused(&APP)
+}
+
+#[test]
 fn usage_limits_open_as_a_card_on_a_phone() -> Check {
     gaps::usage_limits_open_as_a_card(&APP, 43.9)
 }
@@ -281,6 +294,146 @@ fn a_phone_offers_nothing_that_only_arranges_a_grid() -> Check {
         "layout.flip-chat",
     ] {
         assert!(grid.contains(&id), "{id}: {grid:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_secret_thrown_away_is_not_given_later_on_a_phone() -> Check {
+    gaps::a_secret_thrown_away_is_not_given_later(&APP)
+}
+
+#[test]
+fn a_card_over_the_box_leaves_it_and_a_question_on_screen_on_a_phone() -> Check {
+    let mut off = Vec::new();
+    for (size, bars) in [
+        ((390.0, 844.0), (59.0, 336.0)),
+        ((375.0, 667.0), (20.0, 260.0)),
+    ] {
+        for text in [1.0, 1.6] {
+            for question in [false, true] {
+                off.extend(gaps::pushed_off(&APP, size, bars, text, question)?);
+            }
+        }
+    }
+    assert_eq!(off, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn escape_closes_the_open_card_before_it_stops_a_turn_on_a_phone() -> Check {
+    gaps::escape_closes_the_open_card_before_it_stops_a_turn(&APP)
+}
+
+#[test]
+fn words_typed_for_a_list_stay_on_a_phone() -> Check {
+    kept::words_typed_for_a_list_stay(&APP)
+}
+
+#[test]
+fn a_list_changed_elsewhere_is_not_written_over_on_a_phone() -> Check {
+    kept::a_list_changed_elsewhere_is_not_written_over(&APP)
+}
+
+#[test]
+fn a_table_changed_elsewhere_is_asked_about_on_a_phone() -> Check {
+    kept::a_table_changed_elsewhere_is_asked_about(&APP)
+}
+
+#[test]
+fn an_entry_goes_only_as_it_was_drawn_on_a_phone() -> Check {
+    kept::an_entry_goes_only_as_it_was_drawn(&APP)
+}
+
+#[test]
+fn what_a_page_asked_goes_with_it_on_a_phone() -> Check {
+    kept::what_a_page_asked_goes_with_it(&APP)
+}
+
+#[test]
+fn many_settings_are_reset_on_the_second_press_on_a_phone() -> Check {
+    kept::many_settings_are_reset_on_the_second_press(&APP)
+}
+
+#[test]
+fn an_earlier_question_is_opened_again_on_a_phone() -> Check {
+    kept::an_earlier_question_is_opened_again(&APP)
+}
+
+#[test]
+fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_phone() -> Check {
+    kept::an_answer_given_elsewhere_keeps_the_words_typed_here(&APP)
+}
+
+/// A phone's search finds the pages the Mac has as tabs, by what is done on them too.
+#[test]
+fn a_search_finds_the_pages() -> Check {
+    let (mut runtime, _) = does::playing(&APP, gaps::LISTS, gaps::SETTINGS)?;
+    gaps::settings(&APP, &mut runtime, "Release")?;
+    assert!(!does::says(&runtime, "No setting matches"));
+    does::tap(&mut runtime, ".way.6")?;
+    does::ending(&runtime, ".update.go")?;
+    Ok(())
+}
+
+/// Settings beside a chat on an iPad: every page's own buttons and a list's field lie inside the
+/// pane, wide enough to use, and there is a way back.
+fn settings_beside_a_chat(app: &does::App) -> Check {
+    let (mut runtime, sent) = kept::open(app, "routing.order", &serde_json::json!(["Größe AG"]))?;
+    let edge = app.size.0;
+    let inside = |runtime: &Runtime<Win>, end: &str, least: f32| -> Check {
+        let [x, y, wide, high] = does::ending(runtime, end)?.rect;
+        let zoom = runtime.zoom();
+        assert!(
+            wide * zoom >= least
+                && x >= 0.0
+                && (x + wide) * zoom <= edge + 0.5
+                && (y + high) * zoom <= app.size.1 + 0.5,
+            "{end} at {x} {y}, {wide} by {high}, in {edge}"
+        );
+        Ok(())
+    };
+    does::ending(&runtime, ".composer.input").map_err(|_| "no chat beside it")?;
+    inside(&runtime, ".control.routing.order.add", 120.0)?;
+    inside(&runtime, ".control.routing.order.go", 30.0)?;
+    inside(&runtime, ".control.routing.order.done", 30.0)?;
+    let back = format!("settings-{}.back", kept::pane(&runtime)?.0);
+    gaps::write(&mut runtime, "x");
+    gaps::press(&mut runtime, rune::Key::Escape);
+    does::tap(&mut runtime, ".search.input")?;
+    gaps::press(&mut runtime, rune::Key::Escape);
+    for (way, button) in [("6", ".update.go"), ("4", ".docs.Login")] {
+        if does::ending(&runtime, &back).is_ok() {
+            does::tap(&mut runtime, &back)?;
+        }
+        let way_in = does::ending(&runtime, &format!(".way.{way}"))?.key;
+        let way_in = way_in.ok_or("no key")?;
+        let to = way_in.clone();
+        runtime.update(move |_, tx| tx.scroll_key_to(to, 60.0));
+        does::settle(&mut runtime);
+        does::tap(&mut runtime, &way_in)?;
+        if way == "4" {
+            let read = gaps::asked(&sent, "_yi/ext_list")?;
+            let row = serde_json::json!({"kind": "mcp", "id": "docs", "state": "unauthorized",
+                "applies": "live", "actions": ["login", "probe", "disable", "restart", "remove"],
+                "summary": "Größe und Maß", "source": "file"});
+            gaps::answer(
+                &mut runtime,
+                &read,
+                "result",
+                &serde_json::json!({ "rows": [row] }),
+            )?;
+        }
+        inside(&runtime, button, 40.0)?;
+        inside(&runtime, &back, 44.0)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn settings_beside_a_chat_can_be_used_on_an_ipad() -> Check {
+    for size in [(1024.0, 768.0), (1366.0, 1024.0)] {
+        settings_beside_a_chat(&does::App { size, ..APP })?;
     }
     Ok(())
 }

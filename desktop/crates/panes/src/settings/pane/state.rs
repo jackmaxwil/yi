@@ -4,6 +4,7 @@
 use yd_core::ids::{SettingKey, TabId};
 use yd_core::settings::schema::{Setting, SettingValue};
 use yd_core::settings::store::browse;
+use yd_core::wire::request::RequestId;
 
 /// The three tabs of the bar: the chosen group, every setting, the ones that differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,7 +28,7 @@ impl Tab {
     pub const fn title(self) -> &'static str {
         match self {
             // The app has a group of settings named Plugins, for its own.
-            Tab::Plugins => "Manage plugins",
+            Tab::Plugins => "Yi plugins",
             Tab::Mcp => "MCP servers",
             Tab::Providers => "Model providers",
             Tab::Update => "Update Yi",
@@ -56,8 +57,14 @@ pub struct State {
     pub tab: Tab,
     /// The text, number or colour row being typed into.
     pub editing: Option<SettingKey>,
-    /// The open list as last sent, which stands in for Yi's until it answers.
-    pub list: Option<(SettingKey, Vec<String>)>,
+    /// What the open list's or table's field opened with; none for any other row.
+    pub opened: Option<String>,
+    /// The table as it was when its words were typed: over another they are not saved unasked.
+    pub base: Option<SettingValue>,
+    /// Words typed for a list or a table and left there unsaved, for when it is opened again.
+    pub kept: Vec<Words>,
+    /// Words sent, until Yi answers: it may refuse them, and they are then given back.
+    pub sent: Vec<(RequestId, Words)>,
     /// The search box's words; the window's own field holds them while it has the keyboard.
     pub search: String,
     /// The text view as last typed, with the text the model gave when it was typed. It is
@@ -67,8 +74,16 @@ pub struct State {
     pub heard: Option<Vec<(SettingKey, SettingValue)>>,
     /// Why the last change could not be kept, said under the rows.
     pub problem: Option<String>,
-    /// The Plugins or MCP press waiting for its second press, as `kind/id/action`.
+    /// The press waiting for its second: a plugin's or a server's as `kind/id/action`, or a word.
     pub confirm: Option<String>,
+}
+
+/// What was typed for a list or a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Words {
+    pub key: SettingKey,
+    pub typed: String,
+    pub base: Option<SettingValue>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

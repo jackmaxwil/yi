@@ -30,7 +30,7 @@ fn press(win: &mut Win, pane: PaneId, sure: bool) {
 pub(super) fn view(pane: &PaneCx<'_>, key: &str, confirm: Option<&str>) -> El {
     let (tokens, wire, id) = (pane.tokens(), &pane.model().wire, pane.pane);
     let key = format!("{key}.update");
-    let machine = far::host(pane.model()).unwrap_or("this Mac");
+    let machine = far::place(pane.model());
     let line = |words: String, ink| text(words).font(LABEL).color(colour(ink)).wrap();
     let version = match &wire.link {
         Link::Up { server, .. } => Some(server),

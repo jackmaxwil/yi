@@ -327,7 +327,11 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            let long = matches!(pending.asked, Asked::Prompt { .. } | Asked::Update);
+            // The keychain may be asking the person at the machine, for as long as they take.
+            let long = matches!(
+                pending.asked,
+                Asked::Prompt { .. } | Asked::Update | Asked::Secret(..)
+            );
             late(pending.at) && !long
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
@@ -386,7 +390,7 @@ impl Wire {
                 self.call(request::SLASH, request::slash(thread, "watch"), at, out);
                 return;
             }
-            Err(why) => return self.fail(id, pending, why, at),
+            Err(why) => return self.fail(id, pending, why, at, out),
         };
         let asked = pending.asked;
         match asked {
@@ -404,7 +408,9 @@ impl Wire {
                 let read = serde_json::from_value(result).map_err(|error| error.to_string());
                 (self.square, self.square_asked) = (Some(read), Some(id.clone()));
             }
-            Asked::Settings => {
+            // Invariant: rows read before a write still on its way would undo it on screen.
+            Asked::Settings | Asked::Setting { .. } if self.saving() => {}
+            Asked::Settings | Asked::Setting { .. } => {
                 if let Some(Value::Array(rows)) = result.get("rows") {
                     self.settings = rows.iter().cloned().map(Kept::read).collect();
                 }
@@ -531,10 +537,13 @@ impl Wire {
                 }
             }
             Asked::Update => self.updating(text(&result, "/text").unwrap_or_default(), true),
-            Asked::Secret(thread) => {
+            Asked::Secret(thread, name) => {
                 let said = text(&result, "/text").unwrap_or_default();
-                let kept = result.pointer("/ok") == Some(&Value::Bool(true));
-                self.secret_told(&thread, kept, said, at);
+                let said = match result.pointer("/ok") {
+                    Some(Value::Bool(true)) => Ok(said),
+                    _ => Err(Given::Refused(said)),
+                };
+                self.secret_told(id, &thread, &name, said, at);
             }
             Asked::Skills(cwd) => self.skilled(Skills::of(cwd, result)),
             Asked::Limits(thread, of) => self.limited(&thread, &of, Read::of(result)),
@@ -606,24 +615,40 @@ impl Wire {
         }
     }
 
-    /// Yi's answer to a value it was given: kept, the card goes and the thread says so; not kept,
-    /// the card says why, or the thread does once the card was closed.
-    fn secret_told(&mut self, thread: &ThreadId, kept: bool, said: String, at: Millis) {
-        let open = self.secret.as_mut();
-        let open = open.filter(|open| open.thread == *thread && open.state == Given::Sent);
-        match open {
-            Some(open) if !kept => open.state = Given::Refused(said),
-            open => {
+    /// What became of the value in request `id`: kept, its card goes and the thread says so; else
+    /// the card says why, or the thread does once that card was closed.
+    fn secret_told(
+        &mut self,
+        id: &RequestId,
+        thread: &ThreadId,
+        name: &str,
+        said: Result<String, Given>,
+        at: Millis,
+    ) {
+        let sent = Given::Sent(id.clone());
+        let open = self.secret.as_mut().filter(|open| open.state == sent);
+        let said = match (open, said) {
+            (Some(open), Err(state)) => return open.state = state,
+            (None, Err(state)) => format!("{name} · {}", state.said().unwrap_or_default()),
+            (open, Ok(said)) => {
                 if open.is_some() {
                     self.secret = None;
                 }
-                self.thread(thread).answer(at, said);
+                said
             }
-        }
+        };
+        self.thread(thread).answer(at, said);
     }
 
     /// Keeps a request that got no result, and puts back what it would have changed.
-    fn fail(&mut self, id: &RequestId, pending: Pending, why: Refusal, at: Millis) {
+    fn fail(
+        &mut self,
+        id: &RequestId,
+        pending: Pending,
+        why: Refusal,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
         let asked = pending.asked;
         match (&asked, &why) {
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
@@ -688,16 +713,22 @@ impl Wire {
             (Asked::Slash(told), Refusal::Server { message, .. }) => {
                 self.thread(told).answer(at, message.clone());
             }
+            // A restart onto the new release takes the line with it: no failure of the update.
+            (Asked::Update, Refusal::Lost) => {
+                let went = "Yi went away before it said more, as it does to start on a new release. Its version is above once it is back.";
+                self.updating(went.to_owned(), true);
+            }
             (Asked::Update, why) => self.updating(why.to_string(), true),
-            (Asked::Secret(thread), Refusal::Server { code: UNKNOWN, .. }) => {
-                let old = "this Yi is too old to take a secret from an app".to_owned();
-                self.secret_told(thread, false, old, at);
-            }
-            (Asked::Secret(thread), Refusal::Server { message, .. }) => {
-                self.secret_told(thread, false, message.clone(), at);
-            }
-            (Asked::Secret(thread), other) => {
-                self.secret_told(thread, false, other.to_string(), at);
+            (Asked::Secret(thread, name), why) => {
+                let state = match why {
+                    Refusal::Lost | Refusal::TimedOut => Given::Unsure,
+                    Refusal::Server { code: UNKNOWN, .. } => {
+                        Given::Refused("this Yi is too old to take a secret from an app".to_owned())
+                    }
+                    Refusal::Server { message, .. } => Given::Refused(message.clone()),
+                    Refusal::Unsent => Given::Refused(why.to_string()),
+                };
+                self.secret_told(id, thread, name, Err(state), at);
             }
             (Asked::Skills(cwd), Refusal::Server { code: UNKNOWN, .. }) => {
                 let old = "this Yi is too old to list its skills".to_owned();
@@ -753,6 +784,19 @@ impl Wire {
                 self.square = Some(Err(message.clone()));
             }
             (Asked::Square, other) => self.square = Some(Err(other.to_string())),
+            // The list goes back to what it was, then to what Yi says it holds now.
+            (Asked::Setting { id, was }, why) => {
+                if let Some(was) = was {
+                    self.exchange(id, was.clone());
+                }
+                if why.elsewhere() {
+                    self.call(request::SETTINGS, json!({}), at, out);
+                }
+                self.settings_refused = Some(match why {
+                    Refusal::Server { message, .. } => message.clone(),
+                    other => other.to_string(),
+                });
+            }
             (Asked::Settings | Asked::Manage, Refusal::Server { message, .. }) => {
                 self.settings_refused = Some(message.clone());
             }

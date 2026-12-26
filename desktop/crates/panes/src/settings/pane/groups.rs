@@ -121,7 +121,7 @@ fn icon_of(group: &str) -> &'static rune::Icon {
         "Terminal" => &icons::TERM,
         "Machines" | "Local" => &icons::MONITOR,
         "Daemons" => &icons::PLAY,
-        "Plugins" | "Manage plugins" => &icons::PLUS,
+        "Plugins" | "Yi plugins" => &icons::PLUS,
         "MCP servers" => &icons::GLOBE,
         "Model providers" => &icons::TARGET,
         "Projects" => &icons::FOLDER,
@@ -157,6 +157,48 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
 
 /// What the Mac has as tabs, a phone lists as a card of their own.
 const WAYS: [Tab; 4] = [Tab::Plugins, Tab::Mcp, Tab::Providers, Tab::Update];
+
+/// Whether `words` name the page `tab`, by its title or by what is done on it.
+fn names(tab: Tab, words: &str) -> bool {
+    let also = match tab {
+        Tab::Plugins => "install extension",
+        Tab::Mcp => "tools log in",
+        Tab::Providers => "api key log in models",
+        Tab::Update => "version release upgrade",
+        Tab::Group | Tab::All | Tab::Changed => "",
+    };
+    let text = format!("{} {also}", tab.title()).to_lowercase();
+    words
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+/// The pages a search finds beside the settings, which the wide pane has as tabs.
+pub(super) fn pages(d: &Drawn<'_>, words: &str) -> Vec<El> {
+    let found = WAYS.into_iter().filter(|tab| names(*tab, words));
+    let rows = found.enumerate();
+    rows.map(|(n, tab)| tab_row(d, tab, n == 0)).collect()
+}
+
+/// The way back to the list of groups, where no top row has one.
+pub(super) fn back(d: &Drawn<'_>) -> El {
+    let (tokens, pane) = (d.tokens, d.pane);
+    row()
+        .key(format!("{}.back", d.key))
+        .role("button")
+        .label("All settings")
+        .h(HIT.of(tokens).max(24.0))
+        .px(tokens.gutter)
+        .center_y()
+        .cursor(Cursor::Pointer)
+        .child(
+            text("‹ All settings")
+                .font(BODY)
+                .color(colour(tokens.accent)),
+        )
+        .on_press(move |win: &mut Win| act::groups(win, pane))
+}
 
 fn tab_row(d: &Drawn<'_>, tab: Tab, first: bool) -> El {
     let (pane, name) = (d.pane, tab.title());

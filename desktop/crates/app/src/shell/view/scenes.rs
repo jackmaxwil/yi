@@ -305,6 +305,16 @@ pub const SCENES: &[Scene] = &[
         setup: ipad_wide,
     },
     Scene {
+        name: "shell/ipad-list-setting",
+        stage: Stage::View(ipad),
+        setup: |hub| ipad_settings(hub, "settings/list"),
+    },
+    Scene {
+        name: "shell/ipad-update",
+        stage: Stage::View(ipad),
+        setup: |hub| ipad_settings(hub, "settings/update"),
+    },
+    Scene {
         name: "shell/new-chat",
         stage: Stage::App,
         setup: new_chat,
@@ -478,6 +488,13 @@ fn ipad_wide(hub: &mut Hub) {
     hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
 }
 
+/// Settings beside the chat on an iPad, as the settings scene `of` leaves them.
+fn ipad_settings(hub: &mut Hub, of: &'static str) {
+    panel_on_phone(hub, PaneKind::Settings, of);
+    narrow::set(hub, MAIN, false);
+    hub.model.tokens = yd_ui::theme::scale::wide(yd_core::tokens::Tokens::default(), 1.0);
+}
+
 fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
     yd_panes::thread_list::beside(win, hub, cx, "shell.ipad.list")
 }
@@ -562,6 +579,7 @@ fn on_book(hub: &mut Hub) {
 /// The scene `of` of a panel, as a phone draws it: the panel fills the window.
 fn panel_on_phone(hub: &mut Hub, kind: PaneKind, of: &'static str) {
     crate::root::blank(hub, MAIN);
+    hub.model.wire.host = Some("studio-mac".to_owned());
     let mut scenes = yd_panes::registry::scenes();
     if let Some(scene) = scenes.find(|scene| scene.name == of) {
         (scene.setup)(hub);

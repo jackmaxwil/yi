@@ -232,7 +232,7 @@ impl Wire {
                 if let Some(cwd) = aimed(&run.target, Kind::Place) {
                     if self.skills.as_ref().is_none_or(|read| read.cwd != cwd) {
                         let (cwd, list) = (cwd.to_owned(), Ok(Vec::new()));
-                        self.skills = Some(Skills { cwd, list });
+                        self.skills = Some(Skills { cwd, list, more: 0 });
                     }
                     self.call(request::SKILLS, request::skills(cwd), at, out);
                 }
@@ -268,7 +268,8 @@ impl Wire {
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {
                     // A value that is not JSON is the text itself: `high`, not `"high"`.
                     let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
-                    let params = request::set_default(setting, value);
+                    let was = self.exchange(setting, value.clone());
+                    let params = request::set_default(setting, value, was);
                     self.call(request::SET_DEFAULT, params, at, out);
                 }
             }
@@ -430,6 +431,7 @@ impl Wire {
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SECRET_ASK, Some(name)) => return self.secret_ask(thread, name, at),
             (LIMITS_ASK, Some(of)) => {
+                self.shut();
                 self.limits = Some(Limits {
                     thread: thread.clone(),
                     of: of.to_owned(),
@@ -441,6 +443,7 @@ impl Wire {
             (WATCH_LIST, _) => {
                 let shown = self.watching.take();
                 let shown = shown.filter(|shown| shown.thread == *thread);
+                self.shut();
                 self.watching = Some(Watching {
                     thread: thread.clone(),
                     jobs: shown.and_then(|shown| shown.jobs),
@@ -466,10 +469,20 @@ impl Wire {
             (WATCH_CLOSE, _) => return self.watching = None,
             (SECRET_DROP, _) => return self.secret = None,
             (SECRET_KEEP, Some(value)) => {
+                let ticket = self.ticket();
                 let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {
                     return;
                 };
-                secret.state = Given::Sent;
+                // A key of several lines pasted into the one-line field would lose its breaks.
+                let why = match value.trim().lines().count() {
+                    0 => Some("a secret needs a value".to_owned()),
+                    1 => None,
+                    lines => Some(format!("a secret is one line, and this has {lines}")),
+                };
+                if let Some(why) = why {
+                    return secret.state = Given::Refused(why);
+                }
+                secret.state = Given::Sent(ticket);
                 let params = request::secret(thread, secret.name.as_str(), value);
                 (request::SECRET, params)
             }
@@ -492,14 +505,19 @@ impl Wire {
         self.call(method, params, at, out);
     }
 
+    /// One card at a time stands over the box: opening one closes whichever is open.
+    fn shut(&mut self) {
+        (self.secret, self.limits, self.watching) = (None, None, None);
+    }
+
     fn secret_ask(&mut self, thread: &ThreadId, name: &str, at: Millis) {
-        self.secret = None;
         if name.is_empty() {
             let usage = "usage: /secret <name>, for example /secret github.token";
             return self.thread(thread).answer(at, usage.to_owned());
         }
         match yi_types::secret::SecretName::parse(name) {
             Ok(name) => {
+                self.shut();
                 self.secret = Some(Secret {
                     thread: thread.clone(),
                     name,

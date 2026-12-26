@@ -156,7 +156,11 @@ fn what_the_server_refuses_is_kept_for_whoever_asked() -> Check {
         ]
     );
     let asked: Vec<&Asked> = model.wire.failures.iter().map(|f| &f.asked).collect();
-    assert_eq!(asked.first(), Some(&&Asked::Settings));
+    let write = Asked::Setting {
+        id: "no.such.key".to_owned(),
+        was: None,
+    };
+    assert_eq!(asked.first(), Some(&&write));
     assert_eq!(asked.get(1), Some(&&Asked::Options(ThreadId::new(LIVE))));
     assert_eq!(
         model.wire.settings.len(),

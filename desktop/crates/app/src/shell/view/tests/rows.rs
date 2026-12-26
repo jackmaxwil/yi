@@ -9,6 +9,9 @@ mod does;
 #[path = "../../../../../panes/tests/support/gaps.rs"]
 mod gaps;
 
+#[path = "../../../../../panes/tests/support/kept.rs"]
+mod kept;
+
 use super::Check;
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 
@@ -125,6 +128,16 @@ fn a_secret_is_shown_nowhere_on_a_mac() -> Check {
 }
 
 #[test]
+fn a_secret_says_only_what_it_knows_on_a_mac() -> Check {
+    gaps::a_secret_says_only_what_it_knows(&APP)
+}
+
+#[test]
+fn a_secret_of_several_lines_is_refused_on_a_mac() -> Check {
+    gaps::a_secret_of_several_lines_is_refused(&APP)
+}
+
+#[test]
 fn usage_limits_open_as_a_card_on_a_mac() -> Check {
     gaps::usage_limits_open_as_a_card(&APP, 0.0)
 }
@@ -174,4 +187,110 @@ fn watchers_are_checked_and_stopped_on_a_mac() -> Check {
 fn a_menu_stays_in_its_room_on_a_mac() -> Check {
     let bare = [0.0; 4];
     does::a_menu_stays_in_its_room(&APP, &[((720.0, 480.0), bare), ((720.0, 300.0), bare)])
+}
+
+#[test]
+fn a_secret_thrown_away_is_not_given_later_on_a_mac() -> Check {
+    gaps::a_secret_thrown_away_is_not_given_later(&APP)
+}
+
+#[test]
+fn a_card_over_the_box_leaves_it_and_a_question_on_screen_on_a_mac() -> Check {
+    for question in [false, true] {
+        let off = gaps::pushed_off(&APP, APP.size, (0.0, 0.0), 1.0, question)?;
+        assert_eq!(off, Vec::<String>::new(), "a question waits: {question}");
+    }
+    Ok(())
+}
+
+/// Two windows on one hub: what is typed for one name in a window is never given for the name
+/// the other asked for since.
+#[test]
+fn a_secret_typed_in_one_window_is_not_saved_under_the_name_another_asked_for() -> Check {
+    use yd_core::grid::step::GridMsg;
+    use yd_core::ids::WindowId;
+    use yd_core::msg::{Msg, step};
+    let chat = include_str!("../../../../../../fixtures/wire/chat-edits.jsonl");
+    let (mut first, sent) = does::playing(&APP, chat, usize::MAX)?;
+    let window = WindowId(7);
+    let mut second = {
+        let hub = std::rc::Rc::clone(&first.state.hub);
+        let shown = GridMsg::Show {
+            window,
+            saved: "just-chat",
+        };
+        step(&mut hub.try_borrow_mut()?.model, Msg::Grid(shown));
+        let mut win = yd_ui::win::Win::new(hub, window);
+        let thread = first.state.hub.try_borrow()?;
+        let thread = thread.model.wire.threads.keys().next().cloned();
+        yd_ui::shown::show(&mut win, thread.ok_or("no session")?);
+        let env = rune::Env::new(true, 1.0);
+        let mut runtime = rune::Runtime::new(win, APP.view, APP.size, env);
+        runtime.poll = Some(APP.poll);
+        runtime
+    };
+    does::settle(&mut second);
+    gaps::say(&mut first, "/secret github.token")?;
+    gaps::write(&mut first, "größe-1");
+    gaps::say(&mut second, "/secret db.pass")?;
+    // Return before the first window drew anything of it.
+    gaps::press(&mut first, rune::Key::Enter);
+    let given = gaps::asked(&sent, "_yi/secret");
+    assert!(
+        given.is_err(),
+        "github.token's value for db.pass: {given:?}"
+    );
+    does::settle(&mut first);
+    does::settle(&mut second);
+    gaps::write(&mut second, "ß-2");
+    gaps::press(&mut second, rune::Key::Enter);
+    let given = gaps::asked(&sent, "_yi/secret")?;
+    assert_eq!(given["params"]["name"], "db.pass");
+    assert_eq!(given["params"]["value"], "ß-2");
+    Ok(())
+}
+
+#[test]
+fn escape_closes_the_open_card_before_it_stops_a_turn_on_a_mac() -> Check {
+    gaps::escape_closes_the_open_card_before_it_stops_a_turn(&APP)
+}
+
+#[test]
+fn words_typed_for_a_list_stay_on_a_mac() -> Check {
+    kept::words_typed_for_a_list_stay(&APP)
+}
+
+#[test]
+fn a_list_changed_elsewhere_is_not_written_over_on_a_mac() -> Check {
+    kept::a_list_changed_elsewhere_is_not_written_over(&APP)
+}
+
+#[test]
+fn a_table_changed_elsewhere_is_asked_about_on_a_mac() -> Check {
+    kept::a_table_changed_elsewhere_is_asked_about(&APP)
+}
+
+#[test]
+fn an_entry_goes_only_as_it_was_drawn_on_a_mac() -> Check {
+    kept::an_entry_goes_only_as_it_was_drawn(&APP)
+}
+
+#[test]
+fn what_a_page_asked_goes_with_it_on_a_mac() -> Check {
+    kept::what_a_page_asked_goes_with_it(&APP)
+}
+
+#[test]
+fn many_settings_are_reset_on_the_second_press_on_a_mac() -> Check {
+    kept::many_settings_are_reset_on_the_second_press(&APP)
+}
+
+#[test]
+fn an_earlier_question_is_opened_again_on_a_mac() -> Check {
+    kept::an_earlier_question_is_opened_again(&APP)
+}
+
+#[test]
+fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_mac() -> Check {
+    kept::an_answer_given_elsewhere_keeps_the_words_typed_here(&APP)
 }

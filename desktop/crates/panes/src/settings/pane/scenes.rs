@@ -246,10 +246,11 @@ fn servers(hub: &mut Hub) {
             "npx docs-server --größe",
         ),
     ];
+    let says = super::manage::browser("linear", crate::far::place(&hub.model));
     if let Some(state) = state(hub) {
         state.tab = Tab::Mcp;
         state.confirm = Some("Mcp/linear/Login".to_owned());
-        state.problem = Some(super::manage::browser("linear", "this machine"));
+        state.problem = Some(says);
     }
 }
 

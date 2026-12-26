@@ -1,7 +1,7 @@
 //! The card `/watch` opens over the box: the commands Yi runs again and again until what they
 //! wait for is there, each with a check made now and a stop that asks once.
 
-use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune::{El, Tx, col, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::{CommandId, Millis, PaneId};
 use yd_core::msg::Msg;
@@ -13,15 +13,13 @@ use yd_core::wire::frame::Frame;
 use yd_core::wire::request::{Job, JobStatus, WatcherTrigger};
 
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{HIT, SEMIBOLD};
+use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Win, dispatch};
 
 use super::back::press;
+use super::lists;
 use crate::chat_doc::view::ago;
-
-/// A session may keep many: past this the card scrolls.
-const TALL: f32 = 260.0;
 
 /// `with` is the watcher's id, empty for the card's own buttons.
 fn tell(win: &mut Win, pane: PaneId, command: CommandId, with: &str) {
@@ -103,10 +101,6 @@ fn watcher(tokens: &Tokens, key: &str, pane: PaneId, job: &Job, sure: bool, now:
 
 pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, now: Millis) -> El {
     let key = format!("{key}.composer.watching");
-    let bold = TextStyle {
-        weight: SEMIBOLD,
-        ..BODY
-    };
     let line = |part: &str, words: String, ink| {
         let line = text(words).key(format!("{key}.{part}")).font(META);
         line.color(colour(ink)).wrap()
@@ -124,17 +118,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, n
                 watcher(tokens, &key, pane, job, sure, now)
             });
             let rows: Vec<El> = rows.collect();
-            Some(
-                col()
-                    .key(format!("{key}.list"))
-                    .w_full()
-                    .max_h(TALL)
-                    .gap(10.0)
-                    .children(rows)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    }),
-            )
+            Some(lists::rolls(format!("{key}.list"), rows))
         }
     };
     let act = |part: &str, words: &'static str, command: CommandId| {
@@ -143,15 +127,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, n
             .on_press(move |win: &mut Win, _: &mut Tx| tell(win, pane, command, ""))
     };
     let said = shown.said.clone();
-    col()
-        .key(key.clone())
-        .w_full()
-        .px(10.0)
-        .py(10.0)
-        .gap(6.0)
-        .radius(8.0)
-        .fill(colour(tokens.raised))
-        .child(text("Watching").font(bold).color(colour(tokens.fg)))
+    lists::card(tokens, &key, "Watching".to_owned(), 0.0)
         .children(said.map(|why| line("said", why, tokens.need)))
         .children(body)
         .child(

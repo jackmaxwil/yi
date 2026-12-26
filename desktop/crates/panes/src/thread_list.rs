@@ -645,6 +645,18 @@ pub fn view(win: &Win, hub: &Hub, row: f32, base: impl Fn(&str) -> Option<String
         Some(_) => list.child(rows),
         // A phone's message box, under the list, starts the next thread.
         None => list
+            .children(order::refused(hub).map(|why| {
+                text(why)
+                    .key("shell.order-refused")
+                    .role("button")
+                    .font(LABEL)
+                    .color(colour(tokens.need))
+                    .wrap()
+                    .min_h(HIT.of(tokens))
+                    .px(touch_lead(tokens))
+                    .py(6.0)
+                    .on_press(order::heard)
+            }))
             .children(waiting(win, hub, tokens))
             .children(pinned(win, hub, tokens))
             .child(rows)

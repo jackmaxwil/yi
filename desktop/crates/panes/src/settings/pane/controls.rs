@@ -2,7 +2,8 @@
 //! slider, a colour or a field to type into.
 
 use rune::{
-    Cursor, El, Key, KeyEvent, PopupItem, PopupMenu, TextEdit, Tx, el, row, text, text_input,
+    Autocapitalize, Cursor, El, Key, KeyEvent, PopupItem, PopupMenu, TextEdit, Tx, el, row, text,
+    text_input,
 };
 use yd_core::command::table::Run;
 use yd_core::ids::{PaneId, SettingKey};
@@ -19,7 +20,7 @@ use yd_ui::kit::slider::slider;
 use yd_ui::kit::toggle::toggle;
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{CODE, LABEL, NONE, colour};
-use yd_ui::theme::scale::LINE_SWATCH;
+use yd_ui::theme::scale::{HIT, LINE_SWATCH, touch};
 use yd_ui::win::Win;
 
 use super::act;
@@ -214,6 +215,8 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
             .color(colour(tokens.fg))
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .autofocus()
+            .autocapitalize(Autocapitalize::None)
+            .autocorrect(false)
             .on_edit(move |win: &mut Win| act::field(win, pane, Part::Row))
             .on_submit(move |win: &mut Win, _: &mut Tx| act::commit(win, pane, &key))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
@@ -240,7 +243,6 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
         .flatten();
     let editable = !matches!(control, Control::Other(_));
     let chip = row()
-        .key(d.key.to_owned())
         .shrink()
         .h(20.0)
         .px(6.0)
@@ -251,10 +253,17 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
         .children(swatch)
         .child(value);
     if !editable {
-        return chip;
+        return chip.key(d.key.to_owned());
     }
     let setting = setting.clone();
-    chip.cursor(Cursor::Pointer)
+    // A finger's height around the value, which stays as low as it is drawn.
+    let press = match touch(tokens) {
+        true => row().shrink().h(HIT.of(tokens)).center_y().child(chip),
+        false => chip,
+    };
+    press
+        .key(d.key.to_owned())
+        .cursor(Cursor::Pointer)
         .on_press(move |win: &mut Win| act::turn(win, pane, &setting, open))
 }
 

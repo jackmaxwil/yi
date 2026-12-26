@@ -18,7 +18,7 @@ use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
 /// `_yi/slash` but those [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 30] = [
+pub(crate) const COMMANDS: [(&str, &str); 32] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
@@ -50,7 +50,9 @@ pub(crate) const COMMANDS: [(&str, &str); 30] = [
     ),
     ("quota", "show subscription quota and when it resets"),
     ("recap", "say where the work stands and what comes next"),
+    ("host", "list machines boxes can start on, or pick one"),
     ("update", "install the latest release and restart onto it"),
+    ("reload", "load this session, project or all of Yi again"),
     (
         "local",
         "install, start, stop or remove a local inference engine",
@@ -201,6 +203,7 @@ mod tests {
             read("/docs.v2:re-view a b"),
             Typed::Command("docs.v2:re-view a b")
         );
+        assert_eq!(read("/tmp/x:y look"), Typed::Words("/tmp/x:y look"));
         assert_eq!(read("/a:b:c"), Typed::Words("/a:b:c"));
         assert_eq!(read("/https://x"), Typed::Words("/https://x"));
         assert_eq!(read("//goal is a verb"), Typed::Words("/goal is a verb"));

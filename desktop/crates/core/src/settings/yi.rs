@@ -73,12 +73,22 @@ fn control_of(row: &SettingRow) -> Control {
     }
 }
 
+/// What a row says of itself, less the words that hold only where a list is typed on one line,
+/// and with the file named for a reader who has none at hand.
+fn help(row: &SettingRow) -> String {
+    let help = row.help.replace(", comma separated", "");
+    help.replace(
+        "edit in config.json",
+        "changed in config.json where Yi runs",
+    )
+}
+
 fn setting(row: &SettingRow) -> Setting {
     Setting {
         key: SettingKey::new(row.id.as_str()),
         group: row.tab.clone().into(),
         name: row.label.clone().into(),
-        description: row.help.clone().into(),
+        description: help(row).into(),
         control: control_of(row),
         store: Store::Yi,
         default: value_of(&row.default),

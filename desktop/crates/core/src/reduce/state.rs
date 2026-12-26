@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
-use yi_types::settings::SettingRow;
+use yi_types::settings::{SettingKind, SettingRow};
 
 use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
@@ -210,8 +210,8 @@ pub enum Asked {
         to: Back,
     },
     Slash(ThreadId),
-    /// A secret given to a thread; its value is not told again.
-    Secret(ThreadId),
+    /// The secret of this name, given to a thread; its value is not told again.
+    Secret(ThreadId, String),
     /// The skills of a folder.
     Skills(String),
     /// Yi's own update: `/update`, for no thread.
@@ -235,6 +235,11 @@ pub enum Asked {
         child: AgentId,
     },
     Settings,
+    /// A setting written; for a list or a table, with what it held before.
+    Setting {
+        id: String,
+        was: Option<Value>,
+    },
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
@@ -291,9 +296,26 @@ pub struct Secret {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Given {
     Typing,
-    Sent,
+    /// In the request that has this id: the answer to an earlier one is not this one's.
+    Sent(RequestId),
     /// Yi did not keep it, and why.
     Refused(String),
+    /// No answer will come, so nobody here knows.
+    Unsure,
+}
+
+impl Given {
+    /// What there is to tell the person.
+    pub fn said(&self) -> Option<String> {
+        match self {
+            Self::Typing => None,
+            Self::Sent(_) => Some("Keeping it…".to_owned()),
+            Self::Refused(why) => Some(format!("Not kept: {why}")),
+            Self::Unsure => Some(
+                "No answer came, so it may have been kept. Giving it again is safe.".to_owned(),
+            ),
+        }
+    }
 }
 
 /// What a `$` may name in `cwd`, or why the server did not say.
@@ -301,6 +323,8 @@ pub enum Given {
 pub struct Skills {
     pub cwd: String,
     pub list: Result<Vec<yi_types::acp_app::AcpSkill>, String>,
+    /// How many more there are than the server names in one answer.
+    pub more: u64,
 }
 
 impl Skills {
@@ -311,12 +335,14 @@ impl Skills {
             .map(Value::take)
             .unwrap_or_default();
         let list = serde_json::from_value(list).map_err(|error| error.to_string());
-        Self { cwd, list }
+        let more = result.get("more").and_then(Value::as_u64);
+        let more = more.unwrap_or_default();
+        Self { cwd, list, more }
     }
 
     pub fn none(cwd: &str, why: String) -> Self {
-        let (cwd, list) = (cwd.to_owned(), Err(why));
-        Self { cwd, list }
+        let (cwd, list, more) = (cwd.to_owned(), Err(why), 0);
+        Self { cwd, list, more }
     }
 }
 
@@ -390,7 +416,11 @@ impl Asked {
         let thread = text("/sessionId").map(ThreadId::new);
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
-            (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
+            (request::SETTINGS, _) => Self::Settings,
+            (request::SET_DEFAULT, _) => Self::Setting {
+                id: text("/id").unwrap_or_default().to_owned(),
+                was: params.get("was").cloned(),
+            },
             (request::EXT_LIST | request::EXT_ACT | request::LOGIN, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
             (request::PAIR_CODE, _) => Self::Square,
@@ -430,7 +460,9 @@ impl Asked {
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) if thread.as_str().is_empty() => Self::Update,
             (request::SLASH, Some(thread)) => Self::Slash(thread),
-            (request::SECRET, Some(thread)) => Self::Secret(thread),
+            (request::SECRET, Some(thread)) => {
+                Self::Secret(thread, text("/name").unwrap_or_default().to_owned())
+            }
             (request::SKILLS, _) => Self::Skills(text("/cwd").unwrap_or_default().to_owned()),
             (request::QUOTA, Some(thread)) => {
                 Self::Limits(thread, text("/provider").unwrap_or_default().to_owned())
@@ -498,13 +530,14 @@ impl Wire {
             }
             // A square asked for again hides the last one, which may be spent.
             Asked::Square => (self.square, self.square_asked) = (None, None),
-            Asked::Settings | Asked::Manage => self.settings_refused = None,
-            Asked::Update => self.update = Some(Updating::default()),
-            Asked::Prompt { thread, text } | Asked::Steer { thread, text } => {
-                self.typed(thread, text);
+            Asked::Settings | Asked::Setting { .. } | Asked::Manage => {
+                self.settings_refused = None;
             }
+            Asked::Update => self.update = Some(Updating::default()),
             Asked::Unsteer { thread, text, .. } => self.untyped(thread, text),
             Asked::Threads(_)
+            | Asked::Prompt { .. }
+            | Asked::Steer { .. }
             | Asked::Local
             | Asked::Job(_)
             | Asked::Handoff
@@ -516,7 +549,7 @@ impl Wire {
             | Asked::Rewind(_)
             | Asked::Again { .. }
             | Asked::Slash(_)
-            | Asked::Secret(_)
+            | Asked::Secret(..)
             | Asked::Skills(..)
             | Asked::Limits(..)
             | Asked::Watch(_)
@@ -537,8 +570,27 @@ impl Wire {
 
     /// Whether a settings read or write is still unanswered, so the rows may be behind.
     pub fn setting(&self) -> bool {
-        let ours = |pending: &Pending| matches!(pending.asked, Asked::Settings);
-        self.pending.values().any(ours)
+        let read = |pending: &Pending| matches!(pending.asked, Asked::Settings);
+        self.saving() || self.pending.values().any(read)
+    }
+
+    /// Whether a write of a setting is still unanswered; its answer holds every row.
+    pub(crate) fn saving(&self) -> bool {
+        let write = |pending: &Pending| matches!(pending.asked, Asked::Setting { .. });
+        self.pending.values().any(write)
+    }
+
+    /// Puts `value` in the list or the table `id` ahead of Yi's answer and gives what it held:
+    /// the next change, made before that answer, is made from this one.
+    pub(crate) fn exchange(&mut self, id: &str, value: Value) -> Option<Value> {
+        let mut rows = self.settings.iter_mut().filter_map(|kept| match kept {
+            Kept::Known(row) => Some(row),
+            Kept::Raw(_) => None,
+        });
+        let row = rows.find(|row| row.id == id)?;
+        // An older Yi sends how many a list holds, which is no value to change.
+        let whole = matches!(row.kind, SettingKind::List | SettingKind::Json);
+        (whole && !row.value.is_number()).then(|| std::mem::replace(&mut row.value, value))
     }
 
     /// Whether any thread list is still unanswered.
@@ -557,6 +609,7 @@ impl Wire {
     ) -> RequestId {
         let asked = Asked::of(method, &params);
         self.presume(&asked);
+        self.typed(&asked, &params);
         let before = self.prompted(&asked);
         let request = Request::call(self.next, method, params);
         let id = RequestId::number(self.next);
@@ -575,6 +628,7 @@ impl Wire {
             (Some(method), Some(id)) => {
                 let asked = Asked::of(method, params);
                 self.presume(&asked);
+                self.typed(&asked, params);
                 let before = self.prompted(&asked);
                 if let Some(number) = id.as_u64() {
                     self.next = self.next.max(number.saturating_add(1));

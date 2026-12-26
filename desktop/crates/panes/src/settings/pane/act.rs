@@ -4,9 +4,9 @@
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use yd_core::command::table::{Route, Run};
 use yd_core::ids::{PaneId, SettingKey, TabId};
-use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::state::Wire;
 use yd_core::reduce::step::commands::SETTINGS_READ;
 use yd_core::settings::schema::{Control, Setting, SettingValue};
 use yd_core::settings::store::value::{listed, shown, texts, typed};
@@ -17,7 +17,7 @@ use yd_ui::win::{Win, dispatch, field as field_of};
 
 use crate::settings::text;
 
-use super::state::{Part, State, Tab};
+use super::state::{Part, State, Tab, Words};
 use super::{bind, file};
 
 /// The pane's state, made on first use.
@@ -109,9 +109,25 @@ pub fn search_key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
     leave
 }
 
-pub fn group(win: &mut Win, pane: PaneId, name: &str) {
+/// Leaves what is in front: a question asked there, what was said there and a key pasted there
+/// are gone with it. Words typed for a list or a table stay.
+fn leave(win: &mut Win, pane: PaneId, to: impl FnOnce(&mut State)) {
     clear_search(win, pane);
+    field(win, pane, Part::Add).clear();
     with_state(win, pane, |state| {
+        (state.confirm, state.problem) = (None, None);
+        to(state);
+    });
+    let refused = win.hub.try_borrow().ok();
+    let refused = refused.is_some_and(|hub| hub.model.wire.settings_refused.is_some());
+    // Why Yi refused the last change goes with the next ask.
+    if refused {
+        dispatch(win, Msg::Command(Route::Wire, Run::new(SETTINGS_READ)));
+    }
+}
+
+pub fn group(win: &mut Win, pane: PaneId, name: &str) {
+    leave(win, pane, |state| {
         state.group = Some(name.to_owned());
         state.tab = Tab::Group;
     });
@@ -119,13 +135,15 @@ pub fn group(win: &mut Win, pane: PaneId, name: &str) {
 
 pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
     if let Some(tab) = Tab::of(which) {
-        clear_search(win, pane);
-        field(win, pane, Part::Add).clear();
-        with_state(win, pane, |state| {
-            state.tab = tab;
-            state.confirm = None;
-        });
+        leave(win, pane, |state| state.tab = tab);
     }
+}
+
+/// Back to the list of groups, where the pane is one column.
+pub fn groups(win: &mut Win, pane: PaneId) {
+    leave(win, pane, |state| {
+        (state.group, state.tab) = (None, Tab::Group);
+    });
 }
 
 /// Settings with `tab` in front, in the window Settings opens in.
@@ -146,29 +164,101 @@ pub fn reset(win: &mut Win, pane: PaneId, keys: Vec<SettingKey>) {
     keys.iter().for_each(|key| set(win, pane, key, None));
 }
 
-/// Opens the row's own field on what it holds now. A list's adds an entry, so it opens empty;
-/// Yi is asked for the list again, since another app may have changed it.
+/// The press on "Reset these" waiting for its second.
+pub const RESET: &str = "reset";
+
+/// [`reset`] once the button was pressed twice: it takes back everything listed.
+pub fn reset_these(win: &mut Win, pane: PaneId, keys: Vec<SettingKey>) {
+    let sure = win.hub.try_borrow().ok().is_some_and(|hub| {
+        let state = hub.panes.get::<State>(Some(pane));
+        state.is_some_and(|state| state.confirm.as_deref() == Some(RESET))
+    });
+    with_state(win, pane, |state| {
+        state.confirm = (!sure).then(|| RESET.to_owned());
+    });
+    if sure {
+        reset(win, pane, keys);
+    }
+}
+
+/// The open list's or table's words that are not saved; none for a field left as it opened.
+fn unsaved(win: &mut Win, pane: PaneId) -> Option<Words> {
+    let typed = field(win, pane, Part::Row).text.clone();
+    let hub = win.hub.try_borrow().ok()?;
+    let state = hub.panes.get::<State>(Some(pane))?;
+    let opened = state.opened.as_ref()?;
+    let changed = !typed.trim().is_empty() && *opened != typed;
+    let (key, base) = (state.editing.clone()?, state.base.clone());
+    changed.then_some(Words { key, typed, base })
+}
+
+/// Puts `words` in the open row's field, which keeps the keyboard if it has it.
+fn fill(win: &mut Win, pane: PaneId, words: String) {
+    let field = field(win, pane, Part::Row);
+    let focused = field.focused;
+    *field = TextEdit::new(words);
+    field.focused = focused;
+}
+
+/// Opens the row `key` on `words`; what another row's field held unsaved is kept for it.
+pub fn open(win: &mut Win, pane: PaneId, key: &SettingKey, words: String) {
+    let unsaved = unsaved(win, pane);
+    fill(win, pane, words);
+    with_state(win, pane, |state| {
+        state.kept.extend(unsaved);
+        (state.editing, state.problem) = (Some(key.clone()), None);
+        (state.opened, state.base) = (None, None);
+    });
+}
+
+/// Opens the row's own field on what it holds now, or on the words left in it. A list's adds an
+/// entry, so it opens empty; Yi is asked for the rows again, since another app may change them.
 pub fn begin(win: &mut Win, pane: PaneId, setting: &Setting) {
     let words = match setting.control {
         Control::List => String::new(),
         Control::Json if setting.effective().is_none() => String::new(),
         _ => shown(setting),
     };
-    *field(win, pane, Part::Row) = TextEdit::new(words);
-    with_state(win, pane, |state| {
-        (state.editing, state.list) = (Some(setting.key.clone()), None);
-        state.problem = None;
-    });
-    if setting.control == Control::List {
-        dispatch(win, Msg::Command(Route::Wire, Run::new(SETTINGS_READ)));
+    open(win, pane, &setting.key, words.clone());
+    if !matches!(setting.control, Control::List | Control::Json) {
+        return;
     }
+    let mut left = None;
+    with_state(win, pane, |state| {
+        let at = state.kept.iter().rposition(|kept| kept.key == setting.key);
+        left = at.map(|at| state.kept.remove(at));
+        let base = left.as_ref().map(|left| left.base.clone());
+        (state.opened, state.base) = (Some(words), base.unwrap_or(setting.value.clone()));
+    });
+    if let Some(left) = left {
+        fill(win, pane, left.typed);
+    }
+    dispatch(win, Msg::Command(Route::Wire, Run::new(SETTINGS_READ)));
 }
 
+/// Shuts the open row. Words typed for a list or a table are kept for when it is opened again.
 pub fn cancel(win: &mut Win, pane: PaneId) {
+    let unsaved = unsaved(win, pane);
     with_state(win, pane, |state| {
-        (state.editing, state.list) = (None, None);
+        state.kept.extend(unsaved);
+        (state.editing, state.opened, state.base) = (None, None, None);
         state.problem = None;
     });
+}
+
+/// Saves what is typed, then shuts the row; words the row cannot take keep it open.
+pub fn done(win: &mut Win, pane: PaneId, key: &SettingKey) {
+    if unsaved(win, pane).is_some() {
+        commit(win, pane, key);
+        let hub = win.hub.try_borrow().ok();
+        let state = hub
+            .as_ref()
+            .and_then(|hub| hub.panes.get::<State>(Some(pane)));
+        if state.is_some_and(|state| state.problem.is_some()) {
+            return;
+        }
+    }
+    cancel(win, pane);
 }
 
 /// A press on a row that opens: it opens, or shuts when it is `open`.
@@ -182,15 +272,11 @@ pub fn turn(win: &mut Win, pane: PaneId, setting: &Setting, open: bool) {
 /// An entry of a list as it was drawn: where it stands and what it says.
 pub type Entry = (usize, String);
 
-/// The setting `key` as the pane draws it: with the entries last sent while Yi has not answered.
-pub fn drawn(model: &Model, state: Option<&State>, mut setting: Setting) -> Setting {
-    let sent = state.and_then(|state| state.list.as_ref());
-    if let Some((key, list)) = sent.filter(|_| model.wire.setting())
-        && *key == setting.key
-    {
-        setting.value = Some(texts(list));
-    }
-    setting
+/// The setting `key` as it stands now, with a change still on its way to Yi in it.
+fn now(win: &Win, key: &SettingKey) -> Option<Setting> {
+    let hub = win.hub.try_borrow().ok()?;
+    let mut rows = store::all(&hub.model).into_iter();
+    rows.find(|row| &row.key == key)
 }
 
 /// Changes the list `key` holds and sends it whole. The last entry gone puts the default back, as
@@ -201,23 +287,14 @@ fn relist(
     key: &SettingKey,
     change: impl FnOnce(&mut Vec<String>) -> bool,
 ) {
-    let Some(mut list) = held(win, pane, key) else {
+    let Some(row) = now(win, key) else {
         return;
     };
-    if !change(&mut list) {
-        return;
+    let mut list = listed(&row).unwrap_or_default();
+    if change(&mut list) {
+        let value = (!list.is_empty()).then(|| texts(&list));
+        set(win, pane, key, value);
     }
-    let value = (!list.is_empty()).then(|| texts(&list));
-    set(win, pane, key, value);
-    with_state(win, pane, |state| state.list = Some((key.clone(), list)));
-}
-
-fn held(win: &Win, pane: PaneId, key: &SettingKey) -> Option<Vec<String>> {
-    let hub = win.hub.try_borrow().ok()?;
-    let mut rows = store::all(&hub.model).into_iter();
-    let row = rows.find(|row| &row.key == key)?;
-    let row = drawn(&hub.model, hub.panes.get::<State>(Some(pane)), row);
-    Some(listed(&row).unwrap_or_default())
 }
 
 /// Takes `at` out of the list; a list that changed meanwhile keeps what now stands there.
@@ -242,17 +319,73 @@ pub fn raise(win: &mut Win, pane: PaneId, key: &SettingKey, at: &Entry) {
     });
 }
 
+fn say(win: &Win, pane: PaneId, why: String) {
+    with_state(win, pane, |state| state.problem = Some(why));
+}
+
+/// Empties the field and holds what was in it until Yi has taken it.
+fn sent(win: &mut Win, pane: PaneId, key: &SettingKey) {
+    let field = field(win, pane, Part::Row);
+    let typed = std::mem::take(&mut field.text);
+    field.clear();
+    let ticket = win.hub.try_borrow().ok().map(|hub| hub.model.wire.ticket());
+    with_state(win, pane, |state| {
+        let (key, base) = (key.clone(), None);
+        let words = Words { key, typed, base };
+        state.sent.extend(ticket.map(|ticket| (ticket, words)));
+    });
+}
+
 /// Adds the field's words to the list as one entry and empties the field for the next.
-fn add(win: &mut Win, pane: PaneId, key: &SettingKey, words: &str) {
-    if words.trim().is_empty() {
-        let why = "Type an entry first, then Add".to_owned();
-        return with_state(win, pane, |state| state.problem = Some(why));
+fn add(win: &mut Win, pane: PaneId, row: &Setting, words: &str) {
+    let words = words.trim();
+    if words.is_empty() {
+        return say(win, pane, "Type an entry first, then Add".to_owned());
     }
-    field(win, pane, Part::Row).clear();
-    relist(win, pane, key, |list| {
-        list.push(words.trim().to_owned());
+    // A program's arguments may say the same thing twice; any other list holds it once.
+    let program = row.key.as_str() == "lanes.land" || row.key.as_str().ends_with(".args");
+    let held = listed(row).filter(|_| !program).unwrap_or_default();
+    if held.iter().any(|entry| entry == words) {
+        return say(win, pane, format!("“{words}” is in the list already"));
+    }
+    sent(win, pane, &row.key);
+    relist(win, pane, &row.key, |list| {
+        list.push(words.to_owned());
         true
     });
+}
+
+/// Whether Yi refused words that are not given back yet, once it has said what the row holds now.
+pub(super) fn owes(wire: &Wire, state: &State) -> bool {
+    !wire.setting() && !state.sent.is_empty()
+}
+
+/// Gives back the words Yi did not take, in the row they were typed in, and says which.
+pub(super) fn give_back(win: &mut Win, pane: PaneId) {
+    let mut sent = Vec::new();
+    with_state(win, pane, |state| sent = std::mem::take(&mut state.sent));
+    let hub = win.hub.try_borrow().ok();
+    let why = hub.map(|hub| {
+        sent.retain(|(ticket, _)| hub.model.wire.failed(ticket).is_some());
+        hub.model.wire.settings_refused.clone()
+    });
+    let Some((_, first)) = sent.first().cloned() else {
+        return;
+    };
+    let typed: Vec<&str> = sent.iter().map(|(_, words)| words.typed.trim()).collect();
+    let why = why.flatten().unwrap_or_default();
+    let why = format!("{why}. Not saved: {}", typed.join(", "));
+    let mut busy = true;
+    with_state(win, pane, |state| {
+        busy = state.editing.as_ref().is_some_and(|key| *key != first.key);
+    });
+    if busy || unsaved(win, pane).is_some() {
+        with_state(win, pane, |state| state.kept.push(first));
+    } else if let Some(row) = now(win, &first.key) {
+        with_state(win, pane, |state| state.kept.push(first));
+        begin(win, pane, &row);
+    }
+    say(win, pane, why);
 }
 
 /// Sets the row from its field; a word its control refuses is said and the field stays open.
@@ -261,34 +394,38 @@ pub fn commit(win: &mut Win, pane: PaneId, key: &SettingKey) {
     if let Some(engine) = yd_core::local_engine_of(key.as_str()) {
         let model = words.trim();
         if model.is_empty() || model.contains(char::is_whitespace) {
-            let why = "a model is one word: owner/repo[:variant] or a path".to_owned();
-            return with_state(win, pane, |state| state.problem = Some(why));
+            let why = "a model is one word: owner/repo[:variant] or a path";
+            return say(win, pane, why.to_owned());
         }
         cancel(win, pane);
         return super::rows::local(win, format!("model {engine} {model}"));
     }
-    let Ok(hub) = win.hub.try_borrow() else {
-        return;
-    };
-    let row = store::all(&hub.model)
-        .into_iter()
-        .find(|row| &row.key == key);
-    drop(hub);
-    let Some(row) = row else {
+    let Some(row) = now(win, key) else {
         return cancel(win, pane);
     };
     if row.control == Control::List {
-        return add(win, pane, key, &words);
+        return add(win, pane, &row, &words);
     }
-    if row.control == Control::Json && words.trim().is_empty() {
-        cancel(win, pane);
-        return set(win, pane, key, None);
-    }
-    match typed(&row, &words) {
-        Ok(value) => {
-            cancel(win, pane);
-            set(win, pane, key, Some(value));
+    let value = match row.control == Control::Json && words.trim().is_empty() {
+        true => Ok(None),
+        false => typed(&row, &words).map(Some),
+    };
+    let value = match value {
+        Ok(value) => value,
+        Err(why) => return say(win, pane, why.to_string()),
+    };
+    if row.control == Control::Json {
+        let mut stale = false;
+        with_state(win, pane, |state| {
+            stale = state.base != row.value;
+            state.base.clone_from(&row.value);
+        });
+        if stale {
+            let why = "This was changed elsewhere since you opened it. Press Save again to put yours in its place.";
+            return say(win, pane, why.to_owned());
         }
-        Err(why) => with_state(win, pane, |state| state.problem = Some(why.to_string())),
+        sent(win, pane, key);
     }
+    cancel(win, pane);
+    set(win, pane, key, value);
 }

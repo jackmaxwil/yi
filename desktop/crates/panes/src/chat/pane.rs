@@ -59,6 +59,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 /// Steps what the pane shows for a moment only: the word a copy is answered with, and an edited
 /// message on its way.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
+    crate::chat::composer::secret::forget(win);
     acts::tick(win, tx) | again::tick(win) | back::tick(win)
 }
 
@@ -99,6 +100,8 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
+    /// The answers gone back over, shown on their question until it is answered again.
+    pub earlier: Vec<(CallId, String)>,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
@@ -826,11 +829,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
     let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
-    let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
-    let question = pinned.filter(|_| !offline).and_then(|thread| {
-        let asked = crate::chat::question::waiting(thread);
-        crate::chat::question::card(tokens, &key, id, asked, answered)
-    });
+    let question = pinned.filter(|_| !offline);
+    let question =
+        question.and_then(|thread| crate::chat::question::card(tokens, &key, id, thread, chat));
     let unfolded = chat.is_some_and(|chat| chat.plan_open);
     let pinned =
         pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id, unfolded));
@@ -840,10 +841,13 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let tree = thread
         .zip(opened)
         .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
-    let foot = match (bound, offline) {
-        (_, true) => None,
-        (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
-        (None, false) => Some(composer(pane, &key, thread)),
+    let (over, foot) = match (bound, offline) {
+        (_, true) => (Vec::new(), None),
+        (Some(bound), false) => (Vec::new(), Some(child::foot(pane, &key, bound, agent))),
+        (None, false) => {
+            let composer = composer(pane, &key, thread);
+            (composer.over().collect(), Some(composer.under()))
+        }
     };
     let own = thread.filter(|_| bound.is_none());
     let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, (id, thread), cx));
@@ -852,6 +856,21 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     } else {
         tokens.glass_pane
     };
+    let lost = thread.and(down(pane));
+    let lost = lost.map(|down| bar(pane, &key, &down, &SERVER));
+    let tray = bound.is_none().then(|| crate::chat::tray::view(pane));
+    let made = own.and_then(|thread| made::view(pane, &key, thread));
+    let above = [
+        lost,
+        tray.flatten(),
+        card,
+        question,
+        goal,
+        pinned,
+        tree,
+        made,
+    ];
+    let above: Vec<El> = above.into_iter().flatten().chain(over).collect();
     let body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -863,24 +882,17 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .pb(6.0)
                 .gap(8.0)
+                // Invariant: what stands above the box shrinks and scrolls; the box never leaves.
+                .shrink()
+                .min_h(0.0)
                 .children(orb)
-                .children(
-                    thread
-                        .and(down(pane))
-                        .map(|down| bar(pane, &key, &down, &SERVER)),
-                )
-                .children(
-                    bound
-                        .is_none()
-                        .then(|| crate::chat::tray::view(pane))
-                        .flatten(),
-                )
-                .children(card)
-                .children(question)
-                .children(goal)
-                .children(pinned)
-                .children(tree)
-                .children(own.and_then(|thread| made::view(pane, &key, thread)))
+                .children((!above.is_empty()).then(|| {
+                    let above = col().key(format!("{key}.above")).children(above);
+                    let above = above.w_full().gap(8.0).shrink().min_h(0.0);
+                    above.scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                }))
                 .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));
@@ -888,7 +900,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
 }
 
 /// The thread's composer: prompts, with what is attached.
-fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
+fn composer<'a>(pane: &PaneCx<'a>, key: &'a str, thread: Option<&'a Thread>) -> Composer<'a> {
     let model = pane.model();
     Composer {
         key,
@@ -932,7 +944,6 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         room: 0.0,
         send: Send::Prompt,
     }
-    .view()
 }
 
 /// The reading column: as wide as Just chat's and in the pane's middle once the pane is wider.

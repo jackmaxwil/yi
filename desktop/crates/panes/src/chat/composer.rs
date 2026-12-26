@@ -168,7 +168,7 @@ fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
 }
 
 /// The field Rune edits: this window's own, seeded from the hub's draft.
-fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
+pub(crate) fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
     follow(win, pane);
     let Win { hub, edits, .. } = win;
     let hub = hub.try_borrow().ok();
@@ -549,6 +549,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if event.key == rune::Key::Escape && list::refuse(win, pane) {
         return true;
     }
+    if event.key == rune::Key::Escape && *to == Send::Prompt && lists::close(win, pane) {
+        return true;
+    }
     let left = |win: &mut Win| back::cancel(win, pane) || again::cancel(win, pane);
     if event.key == rune::Key::Escape && *to == Send::Prompt && left(win) {
         return true;
@@ -657,7 +660,7 @@ pub(crate) fn let_go(win: &mut Win, pane: PaneId) {
 }
 
 /// Sets the draft to `text`, the caret at its end.
-fn put(win: &mut Win, pane: PaneId, text: String) {
+pub(crate) fn put(win: &mut Win, pane: PaneId, text: String) {
     follow(win, pane);
     // The hub's copy first: a field that lost the keyboard is seeded again from it.
     if let Ok(mut hub) = win.hub.try_borrow_mut()
@@ -1019,6 +1022,35 @@ pub struct Composer<'a> {
 
 impl Composer<'_> {
     pub fn view(&self) -> El {
+        let whole = col().key(format!("{}.composer.whole", self.key));
+        let whole = whole.w_full().shrink().min_h(0.0).gap(4.0);
+        whole.children(self.over()).child(self.under())
+    }
+
+    /// The open card and list, which stand over the box and give up their height before anything
+    /// that waits on an answer does.
+    pub fn over(&self) -> impl Iterator<Item = El> {
+        let (tokens, key, pane) = (self.tokens, self.key, self.pane);
+        let limits = self.limits.map(|of| limits::card(tokens, key, pane, of));
+        let watching = self.watching;
+        let watching = watching.map(|(of, now)| watching::card(tokens, key, pane, of, now));
+        let secret = self.secret.as_ref();
+        let secret = secret.map(|of| secret::card(tokens, key, pane, of));
+        let draft = self.draft.map_or("", |draft| draft.text.as_str());
+        let picks = lists::menu(tokens, key, pane, draft, self.skills);
+        let over = [
+            limits,
+            watching,
+            secret,
+            self.finder(draft),
+            self.commands(draft),
+            picks,
+        ];
+        over.into_iter().flatten()
+    }
+
+    /// The box, and the lines that belong to it.
+    pub fn under(&self) -> El {
         let tokens = self.tokens;
         let pane = self.pane;
         let blank = TextEdit::new("");
@@ -1117,7 +1149,7 @@ impl Composer<'_> {
         // Incident: with no key of their own the box and its lines were taken for whatever came or
         // went over them, and flew in from its place.
         col()
-            .key(format!("{}.composer.whole", self.key))
+            .key(format!("{}.composer.under", self.key))
             .w_full()
             .gap(4.0)
             .children(queued)
@@ -1127,21 +1159,6 @@ impl Composer<'_> {
             .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
-            .children((self.limits).map(|shown| limits::card(tokens, self.key, pane, shown)))
-            .children(
-                self.watching
-                    .map(|(shown, now)| watching::card(tokens, self.key, pane, shown, now)),
-            )
-            .children((self.secret.as_ref()).map(|card| secret::card(tokens, self.key, pane, card)))
-            .children(self.finder(&draft.text))
-            .children(self.commands(&draft.text))
-            .children(lists::menu(
-                tokens,
-                self.key,
-                pane,
-                &draft.text,
-                self.skills,
-            ))
             .children(suggest::held(self.key, self.thread, &draft.text))
             .children(self.handed(&draft.text))
             .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))

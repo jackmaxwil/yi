@@ -34,6 +34,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 use crate::chat::composer::{Composer, Form, Send, drawn, lists, refused};
 use crate::chat::messages::line;
 use crate::chat_doc::view::{SIDE, WIDTH, top};
+use crate::far::elsewhere;
 
 const KEY: &str = "new-chat";
 /// Thread cards shown: the row of three the record draws.
@@ -257,11 +258,6 @@ fn card(tokens: &Tokens, waiting: &Waiting) -> El {
                         .color(colour(tokens.faint)),
                 ),
         )
-}
-
-/// The machine New chat's folders are on when it is not this one: a far host, or a phone's Mac.
-fn elsewhere(model: &Model) -> Option<&str> {
-    model.wire.host.as_deref().or(model.wire.far.as_deref())
 }
 
 /// The folders a new thread may start in, newest first, at most [`MAX_RECENT`]: known, then

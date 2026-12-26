@@ -1,9 +1,10 @@
 //! The finished-turn chime: which run's end answers words sent from this app.
 
+use serde_json::Value;
 use yi_types::event::{AgentEvent, RunEnd};
 
 use crate::ids::ThreadId;
-use crate::reduce::state::Wire;
+use crate::reduce::state::{Asked, Wire};
 use crate::reduce::turns::words_of;
 use crate::settings::yi;
 
@@ -14,9 +15,35 @@ const SOUND: &str = "console.sound";
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Typed {
     thread: ThreadId,
+    /// The whole message as the server stores it, what was attached included.
     text: String,
     /// One run has ended without them.
     missed: bool,
+}
+
+/// The one text the server stores for a prompt's blocks (`prompt_parts` in `crates/acp`).
+fn stored(params: &Value) -> Option<String> {
+    let mut text = String::new();
+    for block in params.get("prompt")?.as_array()? {
+        let field = |name: &str| block.get(name).and_then(Value::as_str);
+        let (sep, part) = match (field("text"), field("uri")) {
+            (Some(part), _) => ('\n', part),
+            (_, Some(uri)) => (' ', uri),
+            _ => continue,
+        };
+        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+            text.push(sep);
+        }
+        text.push_str(part);
+    }
+    Some(text)
+}
+
+/// Whether a stored message is `sent` and nothing more, but for the server's own row on an
+/// attachment it could not take.
+fn is(said: &str, sent: &str) -> bool {
+    let rest = said.strip_prefix(sent);
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("\n[…] prompt block "))
 }
 
 impl Wire {
@@ -29,10 +56,14 @@ impl Wire {
         !self.typed.is_empty() && self.sound()
     }
 
-    pub(crate) fn typed(&mut self, thread: &ThreadId, text: &str) {
+    /// Remembers a prompt or a steer this app sends, from the request that carries it.
+    pub(crate) fn typed(&mut self, asked: &Asked, params: &Value) {
+        let (Asked::Prompt { thread, text } | Asked::Steer { thread, text }) = asked else {
+            return;
+        };
         self.typed.push(Typed {
             thread: thread.clone(),
-            text: text.to_owned(),
+            text: stored(params).unwrap_or_else(|| text.clone()),
             missed: false,
         });
     }
@@ -58,15 +89,38 @@ impl Wire {
             if one.thread != *ended {
                 return true;
             }
-            // The server stores a prompt's blocks as one text, so it begins with the words typed.
             let carried = messages
                 .iter()
-                .any(|message| words_of(message).is_some_and(|said| said.starts_with(&one.text)));
+                .any(|message| words_of(message).is_some_and(|said| is(&said, &one.text)));
             answered |= carried;
             !carried && !std::mem::replace(&mut one.missed, true)
         });
         if answered && *reason != Some(RunEnd::Aborted) && self.sound() {
             self.finished.push(ended.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{is, stored};
+
+    /// The server's own text for these blocks, taken from `prompt_parts` run over them.
+    #[test]
+    fn a_prompt_with_things_attached_is_known_by_its_whole_text() {
+        let blocks = json!({"prompt": [
+            {"type": "text", "text": "ok"},
+            {"type": "resource_link", "uri": "/tmp/größe.md", "name": "größe.md"},
+            {"type": "image", "mimeType": "image/heic", "data": ""},
+            {"type": "text", "text": "\n[attached: a.heic\n"},
+        ]});
+        let sent = stored(&blocks).unwrap_or_default();
+        assert_eq!(sent, "ok /tmp/größe.md\n\n[attached: a.heic\n");
+        assert!(is(&sent, &sent));
+        let cut = format!("{sent}\n[…] prompt block 3 of 4 (image) was dropped: too big");
+        assert!(is(&cut, &sent));
+        assert!(!is("ok, go on", "ok") && !is("ok\n", "ok"));
     }
 }

@@ -1,7 +1,7 @@
 //! The Plugins and MCP tabs: one row per program or server with the actions it offers, and a
 //! field to add a server. A press that removes or starts something asks once, on the button.
 
-use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{Autocapitalize, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text, text_input};
 use yd_core::command::table::{Route, Run};
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
@@ -16,6 +16,8 @@ use yd_ui::kit::status::tag;
 use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD};
 use yd_ui::win::{Win, dispatch};
+
+use crate::far;
 
 use super::act;
 use super::state::{Part, Tab};
@@ -35,13 +37,13 @@ fn state_words(state: &ManageState) -> String {
         ManageState::Stale => "out of date".to_owned(),
         ManageState::OnPath => "on PATH, not pinned".to_owned(),
         ManageState::Missing => "not installed".to_owned(),
-        ManageState::Unsupported => "not for this machine".to_owned(),
+        ManageState::Unsupported => "not supported".to_owned(),
         ManageState::Live => "live".to_owned(),
         ManageState::Unauthorized => "login needed".to_owned(),
         ManageState::Expired => "login expired".to_owned(),
         ManageState::Disconnected => "disconnected".to_owned(),
         ManageState::Disabled => "disabled".to_owned(),
-        ManageState::Unknown => "not probed".to_owned(),
+        ManageState::Unknown => "not checked".to_owned(),
         ManageState::Other(other) => other.clone(),
     }
 }
@@ -54,7 +56,7 @@ fn label(action: &Act) -> &'static str {
         Act::Remove => "Remove",
         Act::Enable => "Enable",
         Act::Disable => "Disable",
-        Act::Probe => "Probe",
+        Act::Probe => "Check",
         Act::Restart => "Restart",
         Act::Login => "Log in",
         Act::Logout => "Log out",
@@ -111,9 +113,9 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
         .flatten();
     if asks_first(row, action) && confirmed.as_deref() != Some(asked.as_str()) {
         let hub = win.hub.try_borrow().ok();
-        let far = hub.and_then(|hub| hub.model.wire.far.clone());
-        let host = far.unwrap_or_else(|| "this machine".to_owned());
-        let says = browses(row, action).then(|| browser(&row.id, &host));
+        let says = hub
+            .filter(|_| browses(row, action))
+            .map(|hub| browser(&row.id, far::place(&hub.model)));
         act::with_state(win, pane, |state| {
             (state.confirm, state.problem) = (Some(asked), says);
         });
@@ -142,11 +144,14 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
     send(win, row, action, None);
 }
 
+/// What the field that adds a server asks for.
+const SERVER: &str = "A name, a space, then its web address or command";
+
 fn submit(win: &mut Win, pane: PaneId) {
     let words = act::field(win, pane, Part::Add).text.clone();
     let Some((name, target)) = words.trim().split_once(char::is_whitespace) else {
         act::with_state(win, pane, |state| {
-            state.problem = Some("add <name> <url|command>".to_owned());
+            state.problem = Some(SERVER.to_owned());
         });
         return;
     };
@@ -179,11 +184,13 @@ fn submit(win: &mut Win, pane: PaneId) {
         })
         .flatten();
     if !plain && confirmed.as_deref() != Some(asked.as_str()) {
+        let hub = win.hub.try_borrow().ok();
+        let says = hub.map(|hub| {
+            let place = far::place(&hub.model);
+            format!("Adding {name} starts `{target}` on {place}. Press Add again to confirm.")
+        });
         act::with_state(win, pane, |state| {
-            state.confirm = Some(asked);
-            state.problem = Some(format!(
-                "Adding {name} starts `{target}` on this machine. Press Enter again to confirm."
-            ));
+            (state.confirm, state.problem) = (Some(asked), says);
         });
         return;
     }
@@ -334,7 +341,7 @@ pub fn view(d: &Drawn<'_>) -> El {
         let hint = if d.tab == Tab::Providers {
             "Paste a key, then Log in"
         } else {
-            "Add a server: <name> <url|command>"
+            SERVER
         };
         let field = text_input(d.add, LABEL)
             .single_line()
@@ -345,6 +352,8 @@ pub fn view(d: &Drawn<'_>) -> El {
             .placeholder(hint, colour(tokens.faint))
             .label(hint)
             .caret(colour(tokens.accent), a11y::selection(tokens))
+            .autocapitalize(Autocapitalize::None)
+            .autocorrect(false)
             .on_edit(move |win: &mut Win| act::edit(win, pane, Part::Add))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
                 let go = event.key == Key::Enter;
@@ -375,8 +384,15 @@ pub fn view(d: &Drawn<'_>) -> El {
             .px(12.0)
             .py(6.0)
             .h(HIT.of(tokens).max(34.0))
+            .gap(6.0)
             .center_y()
             .child(field)
+            .children((d.tab == Tab::Mcp).then(|| {
+                let key = format!("{}.add.go", d.look.key);
+                button(tokens, key, "Add", false, move |win: &mut Win| {
+                    submit(win, pane);
+                })
+            }))
     });
     let note = d
         .problem

@@ -11,6 +11,7 @@ use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::settings::store::value::texts;
 use yd_core::settings::yi;
+use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 use yd_ui::shown::{chosen, roots};
 use yd_ui::win::{Hub, Win, dispatch};
@@ -19,17 +20,35 @@ use super::project;
 
 const ORDER: &str = "console.projectOrder";
 
-/// The order last sent, drawn until Yi answers: a second move before that goes on from it.
+/// The last move, by the request that saved it.
 #[derive(Default)]
-struct Sent(Option<(RequestId, Vec<String>)>);
+struct Sent(Option<RequestId>);
+
+/// Why the last move was not kept: Yi refuses one made over an order it no longer holds.
+pub(super) fn refused(hub: &Hub) -> Option<String> {
+    let wire = &hub.model.wire;
+    let sent = hub.panes.get::<Sent>(None)?.0.as_ref()?;
+    let why = &wire.failed(sent)?.why;
+    Some(match why {
+        why if why.elsewhere() => {
+            "The order was changed elsewhere, so your move was not saved. Move it again.".to_owned()
+        }
+        Refusal::Server { message, .. } => format!("The order was not saved: {message}"),
+        other => format!("The order was not saved: {other}"),
+    })
+}
+
+/// Takes the line [`refused`] draws away.
+pub(super) fn heard(win: &mut Win) {
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(sent) = hub.panes.get_mut::<Sent>(None)
+    {
+        sent.0 = None;
+    }
+}
 
 fn saved(hub: &Hub) -> Option<Vec<&str>> {
-    let wire = &hub.model.wire;
-    let sent = hub.panes.get::<Sent>(None).and_then(|sent| sent.0.as_ref());
-    if let Some((_, order)) = sent.filter(|(ticket, _)| wire.waits(ticket)) {
-        return Some(order.iter().map(String::as_str).collect());
-    }
-    yi::list(&wire.settings, ORDER)
+    yi::list(&hub.model.wire.settings, ORDER)
 }
 
 /// A folder of each project the list has a heading for, in the order they are drawn.
@@ -116,7 +135,7 @@ pub(crate) fn carry(win: &mut Win, command: CommandId, target: &Target) -> bool 
         let order = moved(&hub, win.window, place.id(), command == PROJECT_UP).ok()?;
         let run = yi::write(&SettingKey::new(ORDER), Some(&texts(&order)))?;
         let ticket = hub.model.wire.ticket();
-        hub.panes.get_mut::<Sent>(None)?.0 = Some((ticket, order));
+        hub.panes.get_mut::<Sent>(None)?.0 = Some(ticket);
         Some(run)
     });
     run.map(|run| dispatch(win, Msg::Command(Route::Wire, run)))

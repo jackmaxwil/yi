@@ -25,15 +25,15 @@ type Fault = Box<dyn Error>;
 type Check = Result<(), Fault>;
 
 /// A server's answers to the lists an app reads, its settings' last.
-const LISTS: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
-const SETTINGS: usize = 41;
+pub const LISTS: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
+pub const SETTINGS: usize = 41;
 /// Every setting a newer server sends: its fourth line.
 const ROWS: &str = include_str!("../../../../fixtures/wire/projects.jsonl");
 /// One prompt and its answer, whole.
-const CHAT: &str = include_str!("../../../../fixtures/wire/chat-edits.jsonl");
+pub const CHAT: &str = include_str!("../../../../fixtures/wire/chat-edits.jsonl");
 
 /// The last request the app made of `method`, taken off the ones it sent.
-fn asked(sent: &Sent, method: &str) -> Result<Value, Fault> {
+pub fn asked(sent: &Sent, method: &str) -> Result<Value, Fault> {
     let mut sent = sent.borrow_mut();
     let named = format!("\"method\":\"{method}\"");
     let at = sent.iter().rposition(|line| line.contains(&named));
@@ -42,12 +42,19 @@ fn asked(sent: &Sent, method: &str) -> Result<Value, Fault> {
 }
 
 /// The server's answer to `request`: `result` or `error`, and what it holds.
-fn answer(runtime: &mut Runtime<Win>, request: &Value, part: &str, holds: &Value) -> Check {
+pub fn answer(runtime: &mut Runtime<Win>, request: &Value, part: &str, holds: &Value) -> Check {
     answered(runtime, request, part, holds).map(|_| ())
 }
 
+/// Plays `lines` of a recording to the app.
+pub fn plays(runtime: &mut Runtime<Win>, lines: &str) -> Check {
+    play(&mut runtime.state.hub.try_borrow_mut()?.model, lines)?;
+    settle(runtime);
+    Ok(())
+}
+
 /// The same, and what the app asked for because of it, a line each.
-fn answered(
+pub fn answered(
     runtime: &mut Runtime<Win>,
     request: &Value,
     part: &str,
@@ -67,7 +74,7 @@ fn answered(
     Ok(lines.collect::<Vec<_>>().join("\n"))
 }
 
-fn write(runtime: &mut Runtime<Win>, words: &str) {
+pub fn write(runtime: &mut Runtime<Win>, words: &str) {
     runtime.key(KeyEvent {
         key: Key::Text(words.into()),
         mods: Mods::default(),
@@ -75,7 +82,7 @@ fn write(runtime: &mut Runtime<Win>, words: &str) {
     settle(runtime);
 }
 
-fn press(runtime: &mut Runtime<Win>, key: Key) {
+pub fn press(runtime: &mut Runtime<Win>, key: Key) {
     runtime.key(KeyEvent {
         key,
         mods: Mods::default(),
@@ -84,7 +91,7 @@ fn press(runtime: &mut Runtime<Win>, key: Key) {
 }
 
 /// Every pressed part whose key holds `within`, and how tall it is on the glass.
-fn heights(runtime: &Runtime<Win>, within: &str) -> Vec<(String, f32)> {
+pub fn heights(runtime: &Runtime<Win>, within: &str) -> Vec<(String, f32)> {
     let zoom = runtime.zoom();
     let all = runtime.elements();
     let pressed = |e: &&ElementInfo| {
@@ -96,9 +103,9 @@ fn heights(runtime: &Runtime<Win>, within: &str) -> Vec<(String, f32)> {
 }
 
 /// The app's settings, with `words` typed in the search over them.
-fn settings(app: &App, runtime: &mut Runtime<Win>, words: &str) -> Check {
+pub fn settings(app: &App, runtime: &mut Runtime<Win>, words: &str) -> Check {
     // A Mac draws them in a window of their own, as wide as this pane beside the chat alone.
-    let mac = app.size.0 > 1000.0;
+    let mac = !app.touch;
     if mac {
         runtime.set_viewport((2000.0, 900.0), 1.0);
     }
@@ -115,7 +122,7 @@ fn settings(app: &App, runtime: &mut Runtime<Win>, words: &str) -> Check {
 }
 
 /// The recorded rows with `values` in place of what the server's own machine held.
-fn rows_with(values: &[(&str, Value)]) -> Result<Value, Fault> {
+pub fn rows_with(values: &[(&str, Value)]) -> Result<Value, Fault> {
     let read = ROWS.lines().nth(3).ok_or("no settings recorded")?;
     let mut read: Value = serde_json::from_str(read)?;
     let mut rows = read["frame"]["result"]["rows"].take();
@@ -135,7 +142,15 @@ pub fn a_list_setting_is_edited_in_place(app: &App, least: f32) -> Check {
     answer(&mut runtime, &read, "result", &rows_with(&[])?)?;
     settings(app, &mut runtime, "routing.order")?;
     let row = ".control.routing.order";
-    tap(&mut runtime, row)?;
+    if app.touch {
+        // A finger may press anywhere on the line, as on the name at its start.
+        let [x, y, _, high] = ending(&runtime, ".row.routing.order")?.rect;
+        runtime.pointer_down(x + 30.0, y + high / 2.0);
+        runtime.pointer_up(x + 30.0, y + high / 2.0);
+        settle(&mut runtime);
+    } else {
+        tap(&mut runtime, row)?;
+    }
     // Opening reads the list again: another app may have changed it since.
     let read = asked(&sent, "_yi/settings")?;
     let held = |list: &Value| rows_with(&[("routing.order", list.clone())]);
@@ -143,7 +158,7 @@ pub fn a_list_setting_is_edited_in_place(app: &App, least: f32) -> Check {
     assert!(says(&runtime, "Größe AG"));
     let small: Vec<_> = heights(&runtime, row)
         .into_iter()
-        .filter(|(key, tall)| !key.ends_with(row) && *tall < least)
+        .filter(|(_, tall)| *tall < least)
         .collect();
     assert!(small.is_empty(), "too small to press: {small:?}");
 
@@ -155,13 +170,14 @@ pub fn a_list_setting_is_edited_in_place(app: &App, least: f32) -> Check {
     let set = asked(&sent, "_yi/set_default")?;
     assert_eq!(
         set["params"],
-        json!({"id": "routing.order", "value": ["Größe AG", "DeepInfra"]})
+        json!({"id": "routing.order", "value": ["Größe AG", "DeepInfra"], "was": ["Größe AG"]})
     );
     // A second change before the answer is made to the list as it is drawn, not to the old one.
     tap(&mut runtime, &format!("{row}.raise.1"))?;
     let raised = asked(&sent, "_yi/set_default")?;
     let both = json!(["DeepInfra", "Größe AG"]);
     assert_eq!(raised["params"]["value"], both);
+    assert_eq!(raised["params"]["was"], json!(["Größe AG", "DeepInfra"]));
     answer(
         &mut runtime,
         &set,
@@ -210,14 +226,14 @@ pub fn a_counted_list_is_only_read(app: &App) -> Check {
 }
 
 /// Types `words` in the shown chat's box and sends them.
-fn say(runtime: &mut Runtime<Win>, words: &str) -> Check {
+pub fn say(runtime: &mut Runtime<Win>, words: &str) -> Check {
     tap(runtime, ".composer.input")?;
     write(runtime, words);
     tap(runtime, ".composer.send")
 }
 
 /// Goes to the window Settings is in: on a Mac, one of its own.
-fn follow(runtime: &mut Runtime<Win>) -> Check {
+pub fn follow(runtime: &mut Runtime<Win>) -> Check {
     let window = {
         let hub = runtime.state.hub.try_borrow()?;
         let grid = &hub.model.grid;
@@ -266,7 +282,7 @@ pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
     let why = json!({"code": -32602, "message": "docs: no such server"});
     answer(&mut runtime, &act, "error", &why)?;
     assert!(says(&runtime, "docs: no such server"));
-    if app.size.0 < 1000.0 {
+    if app.touch {
         tap(&mut runtime, "narrow.back")?;
         ending(&runtime, ".way.4")?;
         tap(&mut runtime, ".way.3")?;
@@ -355,6 +371,213 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
     Ok(())
 }
 
+/// A value whose answer never came may be in the keychain: the card says so, waits as long as the
+/// machine asks its person, and takes the answer to its own value alone.
+pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    runtime.state.hub.try_borrow_mut()?.model.wire.host = Some("Büro-Mac".to_owned());
+    let give = |runtime: &mut Runtime<Win>, name: &str| -> Result<Value, Fault> {
+        say(runtime, &format!("/secret {name}"))?;
+        write(runtime, "größe-1");
+        press(runtime, Key::Enter);
+        asked(&sent, "_yi/secret")
+    };
+    let kept = json!({"ok": true, "text": "saved github.token (7 chars)"});
+    let locked = json!({"ok": false, "text": "the keychain is locked"});
+
+    let first = give(&mut runtime, "github.token")?;
+    assert!(says(&runtime, "keychain of Büro-Mac"));
+    {
+        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
+        let at = Millis(model.now.0.saturating_add(31_000));
+        step(model, Msg::Wire(WireEvent::Poll { at }));
+    }
+    settle(&mut runtime);
+    assert!(says(&runtime, "Keeping it"), "the keychain may be asking");
+    tap(&mut runtime, ".composer.secret.cancel")?;
+    let second = give(&mut runtime, "db.pass")?;
+    answer(&mut runtime, &first, "result", &kept)?;
+    assert!(says(&runtime, "saved github.token"));
+    assert!(says(&runtime, "Add a secret · db.pass") && says(&runtime, "Keeping it"));
+    tap(&mut runtime, ".composer.secret.cancel")?;
+    give(&mut runtime, "db.pass")?;
+    answer(&mut runtime, &second, "result", &locked)?;
+    assert!(says(&runtime, "db.pass · Not kept: the keychain is locked"));
+    assert!(says(&runtime, "Keeping it"), "the later value's card stays");
+    {
+        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
+        let (at, why) = (model.now, yd_core::wire::event::Down::NoServer);
+        step(model, Msg::Wire(WireEvent::Down { at, why }));
+    }
+    settle(&mut runtime);
+    assert!(says(&runtime, "No answer came, so it may have been kept"));
+    ending(&runtime, ".composer.secret.input")?;
+    Ok(())
+}
+
+/// A key of several lines is refused where it is pasted: joined by spaces it opens nothing.
+pub fn a_secret_of_several_lines_is_refused(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    let paste = |runtime: &mut Runtime<Win>, words: &str| {
+        runtime.paste(words.to_owned());
+        settle(runtime);
+    };
+    say(&mut runtime, "/secret deploy.key")?;
+    paste(
+        &mut runtime,
+        "-----BEGIN KEY-----\r\nabc\r\n-----END KEY-----\n",
+    );
+    assert!(says(
+        &runtime,
+        "Not kept: a secret is one line, and this has 3"
+    ));
+    press(&mut runtime, Key::Enter);
+    assert!(asked(&sent, "_yi/secret").is_err(), "a broken key left");
+    // The refused field still has the keyboard, and one line that ends in a break is one line.
+    paste(&mut runtime, "ghp_1\n");
+    press(&mut runtime, Key::Enter);
+    let given = asked(&sent, "_yi/secret")?;
+    assert_eq!(given["params"]["value"], "ghp_1");
+    Ok(())
+}
+
+/// A value typed and thrown away is not in the field the next secret opens.
+pub fn a_secret_thrown_away_is_not_given_later(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    say(&mut runtime, "/secret github.token")?;
+    write(&mut runtime, "größe-1");
+    tap(&mut runtime, ".composer.secret.cancel")?;
+    let mut held = runtime.state.edits.values();
+    assert!(!held.any(|edit| edit.text.contains("größe-1")), "held on");
+    say(&mut runtime, "/secret github.token")?;
+    press(&mut runtime, Key::Enter);
+    assert!(asked(&sent, "_yi/secret").is_err(), "a cancelled one left");
+    write(&mut runtime, "größe-2");
+    say(&mut runtime, "/secret github.token")?;
+    press(&mut runtime, Key::Enter);
+    assert!(asked(&sent, "_yi/secret").is_err(), "an older one left");
+    Ok(())
+}
+
+/// What a real server said of its watchers; the tenth line lists two.
+const WATCHERS: &str =
+    include_str!("../../../../../crates/types/tests/fixtures/acp/host/watch-v1.jsonl");
+
+/// Opens the card `words` asks for, with a real server's long answer in it.
+fn card(runtime: &mut Runtime<Win>, sent: &Sent, words: &str) -> Check {
+    say(runtime, words)?;
+    let (method, reply) = match words {
+        "/quota all" => ("_yi/quota", QUOTA.lines().last()),
+        "/watch" => ("_yi/host", WATCHERS.lines().nth(9)),
+        _ => return Ok(()),
+    };
+    let reply: Value = serde_json::from_str(reply.ok_or("no reply recorded")?)?;
+    let ask = asked(sent, method)?;
+    answer(runtime, &ask, "result", &reply["result"])
+}
+
+/// How far each card's buttons, a question's, the box and Send are past what the bars leave of a
+/// window. At a larger `text` only the box and Send must fit, and the rest once scrolled to.
+pub fn pushed_off(
+    app: &App,
+    (width, height): (f32, f32),
+    (top, keyboard): (f32, f32),
+    text: f32,
+    question: bool,
+) -> Result<Vec<String>, Fault> {
+    let to = ASK.lines().enumerate();
+    let mut to = to.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let to = to.nth(1).map_or(0, |(at, _)| at);
+    let mut found = Vec::new();
+    for words in ["/quota all", "/watch", "/secret github.token", "$", "/"] {
+        let recording = if question { ASK } else { CHAT };
+        let to = if question { to } else { usize::MAX };
+        let (mut runtime, sent) = playing(app, recording, to)?;
+        match words {
+            "$" | "/" => {
+                tap(&mut runtime, ".composer.input")?;
+                write(&mut runtime, words);
+            }
+            _ => card(&mut runtime, &sent, words)?,
+        }
+        runtime.set_viewport((width, height), 1.0);
+        runtime.set_safe_area([top, 0.0, 34.0_f32.min(keyboard), 0.0]);
+        runtime.set_keyboard_inset(keyboard);
+        runtime.set_system_text_scale(text);
+        settle(&mut runtime);
+        let zoom = runtime.zoom();
+        let kept = [
+            ".composer.input",
+            ".composer.send",
+            ".question.option",
+            ".question.skip",
+        ];
+        let cards = [
+            ".composer.limits.",
+            ".composer.watching.",
+            ".composer.secret.",
+        ];
+        let drawn = runtime.elements();
+        for element in drawn.iter().filter(|e| !e.exiting) {
+            let key = element.key.as_deref().unwrap_or_default();
+            // What a card's list holds is scrolled to; its own buttons are not.
+            let own = |part: &&str| {
+                let part = key.rsplit_once(*part).map(|(_, part)| part);
+                part.is_some_and(|part| {
+                    ["close", "again", "all", "keep", "cancel", "input"].contains(&part)
+                })
+            };
+            if !kept.iter().any(|part| key.contains(part)) && !cards.iter().any(own) {
+                continue;
+            }
+            if text > 1.0 && !key.ends_with(".composer.send") && !key.ends_with("composer.input") {
+                let to = key.to_owned();
+                runtime.update(move |_, tx| tx.scroll_into_view(to));
+                settle(&mut runtime);
+            }
+            let [_, y, _, h] = ending(&runtime, key)?.rect.map(|at| at * zoom);
+            let past = (top - y).max(y + h - (height - keyboard));
+            if past > 0.5 {
+                found.push(format!(
+                    "{words} at {width}x{height} x{text}: {key} by {past:.0}"
+                ));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// One card stands over the box at a time, and Escape there closes it before it says that a
+/// second one stops the turn.
+pub fn escape_closes_the_open_card_before_it_stops_a_turn(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    for (words, open) in [
+        ("/quota all", ".composer.limits"),
+        ("/watch", ".composer.watching"),
+        ("/secret github.token", ".composer.secret"),
+        ("/quota all", ".composer.limits"),
+    ] {
+        card(&mut runtime, &sent, words)?;
+        let cards = [".composer.limits", ".composer.watching", ".composer.secret"];
+        let cards = cards
+            .into_iter()
+            .filter(|end| ending(&runtime, end).is_ok());
+        assert_eq!(cards.collect::<Vec<_>>(), [open], "after {words}");
+    }
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        let thread = hub.model.wire.threads.values_mut().next();
+        thread.ok_or("no session")?.state = yd_core::reduce::threads::Run::Running;
+    }
+    tap(&mut runtime, ".composer.input")?;
+    press(&mut runtime, Key::Escape);
+    assert!(ending(&runtime, ".composer.limits").is_err(), "still open");
+    assert!(!says(&runtime, "Esc again stops the turn"));
+    press(&mut runtime, Key::Escape);
+    assert!(says(&runtime, "Esc again stops the turn"));
+    Ok(())
+}
+
 /// What a real server said of a Kimi login, and of a provider with none: request, then reply.
 const QUOTA: &str =
     include_str!("../../../../../crates/types/tests/fixtures/acp/apps/quota-v1.jsonl");
@@ -436,8 +659,8 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert!(rows.iter().all(|(_, tall)| *tall >= least), "{rows:?}");
     write(&mut runtime, "dep");
-    assert!(says(&runtime, "$deploy") && says(&runtime, "$pre-deploy-check"));
-    assert!(!says(&runtime, "$réviser"));
+    assert!(says(&runtime, "$deploy") && !says(&runtime, "$réviser"));
+    assert!(!says(&runtime, "$pre-deploy-check"), "from its start");
     let again = asked(&sent, "_yi/skills");
     assert!(again.is_err(), "a letter asks the server nothing");
     tap(&mut runtime, ".composer.picks.0")?;
@@ -445,9 +668,23 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
     write(&mut runtime, "et $r");
     press(&mut runtime, Key::Enter);
     tap(&mut runtime, ".composer.send")?;
-    let prompt = asked(&sent, "session/prompt")?.to_string();
+    let prompt = asked(&sent, "session/prompt")?;
     let words = "Vérifie, das kostet $deploy et $réviser";
-    assert!(prompt.contains(words), "{prompt}");
+    assert!(prompt.to_string().contains(words), "{prompt}");
+    answer(&mut runtime, &prompt, "result", &json!({}))?;
+
+    // No skill starts with a 5, though one may hold it: Return sends the sum.
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "$");
+    let ask = asked(&sent, "_yi/skills")?;
+    let named = |name: &str| json!({"name": name, "description": ""});
+    let some = json!({"skills": [named("mp5"), named("größe")], "more": 7});
+    answer(&mut runtime, &ask, "result", &some)?;
+    assert!(says(&runtime, "[… 2 of 9 skills"), "the cut is said");
+    write(&mut runtime, "5");
+    press(&mut runtime, Key::Enter);
+    let prompt = asked(&sent, "session/prompt")?["params"]["prompt"].to_string();
+    assert!(prompt.contains("\"$5\""), "{prompt}");
 
     tap(&mut runtime, ".composer.input")?;
     write(&mut runtime, "$");
@@ -474,7 +711,7 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
 }
 
 /// A turn a real server ended on two questions, up to the prompt that answered them.
-const ASK: &str = include_str!("../../../../fixtures/wire/ask-goal.jsonl");
+pub const ASK: &str = include_str!("../../../../fixtures/wire/ask-goal.jsonl");
 
 /// Two questions at once are each answered in words from the box: the first sends nothing, a
 /// command still runs between them, and the last sends both with what was attached.
@@ -508,7 +745,7 @@ pub fn several_questions_are_answered_in_words(app: &App) -> Check {
 }
 
 /// The server's answer to a request the app made before its window was drawn.
-fn told(runtime: &mut Runtime<Win>, method: &str, result: &Value) -> Check {
+pub fn told(runtime: &mut Runtime<Win>, method: &str, result: &Value) -> Check {
     let id = 9_000;
     let send = json!({"id": id, "jsonrpc": "2.0", "method": method, "params": {}});
     let recv = json!({"id": id, "jsonrpc": "2.0", "result": result});
@@ -587,7 +824,11 @@ pub fn projects_are_put_in_order(app: &App) -> Check {
     tap(&mut runtime, &row(PROJECT_UP))?;
     let set = asked(&sent, "_yi/set_default")?;
     let order = json!(["/gone/Zebra", "/srv/Büro", "/srv/gamma", "/srv/alpha", own]);
-    assert_eq!(set["params"], json!({"id": ORDER, "value": order}));
+    let was = json!(["/gone/Zebra", "/srv/Büro"]);
+    assert_eq!(
+        set["params"],
+        json!({"id": ORDER, "value": order, "was": was})
+    );
     // It is drawn at once, and a second move before the answer goes on from the first.
     assert_eq!(projects(&runtime), ["Büro", "gamma", "alpha", &last]);
     hold(app, &mut runtime, &head("alpha"))?;
@@ -610,6 +851,22 @@ pub fn projects_are_put_in_order(app: &App) -> Check {
     let why = json!({"code": -32602, "message": "the file is locked"});
     answer(&mut runtime, &set, "error", &why)?;
     assert_eq!(projects(&runtime), ["Büro", "gamma", "alpha", &last]);
+    assert!(says(&runtime, "not saved: the file is locked"));
+    tap(&mut runtime, "shell.order-refused")?;
+    assert!(!says(&runtime, "the file is locked"));
+
+    // Another client saved an order since: Yi refuses this one, and the list takes that one.
+    hold(app, &mut runtime, &head("Büro"))?;
+    tap(&mut runtime, &row(PROJECT_DOWN))?;
+    let set = asked(&sent, "_yi/set_default")?;
+    let why = "console.projectOrder was changed elsewhere, so this change was not saved";
+    let why = json!({"code": -32602, "message": why});
+    let read = answered(&mut runtime, &set, "error", &why)?;
+    let read: Value = serde_json::from_str(&read).map_err(|_| "it was not read again")?;
+    let theirs = json!(["/srv/alpha", "/srv/Büro", "/srv/gamma", own]);
+    answer(&mut runtime, &read, "result", &kept(&theirs)?)?;
+    assert_eq!(projects(&runtime), ["alpha", "Büro", "gamma", &last]);
+    assert!(says(&runtime, "The order was changed elsewhere"));
 
     hold(app, &mut runtime, &head(&last))?;
     let down = ending(&runtime, &row(PROJECT_DOWN))?;
@@ -654,13 +911,14 @@ pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
         Ok(prompt["params"]["sessionId"].clone())
     };
     let thread = send(&mut runtime, words)?;
-    // What is attached to a prompt is stored after its words, as one message.
-    let read = json!([{"type": "text", "text": words}, {"type": "text", "text": "\n@notes.md"}]);
+    let read = json!(words);
     let mut helpers = end(&read, "stop");
     helpers["childId"] = "c1".into();
     assert!(!ends(&mut runtime, &thread, &helpers)?, "a helper's");
-    let others = end(&"tick".into(), "stop");
-    assert!(!ends(&mut runtime, &thread, &others)?, "another client's");
+    let longer = [words, ", bitte"].concat();
+    let others = end(&longer.into(), "stop");
+    let ours = ends(&mut runtime, &thread, &others)?;
+    assert!(!ours, "another client's, which starts as ours");
     assert!(ends(&mut runtime, &thread, &end(&read, "stop"))?);
     assert!(!ends(&mut runtime, &thread, &end(&read, "stop"))?, "twice");
 
@@ -671,6 +929,11 @@ pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
     send(&mut runtime, "quietly")?;
     let quietly = end(&"quietly".into(), "stop");
     assert!(!ends(&mut runtime, &thread, &quietly)?, "sound off");
+
+    // A phone is not running once it is put away, and its setting says so.
+    settings(app, &mut runtime, "console.sound")?;
+    let short = says(&runtime, "only while Yi is open on the screen");
+    assert_eq!(short, app.touch, "beside Chime");
     Ok(())
 }
 
@@ -723,13 +986,37 @@ pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
     let why = json!({"code": -32601, "message": "unknown method _yi/slash"});
     answer(&mut runtime, &again, "error", &why)?;
     assert!(says(&runtime, "unknown method"));
+    // Yi restarts on the new release with the line's answer still owed.
+    tap(&mut runtime, ".update.go")?;
+    tap(&mut runtime, ".update.go")?;
+    let link = |runtime: &mut Runtime<Win>, event: WireEvent| -> Check {
+        step(
+            &mut runtime.state.hub.try_borrow_mut()?.model,
+            Msg::Wire(event),
+        );
+        settle(runtime);
+        Ok(())
+    };
+    let at = runtime.state.hub.try_borrow()?.model.now;
+    let why = yd_core::wire::event::Down::NoServer;
+    link(
+        &mut runtime,
+        WireEvent::Down {
+            at,
+            why: why.clone(),
+        },
+    )?;
+    assert!(says(&runtime, "Yi went away before it said more"));
+    let (server, latency) = ("0.2.0".to_owned(), None);
+    let up = WireEvent::Up {
+        at,
+        server,
+        latency,
+    };
+    link(&mut runtime, up)?;
+    assert!(says(&runtime, "Yi 0.2.0 on B\u{fc}ro-Mac"));
     ending(&runtime, ".update.go")?;
-    {
-        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
-        let (at, why) = (model.now, yd_core::wire::event::Down::NoServer);
-        step(model, Msg::Wire(WireEvent::Down { at, why }));
-    }
-    settle(&mut runtime);
+    link(&mut runtime, WireEvent::Down { at, why })?;
     assert!(says(&runtime, "Not joined to Yi on B\u{fc}ro-Mac"));
     assert!(ending(&runtime, ".update.go").is_err());
     Ok(())
