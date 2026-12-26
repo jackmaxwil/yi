@@ -1045,5 +1045,6 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+pure loop + event enum | `loop_events::a_read_still_runs_after_a_failed_write_and_an_answer_does_not`
 todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
 final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`
