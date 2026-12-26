@@ -36,6 +36,9 @@ pub struct One {
     pub insets: Option<([f32; 4], f32)>,
     /// The panel that fills was opened from All, which is then its back; from the bar it has none.
     pub from_all: bool,
+    /// The pane a press in it opened the panel that fills from: the file under its tree. It is
+    /// that panel's back, before All is.
+    pub under: Option<PaneId>,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
 }

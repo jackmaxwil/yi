@@ -2,7 +2,7 @@
 
 use rune::{El, Tx, col, row, text};
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{COPY_PATH, FILE_CHANGES, FIND, PROJECT_FOLDER};
+use yd_core::command::by_kind::{COPY_PATH, FILE_CHANGES, FIND, PROJECT_FOLDER, REVEAL};
 use yd_core::command::run::{opened, shown_path};
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::command::tools::lsp;
@@ -20,7 +20,7 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
 use crate::code_view::{edit, help};
-use crate::{changes, lsp as servers};
+use crate::{changes, compact, lsp as servers};
 
 /// The one word that stays while a thread's panes read its project folder and not its own copy.
 pub fn project(pane: &PaneCx<'_>) -> Option<El> {
@@ -79,8 +79,12 @@ pub fn carry(
         COPY_PATH => tx.copy(file.id().to_owned()),
         PROJECT_FOLDER => flip(win),
         FILE_CHANGES => {
-            show(win, tx, PaneKind::Changes);
+            compact::over(win, tx, |win, tx| show(win, tx, PaneKind::Changes));
             changes::pane::find(win, tx, file.id());
+        }
+        REVEAL => {
+            compact::over(win, tx, |win, tx| show(win, tx, PaneKind::Files));
+            super::reveal(win, tx, file.id());
         }
         lsp::RESTART => {
             let hub = win.hub.try_borrow().ok();

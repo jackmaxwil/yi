@@ -490,7 +490,7 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
         }),
         None => view,
     };
-    Some(view.build())
+    Some(edit::followed(view.build(), editor))
 }
 
 /// The most of one file the files source reads (its `MAX_TEXT`); the row says when it cut.

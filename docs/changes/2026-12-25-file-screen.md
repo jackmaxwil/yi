@@ -5,6 +5,7 @@ cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's 
 cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `edit::tests::menu` holds the row that took its place
 cut: desktop/crates/panes/src/compact.rs | /// The session's state in a word, for the right of the top row. Idle says nothing. | the word moved the name off the middle; `compact/top.rs` draws the row, and the dot carries the state
 cut: none desktop/crates/ui/src/menu/context.rs
+cut: none desktop/crates/panes/src/files/pane.rs
 cut: none desktop/crates/ui/src/code/view/tests.rs
 ---
 
@@ -14,3 +15,6 @@ Changes, Outline, Problems, Go to symbol, Project folder, Restart and Copy path 
 menu every app shares. A tap on the text begins typing at the letter under the finger, so there is
 no Edit button, and a keyboard attached to an iPad types straight in. The chat's name stands in the
 middle of the screen with its state's dot before it.
+
+The first sign of the row opens the files list with the file found and in view, and back returns to
+the file at the lines the reader left, with the words that were not saved.

@@ -32,6 +32,10 @@ use yd_ui::win::{Hub, Win, dispatch};
 use crate::{changes, has, thread_list};
 
 mod top;
+mod up;
+
+pub use up::over;
+use up::{Up, back, parent};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
 static ALL: Icon = line_icon!(
@@ -183,7 +187,7 @@ fn screen(win: &mut Win, to: Screen) {
 /// A panel picked from All, which is then its back.
 fn from_all(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
-    narrow::change(win, |one| one.from_all = true);
+    narrow::change(win, |one| (one.from_all, one.under) = (true, None));
 }
 
 /// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
@@ -194,55 +198,7 @@ pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
 /// A bar tab: a top level, with no back.
 fn tab(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
     go(win, tx, kind);
-    narrow::change(win, |one| one.from_all = false);
-}
-
-/// Where a screen's back goes: its fixed parent, as an iPhone's does, never where the reader
-/// was before. Tabs are not moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Up {
-    /// A chat's: the session list.
-    List,
-    /// A panel opened from All.
-    All,
-    /// A child agent's conversation: its parent's chat.
-    Chat,
-    /// An open Settings group: its list.
-    Group,
-}
-
-/// The parent of what `window` shows; none for a top level: the list, All and the bar's tabs.
-fn parent(hub: &Hub, window: WindowId) -> Option<Up> {
-    if crate::settings::pane::open_group(hub, window).is_some() {
-        return Some(Up::Group);
-    }
-    let one = narrow::of(hub, window)?;
-    let grid = &hub.model.grid;
-    let pane = grid.fills(window).filter(|_| one.screen == Screen::Pane)?;
-    match grid.kind(pane)? {
-        PaneKind::Chat if of_child(hub, pane) => Some(Up::Chat),
-        PaneKind::Chat => Some(Up::List),
-        _ if one.from_all => Some(Up::All),
-        _ => None,
-    }
-}
-
-/// Goes to the parent of what the window shows, if it has one.
-fn back(win: &mut Win, tx: &mut Tx) {
-    let up = win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| parent(&hub, win.window));
-    match up {
-        Some(Up::Group) => {
-            crate::settings::pane::close_group(win);
-        }
-        Some(Up::List) => screen(win, Screen::Threads),
-        Some(Up::All) => screen(win, Screen::All),
-        Some(Up::Chat) => go(win, tx, PaneKind::Chat),
-        None => {}
-    }
+    narrow::change(win, |one| (one.from_all, one.under) = (false, None));
 }
 
 /// The dot a button or a tile carries: 5 points, in `ink`.

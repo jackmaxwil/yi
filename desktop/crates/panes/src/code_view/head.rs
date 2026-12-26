@@ -4,6 +4,8 @@
 use rune::{Cursor, Cx, El, Icon, LiveRegion, PointerEvent, Span, Tx, rich, row, spacer, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
+use yd_core::command::by_kind::REVEAL;
+use yd_core::command::table::{Run, Target};
 use yd_core::command::tools::lsp::RESTART;
 use yd_core::ids::PaneId;
 use yd_core::kind::Kind;
@@ -16,7 +18,7 @@ use yd_ui::kit::button::{Button, WORDS, button, finger};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::kit::status::dot;
 use yd_ui::line_icon;
-use yd_ui::menu::{context, file as menu};
+use yd_ui::menu::{command_box, context, file as menu};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, PRESS, touch};
@@ -31,6 +33,11 @@ use crate::lsp::marks::ask;
 static MORE: Icon = line_icon!(
     "more",
     r#"<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g>"#
+);
+
+static TREE: Icon = line_icon!(
+    "tree",
+    r#"<path d="M4 4h6v5H4zM14 10h6v4h-6zM14 17h6v4h-6z"/><path d="M7 9v10h7M7 12h7"/>"#
 );
 
 /// Seconds the row says that its path was copied.
@@ -186,6 +193,22 @@ pub(super) fn saves(save: El, id: PaneId) -> El {
     save.on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx))
 }
 
+/// The way from a file to its place in the tree, where no list of files is beside it.
+fn tree(tokens: &Tokens, key: &str, path: &str) -> Option<El> {
+    let file = Address::new(Kind::File, path).ok()?;
+    let sign = sign(
+        tokens,
+        format!("{key}.tree"),
+        "Show in the file tree",
+        &TREE,
+    );
+    Some(sign.on_press(move |win: &mut Win, tx: &mut Tx| {
+        tx.blur();
+        let run = Run::new(REVEAL).on(Target::Thing(file.clone()));
+        command_box::run(win, tx, run);
+    }))
+}
+
 /// The three dots: the menu of the file at `path`, open under them.
 fn more(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, path: &str) -> El {
     let key = format!("{key}.menu");
@@ -311,11 +334,12 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
         // Room for Save before a word is typed, so the text never moves under the finger.
         .min_h(HIT.of(tokens).max(if writable { 26.0 } else { 20.0 }))
         .mb(2.0)
-        .pl(tokens.gutter)
+        .pl(if finger { 0.0 } else { tokens.gutter })
         .pr(if finger { 0.0 } else { tokens.gutter })
         .gap(if finger { 0.0 } else { 6.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.inner_lines)))
+        .children(finger.then(|| tree(tokens, key, file)).flatten())
         .child(path(pane, key, file, wide))
         .children(project(pane))
         .children(beside)

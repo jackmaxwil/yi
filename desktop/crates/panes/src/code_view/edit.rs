@@ -112,6 +112,9 @@ pub struct Editor {
     pub(super) unmarked: bool,
     /// How far down its viewport is scrolled.
     top: Rc<Cell<f32>>,
+    /// How tall that viewport is, and how tall it was when a match was last brought into it.
+    pub(super) tall: Rc<Cell<f32>>,
+    pub(super) shown_in: f32,
     /// How many seconds more the pane says that undo skips some of the person's edits.
     pub(super) skips: u8,
     /// How many seconds more the row says that the path was copied.
@@ -538,6 +541,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     }
     for pane in panes(win) {
         changed |= help::follow(win, pane, tx);
+        find::follow(win, pane, tx);
     }
     changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();
@@ -564,6 +568,24 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         tx.wake_after(Duration::from_secs(1));
     }
     changed
+}
+
+/// Puts the file in `pane` back at the lines the reader left, once it is drawn again.
+pub(crate) fn placed(win: &Win, pane: PaneId, tx: &mut Tx) {
+    let hub = win.hub.try_borrow().ok();
+    let editor = hub.and_then(|hub| Some(hub.panes.get::<Editor>(Some(pane))?.top.get()));
+    if let Some(top) = editor {
+        tx.scroll_to_y(format!("{}.code", key_of(pane)), top);
+    }
+}
+
+/// Hears how far down `drawn` is read, for [`placed`].
+pub(super) fn followed(drawn: El, editor: &Editor) -> El {
+    let (top, tall) = (Rc::clone(&editor.top), Rc::clone(&editor.tall));
+    drawn.on_scroll_offset(move |at: ScrollPos| {
+        top.set(at.offset[1]);
+        tall.set(at.viewport[1]);
+    })
 }
 
 /// The lines of `draft` that are not on disk, worked out once for each text.
@@ -644,10 +666,9 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
         menu: help::menu,
         pick: help::pick,
     };
-    let top = Rc::clone(&editor_state.top);
     let lang = Lang::for_path(path);
     let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
-    Some(drawn.on_scroll_offset(move |at: ScrollPos| top.set(at.offset[1])))
+    Some(followed(drawn, editor_state))
 }
 
 /// The tests in the words as they are typed, by their 0-based lines.

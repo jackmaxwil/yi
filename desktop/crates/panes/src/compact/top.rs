@@ -49,6 +49,7 @@ fn back(look: &Look<'_>) -> Option<El> {
     let does = match parent(look.hub, look.window)? {
         Up::List => "All sessions",
         Up::All => "Back to All",
+        Up::Under(_) => "Back to the file",
         Up::Chat => "Back to the chat",
         Up::Group => "All settings",
     };
