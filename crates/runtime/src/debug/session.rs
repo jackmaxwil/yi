@@ -566,6 +566,8 @@ impl Debugger {
         if self.state.status.live() {
             self.over_with(status, reason);
         }
+        // The one line a [`super::Debug::command`] stops at goes with its run.
+        self.look_at_marks();
         if let Some(goal) = self.next.take() {
             self.begin(goal);
         }
@@ -587,8 +589,6 @@ impl Debugger {
         state.frame = 0;
         state.variables.clear();
         state.variables_total = None;
-        // The one line a [`super::Debug::command`] stops at goes with its run.
-        self.look_at_marks();
     }
 
     fn fail(&mut self, why: &str) {
@@ -899,6 +899,8 @@ impl Debugger {
                 };
                 self.output(&role, &output.output);
             }
+            // A person ended it: the signal that did is no news.
+            "exited" | "terminated" if self.stopping.is_some() && self.state.status.live() => {}
             "exited" => {
                 let exited: dap::Exited = body(reply);
                 let code = exited.exit_code.map(|code| format!("exit code {code}"));
@@ -913,27 +915,6 @@ impl Debugger {
             "terminated" => self.left(conn),
             _ => {}
         }
-    }
-
-    /// The program is over: nothing it paused at is shown any more, and its output stays.
-    fn exited(&mut self, reason: &str) {
-        self.shown = self.shown.wrapping_add(1);
-        self.frame_ids.clear();
-        self.variables.forget();
-        self.pending.retain(|_, waiting| !waiting.what.shows());
-        let state = self.change();
-        *state = DebugState {
-            status: DebugStatus::Exited,
-            reason: reason.to_owned(),
-            threads: Vec::new(),
-            thread: None,
-            frames: Vec::new(),
-            frames_total: None,
-            frame: 0,
-            variables: Vec::new(),
-            variables_total: None,
-            ..mem::take(state)
-        };
     }
 
     /// The files a launch names: the one typed, and the one its runtime is given.

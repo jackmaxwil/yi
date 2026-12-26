@@ -296,8 +296,12 @@ impl App {
             }
             (_, KeyCode::Up) => pane.step(-1),
             (_, KeyCode::Down) => pane.step(1),
-            (_, KeyCode::Home) => pane.at = 0,
-            (_, KeyCode::End) => pane.at = usize::MAX,
+            (_, KeyCode::Home) => {
+                pane.go(0);
+            }
+            (_, KeyCode::End) => {
+                pane.go(usize::MAX);
+            }
             (_, KeyCode::Enter) => self.debug_enter(outbound),
             (_, KeyCode::Backspace | KeyCode::Delete) => self.debug_letter(outbound, 'd'),
             _ => return false,
@@ -380,6 +384,10 @@ impl App {
         let ask = match pane.picked().cloned() {
             Some(At::Thread(id)) => DebugAsk::Thread { id },
             Some(At::MoreFrames) => DebugAsk::Frames,
+            Some(At::RestOfFrames) => {
+                pane.unfold();
+                return;
+            }
             Some(At::Variable { open: None, .. }) => return,
             Some(At::Variable {
                 id,
@@ -414,7 +422,7 @@ impl App {
                 let Some(pane) = self.debugger_mut() else {
                     return;
                 };
-                if std::mem::replace(&mut pane.at, at) == at {
+                if pane.go(at) {
                     self.debug_enter(outbound);
                 }
             }
@@ -546,8 +554,15 @@ mod tests {
     use super::*;
 
     fn drawn(app: &mut App) -> Result<String, Box<dyn std::error::Error>> {
+        drawn_in(app, (60, 20))
+    }
+
+    fn drawn_in(
+        app: &mut App,
+        (wide, tall): (u16, u16),
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let held = app.debugs.get(&SessionId("s-1".to_owned()));
-        let area = ratatui::layout::Rect::new(0, 0, 60, 20);
+        let area = ratatui::layout::Rect::new(0, 0, wide, tall);
         let id = app.state.focused_pane_id().ok_or("a pane")?;
         let pane = app.state.panes.get_mut(&id).ok_or("a pane")?;
         let PaneContent::Debugger(pane) = &mut pane.content else {
@@ -704,6 +719,156 @@ mod tests {
         app.debug_key(&outbound, &KeyEvent::from(KeyCode::Enter));
         assert_eq!(asked(&sent), ["frame"]);
         assert!(app.debugger_mut().is_some(), "it opened the file");
+        Ok(())
+    }
+
+    /// Dies with a harness's frames filling a narrow pane, the variables, watches and breakpoints
+    /// out of sight under them, or with no key that brings the rest.
+    #[test]
+    fn a_long_call_stack_leaves_room_for_the_other_lists() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut app, outbound, sent) = beside("deep")?;
+        app.open_debugger();
+        let session = SessionId("s-1".to_owned());
+        let mut rev = 0;
+        let mut stand = |app: &mut App, frames: u64, at: u64, total: Option<u64>| {
+            rev += 1;
+            let frames: Vec<Value> = (0..frames)
+                .map(|n| json!({"name": format!("été::{n}"), "line": 0}))
+                .collect();
+            let state = json!({
+                "began": 1, "rev": rev, "status": "paused", "frames": frames, "frame": at,
+                "framesTotal": total,
+                "variables": [{"id": "a", "name": "total", "value": "9"}],
+                "watches": [{"n": 1, "expression": "total * 2", "value": "18"}],
+                "breakpoints": [{"path": "/r/a.rs", "line": 13}],
+            });
+            app.debug_answered(&session, true, &json!({"result": {"state": state}}));
+        };
+        stand(&mut app, 5, 0, None);
+        assert!(!drawn_in(&mut app, (32, 34))?.contains("[…"), "all five");
+
+        stand(&mut app, 24, 0, None);
+        let shown = drawn_in(&mut app, (32, 34))?;
+        let has = |shown: &str, row: &str| shown.lines().any(|line| line.trim_end() == row);
+        assert!(
+            shown.contains("été::4") && !shown.contains("été::5"),
+            "{shown}"
+        );
+        assert!(shown.contains("[… 5 of 24 frames; enter show"), "{shown}");
+        for list in ["variables", "watch", "breakpoints"] {
+            assert!(has(&shown, list), "{list} is out of sight\n{shown}");
+        }
+
+        let enter = KeyEvent::from(KeyCode::Enter);
+        app.debugger_mut().ok_or("no pane")?.go(5);
+        drawn_in(&mut app, (100, 60))?;
+        app.debug_key(&outbound, &enter);
+        let shown = drawn_in(&mut app, (100, 60))?;
+        assert!(shown.contains("été::23"), "{shown}");
+        assert!(!shown.contains("[…"), "{shown}");
+        let pane = app.debugger_mut().ok_or("no pane")?;
+        assert_eq!(pane.picked(), Some(&At::Frame(5)));
+        pane.go(24);
+        drawn_in(&mut app, (100, 60))?;
+        app.debug_key(&outbound, &enter);
+        let shown = drawn_in(&mut app, (100, 60))?;
+        assert!(!shown.contains("été::5"), "{shown}");
+        let pane = app.debugger_mut().ok_or("no pane")?;
+        assert_eq!(pane.picked(), Some(&At::RestOfFrames));
+        assert!(asked(&sent).is_empty(), "the frames are here already");
+
+        stand(&mut app, 100, 6, Some(250));
+        let shown = drawn_in(&mut app, (100, 60))?;
+        assert!(shown.contains("▸ été::6") && !shown.contains("été::7"));
+        let cut = "[… 7 of 250 frames; enter shows more (5 at first)]";
+        assert!(shown.contains(cut), "{shown}");
+        app.debugger_mut().ok_or("no pane")?.go(7);
+        drawn_in(&mut app, (100, 60))?;
+        app.debug_key(&outbound, &enter);
+        drawn_in(&mut app, (100, 60))?;
+        app.debugger_mut().ok_or("no pane")?.go(100);
+        let shown = drawn_in(&mut app, (100, 60))?;
+        assert!(shown.contains("[… 100 of 250 frames"), "{shown}");
+        app.debug_key(&outbound, &enter);
+        assert_eq!(asked(&sent), ["frames"]);
+        Ok(())
+    }
+
+    /// Dies with the pick on another list's row once the program pauses again, where `d` takes off
+    /// a breakpoint nobody picked.
+    #[test]
+    fn the_pick_stays_on_what_it_points_at() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut app, outbound, sent) = beside("pick")?;
+        app.open_debugger();
+        let session = SessionId("s-1".to_owned());
+        let mark = |line: u64| json!({"path": "/r/é.rs", "line": line, "hits": line});
+        let mut rev = 0;
+        let mut stand = |app: &mut App, (frames, at): (u64, u64), marks: &[u64]| {
+            rev += 1;
+            let frames: Vec<Value> = (0..frames)
+                .map(|n| json!({"name": format!("f{n}"), "line": 0}))
+                .collect();
+            let marks: Vec<Value> = marks.iter().copied().map(mark).collect();
+            let state = json!({
+                "began": 1, "rev": rev, "status": if frames.is_empty() { "running" } else { "paused" },
+                "frames": frames, "frame": at, "breakpoints": marks,
+                "watches": [{"n": 1, "expression": "a", "value": rev.to_string()}],
+            });
+            app.debug_answered(&session, true, &json!({"result": {"state": state}}));
+            drawn_in(app, (100, 60))
+        };
+        let pick = |app: &mut App, at: Option<usize>| {
+            let pane = app.debugger_mut().ok_or("no pane")?;
+            if let Some(at) = at {
+                pane.go(at);
+            }
+            Ok::<_, &str>(pane.picked().cloned())
+        };
+        let line = |at: Option<At>| match at {
+            Some(At::Break(mark)) => Some(mark.line),
+            _ => None,
+        };
+        stand(&mut app, (0, 0), &[13, 14])?;
+        let watch = Some(At::Watch(1, "a".to_owned()));
+        assert_eq!(
+            pick(&mut app, None)?,
+            watch,
+            "the first row, before a pause"
+        );
+        stand(&mut app, (24, 8), &[13, 14])?;
+        assert_eq!(pick(&mut app, None)?, Some(At::Frame(0)));
+        assert_eq!(pick(&mut app, Some(8))?, Some(At::Frame(8)));
+        stand(&mut app, (0, 0), &[13, 14])?;
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::Char('d')));
+        assert!(asked(&sent).is_empty(), "nothing is picked while it runs");
+        stand(&mut app, (24, 0), &[13, 14])?;
+        assert_eq!(pick(&mut app, None)?, Some(At::Frame(0)));
+
+        for picked in [8, 5] {
+            stand(&mut app, (24, 8), &[13, 14])?;
+            assert_eq!(pick(&mut app, Some(picked))?, Some(At::Frame(picked)));
+            stand(&mut app, (24, 0), &[13, 14])?;
+            assert_eq!(pick(&mut app, None)?, Some(At::Frame(0)));
+        }
+
+        assert_eq!(pick(&mut app, Some(5))?, Some(At::RestOfFrames));
+        stand(&mut app, (3, 1), &[13, 14])?;
+        assert_eq!(pick(&mut app, None)?, Some(At::Frame(1)));
+
+        assert_eq!(line(pick(&mut app, Some(4))?), Some(13));
+        stand(&mut app, (24, 0), &[13, 14])?;
+        assert_eq!(line(pick(&mut app, None)?), Some(13));
+        stand(&mut app, (24, 0), &[14])?;
+        assert_eq!(
+            line(pick(&mut app, None)?),
+            Some(14),
+            "the next one of its list"
+        );
+        stand(&mut app, (24, 0), &[])?;
+        assert_eq!(pick(&mut app, None)?, Some(At::Frame(0)));
+        app.debug_key(&outbound, &KeyEvent::from(KeyCode::End));
+        assert_eq!(pick(&mut app, None)?, watch);
         Ok(())
     }
 

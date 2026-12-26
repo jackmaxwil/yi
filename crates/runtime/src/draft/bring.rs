@@ -404,7 +404,9 @@ impl Merge {
         let theirs = run(&self.root, &theirs).map_err(refused)?;
         let range = format!("{ours}..{theirs}");
         let behind = run(&self.root, &["rev-list", "--count", &range]).map_err(refused)?;
-        if behind == "0" {
+        // A merge into the base is a commit there alone, of the same files.
+        let tree = |at: &str| run(&self.root, &["rev-parse", &format!("{at}^{{tree}}")]);
+        if behind == "0" || tree(&ours).is_ok_and(|mine| tree(&theirs) == Ok(mine)) {
             return Err(refused(format!(
                 "This chat already has everything in {from}."
             )));

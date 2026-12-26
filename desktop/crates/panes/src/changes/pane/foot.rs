@@ -315,7 +315,7 @@ impl Foot<'_> {
         let rest = row()
             .gap(5.0)
             .center_y()
-            .child(faint(tokens, &format!("{} ·", tally.files_line())))
+            .child(faint(tokens, &tally.files_line()))
             .child(sums(
                 tokens,
                 &tally.added.to_string(),
