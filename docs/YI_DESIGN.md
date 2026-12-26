@@ -1497,7 +1497,8 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   press while open and lift the kitty images of the panes they cover.
 - A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
-  unless `console.sound` is false or the run is headless.
+  unless `console.sound` is false or the run is headless. Desktop and the phone do the same for
+  the turns sent from them, the phone with the system's sound and a notice.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
   sessions in pin order (⌥p, ⌘⇧K or the menu; the daemon's ledger keeps a pin), then one group
   per workspace, the console's own root first: a header with the root's name, a fold mark and a

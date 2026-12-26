@@ -4,6 +4,7 @@
 pub mod agents;
 pub mod approvals;
 pub mod cells;
+mod chime;
 pub mod jobs;
 pub mod orb;
 pub mod pointed;

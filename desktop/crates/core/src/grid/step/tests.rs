@@ -19,7 +19,7 @@ pub(super) fn change(model: &mut Model, change: GridMsg) -> Vec<WindowOp> {
     let effects = step(model, Msg::Grid(change));
     let op = |effect: Effect| match effect {
         Effect::Window(op) => Some(op),
-        Effect::Wire(_) | Effect::Source(..) | Effect::Notify(_) => None,
+        Effect::Wire(_) | Effect::Source(..) | Effect::Notify(_) | Effect::Finished(_) => None,
     };
     effects.into_iter().filter_map(op).collect()
 }

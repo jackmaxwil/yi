@@ -17,3 +17,4 @@ pub mod lsp;
 pub mod pty;
 pub mod registry;
 pub mod server;
+pub mod sound;

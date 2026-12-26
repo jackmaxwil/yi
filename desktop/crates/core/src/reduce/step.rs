@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::command::table::Run as Command;
 use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
-use crate::msg::Effect;
+use crate::msg::{Effect, Notice};
 use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
@@ -89,6 +89,7 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         model.touched = model.now;
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
+    effects.extend(finished(&mut model.wire));
     effects.extend(watch::arrive(model));
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
@@ -97,6 +98,20 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
         effects.extend(pointed::handoff::answer(model, &id, &params));
     }
     effects
+}
+
+/// A notice for each thread that just answered words sent from here.
+fn finished(wire: &mut Wire) -> Vec<Effect> {
+    let ended = std::mem::take(&mut wire.finished);
+    let notice = |id: ThreadId| {
+        let title = wire.threads.get(&id).map(|thread| wire.name(thread));
+        Effect::Finished(Notice {
+            title: title.unwrap_or_default(),
+            body: "Finished".to_owned(),
+            thread: Some(id),
+        })
+    };
+    ended.into_iter().map(notice).collect()
 }
 
 /// Carries out a command routed to the server: the requests it makes.
@@ -180,6 +195,9 @@ impl Wire {
             Update::Event { seq, child, event } => {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
+                    if child.is_none() {
+                        self.rung(&id, event);
+                    }
                     if let (AgentEvent::MessageStart { message }, None) = (event, &child)
                         && let Some(words) = words_of(message)
                     {

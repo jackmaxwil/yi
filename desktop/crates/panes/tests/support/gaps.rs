@@ -9,8 +9,9 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{PROJECT_DOWN, PROJECT_UP};
+use yd_core::ids::ThreadId;
 use yd_core::kind::Kind;
-use yd_core::msg::Msg;
+use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::view;
@@ -25,6 +26,8 @@ type Check = Result<(), Fault>;
 /// A server's answers to the lists an app reads, its settings' last.
 const LISTS: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
 const SETTINGS: usize = 41;
+/// Every setting a newer server sends: its fourth line.
+const ROWS: &str = include_str!("../../../../fixtures/wire/projects.jsonl");
 /// One prompt and its answer, whole.
 const CHAT: &str = include_str!("../../../../fixtures/wire/chat-edits.jsonl");
 
@@ -108,15 +111,13 @@ fn settings(app: &App, runtime: &mut Runtime<Win>, words: &str) -> Check {
 
 /// The recorded rows with `values` in place of what the server's own machine held.
 fn rows_with(values: &[(&str, Value)]) -> Result<Value, Fault> {
-    let recorded = LISTS.lines().take(SETTINGS);
-    let read = recorded.last().ok_or("no settings recorded")?;
+    let read = ROWS.lines().nth(3).ok_or("no settings recorded")?;
     let mut read: Value = serde_json::from_str(read)?;
     let mut rows = read["frame"]["result"]["rows"].take();
-    for row in rows.as_array_mut().ok_or("no rows")? {
-        let held = values.iter().find(|(id, _)| row["id"] == *id);
-        if let Some((_, value)) = held {
-            row["value"] = value.clone();
-        }
+    for (id, value) in values {
+        let mut rows = rows.as_array_mut().into_iter().flatten();
+        let row = rows.find(|row| row["id"] == *id);
+        row.ok_or_else(|| format!("{id} was not recorded"))?["value"] = value.clone();
     }
     Ok(json!({ "rows": rows }))
 }
@@ -611,5 +612,59 @@ pub fn projects_are_put_in_order(app: &App) -> Check {
         down.disabled && says(&runtime, "It is the last"),
         "{down:?}"
     );
+    Ok(())
+}
+
+/// The server says a run of `thread` is over, having read `content`; true when the app chimes.
+fn ends(runtime: &mut Runtime<Win>, thread: &Value, event: &Value) -> Result<bool, Fault> {
+    let mut update = event.clone();
+    update["sessionUpdate"] = "_yi/event".into();
+    let params = json!({"sessionId": thread, "update": update});
+    let frame = json!({"jsonrpc": "2.0", "method": "session/update", "params": params});
+    let line = json!({"dir": "recv", "frame": frame}).to_string();
+    let then = play(&mut runtime.state.hub.try_borrow_mut()?.model, &line)?;
+    settle(runtime);
+    let thread = thread.as_str().map(ThreadId::new);
+    let finished = |effect: &Effect| matches!(effect, Effect::Finished(of) if of.thread == thread);
+    Ok(then.iter().any(finished))
+}
+
+/// The end of a run that read `content`, as the server words it.
+fn end(content: &Value, reason: &str) -> Value {
+    let read = json!({"role": "user", "content": content, "timestamp": 0});
+    json!({"event": {"type": "agent_end", "messages": [read], "reason": reason}, "seq": 9000})
+}
+
+/// The end of a turn typed here chimes once, and no other: not another client's, not a helper's,
+/// not one that was stopped, and none with `console.sound` off.
+pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    let sound = |on: bool| rows_with(&[("console.sound", on.into())]);
+    told(&mut runtime, "_yi/settings", &sound(true)?)?;
+    let words = "Gr\u{f6}\u{df}e pr\u{fc}fen";
+    let send = |runtime: &mut Runtime<Win>, words: &str| -> Result<Value, Fault> {
+        say(runtime, words)?;
+        let prompt = asked(&sent, "session/prompt")?;
+        answer(runtime, &prompt, "result", &json!({}))?;
+        Ok(prompt["params"]["sessionId"].clone())
+    };
+    let thread = send(&mut runtime, words)?;
+    // What is attached to a prompt is stored after its words, as one message.
+    let read = json!([{"type": "text", "text": words}, {"type": "text", "text": "\n@notes.md"}]);
+    let mut helpers = end(&read, "stop");
+    helpers["childId"] = "c1".into();
+    assert!(!ends(&mut runtime, &thread, &helpers)?, "a helper's");
+    let others = end(&"tick".into(), "stop");
+    assert!(!ends(&mut runtime, &thread, &others)?, "another client's");
+    assert!(ends(&mut runtime, &thread, &end(&read, "stop"))?);
+    assert!(!ends(&mut runtime, &thread, &end(&read, "stop"))?, "twice");
+
+    send(&mut runtime, "again")?;
+    let again = end(&"again".into(), "aborted");
+    assert!(!ends(&mut runtime, &thread, &again)?, "stopped");
+    told(&mut runtime, "_yi/settings", &sound(false)?)?;
+    send(&mut runtime, "quietly")?;
+    let quietly = end(&"quietly".into(), "stop");
+    assert!(!ends(&mut runtime, &thread, &quietly)?, "sound off");
     Ok(())
 }

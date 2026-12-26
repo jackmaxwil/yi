@@ -10,6 +10,7 @@ use yi_types::settings::SettingRow;
 use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::chime::Typed;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
@@ -93,6 +94,9 @@ pub struct Wire {
     /// Prompts typed into a running turn, which reads each at its next step: until it shows one
     /// they can be taken back.
     pub(crate) steered: Vec<Held>,
+    /// What was sent from here and which threads just answered it, for the finished-turn chime.
+    pub(crate) typed: Vec<Typed>,
+    pub(crate) finished: Vec<ThreadId>,
     /// Threads stopped with prompts unsent: those wait until the person sends them.
     pub(crate) stopped: BTreeSet<ThreadId>,
     pub(crate) next: u64,
@@ -451,20 +455,21 @@ impl Wire {
             // A square asked for again hides the last one, which may be spent.
             Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Settings | Asked::Manage => self.settings_refused = None,
+            Asked::Prompt { thread, text } | Asked::Steer { thread, text } => {
+                self.typed(thread, text);
+            }
+            Asked::Unsteer { thread, text, .. } => self.untyped(thread, text),
             Asked::Threads(_)
             | Asked::Local
             | Asked::Job(_)
             | Asked::Handoff
             | Asked::New { .. }
-            | Asked::Prompt { .. }
             | Asked::Options(_)
             | Asked::Pin(_)
             | Asked::Recap(_)
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Again { .. }
-            | Asked::Steer { .. }
-            | Asked::Unsteer { .. }
             | Asked::Slash(_)
             | Asked::Secret(_)
             | Asked::Skills(..)

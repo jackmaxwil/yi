@@ -101,6 +101,14 @@ pub fn list<'a>(sent: &'a [Kept<SettingRow>], id: &str) -> Option<Vec<&'a str>> 
     Some(entries.filter_map(Value::as_str).collect())
 }
 
+/// Whether the switch `id` is on: its value, else its default. One the server did not send is
+/// on, as in the terminal.
+pub fn on(sent: &[Kept<SettingRow>], id: &str) -> bool {
+    let row = sent.iter().filter_map(Kept::known).find(|row| row.id == id);
+    row.and_then(|row| row.value.as_bool().or(row.default.as_bool()))
+        .unwrap_or(true)
+}
+
 /// The command that writes `value` (`None` unsets it) as the server's default for `key`.
 pub fn write(key: &SettingKey, value: Option<&SettingValue>) -> Option<Run> {
     let target = Target::Thing(Address::new(Kind::Setting, key.as_str()).ok()?);

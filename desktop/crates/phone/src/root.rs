@@ -359,10 +359,12 @@ pub fn app(native: bool) -> App<Win> {
         .on_focus(lock::active)
         .on_open_url(|win, url, _| hosts::open_link(win, url));
     let handle = app.handle();
-    // A tapped alert's user info is the gateway's payload: its link, when it set one.
+    // A tapped alert's user info is the gateway's payload, its link, or this app's own notice.
     rune_notify::on_click(move |click| {
         if let Some(link) = click.get(push::LINK_KEY).map(str::to_owned) {
             handle.update(move |win, _| push::open(win, &link));
+        } else if let Some(thread) = click.get(push::THREAD_KEY).map(str::to_owned) {
+            handle.update(move |win, _| push::opened(win, &thread));
         }
     });
     let app = app.on_remote_notification_token(|win, result, _| push::token(win, result));

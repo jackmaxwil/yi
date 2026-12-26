@@ -92,7 +92,7 @@
     "id": "console.sound",
     "label": "Chime",
     "tab": "Interface",
-    "help": "play a short chime when a turn you sent from this console ends, through the player the platform ships",
+    "help": "play a short chime when a turn you sent from here ends: here is this console or one app, and on a phone it is the system's sound with a notice",
     "kind": {
       "type": "toggle"
     },

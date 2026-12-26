@@ -421,7 +421,21 @@ impl Running {
                 }
             }
             Effect::Notify(notice) => crate::notify::post(&notice),
+            Effect::Finished(_) if self.quiet() => {}
+            Effect::Finished(_) => yd_sources::sound::ping(),
         }
+    }
+
+    /// A headless run makes no sound, as the console's does not.
+    fn quiet(&self) -> bool {
+        let hub = self.hub.upgrade();
+        hub.is_some_and(|hub| {
+            let hub = hub.try_borrow().ok();
+            let windows = hub
+                .as_ref()
+                .and_then(|hub| hub.panes.get::<crate::windows::hub::Registry>(None));
+            windows.is_some_and(crate::windows::hub::Registry::headless)
+        })
     }
 
     /// Hands `ask` to the source of `feed`, starting it on its first ask.

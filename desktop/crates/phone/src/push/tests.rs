@@ -9,7 +9,7 @@ use serde_json::Value;
 use yd_core::command::table::{Route, Run};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::NEW;
+use yd_core::reduce::step::commands::{NEW, PROMPT};
 use yd_panes::thread_list;
 use yd_ui::win::dispatch;
 
@@ -388,4 +388,38 @@ fn a_timeout_is_worded_as_one_and_a_refusal_as_a_refusal() {
         failed(&Refusal::Lost),
         "the push registration got no answer: the connection closed before the answer came"
     );
+}
+
+#[test]
+fn a_tap_on_a_finished_turns_notice_waits_for_the_lock_and_shows_its_session() -> Check {
+    let (mut phone, _) = joined("finished")?;
+    list_the_session(&mut phone)?;
+    phone.away();
+    opened(&mut phone.runtime.state, SESSION);
+    phone.frame();
+    assert!(
+        phone.rect("narrow.back").is_err(),
+        "a locked app opened a session"
+    );
+    phone.answer(Ok(()))?;
+    phone.frame();
+    phone.rect("narrow.back")?;
+    Ok(())
+}
+
+#[test]
+fn the_system_is_asked_for_a_sound_once_words_are_sent() -> Check {
+    let (mut phone, _) = joined("sound")?;
+    list_the_session(&mut phone)?;
+    phone.frame();
+    let asked = |phone: &mut Phone| edit(&mut phone.runtime.state, |state| state.sounded);
+    assert_eq!(asked(&mut phone), Some(false), "before anything was sent");
+    let thread = thread_list::thing(Kind::Thread, SESSION).ok_or("no thread")?;
+    let mut prompt = Run::new(PROMPT).on(thread);
+    prompt.text = Some("fix it".to_owned());
+    let prompt = Msg::Command(Route::Wire, prompt);
+    dispatch(&mut phone.runtime.state, prompt);
+    phone.frame();
+    assert_eq!(asked(&mut phone), Some(true));
+    Ok(())
 }

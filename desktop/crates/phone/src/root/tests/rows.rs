@@ -175,3 +175,8 @@ fn several_questions_are_answered_in_words_on_a_phone() -> Check {
 fn projects_are_put_in_order_on_a_phone() -> Check {
     gaps::projects_are_put_in_order(&APP)
 }
+
+#[test]
+fn a_finished_turn_chimes_for_words_sent_here_on_a_phone() -> Check {
+    gaps::a_finished_turn_chimes_for_words_sent_here(&APP)
+}
