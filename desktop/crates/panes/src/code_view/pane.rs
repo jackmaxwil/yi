@@ -1,5 +1,6 @@
 //! Code viewer pane: tabs for the open files, the breadcrumb and one file on the code surface.
 
+use crate::copy::plural;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -243,7 +244,7 @@ impl<'a> Shown<'a> {
         facts.extend(
             self.loaded
                 .as_ref()
-                .map(|loaded| format!("{} lines", loaded.doc.lines())),
+                .map(|loaded| plural(loaded.doc.lines(), "line", "lines")),
         );
         facts.extend(self.is_new().then(|| "new".to_owned()));
         facts.extend(marks::counted(&hub.model, self.path));

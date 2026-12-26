@@ -23,7 +23,7 @@ use yd_ui::theme::look::colour;
 use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::plugins::desc::{DESC, OPEN_SOURCE, RELOAD, REMOVE};
-use crate::script_pane::pane::library::FEED;
+use crate::script_pane::pane::library::{FEED, Library};
 use crate::script_pane::pane::{library, scenes as script, settle};
 
 use super::states::WORDS;
@@ -102,6 +102,18 @@ fn plugin_of(address: &Address) -> Option<&str> {
         Kind::Number => address.id().split('/').next(),
         _ => None,
     }
+}
+
+/// Why a plugin's source cannot be opened: the file it came from is not known here.
+pub fn why(hub: &Hub, command: CommandId, address: &Address) -> Option<&'static str> {
+    let name = plugin_of(address).filter(|_| command == OPEN_SOURCE)?;
+    let table = hub.model.tables.get(FEED);
+    let row = table.and_then(|table| table.find(&RowId::new(name)));
+    let file = row.and_then(|row| row.words("path"));
+    let folder = hub.panes.get::<Library>(None);
+    let folder = folder.is_some_and(|library| library.folder.is_some());
+    let known = folder && file.is_some_and(|file| !file.is_empty());
+    (!known).then_some("Its file is not known here")
 }
 
 /// Reload, Open source and Remove of a plugin's row, the first two also from the right-click

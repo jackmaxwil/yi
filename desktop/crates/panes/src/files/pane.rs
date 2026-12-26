@@ -8,6 +8,7 @@ pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
+use crate::copy::plural;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -564,5 +565,6 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
         Default::default(),
         &State::default(),
     );
-    format!("{} files · {} changed", data.files, data.changes.len())
+    let files = plural(data.files, "file", "files");
+    format!("{files} · {} changed", data.changes.len())
 }
