@@ -425,7 +425,10 @@ fn committed_at(commit: &Change, changes: &[Change]) -> u64 {
 }
 
 fn fresh(was: &[String], now: &[String]) -> u64 {
-    let runs = changed_text_lines(was, now).1;
+    if was.is_empty() {
+        return u64::try_from(now.len()).unwrap_or(u64::MAX);
+    }
+    let runs = changed_text_lines(&was.join("\n"), now).1;
     let lines = runs.iter().map(ExactSizeIterator::len).sum::<usize>();
     u64::try_from(lines).unwrap_or(u64::MAX)
 }

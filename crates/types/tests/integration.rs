@@ -10,6 +10,8 @@ mod commit_picks;
 mod config_migrate;
 mod contract;
 mod debug;
+#[path = "support/dice.rs"]
+mod dice;
 mod diff;
 mod discovered_reasoning;
 mod effort;
