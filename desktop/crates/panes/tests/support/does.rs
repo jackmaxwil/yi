@@ -57,6 +57,8 @@ pub struct App {
     pub size: (f32, f32),
     /// Whether a finger presses it: a hold opens a menu, as a right-click does on a Mac.
     pub touch: bool,
+    /// What the window does with a key nothing focused took.
+    pub keys: fn(&mut Win, &rune::KeyEvent, &mut rune::Tx) -> bool,
 }
 
 pub type Sent = Rc<RefCell<Vec<String>>>;

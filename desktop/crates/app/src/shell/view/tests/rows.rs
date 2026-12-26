@@ -12,6 +12,9 @@ mod gaps;
 #[path = "../../../../../panes/tests/support/kept.rs"]
 mod kept;
 
+#[path = "../../../../../panes/tests/support/arrive.rs"]
+mod arrive;
+
 use super::Check;
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 
@@ -50,6 +53,7 @@ const APP: does::App = does::App {
     ready: |_| Ok(()),
     size: (1400.0, 900.0),
     touch: false,
+    keys: crate::root::on_key,
 };
 
 #[test]
@@ -330,4 +334,45 @@ fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_mac() -> Check {
 #[test]
 fn a_file_typed_into_and_an_open_card_keep_their_own_keys_on_a_mac() -> Check {
     kept::a_file_typed_into_and_an_open_card_keep_their_own_keys(&APP)
+}
+
+fn window(size: (f32, f32), text: f32) -> gaps::Room {
+    gaps::Room {
+        size,
+        bars: (0.0, 0.0),
+        text,
+        document: false,
+    }
+}
+
+#[test]
+fn an_ask_comes_into_view_on_a_mac() -> Check {
+    let sizes = [(720.0, 480.0), (1100.0, 700.0)];
+    let rooms = sizes.map(|size| [window(size, 1.0), window(size, 1.6)]);
+    arrive::an_ask_comes_into_view(&APP, &rooms.concat())
+}
+
+#[test]
+fn no_key_answers_what_is_not_in_view_on_a_mac() -> Check {
+    arrive::no_key_answers_what_is_not_in_view(&APP, window((720.0, 480.0), 1.0))
+}
+
+#[test]
+fn a_secret_being_typed_outlasts_an_ask_on_a_mac() -> Check {
+    arrive::a_secret_being_typed_outlasts_an_ask(&APP, window((720.0, 480.0), 1.0))
+}
+
+#[test]
+fn an_approval_beside_a_question_is_answered_on_a_mac() -> Check {
+    arrive::an_approval_beside_a_question_is_answered(&APP, window((720.0, 480.0), 1.0))
+}
+
+#[test]
+fn an_emptied_table_is_known_saved_on_a_mac() -> Check {
+    kept::an_emptied_table_is_known_saved(&APP)
+}
+
+#[test]
+fn a_card_filled_in_leaves_an_ask_in_view_on_a_mac() -> Check {
+    arrive::a_card_filled_in_leaves_an_ask_in_view(&APP, window((720.0, 480.0), 1.0))
 }

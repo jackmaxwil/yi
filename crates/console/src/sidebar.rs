@@ -838,8 +838,8 @@ impl App {
         self.send_request(outbound, kind, "_yi/set_default", params);
     }
 
-    /// The order config holds, once no later move is on its way. A move refused for any reason
-    /// has it read again and shown, since the next move is judged against it.
+    /// The order config holds, once no later move is on its way. A move refused or never
+    /// answered has it read again and shown, since the next move is judged against it.
     pub(crate) fn absorb_sidebar(
         &mut self,
         outbound: &Outbound,

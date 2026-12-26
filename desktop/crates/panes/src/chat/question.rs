@@ -1,7 +1,7 @@
 //! The card an `ask_user` call that ended the turn puts over the composer, as the terminal's
 //! does: one question at a time, a button an option, and the answers sent as the next prompt.
 
-use rune::{El, Key, KeyEvent, TextStyle, col, row, text};
+use rune::{El, Key, KeyEvent, TextStyle, Tx, col, row, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::threads::{Run, Thread};
 use yd_core::reduce::turns::{CallId, ToolState};
@@ -14,6 +14,7 @@ use yd_ui::win::Win;
 use crate::chat::composer;
 use crate::chat::messages::line;
 use crate::chat::pane::{Chat, chat_mut};
+use crate::chat::read;
 
 /// The terminal's words for a skip, so the model reads the same thing from either.
 const SKIPPED: &str = "Skip: go with your recommendation and say which.";
@@ -176,8 +177,35 @@ pub(super) fn typed(win: &mut Win, pane: PaneId, words: &str) -> bool {
     true
 }
 
-/// A digit picks its option, `s` skips, as on the terminal's card.
-fn key(win: &mut Win, pane: PaneId, asked: &[Asked], open: &Asked, event: &KeyEvent) -> bool {
+/// The question on the card: the first not yet answered.
+fn open<'a>(asked: &'a [Asked], chat: Option<&Chat>) -> Option<(usize, &'a Asked)> {
+    let answered = chat.map_or(&[][..], |chat| &chat.answers);
+    let mut asked = asked.iter().enumerate();
+    asked.find(|(_, a)| !answered.iter().any(|(call, _)| *call == a.call))
+}
+
+/// Whether the words in the box would answer a question that was not read yet, which is brought
+/// into view instead. A slash line answers none.
+pub(super) fn unread(win: &mut Win, tx: &mut Tx, pane: PaneId) -> bool {
+    let words = composer::edit(win, pane).text.trim_start().to_owned();
+    let call = win.hub.try_borrow().ok().and_then(|hub| {
+        let asked = waiting(crate::chat::pane::shown(&hub, pane)?);
+        let open = open(&asked, hub.panes.get::<Chat>(Some(pane)))?;
+        Some(open.1.call.clone())
+    });
+    let call = call.filter(|_| !words.starts_with('/') || words.starts_with("//"));
+    call.is_some_and(|call| read::may_answer(win, tx, pane, call.as_str()) == Some(false))
+}
+
+/// A digit picks its option, `s` skips, as on the terminal's card, once the question was read.
+fn key(
+    win: &mut Win,
+    tx: &mut Tx,
+    pane: PaneId,
+    asked: &[Asked],
+    open: &Asked,
+    event: &KeyEvent,
+) -> bool {
     let Key::Text(typed) = &event.key else {
         return false;
     };
@@ -194,7 +222,9 @@ fn key(win: &mut Win, pane: PaneId, asked: &[Asked], open: &Asked, event: &KeyEv
             }
         }
     };
-    answer(win, pane, asked, picked);
+    if read::may_answer(win, tx, pane, open.call.as_str()) == Some(true) {
+        answer(win, pane, asked, picked);
+    }
     true
 }
 
@@ -211,13 +241,11 @@ pub fn card(
         return Some(missed(tokens, key_root, pane, &said));
     }
     let asked = waiting(thread);
-    let answered = chat.map_or(&[][..], |chat| &chat.answers);
     let earlier = chat.map_or(&[][..], |chat| &chat.earlier);
-    let at = asked
-        .iter()
-        .position(|a| !answered.iter().any(|(call, _)| *call == a.call))?;
-    let open = asked.get(at)?.clone();
+    let (at, open) = open(&asked, chat)?;
+    let open = open.clone();
     let card = format!("{key_root}.question");
+    let of = format!("{card}.{}", open.call.as_str());
     let mut head = String::from("QUESTION");
     if asked.len() > 1 {
         head.push_str(&format!(" · {} of {}", at.saturating_add(1), asked.len()));
@@ -286,19 +314,27 @@ pub fn card(
     Some(
         frame(tokens, card.clone())
             .focusable(true)
-            .on_key(move |win: &mut Win, event: &KeyEvent, _: &mut rune::Tx| {
-                key(win, pane, &keyed.0, &keyed.1, event)
+            .on_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
+                key(win, tx, pane, &keyed.0, &keyed.1, event)
             })
             .child(text(head).font(KIND).color(colour(tokens.dim)))
             .child(
-                text(crate::chat::messages::clean(&open.prompt, 2_000).0)
-                    .key(format!("{card}.prompt"))
-                    .font(BODY)
-                    .color(colour(tokens.fg))
-                    .wrap(),
+                col()
+                    .w_full()
+                    .child(read::first(pane, &of, BODY.line_height))
+                    .child(
+                        text(crate::chat::messages::clean(&open.prompt, 2_000).0)
+                            .key(format!("{card}.prompt"))
+                            .font(BODY)
+                            .color(colour(tokens.fg))
+                            .wrap(),
+                    ),
             )
             .children(was)
-            .children(options)
-            .child(foot),
+            .child(read::answers(
+                col().w_full().gap(6.0).children(options).child(foot),
+                pane,
+                &of,
+            )),
     )
 }

@@ -376,6 +376,8 @@ fn saved(model: &Model, words: &Words) -> bool {
         Control::List => {
             listed(row).is_some_and(|list| list.iter().any(|entry| entry == words.typed.trim()))
         }
+        // An emptied table is one put back to nothing, as `commit` sends it.
+        Control::Json if words.typed.trim().is_empty() => row.value.is_none(),
         _ => typed(row, &words.typed).is_ok_and(|value| Some(value) == row.value),
     })
 }

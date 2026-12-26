@@ -469,3 +469,29 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
     assert_eq!(typed(&runtime)?, words, "the card's Return");
     Ok(())
 }
+
+/// Dies with an emptied table that was saved, its answer lost, said not to be saved.
+pub fn an_emptied_table_is_known_saved(app: &App) -> Check {
+    let was = json!([{"name": "Größe", "command": ["wc", "{path}"]}]);
+    let (mut runtime, sent) = open(app, "open", &was)?;
+    let mods = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    runtime.key(KeyEvent {
+        key: Key::Text("a".into()),
+        mods,
+    });
+    press(&mut runtime, Key::Backspace);
+    tap(&mut runtime, ".control.open.go")?;
+    let set = asked(&sent, "_yi/set_default")?;
+    assert_eq!(set["params"]["value"], Value::Null);
+    let mut then = late(&mut runtime)?.into_iter();
+    let read = then.find(|request| request["method"] == "_yi/settings");
+    let read = read.ok_or("the table was not read again")?;
+    let unset = rows_with(&[("open", Value::Null)])?;
+    answer(&mut runtime, &read, "result", &unset)?;
+    assert!(!says(&runtime, "do not show it saved"));
+    assert!(!says(&runtime, "Not saved"));
+    Ok(())
+}

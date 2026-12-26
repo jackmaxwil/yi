@@ -126,7 +126,9 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, shown: &Watching, n
             .on_press(move |win: &mut Win, _: &mut Tx| tell(win, pane, command, ""))
     };
     let said = shown.said.clone();
+    let read = shown.jobs.is_some() || said.is_some();
     lists::card(tokens, &key, "Watching".to_owned())
+        .child(lists::comes(&key, "close", pane, u8::from(read)))
         .children(said.map(|why| line("said", why, tokens.need)))
         .children(body)
         .child(

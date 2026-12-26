@@ -1,7 +1,7 @@
 //! The lists over the box, read from the draft's last word as the terminal reads its token
 //! (`crates/tui/src/assist/pick.rs`): `$` skills, `:` emoji and addresses, and their frame.
 
-use rune::{Cursor, El, ScrollSpec, TextStyle, col, row, text};
+use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
@@ -17,6 +17,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 use super::{Send, shown};
 
 use crate::chat::messages::line;
+use crate::chat::read::{self, ABOVE};
 
 /// The schemes the terminal lists, in its order.
 const SCHEMES: [&str; 5] = ["history://", "yi://", "kernel://", "local://", "family://"];
@@ -202,19 +203,27 @@ pub(super) fn high(tokens: &Tokens) -> f32 {
     HIT.of(tokens).max(18.0)
 }
 
-/// The frame of a list over the box, which scrolls once it would hide the chat: a finger's
-/// rows are taller and stand over a keyboard.
+/// How tall a list stands before it scrolls, so that it does not hide the chat: a finger's rows
+/// are taller and stand over a keyboard.
+fn tall(tokens: &Tokens) -> f32 {
+    if touch(tokens) { 240.0 } else { 520.0 }
+}
+
+/// The frame of a list over the box, its first rows in view as it opens: [`above`] scrolls it.
 pub(super) fn over(tokens: &Tokens, key: &str, rows: impl Iterator<Item = El>) -> El {
-    let tall = if touch(tokens) { 240.0 } else { 520.0 };
-    let list = col().key(key.to_owned()).w_full().py(3.0).radius(6.0);
+    let key = key.to_owned();
+    let list = col().key(key.clone()).w_full().py(3.0).radius(6.0);
     list.fill(colour(tokens.raised))
-        .max_h(tall)
-        .shrink()
-        .min_h(0.0)
         .children(rows)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
+        .on_mount(move |_: &mut Win, tx: &mut Tx| tx.scroll_key_to(key.clone(), 0.0))
+}
+
+/// `list` over a box that [`above`] does not stand over, as New chat's.
+pub(super) fn alone(tokens: &Tokens, list: El) -> El {
+    let room = col().w_full().max_h(tall(tokens)).shrink().min_h(0.0);
+    room.child(list).scroll(ScrollSpec {
+        stick_bottom: false,
+    })
 }
 
 /// The frame of a card over the box, as tall as what it holds: [`above`] scrolls it.
@@ -231,18 +240,43 @@ pub(super) fn card(tokens: &Tokens, key: &str, title: String) -> El {
         .child(title)
 }
 
+/// Brings the end of the card `key`, its button `last`, to the end of what is seen, as it opens
+/// and at each later `stage` it is drawn anew in: what waits on the person stands under it.
+pub(super) fn comes(key: &str, last: &str, pane: PaneId, stage: u8) -> El {
+    let (top, last) = (format!("{key}.comes.{stage}"), format!("{key}.{last}"));
+    let came = el().key(top.clone());
+    came.absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .on_mount(move |win: &mut Win, tx: &mut Tx| {
+            if read::gives_way(win, tx, pane, stage) {
+                return;
+            }
+            // Reached from the top, so that the card above its end is seen with it.
+            tx.scroll_into_view(top.clone());
+            tx.scroll_into_view(last.clone());
+        })
+}
+
 /// All that stands above the box, in the one place that scrolls once the room is short, so that
-/// the box never leaves. An open card or list, `over`, stands last, and it opens scrolled there.
-pub(crate) fn above(key: &str, waiting: Vec<El>, over: Vec<El>) -> Option<El> {
-    if waiting.is_empty() && over.is_empty() {
+/// the box never leaves: an open card and list, and under them the `asks` that wait on the person.
+pub(crate) fn above(
+    tokens: &Tokens,
+    rest: Vec<El>,
+    (cards, list): (Vec<El>, Option<El>),
+    asks: Vec<El>,
+) -> Option<El> {
+    let open = !(cards.is_empty() && asks.is_empty());
+    if rest.is_empty() && list.is_none() && !open {
         return None;
     }
-    let open = !over.is_empty();
-    // Invariant: a scroller starts at its end only as it is first drawn, so an open card has its own.
-    let part = if open { "above.open" } else { "above" };
-    let all = col().key(format!("{key}.{part}")).w_full().gap(8.0);
-    let all = all.children(waiting).children(over).shrink().min_h(0.0);
-    Some(all.scroll(ScrollSpec { stick_bottom: open }))
+    // A list is read from its first row, so what comes under it does not pull it along.
+    let ends = open && list.is_none();
+    let most = list.is_some().then(|| tall(tokens));
+    let all = col().key(ABOVE).w_full().gap(8.0).shrink().min_h(0.0);
+    let all = all.children(rest).children(cards);
+    let all = all.children(list).children(asks);
+    let all = most.into_iter().fold(all, El::max_h);
+    Some(all.scroll(ScrollSpec { stick_bottom: ends }))
 }
 
 /// Closes the card open over `pane`'s box; false when none is.

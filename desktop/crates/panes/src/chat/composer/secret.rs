@@ -162,6 +162,11 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
         .child(field);
     let ink = if sent { tokens.dim } else { tokens.need };
     let said = secret.state.said().map(|said| (said, ink));
+    let stage = match secret.state {
+        Given::Typing => 0,
+        Given::Sent(_) => 1,
+        Given::Refused(_) | Given::Unsure => 2,
+    };
     let act = |part: &str, words: &'static str| {
         press(tokens, format!("{key}.{part}"), words).min_h(HIT.of(tokens))
     };
@@ -171,6 +176,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
     let goes = text(goes(secret, place)).key(format!("{key}.goes"));
     let goes = goes.font(META).color(colour(tokens.dim)).wrap();
     lists::card(tokens, &key, format!("Add a secret · {name}"))
+        .child(lists::comes(&key, "cancel", pane, stage))
         .child(goes)
         .child(field)
         .children(said.map(|(said, ink)| {

@@ -241,7 +241,7 @@ impl App {
             .collect();
         for id in expired {
             if let Some(pending) = self.pending.remove(&id) {
-                self.expired(&pending.kind);
+                self.expired(outbound, &pending.kind);
             }
         }
         if self.connected() && now >= self.next_list_poll {

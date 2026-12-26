@@ -59,6 +59,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || design::pane::carry(win, tx, command, target)
         || remote::pane::carry(win, tx, command, target)
         || chat::pane::carry(win, tx, command, target)
+        || chat::approval::carry(win, tx, command, target, show)
 }
 
 /// The pane a [`Show`] just brought to the front.

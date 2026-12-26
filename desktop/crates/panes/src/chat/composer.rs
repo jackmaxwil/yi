@@ -248,7 +248,7 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
-    if *to == Send::Prompt && again::submitted(win, pane) {
+    if *to == Send::Prompt && (again::submitted(win, pane) || question::unread(win, tx, pane)) {
         return;
     }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {
@@ -561,7 +561,7 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         return true;
     }
     // New chat shows no ask's card, so its keys answer none.
-    if !page && empty && approval::key(win, pane, event) {
+    if !page && empty && approval::key(win, tx, pane, event) {
         return true;
     }
     let empty = |win: &mut Win| edit(win, pane).text.is_empty();
@@ -1024,24 +1024,24 @@ impl Composer<'_> {
     pub fn view(&self) -> El {
         let whole = col().key(format!("{}.composer.whole", self.key));
         let whole = whole.w_full().shrink().min_h(0.0).gap(4.0);
-        whole.children(self.list()).child(self.under())
+        let list = self.list().map(|list| lists::alone(self.tokens, list));
+        whole.children(list).child(self.under())
     }
 
-    /// The open card and list, for [`lists::above`]: a list is no taller than what is seen of it.
-    pub fn over(&self) -> impl Iterator<Item = El> {
+    /// The open card, for [`lists::above`].
+    pub fn over(&self) -> Vec<El> {
         let (tokens, key, pane) = (self.tokens, self.key, self.pane);
         let limits = self.limits.map(|of| limits::card(tokens, key, pane, of));
         let watching = self.watching;
         let watching = watching.map(|(of, now)| watching::card(tokens, key, pane, of, now));
         let secret = self.secret.as_ref();
         let secret = secret.map(|of| secret::card(tokens, key, pane, of));
-        let list = self.list();
-        let list = list.map(|list| col().w_full().max_h_full().child(list));
-        [limits, watching, secret, list].into_iter().flatten()
+        let cards = [limits, watching, secret].into_iter().flatten();
+        cards.collect()
     }
 
     /// The list the draft's last word opens.
-    fn list(&self) -> Option<El> {
+    pub(crate) fn list(&self) -> Option<El> {
         let draft = self.draft.map_or("", |draft| draft.text.as_str());
         let picks = || lists::menu(self.tokens, self.key, self.pane, draft, self.skills);
         (self.finder(draft).or_else(|| self.commands(draft))).or_else(picks)

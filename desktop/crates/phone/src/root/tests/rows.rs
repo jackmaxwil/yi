@@ -12,6 +12,9 @@ mod gaps;
 #[path = "../../../../panes/tests/support/kept.rs"]
 mod kept;
 
+#[path = "../../../../panes/tests/support/arrive.rs"]
+mod arrive;
+
 use rune::{Runtime, TouchPhase};
 use walk::{Root, all_carried, buttons, entries, menus, promises};
 use yd_core::command::by_kind::items;
@@ -90,6 +93,7 @@ const APP: does::App = does::App {
     ready: super::pass,
     size: super::SIZE,
     touch: true,
+    keys: super::on_key,
 };
 
 #[test]
@@ -458,4 +462,79 @@ fn settings_beside_a_chat_can_be_used_on_an_ipad() -> Check {
 #[test]
 fn a_file_typed_into_and_an_open_card_keep_their_own_keys_on_a_phone() -> Check {
     kept::a_file_typed_into_and_an_open_card_keep_their_own_keys(&APP)
+}
+
+/// The two phones, their keyboards up.
+fn phones(text: f32) -> [gaps::Room; 2] {
+    let room = |size, bars| gaps::Room {
+        size,
+        bars,
+        text,
+        document: false,
+    };
+    [
+        room((375.0, 667.0), (20.0, 260.0)),
+        room((390.0, 844.0), (59.0, 336.0)),
+    ]
+}
+
+#[test]
+fn an_ask_comes_into_view_on_a_phone() -> Check {
+    arrive::an_ask_comes_into_view(&APP, &[phones(1.0), phones(1.6)].concat())
+}
+
+#[test]
+fn no_key_answers_what_is_not_in_view_on_a_phone() -> Check {
+    arrive::no_key_answers_what_is_not_in_view(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn a_secret_being_typed_outlasts_an_ask_on_a_phone() -> Check {
+    arrive::a_secret_being_typed_outlasts_an_ask(&APP, phones(1.0)[0])
+}
+
+/// Dies with an open list that takes every drag, so that an ask under it is never reached.
+#[test]
+fn a_drag_goes_past_an_open_list_to_the_ask_under_it() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    for room in [phones(1.0), phones(1.6)].concat() {
+        let (mut runtime, _) = arrive::open(&APP, room, 0, "/")?;
+        arrive::comes(&mut runtime, 0)?;
+        arrive::away(&mut runtime, "/")?;
+        assert!(arrive::off(&runtime, room, 0)? > 1.0, "all of it fits");
+        let [x, y, w, _] = does::ending(&runtime, ".composer.commands.new")?.visible;
+        let (x, y) = (x + w / 2.0, y + 60.0);
+        let mut time = 10.0;
+        for _ in 0..80 {
+            runtime.touch(1, Started, x, y, time);
+            for step in 1..=10_u8 {
+                time += 0.016;
+                runtime.touch(1, Moved, x, y - 10.0 * f32::from(step), time);
+                runtime.frame(1.0 / 60.0);
+            }
+            // Held before it lifts, so that nothing glides on.
+            time += 0.5;
+            runtime.touch(1, Ended, x, y - 100.0, time);
+            runtime.frame(1.0 / 60.0);
+            time += 0.5;
+        }
+        let past = arrive::off(&runtime, room, 0)?;
+        assert!(past <= 1.0, "it stays under the list by {past} in {room:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_approval_beside_a_question_is_answered_on_a_phone() -> Check {
+    arrive::an_approval_beside_a_question_is_answered(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn an_emptied_table_is_known_saved_on_a_phone() -> Check {
+    kept::an_emptied_table_is_known_saved(&APP)
+}
+
+#[test]
+fn a_card_filled_in_leaves_an_ask_in_view_on_a_phone() -> Check {
+    arrive::a_card_filled_in_leaves_an_ask_in_view(&APP, phones(1.0)[0])
 }

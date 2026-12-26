@@ -1,11 +1,13 @@
 //! The approval card: three rows, a queue of one of N, and its keys (record 3.5).
 
 use rune::{
-    Cursor, El, Key, KeyEvent, ScrollSpec, Span, TextCase, TextStyle, col, rich, row, text,
+    Cursor, El, Key, KeyEvent, ScrollSpec, Span, TextCase, TextStyle, Tx, col, rich, row, text,
 };
 use yd_core::command::table::{Route, Run, Target};
-use yd_core::ids::{ApprovalId, CommandId, Millis, PaneId};
+use yd_core::ids::{ApprovalId, CommandId, Millis, PaneId, ThreadId};
+use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::approvals::{Ask, Change, Offer, OptionKind};
 use yd_core::reduce::step::commands::{ALLOW, ALWAYS, ANSWER, DENY};
 use yd_core::reduce::threads::Thread;
@@ -20,8 +22,11 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::{RADIUS_CARD, RADIUS_CHIP, SEMIBOLD, SOFT, WELL};
 use yd_ui::win::{Win, dispatch};
 
+use crate::acts::Show;
 use crate::chat::messages::{clean, line};
+use crate::chat::pane::acts::chat;
 use crate::chat::pane::{Chat, shown};
+use crate::chat::read;
 use crate::chat::tools::{waited, whole};
 
 const MAX_LINE: usize = 300;
@@ -133,9 +138,7 @@ fn own_key(offer: &Offer<'_>) -> String {
 }
 
 fn run(win: &mut Win, ask: &ApprovalId, command: CommandId, text: Option<String>) {
-    let Ok(address) =
-        yd_core::address::uri::Address::new(yd_core::kind::Kind::Approval, ask.as_str())
-    else {
+    let Ok(address) = yd_core::address::uri::Address::new(Kind::Approval, ask.as_str()) else {
         return;
     };
     let run = Run {
@@ -168,8 +171,9 @@ pub(crate) fn showing(win: &Win, pane: PaneId) -> Option<ApprovalId> {
     waiting.get(pick).map(|ask| ask.id.clone())
 }
 
-/// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10).
-pub fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
+/// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10). One
+/// that was not read yet is brought into view instead: [`read::may_answer`].
+pub fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, event: &KeyEvent) -> bool {
     let command = match (&event.key, event.mods.cmd) {
         (Key::Enter, false) => ALLOW,
         (Key::Enter, true) => ALWAYS,
@@ -179,7 +183,40 @@ pub fn key(win: &mut Win, pane: PaneId, event: &KeyEvent) -> bool {
     let Some(ask) = showing(win, pane) else {
         return false;
     };
-    answer(win, &ask, command);
+    if read::may_answer(win, tx, pane, ask.as_str()) == Some(true) {
+        answer(win, &ask, command);
+    }
+    true
+}
+
+/// The same for Allow, Always and Deny aimed at the thread shown rather than at an ask, as a
+/// chord with nothing focused and the command box aim them. An ask with no card on screen gets one.
+pub(crate) fn carry(
+    win: &mut Win,
+    tx: &mut Tx,
+    command: CommandId,
+    target: &Target,
+    show: Show,
+) -> bool {
+    let thread = match target {
+        Target::Thing(address) if address.kind() == Kind::Thread => ThreadId::new(address.id()),
+        _ => return false,
+    };
+    if ![ALLOW, ALWAYS, DENY].contains(&command) {
+        return false;
+    }
+    let pane = match win.hub.try_borrow() {
+        Ok(hub) => chat(&hub, win.window, &thread),
+        Err(_) => return true,
+    };
+    let Some(ask) = showing(win, pane) else {
+        return true;
+    };
+    match read::may_answer(win, tx, pane, ask.as_str()) {
+        Some(true) => answer(win, &ask, command),
+        Some(false) => {}
+        None => show(win, tx, PaneKind::Chat),
+    }
     true
 }
 
@@ -231,7 +268,7 @@ impl Card<'_> {
                 .focusable(true)
                 .on_key({
                     let pane = self.pane;
-                    move |win: &mut Win, event: &KeyEvent, _tx: &mut rune::Tx| key(win, pane, event)
+                    move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| key(win, tx, pane, event)
                 })
                 .child(self.who(&card, ask, call, &label, waiting.len(), pick))
                 .child(self.what(&card, ask, call, command))
@@ -389,6 +426,7 @@ impl Card<'_> {
             .center_y()
             .radius(RADIUS_CHIP.of(tokens))
             .fill(colour(WELL.of(tokens)))
+            .child(read::first(self.pane, card, sizes.well.0))
             .child(
                 col()
                     .grow(1.0)
@@ -412,7 +450,7 @@ impl Card<'_> {
             .gaps(4.0, 6.0)
             .center_y()
             .child(well)
-            .child(
+            .child(read::answers(
                 row()
                     .shrink()
                     .min_w(0.0)
@@ -420,7 +458,9 @@ impl Card<'_> {
                     .gaps(4.0, 4.0)
                     .center_y()
                     .children(buttons),
-            );
+                self.pane,
+                card,
+            ));
         col().w_full().gap(2.0).child(answer).children(below)
     }
 

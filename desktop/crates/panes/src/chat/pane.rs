@@ -106,6 +106,8 @@ pub struct Chat {
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
     pub every: bool,
+    /// What has been on screen of the ask and the question over the box.
+    pub seen: crate::chat::read::All,
 }
 
 /// How much of a turn is drawn, as the terminal's transcript modes: collapsed is a line a run of
@@ -842,11 +844,14 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .zip(opened)
         .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
     let (over, foot) = match (bound, offline) {
-        (_, true) => (Vec::new(), None),
-        (Some(bound), false) => (Vec::new(), Some(child::foot(pane, &key, bound, agent))),
+        (_, true) => (Default::default(), None),
+        (Some(bound), false) => (
+            Default::default(),
+            Some(child::foot(pane, &key, bound, agent)),
+        ),
         (None, false) => {
             let composer = composer(pane, &key, thread);
-            (composer.over().collect(), Some(composer.under()))
+            ((composer.over(), composer.list()), Some(composer.under()))
         }
     };
     let own = thread.filter(|_| bound.is_none());
@@ -860,17 +865,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let lost = lost.map(|down| bar(pane, &key, &down, &SERVER));
     let tray = bound.is_none().then(|| crate::chat::tray::view(pane));
     let made = own.and_then(|thread| made::view(pane, &key, thread));
-    let above = [
-        lost,
-        tray.flatten(),
-        card,
-        question,
-        goal,
-        pinned,
-        tree,
-        made,
-    ];
+    let above = [lost, tray.flatten(), goal, pinned, tree, made];
     let above = above.into_iter().flatten().collect();
+    let asks = [card, question].into_iter().flatten().collect();
     let body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -886,7 +883,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .shrink()
                 .min_h(0.0)
                 .children(orb)
-                .children(crate::chat::composer::lists::above(&key, above, over))
+                .children(crate::chat::composer::lists::above(
+                    tokens, above, over, asks,
+                ))
                 .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));

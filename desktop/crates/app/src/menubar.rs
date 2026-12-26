@@ -76,6 +76,8 @@ fn aim(hub: &Hub, window: WindowId, command: &Command) -> Option<Target> {
     match command.kinds.first()? {
         Kind::Thread => at(Kind::Thread, shown.id.as_str()),
         Kind::Place => at(Kind::Place, &shown.cwd),
+        // New chat shows no ask, and Return falls through to this menu's own Return there.
+        Kind::Approval if yd_ui::shown::fresh(hub, window) => None,
         Kind::Approval => {
             let mut asks = hub.model.wire.waiting();
             let ask = asks.find(|ask| ask.thread == shown.id)?;

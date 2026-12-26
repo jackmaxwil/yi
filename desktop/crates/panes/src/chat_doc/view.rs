@@ -720,9 +720,11 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         send: Send::Prompt,
     };
     let lost = down(pane).map(|down| bar(pane, &key, &down, &SERVER));
-    let above = [lost, crate::chat::tray::view(pane), card, question];
+    let above = [lost, crate::chat::tray::view(pane)];
     let above = above.into_iter().flatten().collect();
-    let above = crate::chat::composer::lists::above(&key, above, composer.over().collect());
+    let asks = [card, question].into_iter().flatten().collect();
+    let over = (composer.over(), composer.list());
+    let above = crate::chat::composer::lists::above(tokens, above, over, asks);
     let entries = turn_map::entries(&model.wire, thread, &turns);
     let (id, away) = (
         pane.pane,

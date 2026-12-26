@@ -491,18 +491,33 @@ const WATCHERS: &str =
 
 /// Opens the card `words` asks for, with a real server's long answer in it. Return sends them: a
 /// Mac's button is Stop while a turn runs.
-fn card(runtime: &mut Runtime<Win>, sent: &Sent, words: &str) -> Check {
+pub fn card(runtime: &mut Runtime<Win>, sent: &Sent, words: &str) -> Check {
+    match asks_card(runtime, sent, words)? {
+        Some(ask) => answer_with(runtime, &ask),
+        None => Ok(()),
+    }
+}
+
+/// The request [`card`] is answered to, and what a real server said, not given yet.
+pub fn asks_card(
+    runtime: &mut Runtime<Win>,
+    sent: &Sent,
+    words: &str,
+) -> Result<Option<[Value; 2]>, Fault> {
     tap(runtime, ".composer.input")?;
     write(runtime, words);
     press(runtime, Key::Enter);
     let (method, reply) = match words {
         "/quota all" => ("_yi/quota", QUOTA.lines().last()),
         "/watch" => ("_yi/host", WATCHERS.lines().nth(9)),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let reply: Value = serde_json::from_str(reply.ok_or("no reply recorded")?)?;
-    let ask = asked(sent, method)?;
-    answer(runtime, &ask, "result", &reply["result"])
+    Ok(Some([asked(sent, method)?, reply["result"].clone()]))
+}
+
+pub fn answer_with(runtime: &mut Runtime<Win>, [ask, reply]: &[Value; 2]) -> Check {
+    answer(runtime, ask, "result", reply)
 }
 
 /// A window, what its bars and the keyboard cover, the size of its text, and whether the chat is a
@@ -515,7 +530,49 @@ pub struct Room {
     pub document: bool,
 }
 
-const APPROVAL: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
+pub const APPROVAL: &str = include_str!("../../../../fixtures/wire/approval-allow.jsonl");
+
+/// Puts the app in `room`, its keyboard up where one covers it.
+pub fn fit(runtime: &mut Runtime<Win>, room: Room) {
+    if room.document {
+        runtime.update(|win, tx| view::act(win, tx, view::Act::Show("just-chat")));
+        settle(runtime);
+    }
+    let ((width, height), (top, keyboard)) = (room.size, room.bars);
+    runtime.set_viewport((width, height), 1.0);
+    runtime.set_safe_area([top, 0.0, 34.0_f32.min(keyboard), 0.0]);
+    runtime.set_keyboard_inset(keyboard);
+    runtime.set_system_text_scale(room.text);
+    settle(runtime);
+}
+
+/// What an element lacks of being wholly seen, or of filling all there is to see it in.
+pub fn hidden(runtime: &Runtime<Win>, room: Room, key: &str) -> Result<f32, Fault> {
+    let (zoom, all) = (runtime.zoom(), runtime.elements());
+    let at = all
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some(key));
+    let one = at.and_then(|at| all.get(at)).ok_or("gone")?;
+    let mut within = f32::MAX;
+    let mut parent = one.parent.and_then(|at| all.get(at));
+    while let Some(over) = parent {
+        if over.scroll_axes[1] {
+            within = within.min(over.visible[3]);
+        }
+        parent = over.parent.and_then(|at| all.get(at));
+    }
+    let ([.., h], [_, from, _, seen]) = (one.rect, one.visible);
+    let (top, keyboard) = room.bars;
+    let on_glass = |y: f32| (y * zoom).clamp(top, room.size.1 - keyboard);
+    let seen = on_glass(from + seen) - on_glass(from);
+    // Words taller than the scroller are read a part at a time, a button's height at least.
+    let least = if one.role == "text" {
+        h.min(within.max(28.0))
+    } else {
+        h
+    };
+    Ok(least * zoom - seen)
+}
 
 /// Everything over the box that cannot be brought wholly on screen in `room` while `waits` does,
 /// and what of an open card is not there before it is scrolled to.
@@ -534,6 +591,7 @@ pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fau
         let (mut runtime, sent) = playing(app, recording, to)?;
         // A turn's orb never rests, and each step here would wait it out.
         runtime.set_system_reduced_motion(true);
+        fit(&mut runtime, room);
         match words {
             "$" | "/" => {
                 tap(&mut runtime, ".composer.input")?;
@@ -546,16 +604,6 @@ pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fau
             let ask = asked(&sent, "_yi/skills")?;
             answer(&mut runtime, &ask, "result", &listed["result"])?;
         }
-        if room.document {
-            runtime.update(|win, tx| view::act(win, tx, view::Act::Show("just-chat")));
-            settle(&mut runtime);
-        }
-        let ((width, height), (top, keyboard)) = (room.size, room.bars);
-        runtime.set_viewport((width, height), 1.0);
-        runtime.set_safe_area([top, 0.0, 34.0_f32.min(keyboard), 0.0]);
-        runtime.set_keyboard_inset(keyboard);
-        runtime.set_system_text_scale(room.text);
-        settle(&mut runtime);
         if words.starts_with("/secret") {
             // A refusal of more than one line, with the field and its buttons under it.
             tap(&mut runtime, ".composer.secret.input")?;
@@ -565,33 +613,6 @@ pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fau
             let gone = json!({"code": -32603, "message": "worker exited"});
             answer(&mut runtime, &ask, "error", &gone)?;
         }
-        let zoom = runtime.zoom();
-        // What an element lacks of being wholly seen, or of filling all there is to see it in.
-        let hidden = |runtime: &Runtime<Win>, key: &str| -> Result<f32, Fault> {
-            let all = runtime.elements();
-            let at = all
-                .iter()
-                .position(|e| !e.exiting && e.key.as_deref() == Some(key));
-            let one = at.and_then(|at| all.get(at)).ok_or("gone")?;
-            let mut within = f32::MAX;
-            let mut parent = one.parent.and_then(|at| all.get(at));
-            while let Some(over) = parent {
-                if over.scroll_axes[1] {
-                    within = within.min(over.visible[3]);
-                }
-                parent = over.parent.and_then(|at| all.get(at));
-            }
-            let ([.., h], [_, from, _, seen]) = (one.rect, one.visible);
-            let room = |y: f32| (y * zoom).clamp(top, height - keyboard);
-            let seen = room(from + seen) - room(from);
-            // Words taller than the scroller are read a part at a time, a button's height at least.
-            let least = if one.role == "text" {
-                h.min(within.max(28.0))
-            } else {
-                h
-            };
-            Ok(least * zoom - seen)
-        };
         let keys = runtime.elements().into_iter().filter(|e| !e.exiting);
         let keys = keys.filter_map(|e| {
             let key = e.key?;
@@ -647,7 +668,7 @@ pub fn pushed_off(app: &App, room: Room, waits: &str) -> Result<Vec<String>, Fau
                 runtime.update(move |_, tx| tx.scroll_into_view(to));
                 (0..3).for_each(|_| _ = runtime.frame(1.0 / 60.0));
             }
-            let past = hidden(&runtime, &key)?;
+            let past = hidden(&runtime, room, &key)?;
             // A point is what laying out in whole pixels may take.
             if past > 1.0 {
                 found.push(format!(
@@ -814,7 +835,7 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
         "{commands:?}"
     );
     let list = ending(&runtime, ".composer.commands")?;
-    let glass = list.rect[3] * runtime.zoom();
+    let glass = list.visible[3] * runtime.zoom();
     assert!(
         glass <= app.size.1 * 0.6,
         "the list hides the chat: {glass}"
