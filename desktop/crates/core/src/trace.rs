@@ -156,10 +156,9 @@ fn is_edit(name: &str) -> bool {
 
 fn actions(call: &str) -> &'static [&'static str] {
     match call {
-        "read" => &["Open the file", "Run it again", "Attach"],
-        "grep" | "search" | "find" | "glob" => &["Show the matches", "Run it again", "Attach"],
-        name if is_edit(name) => &["Open the change", "Put it back", "Attach"],
-        _ => &["Show its logs", "Run it again", "Attach"],
+        "read" => &["Open the file", "Attach"],
+        name if is_edit(name) => &["Open the change", "Attach"],
+        _ => &["Show its logs", "Attach"],
     }
 }
 
@@ -257,7 +256,7 @@ impl Build {
                 from: message.at,
                 to: message.done,
                 facts,
-                actions: &["Show what it wrote", "Show its logs", "Attach"],
+                actions: &["Show its logs", "Attach"],
             };
             self.push(draft, cost, read.saturating_add(wrote));
             for call in calls {
@@ -293,7 +292,7 @@ impl Build {
                 from: gate.asked,
                 to: None,
                 facts,
-                actions: &["Run it ↵", "Edit", "Deny", "Attach"],
+                actions: &["Run it ↵", "Deny", "Attach"],
             };
             self.push(draft, 0.0, 0);
         }
@@ -368,7 +367,7 @@ impl Build {
             from: agent.first_seen,
             to,
             facts,
-            actions: &["Open its thread", "Show its trace", "Attach"],
+            actions: &["Open its thread", "Attach"],
         };
         let before = self.steps.len();
         self.push(draft, 0.0, 0);
@@ -444,6 +443,12 @@ impl Trace {
             .steps
             .insert(0, trace.turn_step(root, Millis(total), build.edited.len()));
         Some(trace)
+    }
+
+    /// When the step `id` began, from the start of the turn.
+    pub fn began(&self, id: &str) -> Option<Millis> {
+        let step = self.steps.iter().find(|step| step.id == id)?;
+        Some(step.start)
     }
 
     /// The turn's own step: what was asked, and what the turn took and spent in all.

@@ -20,7 +20,6 @@ use super::pane::FEED;
 pub const COMMANDS: &[Command] = &[
     row_for(service::START, "Start Service"),
     row_for(service::LOGIN, "Toggle Service Login"),
-    row_for(super::desc::SIGN_IN, "Sign In"),
 ];
 
 const fn row_for(id: CommandId, title: &'static str) -> Command {

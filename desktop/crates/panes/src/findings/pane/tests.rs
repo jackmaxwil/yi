@@ -196,19 +196,6 @@ fn an_opened_finding_dismissed_from_its_detail_leaves_the_list() -> Check {
 }
 
 #[test]
-fn a_button_nothing_carries_says_so_beside_the_buttons() -> Check {
-    let mut rt = draw(scene("findings/mockup")?)?;
-    let detail = format!("{KEY}.detail.{OPEN}");
-    press(&mut rt, &format!("{detail}.finding.send-to-tracker"))?;
-    let words = words_in(&rt, &detail)?;
-    assert!(
-        words.contains("Send to tracker is not available yet"),
-        "{words}"
-    );
-    Ok(())
-}
-
-#[test]
 fn pressing_a_place_lists_only_its_findings_and_pressing_it_again_lists_all() -> Check {
     let mut rt = draw(scene("findings/mockup")?)?;
     let docs = format!("{KEY}.row.docs-still-describe-the-old-upload-limits");

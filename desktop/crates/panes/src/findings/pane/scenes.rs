@@ -14,7 +14,7 @@ use yd_ui::list::state::Lists;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::win::Hub;
 
-use super::{CHECKS, FEED, Form, View};
+use super::{FEED, Form, View};
 
 pub(super) const SCENES: &[Scene] = &[
     Scene {
@@ -22,7 +22,7 @@ pub(super) const SCENES: &[Scene] = &[
         stage: Stage::Pane(PaneKind::Findings),
         setup: hub_mockup,
     },
-    // The hub under the fixtures of its three side lists: parity reads a scene by its name.
+    // The hub under the fixtures of its two side lists: parity reads a scene by its name.
     Scene {
         name: "findings-gate/mockup",
         stage: Stage::Pane(PaneKind::Findings),
@@ -30,11 +30,6 @@ pub(super) const SCENES: &[Scene] = &[
     },
     Scene {
         name: "findings-place/mockup",
-        stage: Stage::Pane(PaneKind::Findings),
-        setup: hub_mockup,
-    },
-    Scene {
-        name: "findings-checks/mockup",
         stage: Stage::Pane(PaneKind::Findings),
         setup: hub_mockup,
     },
@@ -53,7 +48,6 @@ pub(super) const SCENES: &[Scene] = &[
 const HUB_ROWS: &str = include_str!("../../../../../fixtures/mockup/findings.rows.json");
 const LIST_ROWS: &str = include_str!("../../../../../fixtures/mockup/findings-table.rows.json");
 const DETAIL: &str = include_str!("../../../../../fixtures/mockup/data/finding_detail.json");
-const RULES: &str = include_str!("../../../../../fixtures/mockup/data/checks.json");
 /// The row both frames draw open (`meta.json`).
 pub(super) const OPEN: &str = "bucket-take-can-underflow-when-the-clock-steps-back";
 pub(super) const THREAD: &str = "rate-limit";
@@ -159,7 +153,7 @@ fn detailed(row: Row, page: &ToolCall) -> Row {
         .cell("actions", Value::Tags(plain("buttons")))
 }
 
-/// Frame 10: the hub's rows and its open finding, with the standing checks beside them.
+/// Frame 10: the hub's rows and its open finding.
 fn hub_mockup(hub: &mut Hub) {
     thread(hub);
     let page = json(DETAIL);
@@ -175,17 +169,6 @@ fn hub_mockup(hub: &mut Hub) {
         rows.into_iter().map(fill).collect()
     });
     feed(hub, FEED, rows);
-    let rules = json(RULES);
-    let all = rules.args.as_array().into_iter().flatten().enumerate();
-    let made = all.filter_map(|(n, rule)| {
-        let on = rule.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
-        let row = Row::new(format!("rule-{n}"))
-            .text("text", rule.get("text")?.as_str()?)
-            .text("note", rule.get("note")?.as_str()?)
-            .cell("on", Value::Flag(on));
-        Some(row)
-    });
-    feed(hub, CHECKS, Ok(made.collect()));
     form(hub, Form::Hub);
     open(hub, OPEN);
 }

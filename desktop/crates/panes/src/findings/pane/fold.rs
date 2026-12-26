@@ -44,7 +44,8 @@ fn origin(origin: Origin) -> &'static str {
 }
 
 /// The buttons each state offers (record 6.7), then Attach and Dismiss.
-fn actions(finding: &Finding) -> Vec<String> {
+/// Merge only with a `twin`, a filed finding at its place, and its agent's only with a `keeper`.
+fn actions(finding: &Finding, (twin, keeper): (bool, bool)) -> Vec<String> {
     let waiting = finding
         .checks
         .iter()
@@ -59,7 +60,13 @@ fn actions(finding: &Finding) -> Vec<String> {
         Stage::Done => &[],
     };
     let tail = ["Attach", "Dismiss"];
+    let has = |said: &&&str| match **said {
+        "Merge" => twin,
+        "Open its agent" => keeper,
+        _ => true,
+    };
     own.iter()
+        .filter(has)
         .chain(tail.iter())
         .map(|&said| said.to_owned())
         .collect()
@@ -69,8 +76,9 @@ fn tags(words: impl IntoIterator<Item = String>) -> Value {
     Value::Tags(words.into_iter().collect())
 }
 
-/// The row the model's finding draws as. `gate` says which findings block.
-pub fn row_of(finding: &Finding, gate: &Ready) -> Row {
+/// The row the model's finding draws as. `gate` says which findings block, `has` whether a filed
+/// one is at its place and whether a child agent has it.
+pub fn row_of(finding: &Finding, gate: &Ready, has: (bool, bool)) -> Row {
     let (severity, level) = severity_badge(finding.severity);
     let (state, role) = stage_pill(finding.stage);
     let place = place_label(&finding.place);
@@ -99,7 +107,7 @@ pub fn row_of(finding: &Finding, gate: &Ready) -> Row {
         .text("where", place)
         .text("who_has_it", who)
         .cell("meta", tags(meta))
-        .cell("actions", tags(actions(finding)));
+        .cell("actions", tags(actions(finding, has)));
     if let Some(ago) = finding.age {
         row = row.text("age", age(ago));
     }

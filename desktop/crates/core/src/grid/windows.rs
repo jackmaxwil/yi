@@ -8,6 +8,7 @@ use crate::address::uri::Address;
 use crate::grid::layout::{ChatSide, Edge, GridError, Layout, Line, Point, Rect, Size};
 use crate::grid::place::{line_at, place};
 use crate::grid::saved::{Own, OwnId, Slug};
+use crate::grid::step::shut;
 use crate::grid::swap::{Spot, Zone, toward, zone_at};
 use crate::ids::{PaneId, ThreadId, WindowId};
 use crate::pane::{Opens, PaneKind, Place};
@@ -177,13 +178,30 @@ pub struct Windows {
     pub filled: BTreeMap<WindowId, PaneId>,
 }
 
+/// A pane as a file gives it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Kept {
+    Here(Pane),
+    /// Of a kind this build lacks, as VMs and Assets were until 2026-12.
+    Gone {
+        #[serde(with = "crate::grid::layout::store::pane")]
+        id: PaneId,
+        #[serde(
+            rename = "kind",
+            deserialize_with = "crate::grid::layout::store::kind::lacked"
+        )]
+        _kind: (),
+    },
+}
+
 /// A grid as a file gives it, before anything has looked at it.
 #[derive(Deserialize)]
 struct Unchecked {
     #[serde(default, rename = "chat")]
     side: ChatSide,
     #[serde(default)]
-    panes: Vec<Pane>,
+    panes: Vec<Kept>,
     #[serde(default)]
     windows: Vec<Window>,
     #[serde(default)]
@@ -200,9 +218,27 @@ impl TryFrom<Unchecked> for Windows {
     type Error = GridError;
 
     fn try_from(file: Unchecked) -> Result<Self, GridError> {
+        let mut gone = Vec::new();
+        let panes = file.panes.into_iter().map(|kept| match kept {
+            Kept::Here(pane) => pane,
+            Kept::Gone { id, .. } => {
+                gone.push(id);
+                Pane {
+                    id,
+                    // It only stands in until the pane is closed below.
+                    kind: PaneKind::Files,
+                    seated: false,
+                    scope: Scope::Window,
+                    thing: None,
+                    at: None,
+                    unseen: false,
+                }
+            }
+        });
+        let panes = panes.collect();
         let mut grid = Windows {
             side: file.side,
-            panes: file.panes,
+            panes,
             windows: file.windows,
             own: Vec::new(),
             have: file.have,
@@ -213,6 +249,9 @@ impl TryFrom<Unchecked> for Windows {
             filled: BTreeMap::new(),
         };
         grid.check()?;
+        for pane in gone {
+            shut(&mut grid, pane)?;
+        }
         // A kept layout a file spoils reads as gone, as a saved one this build lacks does.
         for own in file.own.into_iter().filter(Own::fits) {
             if !grid.own.iter().any(|kept| kept.id == own.id) {
@@ -281,7 +320,6 @@ mod have {
     use serde::de::Error;
     use serde::{Deserialize, Deserializer, Serializer};
 
-    use crate::grid::layout::store::kind::read;
     use crate::ids::{ThreadId, WindowId};
     use crate::pane::PaneKind;
 
@@ -300,10 +338,8 @@ mod have {
         let entries = Vec::<(u32, Option<ThreadId>, Vec<String>)>::deserialize(from)?;
         let mut have = BTreeMap::new();
         for (window, thread, names) in entries {
-            let kinds = names
-                .iter()
-                .map(|name| read::<D::Error>(name))
-                .collect::<Result<BTreeSet<_>, _>>()?;
+            let kinds = names.iter().filter_map(|name| PaneKind::from_slug(name));
+            let kinds: BTreeSet<_> = kinds.collect();
             let key = (WindowId(window), thread);
             if have.insert(key, kinds).is_some() {
                 return Err(D::Error::custom("a window session told twice"));

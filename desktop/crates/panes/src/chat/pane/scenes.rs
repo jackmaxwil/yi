@@ -272,7 +272,7 @@ fn offering(hub: &mut Hub, more: &str) {
             ASKED + 3_000,
             ["c3", "edit", NEW],
             "",
-            r#"{"added":48,"removed":0}"#,
+            r#"{"added":48,"removed":0,"patch":"--- /dev/null\n+++ b/src/middleware/rate_limit.rs\n"}"#,
         )
         .tool(
             ASKED + 3_100,

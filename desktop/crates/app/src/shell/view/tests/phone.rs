@@ -169,6 +169,8 @@ fn each_recording_ends_on_a_phone_whose_all_tiles_every_panel_it_can_open() -> C
         let mut lacks: Vec<&str> = PaneKind::ALL
             .iter()
             .filter(|kind| !PaneKind::WIRED.contains(kind))
+            // Nothing fills it, the Mac app neither, so it has no tile.
+            .filter(|kind| **kind != PaneKind::Remote)
             .map(|kind| kind.title())
             .collect();
         lacks.sort_unstable();

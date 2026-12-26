@@ -4,13 +4,18 @@ use std::borrow::Cow;
 
 use rune::{Cx, El, Tx, col, el, text};
 use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
+use yd_core::command::by_kind::{AGENT_STOP, AGENT_TRACE};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::Table;
-use yd_core::ids::{CommandId, FeedId, PaneId, ThreadId};
+use yd_core::ids::{AgentId, CommandId, FeedId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::step::commands::{ALLOW, CHILD_STOP, child_address};
+use yd_core::reduce::agents::Agent;
+use yd_core::reduce::step::commands::{ALLOW, CANCEL, CHILD_STOP, child_address};
+use yd_core::reduce::threads::Thread;
+use yd_core::reduce::turns::CallId;
 use yd_core::row::{Rows, Tone};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
@@ -19,6 +24,7 @@ use yd_ui::kit::meter::meter;
 use yd_ui::kit::status::badge;
 use yd_ui::list::row;
 use yd_ui::list::view::worded;
+use yd_ui::menu::context::LOST;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{LABEL, META, colour};
@@ -28,6 +34,7 @@ use super::desc::{COMMANDS, DESC, OPEN_THREAD, RUN_COMMAND, STOP};
 use fold::{DASH, Summary, count, summarise};
 
 use super::states::WORDS;
+use crate::chat::pane::child::{Child, ending, stop};
 use crate::copy::empty::{SERVER, down, threadless};
 
 mod fold;
@@ -59,16 +66,28 @@ pub const DEF: PaneDef = PaneDef {
 };
 
 /// The rows to draw: what the feed holds, else the shown thread's agents folded.
-fn rows<'a>(hub: &'a Hub, thread: Option<&'a yd_core::reduce::threads::Thread>) -> Cow<'a, Table> {
-    if let Some(fed) = hub.model.tables.get(FEED).filter(|table| !table.is_empty()) {
-        return Cow::Borrowed(fed);
-    }
-    let folded = thread.map(|thread| fold::rows(&hub.model, thread));
-    Cow::Owned(fold::table(folded.unwrap_or_default()))
+fn rows<'a>(hub: &'a Hub, thread: Option<&'a Thread>) -> Cow<'a, Table> {
+    let fed = hub.model.tables.get(FEED).filter(|table| !table.is_empty());
+    let rows = fed.map_or_else(
+        || {
+            let folded = thread.map(|thread| fold::rows(&hub.model, thread));
+            Cow::Owned(fold::table(folded.unwrap_or_default()))
+        },
+        Cow::Borrowed,
+    );
+    let ending = ending(hub).filter(|child| thread.is_some_and(|t| t.id == child.thread));
+    let Some(child) = ending else {
+        return rows;
+    };
+    Cow::Owned(rows.kept(|row| {
+        let row = row.clone();
+        let asked = row.id.as_str() == child.agent.as_str();
+        Some(if asked { row.text("note", LOST) } else { row })
+    }))
 }
 
 /// Whether the pane has more to show than the session's own agent: a child, or fed rows.
-pub fn has(hub: &Hub, thread: Option<&yd_core::reduce::threads::Thread>) -> bool {
+pub fn has(hub: &Hub, thread: Option<&Thread>) -> bool {
     let fed = hub.model.tables.get(FEED);
     fed.is_some_and(|table| !table.is_empty()) || thread.is_some_and(|t| !t.agents.is_empty())
 }
@@ -80,57 +99,110 @@ fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
     row::thing(&DESC, table.find(&id)?).ok()
 }
 
-/// What a button of an opened agent comes to: the ask to allow, or the session to show.
+/// What a button of an agent comes to.
 enum Does {
-    Allow(Target),
+    Wire(CommandId, Target),
     Show(ThreadId),
-    Stop(Target),
+    /// A child's Stop, which asks before it ends it.
+    Stop(Child),
+    /// The turn that started it, which draws its steps, open at it.
+    Trace(ThreadId, AgentId),
 }
 
-/// Carries out "Run its command", "Open thread" and "Stop" on an agent of the thread this
-/// window shows; false for the rest. Pause and more budget need calls the server lacks.
-pub fn carry(win: &mut Win, _tx: &mut Tx, command: CommandId, target: &Target) -> bool {
+/// The session whose own agent `address` names, as the first row of the list does.
+fn own<'a>(hub: &'a Hub, address: &Address) -> Option<&'a Thread> {
+    let thread = ThreadId::new(address.id().strip_prefix("thread:")?);
+    hub.model.wire.threads.get(&thread)
+}
+
+/// The child agent `address` names and the thread it is of.
+fn child<'a>(hub: &'a Hub, window: WindowId, address: &Address) -> Option<(&'a Thread, &'a Agent)> {
+    let aim = Target::Thing(address.clone());
+    let found = crate::chat::pane::child::aimed(hub, window, &aim)?;
+    let thread = hub.model.wire.threads.get(&found.thread)?;
+    Some((thread, crate::chat::pane::child::agent(thread, &found)?))
+}
+
+/// Why a menu row about the agent `address` names has nothing to act on.
+pub fn why(
+    hub: &Hub,
+    window: WindowId,
+    command: CommandId,
+    address: &Address,
+) -> Option<&'static str> {
+    let stops = command == AGENT_STOP;
+    match (own(hub, address), child(hub, window, address)) {
+        (Some(thread), _) => {
+            (stops && !hub.model.wire.busy(&thread.id)).then_some("Nothing is running")
+        }
+        (None, Some((_, agent))) => (stops && agent.ended().is_some()).then_some("It has finished"),
+        (None, None) => Some(crate::acts::ELSEWHERE),
+    }
+}
+
+/// Carries out an agent's buttons and menu rows: its command, its thread, its stop, its trace;
+/// false for the rest and for an agent the window does not know.
+pub fn carry(
+    win: &mut Win,
+    tx: &mut Tx,
+    command: CommandId,
+    target: &Target,
+    show: crate::acts::Show,
+) -> bool {
     let Target::Thing(address) = target else {
         return false;
     };
-    if address.kind() != Kind::Agent || ![RUN_COMMAND, OPEN_THREAD, STOP].contains(&command) {
+    let ours = [RUN_COMMAND, OPEN_THREAD, STOP, AGENT_STOP, AGENT_TRACE];
+    if address.kind() != Kind::Agent || !ours.contains(&command) {
         return false;
     }
-    let does = {
-        let Ok(hub) = win.hub.try_borrow() else {
-            return false;
-        };
-        let thread = yd_ui::shown::thread(&hub, win.window);
-        let agents = thread.into_iter().flat_map(|thread| thread.agents.iter());
-        let Some(agent) = agents
-            .into_iter()
-            .find(|agent| agent.id.as_str() == address.id())
-        else {
-            return false;
-        };
-        if command == STOP {
-            let stop = thread.and_then(|thread| child_address(&thread.id, &agent.id).ok());
-            stop.map(|stop| Does::Stop(Target::Thing(stop)))
-        } else if command == OPEN_THREAD {
-            let session = agent.update.session.as_deref();
-            session.map(|session| Does::Show(ThreadId::new(session)))
-        } else {
-            let gates = |call: &yd_core::reduce::turns::CallId| {
-                agent.transcript.tools.contains_key(call.as_str())
+    let stops = command == STOP || command == AGENT_STOP;
+    let does = win.hub.try_borrow().ok().and_then(|hub| {
+        if let Some(thread) = own(&hub, address) {
+            let id = thread.id.clone();
+            return match command {
+                AGENT_TRACE => Some(Does::Show(id)),
+                _ if stops => Some(Does::Wire(CANCEL, Target::Thing(thread.address().ok()?))),
+                _ => None,
             };
-            let mut waiting = hub.model.wire.waiting();
-            let ask = waiting.find(|ask| ask.tool.as_ref().is_some_and(gates));
-            let ask = ask.and_then(|ask| ask.address().ok());
-            ask.map(|ask| Does::Allow(Target::Thing(ask)))
         }
-    };
+        let (thread, agent) = child(&hub, win.window, address)?;
+        match command {
+            // The menu's row asked already; this button asks here.
+            STOP => Some(Does::Stop(Child {
+                thread: thread.id.clone(),
+                agent: agent.id.clone(),
+            })),
+            AGENT_STOP => {
+                let at = child_address(&thread.id, &agent.id).ok()?;
+                Some(Does::Wire(CHILD_STOP, Target::Thing(at)))
+            }
+            AGENT_TRACE => Some(Does::Trace(thread.id.clone(), agent.id.clone())),
+            OPEN_THREAD => {
+                let session = agent.update.session.as_deref()?;
+                Some(Does::Show(ThreadId::new(session)))
+            }
+            _ => {
+                let gates = |call: &CallId| agent.transcript.tools.contains_key(call.as_str());
+                let mut waiting = hub.model.wire.waiting();
+                let ask = waiting.find(|ask| ask.tool.as_ref().is_some_and(gates))?;
+                Some(Does::Wire(ALLOW, Target::Thing(ask.address().ok()?)))
+            }
+        }
+    });
     match does {
-        Some(Does::Allow(ask)) => dispatch(win, Msg::Command(Route::Wire, Run::new(ALLOW).on(ask))),
+        Some(Does::Wire(command, at)) => {
+            dispatch(win, Msg::Command(Route::Wire, Run::new(command).on(at)));
+        }
+        Some(Does::Show(session)) if command == AGENT_TRACE => {
+            crate::acts::show_of(win, tx, &session, PaneKind::Trace, show);
+        }
         Some(Does::Show(session)) => yd_ui::shown::show(win, session),
-        Some(Does::Stop(child)) => dispatch(
-            win,
-            Msg::Command(Route::Wire, Run::new(CHILD_STOP).on(child)),
-        ),
+        Some(Does::Stop(child)) => stop(win, &child),
+        Some(Does::Trace(thread, agent)) => {
+            crate::acts::show_of(win, tx, &thread, PaneKind::Trace, show);
+            crate::trace::pane::of_child(win, &thread, &agent);
+        }
         None => return false,
     }
     true

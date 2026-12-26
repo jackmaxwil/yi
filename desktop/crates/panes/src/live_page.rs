@@ -3,7 +3,7 @@
 
 use rune::{El, Tx, col};
 use yd_core::command::{table::Run, tools::web};
-use yd_core::feed::{CHAT_PAGE, NOTEBOOK, REMOTE, REPORT, SourceCmd, WEB};
+use yd_core::feed::{CHAT_PAGE, NOTEBOOK, REPORT, SourceCmd, WEB};
 use yd_core::ids::{FeedId, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -27,11 +27,10 @@ pub struct Page {
 /// The screen the page of `feed` is drawn to: the first pane of the feed's kind has it, else
 /// the window's one chat page. None for a feed that is no page, or with no such pane open.
 pub fn screen_of(hub: &Hub, feed: FeedId) -> Option<Screen> {
-    use crate::{remote, report, web};
+    use crate::{report, web};
     let kind = match feed {
         WEB => PaneKind::Web,
         REPORT => PaneKind::Report,
-        REMOTE => PaneKind::Remote,
         NOTEBOOK => PaneKind::IPython,
         CHAT_PAGE => PaneKind::Chat,
         _ => return None,
@@ -43,7 +42,6 @@ pub fn screen_of(hub: &Hub, feed: FeedId) -> Option<Screen> {
         let pane = Some(pane);
         match kind {
             PaneKind::Report => Some(hub.panes.get::<report::pane::State>(pane)?.screen.clone()),
-            PaneKind::Remote => Some(hub.panes.get::<remote::pane::State>(pane)?.screen.clone()),
             PaneKind::IPython => Some(hub.panes.get::<Page>(pane)?.screen.clone()),
             PaneKind::Chat => Some(hub.panes.get::<Page>(None)?.screen.clone()),
             _ => Some(hub.panes.get::<web::pane::State>(pane)?.screen.clone()),

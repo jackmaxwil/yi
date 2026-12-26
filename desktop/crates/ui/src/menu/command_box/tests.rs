@@ -132,25 +132,25 @@ fn cmd_k_at_the_window_root_opens_the_box_and_esc_closes_it() -> Check {
 fn the_box_finds_commands_threads_and_files_by_the_words_typed() -> Check {
     let (window, _) = window()?;
     let hub = window.state.hub.try_borrow()?;
-    let layouts = search(&hub, "layout");
+    let layouts = search(&hub, WINDOW, "layout");
     let panel = Found::Command(
         CommandId("layout.pick"),
         "Panes and Layouts".into(),
         Some("alt+cmd+0".to_owned()),
     );
     assert!(layouts.contains(&panel), "{layouts:?}");
-    let fork = search(&hub, "FORK");
+    let fork = search(&hub, WINDOW, "FORK");
     let thread = fork
         .iter()
         .any(|found| matches!(found, Found::Thread(_, t) if t == "something to fork"));
     assert!(thread, "a thread by its title, in any case: {fork:?}");
-    let file = search(&hub, "rate limit");
+    let file = search(&hub, WINDOW, "rate limit");
     let path = Found::File("src/middleware/rate_limit.rs".to_owned());
     assert!(
         file.contains(&path),
         "a file by the words of its path: {file:?}"
     );
-    assert!(search(&hub, "zzz nothing").is_empty());
+    assert!(search(&hub, WINDOW, "zzz nothing").is_empty());
     Ok(())
 }
 
@@ -169,14 +169,17 @@ fn return_runs_the_top_row_and_closes_the_box() -> Check {
 }
 
 #[test]
-fn a_command_that_is_not_built_says_so_and_runs_nothing() -> Check {
+fn a_command_nothing_carries_says_so_and_runs_nothing() -> Check {
     let (mut window, asked) = window()?;
     type_in(&mut window, "notifications")?;
     window.update(|_, tx| tx.focus(FIELD, false));
     rest(&mut window);
     press(&mut window, Key::Enter, Mods::default());
     let said = boxed(&window)?.and_then(|b| b.said);
-    assert_eq!(said.as_deref(), Some("Show Notifications is not built yet"));
+    assert_eq!(
+        said.as_deref(),
+        Some("Show Notifications cannot run on this now")
+    );
     assert!(shown(&window, &format!("{KEY}.said")));
     assert!(
         asked.borrow().is_empty(),
@@ -270,7 +273,7 @@ fn cmd_slash_lists_the_whole_map_with_each_key_as_the_map_has_it() -> Check {
     }
     let hub = window.state.hub.try_borrow()?;
     let map = keymap(&hub);
-    let listed = super::sheet(&hub, "");
+    let listed = super::sheet(&hub, WINDOW, "");
     // A kept layout's number holds its key with no layout under it: the sheet leaves it out.
     let unkept = |row: &&yd_core::command::keys::Row| {
         crate::grid_view::picker::own_of(row.command).is_some()
@@ -309,7 +312,7 @@ fn the_sheet_filters_by_title_menu_or_key_and_esc_gives_the_keyboard_back() -> C
     assert_eq!(focused(&window).as_deref(), Some(FIELD));
     let hub = window.state.hub.try_borrow()?;
     let titles = |query: &str| -> Vec<String> {
-        super::sheet(&hub, query)
+        super::sheet(&hub, WINDOW, query)
             .into_iter()
             .filter_map(|(found, _)| match found {
                 Found::Command(_, title, _) => Some(title.into_owned()),
@@ -359,7 +362,7 @@ fn a_users_key_runs_the_command_and_every_hint_follows_it() -> Check {
     press(&mut window, Key::Text("j".into()), shifted);
     assert!(boxed(&window)?.is_some(), "the user's key opens the box");
     let hub = window.state.hub.try_borrow()?;
-    let found = search(&hub, "search or run");
+    let found = search(&hub, WINDOW, "search or run");
     let keyed = found
         .iter()
         .find_map(|f| match f {

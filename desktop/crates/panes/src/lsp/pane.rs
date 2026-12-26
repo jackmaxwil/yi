@@ -1,6 +1,7 @@
 //! Language servers pane: two tabs, the servers with what each can do and the problems they
 //! report, as lists over the `lsp` feed told apart by the prefix of their row ids.
 
+use crate::copy::plural;
 use rune::{Cx, El, Tx, col};
 use yd_core::address::thing::Thing;
 use yd_core::command::by_kind::{PROBLEM_FIX, PROBLEM_OPEN};
@@ -96,7 +97,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
                 &SLIDERS,
                 "Language servers",
                 servers.len(),
-                requests.map_or_else(String::new, |n| format!("{n} requests")),
+                requests.map_or_else(String::new, |n| plural(n, "request", "requests")),
             ),
             tab(
                 PROBLEMS_TAB,
@@ -141,7 +142,7 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
 }
 
 /// Carries out what a server's and a problem's buttons and right-click rows ask of the
-/// window: its log, the settings, its finding, its line, its fix. Ignoring one is not built.
+/// window: its log, the settings, its finding, its line, its fix.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     let Target::Thing(at) = target else {
         return false;

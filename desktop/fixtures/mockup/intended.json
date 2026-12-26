@@ -80,21 +80,6 @@
   "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (23 lines in the file)"
  },
  {
-  "pane": "assets",
-  "string": "13 assets",
-  "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (11 rows)"
- },
- {
-  "pane": "assets",
-  "string": "13",
-  "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (11 rows)"
- },
- {
-  "pane": "assets",
-  "string": "9 fully covered · 6 gaps",
-  "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (6 of 11 covered)"
- },
- {
   "pane": "logs",
   "string": "1 error · 3 warnings",
   "reason": "record 9.4: the mockup's count disagrees with its own rows; the scene counts its rows (2 warnings are listed)"
@@ -233,16 +218,6 @@
   "pane": "containers",
   "string": "1 exited · 3.5 of 16 GB",
   "reason": "the fixtures hold no host memory total; the scene draws the exited count it can count and no memory"
- },
- {
-  "pane": "vms",
-  "string": "44 of 64 GB · disk 61%",
-  "reason": "the fixtures hold no host memory or disk total, so the header draws neither"
- },
- {
-  "pane": "vms",
-  "string": "last snapshot 2h ago",
-  "reason": "the fixtures hold no time of the last snapshot, so the footer does not say one"
  },
  {
   "pane": "report",
@@ -548,5 +523,130 @@
   "pane": "themes",
   "string": "6 themes",
   "reason": "the sky themes (#3164) are listed after the mockup's own, so the count is higher"
+ },
+ {
+  "pane": "context-menu",
+  "string": "Hand it to another agent",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: Ask Yi can say each"
+ },
+ {
+  "pane": "context-menu",
+  "string": "›",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: Ask Yi can say each"
+ },
+ {
+  "pane": "context-menu",
+  "string": "Watch for this",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: Ask Yi can say each"
+ },
+ {
+  "pane": "context-menu",
+  "string": "Open in a new pane",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: Ask Yi can say each"
+ },
+ {
+  "pane": "changes",
+  "string": "This turn",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the list never changed with any of the three, and two columns were never drawn"
+ },
+ {
+  "pane": "changes",
+  "string": "Unified",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the list never changed with any of the three, and two columns were never drawn"
+ },
+ {
+  "pane": "changes",
+  "string": "Split",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the list never changed with any of the three, and two columns were never drawn"
+ },
+ {
+  "pane": "agents",
+  "string": "Pause",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the host stops a child and cannot pause one or raise its budget"
+ },
+ {
+  "pane": "agents",
+  "string": "More budget",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the host stops a child and cannot pause one or raise its budget"
+ },
+ {
+  "pane": "containers",
+  "string": "docker · hv-01",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the source lists the containers of one Docker"
+ },
+ {
+  "pane": "containers",
+  "string": "Images",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the source lists the containers of one Docker"
+ },
+ {
+  "pane": "containers",
+  "string": "Volumes",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: the source lists the containers of one Docker"
+ },
+ {
+  "pane": "daemons",
+  "string": "Sign in",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: no one signs a launchd service in from here"
+ },
+ {
+  "pane": "problems",
+  "string": "Ignore here",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: a language server takes no such ask"
+ },
+ {
+  "pane": "themes",
+  "string": "Share",
+  "reason": "the heading over the four chips that went"
+ },
+ {
+  "pane": "themes",
+  "string": "Import a file",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: a theme is a file in the themes folder already"
+ },
+ {
+  "pane": "themes",
+  "string": "Export",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: a theme is a file in the themes folder already"
+ },
+ {
+  "pane": "themes",
+  "string": "Follow light and dark from the Mac",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: a theme is a file in the themes folder already"
+ },
+ {
+  "pane": "themes",
+  "string": "Duplicate",
+  "reason": "New does the same: a copy of the theme in use"
+ },
+ {
+  "pane": "lsp",
+  "string": "Agent may ask it",
+  "reason": "a switch the server's row drew always off and nothing took"
+ },
+ {
+  "pane": "daemons",
+  "string": "Add",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: launchd services are written by hand or by their installers"
+ },
+ {
+  "pane": "problems",
+  "string": "This thread",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: every problem is of the thread in front, and there is no other scope to choose"
+ },
+ {
+  "pane": "findings",
+  "string": "Find",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: no list of findings takes words to look for; the counts beside it are words, not buttons"
+ },
+ {
+  "pane": "lsp",
+  "string": "Ignore here",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: a language server takes no such ask"
+ },
+ {
+  "pane": "lsp",
+  "string": "This thread",
+  "reason": "nothing in the app or on the host carries it out, and a row that cannot work is not drawn: every problem is of the thread in front, and there is no other scope to choose"
  }
 ]

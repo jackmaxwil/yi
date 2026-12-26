@@ -145,4 +145,27 @@ mod tests {
         assert_eq!(said, [LanguageServers, LanguageServers, Debugger]);
         Ok(())
     }
+
+    /// Dies with a Debugger panel that waits for ever though Desktop serves it: with no run its
+    /// set is empty, which is the answer, and nothing but the open panel asks for it.
+    #[test]
+    fn an_open_debugger_reads_the_empty_set_desktop_put() -> Check {
+        use yd_core::feed::DEBUGGER;
+        use yd_core::pane::PaneKind::Debugger;
+        let mut phone = crate::root::tests::Phone::bare()?;
+        let (said, _heard) = std::sync::mpsc::channel();
+        let link = Box::new(super::super::page::tests::Peer(said));
+        crate::start::connect(&mut phone.runtime.state, link, std::sync::Arc::new(|| {}));
+        phone.until("Desktop serves Debugger", |model| {
+            let served = model.wire.served.as_ref();
+            served.is_some_and(|served| served.contains(&Debugger))
+        })?;
+        phone.runtime.update(|win, tx| {
+            yd_panes::compact::show(win, tx, Debugger);
+        });
+        phone.until("the panel's set is read", |model| {
+            let table = model.tables.get(DEBUGGER);
+            table.is_some_and(|table| *table.status() != FeedStatus::Loading)
+        })
+    }
 }

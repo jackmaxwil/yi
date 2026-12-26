@@ -1,27 +1,20 @@
-//! The machines source's asks, the Remote desktop pane's buttons, and the one recorded screen
-//! that the source replays and the pane's scenes draw, so neither keeps a copy of the other.
+//! The Remote desktop pane's buttons, and the one recorded screen its scenes draw.
 
 use serde_json::Value as Json;
 
 use crate::ids::CommandId;
 use crate::row::Row;
 
-/// Names the adapter that answers: `none` or `recorded`, as the text.
-pub const ADAPTER: CommandId = CommandId("remote.adapter");
-/// Shows a machine's screen; aimed at its `vm` address, or at none for the first.
-pub const OPEN: CommandId = CommandId("remote.open");
 pub const WATCH: CommandId = CommandId("remote.watch");
 pub const CONTROL: CommandId = CommandId("remote.control");
 pub const MARK_UP: CommandId = CommandId("remote.mark-up");
 pub const SCREENSHOT: CommandId = CommandId("remote.screenshot");
 
-/// What both lists and the screen say while no adapter is named.
-pub const NO_HOST: &str = "No machine host is set up. Name one in Settings.";
-/// What a command, or input on the screen, is answered with on recorded data.
+/// What the pane says with no machine to show.
+pub const NO_HOST: &str = "No machine is connected.";
+/// What input on the recorded screen is answered with.
 pub const RECORDED_ONLY: &str = "not available on recorded data";
 
-/// The machine whose screen was recorded: the only one with a picture.
-pub const RECORDED_MACHINE: &str = "ci-ubuntu";
 /// The record models every remote screen at this size, in its own pixels.
 pub const SCREEN: (u32, u32) = (860, 484);
 /// Where the recorded desktop's windows and rows sit, from the mockup's own geometry.
@@ -38,7 +31,7 @@ type Rect = (u32, u32, u32, u32);
 const APP: (&str, Rect) = ("atlas-uploader", (56, 54, 380, 296));
 const TERMINAL: (&str, Rect) = ("terminal", (396, 196, 420, 236));
 
-/// The recorded screen: its rows as the source sends them, and a picture of the bare desktop.
+/// The recorded screen: its rows as a feed sends them, and a picture of the bare desktop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
     pub rows: Vec<Row>,

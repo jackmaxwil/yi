@@ -4,8 +4,8 @@
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub mod acts;
 pub mod agents;
-pub mod assets;
 pub mod changes;
 pub mod chat;
 pub mod chat_doc;
@@ -39,5 +39,4 @@ pub mod terminal;
 pub mod themes;
 pub mod thread_list;
 pub mod trace;
-pub mod vms;
 pub mod web;

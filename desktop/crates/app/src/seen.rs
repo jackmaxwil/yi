@@ -4,15 +4,12 @@
 use std::collections::BTreeSet;
 
 use yd_core::command::table::Run;
-use yd_core::command::tools::{remote, web};
-use yd_core::feed::{
-    ASSETS, CHAT_PAGE, CONTAINERS, DAEMONS, HOSTS, NOTEBOOK, REMOTE, REPORT, SourceCmd, VMS, WEB,
-};
+use yd_core::command::tools::web;
+use yd_core::feed::{CHAT_PAGE, CONTAINERS, DAEMONS, HOSTS, NOTEBOOK, REPORT, SourceCmd, WEB};
 use yd_core::ids::{FeedId, PaneId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_panes::daemons::pane::labels;
-use yd_panes::remote::pane::adapter;
 use yd_panes::web::pane::{State as Browser, page_row};
 use yd_ui::win::{Win, dispatch};
 
@@ -20,17 +17,12 @@ use yd_ui::win::{Win, dispatch};
 const POLLED: &[(FeedId, PaneKind)] = &[
     (CONTAINERS, PaneKind::Containers),
     (DAEMONS, PaneKind::Daemons),
-    (VMS, PaneKind::Vms),
     (HOSTS, PaneKind::Hosts),
-    (ASSETS, PaneKind::Assets),
 ];
-/// The feeds the `machines` source fills, told which adapter answers whenever one is shown.
-const MACHINES: &[FeedId] = &[VMS, ASSETS, REMOTE];
 /// The pages, each with the pane kind that shows it: Chrome runs while a window holds one.
 const PAGES: &[(FeedId, PaneKind)] = &[
     (WEB, PaneKind::Web),
     (REPORT, PaneKind::Report),
-    (REMOTE, PaneKind::Remote),
     (NOTEBOOK, PaneKind::IPython),
     (CHAT_PAGE, PaneKind::Chat),
 ];
@@ -40,11 +32,10 @@ const PAGES: &[(FeedId, PaneKind)] = &[
 struct Told {
     seen: BTreeSet<FeedId>,
     labels: Vec<String>,
-    adapter: String,
 }
 
 /// Sends the word when it changed: `Seen` to a polled source, `Close` to a page whose last pane
-/// went, the launchd labels, and the machine adapter to each machines feed that is shown.
+/// went, and the launchd labels.
 pub fn poll(win: &mut Win) {
     let asks = {
         let Ok(mut hub) = win.hub.try_borrow_mut() else {
@@ -62,7 +53,6 @@ pub fn poll(win: &mut Win) {
         let pages = PAGES.iter().filter(|(_, kind)| open(*kind, true));
         let seen: BTreeSet<FeedId> = polled.chain(pages).map(|(feed, _)| *feed).collect();
         let labels = labels(&hub.model);
-        let named = adapter(&hub.model);
         let url = page_row(hub.model.tables.get(WEB), WEB).and_then(|row| row.words("url"));
         let url = url.filter(|url| !url.is_empty()).map(str::to_owned);
         let browsers = grid.panes.iter().filter(|pane| pane.kind == PaneKind::Web);
@@ -81,17 +71,6 @@ pub fn poll(win: &mut Win) {
             asks.push((DAEMONS, SourceCmd::Labels(labels.clone())));
             told.labels = labels;
         }
-        for feed in MACHINES {
-            let (was, now) = (told.seen.contains(feed), seen.contains(feed));
-            if now && (!was || told.adapter != named) {
-                let ask = Run {
-                    text: Some(named.clone()),
-                    ..Run::new(remote::ADAPTER)
-                };
-                asks.push((*feed, SourceCmd::Run(ask)));
-            }
-        }
-        told.adapter = named;
         for (feed, _) in POLLED {
             let (was, now) = (told.seen.contains(feed), seen.contains(feed));
             if was != now {

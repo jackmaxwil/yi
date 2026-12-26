@@ -6,11 +6,7 @@ use yd_ui::states::status::Words;
 /// What the pane says while it has no screen to show.
 pub const WORDS: Words = Words {
     loading: said("Opening the screen", "", None),
-    empty: said(
-        "No screen open",
-        "Open one from VMs with Open screen.",
-        None,
-    ),
+    empty: said("No screen open", "", None),
     offline: said(
         "The machine host is not answering",
         "The screen shows again once it is back.",
@@ -18,7 +14,7 @@ pub const WORDS: Words = Words {
     ),
     error: said(
         "The screen cannot show",
-        "Check the machine host in Settings.",
+        "No machine is connected; the pane can be closed.",
         None,
     ),
 };

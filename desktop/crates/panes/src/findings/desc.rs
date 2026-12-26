@@ -17,8 +17,6 @@ pub use yd_core::command::by_kind::{
 
 pub const FIX_NOW: CommandId = CommandId("finding.fix-now");
 pub const OPEN_AGENT: CommandId = CommandId("finding.open-agent");
-pub const STOP_WATCHING: CommandId = CommandId("finding.stop-watching");
-pub const SEND_TO_TRACKER: CommandId = CommandId("finding.send-to-tracker");
 pub const ACCEPT_ALL: CommandId = CommandId("findings.accept-all");
 /// Turns the pane into the hub, the page work runs from; the hub's header goes back.
 pub const HUB: CommandId = CommandId("findings.hub");
@@ -39,8 +37,6 @@ const fn aimed(id: CommandId, title: &'static str) -> Command {
 pub const COMMANDS: &[Command] = &[
     aimed(FIX_NOW, "Fix Now"),
     aimed(OPEN_AGENT, "Open Its Agent"),
-    aimed(STOP_WATCHING, "Stop Watching"),
-    aimed(SEND_TO_TRACKER, "Send to Tracker"),
     Command {
         kinds: &[],
         ..aimed(ACCEPT_ALL, "Accept All Findings")
@@ -62,8 +58,6 @@ const WORDS: &[(&str, CommandId)] = &[
     ("Ask for proof", ASK_PROOF),
     ("Allow the test", ALLOW_TEST),
     ("Open its agent", OPEN_AGENT),
-    ("Stop watching", STOP_WATCHING),
-    ("Send to tracker", SEND_TO_TRACKER),
     ("Attach", ATTACH),
     ("Dismiss", FINDING_DISMISS),
 ];
@@ -220,7 +214,9 @@ mod tests {
             let Some(Value::Tags(names)) = row.get("actions") else {
                 continue;
             };
-            assert_eq!(buttons(&row).len(), names.len(), "{}", row.id.as_str());
+            // Nothing says which watcher a finding came from, so it cannot be stopped from here.
+            let kept = names.iter().filter(|name| *name != "Stop watching").count();
+            assert_eq!(buttons(&row).len(), kept, "{}", row.id.as_str());
         }
         Ok(())
     }
