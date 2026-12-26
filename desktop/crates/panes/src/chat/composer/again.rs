@@ -15,7 +15,6 @@ use yd_core::reduce::step::commands::{PROMPT_AGAIN, message_address};
 use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::Message;
 use yd_core::tokens::Tokens;
-use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{META, colour};
@@ -296,9 +295,9 @@ pub(crate) fn tick(win: &mut Win) -> bool {
             .flat_map(|edits| &edits.0)
             .filter_map(|((pane, thread), edit)| {
                 let (ticket, _) = edit.sent.as_ref().filter(|(at, _)| !wire.waits(at))?;
-                let why = wire.failed(ticket).map(|failure| match &failure.why {
-                    Refusal::Server { message, .. } => format!("Not sent: {message}"),
-                    other => format!("Not sent: {other}"),
+                let why = wire.failed(ticket).map(|failure| {
+                    let why = super::reason(&failure.why);
+                    format!("Not sent: {}", why.as_deref().unwrap_or(super::back::LEFT))
                 });
                 // A window draws the box of the session it shows: another session's waits for it.
                 let here = shown(&hub, *pane).is_some_and(|now| now.id == *thread);

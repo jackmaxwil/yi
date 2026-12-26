@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use rune::credentials::Credentials;
 use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+use yd_core::address::uri::Address;
 use yd_core::command::by_kind::MESSAGE_FORK;
 use yd_core::command::table::{Route, Run as Ran, Target};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::reduce::state::Link;
-use yd_core::reduce::step::commands::{ALLOW, NEW, message_address};
+use yd_core::reduce::step::commands::{ALLOW, NEW, STEER, message_address};
 use yd_core::reduce::threads::Run;
 use yd_core::wire::event::Down;
 use yd_panes::thread_list;
@@ -776,6 +777,10 @@ fn words_typed_while_a_real_turn_waits_join_it_unless_they_are_taken_back() -> C
     phone.joined()?;
     phone.prompted_once(&host.project())?;
     host.hold_turns(1)?;
+    let mut other = Phone::first_run(&host.home.with_file_name("second"));
+    other.pair(&host.relay, &host.code()?)?;
+    other.joined()?;
+    other.opened()?;
     phone.sent()?;
     phone.waits()?;
     phone.says(TYPED)?;
@@ -794,6 +799,7 @@ fn words_typed_while_a_real_turn_waits_join_it_unless_they_are_taken_back() -> C
     phone.allowed()?;
     // The turn that was running read the first, and nothing sent the one taken back.
     phone.holds(&[PROMPT, PROMPT, TYPED])?;
+    other.holds(&[PROMPT, PROMPT, TYPED])?;
     let held = said(&phone.runtime.state.hub.try_borrow()?.model);
     let last = held.iter().rposition(|(_, words)| words == PROMPT);
     let joined = held.iter().skip(last.ok_or("no prompt")?);
@@ -803,5 +809,33 @@ fn words_typed_while_a_real_turn_waits_join_it_unless_they_are_taken_back() -> C
         "{held:?}"
     );
     assert_eq!(host.user_messages()?, 3);
+    Ok(())
+}
+
+/// Dies with Return pressed as a turn ends: the host takes the words and holds them unread.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_that_reach_a_real_host_just_after_the_turn_are_answered_once() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    // The turn is over on the host as the app, which has not heard, gives it the words.
+    let id = {
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let id = hub.model.wire.threads.keys().next();
+        id.ok_or("no session")?.clone()
+    };
+    let to = Address::new(Kind::Thread, id.as_str())?;
+    let run = Ran {
+        text: Some(TYPED.to_owned()),
+        ..Ran::new(STEER).on(Target::Thing(to))
+    };
+    dispatch(&mut phone.runtime.state, Msg::Command(Route::Wire, run));
+    phone.holds(&[PROMPT, TYPED])?;
+    let last = said(&phone.runtime.state.hub.try_borrow()?.model).pop();
+    assert!(last.is_some_and(|(user, _)| !user), "it was answered");
+    assert_eq!(host.user_messages()?, 2);
     Ok(())
 }

@@ -61,7 +61,7 @@ fn return_puts_words_into_the_running_turn_and_up_takes_the_newest_back() -> Che
     assert!(steers[0].contains(FIRST), "{}", steers[0]);
     assert!(asked(&sent, "session/prompt").is_empty());
     for words in [FIRST, SECOND] {
-        assert!(has(&rt.elements(), &format!("queued · {words}")));
+        assert!(has(&rt.elements(), &format!("joins this turn · {words}")));
     }
     key(&mut rt, Key::Up, false);
     let back = asked(&sent, "_yi/unsteer");
@@ -69,8 +69,8 @@ fn return_puts_words_into_the_running_turn_and_up_takes_the_newest_back() -> Che
     assert_eq!(words(&rt, BOX)?, "", "the turn may read them first");
     answered(&mut rt, &sent, "_yi/unsteer", None)?;
     assert_eq!(words(&rt, BOX)?, SECOND);
-    assert!(!has(&rt.elements(), &format!("queued · {SECOND}")));
-    assert!(has(&rt.elements(), &format!("queued · {FIRST}")));
+    assert!(!has(&rt.elements(), &format!("joins this turn · {SECOND}")));
+    assert!(has(&rt.elements(), &format!("joins this turn · {FIRST}")));
     Ok(())
 }
 
@@ -90,7 +90,7 @@ fn a_queued_message_is_edited_only_into_an_empty_box_and_removed_at_a_press() ->
     answered(&mut rt, &sent, "_yi/unsteer", None)?;
     assert_eq!(words(&rt, BOX)?, "ein Entwurf");
     assert!(
-        !has(&rt.elements(), &format!("queued · {FIRST}")),
+        !has(&rt.elements(), &format!("joins this turn · {FIRST}")),
         "{}",
         texts(&rt.elements())
     );
@@ -152,6 +152,37 @@ fn a_finger_finds_edit_and_remove_beside_a_long_queued_message() -> Check {
         let [x, _, w, h] = found.ok_or_else(|| format!("no {of}"))?.rect;
         assert!(h * ZOOM >= 31.5 && w * ZOOM >= 43.5, "{part}: {w} by {h}");
         assert!((x + w) * ZOOM <= 320.0, "{part} is on the screen");
+    }
+    Ok(())
+}
+
+/// Dies with Remove pressed twice in a row on a phone: the first press put the keyboard away, the
+/// rows moved, and the second hit nothing.
+#[test]
+fn a_press_on_a_waiting_row_keeps_the_keyboard_as_it_was() -> Check {
+    for part in ["remove", "edit", ""] {
+        let mut rt = draw(running, SIZE)?;
+        says(&mut rt, FIRST)?;
+        let typing = |rt: &Runtime<Win>| rt.state.edits.values().any(|edit| edit.focused);
+        assert!(typing(&rt));
+        let tree = rt.elements();
+        let mut shown = tree.iter().filter(|e| !e.exiting);
+        let found = match part {
+            "" => shown.find(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("joins this"))
+            }),
+            part => shown.find(|e| e.key.as_deref() == Some(&format!("{ROW}.0.{part}"))),
+        };
+        let [x, y, w, h] = found.ok_or_else(|| format!("no {part:?}"))?.rect;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle(&mut rt, 5, 0.016);
+        assert!(typing(&rt), "{part:?} put the keyboard away");
+        press(&mut rt, "chat-0.conversation")?;
+        settle(&mut rt, 5, 0.016);
+        assert!(!typing(&rt), "a press on the conversation still does");
     }
     Ok(())
 }

@@ -412,7 +412,7 @@ fn a_request_that_never_left_fails_as_unsent() -> Check {
 const TURN: &str = "01a1de97-bf6c-7514-9fae-b57db1eaa7e1";
 
 /// The entry that stored the recorded turn's prompt, as the server writes one for `words`.
-fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>> {
+pub(super) fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let mut entries = branch("turn.jsonl")?.into_iter();
     let prompt = entries.find(|entry| entry["message"]["role"] == "user");
     let mut stored = prompt.ok_or("the recording stored no prompt")?;
@@ -422,7 +422,7 @@ fn stored(entry: &str, words: &str) -> Result<Value, Box<dyn std::error::Error>>
 }
 
 /// The recorded turn's whole branch and `more`, as the server replays it after a resume.
-fn replayed(more: Vec<Value>) -> Result<Value, Box<dyn std::error::Error>> {
+pub(super) fn replayed(more: Vec<Value>) -> Result<Value, Box<dyn std::error::Error>> {
     let mut entries = branch("turn.jsonl")?;
     entries.extend(more);
     let replay = json!({"sessionUpdate": "_yi/replay", "entries": entries, "from": 0});

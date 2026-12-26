@@ -20,6 +20,7 @@ use yd_core::row::{Rows, Tone};
 use yd_core::trace::{Header, Trace};
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::view::focused;
+use yd_ui::grid_view::view::narrow::From;
 use yd_ui::kit::bars::{header, lead};
 use yd_ui::list::row::{id_of, thing};
 use yd_ui::list::view::worded;
@@ -80,7 +81,7 @@ fn picked(hub: &Hub, pane: PaneId, thread: &Thread) -> Option<u32> {
 
 /// Opens this window's Trace on the turn the message at `at` of `thread` is in.
 pub(crate) fn of_message(win: &mut Win, tx: &mut Tx, thread: ThreadId, at: usize) {
-    crate::compact::show(win, tx, PaneKind::Trace);
+    crate::compact::open(win, tx, PaneKind::Trace, From::Chat);
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return;
     };

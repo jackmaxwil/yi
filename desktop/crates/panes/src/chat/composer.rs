@@ -23,6 +23,7 @@ use yd_core::reduce::step::commands::{
 use yd_core::reduce::threads::{Run as State, Thread};
 use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
+use yd_core::wire::frame::Refusal;
 use yd_ui::a11y;
 use yd_ui::kit::button::hides_keyboard;
 use yd_ui::kit::chip::{Chip, chip};
@@ -340,6 +341,26 @@ fn attach_image(tx: &mut Tx, pane: PaneId) {
 #[derive(Default)]
 pub struct Unattached(pub Option<String>);
 
+/// `row` as a line of what waits: a press on it leaves the keyboard as it is, else the lines move
+/// under the finger. Words alone take no press, so the row takes theirs.
+fn waiting(row: El) -> El {
+    row.preserve_focus_on_press(true).on_press(|_: &mut Win| {})
+}
+
+/// Why the server refused, or could not be asked, in words a person can use: none when all it
+/// gave is an entry's id, as a Yi before this one does of a branch that was left.
+fn reason(why: &Refusal) -> Option<String> {
+    let id = |c: char| c.is_ascii_hexdigit() || c == '-';
+    match why {
+        Refusal::Server { code: -32601, .. } => Some("this host's Yi is too old for it".to_owned()),
+        Refusal::Server { message, .. } => {
+            let named = message.split(|c| !id(c)).any(|word| word.len() == 36);
+            (!named).then(|| message.clone())
+        }
+        other => Some(other.to_string()),
+    }
+}
+
 fn note(win: &mut Win, pane: PaneId, why: Option<String>) {
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(kept) = hub.panes.get_mut::<Unattached>(Some(pane))
@@ -421,7 +442,7 @@ fn take_back(win: &mut Win, pane: PaneId, words: &str, edited: bool) {
     for thing in things.into_iter().flatten().filter(|_| edited) {
         dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
     }
-    back::send(win, pane, run, None);
+    back::send(win, pane, run, "Not done", None);
 }
 
 /// Up in the empty box: the newest queued prompt comes back to be edited; false when none waits.
@@ -923,6 +944,8 @@ pub struct Composer<'a> {
     /// The field to draw: [`drawn`].
     pub draft: Option<&'a TextEdit>,
     pub queued: Vec<&'a str>,
+    /// How many of them, the first ones, the running turn was given.
+    pub joining: usize,
     /// Those of them that can still be taken back.
     pub recall: Vec<&'a str>,
     /// The queue waits for a Send, since the turn it waited on was stopped.
@@ -1006,6 +1029,10 @@ impl Composer<'_> {
             false => "queued",
         };
         let queued = self.queued.iter().enumerate().map(|(n, words)| {
+            let said = match n < self.joining {
+                true => "joins this turn",
+                false => said,
+            };
             let said = text(format!("{said} · {}", line(words, 200)))
                 .font(META)
                 .color(colour(tokens.faint))
@@ -1026,7 +1053,7 @@ impl Composer<'_> {
                 ]
             });
             let recall = recall.into_iter().flatten();
-            row()
+            waiting(row())
                 .w_full()
                 .gap(10.0)
                 .center_y()
@@ -1142,7 +1169,7 @@ impl Composer<'_> {
     fn held_row(&self) -> El {
         let (tokens, pane) = (self.tokens, self.pane);
         let words = "stopped · these wait until you send them";
-        row()
+        waiting(row())
             .key(format!("{}.composer.queued", self.key))
             .gap(8.0)
             .center_y()

@@ -13,7 +13,7 @@ use crate::reduce::approvals::Ask;
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
-use crate::reduce::step::commands::blocks;
+use crate::reduce::step::{commands::blocks, put_back};
 use crate::reduce::threads::{Ledger, Run, Thread};
 use crate::wire::event::Down;
 use crate::wire::frame::{Kept, Refusal};
@@ -146,6 +146,8 @@ pub enum Back {
     Boxed,
     /// A Stop keeps it for the person to send.
     Kept,
+    /// The turn ended without reading it: it goes as a prompt.
+    Sent,
 }
 
 /// What a request asked for: how its answer is read.
@@ -236,6 +238,8 @@ pub(crate) struct Held {
     pub(crate) thread: ThreadId,
     pub(crate) text: String,
     pub(crate) before: BTreeSet<EntryId>,
+    /// Its turn is over and the server has it no more: it was read, or never came.
+    pub(crate) gone: bool,
 }
 
 /// A prompt not yet sent: its words, and what was attached as it was typed.
@@ -474,6 +478,11 @@ impl Wire {
         self.prompting(thread).filter(move |_| idle)
     }
 
+    /// How many of [`Wire::queued`], its first ones, were given to the running turn.
+    pub fn joining(&self, thread: &ThreadId) -> usize {
+        self.steers(thread).count()
+    }
+
     /// The words the running turn was sent and has not shown yet.
     fn steers(&self, thread: &ThreadId) -> impl Iterator<Item = &str> + use<'_> {
         let to = thread.clone();
@@ -565,14 +574,47 @@ impl Wire {
         self.stopped.contains(thread) && self.later.iter().any(|l| &l.thread == thread)
     }
 
+    /// Takes back what a turn ended without reading: Yi keeps such words unread until the next
+    /// prompt. Newest first, since each goes before the ones already back.
+    fn reclaim(&mut self, at: Millis, out: &mut Vec<Request>) {
+        if !matches!(self.link, Link::Up { .. }) {
+            return;
+        }
+        let asked = self
+            .pending
+            .values()
+            .filter_map(|pending| match &pending.asked {
+                Asked::Steer { thread, .. } | Asked::Unsteer { thread, .. } => Some(thread.clone()),
+                _ => None,
+            });
+        // Every answer is awaited first, else a later message goes back before an earlier one.
+        let asked: Vec<ThreadId> = asked.collect();
+        let mut over = self.steered.clone();
+        over.retain(|Held { thread, .. }| {
+            let synced = self.threads.get(thread).map(|thread| thread.sync);
+            let known = !matches!(synced, Some(Sync::Resuming | Sync::Broken));
+            known && !self.runs(thread) && !asked.contains(thread)
+        });
+        for Held { thread, text, .. } in over.iter().filter(|held| held.gone) {
+            self.unsteered(thread, text);
+            if let Some(thread) = self.threads.get_mut(thread) {
+                put_back(&mut thread.prefill, text);
+            }
+        }
+        for Held { thread, text, .. } in over.iter().rev().filter(|held| !held.gone) {
+            self.unsteer(thread, text, Back::Sent, at, out);
+        }
+    }
+
     /// Sends the oldest unsent prompt of each thread that runs nothing, owes no answer and
     /// was not stopped with them waiting.
     pub(crate) fn release(&mut self, at: Millis, out: &mut Vec<Request>) {
+        self.reclaim(at, out);
         let later = &self.later;
         self.stopped
             .retain(|thread| later.iter().any(|l| &l.thread == thread));
         let mut threads: Vec<ThreadId> = self.later.iter().map(|l| l.thread.clone()).collect();
-        threads.retain(|thread| !self.stopped.contains(thread));
+        threads.retain(|thread| !self.stopped.contains(thread) && self.joining(thread) == 0);
         threads.dedup();
         for thread in threads {
             let unsent = self.later.iter().filter(|l| l.thread == thread).count();

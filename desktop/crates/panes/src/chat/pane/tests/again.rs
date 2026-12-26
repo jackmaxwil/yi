@@ -3,6 +3,7 @@
 use std::error::Error;
 
 use rune::{Key, Runtime};
+use yd_core::command::by_kind::ANSWER_REWIND;
 use yd_core::reduce::step::commands::PROMPT;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::phone;
@@ -169,6 +170,36 @@ fn a_refused_edit_keeps_the_words_and_says_what_the_server_said() -> Check {
     assert!(asked(&sent, "session/prompt").is_empty());
     key(&mut rt, Key::Enter, false);
     assert_eq!(asked(&sent, "_yi/rewind").len(), 2, "and can be sent again");
+    Ok(())
+}
+
+/// What a Yi before this one answered for a branch that was left, its id and all.
+#[test]
+fn a_refusal_that_names_an_entry_is_said_in_plain_words() -> Check {
+    let refused = |ask: &str| -> Result<String, Box<dyn Error>> {
+        let why = "the new leaf 01a2b093-7f7d-7a2c-9d2b-0123456789ab is not on the main branch";
+        let id = id(ask)?;
+        Ok(format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32602,"message":"{why}"}}}}"#
+        ))
+    };
+    let mut rt = edited(two_prompts)?;
+    let sent = sent(&rt)?;
+    key(&mut rt, Key::Enter, false);
+    let answer = refused(asked(&sent, "_yi/rewind").first().ok_or("no rewind")?)?;
+    hears(&mut rt, &answer);
+    let said = words(&rt, "chat-0.composer.unattached")?;
+    assert_eq!(said, "Not sent: Yi could not go back to that message");
+    assert_eq!(words(&rt, BOX)?, format!("second question{MORE}"));
+
+    let mut rt = draw(two_prompts, SIZE)?;
+    let sent = self::sent(&rt)?;
+    super::back::menu(&mut rt, ANSWER_REWIND, 3)?;
+    press(&mut rt, "chat-0.composer.back.talk")?;
+    let answer = refused(asked(&sent, "_yi/rewind").first().ok_or("no rewind")?)?;
+    hears(&mut rt, &answer);
+    let said = words(&rt, "chat-0.composer.unattached")?;
+    assert_eq!(said, "Yi could not go back to that message");
     Ok(())
 }
 

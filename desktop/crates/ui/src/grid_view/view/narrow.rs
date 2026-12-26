@@ -23,6 +23,16 @@ pub enum Screen {
     Threads,
 }
 
+/// What the panel that fills was opened from, which is then its back; from the bar it has none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum From {
+    #[default]
+    Bar,
+    All,
+    /// A chat's answer.
+    Chat,
+}
+
 /// What one narrow window keeps between frames.
 #[derive(Debug, Clone, Default)]
 pub struct One {
@@ -34,8 +44,7 @@ pub struct One {
     /// The safe area and keyboard a scene poses for a picture: top, right, bottom, left, then
     /// the keyboard, in window points. With none the host's own are read.
     pub insets: Option<([f32; 4], f32)>,
-    /// The panel that fills was opened from All, which is then its back; from the bar it has none.
-    pub from_all: bool,
+    pub from: From,
     /// How far the thread list was scrolled, and whether its next layout scrolls back there.
     pub list_at: (Rc<Cell<f32>>, Rc<Cell<bool>>),
 }

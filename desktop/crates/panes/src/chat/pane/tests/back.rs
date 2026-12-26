@@ -96,7 +96,7 @@ fn files_go_back_only_after_a_second_press_that_names_them() -> Check {
     let said = words(&rt, "chat-0.composer.unattached")?;
     assert_eq!(
         said,
-        "Not done: no checkpoint holds the files from before that message"
+        "Yi could not go back to that message: no checkpoint holds the files from before that message"
     );
     Ok(())
 }
@@ -275,6 +275,8 @@ fn a_fork_opens_in_the_pane_from_before_a_prompt_or_after_an_answer() -> Check {
         hears(&mut rt, &made);
         assert_eq!(showing(&rt)?, "the-fork");
         assert_eq!(words(&rt, BOX)?, prefill);
+        let said = words(&rt, "chat-0.composer.unattached")?;
+        assert_eq!(said, "Forked. The first chat stays as it is");
         assert!(rewinds(&sent).is_empty(), "the session it is of stays");
     }
     Ok(())
@@ -294,6 +296,7 @@ fn a_refused_fork_says_why_and_leaves_the_session_open() -> Check {
     hears(&mut rt, &refused);
     assert_eq!(showing(&rt)?, source);
     let said = words(&rt, "chat-0.composer.unattached")?;
-    assert_eq!(said, "Not done: method not found");
+    let old = "Yi could not fork from that message: this host's Yi is too old for it";
+    assert_eq!(said, old);
     Ok(())
 }

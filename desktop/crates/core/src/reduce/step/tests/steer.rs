@@ -3,13 +3,16 @@
 
 use serde_json::{Value, json};
 
+use super::commands::{replayed, stored};
 use super::{Check, address, feed, head, played, run, sent, thread, update};
 use crate::address::thing::Thing;
 use crate::address::uri::Address;
-use crate::ids::{CommandId, ThreadId};
+use crate::ids::{CommandId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::model::Model;
-use crate::reduce::step::commands::{CANCEL, PROMPT, SEND_QUEUED, STEER, TAKE_BACK, UNQUEUE};
+use crate::msg::{Msg, step};
+use crate::reduce::step::commands::{CANCEL, OPEN, PROMPT, SEND_QUEUED, STEER, TAKE_BACK, UNQUEUE};
+use crate::wire::event::WireEvent;
 
 const TURN: &str = "01a1de97-bf6c-7514-9fae-b57db1eaa7e1";
 const WORDS: &str = "größer, bitte 🙂";
@@ -202,5 +205,72 @@ fn a_stop_is_over_once_nothing_it_kept_is_left() -> Check {
     asks(&mut model, PROMPT, Some(NEXT))?;
     assert!(!model.wire.holds(&ThreadId::new(TURN)));
     assert_eq!(methods(&ends(&mut model)?), ["session/prompt"]);
+    Ok(())
+}
+
+/// Dies with Return pressed as the turn ends: Yi took the words, held them unread until the next
+/// prompt, and nothing on screen would ever answer them.
+#[test]
+fn words_that_reach_a_turn_as_it_ends_go_once_each_in_order() -> Check {
+    let mut model = running()?;
+    let first = asks(&mut model, STEER, Some(WORDS))?;
+    let second = asks(&mut model, STEER, Some(NEXT))?;
+    let none: [Value; 0] = [];
+    assert_eq!(ends(&mut model)?, none, "the server has not answered");
+    assert_eq!(answers(&mut model, &first[0], None)?, none, "nor for both");
+    let back = answers(&mut model, &second[0], None)?;
+    assert_eq!(methods(&back), ["_yi/unsteer", "_yi/unsteer"]);
+    assert_eq!(queued(&model), [WORDS, NEXT]);
+    assert_eq!(answers(&mut model, &back[0], None)?, none, "one is owed");
+    let sent = answers(&mut model, &back[1], None)?;
+    assert_eq!(methods(&sent), ["session/prompt"]);
+    assert_eq!(sent[0]["params"]["prompt"][0]["text"], WORDS);
+    assert_eq!(queued(&model), [WORDS, NEXT]);
+    Ok(())
+}
+
+/// The next turn reads the words before they are asked back, or a server that started over has
+/// lost them: what is stored tells the two apart, so they are neither doubled nor lost.
+#[test]
+fn words_gone_from_the_server_are_the_boxs_only_if_they_were_never_said() -> Check {
+    for said in [true, false] {
+        let mut model = running()?;
+        asks(&mut model, OPEN, None)?;
+        let steer = asks(&mut model, STEER, Some(WORDS))?;
+        answers(&mut model, &steer[0], None)?;
+        let back = ends(&mut model)?;
+        assert_eq!(methods(&back), ["_yi/unsteer"]);
+        let why = Some("größer, bitte 🙂 already reached the model");
+        assert_eq!(answers(&mut model, &back[0], why)?, [Value::Null; 0]);
+        assert_eq!(queued(&model), [WORDS], "until it is known");
+        let at = Millis(10);
+        let asked = sent(&step(&mut model, Msg::Wire(WireEvent::Poll { at })))?;
+        assert!(methods(&asked).contains(&"session/resume"), "{asked:?}");
+        let entry = stored("01a1de97-ffff-7000-8000-00000000000a", WORDS)?;
+        let more = if said { vec![entry] } else { Vec::new() };
+        assert_eq!(
+            sent(&feed(&mut model, 11, &replayed(more)?))?,
+            [Value::Null; 0]
+        );
+        assert_eq!(queued(&model), [""; 0]);
+        let prefill = thread(&model, TURN)?.prefill.as_deref();
+        assert_eq!(prefill, (!said).then_some(WORDS), "said: {said}");
+    }
+    Ok(())
+}
+
+/// Yi took words into a turn before it could give them back: Edit there says so and they wait on.
+#[test]
+fn words_an_older_server_cannot_give_back_still_wait() -> Check {
+    let mut model = running()?;
+    asks(&mut model, STEER, Some(WORDS))?;
+    let ticket = model.wire.ticket();
+    let frames = asks(&mut model, TAKE_BACK, Some(WORDS))?;
+    let error = json!({"code": -32601, "message": "method not found"});
+    let reply = json!({"jsonrpc": "2.0", "id": frames[0]["id"], "error": error});
+    feed(&mut model, 8, &reply);
+    assert!(model.wire.failed(&ticket).is_some());
+    assert_eq!(queued(&model), [WORDS]);
+    assert_eq!(thread(&model, TURN)?.prefill, None);
     Ok(())
 }

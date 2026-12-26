@@ -377,6 +377,7 @@ impl Wire {
                     thread: thread.clone(),
                     text: text.to_owned(),
                     before: before.unwrap_or_default(),
+                    gone: false,
                 });
             }
             (UNQUEUE | TAKE_BACK, Some(text)) => {
@@ -411,7 +412,7 @@ impl Wire {
         self.call(method, params, at, out);
     }
 
-    fn unsteer(
+    pub(crate) fn unsteer(
         &mut self,
         thread: &ThreadId,
         text: &str,

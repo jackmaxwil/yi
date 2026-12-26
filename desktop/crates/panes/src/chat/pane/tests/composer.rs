@@ -164,7 +164,7 @@ fn stopped_with_a_prompt_queued() -> Result<(rune::Runtime<yd_ui::win::Win>, Lin
     press(&mut rt, "chat-0.composer.input")?;
     key(&mut rt, Key::Text("and the docs".into()), false);
     key(&mut rt, Key::Enter, false);
-    assert!(has(&rt.elements(), "queued · and the docs"));
+    assert!(has(&rt.elements(), "joins this turn · and the docs"));
     press(&mut rt, "chat-0.composer.send")?;
     // The turn ends as Yi ends it; what the reducer sends then is what the app would send.
     let ended = {

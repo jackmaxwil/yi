@@ -32,6 +32,8 @@ use yi_types::event::AgentEvent;
 pub const DEADLINE: Millis = Millis(30_000);
 /// The server's code for a worker that is being swapped: the request may be made again.
 const BUSY: i64 = -32000;
+/// JSON-RPC: the server has no such method.
+const UNKNOWN: i64 = -32601;
 
 /// Folds one event from the wire client into the model.
 pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
@@ -125,7 +127,7 @@ fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
 }
 
 /// Words the server never took, back in the composer under any already there, a line each.
-fn put_back(prefill: &mut Option<String>, text: &str) {
+pub(crate) fn put_back(prefill: &mut Option<String>, text: &str) {
     *prefill = Some(match prefill.take() {
         Some(kept) => format!("{kept}\n{text}"),
         None => text.to_owned(),
@@ -456,8 +458,20 @@ impl Wire {
             } => self.prompt(&thread, text, things, at, out),
             Asked::Unsteer { thread, text, to } => {
                 self.unsteered(&thread, &text);
-                if to == Back::Boxed {
-                    put_back(&mut self.thread(&thread).prefill, &text);
+                match to {
+                    Back::Dropped | Back::Kept => {}
+                    Back::Boxed => put_back(&mut self.thread(&thread).prefill, &text),
+                    Back::Sent => {
+                        let things = Vec::new();
+                        self.later.insert(
+                            0,
+                            Later {
+                                thread,
+                                text,
+                                things,
+                            },
+                        );
+                    }
                 }
             }
             Asked::Slash(told) => {
@@ -515,6 +529,7 @@ impl Wire {
                     thread,
                     text,
                     before,
+                    gone: false,
                 });
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
@@ -531,8 +546,29 @@ impl Wire {
                     });
                 }
             }
+            // A server older than the verb still has the words: they wait on, and are read.
+            (
+                Asked::Unsteer {
+                    to: Back::Dropped | Back::Boxed,
+                    ..
+                },
+                Refusal::Server { code: UNKNOWN, .. },
+            ) => {}
             // The turn read it first: it is no longer one that waits, kept by a Stop or not.
             (Asked::Unsteer { thread, text, to }, Refusal::Server { .. }) => match to {
+                // Read as the next turn began, or lost with a server that started over: what is
+                // stored tells, once the next poll has asked for it.
+                Back::Sent => {
+                    let mut steered = self.steered.iter_mut();
+                    let held = steered.find(|held| &held.thread == thread && &held.text == text);
+                    if let Some(held) = held {
+                        held.gone = true;
+                    }
+                    let thread = self.thread(thread);
+                    if thread.sync.live() {
+                        thread.sync = Sync::Broken;
+                    }
+                }
                 Back::Kept => drop(self.unsent(thread, text)),
                 Back::Dropped | Back::Boxed => drop(self.unsteered(thread, text)),
             },

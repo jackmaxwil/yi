@@ -692,6 +692,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         draft: drawn(pane),
         refused: refused(pane),
         queued: model.wire.queued(&thread.id).collect(),
+        joining: model.wire.joining(&thread.id),
         recall: model
             .wire
             .recallable(&thread.id)

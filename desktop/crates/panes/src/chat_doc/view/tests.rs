@@ -222,8 +222,8 @@ fn words_typed_into_the_document_composer_show_and_send_as_a_prompt() -> Check {
     let prompt = lines
         .iter()
         .any(|line| line.contains("session/prompt") && line.contains("ship it"));
-    // A thread that is busy keeps the prompt until its turn ends, and says so.
-    let queued = has(&rt.elements(), "queued · ship it");
+    // A thread that is busy gives the words to its turn, and says so.
+    let queued = has(&rt.elements(), "joins this turn · ship it");
     assert!(prompt || queued, "{lines:?}");
     Ok(())
 }

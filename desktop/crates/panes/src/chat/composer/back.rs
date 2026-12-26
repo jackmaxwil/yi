@@ -9,7 +9,6 @@ use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{FORK, REWIND, message_address};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::Tokens;
-use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 use yd_ui::grid_view::view::narrow;
 use yd_ui::pane::SCENE_PANE;
@@ -25,9 +24,9 @@ use crate::chat::pane::shown;
 struct Back(Option<(Address, bool)>);
 
 /// What the panes asked of the server and have no answer to: the window, the pane, the request,
-/// and for a fork the session it is of.
+/// what to say if it is refused, and for a fork the session it is of.
 #[derive(Default)]
-struct Owed(Vec<(WindowId, PaneId, RequestId, Option<ThreadId>)>);
+struct Owed(Vec<(WindowId, PaneId, RequestId, &'static str, Option<ThreadId>)>);
 
 fn keep(win: &mut Win, pane: PaneId, to: Option<(Address, bool)>) -> bool {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
@@ -64,6 +63,9 @@ pub(crate) fn offer(win: &mut Win, pane: PaneId, at: usize) {
     }
 }
 
+/// What a refused go back says, before why.
+pub(super) const LEFT: &str = "Yi could not go back to that message";
+
 /// Why nothing goes back while a turn runs.
 const BUSY: &str = "Wait for the turn to end, then go back";
 
@@ -75,9 +77,15 @@ fn aimed(command: CommandId, to: Address, how: Option<&str>) -> Run {
     }
 }
 
-/// Runs `run` on the wire; what the server says of it is [`tick`]'s, over the box of `pane`. A
-/// fork shows there if the pane still shows the session `of`.
-pub(super) fn send(win: &mut Win, pane: PaneId, run: Run, of: Option<ThreadId>) {
+/// Runs `run` on the wire; a refusal is [`tick`]'s to say, after `unless`, over the box of
+/// `pane`. A fork shows there if the pane still shows the session `of`.
+pub(super) fn send(
+    win: &mut Win,
+    pane: PaneId,
+    run: Run,
+    unless: &'static str,
+    of: Option<ThreadId>,
+) {
     let window = win.window;
     let ticket = match win.hub.try_borrow() {
         Ok(hub) => hub.model.wire.ticket(),
@@ -91,7 +99,7 @@ pub(super) fn send(win: &mut Win, pane: PaneId, run: Run, of: Option<ThreadId>) 
     if hub.model.wire.waits(&ticket)
         && let Some(owed) = hub.panes.get_mut::<Owed>(None)
     {
-        owed.0.push((window, pane, ticket, of));
+        owed.0.push((window, pane, ticket, unless, of));
     }
 }
 
@@ -106,7 +114,7 @@ pub(crate) fn go(win: &mut Win, pane: PaneId, to: Address, files: bool) {
     super::note(win, pane, busy.then(|| BUSY.to_owned()));
     if !busy {
         let run = aimed(REWIND, to, files.then_some("files"));
-        send(win, pane, run, None);
+        send(win, pane, run, LEFT, None);
     }
 }
 
@@ -116,7 +124,8 @@ pub(crate) fn fork(win: &mut Win, pane: PaneId, to: Address, at: bool) {
     super::note(win, pane, None);
     let of = win.hub.try_borrow().ok();
     let of = of.and_then(|hub| shown(&hub, pane).map(|thread| thread.id.clone()));
-    send(win, pane, aimed(FORK, to, at.then_some("at")), of);
+    let run = aimed(FORK, to, at.then_some("at"));
+    send(win, pane, run, "Yi could not fork from that message", of);
 }
 
 /// Leaves the offer unanswered; false when there is none.
@@ -132,12 +141,13 @@ pub(crate) fn tick(win: &mut Win) -> bool {
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         let Hub { model, panes, .. } = &mut *hub;
         if let Some(owed) = panes.get_mut::<Owed>(None) {
-            owed.0.retain(|(at, pane, ticket, of)| {
+            owed.0.retain(|(at, pane, ticket, unless, of)| {
                 let done = *at == window && !model.wire.waits(ticket);
                 if done {
-                    let why = model.wire.failed(ticket).map(|failure| match &failure.why {
-                        Refusal::Server { message, .. } => message.clone(),
-                        other => other.to_string(),
+                    let failed = model.wire.failed(ticket);
+                    let why = failed.map(|failure| match super::reason(&failure.why) {
+                        Some(why) => format!("{unless}: {why}"),
+                        None => (*unless).to_owned(),
                     });
                     let made = model.wire.born(ticket).map(|thread| thread.id.clone());
                     over.push((*pane, why, of.clone().zip(made)));
@@ -148,7 +158,7 @@ pub(crate) fn tick(win: &mut Win) -> bool {
     }
     for (pane, why, made) in &over {
         if let Some(why) = why {
-            super::note(win, *pane, Some(format!("Not done: {why}")));
+            super::note(win, *pane, Some(why.clone()));
         }
         // The person may have picked another session meanwhile: that one stays.
         let hub = win.hub.try_borrow().ok();
@@ -161,6 +171,8 @@ pub(crate) fn tick(win: &mut Win) -> bool {
         if let Some((_, fork)) = fork {
             yd_ui::shown::show(win, fork.clone());
             narrow::opened(win);
+            let said = "Forked. The first chat stays as it is";
+            super::note(win, *pane, Some(said.to_owned()));
         }
     }
     !over.is_empty()

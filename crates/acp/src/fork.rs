@@ -1,6 +1,7 @@
 //! `_yi/fork`: a new session branched from one of this session's messages, attached beside it.
 use serde_json::{Value, json};
 use yi_runtime::session_store::{CreateOptions, ForkPosition, ForkScope, lock_session};
+use yi_runtime::title;
 use yi_types::acp::{AcpForkParams, AcpForkPosition};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, UserContent};
@@ -48,6 +49,17 @@ impl AcpState {
             }
             _ => None,
         };
+        let name = handle.session.store().and_then(|source| {
+            let source = lock_session(&source);
+            let named = source.name().or_else(|| {
+                source.entries().find_map(|entry| match entry {
+                    Entry::Message { message, .. } => Some(typed(message)),
+                    _ => None,
+                })
+            })?;
+            let named = named.strip_prefix("Fork of ").unwrap_or(&named);
+            title::clean(&format!("Fork of {named}"))
+        });
         let scope = ForkScope::Branch {
             entry_id: Some(asked.entry_id),
             position: Some(position),
@@ -55,6 +67,12 @@ impl AcpState {
         let options = CreateOptions::default();
         let store = yi_runtime::wall::fork_narrowed(&mut self.repo, &session_id, &scope, options)
             .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+        if name.is_some() {
+            let mut store = lock_session(&store);
+            store
+                .set_name(name)
+                .map_err(|error| (INVALID_PARAMS, error.to_string()))?;
+        }
         let forked = self.attach_later(&store);
         let mut meta = self.session_meta(&forked);
         meta.yi.prefill = prefill;
