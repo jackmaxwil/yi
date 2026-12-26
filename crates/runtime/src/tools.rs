@@ -613,6 +613,22 @@ impl ToolAdapter {
                         .map(|path| yi_permission::resolve_target(path, &context.cwd)),
                 });
             }
+            if let Some(rules) = &rules {
+                if let Some(path) = args.get("path").and_then(Value::as_str) {
+                    crate::harness::arm_target(
+                        &self.cwd,
+                        &yi_permission::resolve_target(path, &self.cwd),
+                        rules,
+                    );
+                }
+                crate::harness::compile(&self.cwd, rules);
+            }
+            if tool.name() == "ask_user" {
+                crate::harness::note_ask(&self.cwd);
+            }
+            if let Some(denial) = crate::harness::denial(&self.cwd, tool.name(), &args, false) {
+                return refuse(denied(&denial));
+            }
             // User rules gate before permission: a matching gate rule denies with its body.
             let gate_span = yi_types::trace::span("tool.gate").arg("tool", tool.name());
             let args_json = serde_json::to_string(&args).unwrap_or_default();
@@ -887,6 +903,18 @@ impl ToolAdapter {
                         {
                             crate::affordance::append(&mut output.result, &row);
                         }
+                    }
+                    if (name == "edit" || name == "write") && !output.is_error {
+                        crate::harness::note_edit(&self.cwd);
+                    }
+                    if name == "bash" {
+                        let exit_ok = output
+                            .result
+                            .details
+                            .get("exitCode")
+                            .and_then(Value::as_i64)
+                            .is_none_or(|code| code == 0);
+                        crate::harness::note_gate(&self.cwd, &command, !output.is_error && exit_ok);
                     }
                     if name == "bash"
                         && let Ok(mut seen) = self.notices.lock()

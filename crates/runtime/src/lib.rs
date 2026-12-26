@@ -26,6 +26,7 @@ mod file_cache;
 pub mod gate;
 pub mod goal;
 pub mod handoff;
+pub mod harness;
 pub mod history;
 pub mod host;
 pub mod hosts;
