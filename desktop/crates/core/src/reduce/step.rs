@@ -8,6 +8,7 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use yi_types::recap::AcpRecapResult;
 
 use crate::command::table::Run as Command;
 use crate::ids::{AgentId, Millis, ThreadId};
@@ -455,8 +456,9 @@ impl Wire {
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Suggest(thread) => self.suggested(&thread, &result, at),
             Asked::Recap(recap) => {
-                if let Some(said) = text(&result, "/text") {
-                    self.thread(&recap).note(at, said.to_owned());
+                let result = serde_json::from_value::<AcpRecapResult>(result).ok();
+                if let Some(said) = result.and_then(AcpRecapResult::note) {
+                    self.thread(&recap).answer(at, said);
                 }
             }
             Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
