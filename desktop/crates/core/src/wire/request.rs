@@ -87,6 +87,7 @@ pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
 pub const EXT_ACT: &str = "_yi/ext_act";
+pub const LOGIN: &str = "_yi/login";
 pub const LOCAL: &str = "_yi/local";
 pub const PAIR_CODE: &str = "_yi/pair_code";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
@@ -239,6 +240,10 @@ pub fn ext_act_text(
     target: Option<&str>,
 ) -> String {
     json!({"kind": kind, "id": id, "action": action, "target": target}).to_string()
+}
+
+pub fn login_text(id: &str, key: &str) -> String {
+    json!({"id": id, "key": key}).to_string()
 }
 
 pub fn set_default(setting: &str, value: Value) -> Value {

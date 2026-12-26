@@ -515,7 +515,7 @@ impl Supervisor {
             "_yi/seen" => self.mark_seen(client, id, &frame),
             "_yi/pin" => self.pin(client, id, &frame),
             "_yi/settings" | "_yi/set_default" => self.settings(client, id, &method, &frame),
-            "_yi/ext_list" | "_yi/ext_act" => self.manage(client, id, &method, &frame),
+            verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
             yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),

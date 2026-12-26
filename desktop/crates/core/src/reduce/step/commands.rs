@@ -68,6 +68,7 @@ pub const CANCEL_ASKS: CommandId = CommandId("approval.cancel-all");
 pub const MANAGE_READ: CommandId = CommandId("manage.read");
 /// The text is the action as JSON: `{kind, id, action, target?}`, as `_yi/ext_act` takes it.
 pub const MANAGE_ACT: CommandId = CommandId("manage.act");
+pub const LOGIN: CommandId = CommandId("manage.login");
 pub const SETTINGS_READ: CommandId = CommandId("settings.read");
 /// The setting a `setting` address names takes the text as its value, read as JSON.
 pub const SETTINGS_WRITE: CommandId = CommandId("settings.write");
@@ -210,6 +211,12 @@ impl Wire {
                 let params = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
                 if let Some(params) = params {
                     self.call(request::EXT_ACT, params, at, out);
+                }
+            }
+            LOGIN => {
+                let params = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+                if let Some(params) = params {
+                    self.call(request::LOGIN, params, at, out);
                 }
             }
             SETTINGS_WRITE => {

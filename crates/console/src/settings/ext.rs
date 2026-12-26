@@ -9,19 +9,28 @@ use yi_tui::wizard::{Move, Wizard};
 use yi_types::manage::{ManageAction as Act, ManageKind, ManageRow};
 use yi_types::settings::SettingRow;
 
-use super::{Control, Intent, MCP, PLUGINS, Settings, Shown};
+use super::{Control, Intent, MCP, PLUGINS, PROVIDERS, Settings, Shown};
 
 pub fn is_ext(tab: usize) -> bool {
-    tab == PLUGINS || tab == MCP
+    tab == PLUGINS || tab == MCP || tab == PROVIDERS
 }
 
 pub fn hints(tab: usize) -> [&'static str; 2] {
-    manage::hints(tab == MCP)
+    if tab == PROVIDERS {
+        [
+            " ↑↓ move · ←→ tab · enter paste a key · L logout · R refresh",
+            " a missing row takes a pasted key · an env key cannot be pasted over",
+        ]
+    } else {
+        manage::hints(tab == MCP)
+    }
 }
 
 pub fn rows(settings: &Settings) -> Vec<&ManageRow> {
     let kind = if settings.tab == MCP {
         ManageKind::Mcp
+    } else if settings.tab == PROVIDERS {
+        ManageKind::Provider
     } else {
         ManageKind::Plugin
     };
@@ -75,9 +84,18 @@ pub fn shown(settings: &Settings) -> Vec<Shown<'_>> {
         plain("＋ Add an MCP server".to_owned(), help.to_owned())
     });
     let listed = rows(settings).into_iter().map(|row| {
+        let shown = if row.kind == ManageKind::Provider {
+            match &row.state {
+                yi_types::manage::ManageState::Missing => "missing".to_owned(),
+                yi_types::manage::ManageState::Other(text) => text.clone(),
+                _ => value(row),
+            }
+        } else {
+            value(row)
+        };
         (
             row.id.clone(),
-            value(row),
+            shown,
             manage::applies_text(row.applies).to_owned(),
             help(row),
             false,
@@ -126,6 +144,12 @@ fn wizard_move(settings: &mut Settings, moved: Option<Move>) -> Intent {
 }
 
 pub fn paste(settings: &mut Settings, text: &str) -> bool {
+    if settings.tab == PROVIDERS
+        && let Some(super::Edit::Type(current)) = &mut settings.edit
+    {
+        current.push_str(text.trim());
+        return true;
+    }
     let Some(wizard) = &mut settings.wizard else {
         return false;
     };
@@ -140,8 +164,9 @@ pub fn empty(settings: &Settings) -> &'static str {
         .flatten()
         .find(|row| row.id == "mcp.enabled")
         .and_then(|row| row.value.as_bool());
-    match (settings.tab == MCP, on) {
-        (true, Some(false) | None) => " MCP is off · t turns mcp.enabled on",
+    match (settings.tab == MCP, settings.tab == PROVIDERS, on) {
+        (true, _, Some(false) | None) => " MCP is off · t turns mcp.enabled on",
+        (_, true, _) => " no providers listed",
         _ => " nothing here",
     }
 }
@@ -173,8 +198,28 @@ fn request(settings: &mut Settings, action: Act) -> Intent {
         return Intent::Note(format!("still working: {busy}"));
     }
     let row = at(settings).cloned();
+    if settings.tab == PROVIDERS
+        && action == Act::Login
+        && row.as_ref().is_some_and(|row| row.editable)
+    {
+        settings.edit = Some(super::Edit::Type(String::new()));
+        return Intent::None;
+    }
     let next = step(row.as_ref(), action);
     apply(settings, next)
+}
+
+pub fn commit_paste(settings: &Settings, text: &str) -> Intent {
+    let Some(row) = at(settings) else {
+        return Intent::None;
+    };
+    if text.trim().is_empty() {
+        return Intent::Note("paste a key".to_owned());
+    }
+    Intent::Paste {
+        id: row.id.clone(),
+        key: text.to_owned(),
+    }
 }
 
 pub fn primary(settings: &mut Settings) -> Intent {
