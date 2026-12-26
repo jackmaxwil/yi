@@ -94,4 +94,20 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn a_login_request_names_both_id_and_key() {
+        assert_eq!(
+            login_of(&json!({"id": "exa"})),
+            Err("a login names key".to_owned())
+        );
+        assert_eq!(
+            login_of(&json!({"key": "k"})),
+            Err("a login names id".to_owned())
+        );
+        assert_eq!(
+            login_of(&json!({"id": "exa", "key": "k"})),
+            Ok(("exa".to_owned(), "k".to_owned()))
+        );
+    }
 }

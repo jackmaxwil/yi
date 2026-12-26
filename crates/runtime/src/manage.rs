@@ -149,6 +149,10 @@ fn provider_row(home: &Path, id: &str) -> ManageRow {
     } else {
         Some(format!("OAuth: run yi login {id} on the host"))
     };
+    let summary = match &state {
+        ManageState::Missing => "missing".to_owned(),
+        _ => "already set".to_owned(),
+    };
     ManageRow {
         kind: ManageKind::Provider,
         id: id.to_owned(),
@@ -156,11 +160,7 @@ fn provider_row(home: &Path, id: &str) -> ManageRow {
         applies: Applies::Live,
         actions,
         version: None,
-        summary: if stored || source_set(&source) {
-            "already set".to_owned()
-        } else {
-            "missing".to_owned()
-        },
+        summary,
         source,
         needs,
         transport: None,
@@ -168,10 +168,6 @@ fn provider_row(home: &Path, id: &str) -> ManageRow {
         tools: None,
         editable: paste,
     }
-}
-
-fn source_set(source: &str) -> bool {
-    !source.is_empty()
 }
 
 fn provider_rows(home: &Path) -> Vec<ManageRow> {
