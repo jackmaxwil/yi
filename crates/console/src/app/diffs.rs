@@ -841,12 +841,27 @@ mod tests {
                 pinned: None,
             });
         }
-        let asks = |tried: &[SessionId]| app.draft_session("/repo é/docs/é.rs", tried);
-        let first = asks(&[]).expect("a chat");
+        let asks_of = |app: &App, tried: &[SessionId]| {
+            let asked = app.draft_session("/repo é/docs/é.rs", tried);
+            asked.expect("a chat")
+        };
+        let first = asks_of(&app, &[]);
         assert!(first.0.starts_with("s-old"), "{first:?}");
-        let next = asks(std::slice::from_ref(&first)).expect("a chat");
+        let next = asks_of(&app, std::slice::from_ref(&first));
         assert_eq!(next.0, "s-good");
-        let last = asks(&[first.clone(), next]).expect("a chat");
+        let last = asks_of(&app, &[first.clone(), next]);
         assert!(last.0.starts_with("s-old") && last != first, "{last:?}");
+
+        // Two chats of one folder on screen: a refusal by one goes to the other, not to an old one.
+        for id in [&first, &last] {
+            app.state.split_focused(Direction::Horizontal);
+            app.state.focused_pane_mut().expect("a pane").content = PaneContent::Session {
+                session: Some(id.clone()),
+                chat: None,
+            };
+        }
+        let shown = asks_of(&app, &[]);
+        assert_eq!(shown, last, "the focused one");
+        assert_eq!(asks_of(&app, &[shown]), first);
     }
 }
