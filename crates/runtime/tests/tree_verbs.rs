@@ -67,8 +67,12 @@ impl Rig {
     }
 
     async fn fork(&self, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+        self.fork_with(json!({"name": name})).await
+    }
+
+    async fn fork_with(&self, args: Value) -> Result<PathBuf, Box<dyn Error>> {
         let before = self.worktrees()?;
-        self.ask("tree.fork", json!({"name": name})).await?;
+        self.ask("tree.fork", args).await?;
         let added = self
             .worktrees()?
             .into_iter()
@@ -311,9 +315,6 @@ async fn a_merge_folds_what_it_can_names_what_it_cannot_and_commits_nothing() ->
 #[tokio::test]
 async fn an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from() -> TestResult {
     let rig = rig("dirty-fold")?;
-    if !foldable(&rig)? {
-        return Ok(());
-    }
     let total = "def total(items):\n    return sum(items)\n";
     std::fs::write(rig.repo.join("orders.py"), total)?;
     git(&rig.repo, &["add", "-A"])?;
@@ -321,13 +322,20 @@ async fn an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from
     let average = "\n\ndef average(items):\n    return total(items) / len(items)\n";
     std::fs::write(rig.repo.join("orders.py"), format!("{total}{average}"))?;
     let into = rig.fork("into").await?;
-    let before = rig.worktrees()?;
-    rig.ask("tree.fork", json!({"from": "into", "name": "copy"}))
+    let copy = rig
+        .fork_with(json!({"from": "into", "name": "copy"}))
         .await?;
-    let after = rig.worktrees()?;
-    let copy = (after.iter().find(|tree| !before.contains(tree))).ok_or("no copy")?;
     let fixed = format!("{total}{average}").replace("len(items)", "max(len(items), 1)");
     std::fs::write(copy.join("orders.py"), &fixed)?;
+    if !foldable(&rig)? {
+        let why = rig
+            .ask("tree.merge", json!({"tree": "into", "others": ["copy"]}))
+            .await
+            .err()
+            .ok_or("a fold ran on a git that cannot fold")?;
+        assert!(why.contains("needs git 2.43"), "{why}");
+        return Ok(());
+    }
     let reply = rig
         .ask("tree.merge", json!({"tree": "into", "others": ["copy"]}))
         .await?;
@@ -351,11 +359,9 @@ async fn a_copy_of_a_fork_folded_past_it_brings_the_forks_work_too() -> TestResu
     }
     let middle = rig.fork("middle").await?;
     std::fs::write(middle.join("f1.txt"), "middle's\n")?;
-    let before = rig.worktrees()?;
-    rig.ask("tree.fork", json!({"from": "middle", "name": "copy"}))
+    let copy = rig
+        .fork_with(json!({"from": "middle", "name": "copy"}))
         .await?;
-    let after = rig.worktrees()?;
-    let copy = (after.iter().find(|tree| !before.contains(tree))).ok_or("no copy")?;
     std::fs::write(copy.join("f2.txt"), "copy's\n")?;
     rig.ask("tree.merge", json!({"tree": "self", "others": ["copy"]}))
         .await?;
