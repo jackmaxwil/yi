@@ -67,6 +67,10 @@ pub type Shower = Arc<dyn Fn(&ShowAsk<'_>) -> Option<AcpShowResult> + Send + Syn
 pub(crate) struct FrontEnd {
     pub(crate) rewriter: std::sync::Mutex<Option<Arc<crate::rewrite::Rewriter>>>,
     pub(crate) suggester: std::sync::Mutex<Option<Arc<crate::suggest::Suggester>>>,
+    /// Held while a recap is written, so a second ask reads the saved one instead of buying it.
+    pub(crate) recapping: tokio::sync::Mutex<()>,
+    /// `recap.auto` set to false; `/recap` never reads it.
+    pub(crate) recap_off: std::sync::atomic::AtomicBool,
     pub(crate) shower: std::sync::Mutex<Option<Shower>>,
     pub(crate) lent: std::sync::Mutex<Vec<String>>,
     pub(crate) trial: Arc<crate::lane::trial::Slot>,
@@ -152,6 +156,10 @@ impl Tool for ShowTool {
 
     fn kind(&self) -> ToolKind {
         ToolKind::Read
+    }
+
+    fn rests_on_earlier(&self) -> bool {
+        true
     }
 
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {

@@ -11,7 +11,6 @@ use crate::cell::{
 use crate::colors::Theme;
 use crate::wrap::wrap_line;
 
-const EXPLORED_CAP: usize = 32;
 /// Fixed, not measured: a width read off one run would leave two adjacent
 /// Explored blocks with their subjects in different columns.
 const VERB_WIDTH: usize = 6;
@@ -37,7 +36,7 @@ pub(crate) fn lines(
     ]);
     let inner = crate::card::body_width(width);
     let mut out = Vec::new();
-    for row in rows.iter().take(EXPLORED_CAP) {
+    for row in rows {
         let verb = explore_verb(&row.name).unwrap_or("Ran");
         let mut spans = vec![Span::styled(
             format!("{verb:<VERB_WIDTH$} "),
@@ -53,12 +52,6 @@ pub(crate) fn lines(
             spans.push(Span::styled(format!("  {digest}"), theme.dim_style()));
         }
         out.extend(wrap_line(&Line::from(spans), inner, "        "));
-    }
-    if let Some(extra) = rows.len().checked_sub(EXPLORED_CAP).filter(|n| *n > 0) {
-        out.push(Line::from(Span::styled(
-            format!("… {extra} more"),
-            theme.dim_style(),
-        )));
     }
     crate::card::card(head, &[], out, width, theme, (ToolStatus::Done, usize::MAX))
 }
