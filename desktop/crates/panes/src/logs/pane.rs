@@ -9,6 +9,7 @@ mod state;
 mod tests;
 pub(crate) mod wire;
 
+use crate::copy::plural;
 use std::rc::Rc;
 
 use rune::{Cursor, Cx, El, Tx, col, row, text};
@@ -118,21 +119,16 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         Some(FeedStatus::Empty) => "no lines",
         Some(FeedStatus::Loading) | None => "loading",
     };
-    let noun = if shown.sources.len() == 1 {
-        "source"
-    } else {
-        "sources"
-    };
+    let sources = plural(shown.sources.len(), "source", "sources");
     // The word is the feed's, which can hold nothing while the model's own lines are listed.
     let lines = shown.total;
     let live = match (lines, live) {
         (0, live) => live.to_owned(),
-        (1, "no lines" | "loading") => "1 line".to_owned(),
-        (n, "no lines" | "loading") => format!("{n} lines"),
+        (n, "no lines" | "loading") => plural(n, "line", "lines"),
         (_, live) => live.to_owned(),
     };
     let tab = Tab {
-        meta: format!("{} {noun} · {live}", shown.sources.len()),
+        meta: format!("{sources} · {live}"),
         ..Tab::of(PaneKind::Logs)
     };
     Tabs {

@@ -315,10 +315,14 @@ pub fn buttons(root: &Root) -> Result<Vec<Pressed>, Fault> {
     let mut pressed: BTreeMap<(&str, CommandId), Pressed> = BTreeMap::new();
     let mut dead_ones = Vec::new();
     let mut flipped = BTreeSet::new();
+    // Rows whose press showed no button in a scene: a panel's next scene does not press them again,
+    // as the 144 rows of Themes, in three scenes, were a third of this walk.
+    let mut quiet: BTreeSet<String> = BTreeSet::new();
     for scene in scenes() {
         let Stage::Pane(kind) = scene.stage else {
             continue;
         };
+        let mut unpressed = None;
         let mut tried: BTreeMap<CommandId, usize> = BTreeMap::new();
         let mut runtime = started(root, scene)?;
         let ids: Vec<CommandId> = {
@@ -327,7 +331,8 @@ pub fn buttons(root: &Root) -> Result<Vec<Pressed>, Fault> {
             table.iter().map(|command| command.id).collect()
         };
         let rows = live(&runtime).into_iter().filter_map(|element| element.key);
-        let rows: BTreeSet<String> = rows.filter(|key| key.contains(".row.")).collect();
+        let rows = rows.filter(|key| key.contains(".row.") && !quiet.contains(key));
+        let rows: BTreeSet<String> = rows.collect();
         for row in std::iter::once(None).chain(rows.into_iter().map(Some)) {
             if let Some(row) = &row {
                 tap(&mut runtime, row);
@@ -336,6 +341,14 @@ pub fn buttons(root: &Root) -> Result<Vec<Pressed>, Fault> {
             let open: Vec<(String, CommandId)> = keys
                 .filter_map(|key| runs(&ids, &key).map(|id| (key, id)))
                 .collect();
+            let shows: BTreeSet<CommandId> = open.iter().map(|(_, id)| *id).collect();
+            match (&row, &unpressed) {
+                (Some(row), Some(before)) if shows.is_subset(before) => {
+                    quiet.insert(row.clone());
+                }
+                (None, _) => unpressed = Some(shows),
+                _ => {}
+            }
             for key in switches(&live(&runtime)) {
                 if !flipped.insert(key.clone()) {
                     continue;

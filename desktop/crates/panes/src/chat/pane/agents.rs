@@ -6,7 +6,7 @@ use yd_core::command::table::{Route, Run, Target};
 use yd_core::ids::{AgentId, Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::reduce::agents::{Agent, Standing, dot as dot_of, sentence, split};
-use yd_core::reduce::step::commands::{CHILD_ANSWER, CHILD_STOP, child_address};
+use yd_core::reduce::step::commands::{CHILD_ANSWER, child_address};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
@@ -17,7 +17,7 @@ use yd_ui::theme::look::{BODY, CODE, LABEL, META, colour};
 use yd_ui::theme::scale::{DETAIL, HOVER_QUIET, LINE_MENU, ON_ACCENT, SEMIBOLD, WELL};
 use yd_ui::win::{Win, dispatch, field};
 
-use super::child::open_spawned;
+use super::child::{Child, ending, lost, open_spawned, stop};
 use crate::chat::messages::{MAX_CHARS, clean, line};
 use crate::chat::tools;
 
@@ -48,6 +48,8 @@ pub struct Asked<'a> {
     /// The window's own field: Rune keeps its focus and caret there.
     pub edit: Option<&'a TextEdit>,
     pub picked: Option<&'a AgentId>,
+    /// The child whose Stop was pressed once.
+    pub ending: Option<&'a Child>,
 }
 
 impl<'a> Asked<'a> {
@@ -56,6 +58,7 @@ impl<'a> Asked<'a> {
         Self {
             edit: edits.and_then(|edits| edits.get(&field(pane.pane, ANSWER))),
             picked: pane.state::<Answering>().and_then(|a| a.0.as_ref()),
+            ending: ending(pane.hub),
         }
     }
 }
@@ -343,18 +346,21 @@ impl Table<'_> {
             .font(if standing.loud() { BOLD } else { BODY })
             .color(colour(ink));
         let running = !matches!(standing, Standing::Done | Standing::Failed);
-        let target = child_address(&self.thread.id, &agent.id).ok();
+        let child = running.then(|| Child {
+            thread: self.thread.id.clone(),
+            agent: agent.id.clone(),
+        });
+        let asked = child.is_some() && self.asked.ending == child.as_ref();
+        // A press on Stop keeps it in sight while it waits for the next one.
+        let rest = if asked { 1.0 } else { 0.0 };
         let inset = if framed { 6.0 } else { 0.0 };
-        let stop = target.filter(|_| running).map(|target| {
+        let stop = child.map(|child| {
             button(tokens, Button::Plain, "Stop", None)
                 .key(format!("{key}.stop"))
                 .label(format!("Stop {name}"))
                 .pin(None, Some(2.0), Some(inset), None)
-                .group_opacity(0.0, 1.0)
-                .on_press(move |win: &mut Win| {
-                    let run = Run::new(CHILD_STOP).on(Target::Thing(target.clone()));
-                    dispatch(win, Msg::Command(Route::Wire, run));
-                })
+                .group_opacity(rest, 1.0)
+                .on_press(move |win: &mut Win| self::stop(win, &child))
         });
         let time = text(clock(elapsed(agent, self.now)))
             .key(format!("{key}.time"))
@@ -362,13 +368,14 @@ impl Table<'_> {
             .color(colour(tokens.dim));
         // The time gives way to Stop under the pointer, so the two never overlap.
         let time = match stop.is_some() {
-            true => time.group_opacity(1.0, 0.0),
+            true => time.group_opacity(1.0 - rest, 0.0),
             false => time,
         };
         let time = self.cell(framed, 4, time).min_w(44.0).children(stop);
         let (thread, id) = (self.thread.id.clone(), agent.id.clone());
         let lead = row().h(16.1).center_y().child(mark(tokens, standing));
-        yd_ui::kit::button::finger(row(), tokens)
+        let said = asked.then(|| lost(tokens, &key));
+        let open = yd_ui::kit::button::finger(row(), tokens)
             .key(key.clone())
             .label(format!("Open {name}'s chat"))
             .w_full()
@@ -386,7 +393,11 @@ impl Table<'_> {
                 (!(framed && self.narrow()) && (ran.is_none() || standing == Standing::Asks))
                     .then(|| self.cell(framed, 3, self.doing(&key, agent, standing))),
             )
-            .child(time)
+            .child(time);
+        match said {
+            Some(said) => col().w_full().child(open).child(said),
+            None => open,
+        }
     }
 
     /// Over a table: how many, what needs the reader as filled chips, the calm counts, the clock.

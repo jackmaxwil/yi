@@ -285,6 +285,8 @@ fn stop_aborts_the_child_and_the_ended_child_keeps_its_pane_read_only() -> Check
     let note = row_text(&runtime.elements(), &format!("{child}.driven"))?;
     assert!(note.contains("parent thread drives"), "{note:?}");
     tap(&mut runtime, &format!("{child}.stop"))?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
+    tap(&mut runtime, &format!("{child}.stop"))?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
     let header = row_text(&runtime.elements(), &format!("{child}.child"))?;
@@ -429,7 +431,7 @@ fn a_child_the_server_no_longer_holds_says_so_in_its_pane() -> Check {
     Ok(())
 }
 
-/// The Stop in an opened Agents row aborts that child, as the child pane's own Stop does.
+/// The Stop in an opened Agents row aborts that child at the second press, as the child pane's own Stop does.
 #[test]
 fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
     let mut runtime = window(STOPPED, 129)?;
@@ -441,6 +443,8 @@ fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
         .into_iter()
         .find(|key| key.starts_with(&detail) && key.ends_with("stop"));
     let stop = stop.ok_or_else(|| format!("no Stop in the detail: {:?}", keys(&runtime)))?;
+    tap(&mut runtime, &stop)?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
     tap(&mut runtime, &stop)?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());

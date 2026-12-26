@@ -14,11 +14,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::{FileDiff, LineKind, parse};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::Table;
-use yd_core::ids::{FeedId, PaneId, ThreadId};
+use yd_core::ids::{FeedId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
@@ -37,9 +37,17 @@ use super::states::WORDS;
 
 pub const FEED: FeedId = yd_core::feed::CHANGES;
 
-/// What a row stands for: a diff line (`<pane key>.row.<path>:<hunk>:<index>.L<n>`) is that
-/// line of its file, a file's header (`.row.<path>`) the file.
-fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
+/// One row as its key spells it: a diff line (`<pane key>.row.<path>:<hunk>:<index>.L<n>`), or a
+/// file's header (`.row.<path>`).
+struct Pressed<'a> {
+    path: &'a str,
+    /// Whether it is of a commit or of an edit the chat made: a version since written over.
+    past: bool,
+    /// Its number, its hunk and its place there.
+    line: Option<(u32, usize, usize)>,
+}
+
+fn row_at(key: &str) -> Option<Pressed<'_>> {
     let (_, row) = key.split_once(".row.")?;
     // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
     if row.contains("/#") {
@@ -49,17 +57,26 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         .into_iter()
         .find_map(|section| row.strip_prefix(section))
         .and_then(|row| Some(row.split_once(':')?.1));
-    let row = commit.or_else(|| row.strip_prefix("edit:")).unwrap_or(row);
-    let line = row.rsplit_once(".L").and_then(|(at, n)| {
+    let old = commit.or_else(|| row.strip_prefix("edit:"));
+    let (path, past) = (old.unwrap_or(row), old.is_some());
+    let line = path.rsplit_once(".L").and_then(|(at, n)| {
         let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
         let mut parts = at.rsplitn(3, ':');
-        let counted = |part: Option<&str>| part.is_some_and(|part| part.parse::<u32>().is_ok());
-        let placed = counted(parts.next()) && counted(parts.next());
-        parts.next().filter(|_| placed).map(|path| (path, number))
+        let (at, hunk) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((parts.next()?, (number, hunk, at)))
     });
-    let address = match line {
-        Some((path, n)) => Address::new(Kind::Lines, path).ok()?.part(format!("L{n}")),
-        None => Address::new(Kind::File, row).ok()?,
+    let (path, line) = line.map_or((path, None), |(path, line)| (path, Some(line)));
+    Some(Pressed { path, past, line })
+}
+
+/// What a row stands for: a diff line is that line of its file, a header the file.
+fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
+    let row = row_at(key)?;
+    let address = match row.line {
+        Some((n, ..)) => Address::new(Kind::Lines, row.path)
+            .ok()?
+            .part(format!("L{n}")),
+        None => Address::new(Kind::File, row.path).ok()?,
     };
     Some(Thing::at(&hub.model, address))
 }
@@ -488,19 +505,42 @@ fn body(
 
 /// The uncommitted hunk that holds the line `at` names, as its file and place, or why that line
 /// cannot be put back.
-pub(crate) fn hunk_at(hub: &Hub, at: &Address) -> Result<(String, usize), &'static str> {
+pub(crate) fn hunk_at(
+    hub: &Hub,
+    window: WindowId,
+    at: &Address,
+) -> Result<(String, usize), &'static str> {
     const NONE: &str = "Nothing here changed";
     let part = at.part_text().and_then(|part| part.strip_prefix('L'));
     let first = part.and_then(|part| part.split(['-', ':']).next());
     let line: u32 = first.and_then(|n| n.parse().ok()).ok_or(NONE)?;
     let files = files(hub.model.tables.get(FEED));
     let file = files.iter().find(|file| file.path == at.id()).ok_or(NONE)?;
-    let hunks = file.diff.iter().flat_map(|diff| &diff.hunks);
-    let holds = |hunk: &rune_kit::diff::Hunk| {
-        let mut lines = hunk.lines.iter();
-        lines.any(|l| l.kind != rune_kit::diff::LineKind::Context && l.new.or(l.old) == Some(line))
+    let hunks = file.diff.as_ref().map_or(&[][..], |diff| &diff.hunks);
+    let slug = PaneKind::Changes.slug();
+    // Incident: a removed line's old number took the press on the new line of that number, and the
+    // wrong change was put back. The pressed row names its hunk; an open file has no such row.
+    let row = yd_ui::menu::context::pressed(hub, window);
+    let row = row.filter(|key| key.strip_prefix(slug).is_some_and(|k| k.starts_with('-')));
+    let row = row.and_then(row_at).filter(|row| row.path == at.id());
+    let hunk = match row {
+        Some(row) if row.past => return Err("It is of an earlier version"),
+        Some(Pressed {
+            line: Some((n, hunk, l)),
+            ..
+        }) if n == line => {
+            let found = hunks.get(hunk).and_then(|hunk| hunk.lines.get(l));
+            let changed = found.is_some_and(|l| {
+                l.kind != LineKind::Context && lines::number(l.kind, l.old, l.new) == Some(n)
+            });
+            changed.then_some(hunk)
+        }
+        _ => hunks.iter().position(|hunk| {
+            let mut lines = hunk.lines.iter();
+            lines.any(|l| l.kind == LineKind::Added && l.new == Some(line))
+        }),
     };
-    let hunk = hunks.into_iter().position(holds).ok_or(NONE)?;
+    let hunk = hunk.ok_or(NONE)?;
     match file.status.as_str() {
         "A" => Err("A new file has no earlier version"),
         _ => Ok((file.path.clone(), hunk)),

@@ -84,10 +84,11 @@ pub const SERVED: [(PaneKind, FeedId); 9] = [
 pub use yd_core::feed::SHARED;
 
 /// The feeds read only while a pane of theirs is on screen, each with that pane's kind.
-pub const WATCHED: [(FeedId, PaneKind); 3] = [
+pub const WATCHED: [(FeedId, PaneKind); 4] = [
     (LOGS, PaneKind::Logs),
     (CONTAINERS, PaneKind::Containers),
     (DAEMONS, PaneKind::Daemons),
+    (DEBUGGER, PaneKind::Debugger),
 ];
 
 /// The host the far sources call, and the session whose folder they read.

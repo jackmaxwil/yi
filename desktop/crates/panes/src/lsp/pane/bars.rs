@@ -80,10 +80,10 @@ impl fmt::Display for Summary {
 }
 
 /// The requests the busiest server has answered this turn, read from its state line.
-pub(super) fn requests(servers: &Table) -> Option<u64> {
+pub(super) fn requests(servers: &Table) -> Option<usize> {
     let answered = |words: &str| {
         let (_, after) = words.split_once("answered ")?;
-        after.split_whitespace().next()?.parse::<u64>().ok()
+        after.split_whitespace().next()?.parse::<usize>().ok()
     };
     rows(servers)
         .filter_map(|row| answered(row.words("status")?))

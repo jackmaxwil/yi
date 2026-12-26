@@ -163,6 +163,33 @@ fn the_menu_reads_in_the_records_order_with_the_kinds_items_in_the_middle() -> C
     Ok(())
 }
 
+/// Dies with "Is it safe?" asked of what cannot be unsafe, a trace step or a theme, or no longer
+/// asked of a line, a file, a call or an ask.
+#[test]
+fn is_it_safe_is_asked_only_of_a_file_a_change_or_a_command() -> Check {
+    let mut asked = Vec::new();
+    for kind in Kind::ALL {
+        let mut window = window();
+        let address = Address::new(*kind, "größe")?;
+        let label = "größe".to_owned();
+        let (excerpt, image) = (None, None);
+        let thing = Thing {
+            label,
+            address,
+            excerpt,
+            image,
+        };
+        open_on(&mut window, [100.0, 100.0], thing)?;
+        let shown = window.elements();
+        let chip = |id: &str| found(&shown, &format!("{KEY}.ask.{id}")).is_some();
+        assert!(chip("thing.explain") && chip("thing.why-here"), "{kind:?}");
+        asked.extend(chip("thing.is-it-safe").then_some(*kind));
+    }
+    use Kind::{Approval, Command, File, Lines, Step};
+    assert_eq!(asked, [Lines, File, Step, Command, Approval]);
+    Ok(())
+}
+
 /// Frame 14's strings less the address (plan default 15 writes `yi://<kind>/<id>`), the rows
 /// and the hint intended.json drops, and "turn 2", which needs the scene's thread.
 #[test]
