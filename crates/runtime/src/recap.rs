@@ -4,6 +4,7 @@ use yi_types::model::{Effort, LlmContext, Reuse, Ttl};
 use yi_types::recap::RecapRecord;
 
 use crate::AgentSession;
+use crate::suggest::last_answer;
 
 const ASK: &str = "Write a brief catch-up for a person returning to this coding session.
 
@@ -143,11 +144,7 @@ fn talk(exchanges: &[Exchange<'_>]) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0usize;
     for exchange in exchanges.iter().rev().take(EXCHANGES) {
-        let answered = (exchange.span.iter().rev())
-            .filter(|message| matches!(message, AgentMessage::Assistant { .. }))
-            .map(|message| message.plain_text())
-            .find(|text| !text.trim().is_empty())
-            .unwrap_or_default();
+        let answered = last_answer(exchange.span.iter().copied()).unwrap_or_default();
         let sides = [
             ("User", exchange.asked.as_str(), ASKED_CAP),
             ("Agent", answered.as_str(), ANSWER_CAP),
