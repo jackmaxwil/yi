@@ -202,7 +202,7 @@ impl Build {
         self.cost += cost;
         self.spent = self.spent.saturating_add(read).saturating_add(wrote);
         let mut facts = vec![
-            format!("model: {model}"),
+            format!("model: {}", clean(model)),
             format!("read: {} tokens", short(read)),
             format!("wrote: {} tokens", short(wrote)),
         ];
@@ -226,7 +226,7 @@ impl Build {
             else {
                 continue;
             };
-            let mut facts = vec![format!("tool: {name}")];
+            let mut facts = vec![format!("tool: {}", clean(name))];
             let mut title = name.clone();
             if let Some((what, said)) = target(arguments) {
                 facts.push(format!("{what}: {}", clean(said)));
@@ -253,7 +253,7 @@ impl Build {
             });
         }
         if !calls.is_empty() {
-            facts.push(format!("decided: {}", calls.join(", ")));
+            facts.push(format!("decided: {}", clean(&calls.join(", "))));
         }
         self.steps.push(Step {
             id: format!("model/{id}"),

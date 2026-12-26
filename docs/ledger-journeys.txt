@@ -339,6 +339,11 @@ console approvals, dead link and palette paste | `drive::the_banner_that_says_no
 console approvals, dead link and palette paste | `drive::a_paste_into_the_palette_lands_in_its_query` (T2)
 console review comments | `drive::gaps::a_comment_on_a_changed_line_goes_out_with_the_next_prompt`
 console review comments | `drive::gaps::a_comments_mark_deleted_from_the_draft_leaves_the_review`
+console review comments | `drive::gaps::a_comment_keeps_the_line_it_was_opened_on_through_edits`
+console review comments | `drive::gaps::a_comment_whose_line_an_edit_took_is_still_typed_seen_and_sent_whole`
+console review comments | `drive::gaps::an_open_comments_words_stay_until_its_own_keys_end_it`
+console review comments | `drive::gaps::a_comment_typed_between_takes_the_first_press_of_land_back`
+console review comments | `drive::gaps::two_chats_hold_their_own_comments_across_a_switch`
 console new chat elsewhere | `console_drive::a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists`
 console new chat elsewhere | `drive::gaps::a_chat_starts_in_a_folder_picked_in_the_palette`
 console attached chats | `drive::gaps::a_chat_attached_to_a_prompt_goes_out_as_its_address`

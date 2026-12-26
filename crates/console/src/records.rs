@@ -109,16 +109,21 @@ impl Row {
     }
 }
 
-/// `text` as one drawable line: controls dropped, a tab or a line's end a space, and past the cap the count cut.
 fn clean(text: &str) -> String {
+    kept(text, "the chat has the rest")
+}
+
+/// `text` as one drawable line: what does not show dropped, a tab or a line's end a space, and past
+/// the cap the count cut and where the `rest` is.
+fn kept(text: &str, rest: &str) -> String {
     let mut kept = (text.chars())
         .map(|c| if matches!(c, '\t' | '\n') { ' ' } else { c })
-        .filter(|c| !c.is_control());
+        .filter(|c| !c.is_control() && !yi_types::encoding::invisible(*c));
     let mut head: String = kept.by_ref().take(LINE_CHARS).collect();
     let more = kept.count();
     if more > 0 {
         head.push_str(&format!(
-            " […] {LINE_CHARS} of {} characters (LINE_CHARS {LINE_CHARS})",
+            " […] {LINE_CHARS} of {} characters (LINE_CHARS {LINE_CHARS}); {rest}",
             more.saturating_add(LINE_CHARS)
         ));
     }

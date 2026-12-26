@@ -28,9 +28,10 @@ pub fn detect_flavor(term_program: Option<&str>, kitty_id: Option<&str>) -> OscF
     }
 }
 
-/// Control bytes never reach the escape payload.
+/// Controls and characters that hide or turn round other text never reach the escape payload.
 fn sanitize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(200).collect()
+    let shown = |c: &char| !c.is_control() && !yi_types::encoding::invisible(*c);
+    text.chars().filter(shown).take(200).collect()
 }
 
 /// The escape string for one notification, or None when the terminal has no
@@ -131,7 +132,11 @@ mod tests {
 
     #[test]
     fn escapes_are_sanitized() {
-        let escaped = escape(OscFlavor::Osc9, "ti\u{7}tle", "bo\u{1b}dy");
+        let escaped = escape(
+            OscFlavor::Osc9,
+            "ti\u{7}t\u{202e}le",
+            "b\u{200b}o\u{1b}d\u{2066}y",
+        );
         assert_eq!(escaped.as_deref(), Some("\u{1b}]9;title: body\u{7}"));
         assert!(escape(OscFlavor::None, "t", "b").is_none());
     }

@@ -10,7 +10,7 @@ use crate::model::{NbCell, SessionId};
 
 /// An edit's patch names its file absolutely, while git and a model's read may name it from
 /// the repository root: one file either way.
-fn same_file(one: &str, other: &str) -> bool {
+pub(crate) fn same_file(one: &str, other: &str) -> bool {
     let (one, other) = (std::path::Path::new(one), std::path::Path::new(other));
     one.ends_with(other) || other.ends_with(one)
 }
@@ -378,9 +378,10 @@ pub fn review_parts(
     let comments = diff.map(|diff| &diff.comments);
     let keys = comment::Comments::keys(comments);
     head.push(Line::styled(keys, theme.dim_style()));
-    let (mut lines, mut cursor) = (Vec::new(), None);
+    let mut lines = Vec::new();
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();
+    let mut cursor = comment::strays(comments, &patches, width, theme, &mut body);
     if patches.is_empty() {
         let others: Vec<String> = [ReviewScope::Branch, ReviewScope::Turn, ReviewScope::Session]
             .iter()

@@ -100,6 +100,311 @@ fn a_comments_mark_deleted_from_the_draft_leaves_the_review() -> TestResult {
     Ok(())
 }
 
+/// Drives the console wide enough for a chat and its review; the frames it drew.
+fn wide(name: &str, steps: Vec<Step>, script: &str) -> Result<Scratch, Box<dyn Error>> {
+    let dir = Scratch::new(&format!("yi-console-frames-{name}"))?;
+    let frames = Some(dir.to_path_buf());
+    let size = (180, 40);
+    run_opts(
+        name,
+        Some(steps),
+        script,
+        false,
+        SidebarMode::Full,
+        frames,
+        size,
+    )?;
+    Ok(dir)
+}
+
+fn snapped(dir: &Scratch, name: &str) -> std::io::Result<String> {
+    std::fs::read_to_string(dir.join(format!("snap-{name}.txt")))
+}
+
+/// The frames of another edit to lib.rs, the `nth` after the first, that leaves `patch`.
+fn edited(nth: u64, patch: &str) -> Vec<Value> {
+    let mut frames = edit_push();
+    for frame in &mut frames {
+        let update = &mut frame["params"]["update"];
+        if let Some(seq) = update["seq"].as_u64() {
+            update["seq"] = json!(seq + 100 * nth);
+        }
+        let head = "--- a//tmp/demo-root/src/lib.rs\n+++ b//tmp/demo-root/src/lib.rs\n";
+        for at in ["/event/toolCallId", "/toolCallId"] {
+            if let Some(call) = update.pointer_mut(at) {
+                *call = json!(format!("again{nth}"));
+            }
+        }
+        for at in ["/event/result/details/patch", "/rawOutput/patch"] {
+            if let Some(was) = update.pointer_mut(at) {
+                *was = json!(format!("{head}{patch}"));
+            }
+        }
+    }
+    frames
+}
+
+fn moves_it(frame: &Value) -> Vec<Value> {
+    let mut frames = prompt_stream(frame);
+    frames.extend(edited(
+        1,
+        "@@ -1,2 +1,3 @@\n+first now\n old\n brand new line\n",
+    ));
+    frames
+}
+
+fn cuts_it(frame: &Value) -> Vec<Value> {
+    let mut frames = vec![ok(frame, json!({}))];
+    if frame["method"] == "session/prompt" {
+        frames = prompt_stream(frame);
+    }
+    frames.extend(edited(
+        2,
+        "@@ -1,2 +1,2 @@\n old\n-brand new line\n+another line\n",
+    ));
+    frames
+}
+
+/// Dies with a comment sent about, or drawn under, whatever line an edit gave its number to.
+#[test]
+fn a_comment_keeps_the_line_it_was_opened_on_through_edits() -> TestResult {
+    let dir = wide(
+        "review-comment-moved",
+        reviewed(vec![
+            Step::Expect("session/prompt", moves_it),
+            Step::Expect("_yi/tracked", tracked_yes),
+            Step::Expect("_yi/why", cuts_it),
+            Step::Expect("_yi/tracked", tracked_yes),
+            Step::Expect("session/prompt", prompt_stream),
+        ]),
+        &format!(
+            "{IN_REVIEW}key enter\n\
+             key enter\n\
+             type why\n\
+             wait-frame 3000 › why▌\n\
+             key alt-left\n\
+             type go\n\
+             key enter\n\
+             wait-frame 5000 +  1 │ first now\n\
+             key alt-right\n\
+             paste  naïve\rand\u{202e} new\n\
+             wait-frame 3000 › why naïve and new▌\n\
+             snap open\n\
+             key enter\n\
+             wait-frame 3000 [lib.rs:3 #1]\n\
+             snap placed\n\
+             key w\n\
+             wait-frame 3000 another line\n\
+             wait-frame 3000 You · lib.rs:3, not here now · why naïve and new\n\
+             key alt-left\n\
+             type please\n\
+             key enter\n\
+             wait-frame 5000 src/lib.rs#L3\n\
+             snap sent\n\
+             quit\n"
+        ),
+    )?;
+    let sent = snapped(&dir, "sent")?;
+    let after = sent.split("as the review shows it:").nth(1);
+    let after: String = after.unwrap_or_default().chars().take(400).collect();
+    assert!(after.contains("brand new line"), "{sent}");
+    for (snap, row) in [
+        ("open", "› why naïve and new▌"),
+        ("placed", "You · why naïve and new"),
+    ] {
+        let drawn = snapped(&dir, snap)?;
+        let rows: Vec<&str> = drawn.lines().collect();
+        let at = rows.iter().position(|line| line.contains(row)).ok_or(row)?;
+        let above = at.checked_sub(1).and_then(|at| rows.get(at));
+        assert!(
+            above.is_some_and(|line| line.contains("3 │ brand new line")),
+            "{drawn}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the box gone, and typing into it unseen, once an edit takes its line away; and with an
+/// empty line sent as the one the comment is about.
+#[test]
+fn a_comment_whose_line_an_edit_took_is_still_typed_seen_and_sent_whole() -> TestResult {
+    let dir = wide(
+        "review-comment-lost",
+        reviewed(vec![
+            Step::Expect("session/prompt", cuts_it),
+            Step::Expect("_yi/tracked", tracked_yes),
+            Step::Expect("session/prompt", prompt_stream),
+        ]),
+        &format!(
+            "{IN_REVIEW}key enter\n\
+             key enter\n\
+             type why\n\
+             key alt-left\n\
+             type go\n\
+             key enter\n\
+             wait-frame 5000 › lib.rs:2, not here now · why▌\n\
+             key alt-right\n\
+             type  not\n\
+             wait-frame 3000 · why not▌\n\
+             key enter\n\
+             wait-frame 3000 [lib.rs:2 #1]\n\
+             key alt-left\n\
+             key enter\n\
+             wait-frame 5000 src/lib.rs#L2\n\
+             quit\n"
+        ),
+    )?;
+    let sent = last_frame(&dir)?;
+    let after = sent.split("as the review shows it:").nth(1);
+    let after: String = after.unwrap_or_default().chars().take(400).collect();
+    assert!(after.contains("brand new line"), "{sent}");
+    Ok(())
+}
+
+/// Dies with typed words dropped by a press on another line or moved by the palette, and with a
+/// comment past the cap taken and cut: at the cap it goes in, one byte over it stays in its box.
+#[test]
+fn an_open_comments_words_stay_until_its_own_keys_end_it() -> TestResult {
+    let own = "/tmp/demo-root/src/lib.rs#L2\nMy review comment on lib.rs line 2: \"\"\n\
+        The line it is about, as the review shows it:\n";
+    let over = "x".repeat(8 * 1024 - own.len() - "kept".len() + 1);
+    wide(
+        "review-comment-held",
+        reviewed(Vec::new()),
+        &format!(
+            "{IN_REVIEW}key enter\n\
+             key enter\n\
+             type kept\n\
+             mouse down 104 8\n\
+             mouse up 104 8\n\
+             wait-frame 3000 a comment is open: ↵ adds it, esc drops it\n\
+             wait-frame 3000 › kept▌\n\
+             wait-frame 3000 ▸ +  2 │ brand new line\n\
+             key alt-left\n\
+             key alt-/\n\
+             type comment on a\n\
+             wait-frame 3000 comment on a changed line\n\
+             key enter\n\
+             wait-frame 3000 › kept▌\n\
+             paste {over}\n\
+             key enter\n\
+             wait-frame 3000 this comment is 8193 bytes with its place, over the cap of 8192 (MAX_THING)\n\
+             wait-frame 3000 ![lib.rs:2 #1]\n\
+             key backspace\n\
+             key enter\n\
+             wait-frame 3000 [lib.rs:2 #1]\n\
+             quit\n"
+        ),
+    )
+    .map(|_| ())
+}
+
+/// Incident: `l`, a comment typed and sent, and `l` landed the branch, though the screen had said any
+/// other key takes the first one back.
+#[test]
+fn a_comment_typed_between_takes_the_first_press_of_land_back() -> TestResult {
+    let dir = wide(
+        "review-land-comment",
+        reviewed(Vec::new()),
+        &format!(
+            "{IN_REVIEW}key l\n\
+             wait-frame 3000 l again to /land s-alpha\n\
+             key enter\n\
+             wait-frame 3000 !l again to /land\n\
+             key enter\n\
+             type late\n\
+             key enter\n\
+             wait-frame 3000 You · late\n\
+             key l\n\
+             wait-frame 3000 l again to /land s-alpha\n\
+             quit\n"
+        ),
+    )?;
+    let last = last_frame(&dir)?;
+    assert!(!last.contains("landing: the gate"), "{last}");
+    Ok(())
+}
+
+fn resume_beta(frame: &Value) -> Vec<Value> {
+    let said = entry("b1", None, 1, &assistant("beta transcript"));
+    let mut frames = vec![
+        replay("s-beta", &[said], 0, None),
+        session_result(frame, "s-beta", None, json!({"replayedTo": 1})),
+    ];
+    let mut edits = edit_push();
+    for frame in &mut edits {
+        frame["params"]["sessionId"] = json!("s-beta");
+    }
+    frames.extend(edits);
+    frames
+}
+
+fn resume_alpha_again(frame: &Value) -> Vec<Value> {
+    vec![session_result(
+        frame,
+        "s-alpha",
+        None,
+        json!({"replayedTo": 2}),
+    )]
+}
+
+/// Dies with one chat's comment drawn on, or sent with, the other's, or lost while the other shows.
+#[test]
+fn two_chats_hold_their_own_comments_across_a_switch() -> TestResult {
+    let dir = wide(
+        "review-two-chats",
+        reviewed(vec![
+            Step::Expect("session/resume", resume_beta),
+            Step::Expect("session/resume", resume_alpha_again),
+            Step::Expect("session/prompt", prompt_stream),
+        ]),
+        &format!(
+            "{IN_REVIEW}key enter\n\
+             key enter\n\
+             type for älpha\n\
+             key enter\n\
+             wait-frame 3000 [lib.rs:2 #1]\n\
+             key alt-left\n\
+             key alt-/\n\
+             type beta\n\
+             key enter\n\
+             wait-frame 5000 beta transcript\n\
+             wait-frame 3000 ![lib.rs:2 #1]\n\
+             key alt-right\n\
+             key enter\n\
+             type late\n\
+             key enter\n\
+             wait-frame 3000 in the draft of s-alpha, not of the chat shown\n\
+             wait-frame 3000 2 comments in the draft\n\
+             key alt-left\n\
+             key alt-/\n\
+             type comment on a\n\
+             key enter\n\
+             wait-frame 3000 1 file +1 −0 ── ✕ ┬─ Review · session\n\
+             key enter\n\
+             type for bëta\n\
+             key enter\n\
+             wait-frame 3000 [lib.rs:2 #1]\n\
+             snap beta\n\
+             key alt-left\n\
+             key alt-/\n\
+             type alpha\n\
+             key enter\n\
+             wait-frame 5000 [lib.rs:2 #1] [lib.rs:2 #2]\n\
+             key enter\n\
+             wait-frame 5000 streamed answer\n\
+             snap alpha\n\
+             quit\n"
+        ),
+    )?;
+    let alpha = snapped(&dir, "alpha")?;
+    for (words, times) in [("for älpha", 1), ("late", 1), ("for bëta", 0)] {
+        let sent = format!("line 2: \"{words}\"");
+        assert_eq!(alpha.matches(&sent).count(), times, "{words}\n{alpha}");
+    }
+    Ok(())
+}
+
 fn folders(frame: &Value) -> Vec<Value> {
     let result = match frame.pointer("/params/path").and_then(Value::as_str) {
         None => json!({"path": "/Users/me", "folders": ["code", "Bücher"], "more": 7}),
@@ -432,7 +737,7 @@ fn asks(frame: &Value) -> Vec<Value> {
         content.push(Content::ToolCall {
             id: "q1".to_owned(),
             name: "ask_user".to_owned(),
-            arguments: json!({"question": "Neap or spring?"})
+            arguments: json!({"question": "\nNeap or spring?\n1. neap\n2. spring"})
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
@@ -462,7 +767,7 @@ fn child_asks() -> Vec<Value> {
         "s-alpha",
         json!({"sessionUpdate": "_yi/subagent_update", "id": "c1", "name": "scout",
             "status": "running", "activity": "executing", "toolUseCount": 2, "tokenCount": 100,
-            "flag": {"state": "needs_you", "note": "asks r1: which port?"}}),
+            "flag": {"state": "needs_you", "note": "asks r1: which port?\n80 or 443"}}),
     )]
 }
 
@@ -514,29 +819,32 @@ fn a_console_in_the_background_says_what_its_open_chat_waits_for() -> TestResult
     Ok(())
 }
 
-/// Dies with an ending the user is told of while they look at the console, or not told of while
-/// they are in another program; the terminal's notice is the one thing that reaches them there.
+/// Dies with an ending the user is told of while they look at the console, a terminal that never
+/// says they came back included, or not told of while they are in another program; the terminal's notice is the one thing that reaches them there.
 #[test]
 fn a_console_in_the_background_says_what_ended_and_one_in_front_does_not() -> TestResult {
     let dir = Scratch::new("yi-console-frames-notices")?;
-    let sent = |text: &str| {
+    // A key says the user is here, so each prompt is left after it is sent.
+    let sent = |text: &str, then: &str| {
         format!(
-            "type {text}\nkey enter\nwait-frame 5000 reply to {text}\nwait-idle 5000\n\
-             tick 1100\n"
+            "type {text}\nkey enter\n{then}wait-frame 5000 reply to {text}\nwait-idle 5000\n\
+             tick 1200\n"
         )
     };
+    let away = "window away\n";
     let script = format!(
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         {}window away\n{}{}{}{}window front\n{}window away\ntick 1100\nquit\n",
-        sent("a"),
-        sent("bb"),
-        sent("ccc"),
-        sent("dddd"),
-        sent("eeeee"),
-        sent("ffffff"),
+         {}{}{}{}{}{}{}window away\ntick 1200\nquit\n",
+        sent("a", ""),
+        sent("bb", away),
+        sent("ccc", away),
+        sent("dddd", away),
+        sent("eeeee", away),
+        sent("ffffff", ""),
+        sent("ggggggg", "window away\nwindow front\n"),
     );
     let mut steps = in_alpha();
-    for reply in [finishes, finishes, fails, asks, stops, finishes] {
+    for reply in [finishes, finishes, fails, asks, stops, finishes, finishes] {
         steps.push(Step::Expect("session/prompt", reply));
     }
     run_opts(

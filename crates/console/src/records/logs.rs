@@ -4,7 +4,7 @@ use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Content};
 
 use super::trace::target;
-use super::{Row, Tone, clean};
+use super::{Row, Tone, clean, kept};
 
 /// Tool calls listed, newest last; older ones are not lines of this list.
 const CALLS: usize = 40;
@@ -131,6 +131,7 @@ impl Call<'_> {
 }
 
 fn printed_rows(printed: &str, name: &str) -> Vec<String> {
+    let name = clean(name);
     let lines = || printed.lines().filter(|line| !line.trim().is_empty());
     let total = lines().count();
     let mut more: Vec<String> = lines().take(PRINTED).map(clean).collect();
@@ -144,7 +145,7 @@ fn printed_rows(printed: &str, name: &str) -> Vec<String> {
 
 /// One line of the log as the host served it; its first line and any cut row name themselves.
 fn worker((at, raw): (usize, &str)) -> Option<Row> {
-    let text = clean(raw);
+    let text = kept(raw, "~/.yi/daemon.worker.log on the host has the rest");
     if text.trim().is_empty() {
         return None;
     }
@@ -241,10 +242,61 @@ mod tests {
         let long = "é".repeat(2_001);
         assert_eq!(clean(&"é".repeat(2_000)).chars().count(), 2_000);
         assert!(
-            clean(&long).ends_with("é […] 2000 of 2001 characters (LINE_CHARS 2000)"),
+            clean(&long).ends_with(
+                "é […] 2000 of 2001 characters (LINE_CHARS 2000); the chat has the rest"
+            ),
             "{}",
             clean(&long)
         );
+        let rows = rows(&[], Some(&Ok(format!("head\n{long}"))));
+        let line = rows.last().map(|row| row.text.as_str()).unwrap_or_default();
+        assert!(
+            line.ends_with("; ~/.yi/daemon.worker.log on the host has the rest"),
+            "{line}"
+        );
         assert_eq!(clean("\u{1b}[31mred\tink"), "[31mred ink");
+    }
+
+    /// Dies with a tool or a model named to turn the rest of its row round, or to hide in it.
+    #[test]
+    fn no_row_carries_a_character_that_hides_or_turns_text() -> Check {
+        let mut entries = Vec::new();
+        for entry in ran(1, "ou\u{2066}t\n")? {
+            let text = serde_json::to_string(&entry)?;
+            let text = text
+                .replace("bash", "ba\u{202e}sh")
+                .replace("\"m\"", "\"m\u{200b}o\"");
+            entries.push(serde_json::from_str::<Entry>(&text)?);
+        }
+        let asked = json!({"type": "message", "id": "u", "parentId": null, "seq": 0, "timestamp": 0,
+            "message": {"role": "user", "content": "go", "attribution": "user", "timestamp": 0}});
+        entries.insert(0, serde_json::from_value(asked)?);
+        let entries: Vec<&Entry> = entries.iter().collect();
+        let rows = [
+            rows(&entries, Some(&Ok("head\nlo\u{202e}g".to_owned()))),
+            super::super::trace(&entries, None, 0),
+        ];
+        let drawn = format!(
+            "{:?}",
+            rows.map(|rows| rows
+                .into_iter()
+                .flat_map(
+                    |row| [vec![row.text], row.more, row.words.into_iter().collect()].concat()
+                )
+                .collect::<Vec<_>>()
+                .join("\n"))
+        );
+        for name in [
+            "tool: bash",
+            "model: mo",
+            "decided: bash",
+            "bash run 0",
+            "out",
+            "log",
+        ] {
+            assert!(drawn.contains(name), "{name}\n{drawn}");
+        }
+        assert!(!drawn.contains("\\u{"), "{drawn}");
+        Ok(())
     }
 }

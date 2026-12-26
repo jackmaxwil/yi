@@ -59,6 +59,7 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        let armed = self.diff_mut(&session).land_armed.take();
         if self.comment_key(&session, key) {
             return;
         }
@@ -72,7 +73,6 @@ impl App {
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
-        let armed = diff.land_armed.take();
         // Invariant: the list the selection indexes can shrink under it (a scope switch, a
         // refresh), so every use clamps, as the view that draws the `▸` does.
         let files = crate::render::review_files(diff, scope);

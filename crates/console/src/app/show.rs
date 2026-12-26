@@ -92,12 +92,27 @@ fn file_url(path: &Path) -> String {
 impl App {
     /// A key or the mouse came in: the user is at the console. A resize is the terminal's.
     pub(super) fn touched(&mut self, event: &ratatui::crossterm::event::Event) {
-        use ratatui::crossterm::event::Event;
+        use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, MouseEventKind};
         if !matches!(
             event,
             Event::Resize(..) | Event::FocusLost | Event::FocusGained
         ) {
             self.last_input = Some(self.clock.now());
+        }
+        let press = matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release);
+        if press {
+            self.news.back();
+        }
+        // Invariant: only a second `l` lands, so whatever else is pressed or pasted, anywhere, takes
+        // the first one back.
+        let again = matches!(event, Event::Key(key)
+            if key.code == KeyCode::Char('l') && key.modifiers.is_empty());
+        let click =
+            matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
+        if (press && !again) || click || matches!(event, Event::Paste(_)) {
+            for diff in self.state.diffs.values_mut() {
+                diff.land_armed = None;
+            }
         }
     }
 

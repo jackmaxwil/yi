@@ -1497,10 +1497,11 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
 - A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s: an approval in a chat
   that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
   and while its window is not in front it also says an approval in the focused chat, a question (the
-  chat's own or a child's), a failed turn and a finished one, each with its first line of words. A
-  finish is said for the turns the chime plays for, once the work rests, and `console.sound: false`
-  silences both. None of these is written into a chat, and a terminal that reports no focus gets
-  only the first. A turn this console
+  chat's own or a child's), a failed turn and a finished one, each with its first line of
+  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second, and a key
+  or the window's return drops those still to come. A finish is said for the turns the chime plays
+  for, once the work rests, and `console.sound: false` silences both. None of these is written into
+  a chat, and a terminal that reports no focus gets only the first. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
   unless `console.sound` is false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
@@ -1515,11 +1516,14 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
 - ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
-  (in place, claiming no lane), a known project, or any folder of the daemon's machine, listed by
-  `_yi/folders`. A console joined to another host lists no checkouts and says so.
+  (as it stands, claiming no lane; the project folder itself is named, a chat's own `yi/` lane is
+  left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
+  A console joined to another host lists no checkouts and says so.
 - ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
   as one mark; the prompt carries its title and its `history://` address, never its words. A draft
-  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt.
+  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt; a review
+  comment over that is refused in its box. A mark is whole or gone: an insert inside one goes after
+  it, and a delete that touches one takes all of it, the paste's and the picture's too.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while
@@ -1533,7 +1537,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   landing, and `l` runs `/land` under the session's title. ↑/↓ selects a file and `w` asks the
   worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. ↵, or a press on
   a line's number, comments on a line: the comment is drawn under it and waits in the chat's draft
-  as one mark, which the next prompt replaces with the place, the words and the line. A resumed
+  as one mark, which the next prompt replaces with the place, the words and the line. The comment
+  keeps the line's text from when it was opened: after an edit it is drawn under the nearest line
+  within 50 with that text, else above the file's lines with its old number. A resumed
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.

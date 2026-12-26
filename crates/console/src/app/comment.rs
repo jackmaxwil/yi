@@ -4,12 +4,13 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::{Theme, leaf_name};
+use yi_tui::composer::attach::MAX_THING;
 use yi_tui::diffview::{self, DiffBudget};
 
 use crate::client::Outbound;
 use crate::layout::PaneId;
-use crate::model::{PaneContent, ReviewScope, SessionDiff, SessionId};
-use crate::panes::ReviewPick;
+use crate::model::{PaneContent, ReviewScope, SessionDiff, SessionId, SessionRow};
+use crate::panes::{ReviewPick, same_file};
 
 use super::App;
 use super::diffs::SideKind;
@@ -23,6 +24,8 @@ pub struct Spot {
 
 pub struct Placed {
     pub spot: Spot,
+    /// What the line said: an edit moves its number, and may give it to another line.
+    text: String,
     pub words: String,
     /// Its mark in the chat's draft: once the draft no longer holds it, the comment is gone.
     mark: String,
@@ -34,6 +37,8 @@ pub struct Comments {
     pub at: Option<Spot>,
     /// The comment being typed under that line.
     pub draft: Option<String>,
+    /// What that line said when the comment was opened.
+    about: String,
     pub placed: Vec<Placed>,
 }
 
@@ -63,33 +68,32 @@ fn said(spot: &Spot, text: &str, words: &str) -> String {
 }
 
 impl Comments {
-    /// The rows under `spot`: its comments, then the one being typed.
-    fn under(&self, spot: &Spot, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    /// Each comment, the one being typed last: where it is, the text its line had, and its row.
+    fn rows(&self, theme: &Theme) -> Vec<(&Spot, &str, Line<'static>)> {
         let you = Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD);
-        let lead = |mark: &'static str| Span::styled(format!("      {mark} "), you);
-        let mut rows = Vec::new();
-        for comment in self.placed.iter().filter(|placed| placed.spot == *spot) {
-            let words = Span::styled(comment.words.clone(), Style::default().fg(theme.text));
-            rows.push(Line::from(vec![lead("You ·"), words]));
-        }
-        if let Some(draft) = self
-            .draft
+        let plain = Style::default().fg(theme.text);
+        let row = |mark: &str, words| {
+            Line::from(vec![Span::styled(format!("      {mark} "), you), words])
+        };
+        let placed = self.placed.iter().map(|placed| {
+            let words = Span::styled(placed.words.clone(), plain);
+            (&placed.spot, placed.text.as_str(), row("You ·", words))
+        });
+        let open = self
+            .at
             .as_ref()
-            .filter(|_| self.at.as_ref() == Some(spot))
-        {
-            let words = if draft.is_empty() {
+            .zip(self.draft.as_ref())
+            .map(|(at, draft)| {
                 let hint = "▌Comment on this line; ↵ adds it to the next prompt · esc drops it";
-                Span::styled(hint, theme.dim_style())
-            } else {
-                Span::styled(format!("{draft}▌"), Style::default().fg(theme.text))
-            };
-            rows.push(Line::from(vec![lead("›"), words]));
-        }
-        rows.iter()
-            .flat_map(|row| yi_tui::wrap::wrap_line(row, width, "        "))
-            .collect()
+                let words = match draft.as_str() {
+                    "" => Span::styled(hint, theme.dim_style()),
+                    draft => Span::styled(format!("{draft}▌"), plain),
+                };
+                (at, self.about.as_str(), row("›", words))
+            });
+        placed.chain(open).collect()
     }
 
     /// The review's key row, and how many comments the chat's draft holds.
@@ -110,8 +114,50 @@ impl Comments {
     }
 }
 
-/// Draws one file's patch into `body`, its comments under their lines; hands back the row each line
-/// starts at with its number, and the cursor's row.
+/// Lines an edit may have moved a line by for it to be known again by its text.
+const NEAR: u64 = 50;
+
+/// The number a line has now: the nearest one to `was` with the text it had.
+fn now_at(patch: &str, was: u64, text: &str) -> Option<u64> {
+    let lines = diffview::kept(patch).into_iter();
+    lines
+        .filter(|(at, now, _)| now == text && at.abs_diff(was) <= NEAR)
+        .map(|(at, ..)| at)
+        .min_by_key(|at| at.abs_diff(was))
+}
+
+/// Draws `row` whole; one whose line is not there says which line it was.
+fn boxed(row: &Line<'static>, lost: Option<&Spot>, width: usize) -> Vec<Line<'static>> {
+    let mut row = row.clone();
+    if let Some(Spot { path, line }) = lost {
+        let was = format!("{}:{line}, not here now · ", leaf_name(path));
+        row.spans.insert(1, Span::raw(was));
+    }
+    yi_tui::wrap::wrap_line(&row, width, "        ")
+}
+
+/// Draws the comments on files that are not among `files`; hands back the row of the open one.
+pub(crate) fn strays(
+    comments: Option<&Comments>,
+    files: &[(String, String)],
+    width: usize,
+    theme: &Theme,
+    body: &mut Vec<Line<'static>>,
+) -> Option<usize> {
+    let rows = comments.map(|comments| comments.rows(theme));
+    let shown = |spot: &Spot| files.iter().any(|(path, _)| same_file(path, &spot.path));
+    let mut last = None;
+    for (spot, _, row) in rows.into_iter().flatten().filter(|(spot, ..)| !shown(spot)) {
+        last = Some((body.len(), spot));
+        body.extend(boxed(&row, Some(spot), width));
+    }
+    let comments = comments.filter(|comments| comments.draft.is_some());
+    let (row, spot) = last?;
+    (comments?.at.as_ref() == Some(spot)).then_some(row)
+}
+
+/// Draws one file's patch into `body`, its comments under their lines and those whose line is gone
+/// above them all; hands back the row each line starts at with its number, and the cursor's row.
 pub(crate) fn draw(
     comments: Option<&Comments>,
     (path, patch): (&str, &str),
@@ -120,21 +166,40 @@ pub(crate) fn draw(
     body: &mut Vec<Line<'static>>,
 ) -> (Vec<(usize, u64)>, Option<usize>) {
     let (mut lines, mut cursor) = (Vec::new(), None);
-    for (line, rows) in diffview::numbered(patch, width, theme, DiffBudget::FULL) {
-        let Some((line, comments)) = line.zip(comments) else {
-            body.extend(rows);
+    let rows = comments.map(|comments| comments.rows(theme));
+    let rows: Vec<_> = (rows.into_iter().flatten())
+        .filter(|(spot, ..)| same_file(&spot.path, path))
+        .map(|(spot, text, row)| (now_at(patch, spot.line, text), spot, row))
+        .collect();
+    let at = comments.and_then(|comments| {
+        let at = comments
+            .at
+            .as_ref()
+            .filter(|at| same_file(&at.path, path))?;
+        match comments.draft {
+            Some(_) => Some(rows.last()?.0),
+            None => Some(Some(at.line)),
+        }
+    });
+    for (_, spot, row) in rows.iter().filter(|(now, ..)| now.is_none()) {
+        cursor = (at == Some(None)).then_some(body.len());
+        body.extend(boxed(row, Some(spot), width));
+    }
+    for (line, drawn) in diffview::numbered(patch, width, theme, DiffBudget::FULL) {
+        let Some(line) = line else {
+            body.extend(drawn);
             continue;
         };
-        let path = path.to_owned();
-        let spot = Spot { path, line };
         lines.push((body.len(), line));
-        if comments.at.as_ref() == Some(&spot) {
+        if at == Some(Some(line)) {
             cursor = Some(body.len());
-            body.extend(lit(rows, theme));
+            body.extend(lit(drawn, theme));
         } else {
-            body.extend(rows);
+            body.extend(drawn);
         }
-        body.extend(comments.under(&spot, width, theme));
+        for (_, _, row) in rows.iter().filter(|(now, ..)| *now == Some(line)) {
+            body.extend(boxed(row, None, width));
+        }
     }
     (lines, cursor)
 }
@@ -213,8 +278,32 @@ impl App {
         }
     }
 
+    /// True when the box holds words, which nothing but its own keys may move or drop.
+    fn busy(&mut self, session: &SessionId) -> bool {
+        let draft = self.diff_mut(session).comments.draft.as_ref();
+        let busy = draft.is_some_and(|words| !words.trim().is_empty());
+        if busy {
+            self.note("a comment is open: ↵ adds it, esc drops it");
+            self.follow_comment();
+        }
+        busy
+    }
+
+    /// Opens the box on the line the cursor is on; false when an edit took that line away.
+    fn open_comment(&mut self, session: &SessionId, scope: ReviewScope) -> bool {
+        let diff = self.diff_mut(session);
+        let mut all = spots(diff, scope).into_iter();
+        let text = all.find(|(spot, ..)| Some(spot) == diff.comments.at.as_ref());
+        diff.comments.draft = text.is_some().then(String::new);
+        diff.comments.about = text.map(|(_, text, _)| text).unwrap_or_default();
+        diff.comments.draft.is_some()
+    }
+
     /// Puts the cursor on the selected file's first line the change put there.
     fn start_comment(&mut self, session: &SessionId) {
+        if self.busy(session) {
+            return;
+        }
         let scope = self.scope_here();
         let diff = self.diff_mut(session);
         let files = crate::render::review_files(diff, scope);
@@ -222,6 +311,7 @@ impl App {
         let all = spots(diff, scope);
         let here = || all.iter().filter(|(spot, ..)| Some(&*spot.path) == path);
         let first = here().find(|(.., added)| *added).or_else(|| here().next());
+        diff.comments.draft = None;
         diff.comments.at = first.map(|(spot, ..)| spot.clone());
         if first.is_none() {
             self.note("no line of this file is left to comment on");
@@ -262,13 +352,11 @@ impl App {
                 true
             }
             (Some(_), _) => true,
-            (None, KeyCode::Enter) if comments.at.is_some() => {
-                comments.draft = Some(String::new());
-                true
-            }
             (None, KeyCode::Enter) => {
-                self.start_comment(session);
-                return true;
+                if comments.at.is_none() || !self.open_comment(session, scope) {
+                    self.start_comment(session);
+                }
+                true
             }
             (None, KeyCode::Up | KeyCode::Down) if comments.at.is_some() => {
                 self.step_comment(session, scope, key.code == KeyCode::Down);
@@ -309,18 +397,41 @@ impl App {
         let diff = self.diff_mut(session);
         let words = diff.comments.draft.take().unwrap_or_default();
         let words = words.trim().to_owned();
-        let Some(spot) = diff.comments.at.clone().filter(|_| !words.is_empty()) else {
+        let Some(mut spot) = diff.comments.at.clone().filter(|_| !words.is_empty()) else {
             return;
         };
-        let all = spots(diff, scope).into_iter();
-        let mut text = all.filter(|(at, ..)| *at == spot).map(|(_, text, _)| text);
-        let text = text.next().unwrap_or_default();
-        let label = format!("{}:{}", leaf_name(&spot.path), spot.line);
+        let text = diff.comments.about.clone();
+        let files = crate::render::review_files(diff, scope);
+        let patch = files.iter().find(|(path, _)| same_file(path, &spot.path));
+        if let Some(line) = patch.and_then(|(_, patch)| now_at(patch, spot.line, &text)) {
+            spot.line = line;
+            diff.comments.at = Some(spot.clone());
+        }
+        let own = said(&spot, "", &words).len();
         let sent = said(&spot, &text, &words);
-        match self.attach(session, &label, &sent) {
+        let label = format!("{}:{}", leaf_name(&spot.path), spot.line);
+        let mark = if own > MAX_THING {
+            Err(format!(
+                "this comment is {own} bytes with its place, over the cap of {MAX_THING} (MAX_THING): shorten it, or esc drops it"
+            ))
+        } else {
+            self.attach(session, &label, &sent)
+        };
+        match mark {
             Ok(mark) => {
-                let placed = Placed { spot, words, mark };
+                let placed = Placed {
+                    spot,
+                    text,
+                    words,
+                    mark,
+                };
                 self.diff_mut(session).comments.placed.push(placed);
+                // A review stays on its chat when the pane beside it goes to another one.
+                if self.state.parked.contains_key(session) {
+                    let row = self.state.sessions.get(session);
+                    let name = row.map_or_else(|| session.0.clone(), SessionRow::label);
+                    self.note(&format!("in the draft of {name}, not of the chat shown"));
+                }
             }
             Err(why) => {
                 self.diff_mut(session).comments.draft = Some(words);
@@ -334,8 +445,9 @@ impl App {
             return false;
         };
         if let Some(draft) = &mut self.diff_mut(&session).comments.draft {
-            let line = text.replace(['\n', '\t'], " ");
-            draft.extend(line.chars().filter(|c| !c.is_control()));
+            let line = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+            let shown = |c: &char| !c.is_control() && !yi_types::encoding::invisible(*c);
+            draft.extend(line.chars().filter(shown));
             self.follow_comment();
         }
         true
@@ -347,6 +459,9 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        if self.busy(&session) {
+            return;
+        }
         let scope = self.scope_here();
         let diff = self.diff_mut(&session);
         let Some((path, _)) = crate::render::review_files(diff, scope)
@@ -357,7 +472,7 @@ impl App {
         };
         diff.selected = file;
         diff.comments.at = Some(Spot { path, line });
-        diff.comments.draft = Some(String::new());
+        self.open_comment(&session, scope);
         self.dirty = true;
     }
 
@@ -379,5 +494,26 @@ impl App {
                 self.diff_mut(&session).comments.placed.retain(held);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a comment drawn under another line that happens to read the same, further off than
+    /// an edit moves one, or under the first such line and not the nearest.
+    #[test]
+    fn a_line_is_known_again_by_its_text_near_its_number() {
+        let patch = |first: u64| {
+            let far = first + 90;
+            format!(
+                "--- a/x.rs\n+++ b/x.rs\n@@ -{first},1 +{first},1 @@\n naïve }}\n@@ -{far},1 +{far},1 @@\n naïve }}\n"
+            )
+        };
+        assert_eq!(now_at(&patch(10), 60, "naïve }"), Some(100));
+        assert_eq!(now_at(&patch(10), 10 + NEAR, "naive }"), None);
+        assert_eq!(now_at(&patch(110), 60, "naïve }"), Some(110));
+        assert_eq!(now_at(&patch(111), 60, "naïve }"), None);
     }
 }

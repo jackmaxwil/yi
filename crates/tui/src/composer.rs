@@ -10,7 +10,7 @@ use tui_textarea::{CursorMove, TextArea};
 
 use crate::transcript::show_controls;
 
-mod attach;
+pub mod attach;
 mod layout;
 mod marker;
 
@@ -206,7 +206,10 @@ impl Composer {
         match act {
             crate::assist::Act::Nope => false,
             crate::assist::Act::Shown => true,
-            crate::assist::Act::Insert(text) => self.textarea.insert_str(text),
+            crate::assist::Act::Insert(text) => {
+                self.insert(&text);
+                true
+            }
             crate::assist::Act::Splice { start, end, text } => {
                 self.splice(row, start, end, &text);
                 true
@@ -218,27 +221,30 @@ impl Composer {
         self.textarea.lines().get(row).cloned().unwrap_or_default()
     }
 
-    /// Invariant: the textarea takes a replacement as a delete and an insert; [`Composer::group`]
-    /// makes them one undo step that puts back the typed text and the cursor.
     fn splice(&mut self, row: usize, start: usize, end: usize, text: &str) {
-        let before = self.textarea.cursor();
         let inserted = start.saturating_add(text.chars().count());
-        let after = match before.1 {
+        let after = match self.textarea.cursor().1 {
             col if col >= end => inserted.saturating_add(col.saturating_sub(end)),
             col if col >= start => inserted,
             col => col,
         };
-        let (Ok(at), Ok(col), Ok(back)) = (
-            u16::try_from(row),
-            u16::try_from(start),
-            u16::try_from(after),
-        ) else {
+        self.swap((row, start), end.saturating_sub(start), text);
+        if let (Ok(at), Ok(back)) = (u16::try_from(row), u16::try_from(after)) {
+            self.textarea.move_cursor(CursorMove::Jump(at, back));
+        }
+    }
+
+    /// Invariant: the textarea takes a replacement as a delete and an insert; [`Composer::group`]
+    /// makes them one undo step that puts back the typed text and the cursor.
+    fn swap(&mut self, (row, col): (usize, usize), cut: usize, text: &str) {
+        let before = self.textarea.cursor();
+        let (Ok(row), Ok(col)) = (u16::try_from(row), u16::try_from(col)) else {
             return;
         };
-        self.textarea.move_cursor(CursorMove::Jump(at, col));
-        let steps = usize::from(self.textarea.delete_str(end.saturating_sub(start)))
+        self.textarea.cancel_selection();
+        self.textarea.move_cursor(CursorMove::Jump(row, col));
+        let steps = usize::from(self.textarea.delete_str(cut))
             + usize::from(self.textarea.insert_str(text));
-        self.textarea.move_cursor(CursorMove::Jump(at, back));
         self.group = Some(Group {
             steps,
             undo: true,
@@ -440,9 +446,14 @@ impl Composer {
         let up = match event.code {
             KeyCode::Up => true,
             KeyCode::Down => false,
-            _ => {
+            _ if history_key(&event).is_some() => {
                 edit_key(&mut self.textarea, event);
                 return;
+            }
+            _ => {
+                return self.edit(|textarea| {
+                    edit_key(textarea, event);
+                });
             }
         };
         if event.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
@@ -502,7 +513,7 @@ impl Composer {
     }
 
     pub fn insert_newline(&mut self) {
-        self.textarea.insert_newline();
+        self.edit(TextArea::insert_newline);
     }
 
     pub fn handle_paste(&mut self, raw: &str) {
@@ -518,9 +529,9 @@ impl Composer {
                 format!("[Paste #{id}, {} chars]", text.chars().count())
             };
             self.pastes.insert(id, text);
-            self.textarea.insert_str(&marker);
+            self.insert(&marker);
         } else {
-            self.textarea.insert_str(&text);
+            self.insert(&text);
         }
     }
 
@@ -528,7 +539,7 @@ impl Composer {
         self.recalled = true;
         self.paste_counter += 1;
         let id = self.paste_counter;
-        self.textarea.insert_str(format!("[Image #{id}]"));
+        self.insert(&format!("[Image #{id}]"));
         self.images.insert(id, image);
     }
 
@@ -570,38 +581,11 @@ impl Composer {
         out
     }
 
-    /// Backspace deletes a whole paste marker when the cursor sits at its
-    /// end (the atom rule: a marker never decays into stray text).
     pub fn backspace(&mut self) {
         self.group = None;
-        let (row, col) = self.textarea.cursor();
-        let line = self.textarea.lines().get(row).cloned().unwrap_or_default();
-        let prefix: String = line.chars().take(col).collect();
-        if self.detach(&prefix) {
-            return;
-        }
-        if prefix.ends_with(']')
-            && let Some(start) = ["[Paste #", "[Image #"]
-                .iter()
-                .filter_map(|open| prefix.rfind(open))
-                .max()
-        {
-            let head = prefix.get(..start).unwrap_or_default();
-            let token = prefix.get(start..).unwrap_or_default();
-            if let Some(id) = token
-                .strip_prefix("[Image #")
-                .and_then(|rest| rest.strip_suffix(']'))
-                .and_then(|digits| digits.parse::<u32>().ok())
-            {
-                self.images.remove(&id);
-            }
-            let token_len = prefix.chars().count().saturating_sub(head.chars().count());
-            for _ in 0..token_len {
-                self.textarea.delete_char();
-            }
-            return;
-        }
-        self.textarea.delete_char();
+        self.edit(|textarea| {
+            textarea.delete_char();
+        });
     }
 
     pub(crate) fn foot_at(&self) -> Option<(u16, u16)> {
@@ -609,7 +593,7 @@ impl Composer {
     }
 
     pub(crate) fn has_attachments(&self) -> bool {
-        !self.pastes.is_empty() || !self.images.is_empty() || self.attached() > 0
+        !self.marks().is_empty()
     }
 
     pub fn take_submission(&mut self) -> Option<String> {
@@ -874,9 +858,9 @@ impl crate::app::App {
             .map(|line| format!("> {line}\n"))
             .collect();
         if self.composer.textarea.cursor().1 != 0 {
-            self.composer.textarea.insert_newline();
+            self.composer.insert_newline();
         }
-        self.composer.textarea.insert_str(quoted);
+        self.composer.insert(&quoted);
     }
 
     pub fn ghost_showing(&self) -> bool {

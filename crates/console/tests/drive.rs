@@ -2601,6 +2601,11 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          key x\n\
          wait-frame 3000 !l again to /land\n\
          key l\n\
+         wait-frame 3000 l again to /land\n\
+         mouse down 75 3\n\
+         mouse up 75 3\n\
+         wait-frame 3000 !l again to /land\n\
+         key l\n\
          key l\n\
          wait-frame 3000 landing: the gate's jobs\n\
          quit\n",

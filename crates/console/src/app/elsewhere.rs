@@ -17,6 +17,9 @@ use super::navigator::PaletteEntry;
 /// What the palette's query opens with to pick a place.
 pub(crate) const IN: &str = "in ";
 
+/// The worktrees' heading: a chat started in one works on its files, in no lane of its own.
+const AS_THEY_STAND: &str = "worktrees, as they stand";
+
 /// One place the palette offers, or a row that only tells.
 pub struct Place {
     pub(crate) section: &'static str,
@@ -45,7 +48,12 @@ pub(crate) struct Places {
 struct Tree {
     path: String,
     branch: String,
+    /// The project folder itself, not a checkout linked to it.
+    main: bool,
 }
+
+/// What a chat's own lane is on: another chat holds that checkout, so it is not one to start in.
+const LANE: &str = "yi/";
 
 /// A repository's checkouts, the main one first, read from git's own files: the console never
 /// starts a program.
@@ -68,7 +76,7 @@ fn trees(root: &Path) -> Vec<Tree> {
         let common = read(admin.join("commondir"));
         std::fs::canonicalize(admin.join(common.trim())).unwrap_or(admin)
     };
-    let tree = |dir: &Path, head: &Path| {
+    let tree = |dir: &Path, head: &Path, main: bool| {
         let head = read(head.join("HEAD"));
         let branch = match head.trim().strip_prefix("ref: refs/heads/") {
             Some(branch) => branch.to_owned(),
@@ -78,10 +86,10 @@ fn trees(root: &Path) -> Vec<Tree> {
             ),
         };
         let path = dir.display().to_string();
-        dir.is_dir().then_some(Tree { path, branch })
+        dir.is_dir().then_some(Tree { path, branch, main })
     };
     let main = (shared.file_name().is_some_and(|name| name == ".git"))
-        .then(|| tree(shared.parent()?, &shared));
+        .then(|| tree(shared.parent()?, &shared, true));
     let linked = std::fs::read_dir(shared.join("worktrees"))
         .into_iter()
         .flatten();
@@ -89,8 +97,9 @@ fn trees(root: &Path) -> Vec<Tree> {
         .filter_map(|entry| {
             let admin = entry.ok()?.path();
             let git = admin.join(read(admin.join("gitdir")).trim());
-            tree(git.parent()?, &admin)
+            tree(git.parent()?, &admin, false)
         })
+        .filter(|tree| !tree.branch.starts_with(LANE))
         .collect();
     linked.sort_by(|one, other| one.path.cmp(&other.path));
     main.flatten().into_iter().chain(linked).collect()
@@ -167,11 +176,16 @@ impl App {
     fn known(&self, typed: &str) -> Vec<Place> {
         let needle = typed.to_lowercase();
         let trees = self.places.trees.iter().flatten().map(|tree| Place {
-            section: "worktrees",
+            section: AS_THEY_STAND,
             label: format!(
-                "{}, in {}",
+                "{}, in {}{}",
                 tree.branch,
-                crate::render::short_path(&tree.path)
+                crate::render::short_path(&tree.path),
+                if tree.main {
+                    ", the project folder itself"
+                } else {
+                    ""
+                }
             ),
             go: Go::Start {
                 root: tree.path.clone(),
@@ -190,7 +204,7 @@ impl App {
             .collect();
         if let Some(host) = self.joined() {
             rows.push(Place {
-                section: "worktrees",
+                section: AS_THEY_STAND,
                 label: format!("[the worktrees on {host} are not listed here; choose a folder]"),
                 go: Go::Look(format!("{IN}{typed}")),
             });

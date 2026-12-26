@@ -648,7 +648,12 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
     crate::repo::init_repo(&root)?;
     let tide = dir.join("tide").display().to_string();
     let loose = dir.join("loose").display().to_string();
-    for tree in [["-b", "tide-work", &tide].as_slice(), &["--detach", &loose]] {
+    let held = dir.join("held").display().to_string();
+    for tree in [
+        ["-b", "tide-work", &tide].as_slice(),
+        &["--detach", &loose],
+        &["-b", "yi/another-chat", &held],
+    ] {
         let added = yi_tools::keyless_command("git")
             .args(["-C", &root.display().to_string()])
             .args(["worktree", "add", "-q"])
@@ -664,6 +669,9 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
         "wait-frame 8000 no sessions for this root\n\
          key alt-shift-n\n\
          wait-frame 8000 tide-work, in tide\n\
+         wait-frame 8000 worktrees, as they stand\n\
+         wait-frame 8000 , in repo, the project folder itself\n\
+         snap places\n\
          type tide-w\n\
          key enter\n\
          wait-frame 15000 ask below, or start with\n\
@@ -699,6 +707,8 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
         let drawn = std::fs::read_to_string(frames.join(snap))?;
         assert!(drawn.contains(place), "{place}\n{drawn}");
     }
+    let places = std::fs::read_to_string(frames.join("snap-places.txt"))?;
+    assert!(!places.contains("another-chat"), "{places}");
     Ok(())
 }
 

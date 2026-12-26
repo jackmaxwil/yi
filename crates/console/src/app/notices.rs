@@ -1,7 +1,7 @@
 //! What reaches the user through the terminal's own notice while they are somewhere else.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use yi_types::event::RunEnd;
 use yi_types::message::{AgentMessage, Content, join_text};
@@ -11,10 +11,18 @@ use super::App;
 use crate::model::{SessionId, SessionRow, SessionStatus};
 use crate::notify::{NOTIFY_DELAY, escape};
 
+/// Invariant: Ghostty drops a notice that comes within a second of the last, so many chats ending
+/// together are said one after another.
+const APART: Duration = Duration::from_millis(1_100);
+
 #[derive(Default)]
 pub(super) struct News {
-    /// Only a terminal that reports focus ever sets it, so any other one says nothing new.
-    pub away: bool,
+    /// Only a terminal that reports focus ever sets it; a key puts it back, for one that says
+    /// when it is left and not when it is come back to.
+    away: bool,
+    /// Notices the terminal has yet to be handed, and when it takes the next one.
+    queue: VecDeque<String>,
+    next: Option<Instant>,
     waiting: BTreeMap<SessionId, (Said, Instant)>,
     /// Chats prompted here whose finish has not been said: a goal's next step takes back the
     /// last one's finish, and the run that ends the goal carries no prompt of its own.
@@ -56,26 +64,37 @@ fn question(messages: &[AgentMessage]) -> Option<String> {
     (tool_name == "ask_user").then(|| asked.unwrap_or_default().to_owned())
 }
 
-/// The first line of the last reply, or of what its request failed with.
+/// The last reply, or what its request failed with.
 fn last_words(messages: &[AgentMessage], failed: bool) -> String {
     let said = messages.iter().rev().find_map(|message| match message {
         AgentMessage::Assistant { error_message, .. } if failed => error_message.clone(),
         AgentMessage::Assistant { content, .. } => Some(join_text(content, "\n")),
         _ => None,
     });
-    let said = said.unwrap_or_default();
-    let line = said.lines().map(str::trim).find(|line| !line.is_empty());
-    line.unwrap_or_default().to_owned()
+    said.unwrap_or_default()
 }
 
+/// `what`, and the first line that says anything of `words`.
 fn labelled(what: &str, words: &str) -> String {
-    match words {
-        "" => what.to_owned(),
-        words => format!("{what}: {words}"),
+    let mut lines = words.lines().map(str::trim);
+    match lines.find(|line| !line.is_empty()) {
+        None => what.to_owned(),
+        Some(line) => format!("{what}: {line}"),
     }
 }
 
 impl News {
+    pub fn left(&mut self) {
+        self.away = true;
+    }
+
+    /// The user is back, and sees for themselves what was still to be said.
+    pub fn back(&mut self) {
+        if std::mem::take(&mut self.away) {
+            self.queue.clear();
+        }
+    }
+
     fn hold(&mut self, session: &SessionId, said: Said, now: Instant) {
         self.waiting
             .insert(session.clone(), (said, now + NOTIFY_DELAY));
@@ -135,16 +154,27 @@ impl News {
             let words = note
                 .split_once(": ")
                 .map_or(note.as_str(), |(_, words)| words);
-            let words = format!("{} · {words}", row.name);
+            let words = format!("{} · {}", row.name, words.trim_start());
             self.hold(session, Said::Asks(Some(row.id.0.clone()), words), now);
         }
     }
 }
 
 impl App {
+    pub(super) fn tick_notes(&mut self, now: Instant) {
+        self.due_notes(now);
+        if self.news.next.is_none_or(|next| next <= now)
+            && let Some(seq) = self.news.queue.pop_front()
+        {
+            self.news.next = Some(now + APART);
+            self.osc_out.push(seq);
+            self.dirty = true;
+        }
+    }
+
     /// Delay then re-validate: a note fires only when the session still holds the armed status
     /// and is not the pane the user is looking at, which nothing is while they are away.
-    pub(super) fn tick_notes(&mut self, now: Instant) {
+    fn due_notes(&mut self, now: Instant) {
         if self.notes.is_empty() && self.news.waiting.is_empty() {
             return;
         }
@@ -187,8 +217,7 @@ impl App {
         let row = self.state.sessions.get(session);
         let short = row.map_or_else(|| session.0.chars().take(12).collect(), SessionRow::label);
         if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
-            self.osc_out.push(seq);
-            self.dirty = true;
+            self.news.queue.push_back(seq);
         }
         short
     }
@@ -210,10 +239,11 @@ mod tests {
         let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
         let mut app = App::new("/repo".to_owned(), theme);
         app.osc_flavor = crate::notify::OscFlavor::Osc9;
-        app.news.away = true;
+        app.news.left();
         let session = SessionId("s1".to_owned());
         let start = Instant::now();
         let later = start + NOTIFY_DELAY * 2;
+        let after = later + APART;
         let finished = ["\u{1b}]9;yi: s1: finished\u{7}"];
         for (sound, want) in [(true, finished.as_slice()), (false, &[])] {
             app.state.sound = sound;
@@ -228,7 +258,38 @@ mod tests {
         }
         let failed = (&[][..], Some(&RunEnd::Error));
         app.news.ended(&session, failed, false, start);
-        assert_eq!(told(&mut app, later), ["\u{1b}]9;yi: s1: failed\u{7}"]);
+        assert_eq!(told(&mut app, after), ["\u{1b}]9;yi: s1: failed\u{7}"]);
+    }
+
+    /// Dies with all but one of the chats that end together lost to a terminal that takes one notice
+    /// a second, or with the rest of them still coming once the user is back.
+    #[test]
+    fn chats_that_end_together_are_said_one_after_another_until_the_user_is_back() {
+        let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
+        let mut app = App::new("/repo".to_owned(), theme);
+        app.osc_flavor = crate::notify::OscFlavor::Osc9;
+        app.state.sound = true;
+        let start = Instant::now();
+        let end = |app: &mut App| {
+            app.news.left();
+            for n in 1..=5 {
+                let session = SessionId(format!("s{n}"));
+                app.news.ended(&session, (&[], None), true, start);
+            }
+        };
+        end(&mut app);
+        let mut now = start + NOTIFY_DELAY;
+        for n in 1..=5 {
+            let one = format!("\u{1b}]9;yi: s{n}: finished\u{7}");
+            assert_eq!(told(&mut app, now), [one]);
+            assert_eq!(told(&mut app, now + Duration::from_secs(1)), [""; 0]);
+            now += APART;
+        }
+        assert_eq!(told(&mut app, now), [""; 0]);
+        end(&mut app);
+        assert_eq!(told(&mut app, now).len(), 1);
+        app.news.back();
+        assert_eq!(told(&mut app, now + APART), [""; 0]);
     }
 
     /// Dies with the user called back for a question the parent answered in the meantime.
