@@ -18,6 +18,8 @@ use yi_types::todo::{PhaseName, TodoList, TodoPhase};
 
 use crate::scratch::Scratch;
 
+mod gaps;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Responder = fn(&Value) -> Vec<Value>;
 

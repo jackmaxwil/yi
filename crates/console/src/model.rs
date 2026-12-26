@@ -272,7 +272,7 @@ pub enum PaneContent {
         session: SessionId,
         scope: ReviewScope,
         drawn: Drawn<ReviewKey, crate::panes::Review>,
-        ui: crate::panes::ReviewUi,
+        ui: Box<crate::panes::ReviewUi>,
     },
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
@@ -331,6 +331,7 @@ pub struct SessionDiff {
     pub land_armed: Option<String>,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
+    pub comments: crate::app::comment::Comments,
 }
 
 pub const MAX_DIFF_FILES: usize = 512;

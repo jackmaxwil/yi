@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use yi_tui::colors::Theme;
-use yi_tui::diffview::{self, DiffBudget};
 use yi_types::kernel::{JSON_MIME, MARKDOWN_MIME, PYTHON_MIME};
 
+use crate::app::comment;
 use crate::model::{NbCell, SessionId};
 
 /// An edit's patch names its file absolutely, while git and a model's read may name it from
@@ -86,6 +86,8 @@ pub fn hunk_lines(patch: &str) -> Vec<u32> {
 pub enum ReviewPick {
     Scope(crate::model::ReviewScope),
     File(usize),
+    /// A line's number: the file it is in and the number.
+    Line(usize, u64),
 }
 
 /// A review pane's state beside what it shows: the file the body should scroll to on the next draw,
@@ -93,6 +95,8 @@ pub enum ReviewPick {
 #[derive(Default)]
 pub struct ReviewUi {
     pub(crate) jump: Option<usize>,
+    /// The next draw brings the comment cursor's line into view.
+    pub(crate) follow: bool,
     pub(crate) hits: Vec<(ratatui::layout::Rect, ReviewPick)>,
 }
 
@@ -107,6 +111,9 @@ pub struct Review {
     pub(crate) files: Vec<(usize, usize)>,
     /// The row of `body` each file's header sits on.
     pub(crate) heads: Vec<usize>,
+    /// The row of `body` each line a comment can go on starts at, its file and its number.
+    pub(crate) lines: Vec<(usize, usize, u64)>,
+    pub(crate) cursor: Option<usize>,
 }
 
 /// Rows the file list shows at most; the rest are named in a row of its own.
@@ -368,10 +375,10 @@ pub fn review_parts(
             theme,
         ));
     }
-    head.push(Line::styled(
-        "s scope · ↑/↓ file · w why each hunk · l land under the session's title",
-        theme.dim_style(),
-    ));
+    let comments = diff.map(|diff| &diff.comments);
+    let keys = comment::Comments::keys(comments);
+    head.push(Line::styled(keys, theme.dim_style()));
+    let (mut lines, mut cursor) = (Vec::new(), None);
     let mut body: Vec<Line<'static>> = Vec::new();
     let mut heads = Vec::new();
     if patches.is_empty() {
@@ -411,7 +418,9 @@ pub fn review_parts(
                     .map(|row| Line::styled(row.clone(), theme.muted_style())),
             );
         }
-        body.extend(diffview::render(patch, width, theme, DiffBudget::FULL));
+        let (drawn, at) = comment::draw(comments, (path, patch), width, theme, &mut body);
+        lines.extend(drawn.into_iter().map(|(row, line)| (row, index, line)));
+        cursor = cursor.or(at);
         body.push(Line::default());
     }
     Review {
@@ -421,27 +430,9 @@ pub fn review_parts(
         scopes,
         files,
         heads,
+        lines,
+        cursor,
     }
-}
-
-/// Where each chip and file row of a drawn review sits in a pane whose text starts at `inner`.
-pub(crate) fn review_hits(
-    review: &Review,
-    inner: ratatui::layout::Rect,
-) -> Vec<(ratatui::layout::Rect, ReviewPick)> {
-    use ratatui::layout::Rect;
-    let chips = review.scopes.iter().map(|(x, w, scope)| {
-        let at = inner.x.saturating_add(*x);
-        (Rect::new(at, inner.y, *w, 1), ReviewPick::Scope(*scope))
-    });
-    let rows = review.files.iter().map(|(row, index)| {
-        let y = inner.y.saturating_add(u16::try_from(*row).unwrap_or(0));
-        (
-            Rect::new(inner.x, y, inner.width, 1),
-            ReviewPick::File(*index),
-        )
-    });
-    chips.chain(rows).collect()
 }
 
 /// Each chip and file row the last draw laid out is a control, for this frame's panels only.

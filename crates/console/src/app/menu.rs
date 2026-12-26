@@ -62,6 +62,8 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
+        let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
+            .is_some_and(|pane| matches!(pane.content, PaneContent::SessionDiff { .. })));
         let tab = self.state.tab();
         let facts = Facts {
             cmd: self.cmd_hints,
@@ -70,6 +72,7 @@ impl App {
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
+            review,
         };
         self.state.mode = Mode::Menu(Menu::new(target, at, &facts));
         self.dirty = true;
@@ -561,6 +564,7 @@ mod tests {
             last_pane: false,
             zoomed: false,
             pinned: false,
+            review: false,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));
         app.activate(&outbound);

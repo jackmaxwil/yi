@@ -337,6 +337,8 @@ console approvals, dead link and palette paste | `drive::quitting_cancels_the_ap
 console approvals, dead link and palette paste | `drive::an_abort_with_the_link_down_is_refused_at_once`
 console approvals, dead link and palette paste | `drive::the_banner_that_says_not_connected_clears_when_the_link_comes_up`
 console approvals, dead link and palette paste | `drive::a_paste_into_the_palette_lands_in_its_query` (T2)
+console review comments | `drive::gaps::a_comment_on_a_changed_line_goes_out_with_the_next_prompt`
+console review comments | `drive::gaps::a_comments_mark_deleted_from_the_draft_leaves_the_review`
 console settings pane | `pane_scroll::a_block_that_lands_at_once_rolls_in_a_row_a_frame` (T0)
 console settings pane | `tui_e2e::an_orb_moved_by_a_commit_is_placed_in_the_frame_that_moved_it` (T0)
 console settings pane | `chat::a_pane_revealing_a_reply_wakes_the_console_every_frame` (T0)

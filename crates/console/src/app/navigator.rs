@@ -12,6 +12,14 @@ pub enum PaletteEntry {
 }
 
 impl App {
+    pub(super) fn open_navigator(&mut self, query: &str) {
+        self.state.mode = Mode::Navigator {
+            query: query.to_owned(),
+            selected: 0,
+        };
+        self.dirty = true;
+    }
+
     pub fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
         let needle = query.trim().to_lowercase();
         let mut entries: Vec<PaletteEntry> = CHORDS

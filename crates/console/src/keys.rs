@@ -44,6 +44,8 @@ pub enum Action {
     Menu,
     Settings,
     Pin,
+    /// Start a comment on a line of the chat's Review.
+    Comment,
     /// Move the focused panel to a zone of the screen.
     Snap(crate::layout::Snap),
     /// ⌥⇧ with an arrow: the editor panel's other file, or the project's other place in the sidebar.
@@ -238,7 +240,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 30] = [
+pub const CHORDS: [Chord; 31] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
@@ -262,6 +264,13 @@ pub const CHORDS: [Chord; 30] = [
         Some(Action::ToggleNotebook),
     ),
     chord("review pane", "⌥g", "⌘⇧R", "", Some(Action::ToggleDiff)),
+    chord(
+        "comment on a changed line",
+        "↵ in review",
+        "↵ in review",
+        "",
+        Some(Action::Comment),
+    ),
     chord(
         "terminal pane in the session's directory",
         "⌥y",

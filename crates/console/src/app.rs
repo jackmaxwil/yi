@@ -625,20 +625,6 @@ impl App {
         }
     }
 
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
-    }
-
-    fn on_notebook(&self) -> bool {
-        self.state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
-    }
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -755,6 +741,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
+            Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -850,7 +837,7 @@ impl App {
                     self.dirty = true;
                 }
                 Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) {
+                    if self.settings_paste(&text) || self.comment_paste(&text) {
                         return;
                     }
                     self.chat_event(CtEvent::Paste(text));
@@ -971,6 +958,7 @@ mod asks;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+pub(crate) mod comment;
 mod diffs;
 mod editor;
 mod files;

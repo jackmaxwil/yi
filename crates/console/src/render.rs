@@ -250,6 +250,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     let panes_zone = app.state.zone == Zone::Panes;
     let mut panes = Vec::new();
     let mut editor_cursor = None;
+    app.settle_comments();
     let notes = session_notes(app);
     for pane_rect in pane_rects {
         let content = app.state.panes.get(&pane_rect.id);
@@ -553,8 +554,13 @@ fn pane_view_content(
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
             let rows = visible.saturating_sub(review.head.len());
+            if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
+                pane.scroll_from_bottom =
+                    crate::panes::TOP.saturating_sub(row.saturating_sub(rows / 2));
+            }
             let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
-            ui.hits = crate::panes::review_hits(review, inner);
+            let top = scroll.map_or(0, |(_, top)| top);
+            ui.hits = crate::app::comment::review_hits(review, inner, top);
             let mut lines = review.head.clone();
             lines.extend(body);
             (review.title.clone(), lines, scroll)

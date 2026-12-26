@@ -266,7 +266,7 @@ pub(crate) fn glyph(tool: &str) -> char {
     }
 }
 
-pub(crate) fn count_label(count: usize, noun: &str) -> String {
+pub fn count_label(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 

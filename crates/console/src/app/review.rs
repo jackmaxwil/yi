@@ -17,6 +17,13 @@ impl App {
         }
     }
 
+    pub(super) fn on_notebook(&self) -> bool {
+        self.state
+            .focused_pane_id()
+            .and_then(|id| self.state.panes.get(&id))
+            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
+    }
+
     /// A click on a scope chip switches the scope; on a file row it selects that file and the body
     /// scrolls to it on the next draw.
     pub(super) fn review_pick(&mut self, pane: PaneId, pick: ReviewPick) {
@@ -43,6 +50,7 @@ impl App {
                 ui.jump = Some(index);
                 self.diff_mut(&session).selected = index;
             }
+            ReviewPick::Line(file, line) => return self.comment_press(pane, file, line),
         }
         self.dirty = true;
     }
@@ -51,6 +59,9 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        if self.comment_key(&session, key) {
+            return;
+        }
         let Some(PaneContent::SessionDiff { scope, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {

@@ -10,6 +10,7 @@ use tui_textarea::{CursorMove, TextArea};
 
 use crate::transcript::show_controls;
 
+mod attach;
 mod layout;
 mod marker;
 
@@ -25,6 +26,8 @@ pub struct Composer {
     pastes: BTreeMap<u32, String>,
     paste_counter: u32,
     images: BTreeMap<u32, crate::clipboard::ClipImage>,
+    /// The words each attached thing's mark sends, kept past the send so a recalled prompt has them.
+    things: BTreeMap<String, String>,
     pub(crate) history: Vec<String>,
     pub(crate) history_index: Option<usize>,
     pub(crate) draft: Option<String>,
@@ -60,6 +63,7 @@ impl Default for Composer {
             pastes: BTreeMap::new(),
             paste_counter: 0,
             images: BTreeMap::new(),
+            things: BTreeMap::new(),
             history: Vec::new(),
             history_index: None,
             draft: None,
@@ -531,7 +535,9 @@ impl Composer {
     /// One pass, so replaced content is never rescanned and a pasted body
     /// keeps a marker label. Longer labels first so `#1` never shadows `#10`.
     pub fn expand_markers(&self, text: &str) -> String {
-        let mut labels: Vec<(String, &str)> = Vec::new();
+        let mut labels: Vec<(String, &str)> = (self.things.iter())
+            .map(|(mark, words)| (mark.clone(), words.as_str()))
+            .collect();
         for (id, content) in &self.pastes {
             let lines = content.split('\n').count();
             labels.push((format!("[Paste #{id}, +{lines} lines]"), content));
@@ -571,6 +577,9 @@ impl Composer {
         let (row, col) = self.textarea.cursor();
         let line = self.textarea.lines().get(row).cloned().unwrap_or_default();
         let prefix: String = line.chars().take(col).collect();
+        if self.detach(&prefix) {
+            return;
+        }
         if prefix.ends_with(']')
             && let Some(start) = ["[Paste #", "[Image #"]
                 .iter()
@@ -600,7 +609,7 @@ impl Composer {
     }
 
     pub(crate) fn has_attachments(&self) -> bool {
-        !self.pastes.is_empty() || !self.images.is_empty()
+        !self.pastes.is_empty() || !self.images.is_empty() || self.attached() > 0
     }
 
     pub fn take_submission(&mut self) -> Option<String> {

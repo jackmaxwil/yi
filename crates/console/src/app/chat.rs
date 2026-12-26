@@ -1111,7 +1111,7 @@ mod tests {
                 session: session.clone(),
                 scope: ReviewScope::Session,
                 drawn: None,
-                ui: crate::panes::ReviewUi::default(),
+                ui: Box::default(),
             };
         }
         let diff = app.state.diffs.entry(session.clone()).or_default();

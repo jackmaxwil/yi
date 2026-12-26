@@ -88,21 +88,29 @@ pub struct Facts {
     pub last_pane: bool,
     pub zoomed: bool,
     pub pinned: bool,
+    /// The pane shows a review.
+    pub review: bool,
 }
 
 pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     let act = |label, action| item(label, Verb::Act(action), chord_for(action, facts.cmd));
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
-        Target::Pane(_) => vec![
-            Item {
-                blocked: facts.last_pane.then_some("last pane"),
-                ..act("Close pane", Action::ClosePane)
-            },
-            act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
-            act("Split right", Action::SplitRight),
-            act("Split down", Action::SplitDown),
-        ],
+        Target::Pane(_) => {
+            let review = facts
+                .review
+                .then(|| act("Comment on a line", Action::Comment));
+            let pane = [
+                Item {
+                    blocked: facts.last_pane.then_some("last pane"),
+                    ..act("Close pane", Action::ClosePane)
+                },
+                act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
+                act("Split right", Action::SplitRight),
+                act("Split down", Action::SplitDown),
+            ];
+            review.into_iter().chain(pane).collect()
+        }
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
@@ -351,6 +359,7 @@ mod tests {
             last_pane: false,
             zoomed: false,
             pinned: false,
+            review: false,
         }
     }
 
