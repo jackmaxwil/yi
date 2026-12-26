@@ -5,6 +5,8 @@ use std::error::Error;
 use yi_types::draft::Splice;
 use yi_types::steps::{Step, Swap, carry};
 
+use crate::dice::Dice;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// One app's editor: its text, and what undo and redo would do next, the nearest last.
@@ -259,18 +261,6 @@ struct Letter {
     /// The person's step that wrote it.
     by: usize,
     gone: bool,
-}
-
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from((self.0 >> 33) % sides.max(1) as u64).unwrap_or(0)
-    }
 }
 
 /// Dies with a byte of the other app's changed by the person's undo, over many rounds of both
