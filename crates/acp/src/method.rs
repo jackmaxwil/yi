@@ -81,17 +81,7 @@ pub fn suggest(answer: Result<Option<String>, String>) -> Value {
 }
 
 pub fn recap(answer: Result<Option<RecapRecord>, String>) -> Value {
-    let (recap, reason) = match answer {
-        Ok(recap) => (recap, None),
-        Err(reason) => (None, Some(reason)),
-    };
-    let (text, next) = recap.map_or((None, None), |recap| (Some(recap.summary), recap.next));
-    reply!(&AcpRecapResult {
-        text,
-        next,
-        reason,
-        extra: Map::new(),
-    })
+    reply!(&AcpRecapResult::of(answer))
 }
 
 pub fn rewind(

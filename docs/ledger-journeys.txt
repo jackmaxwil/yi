@@ -1045,3 +1045,5 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+console away recap | `recap::a_recap_is_asked_for_at_five_quiet_minutes_and_not_a_second_before`
+console away recap | `recap::an_automatic_recap_needs_new_tool_work_and_the_setting_on`

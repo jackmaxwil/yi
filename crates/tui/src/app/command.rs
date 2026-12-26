@@ -15,6 +15,11 @@ pub enum Command {
         draft: String,
     },
     RewriteLength(yi_types::config::RewriteLength),
+    /// `auto` when nobody typed `/recap`.
+    Recap {
+        ask: u64,
+        auto: bool,
+    },
     Suggest {
         ask: u64,
     },

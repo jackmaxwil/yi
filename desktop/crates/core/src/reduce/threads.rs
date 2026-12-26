@@ -15,6 +15,7 @@ use crate::ids::{AgentId, ApprovalId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::agents::{self, Agent};
 use crate::reduce::state::Wire;
+use crate::reduce::step::recap::Recap;
 use crate::reduce::todos::Work;
 use crate::reduce::turns::{CallId, Fact, Message, ToolState, Transcript};
 use crate::reduce::usage::{Tokens, Usage};
@@ -78,7 +79,7 @@ pub struct Workdir {
 pub struct Note {
     pub at: Millis,
     pub text: String,
-    /// A slash line's answer or a recap: shown in the chat whatever its kind.
+    /// A slash line's answer: shown in the chat whatever its kind.
     pub asked: bool,
 }
 
@@ -139,6 +140,9 @@ pub struct Thread {
     /// Yi has a suggester model for it: a next prompt may be asked for once a turn ends.
     pub suggester: bool,
     pub suggestion: Suggestion,
+    pub recap: Option<Recap>,
+    /// When a recap is asked for unless someone acts first.
+    pub recap_due: Option<Millis>,
     pub rewritten: Option<Rewritten>,
 }
 
@@ -215,6 +219,8 @@ impl Thread {
             rewrite_off: false,
             suggester: false,
             suggestion: Suggestion::default(),
+            recap: None,
+            recap_due: None,
             rewritten: None,
         }
     }
@@ -300,7 +306,7 @@ impl Thread {
         });
     }
 
-    /// What Yi answered a slash line or a return to the thread, or why it refused it.
+    /// What Yi answered a slash line or why it refused it.
     pub(crate) fn answer(&mut self, at: Millis, text: String) {
         let asked = true;
         self.keep_note(Note { at, text, asked });
@@ -440,6 +446,7 @@ impl Thread {
             match fact {
                 Fact::Permission(tool) => answered.push(tool),
                 Fact::Child(trail, at) => agents::trail(&mut self.agents, *trail, at),
+                Fact::Recap(recap) => self.recap = Some(*recap),
                 Fact::Told(told) => agents::ended(&mut self.agents, *told),
             }
         }

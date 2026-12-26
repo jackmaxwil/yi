@@ -1,6 +1,7 @@
 //! One server event into the model, and one wire-routed command into a request.
 
 pub mod commands;
+pub mod recap;
 pub mod rewrite;
 pub mod suggest;
 #[cfg(test)]
@@ -8,7 +9,6 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use yi_types::recap::AcpRecapResult;
 
 use crate::command::table::Run as Command;
 use crate::ids::{AgentId, Millis, ThreadId};
@@ -231,6 +231,7 @@ impl Wire {
         let was = std::mem::replace(&mut thread.state, run);
         if over {
             self.arm(id, &was, at);
+            self.quiet(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
             self.asks.retain(|ask| &ask.thread != id);
         }
@@ -297,6 +298,7 @@ impl Wire {
             return;
         }
         self.suggest_due(at, out);
+        self.recap_due(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -455,12 +457,7 @@ impl Wire {
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Suggest(thread) => self.suggested(&thread, &result, at),
-            Asked::Recap(recap) => {
-                let result = serde_json::from_value::<AcpRecapResult>(result).ok();
-                if let Some(said) = result.and_then(AcpRecapResult::note) {
-                    self.thread(&recap).answer(at, said);
-                }
-            }
+            Asked::Recap { thread, auto } => self.recapped(&thread, auto, result, at),
             Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
             Asked::Job(watched) => {
                 let Some(watch) = self.watches.get_mut(&watched) else {
@@ -522,6 +519,7 @@ impl Wire {
             (Asked::Plan(read), other) => {
                 self.thread(read).ledger = Some(Ledger::Refused(other.to_string()));
             }
+            (Asked::Recap { thread, auto }, _) => self.unrecapped(thread, *auto, &why, at),
             (Asked::Suggest(thread), _) => self.unsuggested(thread, &why, at),
             (Asked::Rewrite { thread, draft }, _) => {
                 let why = match &why {
@@ -555,7 +553,6 @@ impl Wire {
                 | Asked::New { .. }
                 | Asked::Options(_)
                 | Asked::Pin(_)
-                | Asked::Recap(_)
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)

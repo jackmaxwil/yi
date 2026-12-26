@@ -141,6 +141,10 @@ pub enum Cell {
         ok: bool,
         text: String,
     },
+    Recap {
+        summary: String,
+        next: Option<String>,
+    },
     Footer {
         text: String,
     },
@@ -799,6 +803,7 @@ impl Cell {
                 Cell::Notice { text } => ("notice", text.len()),
                 Cell::Hosts { state, .. } => ("hosts", state.hosts.len()),
                 Cell::SecretOutcome { text, .. } => ("outcome", text.len()),
+                Cell::Recap { summary, .. } => ("recap", summary.len()),
                 Cell::Footer { text } => ("footer", text.len()),
                 Cell::Rule { .. } | Cell::Divider | Cell::Section(_) => ("rule", 0),
             };
@@ -852,6 +857,9 @@ impl Cell {
                     width,
                     "    ",
                 )
+            }
+            Cell::Recap { summary, next } => {
+                crate::recap::lines(summary, next.as_deref(), width, theme)
             }
             Cell::Footer { text } => {
                 let line = Line::from(Span::styled(format!("  ↳ {text}"), theme.dim_style()));

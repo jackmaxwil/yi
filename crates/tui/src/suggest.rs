@@ -116,19 +116,23 @@ impl App {
         if !self.composer.textarea.is_empty() || self.composer.has_attachments() {
             return self.composer.suggest.cancel();
         }
-        let busy = self.running
+        if self.occupied() {
+            return self.composer.suggest.arm(now);
+        }
+        let ask = self.composer.suggest.begin();
+        let _ = cmd_tx.send(Command::Suggest { ask });
+    }
+
+    /// Whether a turn, a popup, another view or a search has the screen or the keys.
+    pub(crate) fn occupied(&self) -> bool {
+        self.running
             || self.awaiting_turn()
             || self.bottom.is_some()
             || self.tree.is_some()
             || self.plan_tree.is_some()
             || self.focused.is_some()
             || self.reply_bound.is_some()
-            || self.composer.search_active();
-        if busy {
-            return self.composer.suggest.arm(now);
-        }
-        let ask = self.composer.suggest.begin();
-        let _ = cmd_tx.send(Command::Suggest { ask });
+            || self.composer.search_active()
     }
 
     pub(crate) fn suggested(&mut self, ask: u64, outcome: Result<Option<String>, String>) {

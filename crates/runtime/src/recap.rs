@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use yi_loop::interrupt::InterruptSignal;
 use yi_types::message::{AgentMessage, Content, join_text};
 use yi_types::model::{Effort, LlmContext, Reuse, Ttl};
@@ -7,11 +9,12 @@ use crate::AgentSession;
 
 const ASK: &str = "Write a brief catch-up for a person returning to this coding session.
 
-First line: the summary, 40 to 60 words in at most three plain sentences. Give the goal, what was \
-    achieved, and what blocks it. Take the scope from the latest request, and do not let its last \
-    small step erase earlier results. Prefer results over activity. Keep every open caveat, such \
-    as not tested, not installed or not deployed, before ids, timings and other detail. A request \
-    is not evidence that it was done, and a missing message is not evidence that it was not.
+First line: the summary, 40 to 60 words in at most three plain sentences. Open with what was \
+    achieved toward the goal, never with a label such as `Goal:`, then what blocks it. Take the \
+    scope from the latest request, and do not let its last small step erase earlier results. \
+    Prefer results over activity. Keep every open caveat, such as not tested, not installed or \
+    not deployed, before ids, timings and other detail. A request is not evidence that it was \
+    done, and a missing message is not evidence that it was not.
 Second line, only when there is one: `Next: ` and the step the user and agent agreed, the question \
     the user still has to answer, or the stated remedy for the blocker. Never invent a step, and \
     never repeat the summary in it. With no such step, write no second line.
@@ -36,9 +39,16 @@ struct Exchange<'a> {
     span: Vec<&'a AgentMessage>,
 }
 
-/// The recap of the session's latest work, or `None` when nothing was done since the last
-/// request. It is written once per stretch of work: a later ask is answered by the saved record.
-pub async fn recap_session(session: &AgentSession) -> Result<Option<RecapRecord>, String> {
+/// Written once per stretch of work: a later ask is answered by the saved record. An `auto` ask,
+/// one nobody typed, also needs `recap.auto` on and a tool call since the last recap.
+pub async fn recap_session(
+    session: &AgentSession,
+    auto: bool,
+) -> Result<Option<RecapRecord>, String> {
+    if auto && session.front.recap_off.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    crate::ensure_idle(session)?;
     let Some(store) = session.store() else {
         return Ok(None);
     };
@@ -49,8 +59,12 @@ pub async fn recap_session(session: &AgentSession) -> Result<Option<RecapRecord>
     };
     let saved = yi_session::lock_session(&store)
         .custom_records::<RecapRecord>(yi_session::EntryOrder::NewestFirst, None);
+    let last = saved.first().map(|recap| recap.through.clone());
     if let Some(recap) = saved.into_iter().find(|recap| &recap.through == through) {
         return Ok(Some(recap));
+    }
+    if auto && !worked_since(&keyed, last.as_deref()) {
+        return Ok(None);
     }
     let Some(prompt) = request(keyed.iter().map(|(_, message)| message)) else {
         return Ok(None);
@@ -81,6 +95,14 @@ pub async fn recap_session(session: &AgentSession) -> Result<Option<RecapRecord>
     let Some((summary, next)) = parse(&text) else {
         return Err(format!("the summarizer's recap was empty: {text:?}"));
     };
+    // A turn that began while the model wrote has made this recap old news.
+    if crate::title::keyed_messages(&store)?
+        .last()
+        .map(|(id, _)| id)
+        != Some(through)
+    {
+        return Ok(None);
+    }
     let recap = RecapRecord {
         through: through.clone(),
         summary,
@@ -92,6 +114,25 @@ pub async fn recap_session(session: &AgentSession) -> Result<Option<RecapRecord>
         .append_custom_record(&recap)
         .ok();
     Ok(Some(recap))
+}
+
+/// Whether a tool ran after the message `last` names, or at all when no recap came before.
+fn worked_since(keyed: &[(String, AgentMessage)], last: Option<&str>) -> bool {
+    let after = last
+        .and_then(|last| keyed.iter().position(|(id, _)| id == last))
+        .map_or(0, |at| at.saturating_add(1));
+    keyed.iter().skip(after).any(|(_, message)| {
+        matches!(
+            message,
+            AgentMessage::ToolResult { .. } | AgentMessage::BashExecution { .. }
+        )
+    })
+}
+
+impl AgentSession {
+    pub fn set_auto_recap(&self, on: bool) {
+        self.front.recap_off.store(!on, Ordering::Relaxed);
+    }
 }
 
 /// What the recap model is sent, or `None` when the latest exchange holds no work.
