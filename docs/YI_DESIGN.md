@@ -170,8 +170,10 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   Steering is taken after each turn; follow-ups only when the loop would end.
 - A maximal run of `Parallel` calls executes concurrently; the first `Sequential` call closes it.
   The first failed write or command (`AgentTool::gates_message`, judged by `shown_failed`, so a
-  non-zero exit counts) ends the message: every later call is answered `not_run`, naming it, unless
-  an interrupt answers it `aborted` first. A failed read or ledger call ends nothing.
+  non-zero exit counts) ends the message's work: every later call is answered `not_run`, naming
+  it, except a read or a search (`AgentTool::runs_after_failure`), unless an interrupt answers it
+  `aborted` first. A failed read or ledger call ends nothing. A message of more than
+  `MESSAGE_CALLS` (64) calls runs none of them.
   `StopReason::Length` fails every tool call in the message unrun.
 - An unknown tool name is repaired only by a unique normalized match (case, separators,
   namespace prefix, `tool` affix). Text opening `<tool_call>` with no call is `UNPARSED_MARKUP`.
@@ -326,7 +328,9 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   minute-cached `time:`; adapters set `cache_control`, `prompt_cache_key`, cache retention.
 - yi-oauth: PKCE S256 from `/dev/urandom`, a `127.0.0.1` loopback, `login`/`logout`; tokens in
   `~/.yi/providers/tokens/<provider>.json` (0600, tmp+rename), refreshed 30 s before expiry under
-  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Yi ships no client
+  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Settings → Providers
+  on the console, desktop and phone lists each login id as `missing` or `already set` with the
+  source named, and pastes a key into that store; clients never see the key. Yi ships no client
   id except `cursor`, `openai-codex` and `claude`: `yi login claude` is the Claude Pro/Max subscription login,
   a built-in paste profile stored as the `anthropic` credential (Claude Code's public client, authorize `claude.ai`,
   token `console.anthropic.com`, redirect the console's code page: the user pastes `code#state`, JSON token body);
@@ -579,7 +583,10 @@ that would leave the skill's directory is refused.
 
 ### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
-`SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
+When an Exa key resolves from `EXA_API_KEY` or `yi login exa`, `ExaSearch` posts `https://api.exa.ai/search`
+with highlights and the current per-query fields; a refused key fails loudly and does not fall back.
+The key is resolved on each call, so a login mid-session is used on the next search.
+With no Exa key, `SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
 dialect follows the search model's provider, so no provider is the default and none is required:
 `openrouter` sends one `openrouter:web_search` server call with Exa as the engine, `anthropic`
 sends `web_search_20250305` and reads its `web_search_tool_result` blocks and text citations,
@@ -596,12 +603,14 @@ OpenRouter route, and on the other two the engine reads as the provider that sea
 `routing` config reaches the search request, with the provider object omitted on a custom base URL
 just as for a streaming request.
 
-Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist and `mode`
-(`instant|fast|auto|deep-lite|deep|deep-reasoning`, default `auto`). There is no `recency` argument.
-The result is one untrusted fence with the answer and numbered citations. Each excerpt is capped
-at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total row and
-a narrower-query continuation. Details name provider, model, engine, mode, citation count, dollar
-cost, duration, search count and upstream host. Token and dollar usage reaches the tool result and
+Arguments are `query` (non-empty), `count` (1–25, default 5), optional domain allowlist,
+`excludeDomains`, `publishedAfter`, `publishedBefore`, `objective`, `maxAgeHours` and `mode`
+(`lite|auto|deep-lite|deep`, default `auto`; legacy `instant`, `fast` and `deep-reasoning` still
+validate). Deprecated `livecrawl`, `useAutoprompt` and `category` are refused. There is no `recency`
+argument. The result is one untrusted fence with the answer and numbered citations. Each excerpt is
+capped at 4,000 characters and the whole result at 12,000 characters, each with a loud kept/total
+row and a narrower-query continuation. Details name provider, model, engine, mode, citation count,
+dollar cost, duration, search count, upstream host and request id. Token and dollar usage reaches the tool result and
 is booked once in the ledger, live total, alerts, telemetry and rollups, including an HTTP 200 whose
 citations or counters are malformed. HTTP failures keep only status and reason, never the remote
 body. Missing credentials, malformed bodies and zero citations remain distinct tool errors; the key
@@ -609,7 +618,7 @@ never enters arguments, output, details or errors.
 The tool is `Read` with `irreversible` false, so Ask, Auto and Yolo never prompt. The offline
 journey is `web_search_offline_citations_and_cost`.
 
-- Owner: [`search.rs`](../crates/ai/src/search.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
+- Owner: [`search.rs`](../crates/ai/src/search.rs), [`exa.rs`](../crates/ai/src/exa.rs), [`web_search.rs`](../crates/runtime/src/web_search.rs).
   Settled by: D34.
 
 ## 8. Permission
@@ -652,8 +661,8 @@ execution or refusal at the broker.
 - Three consecutive policy refusals in one turn trip the refusal circuit-breaker. Tool, proxy and
   outbox refusals count; an allowed call or a new turn resets the count. The third refusal marks the
   last word due, the loop's ordinary-answer path honors it as well as its tool-call path, and the
-  turn ends with the outstanding remedy. A batch still stops at its first failed call, so siblings
-  after the tripping call do not execute.
+  turn ends with the outstanding remedy. A batch still stops at its first failed call, so only a
+  read or a search after the tripping call executes.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
 - `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,
@@ -1527,8 +1536,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   shell's process group; a shell that exits leaves its pane titled `[exited N]` until closed.
 - ⌥, or the gear in the sidebar's bottom row opens Settings beside the focused pane: a Session
   tab over the session's live options (`d` keeps one as the default), a tab per group of every
-  config default, each row saying when a saved change applies, and a Keys tab listing every
-  chord, which replaced the keys overlay. An edit saves at once or names why it was refused.
+  config default, each row saying when a saved change applies, a Keys tab listing every
+  chord, which replaced the keys overlay, and a Providers tab that lists login status and pastes
+  a key into the login store. An edit saves at once or names why it was refused.
 - ⌘⇧B or ⌥w opens a browser pane beside the focused one, at the last `http://localhost:*` or
   `http://127.0.0.1:*` URL the session's transcript holds, else with its URL bar open. `yi-browser`
   finds the installed Chrome or Chromium (`browser.path` overrides), else the headless shell `yi

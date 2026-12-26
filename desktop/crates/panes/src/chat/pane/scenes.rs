@@ -423,7 +423,6 @@ pub(crate) fn plan_groups(hub: &mut Hub) {
 }
 
 /// A thread of `turns` turns, each a prompt and its answer, as the server streams them.
-#[cfg(test)]
 pub(crate) fn long(hub: &mut Hub, turns: u64) {
     let mut s = Script {
         model: &mut hub.model,
@@ -1043,6 +1042,21 @@ pub(crate) fn suggested(hub: &mut Hub) {
     }
 }
 
+/// [`mockup`] with its turn over and the recap Yi writes after five quiet minutes.
+pub(crate) fn recapped(hub: &mut Hub) {
+    mockup(hub);
+    let id = yd_core::ids::ThreadId::new(THREAD);
+    if let Some(thread) = hub.model.wire.threads.get_mut(&id) {
+        thread.recap = Some(yd_core::reduce::step::recap::Recap {
+            at: yd_core::ids::Millis(u64::MAX),
+            summary: "The upload client retries a 429 three times, then gives up. The unit tests \
+                pass; it has not been run against the real server."
+                .to_owned(),
+            next: Some("Run the upload tests against staging.".to_owned()),
+        });
+    }
+}
+
 /// [`mockup`] on a thread with a rewriter model, a draft written: the control under the box.
 pub(crate) fn rewrite(hub: &mut Hub) {
     drafted(hub, "add a retry to the upload test");
@@ -1074,5 +1088,29 @@ pub(crate) fn esc_once(hub: &mut Hub) {
         .get_mut::<crate::chat::composer::Stopping>(Some(SCENE_PANE))
     {
         kept.0 = turn;
+    }
+}
+
+/// A reply with every Markdown mark a model writes: four heading levels, a bold line over its
+/// section, nested lists, a quote, a table and code.
+pub(crate) fn page(hub: &mut Hub) {
+    long(hub, 0);
+    let mut s = Script {
+        model: &mut hub.model,
+        seq: 12,
+    };
+    let asked = user(&quote("What changed?"));
+    let words = quote(include_str!("page.md"));
+    let said = assistant(
+        &format!(r#"{{"type":"text","text":{words}}}"#),
+        4,
+        "0.00001",
+    );
+    s.at(TURN_ONE);
+    for message in [asked, said] {
+        s.event(&format!(
+            r#"{{"type":"message_start","message":{message}}}"#
+        ))
+        .event(&format!(r#"{{"type":"message_end","message":{message}}}"#));
     }
 }

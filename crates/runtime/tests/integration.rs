@@ -61,6 +61,7 @@ mod lanes;
 mod lease_e2e;
 mod lent_tool;
 mod levers;
+mod manage_providers;
 mod memo;
 mod memory_inject;
 mod memory_journal;

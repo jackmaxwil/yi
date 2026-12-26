@@ -6,7 +6,7 @@ pub(crate) mod scene;
 mod tests;
 
 use rune::{Cx, El, Icon, ScrollSpec, TextStyle, col, el, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
@@ -14,7 +14,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::reduce::turns::{CallId, Message, Turn};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
-use yd_ui::kit::icons::glyph;
+use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::line_icon;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::colour;
@@ -25,7 +25,7 @@ use yd_ui::win::{Hub, Win};
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{
-    Block as Part, clean, clock, line, model_name, thinking, thought, unlisted,
+    Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
 use crate::chat::pane::{Chat, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
@@ -36,6 +36,10 @@ use yd_ui::states::status::{Status, bar, body};
 use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 
 pub static CHEVRON: Icon = line_icon!("chevron", r#"<path d="M9 6l6 6-6 6"/>"#);
+
+pub(crate) fn chevron(tokens: &Tokens, open: bool, size: f32) -> El {
+    glyph(if open { &DOWN } else { &CHEVRON }, size, tokens.faint)
+}
 
 /// The reading column, in both forms: record 9.1 found the mockup using two widths.
 pub const WIDTH: f32 = 770.0;
@@ -230,18 +234,12 @@ pub fn page_of(win: &Win, hub: &Hub, cx: &mut Cx<Win>, pane: PaneId) -> El {
         )
 }
 
-/// Markdown at the reading size: 13.5 on 21.6, inline code 12 mono on the raised fill.
+/// Markdown at the reading size: 13.5 on 21.6.
 fn prose(tokens: &Tokens, words: &str, streaming: bool, moving: bool) -> El {
     let (shown, _) = clean(words, MAX_TEXT);
-    let style = MarkdownStyle::neutral(true)
-        .body_font(READ_PROSE)
-        .text(colour(tokens.fg))
-        .inline_code_bg(colour(tokens.raised))
-        .inline_code_font(12.0 / 13.5, 400.0)
-        .list(18.0, 2.0);
-    let style = yd_ui::theme::scale::fenced(style, tokens);
+    let style = yd_ui::theme::prose::prose(tokens, READ_PROSE);
     let plain = shown.replace('`', "");
-    let body = Markdown::new(unlisted(&shown))
+    let body = Markdown::new(marked(&shown, streaming))
         .streaming(streaming)
         .selectable(true)
         .wrap_anywhere(true)
@@ -343,7 +341,7 @@ impl Page<'_> {
             .h(22.0)
             .gap(8.0)
             .center_y()
-            .child(glyph(&CHEVRON, 11.0, tokens.faint))
+            .child(chevron(tokens, false, 11.0))
             .child(
                 text(format!("Turn {}", turn.number))
                     .font(TextStyle::new(12.0, SEMIBOLD))
@@ -470,7 +468,8 @@ impl Page<'_> {
                 let id = CallId::new(format!("thought.{at}.{n}"));
                 let key = format!("{}.message.{at}.thought.{n}", self.hover.key);
                 if message.thinks(n, said.blocks.len()) {
-                    out.extend(thinking(self.tokens(), &key, words, message.thought(n)));
+                    let took = message.thought(n);
+                    out.extend(thinking(self.tokens(), &key, words, took, THINKING));
                     continue;
                 }
                 let open = opened.contains(&id);
@@ -653,7 +652,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     }
     blocks.extend(earlier.iter().skip(hidden).map(|turn| page.folded(*turn)));
     let popover = current.and_then(|turn| page.current(turn, &mut blocks));
-    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), None, cx);
+    let orb = crate::chat::orb::pinned(pane.hub, &key, (pane.pane, thread), cx);
     let since = current.map_or(Millis(0), |turn| turn.started);
     let notes = thread.notes.iter().enumerate();
     let answers = notes.filter(|(_, note)| note.asked && note.at >= since);
@@ -662,6 +661,8 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         said.key(format!("{key}.answer-note.{n}"))
             .color(colour(tokens.dim))
     }));
+    let recap = thread.recapped(since);
+    blocks.extend(recap.map(|recap| crate::chat::recap::view(tokens, &key, recap, READ_SMALL)));
     let pick = pane.state::<Chat>().map_or(0, |chat| chat.pick);
     let (waiting, pick) = queue(&model.wire.asks, thread, pick);
     let card = Card {
@@ -704,32 +705,30 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         pane.state::<Chat>().is_some_and(|chat| chat.away),
     );
     let column = |child: El| row().w_full().justify_center().child(child);
+    let doc = col()
+        .key(format!("{key}.doc"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .on_at_bottom(move |win: &mut Win, at_tail| {
+            chat_mut(win, id, |chat| chat.away = !at_tail);
+        })
+        .child(column(
+            col()
+                .key(format!("{key}.chat-column"))
+                .w(WIDTH)
+                .px(SIDE)
+                .pt(16.0)
+                .pb(10.0)
+                .gap(10.0)
+                .children(blocks),
+        ));
     col()
         .key(key.clone())
         .w_full()
         .h_full()
-        .child(
-            col()
-                .key(format!("{key}.doc"))
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .on_at_bottom(move |win: &mut Win, at_tail| {
-                    chat_mut(win, id, |chat| chat.away = !at_tail);
-                })
-                .child(column(
-                    col()
-                        .key(format!("{key}.chat-column"))
-                        .w(WIDTH)
-                        .px(SIDE)
-                        .pt(16.0)
-                        .pb(10.0)
-                        .gap(10.0)
-                        .children(blocks),
-                )),
-        )
-        .children(jump(tokens, &key, id, format!("{key}.doc"), away))
+        .child(jump(tokens, &key, id, format!("{key}.doc"), away, doc))
         .child(column(
             col()
                 .w(WIDTH)

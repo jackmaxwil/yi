@@ -1,0 +1,22 @@
+#! console --size 120x34
+# Settings → Providers lists login ids as missing or already set, never the key.
+wait-frame 15000 no sessions for this root
+key alt-n
+wait-frame 10000 ask below, or start with
+key alt-,
+wait-frame 5000 Settings
+wait-frame 5000 Thinking
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+key right
+wait-frame 5000 Providers
+wait-frame 5000 exa
+snap providers
+quit

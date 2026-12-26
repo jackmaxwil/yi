@@ -215,6 +215,15 @@ pub(crate) fn spawn_runtime_bridge(
                                 .send(UiEvent::Reply(Reply::Notice(format!("improve: {why}"))));
                         }
                     }
+                    Command::Recap { ask, auto } => {
+                        let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());
+                        tokio::spawn(async move {
+                            let recap = yi_runtime::recap::recap_session(&session, auto).await;
+                            let result = yi_types::recap::AcpRecapResult::of(recap);
+                            let ask = Some(ask);
+                            let _ = tx.send(UiEvent::Reply(Reply::Recap { ask, result }));
+                        });
+                    }
                     Command::Suggest { ask } => {
                         let (session, tx) = (Arc::clone(&driver_session), reply_tx.clone());
                         tokio::spawn(async move {

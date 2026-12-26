@@ -98,6 +98,28 @@ fn login_logout_round_trip() -> TestResult {
     assert_eq!(fireworks.status.code(), Some(0), "{:?}", fireworks);
     assert!(home.join(".yi/providers/tokens/fireworks.json").exists());
 
+    assert!(stdout(&listed).contains("exa"), "{}", stdout(&listed));
+    let exa = login(&["login", "exa"], "exa-test-key\n")?;
+    assert_eq!(exa.status.code(), Some(0), "{:?}", exa);
+    let exa_token = home.join(".yi/providers/tokens/exa.json");
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(&exa_token)?)?;
+    assert_eq!(stored["kind"], "key");
+    assert_eq!(stored["access"], "exa-test-key");
+    let config = home.join(".yi/config.json");
+    if config.exists() {
+        let text = std::fs::read_to_string(&config)?;
+        assert!(!text.contains("exa-test-key"), "{text}");
+    }
+    let doctor = yi_command(&home).args(["doctor"]).output()?;
+    let doctor_out = stdout(&doctor);
+    assert!(
+        doctor_out.contains("exa") && doctor_out.contains("yi-oauth store"),
+        "{doctor_out}"
+    );
+    assert!(!doctor_out.contains("exa-test-key"), "{doctor_out}");
+    assert_eq!(login(&["logout", "exa"], "")?.status.code(), Some(0));
+    assert!(!exa_token.exists(), "logout exa removes the stored key");
+
     // A token whose profile was never written still logs out.
     std::fs::write(
         home.join(".yi/providers/tokens/lonely.json"),
@@ -2370,6 +2392,7 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "classifier",
             "catalog",
             "providers",
+            "exa",
             "python-runtime",
             "kernel-toolchain",
             "kernel-boot",
@@ -2385,7 +2408,7 @@ fn doctor_reports_and_repairs_what_it_may() -> TestResult {
             "last-good"
         ]
     );
-    assert_eq!(rows[13]["detail"], "no session here", "{rows}");
+    assert_eq!(rows[14]["detail"], "no session here", "{rows}");
     Ok(())
 }
 
@@ -2401,8 +2424,8 @@ fn doctor_reports_the_claude_memory_row_and_its_off_state() -> TestResult {
     )?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    assert_eq!(rows[12]["name"], "claude-memory", "{rows}");
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    assert_eq!(rows[13]["name"], "claude-memory", "{rows}");
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(
         detail.contains("1 notes in ~/.claude/projects/") && detail.contains("0 imported"),
         "{detail}"
@@ -2411,12 +2434,12 @@ fn doctor_reports_the_claude_memory_row_and_its_off_state() -> TestResult {
     assert_eq!(import.status.code(), Some(0), "{}", stdout(&import));
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(detail.contains("1 imported"), "{detail}");
     write_config(&workspace, r#"{"memory":{"importClaude":false}}"#)?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let detail = rows[12]["detail"].as_str().ok_or("detail")?;
+    let detail = rows[13]["detail"].as_str().ok_or("detail")?;
     assert!(detail.starts_with("memory.importClaude is off"), "{detail}");
     assert!(
         detail.contains("1 notes in ~/.claude/projects/"),
@@ -2446,7 +2469,7 @@ fn doctor_reports_a_cache_notice_and_leaves_the_session_file_alone() -> TestResu
     std::fs::write(&file, &torn)?;
     let json = workspace.yi_env(&["doctor", "--json"], NO_KERNEL)?;
     let rows: Value = serde_json::from_str(&stdout(&json))?;
-    let row = &rows[13];
+    let row = &rows[14];
     assert_eq!(row["name"], "cache", "{rows}");
     assert_eq!(row["status"], "ok", "{row}");
     let detail = row["detail"].as_str().ok_or("detail")?;
@@ -4553,5 +4576,79 @@ fn debug_skills_match_and_replay_explain_selection_without_delivering_a_body() -
     assert_eq!(json["messages"], 2, "{json}");
     assert_eq!(json["bodyDelivery"], false, "{json}");
     assert_eq!(json["loads"][0]["skill"], "guided", "{json}");
+    Ok(())
+}
+
+#[test]
+fn an_exa_key_registers_web_search_and_a_missing_key_leaves_faux_without_it() -> TestResult {
+    use yi_runtime::faux::{faux_assistant_message, faux_text, faux_tool_call};
+    use yi_types::message::StopReason::{Stop, ToolUse};
+    let workspace = Workspace::new("exa-select")?;
+    std::fs::write(
+        workspace.0.join("home/.yi/config.json"),
+        r#"{"kernel":{"prewarm":false}}"#,
+    )?;
+    let call = faux_tool_call(
+        "search-1",
+        "web_search",
+        json!({"query": "latest Rust"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    let script = workspace.project().join("search.jsonl");
+    std::fs::write(
+        &script,
+        [
+            serde_json::to_string(&faux_assistant_message(vec![call], ToolUse))?,
+            serde_json::to_string(&faux_assistant_message(vec![faux_text("done")], Stop))?,
+        ]
+        .join("\n"),
+    )?;
+    let script = script.display().to_string();
+    let without = workspace.yi_env(
+        &[
+            "ask",
+            "--json",
+            "--model",
+            "faux/faux-1",
+            "--faux",
+            &script,
+            "search",
+        ],
+        &[],
+    )?;
+    let without_out = format!(
+        "{}{}",
+        stdout(&without),
+        String::from_utf8_lossy(&without.stderr)
+    );
+    assert!(
+        without_out.contains("Tool web_search not found"),
+        "{without_out}"
+    );
+
+    let with = workspace.yi_env(
+        &[
+            "ask",
+            "--json",
+            "--model",
+            "faux/faux-1",
+            "--faux",
+            &script,
+            "search",
+        ],
+        &[
+            ("EXA_API_KEY", "exa-select-key"),
+            ("HTTPS_PROXY", "http://127.0.0.1:1"),
+        ],
+    )?;
+    let with_out = format!("{}{}", stdout(&with), String::from_utf8_lossy(&with.stderr));
+    assert!(with_out.contains("web_search"), "{with_out}");
+    assert!(
+        !with_out.contains("Tool web_search not found"),
+        "{with_out}"
+    );
+    assert!(!with_out.contains("exa-select-key"), "{with_out}");
     Ok(())
 }

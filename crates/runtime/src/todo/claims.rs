@@ -38,10 +38,18 @@ fn capture_paths(command: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The digit runs [`super::coupling::numbers_of`] can ask about: three digits or more.
+fn digit_runs(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|run| run.len() >= 3)
+        .map(str::to_owned)
+}
+
 #[derive(Default)]
 pub struct History {
     scanned_seq: u64,
     seen: String,
+    figures: HashSet<String>,
     asked: String,
     written: Vec<(String, String)>,
     touched: Option<u64>,
@@ -94,6 +102,7 @@ impl History {
                     ..
                 } => {
                     if attribution == Attribution::User {
+                        self.figures.extend(digit_runs(&self.seen));
                         self.seen.clear();
                         self.written.clear();
                         self.pictured = false;
@@ -194,6 +203,7 @@ impl History {
         if self.touched != Some(touched) {
             self.scanned_seq = 0;
             self.seen.clear();
+            self.figures.clear();
             self.written.clear();
             self.asked.clear();
             self.claims.clear();
@@ -231,6 +241,11 @@ impl History {
 
     pub(crate) fn seen(&self) -> &str {
         &self.seen
+    }
+
+    /// An earlier prompt of this session, or a tool run for it, showed this number.
+    pub(crate) fn showed(&self, number: &str) -> bool {
+        self.figures.contains(number)
     }
 
     /// A tool printed `span` since the typed prompt, and the prompt's own words did not.

@@ -954,3 +954,27 @@ pub struct AcpReadResult {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// `_yi/login` params: a provider id and the pasted key. The key is write-only and never
+/// rides `_yi/ext_act.target`.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpLoginParams {
+    #[serde(default, deserialize_with = "text")]
+    pub id: String,
+    #[serde(default, deserialize_with = "text")]
+    pub key: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl std::fmt::Debug for AcpLoginParams {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AcpLoginParams")
+            .field("id", &self.id)
+            .field("key", &"***")
+            .field("extra", &self.extra)
+            .finish()
+    }
+}

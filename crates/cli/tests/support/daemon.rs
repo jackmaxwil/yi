@@ -30,8 +30,8 @@ pub fn spawn_daemon_from(
     home: &Path,
     flags: &[&str],
 ) -> Result<(Child, PathBuf), Box<dyn Error>> {
-    let socket = dir.join("yi.sock");
-    let child = command
+    let socket = crate::scratch::unix_socket(dir, "yi.sock");
+    let mut child = command
         .args([
             "serve",
             "--socket",
@@ -46,10 +46,14 @@ pub fn spawn_daemon_from(
         .env("HOME", home)
         .env_remove("LAYA_API_KEY")
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // Incident: twelve concurrent starts took 10.4 s; a 5 s wait failed a live daemon.
+    let deadline = Instant::now() + Duration::from_secs(30);
     // Incident: the socket file exists between bind() and listen(), and a
     // connect in that gap is refused; under load the gap outlasted the poll.
     while UnixStream::connect(&socket).is_err() {
+        if let Some(status) = child.try_wait()? {
+            return Err(format!("daemon exited {status} before the socket accepted").into());
+        }
         if Instant::now() > deadline {
             drop(crate::reaped::Reaped(child));
             return Err("daemon socket never accepted a connection".into());

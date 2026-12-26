@@ -16,7 +16,9 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use rune::{Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Tx, col, el, row, spacer};
+use rune::{
+    Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Shadow, Tx, col, el, row, spacer,
+};
 use yd_core::ids::{PaneId, SettingKey, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
@@ -31,12 +33,12 @@ use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
 use yd_ui::theme::look::{colour, stamp};
+use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
 use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{Budget, Frame, count};
-use crate::chat::work::Now;
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
 
@@ -83,10 +85,6 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
-    /// What the last run of work still going is, as last drawn, for the orb's line.
-    pub going: Rc<RefCell<Option<Now>>>,
-    /// The run opened from the orb, which the pane follows as it grows and once it is answered.
-    pub followed: Option<CallId>,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
@@ -145,7 +143,12 @@ impl View {
         let panes: Vec<PaneId> = hub.model.grid.panes.iter().map(|pane| pane.id).collect();
         for pane in panes {
             if let Some(chat) = hub.panes.get_mut::<Chat>(Some(pane)) {
-                chat.steps.retain(|id| !id.as_str().starts_with("work."));
+                let run = |id: &CallId| {
+                    ["work.", "trail."]
+                        .iter()
+                        .any(|of| id.as_str().starts_with(of))
+                };
+                chat.steps.retain(|id| !run(id));
             }
         }
     }
@@ -237,9 +240,24 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::allowed,
         },
         Scene {
+            name: "chat/page",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::page,
+        },
+        Scene {
             name: "chat/work-going",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::work::going,
+        },
+        Scene {
+            name: "chat/work-trail",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::trail,
+        },
+        Scene {
+            name: "chat/work-trail-thinking",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::work::trail_thinking,
         },
         Scene {
             name: "chat/work-done",
@@ -412,6 +430,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::suggested,
         },
         Scene {
+            name: "chat/recap",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::recapped,
+        },
+        Scene {
             name: "chat/rewrite",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::rewrite,
@@ -536,24 +559,42 @@ pub fn put_away(win: &Win, tx: &mut Tx) {
     }
 }
 
-/// The way back to the newest line once the reader scrolled away from it: a chip that
-/// scrolls `place` to its end and follows it again.
+/// `conversation`, scrolled as `place`, with the way back to its newest line floating on its foot
+/// once the reader scrolled `away`: a row of its own moved the text and the box as it came and went.
 pub(crate) fn jump(
     tokens: &Tokens,
     key: &str,
     id: PaneId,
     place: String,
     away: bool,
-) -> Option<El> {
-    away.then(|| {
+    conversation: El,
+) -> El {
+    let back = away.then(|| {
         let chip = chip(tokens, Chip::Plain, labels::JUMP_TO_LATEST, None, false)
             .key(format!("{key}.jump"))
+            .fill(colour(POPOVER.of(tokens)))
+            .box_shadow(Shadow {
+                spread: 1.0,
+                color: colour(RING_MENU.of(tokens)),
+                ..Shadow::default()
+            })
             .on_press(move |win: &mut Win, tx: &mut Tx| {
                 tx.scroll_to_bottom(place.clone());
                 chat_mut(win, id, |chat| chat.away = false);
             });
-        row().w_full().justify_center().child(chip)
-    })
+        row()
+            .key(format!("{key}.back"))
+            .pin(Some(0.0), None, Some(0.0), Some(6.0))
+            .justify_center()
+            .child(chip)
+    });
+    col()
+        .key(format!("{key}.read"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(conversation)
+        .children(back)
 }
 
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
@@ -604,7 +645,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     });
     let live = transcript.and_then(crate::live_page::newest_fence);
     let orb = running && bound.is_none() && crate::chat::orb::up(pane.hub, id, cx);
-    let going = chat.map_or_else(Rc::default, |chat| Rc::clone(&chat.going));
     let items = match (thread, transcript) {
         (Some(thread), Some(transcript)) => Frame {
             key: &key,
@@ -623,7 +663,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             moving: running && !cx.is_reduced_motion(),
             running,
             orb,
-            going: &going,
             every: chat.is_some_and(|chat| chat.every),
             budget: chat.map(|chat| chat.budget).unwrap_or_default(),
             local: model.local_time,
@@ -664,13 +703,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        // Invariant: while a step is open the pane does not follow its tail, so it opens down;
-        // a run opened from the orb is opened to be followed.
+        // Invariant: while a step is open the pane does not follow its tail, so it opens down.
         .scroll(ScrollSpec {
-            stick_bottom: chat.is_none_or(|chat| {
-                let followed = chat.followed.as_ref();
-                chat.steps.iter().all(|id| Some(id) == followed) && chat.plans.is_empty()
-            }),
+            stick_bottom: chat.is_none_or(|chat| chat.steps.is_empty() && chat.plans.is_empty()),
         })
         .on_at_bottom(move |win: &mut Win, at_tail| chat_mut(win, id, |chat| chat.away = !at_tail))
         .on_layout_tx(move |_: &mut Win, [_, y, _, _], tx: &mut Tx| {
@@ -706,7 +741,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         conversation = conversation
             .on_press(move |win: &mut Win| chat_mut(win, id, |chat| chat.revealed = None));
     }
-    let jump = jump(tokens, &key, id, follow, chat.is_some_and(|chat| chat.away));
+    let away = chat.is_some_and(|chat| chat.away);
+    let conversation = jump(tokens, &key, id, follow, away, conversation);
     // A far host that has not answered is shown read only: nothing typed or chosen here
     // could be sent, and none is kept to send later.
     let offline = model.wire.offline();
@@ -751,11 +787,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         (None, false) => Some(composer(pane, &key, thread)),
     };
     let own = thread.filter(|_| bound.is_none());
-    let doing = going.borrow().clone().filter(|_| orb);
-    let opened = |now: &Now| chat.is_some_and(|chat| chat.steps.contains(&now.id));
-    let doing = doing.as_ref().map(|now| (now, opened(now)));
-    let orb =
-        own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, (id, thread), doing, cx));
+    let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, (id, thread), cx));
     let tint = if pane.focused {
         tokens.glass_pane_focus
     } else {
@@ -768,7 +800,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(thread.map(|thread| hold(&key, id, thread)))
         .children(head)
         .child(conversation)
-        .children(jump)
         .child(
             reading(col())
                 .pb(6.0)

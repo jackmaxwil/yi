@@ -34,6 +34,10 @@ impl App {
             self.absorb_suggest(session, *ask, reply);
             return true;
         }
+        if let RequestKind::Recap(session, ask) = kind {
+            self.absorb_recap(session, *ask, reply);
+            return true;
+        }
         if let RequestKind::Steer(Some((session, text))) = kind {
             if reply.get("error").is_some() {
                 self.fan_out(session, || UiEvent::Reply(Reply::Untaken(text.clone())));
@@ -59,8 +63,8 @@ impl App {
         if let RequestKind::Suggest(session, ask) = kind {
             return self.answer_suggest(session, *ask, Err(gone()));
         }
-        if let RequestKind::Recap(_) = kind {
-            return;
+        if let RequestKind::Recap(session, ask) = kind {
+            return self.no_recap(session, *ask, &gone());
         }
         if let RequestKind::Draft(id) = kind {
             return self.lose_draft(*id);

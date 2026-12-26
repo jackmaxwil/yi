@@ -40,7 +40,7 @@ pub const STEER: CommandId = CommandId("thread.steer");
 pub const SLASH: CommandId = CommandId("thread.slash");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
-/// Takes the next prompt Yi offered away: shown, taken or typed over.
+/// The person is writing: takes the next prompt Yi offered away, and calls a due recap off.
 pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
 /// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
 pub const REWRITE: CommandId = CommandId("thread.rewrite");
@@ -68,6 +68,7 @@ pub const CANCEL_ASKS: CommandId = CommandId("approval.cancel-all");
 pub const MANAGE_READ: CommandId = CommandId("manage.read");
 /// The text is the action as JSON: `{kind, id, action, target?}`, as `_yi/ext_act` takes it.
 pub const MANAGE_ACT: CommandId = CommandId("manage.act");
+pub const LOGIN: CommandId = CommandId("manage.login");
 pub const SETTINGS_READ: CommandId = CommandId("settings.read");
 /// The setting a `setting` address names takes the text as its value, read as JSON.
 pub const SETTINGS_WRITE: CommandId = CommandId("settings.write");
@@ -212,6 +213,12 @@ impl Wire {
                     self.call(request::EXT_ACT, params, at, out);
                 }
             }
+            LOGIN => {
+                let params = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+                if let Some(params) = params {
+                    self.call(request::LOGIN, params, at, out);
+                }
+            }
             SETTINGS_WRITE => {
                 // Invariant: a saved default may change what a new thread starts on; unknown again.
                 self.defaults.clear();
@@ -326,7 +333,8 @@ impl Wire {
                 return;
             }
             (SUGGEST_DROP, _) => {
-                self.thread(thread).suggestion = Suggestion::Quiet;
+                let thread = self.thread(thread);
+                (thread.suggestion, thread.recap_due) = (Suggestion::Quiet, None);
                 return;
             }
             (REWRITE, Some(text)) => match rewrite::rewrite_params(thread, text) {
@@ -341,6 +349,7 @@ impl Wire {
                 None => return,
             },
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
+            (SLASH, Some("recap")) => return self.ask_recap(thread, false, at, out),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {
                 Some((option, value)) => {
@@ -378,7 +387,7 @@ impl Wire {
         }
         if unseen && up {
             self.call(request::SEEN, request::of_thread(id), at, out);
-            self.call(request::RECAP, request::of_thread(id), at, out);
+            self.ask_recap(id, true, at, out);
         }
     }
 

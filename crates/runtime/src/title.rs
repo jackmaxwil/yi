@@ -12,6 +12,14 @@ const ASK: &str = "Name this coding session in three to six words: a plain title
 pub(crate) fn main_messages(
     store: &yi_session::SharedSession,
 ) -> Result<Vec<AgentMessage>, String> {
+    let keyed = keyed_messages(store)?;
+    Ok(keyed.into_iter().map(|(_, message)| message).collect())
+}
+
+/// The main lane's messages, oldest first, each with its entry id.
+pub(crate) fn keyed_messages(
+    store: &yi_session::SharedSession,
+) -> Result<Vec<(String, AgentMessage)>, String> {
     let entries = lock_session(store)
         .find_entries_on_branch(
             "main",
@@ -25,7 +33,7 @@ pub(crate) fn main_messages(
     Ok(entries
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::Message { message, .. } => Some(message),
+            Entry::Message { id, message, .. } => Some((id, message)),
             _ => None,
         })
         .collect())

@@ -69,6 +69,21 @@ fn git(cwd: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     crate::worktree::git(cwd, args)
 }
 
+/// Incident: a loaded listing spent its 3 s budget and answered `tree unread`.
+fn listed(
+    pool: &Pool,
+    ledger: Option<&yi_types::acp::DaemonLedger>,
+) -> Result<String, Box<dyn Error>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let text = format_lanes(&pool.list()?, ledger);
+        if !text.contains("tree unread") || std::time::Instant::now() > deadline {
+            return Ok(text);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 struct Rig {
     repo: PathBuf,
     home: PathBuf,
@@ -518,7 +533,7 @@ fn reap_frees_an_orphan_and_keeps_its_unmerged_branch() -> TestResult {
         "yi/s-left"
     );
     assert!(matches!(&pool.list()?[..], [SlotView::Idle { .. }]));
-    let text = format_lanes(&pool.list()?, None);
+    let text = listed(&pool, None)?;
     assert!(text.starts_with("lane 0: idle"), "{text}");
     Ok(())
 }
@@ -826,7 +841,7 @@ fn work_inside_a_submodule_keeps_its_lane() -> TestResult {
     let lane = pool.claim("s-one", ClaimBase::Main)?;
     let sub = submodule(lane.path(), "sub", false)?;
     std::fs::write(sub.join("edited.txt"), "only copy\n")?;
-    let text = format_lanes(&pool.list()?, None);
+    let text = listed(&pool, None)?;
     let line = text.lines().next().unwrap_or_default();
     assert!(
         line.contains("1 modified"),
@@ -912,7 +927,7 @@ fn a_slot_an_older_binary_released_dirty_is_never_wiped() -> TestResult {
     drop(lane);
     let (readme, note) = dirty(&tree)?;
     assert_kept_from_the_next_claim(&pool, &readme, &note)?;
-    let text = format_lanes(&pool.list()?, None);
+    let text = listed(&pool, None)?;
     let line = text.lines().next().unwrap_or_default();
     assert!(
         line.starts_with("lane 0: left by no session on (detached) · 1 modified, 1 untracked, 0 ahead, 0 behind · ")
@@ -931,7 +946,7 @@ fn a_listing_counts_work_inside_a_submodule() -> TestResult {
     let lane = pool.claim("s-one", ClaimBase::Main)?;
     let sub = submodule(lane.path(), "sub", true)?;
     std::fs::write(sub.join("file.txt"), "edited\n")?;
-    let text = format_lanes(&pool.list()?, None);
+    let text = listed(&pool, None)?;
     let line = text.lines().next().unwrap_or_default();
     assert!(line.contains("1 modified"), "the listing counts it: {text}");
     Ok(())
@@ -1258,7 +1273,7 @@ fn the_ledger_names_a_holder() -> TestResult {
             extra: Default::default(),
         },
     );
-    let text = format_lanes(&pool.list()?, Some(&ledger));
+    let text = listed(&pool, Some(&ledger))?;
     assert!(
         text.contains("held by 01a0-session (fix the auth[31m bug, /work/yi) on yi/01a0-session"),
         "{text}"

@@ -961,7 +961,10 @@ impl Composer<'_> {
             said.color(colour(tokens.faint)).wrap()
         });
         let boxed = self.boxed(field, lines, draft.focused);
+        // Incident: with no key of their own the box and its lines were taken for whatever came or
+        // went over them, and flew in from its place.
         col()
+            .key(format!("{}.composer.whole", self.key))
             .w_full()
             .gap(4.0)
             .children(queued)
