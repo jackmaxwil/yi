@@ -13,6 +13,7 @@ use yi_types::subagent::{CHILD_ENTRY, ChildTrail};
 use crate::app::{App, Command};
 use crate::cell::Cell;
 use crate::colors::Theme;
+use crate::suggest::next_ask;
 use crate::wrap::wrap_line;
 
 pub(crate) const QUIET: Duration = Duration::from_secs(5 * 60);
@@ -54,8 +55,7 @@ impl Recap {
     }
 
     fn begin(&mut self, typed: bool) -> u64 {
-        self.asked = self.asked.saturating_add(1);
-        let ask = self.asked;
+        let ask = next_ask(&mut self.asked);
         self.state = State::Asking { ask, typed };
         ask
     }
