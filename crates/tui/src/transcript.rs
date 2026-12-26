@@ -40,7 +40,7 @@ pub fn show_controls(text: &str) -> String {
 /// the screen. A diff carries neither the `syntax:` verdicts nor the trailing ripwire block.
 pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
     if details.get("patch").is_none() {
-        return whole_lines(text);
+        return preview_lines(text, 4_000, 2_000);
     }
     let header = |line: &str| line.starts_with('[') && line.ends_with(']') && line.contains('#');
     let files = text.lines().filter(|line| header(line)).count();
@@ -133,11 +133,6 @@ fn ends(lines: &[&str], head: usize, tail: usize) -> Vec<String> {
         }
         _ => shown(lines),
     }
-}
-
-/// What an opened card can show: tools bound their own text well below this many rows.
-pub(crate) fn whole_lines(text: &str) -> Vec<String> {
-    preview_lines(text, 4_000, 2_000)
 }
 
 /// What a folded card draws from: the tool's own picks, else both ends of the kept rows.
