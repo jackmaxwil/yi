@@ -1,4 +1,5 @@
 ---
+version: 0.1602.0
 issue: Refs #2416
 raise: tests +90, comments +4, crate runtime +23
 ledger+: `Tree`: fork, check, merge and rewind files from the kernel | a tree folded into the one it was copied from is measured from the files it was handed, uncommitted ones included, so an edit to an uncommitted line lands (`tree_verbs::an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from`, T1)

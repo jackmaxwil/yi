@@ -1,4 +1,6 @@
 ---
+version: 0.1604.0
+decisions: D933
 issue: Closes #3231
 shares: #3199 it appends a row to a finished write, and this names which calls run behind a failure
 shares: #3141 it changes how a call is walled and permitted, not which calls run behind a failure

@@ -1,4 +1,5 @@
 ---
+version: 0.1603.0
 issue: Closes #3225
 ledger+: skills: catalog ladder, `$name`, Yi's triggered skills | ; nine bundled skills teach work rather than a Yi tool, on any project, language or git host: `ideate`, `prototype`, `architecture`, `tickets`, `code-review`, `ship`, `frontend`, `configure`, `write-skill` (`skills_e2e::the_index_serves_every_bundled_skill_whole_and_only_where_it_applies`, T0)
 ---
