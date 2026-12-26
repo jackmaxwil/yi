@@ -6,10 +6,10 @@ use yd_core::feed::Table;
 use yd_core::ids::RowId;
 use yd_core::list::ListDesc;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::debug::{DebugAsk, DebugField, DebugView, more};
+use yd_core::reduce::debug::{DebugAsk, DebugField, DebugState, DebugView, more};
 use yd_core::row::Rows;
 use yd_ui::list::state::Lists;
-use yd_ui::list::view::part;
+use yd_ui::list::view::{on_page, part};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{LABEL, META, colour, white};
 use yd_ui::theme::scale::HIT;
@@ -153,18 +153,42 @@ fn cuts(view: &DebugView, name: &str) -> Vec<(String, DebugAsk)> {
     }
 }
 
-fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, DebugAsk)) -> El {
-    let (tokens, id) = (pane.tokens(), pane.pane);
-    let said = text(said).font(LABEL).color(colour(tokens.need)).wrap();
+/// A row under a list that says what the list leaves out, and is pressed for it.
+fn under(pane: &PaneCx<'_>, key: String, said: String, ink: yd_core::tokens::Rgba) -> El {
+    let tokens = pane.tokens();
+    let said = text(said).font(LABEL).color(colour(ink)).wrap();
     row()
-        .key(format!("{key}.cut.{n}"))
+        .key(key)
         .w_full()
         .min_h(HIT.of(tokens).max(tokens.row))
         .px(tokens.gutter)
         .center_y()
         .child(said.grow(1.0).min_w(0.0))
         .cursor(Cursor::Pointer)
+}
+
+fn cut(pane: &PaneCx<'_>, key: &str, n: usize, (said, ask): (String, DebugAsk)) -> El {
+    let id = pane.pane;
+    under(pane, format!("{key}.cut.{n}"), said, pane.tokens().need)
         .on_press(move |win: &mut Win, _: &mut Tx| fields::ask(win, id, ask.clone()))
+}
+
+/// Opens the frames a page that scrolls as one leaves out, or puts them away again.
+fn fold(pane: &PaneCx<'_>, key: &str, state: &DebugState, left_out: usize, opened: bool) -> El {
+    let id = pane.pane;
+    let held = state.frames.len();
+    let all = state.frames_total.and_then(|all| usize::try_from(all).ok());
+    let more = left_out.saturating_add(all.unwrap_or(held).saturating_sub(held));
+    let said = match (opened, more) {
+        (true, _) => "Show fewer frames".to_owned(),
+        (false, 1) => "… 1 more frame".to_owned(),
+        (false, more) => format!("… {more} more frames"),
+    };
+    under(pane, format!("{key}.fold"), said, pane.tokens().dim).on_press(
+        move |win: &mut Win, _: &mut Tx| {
+            fields::with(win, id, |typing| typing.frames = !opened);
+        },
+    )
 }
 
 fn section(
@@ -175,7 +199,20 @@ fn section(
     whole: bool,
 ) -> Option<El> {
     let tokens = pane.tokens();
-    let drawn = (at.rows)(view);
+    let left_out = match whole && at.name == STACK_PART {
+        true => view
+            .state
+            .frames
+            .len()
+            .saturating_sub(view.state.few_frames()),
+        false => 0,
+    };
+    let opened = pane.state::<Typing>().is_some_and(|typing| typing.frames);
+    let folded = left_out > 0 && !opened;
+    let drawn = match folded {
+        true => rows::first_frames(view, view.state.few_frames()),
+        false => (at.rows)(view),
+    };
     let key = format!("{key}.{}", at.name);
     let rows = u16::try_from(drawn.len()).unwrap_or(u16::MAX);
     let always = matches!(at.name, WATCH_PART | BREAKPOINTS_PART);
@@ -198,14 +235,20 @@ fn section(
         row().w_full().px(tokens.gutter).py(4.0).child(said)
     });
     let list = (rows > 0).then(|| {
-        let list = part(pane, PaneKind::Debugger, at.name, at.desc, Some(&drawn));
+        let draw = if whole { on_page } else { part };
+        let list = draw(pane, PaneKind::Debugger, at.name, at.desc, Some(&drawn));
         let room = col().w_full().child(list);
         match whole {
-            true => room.h(wants),
+            true => room,
             false => room.grow(1.0).min_h(0.0).max_h(wants),
         }
     });
-    let cuts = cuts(view, at.name);
+    let more = (left_out > 0).then(|| fold(pane, &key, &view.state, left_out, opened));
+    // The row that opens the rest already counts the frames the host holds back.
+    let cuts = match folded {
+        true => Vec::new(),
+        false => cuts(view, at.name),
+    };
     let field = field(pane, at.name);
     // The words of a cut take two lines at this width.
     let under = usize::from(none.is_some() || field.is_some());
@@ -223,6 +266,7 @@ fn section(
                 .enumerate()
                 .map(|(n, said)| cut(pane, &key, n, said)),
         )
+        .children(more)
         .children(field);
     Some(match whole {
         true => section,
