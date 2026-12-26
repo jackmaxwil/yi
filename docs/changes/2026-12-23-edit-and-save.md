@@ -36,7 +36,8 @@ keyboard. What is typed reaches the host within half a second and is kept there,
 a quit or a dead battery costs at most that much, and the next app to open the file carries on
 from the same words. Save writes the file only while it is still the one the words were typed
 on. If Yi or anything else changed it meanwhile, nothing is overwritten: a bar says so and
-offers Compare, Keep mine, or the file's own text. An agent that edits a file with unsaved
+offers Compare, Keep mine, or the file's own text. In the command box Save and Find say "No file is open", and Save "Nothing here is
+unsaved", when that is so. An agent that edits a file with unsaved
 words in it is told they are there. Undo takes back only what was typed in that app: a line
 another app or Yi put in stays, before, after or among one's own words, and undo and redo land
 on the right letters past it. A Replace All, a pasted block or the file's own text taken over

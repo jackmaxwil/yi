@@ -69,7 +69,7 @@ A pane with no thing cannot be made. Chat is the one kind whose thing always exi
 
 A window keeps the split lines (its tracks). Each session keeps which slots are filled and what is stacked in them. Switching sessions swaps the panes and leaves the lines where they are.
 
-A pane with `Scope::Window` stays put across sessions. Any pane can be moved to that scope by "Keep across sessions". Only Settings and Themes, which are about the app, start that way (section 12); Containers, Daemons, VMs, Plugins and Language servers did until 2026-12-22.
+A pane with `Scope::Window` stays put across sessions. Any pane can be moved to that scope by "Keep across sessions". Only Settings and Themes, which are about the app, start that way (section 12); Containers, Daemons, Plugins and Language servers did until 2026-12-22.
 
 ### 4.3 Stack ✚
 
@@ -81,7 +81,7 @@ Four places, each a stack, each kind with a default:
 |---|---|---|
 | Chat | Chat | The side the owner chose (✓ `ChatSide`) |
 | Work | Code, Changes, Browser, Report, Design, Remote desktop, IPython, a child agent's chat, Debugger, plugin panes | Beside chat |
-| Side | Files, Agents, Findings, Assets, Containers, VMs, Daemons, Plugins | A narrow column |
+| Side | Files, Agents, Findings, Containers, Daemons, Plugins | A narrow column |
 | Shelf | Terminal, Logs, Trace, Language servers (its problem rows need the width) | A short row along the bottom |
 
 A place is not a new kind of object. It is a slot in the existing grid plus one column in the kind table. A place with no panes takes no room, by the machinery that already closes the grid up round a pane that is out (✓ `leave`, `rejoin`, `crates/core/src/grid/leave.rs:180`, `:199`). The user can still split and dock freely (✓ `Drop`, `Beside`, `Side`); that makes more stacks.

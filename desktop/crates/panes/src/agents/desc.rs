@@ -9,17 +9,13 @@ use yd_core::row::{Row, Value};
 
 pub const RUN_COMMAND: CommandId = CommandId("agents.run-command");
 pub const OPEN_THREAD: CommandId = CommandId("agents.open-thread");
-pub const PAUSE: CommandId = CommandId("agents.pause");
-pub const MORE_BUDGET: CommandId = CommandId("agents.more-budget");
 pub const STOP: CommandId = CommandId("agents.stop");
 
-/// The five buttons of an opened agent, with the words the row's `actions` cell names them by,
+/// The buttons of an opened agent, with the words the row's `actions` cell names them by,
 /// and the empty panel's own.
 pub const COMMANDS: &[Command] = &[
     aimed(RUN_COMMAND, "Run its command", &[Kind::Agent]),
     aimed(OPEN_THREAD, "Open thread", &[Kind::Agent]),
-    aimed(PAUSE, "Pause", &[Kind::Agent]),
-    aimed(MORE_BUDGET, "More budget", &[Kind::Agent]),
     aimed(STOP, "Stop", &[Kind::Agent]),
     crate::starts::START_AGENT_COMMAND,
 ];
@@ -119,10 +115,7 @@ mod tests {
             .map(|(label, _)| label.as_str())
             .collect();
         assert_eq!(labels, ["Asked to", "Said last", "Touched", "Budget"]);
-        assert_eq!(
-            shown.commands,
-            [RUN_COMMAND, OPEN_THREAD, PAUSE, MORE_BUDGET, STOP]
-        );
+        assert_eq!(shown.commands, [RUN_COMMAND, OPEN_THREAD, STOP]);
         assert_eq!(shown.main, Main::Command(RUN_COMMAND));
         assert_eq!(shown.quiet, [STOP]);
         Ok(())

@@ -101,8 +101,6 @@ pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
         PaneKind::Logs => fed(crate::logs::pane::FEED),
         PaneKind::Containers => fed(crate::containers::pane::FEED),
         PaneKind::Daemons => fed(crate::daemons::pane::FEED),
-        PaneKind::Vms => fed(crate::vms::pane::FEED),
-        PaneKind::Assets => fed(crate::assets::pane::FEED),
         PaneKind::Design => fed(crate::design::pane::FEED),
         PaneKind::LanguageServers => fed(crate::lsp::pane::FEED),
         PaneKind::Plugins => fed(crate::script_pane::pane::library::FEED),

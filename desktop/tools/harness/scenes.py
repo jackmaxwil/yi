@@ -25,7 +25,7 @@ PHONE = ["thread-list", "narrow", "narrow-approval", "narrow-keyboard", "narrow-
 PRO = ["narrow-tools", "narrow-told", "narrow-bar", "narrow-list", "narrow-kernel", "narrow-switch"]
 PRO += ["narrow-work-trail", "narrow-work-trail-thinking"]
 PRO += ["narrow-work-going", "narrow-work-done", "narrow-work-open", "narrow-work-rows", "narrow-page"]
-PRO += ["narrow-again"]
+PRO += ["narrow-again", "narrow-menu"]
 SIZES = {f"shell/{name}": "390x844" for name in PHONE}
 SIZES |= {f"shell/{name}": "402x874" for name in PRO}
 # An iPad's window a point under the grid's floor, and at its full width.

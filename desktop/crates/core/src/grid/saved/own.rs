@@ -234,3 +234,47 @@ fn a_spoilt_kept_layout_in_a_file_reads_as_gone() -> Check {
     assert!(matches!(broken.check(), Err(GridError::NotTiled)));
     Ok(())
 }
+
+/// Incident: a layout kept with a panel this build lacks read as gone, and the next save wrote the
+/// file without it. It loses that panel as a window does when it is shut, and keeps its name.
+#[test]
+fn a_kept_layout_with_a_panel_this_build_lacks_loses_only_that_panel() -> Check {
+    for saved in SAVED.iter().filter(|saved| saved.areas.len() > 1) {
+        for (kind, _) in saved.areas {
+            let mut model = showing(saved.slug);
+            keep(&mut model, "Größe");
+            let text = serde_json::to_string(&model.grid.own)?;
+            let pane = model.grid.panes.iter().find(|pane| pane.kind == *kind);
+            let pane = pane.map(|pane| pane.id).ok_or("no pane")?;
+            step(&mut model, Msg::Grid(GridMsg::Close(pane)));
+            keep(&mut model, "Shut");
+            let shut = model.grid.own.pop().ok_or("not kept")?;
+            let gone = text.replace(&format!("\"{}\"", kind.slug()), "\"vms\"");
+            let mut whole: serde_json::Value = serde_json::to_value(&model.grid)?;
+            whole["own"] = serde_json::from_str(&gone)?;
+            let read: Windows = serde_json::from_value(whole)?;
+            let own = read
+                .own
+                .first()
+                .ok_or_else(|| format!("{}: lost without {kind:?}", saved.name))?;
+            assert_eq!(own.name, "Größe");
+            assert_eq!(own.shape, shut.shape, "{} without {kind:?}", saved.name);
+        }
+    }
+    Ok(())
+}
+
+/// A layout of nothing but such panels keeps its name and number, and shows the chat.
+#[test]
+fn a_kept_layout_of_only_a_lost_panel_shows_the_chat() -> Check {
+    let mut model = showing("just-chat");
+    keep(&mut model, "Machines");
+    let mut whole = serde_json::to_value(&model.grid)?;
+    let own = serde_json::to_string(&whole["own"])?.replace("\"chat\"", "\"assets\"");
+    whole["own"] = serde_json::from_str(&own)?;
+    let read: Windows = serde_json::from_value(whole)?;
+    let own = read.own.first().ok_or("the layout is lost")?;
+    assert_eq!((own.id, own.name.as_str()), (OwnId(6), "Machines"));
+    assert_eq!(own.shape, super::JUST_CHAT.shape());
+    Ok(())
+}
