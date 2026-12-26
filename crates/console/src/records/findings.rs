@@ -176,8 +176,8 @@ impl Finding<'_> {
                 (Some(Mark::Met), _) => Tone::Good,
                 _ => Tone::Plain,
             },
-            words: Some(format!("severity: {}\n{}", self.severity, more.join("\n"))),
             more,
+            ..Row::default()
         }
     }
 }

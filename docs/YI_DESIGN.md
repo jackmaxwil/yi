@@ -1549,7 +1549,10 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   the entries the session stored; the last 40 tool calls with 20 lines of output each, then the tail
   of the worker's log, read from the daemon's machine by `_yi/read log://worker` on opening and on
   `r`, never polled. ↵ opens a row in place and `a` puts it in the chat's draft. Filing, dismissing
-  and merging a finding stay the desktop's: that triage lives in the app, on no wire.
+  and merging a finding stay the desktop's: that triage lives in the app, on no wire. A list is
+  built when its chat's entries, goal, todos or claims changed and never while the chat rests; the
+  trace keeps its rows and reads only the new entries, 5 ms of them a tick, and a draw lays out
+  only the rows on screen.
 - ⌘Y (⌥y) opens a terminal pane beside the focused one, running `$SHELL` in the focused
   session's working directory (its lane worktree once `_yi/workdir` names one), else the
   console's root. The PTY is the console's own: no daemon state, nothing on the socket. The

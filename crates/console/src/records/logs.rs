@@ -24,8 +24,26 @@ fn clock(at: u64) -> String {
 }
 
 pub(crate) fn rows(entries: &[&Entry], log: Option<&Result<String, String>>) -> Vec<Row> {
+    // Only the replies that hold the listed calls are read: the older ones are counted.
+    let (mut total, mut from) = (0_usize, 0);
+    for (at, entry) in entries.iter().enumerate().rev() {
+        let Entry::Message {
+            message: AgentMessage::Assistant { content, .. },
+            ..
+        } = entry
+        else {
+            continue;
+        };
+        let made = content
+            .iter()
+            .filter(|block| matches!(block, Content::ToolCall { .. }));
+        if total < CALLS {
+            from = at;
+        }
+        total = total.saturating_add(made.count());
+    }
     let mut calls: Vec<Call> = Vec::new();
-    for entry in entries {
+    for entry in entries.iter().skip(from) {
         let Entry::Message { id, message, .. } = entry else {
             continue;
         };
@@ -67,12 +85,11 @@ pub(crate) fn rows(entries: &[&Entry], log: Option<&Result<String, String>>) -> 
     }
     let skip = calls.len().saturating_sub(CALLS);
     let mut rows = Vec::new();
-    if skip > 0 {
+    if total > CALLS {
         rows.push(Row::cut(
             "cut/calls",
             format!(
-                "[…] {CALLS} of {} tool calls listed (CALLS {CALLS}); scroll the chat up for the older ones",
-                calls.len()
+                "[…] {CALLS} of {total} tool calls listed (CALLS {CALLS}); scroll the chat up for the older ones"
             ),
         ));
     }
@@ -120,12 +137,12 @@ impl Call<'_> {
         Row {
             id: self.id,
             depth: 0,
-            words: Some(format!("{lead}\n{}", more.join("\n"))),
             lead,
             text: self.text,
             tail: waiting.to_owned(),
             tone: if failed { Tone::Warn } else { Tone::Plain },
             more,
+            ..Row::default()
         }
     }
 }
@@ -167,7 +184,6 @@ fn worker((at, raw): (usize, &str)) -> Option<Row> {
         id,
         lead: format!("worker {lead}"),
         tone,
-        words: Some(format!("the worker's log, line {at} of its tail\n{text}")),
         more: vec![text.clone()],
         text,
         ..Row::default()
@@ -208,6 +224,12 @@ mod tests {
         rows(&entries, Some(&Ok(String::new())))
     }
 
+    fn traced(entries: &[&Entry]) -> Vec<Row> {
+        let (mut trace, mut rows) = (super::super::Trace::default(), Vec::new());
+        trace.read(&mut rows, entries, super::super::SLICE);
+        rows
+    }
+
     #[test]
     fn older_calls_and_longer_output_are_cut_by_name_and_only_past_the_cap() -> Check {
         let whole = listed(&ran(CALLS, &"x\n".repeat(PRINTED - 1))?);
@@ -225,7 +247,7 @@ mod tests {
             head.text,
             "[…] 40 of 41 tool calls listed (CALLS 40); scroll the chat up for the older ones"
         );
-        assert_eq!((head.words.is_none(), cut.len()), (true, CALLS + 1));
+        assert_eq!((head.cut, cut.len()), (true, CALLS + 1));
         assert_eq!(
             cut.last()
                 .and_then(|row| row.more.last())
@@ -274,15 +296,13 @@ mod tests {
         let entries: Vec<&Entry> = entries.iter().collect();
         let rows = [
             rows(&entries, Some(&Ok("head\nlo\u{202e}g".to_owned()))),
-            super::super::trace(&entries, None, 0),
+            traced(&entries),
         ];
         let drawn = format!(
             "{:?}",
             rows.map(|rows| rows
                 .into_iter()
-                .flat_map(
-                    |row| [vec![row.text], row.more, row.words.into_iter().collect()].concat()
-                )
+                .flat_map(|row| [vec![row.text], row.more].concat())
                 .collect::<Vec<_>>()
                 .join("\n"))
         );

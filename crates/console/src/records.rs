@@ -18,7 +18,7 @@ mod trace;
 
 pub(crate) use findings::rows as findings;
 pub(crate) use logs::rows as logs;
-pub(crate) use trace::rows as trace;
+pub(crate) use trace::{SLICE, Trace};
 
 /// Characters of one line kept: another program's output has no bound of its own.
 const LINE_CHARS: usize = 2_000;
@@ -93,18 +93,35 @@ pub struct Row {
     pub tail: String,
     pub tone: Tone,
     pub more: Vec<String>,
-    /// What an attach puts in the prompt; none for a row that only says a list was cut.
-    pub words: Option<String>,
+    /// It only says what a list left out: nothing to open or attach.
+    pub cut: bool,
+    /// When a step of the trace started, and the call or child that is to end it.
+    from: u64,
+    waits: Option<String>,
 }
 
 impl Row {
     /// A row that says what a cap left out.
-    fn cut(id: &str, text: String) -> Self {
+    pub(crate) fn cut(id: &str, text: String) -> Self {
         Self {
             id: id.to_owned(),
             text,
             tone: Tone::Dim,
+            cut: true,
             ..Self::default()
+        }
+    }
+
+    /// What an attach puts in the prompt.
+    pub(crate) fn words(&self, list: List) -> String {
+        let said = self.more.join("\n");
+        match (list, self.id.strip_prefix("log/")) {
+            (List::Findings, _) => format!("severity: {}\n{said}", self.lead),
+            (List::Trace, _) => said,
+            (List::Logs, Some(at)) => {
+                format!("the worker's log, line {at} of its tail\n{said}")
+            }
+            (List::Logs, None) => format!("{}\n{said}", self.lead),
         }
     }
 }
@@ -140,11 +157,24 @@ pub struct Records {
     pub log: Option<Result<String, String>>,
     /// The log is to be read once more on the next tick.
     pub read: bool,
-    /// When the rows were last built; none asks for it now.
-    pub built: Option<Instant>,
+    /// When the rows were last built, and from what; none asks for a build now.
+    pub built: Option<(Instant, Reads)>,
+    pub(crate) trace: Trace,
     /// The next draw brings the picked row into view.
     pub follow: bool,
     hits: Vec<(Rect, Pick)>,
+    #[cfg(test)]
+    pub builds: usize,
+}
+
+/// What a build reads: with none of it changed, the rows are what they were.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reads {
+    /// The chat's revision; none while it is closed.
+    pub rev: Option<u64>,
+    /// What a running turn waits for.
+    pub live: Option<&'static str>,
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,8 +194,11 @@ impl Records {
             log: None,
             read: false,
             built: None,
+            trace: Trace::default(),
             follow: true,
             hits: Vec::new(),
+            #[cfg(test)]
+            builds: 0,
         }
     }
 
@@ -176,25 +209,22 @@ impl Records {
         self.list = list;
         self.at = 0;
         self.rows = Vec::new();
+        self.trace = Trace::default();
         self.open = BTreeSet::new();
         self.read = list == List::Logs;
         self.built = None;
         self.follow = true;
     }
 
-    /// Takes a fresh build, the cursor staying on the row it was on; says whether it changed.
-    pub(crate) fn take(&mut self, rows: Vec<Row>) -> bool {
-        if rows == self.rows {
-            return false;
+    /// Changes the rows, the cursor staying on the row it was on.
+    pub(crate) fn build(&mut self, change: impl FnOnce(&mut Self)) {
+        let was = self.rows.get(self.at).map(|row| row.id.clone());
+        change(self);
+        let holds = |at: usize| self.rows.get(at).map(|row| &row.id) == was.as_ref();
+        if !holds(self.at) {
+            let found = (0..self.rows.len()).find(|at| holds(*at));
+            self.at = found.unwrap_or(self.at.min(self.rows.len().saturating_sub(1)));
         }
-        let was = self.rows.get(self.at).map(|row| row.id.as_str());
-        let last = rows.len().saturating_sub(1);
-        self.at = rows
-            .iter()
-            .position(|row| Some(row.id.as_str()) == was)
-            .unwrap_or(self.at.min(last));
-        self.rows = rows;
-        true
     }
 
     pub(crate) fn toggle(&mut self, at: usize) {
@@ -325,7 +355,7 @@ pub(crate) fn draw(
     }
     for (at, row) in records.rows.iter().enumerate() {
         heads.push(body.len());
-        if row.words.is_none() {
+        if row.cut {
             // A row that only tells is read whole: it has nothing to open for the rest.
             let said = Line::styled(format!("  {}", row.text), style(row.tone, theme));
             let mut told = yi_tui::wrap::wrap_line(&said, width, "  ");
@@ -336,7 +366,8 @@ pub(crate) fn draw(
             continue;
         }
         let open = records.open.contains(&row.id);
-        body.push(line(row, lead, width, (at == records.at, open), theme));
+        // Invariant: laid out below, when it is on screen: 10,000 rows took 89 ms of every draw.
+        body.push(Line::default());
         for more in row.more.iter().filter(|_| open) {
             let said = Line::styled(format!("    {more}"), theme.dim_style());
             body.extend(yi_tui::wrap::wrap_line(&said, width, "      "));
@@ -353,8 +384,18 @@ pub(crate) fn draw(
         let low = end.saturating_sub(rows).min(picked);
         *scroll = crate::panes::TOP.saturating_sub(top.clamp(low, picked));
     }
-    let (shown, extent) = crate::panes::windowed(&body, scroll, rows);
+    let (mut shown, extent) = crate::panes::windowed(&body, scroll, rows);
     let top = extent.map_or(0, |(_, top)| top);
+    let first = heads.partition_point(|head| *head < top);
+    for (at, (head, row)) in heads.iter().zip(&records.rows).enumerate().skip(first) {
+        let Some(place) = head.checked_sub(top).and_then(|at| shown.get_mut(at)) else {
+            break;
+        };
+        if !row.cut {
+            let state = (at == records.at, records.open.contains(&row.id));
+            *place = line(row, lead, width, state, theme);
+        }
+    }
     hits.extend(heads.iter().enumerate().filter_map(|(at, head)| {
         let down = head.checked_sub(top)?.checked_add(lines.len())?;
         let y = inner.y.saturating_add(u16::try_from(down).ok()?);
@@ -380,4 +421,59 @@ pub(crate) fn offer(app: &mut crate::app::App) {
         }
     }
     crate::hit::offer(app, found);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Dies with a row left blank or drawn in another's place where a list longer than its pane is
+    /// scrolled, a row in it is open, or a cut row takes several lines.
+    #[test]
+    fn a_window_of_a_list_is_that_part_of_the_whole_list() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::Ansi16, true);
+        let mut records = Records::new(SessionId("s1".to_owned()));
+        records.rows = (0..30)
+            .map(|at| Row {
+                id: format!("row/{at}"),
+                lead: format!("+{at}"),
+                text: format!("naïve {at}"),
+                more: vec![format!("{at} said "); 3],
+                ..Row::default()
+            })
+            .collect();
+        records
+            .rows
+            .insert(4, Row::cut("cut", "[…] 1 of 2 ".repeat(9)));
+        records.open = [2, 9, 29].map(|at| format!("row/{at}")).into();
+        let mut at_height = |height: u16, scroll: usize, at: usize| {
+            records.at = at;
+            records.follow = false;
+            let inner = Rect::new(0, 0, 40, height);
+            let mut scroll = crate::panes::TOP.saturating_sub(scroll);
+            draw(&mut records, "s1", inner, &mut scroll, &theme).1
+        };
+        for (at, name) in [
+            (0, "naïve 0 "),
+            (4, "[…] 1 of 2"),
+            (5, "naïve 4 "),
+            (30, "naïve 29 "),
+        ] {
+            let whole = at_height(200, 0, at);
+            assert!(
+                whole
+                    .iter()
+                    .any(|line| line.to_string().contains("naïve 29"))
+            );
+            let lit = |line: &&Line| line.spans.iter().any(|span| span.style.bg.is_some());
+            let picked = whole.iter().skip(1).find(lit).map(Line::to_string);
+            let picked = picked.unwrap_or_default();
+            assert!(picked.contains(name), "{at}: {picked}");
+            for top in 0..=whole.len().saturating_sub(10) {
+                let window = at_height(10, top, at);
+                let want = whole.get(3 + top..10 + top);
+                assert_eq!(window.get(3..), want, "from line {top}");
+            }
+        }
+    }
 }

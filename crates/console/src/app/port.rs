@@ -45,10 +45,13 @@ pub struct RemotePort {
     todos: Option<TodoList>,
     claims: Vec<yi_types::todo::Claim>,
     plan: Option<yi_tui::hud::PlanProgress>,
+    /// Goes up with the entries, the goal, the todos and the claims: what a lists pane reads.
+    pub rev: u64,
 }
 
 impl RemotePort {
     pub fn absorb_replay(&mut self, replay: &Replay, entries: Vec<Entry>) {
+        self.rev = self.rev.saturating_add(1);
         if replay.from == 0 {
             self.entries = entries;
             self.committed.clear();
@@ -63,6 +66,7 @@ impl RemotePort {
     }
 
     pub fn commit(&mut self, entry: Entry, ancestors: Vec<Entry>) {
+        self.rev = self.rev.saturating_add(1);
         self.committed.extend(ancestors);
         if !self.entries.iter().any(|seen| seen.id() == entry.id()) {
             self.leaf = Some(entry.id().to_owned());
@@ -128,14 +132,17 @@ impl RemotePort {
 
     pub fn set_goal(&mut self, goal: Option<Value>) {
         self.goal = goal;
+        self.rev = self.rev.saturating_add(1);
     }
 
     pub fn set_todos(&mut self, todos: Option<TodoList>) {
         self.todos = todos;
+        self.rev = self.rev.saturating_add(1);
     }
 
     pub fn set_claims(&mut self, claims: Vec<yi_types::todo::Claim>) {
         self.claims = claims;
+        self.rev = self.rev.saturating_add(1);
     }
 
     pub fn set_plan(&mut self, plan: Option<yi_tui::hud::PlanProgress>) {
