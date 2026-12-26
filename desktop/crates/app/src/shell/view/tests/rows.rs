@@ -97,3 +97,13 @@ fn a_list_setting_is_edited_in_place_on_a_mac() -> Check {
 fn a_counted_list_is_only_read_on_a_mac() -> Check {
     gaps::a_counted_list_is_only_read(&APP)
 }
+
+#[test]
+fn plugins_and_servers_open_from_the_box_on_a_mac() -> Check {
+    gaps::plugins_and_servers_open_from_the_box(&APP, 0.0)
+}
+
+#[test]
+fn a_servers_prompt_is_a_command_on_a_mac() -> Check {
+    gaps::a_servers_prompt_is_a_command(&APP)
+}

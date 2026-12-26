@@ -4,8 +4,8 @@ use yi_types::acp_method::AcpSlashParams;
 use crate::{AcpState, respond};
 
 impl AcpState {
-    /// `_yi/slash`: `/quota` and `/compact` run off the request loop so `session/cancel` keeps
-    /// being served while they wait; every other verb is inline.
+    /// `_yi/slash`: `/quota`, `/compact` and a server's prompt run off the request loop so
+    /// `session/cancel` keeps being served while they wait; every other verb is inline.
     pub(crate) async fn slash(
         &mut self,
         request: Value,
@@ -17,7 +17,8 @@ impl AcpState {
         if command == "reload" {
             return Some(self.reload_session(params).await);
         }
-        if !matches!(command, "quota" | "compact") {
+        let prompt = yi_runtime::slash::prompt_named(command).is_some();
+        if !prompt && !matches!(command, "quota" | "compact") {
             return Some(self.handle("_yi/slash", params));
         }
         if let Ok(id) = Self::session_id(params) {
@@ -33,6 +34,13 @@ impl AcpState {
         if command == "compact" {
             tokio::spawn(async move {
                 let text = yi_runtime::slash::compact(&session, &args).await;
+                respond(&sink, request, Ok(crate::method::text(text)));
+            });
+        } else if prompt {
+            let (host, command) = (std::sync::Arc::clone(&handle.host), command.to_owned());
+            tokio::task::spawn_blocking(move || {
+                let text = yi_runtime::slash::mcp_prompt(&session, &host, &command, &args);
+                let text = text.unwrap_or_else(|| format!("unknown command: /{command}"));
                 respond(&sink, request, Ok(crate::method::text(text)));
             });
         } else {

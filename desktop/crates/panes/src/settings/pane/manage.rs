@@ -14,7 +14,7 @@ use yd_ui::a11y;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::status::tag;
 use yd_ui::theme::look::{BODY, LABEL, META, colour};
-use yd_ui::theme::scale::{LINE_DIVIDER, SEMIBOLD};
+use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD};
 use yd_ui::win::{Win, dispatch};
 
 use super::act;
@@ -69,7 +69,19 @@ fn asks_first(row: &ManageRow, action: &Act) -> bool {
         ManageKind::Mcp => matches!(action, Act::Probe | Act::Restart),
         ManageKind::Provider | ManageKind::Other(_) => false,
     };
-    *action == Act::Remove || (starts && row.needs.is_some())
+    *action == Act::Remove || (starts && row.needs.is_some()) || browses(row, action)
+}
+
+/// What the second press on Log in does, and on which machine.
+pub(super) fn browser(id: &str, host: &str) -> String {
+    format!(
+        "{id} signs you in on a page in the browser of {host}, where Yi runs. Press Confirm to open it there."
+    )
+}
+
+/// Whether the press opens a page in the browser of the machine Yi runs on.
+fn browses(row: &ManageRow, action: &Act) -> bool {
+    row.kind == ManageKind::Mcp && *action == Act::Login
 }
 
 fn token(row: &ManageRow, action: &Act) -> String {
@@ -98,10 +110,18 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
         })
         .flatten();
     if asks_first(row, action) && confirmed.as_deref() != Some(asked.as_str()) {
-        act::with_state(win, pane, |state| state.confirm = Some(asked));
+        let hub = win.hub.try_borrow().ok();
+        let far = hub.and_then(|hub| hub.model.wire.far.clone());
+        let host = far.unwrap_or_else(|| "this machine".to_owned());
+        let says = browses(row, action).then(|| browser(&row.id, &host));
+        act::with_state(win, pane, |state| {
+            (state.confirm, state.problem) = (Some(asked), says);
+        });
         return;
     }
-    act::with_state(win, pane, |state| state.confirm = None);
+    act::with_state(win, pane, |state| {
+        (state.confirm, state.problem) = (None, None);
+    });
     if row.kind == ManageKind::Provider && *action == Act::Login && row.editable {
         let key = act::field(win, pane, Part::Add).text.clone();
         if key.trim().is_empty() {
@@ -185,6 +205,7 @@ fn button(
     let look = if warn { Chip::Pill } else { Chip::Plain };
     chip(tokens, look, words, None, false)
         .key(key)
+        .h(HIT.of(tokens).max(19.0))
         .on_press(move |win: &mut Win| go(win))
 }
 
@@ -236,7 +257,6 @@ fn one(look: &Look<'_>, item: &ManageRow, first: bool) -> El {
         })
         .collect();
     let lines = col()
-        .grow(1.0)
         .min_w(0.0)
         .gap(2.0)
         .child(
@@ -265,8 +285,21 @@ fn one(look: &Look<'_>, item: &ManageRow, first: bool) -> El {
             [if first { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0],
             colour(LINE_DIVIDER.of(tokens)),
         )
-        .child(lines)
-        .child(row().gap(4.0).children(buttons))
+        .child(match look.phone {
+            // Beside its buttons a phone's row had room for a letter or two of its words.
+            true => col()
+                .w_full()
+                .gap(6.0)
+                .child(lines.w_full())
+                .child(row().w_full().gap(6.0).flex_wrap().children(buttons)),
+            false => row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(12.0)
+                .center_y()
+                .child(lines.grow(1.0))
+                .child(row().gap(4.0).children(buttons)),
+        })
 }
 
 pub struct Look<'a> {
@@ -274,6 +307,7 @@ pub struct Look<'a> {
     pub key: &'a str,
     pub tokens: &'a Tokens,
     pub confirm: Option<&'a str>,
+    pub phone: bool,
 }
 
 pub struct Drawn<'a> {
@@ -340,7 +374,7 @@ pub fn view(d: &Drawn<'_>) -> El {
             .w_full()
             .px(12.0)
             .py(6.0)
-            .h(34.0)
+            .h(HIT.of(tokens).max(34.0))
             .center_y()
             .child(field)
     });
@@ -371,7 +405,10 @@ pub fn view(d: &Drawn<'_>) -> El {
         .min_w(0.0)
         .h_full()
         .children(add)
-        .children(note.map(|note| row().px(12.0).py(6.0).child(note)))
+        .children(note.map(|note| {
+            let note = note.grow(1.0).min_w(0.0).wrap();
+            row().w_full().px(12.0).py(6.0).child(note)
+        }))
         .child(
             col()
                 .w_full()

@@ -1,15 +1,18 @@
 //! What a hand does to the pane: a change to a setting, the group and tab in front, and the
 //! row being typed into.
 
-use rune::{Key, KeyEvent, TextEdit};
+use rune::{Key, KeyEvent, TextEdit, Tx};
 use yd_core::command::table::{Route, Run};
 use yd_core::ids::{PaneId, SettingKey, TabId};
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SETTINGS_READ;
 use yd_core::settings::schema::{Control, Setting, SettingValue};
 use yd_core::settings::store::value::{listed, shown, texts, typed};
 use yd_core::settings::store::{self, SettingsMsg};
+use yd_ui::grid_view::picker::SHOW_SETTINGS;
+use yd_ui::menu::command_box;
 use yd_ui::win::{Win, dispatch, field as field_of};
 
 use crate::settings::text;
@@ -122,6 +125,19 @@ pub fn tab(win: &mut Win, pane: PaneId, which: TabId) {
             state.tab = tab;
             state.confirm = None;
         });
+    }
+}
+
+/// Settings with `tab` in front, in the window Settings opens in.
+pub fn show(win: &mut Win, tx: &mut Tx, tab: Tab) {
+    command_box::run(win, tx, Run::new(SHOW_SETTINGS));
+    let pane = win.hub.try_borrow().ok().and_then(|hub| {
+        let mut panes = hub.model.grid.panes.iter();
+        let pane = panes.find(|pane| pane.kind == PaneKind::Settings);
+        pane.map(|pane| pane.id)
+    });
+    if let Some(pane) = pane {
+        self::tab(win, pane, tab.id());
     }
 }
 

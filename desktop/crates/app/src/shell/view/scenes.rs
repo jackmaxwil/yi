@@ -243,6 +243,16 @@ pub const SCENES: &[Scene] = &[
         setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/list"),
     },
     Scene {
+        name: "shell/narrow-servers",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/servers"),
+    },
+    Scene {
+        name: "shell/narrow-settings",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/groups"),
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,

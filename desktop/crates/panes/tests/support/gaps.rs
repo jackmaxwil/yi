@@ -18,6 +18,8 @@ type Check = Result<(), Fault>;
 /// A server's answers to the lists an app reads, its settings' last.
 const LISTS: &str = include_str!("../../../../fixtures/wire/lists.jsonl");
 const SETTINGS: usize = 41;
+/// One prompt and its answer, whole.
+const CHAT: &str = include_str!("../../../../fixtures/wire/chat-edits.jsonl");
 
 /// The last request the app made of `method`, taken off the ones it sent.
 fn asked(sent: &Sent, method: &str) -> Result<Value, Fault> {
@@ -179,5 +181,90 @@ pub fn a_counted_list_is_only_read(app: &App) -> Check {
     let counted = rows_with(&[("routing.order", json!(3))])?;
     answer(&mut runtime, &read, "result", &counted)?;
     assert!(ending(&runtime, ".control.routing.order.add").is_err());
+    Ok(())
+}
+
+/// Types `words` in the shown chat's box and sends them.
+fn say(runtime: &mut Runtime<Win>, words: &str) -> Check {
+    tap(runtime, ".composer.input")?;
+    write(runtime, words);
+    tap(runtime, ".composer.send")
+}
+
+/// Goes to the window Settings is in: on a Mac, one of its own.
+fn follow(runtime: &mut Runtime<Win>) -> Check {
+    let window = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let grid = &hub.model.grid;
+        let mut panes = grid.panes.iter();
+        let pane = panes.find(|pane| pane.kind == PaneKind::Settings);
+        let window = pane.and_then(|pane| grid.window_of(pane.id));
+        window.ok_or("no Settings")?
+    };
+    runtime.state.window = window;
+    settle(runtime);
+    Ok(())
+}
+
+/// `/mcp` and `/plugins` open Settings on their rows, and a phone lists both with its groups. A
+/// login names the machine whose browser it opens and goes out on the second press alone.
+pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    runtime.state.hub.try_borrow_mut()?.model.wire.far = Some("Büro-Mac".to_owned());
+    say(&mut runtime, "/mcp")?;
+    follow(&mut runtime)?;
+    let read = asked(&sent, "_yi/ext_list")?;
+    let row = |kind: &str, id: &str, state: &str, actions: &[&str]| {
+        json!({"kind": kind, "id": id, "state": state, "applies": "live", "actions": actions,
+            "summary": "Größe und Maß eines Dokuments lesen, ändern und drucken", "source": "file"})
+    };
+    let rows = json!({"rows": [
+        row("mcp", "docs", "unauthorized", &["login", "probe", "disable", "restart", "remove"]),
+        row("plugin", "ripwire", "missing", &["install"]),
+    ]});
+    answer(&mut runtime, &read, "result", &rows)?;
+    assert!(says(&runtime, "login needed"));
+    assert!(!says(&runtime, "ripwire"), "a plugin is on its own tab");
+    let small: Vec<_> = heights(&runtime, ".docs.")
+        .into_iter()
+        .filter(|(_, tall)| *tall < least)
+        .collect();
+    assert!(small.is_empty(), "too small to press: {small:?}");
+    tap(&mut runtime, ".docs.Login")?;
+    assert!(asked(&sent, "_yi/ext_act").is_err(), "not on one press");
+    assert!(says(&runtime, "in the browser of Büro-Mac"));
+    tap(&mut runtime, ".docs.Login")?;
+    let act = asked(&sent, "_yi/ext_act")?;
+    assert_eq!(act["params"]["id"], "docs");
+    assert_eq!(act["params"]["action"], "login");
+    assert!(!says(&runtime, "in the browser of Büro-Mac"));
+    let why = json!({"code": -32602, "message": "docs: no such server"});
+    answer(&mut runtime, &act, "error", &why)?;
+    assert!(says(&runtime, "docs: no such server"));
+    if app.size.0 < 1000.0 {
+        tap(&mut runtime, "narrow.back")?;
+        ending(&runtime, ".way.4")?;
+        tap(&mut runtime, ".way.3")?;
+    } else {
+        tap(&mut runtime, ".tab-3.pane-tab")?;
+    }
+    assert!(says(&runtime, "ripwire"));
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    say(&mut runtime, "/plugins")?;
+    follow(&mut runtime)?;
+    let read = asked(&sent, "_yi/ext_list")?;
+    answer(&mut runtime, &read, "result", &rows)?;
+    assert!(says(&runtime, "ripwire") && !says(&runtime, "login needed"));
+    Ok(())
+}
+
+/// `/server:prompt words` goes to Yi, which runs the server's prompt; it is not sent to the
+/// model as the words it was typed as.
+pub fn a_servers_prompt_is_a_command(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    say(&mut runtime, "/docs:review src/Maß.rs")?;
+    let line = asked(&sent, "_yi/slash")?;
+    assert_eq!(line["params"]["line"], "docs:review src/Maß.rs");
+    assert!(asked(&sent, "session/prompt").is_err());
     Ok(())
 }

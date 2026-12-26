@@ -262,6 +262,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             key: &key,
             tokens,
             confirm,
+            phone: narrow(pane),
         },
         tab: state.tab,
         rows: &model.wire.manage,
@@ -348,18 +349,18 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             // The top row's back closes the group: see [`close_group`].
             (false, _) => alone
                 .children(
-                    state
-                        .group
-                        .as_deref()
-                        .filter(|_| searching.is_none())
-                        .map(|name| {
-                            rune::text(name.to_owned())
-                                .key(format!("{key}.title"))
-                                .font(yd_ui::theme::look::READ_TITLE)
-                                .color(colour(tokens.fg))
-                                .px(tokens.gutter)
-                                .pb(4.0)
-                        }),
+                    match on_manage {
+                        true => Some(state.tab.title()),
+                        false => state.group.as_deref().filter(|_| searching.is_none()),
+                    }
+                    .map(|name| {
+                        rune::text(name.to_owned())
+                            .key(format!("{key}.title"))
+                            .font(yd_ui::theme::look::READ_TITLE)
+                            .color(colour(tokens.fg))
+                            .px(tokens.gutter)
+                            .pb(4.0)
+                    }),
                 )
                 .child(shown),
         });

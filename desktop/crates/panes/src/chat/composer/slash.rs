@@ -12,9 +12,11 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::line;
+use crate::settings::pane::act;
+use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the seven [`run`] opens here; Yi refuses any other word in its own words.
+/// `_yi/slash` but the nine [`run`] opens here; Yi refuses any other word in its own words.
 pub(crate) const COMMANDS: [(&str, &str); 27] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
@@ -65,10 +67,15 @@ pub(crate) enum Typed<'a> {
 pub(crate) fn read(draft: &str) -> Typed<'_> {
     let word = |rest: &str| {
         let head = rest.split(char::is_whitespace).next().unwrap_or_default();
-        !head.is_empty()
-            && head
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+        let named = |word: &str, marks: &str| {
+            let fits = |c: char| c.is_ascii_alphanumeric() || marks.contains(c);
+            !word.is_empty() && word.chars().all(fits)
+        };
+        // `/server:prompt` runs an MCP server's prompt, whose names may hold a full stop.
+        named(head, "-_")
+            || head
+                .split_once(':')
+                .is_some_and(|(server, prompt)| named(server, "-_.") && named(prompt, "-_."))
     };
     match draft.trim().strip_prefix('/') {
         Some(rest) if word(rest) => Typed::Command(rest.trim()),
@@ -111,6 +118,9 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         "theme" => {
             show_pane(win, tx, PaneKind::Themes);
         }
+        // With words after it the line is Yi's to answer: `/mcp add name url`.
+        "mcp" if line.trim() == "mcp" => act::show(win, tx, Tab::Mcp),
+        "plugins" if line.trim() == "plugins" => act::show(win, tx, Tab::Plugins),
         "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
         "editor" => {
@@ -173,6 +183,12 @@ mod tests {
         assert_eq!(read("/goal ship it"), Typed::Command("goal ship it"));
         assert_eq!(read("  /undo \n"), Typed::Command("undo"));
         assert_eq!(read("/nosuch"), Typed::Command("nosuch"));
+        assert_eq!(
+            read("/docs.v2:re-view a b"),
+            Typed::Command("docs.v2:re-view a b")
+        );
+        assert_eq!(read("/a:b:c"), Typed::Words("/a:b:c"));
+        assert_eq!(read("/https://x"), Typed::Words("/https://x"));
         assert_eq!(read("//goal is a verb"), Typed::Words("/goal is a verb"));
         assert_eq!(read("/usr/bin/env"), Typed::Words("/usr/bin/env"));
         assert_eq!(read("/* a comment */"), Typed::Words("/* a comment */"));

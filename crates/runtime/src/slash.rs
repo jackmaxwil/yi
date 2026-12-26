@@ -485,6 +485,13 @@ pub fn landing_line(landing: &yi_types::lane::Landing) -> String {
     }
 }
 
+/// The server and the prompt a `/<server>:<prompt>` line names.
+pub fn prompt_named(command: &str) -> Option<(&str, &str)> {
+    command
+        .split_once(':')
+        .filter(|(server, name)| entry_ok(server) && entry_ok(name))
+}
+
 /// `/<server>:<prompt>` fetches through the one-shot CLI and attaches the
 /// fenced, untrusted prompt to this turn's request tail.
 pub fn mcp_prompt(
@@ -493,13 +500,7 @@ pub fn mcp_prompt(
     command: &str,
     args: &str,
 ) -> Option<String> {
-    if command == "mcp" {
-        return None;
-    }
-    let (server, name) = command.split_once(':')?;
-    if !entry_ok(server) || !entry_ok(name) {
-        return None;
-    }
+    let (server, name) = prompt_named(command)?;
     let tokens: Vec<String> = args
         .split_whitespace()
         .map(str::to_owned)

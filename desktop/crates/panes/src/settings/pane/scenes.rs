@@ -26,7 +26,9 @@ pub const SCENES: &[Scene] = &[
     scene("settings/search", search),
     scene("settings/bad-line", bad_line),
     scene("settings/yi", yi),
+    scene("settings/groups", groups),
     scene("settings/manage", manage),
+    scene("settings/servers", servers),
     scene("settings/local", local),
     scene("settings/list", list),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
@@ -207,6 +209,49 @@ pub(super) fn manage(hub: &mut Hub) {
     }
 }
 
+/// Two MCP servers, with the first press on Log in made on one.
+fn servers(hub: &mut Hub) {
+    use yd_core::wire::Applies;
+    use yd_core::wire::frame::Kept;
+    use yd_core::wire::manage::{ManageAction as Act, ManageKind, ManageRow, ManageState};
+    let server = |id: &str, state, actions: &[Act], summary: &str| {
+        Kept::Known(ManageRow {
+            kind: ManageKind::Mcp,
+            id: id.to_owned(),
+            state,
+            applies: Applies::Live,
+            actions: actions.to_vec(),
+            version: None,
+            summary: summary.to_owned(),
+            source: "~/.yi/config.json".to_owned(),
+            needs: None,
+            transport: None,
+            target: None,
+            tools: None,
+            editable: true,
+        })
+    };
+    hub.model.wire.manage = vec![
+        server(
+            "linear",
+            ManageState::Unauthorized,
+            &[Act::Login, Act::Probe, Act::Disable, Act::Remove],
+            "https://mcp.linear.app/mcp",
+        ),
+        server(
+            "docs",
+            ManageState::Live,
+            &[Act::Probe, Act::Disable, Act::Restart, Act::Remove],
+            "npx docs-server --größe",
+        ),
+    ];
+    if let Some(state) = state(hub) {
+        state.tab = Tab::Mcp;
+        state.confirm = Some("Mcp/linear/Login".to_owned());
+        state.problem = Some(super::manage::browser("linear", "this machine"));
+    }
+}
+
 fn search(hub: &mut Hub) {
     mockup(hub);
     if let Some(state) = state(hub) {
@@ -231,6 +276,14 @@ fn yi(hub: &mut Hub) {
     }
     if let Some(state) = state(hub) {
         state.group = Some("Permissions".to_owned());
+    }
+}
+
+/// No group chosen: what a phone lists first.
+fn groups(hub: &mut Hub) {
+    yi(hub);
+    if let Some(state) = state(hub) {
+        state.group = None;
     }
 }
 

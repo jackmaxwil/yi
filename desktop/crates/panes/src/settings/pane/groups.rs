@@ -121,7 +121,9 @@ fn icon_of(group: &str) -> &'static rune::Icon {
         "Terminal" => &icons::TERM,
         "Machines" | "Local" => &icons::MONITOR,
         "Daemons" => &icons::PLAY,
-        "Plugins" => &icons::PLUS,
+        "Plugins" | "Manage plugins" => &icons::PLUS,
+        "MCP servers" => &icons::GLOBE,
+        "Model providers" => &icons::TARGET,
         "Projects" => &icons::FOLDER,
         "Models" => &icons::TARGET,
         "Permissions" => &icons::SHIELD,
@@ -143,12 +145,27 @@ pub(super) fn says(rows: &[Setting], group: &str, models: &[(String, String)]) -
     named.next().unwrap_or_default()
 }
 
-/// One group as a phone lists it: its icon, its name, what it holds, and the way in.
+/// One group as a phone lists it.
 fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
-    let (tokens, pane) = (d.tokens, d.pane);
+    let (pane, named) = (d.pane, name.to_owned());
     let key = format!("{}.group.{name}", d.key);
     let said = says(d.rows, name, d.models);
-    let named = name.to_owned();
+    way(d.tokens, key, name, said, first)
+        .on_press(move |win: &mut Win| act::group(win, pane, &named))
+}
+
+/// What the Mac has as tabs, a phone lists as a card of their own.
+const WAYS: [Tab; 3] = [Tab::Plugins, Tab::Mcp, Tab::Providers];
+
+fn tab_row(d: &Drawn<'_>, tab: Tab, first: bool) -> El {
+    let (pane, name) = (d.pane, tab.title());
+    let key = format!("{}.way.{}", d.key, tab.id().0);
+    way(d.tokens, key, name, String::new(), first)
+        .on_press(move |win: &mut Win| act::tab(win, pane, tab.id()))
+}
+
+/// A way in on a phone's list: its icon, its name, what it holds, and a chevron.
+fn way(tokens: &Tokens, key: String, name: &str, said: String, first: bool) -> El {
     let tile = row()
         .key(format!("{key}.icon"))
         .size(26.0, 26.0)
@@ -197,7 +214,6 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
         .cursor(Cursor::Pointer)
         .child(tile)
         .child(words)
-        .on_press(move |win: &mut Win| act::group(win, pane, &named))
 }
 
 /// A phone's cards, each of a few groups that go together; a group named in none is in the last.
@@ -222,9 +238,15 @@ fn listed(d: &Drawn<'_>) -> Vec<El> {
     let cards = cards
         .chain([rest])
         .filter(|card: &Vec<&str>| !card.is_empty());
-    let drawn = cards.enumerate().map(|(at, names)| {
-        let rows = names.iter().enumerate();
-        let rows = rows.map(|(n, name)| listed_row(d, name, n == 0));
+    let mut cards: Vec<Vec<El>> = cards
+        .map(|names| {
+            let rows = names.iter().enumerate();
+            rows.map(|(n, name)| listed_row(d, name, n == 0)).collect()
+        })
+        .collect();
+    let ways = WAYS.iter().enumerate();
+    cards.push(ways.map(|(n, tab)| tab_row(d, *tab, n == 0)).collect());
+    let drawn = cards.into_iter().enumerate().map(|(at, rows)| {
         // A quiet step above the window, as an iPhone's grouped list is.
         col()
             .key(format!("{}.cards.{at}", d.key))

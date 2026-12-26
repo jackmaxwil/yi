@@ -43,6 +43,7 @@ mod acp_check;
 mod acp_client_tools;
 mod acp_host;
 mod acp_protocol;
+mod app_gaps;
 mod ask_check;
 mod ask_drive;
 mod bind_home;

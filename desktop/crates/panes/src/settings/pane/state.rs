@@ -22,6 +22,17 @@ impl Tab {
         TabId(self as u32)
     }
 
+    /// The word its tab reads, for the tabs a phone lists among its groups.
+    pub const fn title(self) -> &'static str {
+        match self {
+            // The app has a group of settings named Plugins, for its own.
+            Tab::Plugins => "Manage plugins",
+            Tab::Mcp => "MCP servers",
+            Tab::Providers => "Model providers",
+            Tab::Group | Tab::All | Tab::Changed => "",
+        }
+    }
+
     pub fn of(id: TabId) -> Option<Tab> {
         [
             Tab::Group,
