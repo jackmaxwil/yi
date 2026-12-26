@@ -12,6 +12,9 @@ cut: none crates/acp/src/daemon.rs
 cut: none crates/console/src/app/chat.rs
 cut: none crates/console/src/keys.rs
 cut: none crates/tools/src/grep.rs
+cut: none crates/console/src/app.rs
+cut: crates/runtime/src/draft.rs | file.sync_all().map_err(failed)?; | `yi_tools::overwrite` has flushed the file before it returns, and a second flush doubled the time of a replace in 5,000 files
+cut: none desktop/crates/panes/src/code_view/edit.rs
 decision: a change to several files is proposed as an edit set, byte ranges in texts named by their hash, and made only when every one of them still hashes the same; a file with unsaved words is changed in the person's draft, and undo is another edit set held to the same checks | the owner's plan for the editor stages names one Edit set that search, rename, quick fix and format all use; a write file by file leaves half a rename behind when the third file has moved | delete `_yi/edits` and `runtime/src/draft/edits.rs`, and have each feature write its own files through the guarded write
 shares: #3141 its draft of 2026-12-21 also adds to the lists of modules, tools, requests and tests both add to; each change here is a few lines in them, and the languages stage takes that draft in
 shares: #2823 both add one module line to the list of cli tests
