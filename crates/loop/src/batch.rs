@@ -11,6 +11,10 @@ use crate::interrupt::InterruptSignal;
 use crate::run::{ExtractedCall, LoopContext};
 use crate::tool::{AgentTool, ToolOutcome, error_tool_result};
 
+/// Incident: five child messages held 5,077 calls, which the repeat guard counts as five turns;
+/// every other message of 37,539 held 32 or fewer.
+const MESSAGE_CALLS: usize = 64;
+
 pub(crate) struct Finalized {
     call: ExtractedCall,
     result: ToolResult,
@@ -226,6 +230,26 @@ pub(crate) async fn execute_tool_calls(
                     && tool.execution_mode(&call.arguments) == ExecutionMode::Parallel
             })
     };
+    let looks = |call: &ExtractedCall| {
+        (context.tools.iter()).any(|tool| {
+            tool.name() == call.name.as_str() && tool.runs_after_failure(&call.arguments)
+        })
+    };
+    if !signal.is_fired() && calls.len() > MESSAGE_CALLS {
+        let sent = calls.len();
+        let finalized: Vec<Finalized> = (calls.into_iter().enumerate())
+            .map(|(at, call)| {
+                let text = match at {
+                    0 => format!(
+                        "[0 of {sent} calls ran: one message carries at most MESSAGE_CALLS ({MESSAGE_CALLS}); send at most {MESSAGE_CALLS}, the ones that matter first]"
+                    ),
+                    _ => "[not run: over MESSAGE_CALLS, see the first result]".to_owned(),
+                };
+                fail_one(call, &text, yi_types::event::ToolErrorKind::NotRun, emit)
+            })
+            .collect();
+        return (finalized, false);
+    }
     if !signal.is_fired()
         && let Some((index, why)) = calls
             .iter()
@@ -262,22 +286,25 @@ pub(crate) async fn execute_tool_calls(
         // Invariant: after an interrupt every unrun call is answered `Aborted` (D245), so the
         // guard stands aside and execute_one says so.
         if !signal.is_fired()
+            && !queue.peek().is_some_and(&looks)
             && let Some(why) = stop_at.and_then(|index| finalized.get(index)).map(not_run)
         {
             let rest = fail_calls(
-                queue.by_ref().collect(),
+                queue.next().into_iter().collect(),
                 &why,
                 Some(yi_types::event::ToolErrorKind::NotRun),
                 emit,
             );
             finalized.extend(rest);
-            break;
+            continue;
         }
         // A maximal run of parallel-safe calls overlaps; the first mutating
         // call closes the run, so writes keep today's strict ordering.
         let mut batch: Vec<ExtractedCall> = queue.next().into_iter().collect();
         if batch.first().is_some_and(&parallel_ok) {
-            while queue.peek().is_some_and(&parallel_ok) {
+            while (queue.peek())
+                .is_some_and(|call| parallel_ok(call) && (stop_at.is_none() || looks(call)))
+            {
                 batch.extend(queue.next());
             }
         }
@@ -314,7 +341,7 @@ pub(crate) async fn execute_tool_calls(
 
 fn not_run(failed: &Finalized) -> String {
     format!(
-        "{} ({}) failed earlier in this message, and a message stops at its first failed write or command; send it again once {} succeeds",
+        "{} ({}) failed earlier in this message, and after a failed write or command only reads and searches run; send it again once {} succeeds",
         failed.call.name, failed.call.id, failed.call.name
     )
 }
