@@ -35,3 +35,5 @@ attaches the ticked lines to the next message. The model's own `grep` now shares
 matcher and answers as before. A search lists 5,000 matches at most, and 5 MiB of matches and
 their replacements, and says so when there are more, as it does for files over 2 MiB, files that are not text and lines too long for a pattern. An
 older Yi on the other end is named as too old to search.
+With no file open, Save and Find in the Mac and phone apps are off and say "No file is open";
+Save says "Nothing here is unsaved" when that is so.
