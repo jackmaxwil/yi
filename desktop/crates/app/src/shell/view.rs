@@ -8,12 +8,11 @@ use std::collections::BTreeMap;
 
 use rune::{Cx, El, Tx, col, row};
 use yd_core::address::attach::PICK;
-use yd_core::command::by_kind::VM_SCREEN;
 use yd_core::command::table::{
     ACTUAL_SIZE, CYCLE_WINDOWS, OPEN_FOLDER, Run, TOGGLE_NOTIFICATIONS, TOGGLE_SIDEBAR, Target,
     ZOOM_IN, ZOOM_OUT,
 };
-use yd_core::command::tools::{container, plugin, service};
+use yd_core::command::tools::{container, lsp, plugin, service};
 use yd_core::ids::{CommandId, PaneId, WindowId};
 use yd_core::model::Model;
 use yd_core::pane::PaneKind;
@@ -62,7 +61,6 @@ pub const WINDOWED: &[CommandId] = &[
     plugin::BUILD,
     plugin::RELOAD,
     plugin::OPEN_SOURCE,
-    VM_SCREEN,
     grid_view::picker::SHOW_SETTINGS,
     grid_view::picker::SHOW_THEMES,
     grid_view::picker::SHOW_SEARCH,
@@ -71,6 +69,15 @@ pub const WINDOWED: &[CommandId] = &[
     yd_panes::code_view::edit::FIND,
     yd_panes::code_view::past::WHO,
     yd_panes::code_view::edit::CARET,
+    lsp::COMPLETE,
+    lsp::EXPLAIN,
+    lsp::DEFINITION,
+    lsp::RENAME,
+    lsp::QUICK_FIX,
+    lsp::OUTLINE,
+    lsp::SYMBOLS,
+    lsp::FORMAT,
+    lsp::PROBLEMS,
 ];
 
 /// The saved layout that is the conversation alone: no sidebar, no status bar.
@@ -110,8 +117,8 @@ pub fn run(win: &mut Win, tx: &mut Tx, command: CommandId, target: Target) {
     command_box::run(win, tx, Run::new(command).on(target));
 }
 
-/// What only a window can do: the sidebar, the zoom, the bell, pick mode, New chat for a
-/// `thread.new` with no words, and what each pane's own `carry` does for its buttons.
+/// What only a Mac window can do: the sidebar, the zoom, the bell, pick mode, New chat for a
+/// `thread.new` with no words; then what a phone does too, [`yd_panes::acts::carry`].
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == TOGGLE_SIDEBAR {
         let window = win.window;
@@ -141,31 +148,20 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     }
     notifications::run(win, tx, command)
         || (command == PICK && pick::run(win, tx, command, target))
-        || yd_panes::settings::pane::pane_word(win, tx, command, target)
-        || yd_panes::starts::carry(win, tx, command, show)
-        || yd_panes::code_view::edit::carry(win, tx, command, target)
-        || yd_panes::code_view::past::carry(win, tx, command, target)
-        || yd_panes::code_view::help::carry(win, tx, command, target)
-        || yd_panes::search::pane::carry(win, tx, command, show)
-        || yd_panes::agents::pane::carry(win, tx, command, target)
-        || yd_panes::chat::pane::child::carry(win, tx, command, target)
-        || yd_panes::chat::pane::moves::carry(win, tx, command, target)
-        || yd_panes::trace::pane::carry(win, tx, command, target)
-        || yd_panes::logs::pane::carry(win, tx, command, target)
-        || yd_panes::settings::pane::carry(win, tx, command, target)
-        || yd_panes::findings::pane::carry(win, tx, command, target)
-        || yd_panes::code_view::refs::carry(win, tx, command, target)
-        || yd_panes::debugger::pane::carry(win, tx, command, target, show)
-        || yd_panes::lsp::pane::carry(win, tx, command, target)
-        || yd_panes::plugins::pane::carry(win, tx, command, target)
-        || yd_panes::plugin_kit::pane::carry(win, tx, command, target)
-        || yd_panes::containers::feed::carry(win, tx, command, target)
-        || yd_panes::daemons::feed::carry(win, tx, command, target)
-        || yd_panes::assets::pane::carry(win, tx, command, target)
-        || yd_panes::vms::pane::carry(win, tx, command, target)
-        || yd_panes::design::pane::carry(win, tx, command, target)
-        || yd_panes::remote::pane::carry(win, tx, command, target)
-        || yd_panes::chat::pane::carry(win, tx, command, target)
+        || yd_panes::acts::carry(win, tx, command, target, show)
+}
+
+/// Why a command cannot run just now: the window's own, else [`yd_panes::acts::why`].
+pub fn why(
+    hub: &Hub,
+    window: WindowId,
+    command: CommandId,
+    target: &Target,
+) -> Option<&'static str> {
+    if command == CYCLE_WINDOWS {
+        return windows::hub::alone(hub).then_some("This is the only window");
+    }
+    yd_panes::acts::why(hub, window, command, target)
 }
 
 pub use yd_panes::thread_list::{project, thing};

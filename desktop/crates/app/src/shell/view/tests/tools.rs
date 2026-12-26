@@ -8,6 +8,7 @@ use rune::render::{KIND_GLYPH, KIND_SEGMENT};
 use yd_core::command::by_kind::{
     BREAK_HERE, PROBLEM_FIX, PROBLEM_OPEN, REFERENCES, SERVER_LOGS, VARIABLE_WATCH,
 };
+use yd_core::command::tools::lsp::{DEFINITION, OUTLINE};
 use yd_core::feed::{FeedEvent, LSP, OPEN_FILES, SourceCmd};
 use yd_core::findings::state::Stage;
 use yd_core::findings::triage::{self, Decision, FindingId};
@@ -23,6 +24,7 @@ use yd_panes::debugger::desc::WATCH_VARIABLE;
 use yd_panes::lsp::desc::{OPEN_FINDING, SETTINGS};
 use yd_ui::code::doc::LineNo;
 use yd_ui::code::view::reveal;
+use yd_ui::grid_view::view::{focused, show_pane};
 use yd_ui::menu::command_box;
 use yd_ui::win::dispatch;
 
@@ -330,6 +332,25 @@ fn a_command_press_on_a_name_lists_its_references_and_attach_all_fills_the_tray(
     });
     let ask = format!("references 12:6 {FILE}");
     assert!(asks.borrow().contains(&ask), "{:?}", asks.borrow());
+
+    // So does "Go to definition"; asked from Changes, what is about the line brings the file.
+    let line = Address::new(Kind::Lines, FILE)?.part("L12");
+    for (command, ask, from) in [
+        (DEFINITION, "definition 12:6", PaneKind::Code),
+        (OUTLINE, "outline", PaneKind::Changes),
+    ] {
+        let run = Run::new(command).on(Target::Thing(line.clone()));
+        runtime.update(move |win, tx| {
+            _ = show_pane(win, tx, from);
+            command_box::run(win, tx, run.clone());
+        });
+        rest(&mut runtime);
+        let asked = asks.borrow().iter().any(|asked| asked.starts_with(ask));
+        assert!(asked, "{ask}: {:?}", asks.borrow());
+        let hub = runtime.state.hub.try_borrow()?;
+        let front = focused(&hub, runtime.state.window).and_then(|pane| hub.model.grid.kind(pane));
+        assert_eq!(front, Some(PaneKind::Code), "{ask}");
+    }
     Ok(())
 }
 

@@ -101,7 +101,7 @@ pub(crate) mod keyed {
     }
 }
 
-/// A pane kind as its slug. A slug this build does not know refuses the file.
+/// A pane kind as its slug.
 pub(crate) mod kind {
     use serde::de::Error;
     use serde::{Deserialize, Deserializer, Serializer};
@@ -113,36 +113,25 @@ pub(crate) mod kind {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<PaneKind, D::Error> {
-        read(&String::deserialize(from)?)
+        PaneKind::from_slug(&String::deserialize(from)?)
+            .ok_or_else(|| D::Error::custom("a kind of pane this build does not have"))
     }
 
-    /// The kind `slug` names, or the error that refuses the file.
-    pub fn read<E: Error>(slug: &str) -> Result<PaneKind, E> {
-        PaneKind::from_slug(slug)
-            .ok_or_else(|| E::custom("a kind of pane this build does not have"))
+    /// Reads only a kind this build lacks; a kind it has is an error.
+    pub fn lacked<'de, D: Deserializer<'de>>(from: D) -> Result<(), D::Error> {
+        match PaneKind::from_slug(&String::deserialize(from)?) {
+            None => Ok(()),
+            Some(_) => Err(D::Error::custom("a pane that does not read")),
+        }
     }
 }
 
 /// Slots kept by pane kind, as pairs of the kind's slug and the area.
-pub(crate) mod kinds {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::grid::layout::Area;
-    use crate::pane::PaneKind;
-
-    pub fn serialize<S: Serializer>(list: &[(PaneKind, Area)], to: S) -> Result<S::Ok, S::Error> {
-        to.collect_seq(list.iter().map(|(kind, area)| (kind.slug(), area)))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        from: D,
-    ) -> Result<Vec<(PaneKind, Area)>, D::Error> {
-        let list = Vec::<(String, Area)>::deserialize(from)?;
-        let read = list
-            .into_iter()
-            .map(|(slug, area)| super::kind::read::<D::Error>(&slug).map(|kind| (kind, area)));
-        read.collect()
-    }
+pub(crate) fn kinds<S: serde::Serializer>(
+    list: &[(crate::pane::PaneKind, super::Area)],
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    to.collect_seq(list.iter().map(|(kind, area)| (kind.slug(), area)))
 }
 
 /// The saved layout a window shows, as its slug. One this build lacks reads as none.

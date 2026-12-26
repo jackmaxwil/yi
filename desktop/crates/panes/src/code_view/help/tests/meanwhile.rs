@@ -358,7 +358,7 @@ fn a_second_caret_is_a_command_with_a_key() -> Check {
     desk.typed("x");
     assert_eq!(desk.text(), TWO.replace("1;", "1;x").replace("é;", "é;x"));
     let hub = desk.rt.state.hub.try_borrow()?;
-    let listed = yd_ui::menu::command_box::sheet(&hub, "caret");
+    let listed = yd_ui::menu::command_box::sheet(&hub, desk.rt.state.window, "caret");
     assert_eq!(listed.len(), 1, "it is in the list of keys");
     Ok(())
 }

@@ -74,3 +74,4 @@ would write them is refused. Each write, and each worktree added, is noted first
 where no walled command and no file tool reaches. Another Yi follows from the text it sealed itself to
 the last one noted and nowhere else. A program run in NoClip or Yolo has no box and can write a note, as
 it can write the settings.
+"Put these lines back" on a line's menu asks under that line's piece among the uncommitted files.

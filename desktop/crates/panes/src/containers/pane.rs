@@ -1,6 +1,6 @@
 //! Containers pane: Docker containers, as a list over the `containers` feed.
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{Cx, El, col, text};
 use yd_core::feed::{CONTAINERS, FeedEvent, FeedStatus, Table};
 use yd_core::ids::{FeedId, RowId};
 use yd_core::msg::{Msg, step};
@@ -8,12 +8,11 @@ use yd_core::pane::PaneKind;
 use yd_core::row::{Dot, Row, Rows, Value, rows_from_json};
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::kit::bars::{header, lead};
-use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::list::state::Lists;
 use yd_ui::list::view::worded;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage};
-use yd_ui::theme::look::{LABEL, META, colour};
+use yd_ui::theme::look::{LABEL, colour};
 use yd_ui::win::{Hub, Win};
 
 use super::desc::DESC;
@@ -61,11 +60,6 @@ fn mockup(hub: &mut Hub) {
     }
 }
 
-/// What the header's chips said when pressed: the host picker and the two other views are
-/// not built.
-#[derive(Debug, Default)]
-pub struct Said(pub Option<String>);
-
 /// The containers alone, each carrying the lines its `log:` rows hold as `output`: a log row
 /// is a line of its container's output, never a container.
 pub fn listed(table: &Table) -> Table {
@@ -109,57 +103,27 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     }
 }
 
-/// A chip of the header that nothing is behind yet: pressed, the pane says `what` is not
-/// available under the bar.
-fn unbuilt(pane: &PaneCx<'_>, key: &str, name: &str, words: &str, what: &'static str) -> El {
-    let id = pane.pane;
-    chip(pane.tokens(), Chip::Plain, words, None, name == "host")
-        .key(format!("{key}.{name}"))
-        .on_press(move |win: &mut Win, _: &mut Tx| {
-            if let Ok(mut hub) = win.hub.try_borrow_mut()
-                && let Some(said) = hub.panes.get_mut::<Said>(Some(id))
-            {
-                said.0 = Some(format!("{what} is not available yet"));
-            }
-        })
-}
-
-/// The header bar: the engine, how many run and exited, and the two views beside them.
+/// The header bar: the engine, and how many run and exited.
 /// Incident: it named the mockup's host over an empty list; Docker's rows name no host.
 fn headline(pane: &PaneCx<'_>, key: &str, table: Option<&Table>) -> El {
     let tokens = pane.tokens();
+    let host = far::host(pane.model()).unwrap_or("docker");
     let left = vec![
-        unbuilt(
-            pane,
-            key,
-            "host",
-            far::host(pane.model()).unwrap_or("docker"),
-            "Choosing a Docker host",
-        ),
+        text(host).font(LABEL).color(colour(tokens.dim)),
         lead(tokens, &format!("{} running", count(table, Dot::Run))),
         text(format!("{} exited", count(table, Dot::Fail)))
             .font(LABEL)
             .color(colour(tokens.dim)),
     ];
-    let right = vec![
-        unbuilt(pane, key, "images", "Images", "Images"),
-        unbuilt(pane, key, "volumes", "Volumes", "Volumes"),
-    ];
-    header(tokens, left, right).key(format!("{key}.pane-header"))
+    header(tokens, left, Vec::new()).key(format!("{key}.pane-header"))
 }
 
-/// The line between the bar and the list: the question a stop or a remove waits on, else
-/// what a chip last said.
+/// The line between the bar and the list: the question a stop or a remove waits on, else what
+/// the host of a far window says.
 fn under_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
-    let said = pane.state::<Said>().and_then(|said| said.0.as_deref());
     let note = far::note(pane.model().tables.get(FEED));
-    question(pane.hub, tokens)
-        .or_else(|| note.map(|say| far::line(pane, key, say)))
-        .or_else(|| {
-            let line = text(said?).font(META).color(colour(tokens.faint));
-            Some(row().key(format!("{key}.said")).px(8.0).py(4.0).child(line))
-        })
+    question(pane.hub, tokens).or_else(|| note.map(|say| far::line(pane, key, say)))
 }
 
 fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {

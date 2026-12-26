@@ -5,7 +5,9 @@ use std::error::Error;
 
 use rune::Key;
 use yd_core::command::run::shown_path;
+use yd_core::command::table::Target;
 use yd_core::feed::{FILES, FeedEvent};
+use yd_core::ids::CommandId;
 use yd_core::msg::{Msg, step};
 use yd_core::row::Row;
 use yd_ui::code::doc::{Cols, LineNo};
@@ -52,6 +54,12 @@ impl Desk {
         let nth = f32::from(u16::try_from(col)?);
         self.rt.pointer_move(x + wide * (nth - 0.5), y + h / 2.0);
         self.pass(900)
+    }
+
+    /// Why `command` is dim now.
+    fn why(&self, command: CommandId, on: &Target) -> Result<Option<&'static str>, Box<dyn Error>> {
+        let hub = self.rt.state.hub.try_borrow()?;
+        Ok(super::why(&hub, self.rt.state.window, command, on))
     }
 
     fn asked(&self, what: &str) -> usize {

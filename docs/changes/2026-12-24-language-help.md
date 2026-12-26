@@ -20,6 +20,7 @@ cut: desktop/crates/panes/src/code_view/pane/tests.rs | fn a_file_changed_on_dis
 cut: desktop/crates/ui/src/code/hover.rs | pub struct Asked(VecDeque<(String, u64)>); | a card is one question of the shared `Help`, which holds what it asked
 cut: desktop/crates/ui/src/shown.rs | fn panes_in<'a>(hub: &'a Hub, thread: &'a Thread) -> &'a str { | its one caller pointed the Desktop's own servers at a folder
 cut: desktop/crates/app/src/start.rs | fn a_changed_lsp_table_is_put_on_the_daemon_by_the_main_windows_poll() | the servers are the host's own, so the Desktop puts no list of them there
+cut: desktop/crates/phone/src/root/tests/all.rs | fn the_phone_carries_every_language_command() -> Check { | the rows gate in `phone/src/root/tests/rows.rs` presses every command on a phone
 cut: desktop/crates/phone/src/start/far/shared.rs | fn a_phone_shows_the_hosts_desktop_language_servers_and_their_cut() -> Check { | a phone asks the host for its servers as the Mac does
 cut: none crates/lsp/src/edit.rs
 cut: none crates/lsp/src/protocol.rs
@@ -95,7 +96,8 @@ host. Where a machine has no sandbox the settings alone hold, and the question a
 servers say so. A server that reports its progress may take five minutes to start; a silent one is
 given up after thirty seconds. A project with no commit says that it needs a first one before its
 chats get their own copy. A language with no server on the
-machine names the command that installs it; nothing installs itself. A server nobody asked anything
+machine names the command that installs it; nothing installs itself. A command that can ask nothing
+now is dim and says why, on the Mac and the phone. A server nobody asked anything
 for ten minutes is stopped, and eight run at once at most.
 
 The model's `lsp` tool is a separate switch and stays off, and while it is off its text is in no

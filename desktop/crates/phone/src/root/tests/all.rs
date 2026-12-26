@@ -64,6 +64,32 @@ fn every_panel_the_host_serves_is_a_tile_on_all() -> Check {
     Ok(())
 }
 
+/// Dies with a tile saying "Open Yi on your Mac": the host, or the phone itself, fills every
+/// panel a phone lists, language servers among them.
+#[test]
+fn all_asks_for_the_mac_app_nowhere() -> Check {
+    let mut phone = opened(FAR_HOST, FAR_THREAD)?;
+    phone.press("narrow.bar.all")?;
+    let (slugs, _) = tiles(&phone);
+    assert!(!slugs.iter().any(|slug| slug == "remote"), "{slugs:?}");
+    let shown = phone.runtime.elements();
+    let labels = shown
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.label.as_deref());
+    let asks = labels.filter_map(|l| l.strip_suffix(yd_panes::compact::MAC_APP));
+    let asks: Vec<&str> = asks.collect();
+    assert_eq!(asks, Vec::<&str>::new());
+    // Incident: Language servers opened on advice about opening files.
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.lsp")?;
+    let shown = phone.runtime.elements();
+    let shown = shown.iter().filter(|e| !e.exiting);
+    let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
+    assert!(!texts.contains(&yd_panes::compact::MAC_APP), "{texts:?}");
+    Ok(())
+}
+
 /// Dies with the host's log, containers and services unread while All shows: their tiles could
 /// say nothing of them until each panel had been opened once.
 #[test]
@@ -160,23 +186,6 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
         grid.fills(MAIN).and_then(|pane| grid.kind(pane))
     };
     assert_eq!(filled, Some(PaneKind::Files));
-    Ok(())
-}
-
-/// Dies with a language command that no finger's press carries out.
-#[test]
-fn the_phone_carries_every_language_command() -> Check {
-    let mut phone = opened(ALLOWED, THREAD)?;
-    let missed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let into = missed.clone();
-    phone.runtime.update(move |win, tx| {
-        for command in yd_panes::code_view::help::COMMANDS {
-            if !super::super::carry(win, tx, command.id, &Target::App) {
-                into.borrow_mut().push(command.title);
-            }
-        }
-    });
-    assert!(missed.borrow().is_empty(), "{:?}", missed.borrow());
     Ok(())
 }
 

@@ -209,11 +209,12 @@ mod tests {
     use super::*;
 
     /// Every kind a person can have is listed in the panel; the two that open a window of their
-    /// own are the only exceptions.
+    /// own, and Remote desktop, which has no machine to show, are the only exceptions.
     #[test]
     fn every_kind_is_gridded_except_the_two_that_open_a_window() {
         for kind in PaneKind::ALL {
-            let apart = matches!(kind, PaneKind::Settings | PaneKind::Themes);
+            let own = matches!(kind, PaneKind::Settings | PaneKind::Themes);
+            let apart = own || *kind == PaneKind::Remote;
             assert_eq!(!gridded(*kind), apart, "{kind:?}");
         }
     }

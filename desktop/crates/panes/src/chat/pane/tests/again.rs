@@ -4,6 +4,8 @@ use std::error::Error;
 
 use rune::{Key, Runtime};
 use yd_core::command::by_kind::ANSWER_REWIND;
+use yd_core::grid::windows::{Pane, Scope};
+use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::PROMPT;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::phone;
@@ -85,6 +87,41 @@ fn edited(setup: fn(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
     key(&mut rt, Key::Text(MORE.into()), false);
     settle(&mut rt, 30, 0.016);
     Ok(rt)
+}
+
+/// Dies with Yi's question about a clash put over an old message being written anew, whose box
+/// was emptied.
+#[test]
+fn a_box_with_an_emptied_edit_is_still_in_use() -> Check {
+    let mut rt = edited(two_prompts)?;
+    let held = |rt: &Runtime<Win>| -> Result<bool, Box<dyn Error>> {
+        let hub = rt.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.keys().next().ok_or("no thread")?;
+        Ok(crate::chat::composer::holds(&hub, thread))
+    };
+    let chat = Pane {
+        id: SCENE_PANE,
+        kind: PaneKind::Chat,
+        seated: false,
+        scope: Scope::Window,
+        thing: None,
+        at: None,
+        unseen: false,
+    };
+    rt.state.hub.try_borrow_mut()?.model.grid.panes.push(chat);
+    let empty = |rt: &mut Runtime<Win>| -> Check {
+        key(rt, Key::Command('a'), true);
+        key(rt, Key::Backspace, false);
+        settle(rt, 3, 0.016);
+        assert_eq!(words(rt, BOX)?, "");
+        Ok(())
+    };
+    empty(&mut rt)?;
+    assert!(held(&rt)?, "the edit goes on");
+    key(&mut rt, Key::Escape, false);
+    empty(&mut rt)?;
+    assert!(!held(&rt)?);
+    Ok(())
 }
 
 #[test]

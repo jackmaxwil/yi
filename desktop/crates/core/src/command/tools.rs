@@ -368,5 +368,5 @@ pub mod design {
         }
     }
 }
-/// The `machines` source's own asks, the Remote desktop pane's buttons, and the recorded screen.
+/// The Remote desktop pane's buttons, and the recorded screen its scenes draw.
 pub mod remote;

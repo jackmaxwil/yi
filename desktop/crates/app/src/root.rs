@@ -82,6 +82,7 @@ pub fn init() -> Win {
             started.0 = here.filter(|dir| dir != "/");
         }
         command_box::install(&mut hub, shell::view::WINDOWED, shell::view::carry);
+        command_box::limit(&mut hub, &[], shell::view::why);
         // The grid draws nothing for a window it does not hold.
         let show = GridMsg::Show {
             window: MAIN,

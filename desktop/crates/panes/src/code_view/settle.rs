@@ -182,7 +182,10 @@ fn save(tokens: &Tokens, key: &str, id: PaneId, ready: bool) -> El {
     let save = save.key(format!("{key}.save"));
     match ready {
         true => save.on_press(move |win: &mut Win, tx: &mut Tx| act(win, id, DraftAct::Save, tx)),
-        false => save.opacity(0.4).cursor(Cursor::Default),
+        false => save
+            .opacity(0.4)
+            .cursor(Cursor::Default)
+            .help("Settle every clash first"),
     }
 }
 

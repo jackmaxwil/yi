@@ -9,7 +9,7 @@ use yd_core::command::by_kind;
 use yd_core::command::run::shown_path;
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::command::tools::lsp;
-use yd_core::ids::{CommandId, Millis, PaneId};
+use yd_core::ids::{CommandId, Millis, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::langs::{Ask, Help, Item, LangAct, LangMsg, rows, word};
@@ -21,7 +21,9 @@ use yd_ui::grid_view::view::open_here;
 use yd_ui::win::{Field, Hub, Win, dispatch, field};
 
 use super::bars::key_of;
-use super::edit::{draft_of, held, id_of, panes, put, read, text_of, typed};
+use super::edit::{
+    NO_CARET, draft_of, held, id_of, panes, panes_in, put, read, text_of, typed, types_in,
+};
 use super::refs;
 
 mod change;
@@ -91,6 +93,8 @@ pub(super) struct Shows {
     card: Option<usize>,
     /// The byte a person was taken to.
     to: Option<usize>,
+    /// The text has more than one caret, as of the last poll.
+    many: bool,
 }
 
 impl Shows {
@@ -187,6 +191,8 @@ fn many_carets(win: &Win, pane: PaneId) -> bool {
 /// Called from the window's poll; true when what shows changed.
 pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) -> bool {
     let rested = rest(win, pane, tx);
+    let many = many_carets(win, pane);
+    with(win, pane, |shows| shows.many = many);
     if hand(win, pane, tx) {
         return true;
     }
@@ -359,10 +365,10 @@ fn ask(
 
 /// What a person asked from a menu, the command box or a key, about the file they are in.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
-    let ours = COMMANDS.iter().any(|ours| ours.id == command);
+    let ours = asks(command);
     let refers = matches!(command, lsp::REFERENCES | by_kind::REFERENCES);
     let Some(pane) = panes(win).first().copied().filter(|_| ours || refers) else {
-        return ours;
+        return false;
     };
     let aim = win.hub.try_borrow().ok().and_then(|hub| {
         let help = help_of(&hub, pane)?;
@@ -378,9 +384,46 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         // Where the file is only read, its references open under their own line.
         .filter(|_| ours || edit.is_some())
     });
-    match aim {
-        Some(on) => ask(win, pane, command, on, tx) || ours,
-        None => ours,
+    aim.is_some_and(|on| ask(win, pane, command, on, tx))
+}
+
+/// Whether `command` is one of [`COMMANDS`].
+pub(crate) fn asks(command: CommandId) -> bool {
+    COMMANDS.iter().any(|ours| ours.id == command)
+}
+
+/// Why one of [`COMMANDS`] has nothing to act on in `window`. What a server lacks or a file
+/// refuses is said in the pane once it is asked.
+pub(crate) fn why(
+    hub: &Hub,
+    window: WindowId,
+    command: CommandId,
+    target: &Target,
+) -> Option<&'static str> {
+    let pane = panes_in(hub, window).first().copied();
+    let Some(pane) = pane.filter(|pane| shown_path(&hub.model, *pane).is_some()) else {
+        return Some("No file is open");
+    };
+    if help_of(hub, pane).is_none() {
+        return Some("No language help here");
+    }
+    let named = [lsp::EXPLAIN, lsp::DEFINITION, lsp::RENAME].contains(&command);
+    if let Target::Thing(lines) = target {
+        if hub.model.wire.langs.id_of(lines.id()) != id_of(hub, pane) {
+            return Some("Open the file first");
+        }
+        let on = refs::pressed(hub, pane).filter(|(at, _)| Some(*at) == refs::line_of(lines));
+        return (named && on.is_none()).then_some(refs::NO_NAME);
+    }
+    let typed = types_in(hub, window, pane);
+    let place = named || [lsp::COMPLETE, lsp::QUICK_FIX].contains(&command);
+    let many = hub.panes.get::<Shows>(Some(pane));
+    match command {
+        _ if place && !typed => Some(NO_CARET),
+        lsp::COMPLETE if many.is_some_and(|shows| shows.many) => {
+            Some("There is more than one caret")
+        }
+        _ => None,
     }
 }
 
