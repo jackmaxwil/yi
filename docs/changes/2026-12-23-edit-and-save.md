@@ -1,8 +1,8 @@
 ---
 issue: Closes #3194
-growth: +2285 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change
+growth: +2275 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change
 raise: crate acp +178
-raise: crate console +1087
+raise: crate console +1077
 raise: crate runtime +394
 raise: crate tools +24
 raise: crate types +602

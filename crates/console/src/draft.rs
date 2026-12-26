@@ -166,17 +166,7 @@ impl Editor {
         let now: Vec<&str> = self.text.lines().iter().map(String::as_str).collect();
         let (head, tail) = match &draft.window {
             Some(range) => (range.start, now.len().saturating_sub(range.end)),
-            None => {
-                let head = was.iter().zip(&now).take_while(|(a, b)| a == b).count();
-                let tail = was
-                    .iter()
-                    .rev()
-                    .zip(now.iter().rev())
-                    .take(was.len().min(now.len()).saturating_sub(head))
-                    .take_while(|(a, b)| a == b)
-                    .count();
-                (head, tail)
-            }
+            None => yi_types::diff::changed_edges(&was, &now),
         };
         let old = was
             .get(head..was.len().saturating_sub(tail))
