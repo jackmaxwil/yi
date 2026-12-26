@@ -242,6 +242,46 @@ fn work_nudge_checks_tree_only_when_due() -> TestResult {
     Ok(())
 }
 
+/// Dies with a turn that ends over a row that can still move because another row waits on the
+/// user; a row that waits on that answer does not count as one that can.
+#[test]
+fn a_blocked_row_does_not_end_the_turn_over_one_that_can_move() -> TestResult {
+    let block = |r: &Rig, label: &str, on: BlockedOn| -> TestResult {
+        r.todos.apply(
+            Op::Block {
+                label: TodoLabel::new(label)?,
+                on,
+                note: "which registry".to_owned(),
+                ask: None,
+            },
+            None,
+        )?;
+        Ok(())
+    };
+    let child = BlockedOn::Child(yi_types::plan::doc::AgentId::new("root.scout")?);
+    for on in [BlockedOn::User, child] {
+        let r = rig("blocked-beside-open")?;
+        open_list(&r.todos)?;
+        block(&r, "first", on)?;
+        assert_eq!(stop_posture(&r.todos.list(), false), StopPosture::Continue);
+        assert_eq!(stop_posture(&r.todos.list(), true), StopPosture::Quiet);
+        let refused = (prelude_hooks(&r).intercept_stop)(&snap(&stop("Over to you."), &[]));
+        assert!(refused.is_some(), "the stop is sent back to the open row");
+    }
+    let r = rig("waits-on-the-answer")?;
+    open_list(&r.todos)?;
+    block(&r, "first", BlockedOn::User)?;
+    let mut list = r.todos.list();
+    let first = TodoLabel::new("first")?;
+    list.for_each_mut(|item| {
+        if item.label != first {
+            item.after.push(first.clone());
+        }
+    });
+    assert_eq!(stop_posture(&list, false), StopPosture::Ask);
+    Ok(())
+}
+
 #[test]
 fn posture_reads_states_never_sentences() -> TestResult {
     let r = rig("posture")?;
@@ -495,22 +535,24 @@ fn only_a_state_suppresses_the_interception() -> TestResult {
         .is_none(),
         "an ask_user call is"
     );
-    r.todos.apply(
-        Op::Block {
-            label: TodoLabel::new("first")?,
-            on: BlockedOn::User,
-            note: "which branch".to_owned(),
-            ask: None,
-        },
-        None,
-    )?;
+    for label in ["first", "second"] {
+        r.todos.apply(
+            Op::Block {
+                label: TodoLabel::new(label)?,
+                on: BlockedOn::User,
+                note: "which branch".to_owned(),
+                ask: None,
+            },
+            None,
+        )?;
+    }
     assert!(
         (hooks.intercept_stop)(&TurnSnapshot {
             message: &question,
             tool_results: &[],
         })
         .is_none(),
-        "so is an item blocked on the user"
+        "so is a list whose open items are all blocked on the user"
     );
     Ok(())
 }
@@ -856,6 +898,31 @@ fn an_empty_stop_answers_the_unsourced_send_back() -> TestResult {
         (hooks.intercept_stop)(&snapshot(&empty)).is_some(),
         "a stop that errored answered nothing, so the next empty stop is re-driven"
     );
+    Ok(())
+}
+
+/// Dies with "These numbers appear in no tool result" over a number a tool printed before the
+/// user typed "continue"; one nothing ever printed is still sent back, after a list change too.
+#[test]
+fn a_number_measured_before_continue_is_still_sourced() -> TestResult {
+    let r = rig("sourced-earlier")?;
+    let mut ran = result("c1", "bash", false);
+    if let AgentMessage::ToolResult { content, .. } = &mut ran {
+        *content = vec![faux_text("sum:48213é rows")];
+    }
+    for message in [user("count the rows"), ran, user("continue")] {
+        yi_session::lock_session(&r.store).append_message("main", message)?;
+    }
+    let hooks = prelude_hooks(&r);
+    let (true_one, invented) = (
+        stop("There are 48213 rows."),
+        stop("48213 rows, 77041 bad."),
+    );
+    assert!((hooks.intercept_stop)(&snap(&true_one, &[])).is_none());
+    open_list(&r.todos)?;
+    let flagged = (hooks.intercept_stop)(&snap(&invented, &[])).ok_or("77041 is unsourced")?;
+    let text = custom_type(&flagged).2;
+    assert!(text.contains("77041") && !text.contains("48213"), "{text}");
     Ok(())
 }
 

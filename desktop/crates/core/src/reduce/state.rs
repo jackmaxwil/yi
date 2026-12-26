@@ -267,7 +267,7 @@ impl Asked {
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
             (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
-            (request::EXT_LIST | request::EXT_ACT, _) => Self::Manage,
+            (request::EXT_LIST | request::EXT_ACT | request::LOGIN, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
             (request::PAIR_CODE, _) => Self::Square,
             (yi_types::acp::HANDOFF_DONE_METHOD, _) => Self::Handoff,

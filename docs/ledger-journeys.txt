@@ -712,6 +712,7 @@ web_search (OpenRouter server search) | `web_search_offline_citations_and_cost` 
 web_search (OpenRouter server search) | `invalid_web_search_config_is_refused_with_an_actionable_reason` (T2)
 `yi tool import just` | `tool_import::a_space_and_a_quote_survive_as_one_argv_element`
 console settings pane | `drive::a_press_on_a_settings_row_saves_the_control_it_names`
+console settings pane | `manage_providers::paste_writes_the_login_store_and_logout_removes_it`
 `agent-desktop` plugin | `cli_surfaces::the_gate_says_what_a_desktop_command_would_do`
 `agent-desktop` plugin | `permission_scope::a_yes_for_one_desktop_app_covers_that_app_alone_and_runs_outside`
 `agent-desktop` plugin | `permission_scope::a_desktop_command_with_no_app_is_offered_no_standing_yes_and_keeps_none`
@@ -1044,3 +1045,5 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
+final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`

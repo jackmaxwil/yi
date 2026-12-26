@@ -623,22 +623,15 @@ pub fn section_reply(result: &PatchSectionResult, snapshots: &mut SnapshotStore)
         }
         // Invariant: the prior seen set rebases onto the new tag (#473), and the rows the
         // model authored are seen though the reply never reprints them: both stay anchors.
-        let (mut seen, carried_clipped, program) = snapshots
-            .by_lines(&result.canonical_path, &result.before)
-            .map_or_else(Default::default, |prior| {
-                let rebased = |lines: &mut dyn Iterator<Item = &u64>| -> Vec<u64> {
-                    lines.filter_map(|line| map.line(*line)).collect()
-                };
-                (
-                    rebased(&mut prior.seen_lines.iter().flatten()),
-                    rebased(&mut prior.clipped_lines.iter()),
-                    rebased(&mut prior.program_lines.iter()),
-                )
-            });
-        seen.extend(map.authored().iter().copied());
-        snapshots.record_seen_lines(&result.canonical_path, result.file_hash, &seen);
-        snapshots.record_clipped_lines(&result.canonical_path, result.file_hash, &carried_clipped);
-        snapshots.record_program_lines(&result.canonical_path, result.file_hash, &program);
+        let (path, tag) = (&result.canonical_path, result.file_hash);
+        let mut moved = snapshots
+            .by_lines(path, &result.before)
+            .map(|prior| prior.moved(&map))
+            .unwrap_or_default();
+        moved.seen.extend(map.authored().iter().copied());
+        snapshots.record_seen_lines(path, tag, &moved.seen);
+        snapshots.record_clipped_lines(path, tag, &moved.clipped);
+        snapshots.record_program_lines(path, tag, &moved.program);
     }
     for warning in &result.warnings {
         out.push(format!("warning: {warning}"));

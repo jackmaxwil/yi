@@ -326,7 +326,9 @@ yi-ai streams one assistant message per request as `AssistantMessageEvent`s on a
   minute-cached `time:`; adapters set `cache_control`, `prompt_cache_key`, cache retention.
 - yi-oauth: PKCE S256 from `/dev/urandom`, a `127.0.0.1` loopback, `login`/`logout`; tokens in
   `~/.yi/providers/tokens/<provider>.json` (0600, tmp+rename), refreshed 30 s before expiry under
-  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Yi ships no client
+  a per-provider flock; profiles are the user's `~/.yi/oauth/<provider>.json`. Settings → Providers
+  on the console, desktop and phone lists each login id as `missing` or `already set` with the
+  source named, and pastes a key into that store; clients never see the key. Yi ships no client
   id except `cursor`, `openai-codex` and `claude`: `yi login claude` is the Claude Pro/Max subscription login,
   a built-in paste profile stored as the `anthropic` credential (Claude Code's public client, authorize `claude.ai`,
   token `console.anthropic.com`, redirect the console's code page: the user pastes `code#state`, JSON token body);
@@ -581,6 +583,7 @@ that would leave the skill's directory is refused.
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
 When an Exa key resolves from `EXA_API_KEY` or `yi login exa`, `ExaSearch` posts `https://api.exa.ai/search`
 with highlights and the current per-query fields; a refused key fails loudly and does not fall back.
+The key is resolved on each call, so a login mid-session is used on the next search.
 With no Exa key, `SideSearch` makes one non-streaming completion with a 120 s read and write timeout, and its
 dialect follows the search model's provider, so no provider is the default and none is required:
 `openrouter` sends one `openrouter:web_search` server call with Exa as the engine, `anthropic`
@@ -1529,8 +1532,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   shell's process group; a shell that exits leaves its pane titled `[exited N]` until closed.
 - ⌥, or the gear in the sidebar's bottom row opens Settings beside the focused pane: a Session
   tab over the session's live options (`d` keeps one as the default), a tab per group of every
-  config default, each row saying when a saved change applies, and a Keys tab listing every
-  chord, which replaced the keys overlay. An edit saves at once or names why it was refused.
+  config default, each row saying when a saved change applies, a Keys tab listing every
+  chord, which replaced the keys overlay, and a Providers tab that lists login status and pastes
+  a key into the login store. An edit saves at once or names why it was refused.
 - ⌘⇧B or ⌥w opens a browser pane beside the focused one, at the last `http://localhost:*` or
   `http://127.0.0.1:*` URL the session's transcript holds, else with its URL bar open. `yi-browser`
   finds the installed Chrome or Chromium (`browser.path` overrides), else the headless shell `yi
