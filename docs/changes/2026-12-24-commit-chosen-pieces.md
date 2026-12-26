@@ -65,7 +65,7 @@ read again once the work moves or the branch is picked, and a clashing file open
 list. Bringing main in is not offered while main holds the same files. In the terminal the review's
 key works from an open file too, for a chat on screen first and then the one with the nearest
 folder around it, and goes to that chat's review if it is open already. A save that one chat refuses
-goes next to a chat of another folder.
+goes next to another chat on screen, then to one of another folder.
 
 Two Yis open on one repository no longer undo each other's git settings. What a pushed branch
 follows, a dropped or renamed branch, `yi bind`, a remote that `yi host` adds and origin's `HEAD` are
