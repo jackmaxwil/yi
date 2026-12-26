@@ -196,11 +196,7 @@ pub(crate) fn why(
         return None;
     }
     if let (BREAK_HERE, Target::Thing(_)) = (command, target) {
-        let code = crate::code_view::edit::panes_in(hub, window);
-        let other = code
-            .first()
-            .is_some_and(|code| fields::beside(hub, *code).is_none());
-        return other.then_some(ANOTHER_COPY);
+        return fields::another_copy(hub, thread).then_some(ANOTHER_COPY);
     }
     if command == debug::BREAK {
         return crate::code_view::edit::no_caret(hub, window);
@@ -216,6 +212,7 @@ pub(crate) fn why(
         debug::CONTINUE if !status.live() => None,
         debug::CONTINUE => Some("It is not paused"),
         debug::PAUSE => Some("Nothing is running"),
+        debug::RESTART if status == DebugStatus::Building => Some("It is still building"),
         debug::RESTART | debug::STOP => Some("Nothing is being debugged"),
         _ => Some("Nothing is paused"),
     }
@@ -250,10 +247,9 @@ fn does(
                     Does::Ask(turned(view, &path, line))
                 }));
             };
-            let code = crate::code_view::edit::panes(win);
             let hub = win.hub.try_borrow().ok()?;
             // The menu of a line of the project's copy names it as a line of the checkout's.
-            if (code.first()).is_some_and(|code| fields::beside(&hub, *code).is_none()) {
+            if fields::another_copy(&hub, shown::thread(&hub, win.window)?) {
                 return Some(Does::Nothing);
             }
             let part = line.part_text().and_then(|part| part.strip_prefix('L'));

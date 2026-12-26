@@ -33,6 +33,17 @@ cut: none desktop/crates/sources/src/dap/client/session.rs
 cut: none desktop/crates/sources/src/dap/client/session/rows.rs
 cut: none desktop/crates/sources/src/dap/client/tests.rs
 cut: none desktop/crates/ui/src/code/view.rs
+cut: desktop/crates/panes/tests/support/rows.rs | pub const DEBUGGER: [&str; 8] = [ | the list of debugger buttons that did nothing is empty, since the host carries out every one
+cut: desktop/crates/phone/src/root/tests/rows.rs | // A phone's debugger panel watches the Mac's, so these reach no debugger from here. | a phone drives the host's debugger itself, so no button is excused
+cut: desktop/crates/phone/src/root/tests/all.rs | for slug in ["debugger", "lsp"] { | the debugger is the host's own on a phone too, so its panel no longer asks for the Mac app
+cut: none crates/console/src/app.rs
+cut: none crates/console/src/app/editor.rs
+cut: none crates/tools/src/diff.rs
+cut: none crates/tools/src/process.rs
+cut: none desktop/crates/panes/src/acts.rs
+cut: none desktop/crates/panes/src/code_view/pane.rs
+cut: none desktop/crates/ui/src/list/view.rs
+cut: none docs/YI_DESIGN.md
 decision: the debugger is part of `yi-runtime`, one a session, started only when a person debugs and shown alike by the console, the Mac, the iPhone and the iPad through `_yi/debug`; Desktop's private debugger and its shared feed leave, and design §1.2 keeps only resident LSP servers out of the core | the owner, 2026-12-24, of the IDE plan's stage 2, and "yi tui desktop and ios mobile must have parity": a debugger inside one app dies with it, and a phone could only watch it | delete `_yi/debug`, `runtime/src/debug`, `acp/src/debug.rs` and the console's debugger pane, and give Desktop its client back from this change's parent
 decision: a debug adapter is found, never installed: `debugpy` in the project's own Python, `js-debug` in `~/.yi/debug/js-debug`, `lldb-dap` or `gdb` from the system, and a missing one is answered with its install command | the plan, 4.8: nothing installs itself; an adapter Yi pinned would be a second Python and a Node program to keep current | add a `yi plugin` row for the adapter and look there first
 ledger=: debugger | 17.1, 17.4, 17.5 | core | H | L | `_yi/debug` runs one debugger a session in the worker and every app shows it: Rust, C and C++ through `lldb-dap` or `gdb`, Python through the project's own `debugpy`, JavaScript and TypeScript through `js-debug`; breakpoints with conditions and log text are the project's, kept in `~/.yi/breakpoints` and found again by their line's text however a file is edited; a missing adapter shows its install command and a file that does not build its compiler's errors; an end asks the adapter and then ends the program it started with the children in its group, never one attached to; no timer ends a run; the model reads at `debug://` what a person's app has fetched, secrets hidden, and cannot fetch more or move the program (`debug_wire::two_apps_hold_one_paused_program_in_step`, `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`, `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`, `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`, T2; `debug::python_runs_under_debugpy_from_the_projects_own_environment`, `debug::javascript_runs_in_the_session_js_debug_asks_for`, `debugger::pane::tests::the_paused_stop_shows_its_header_lists_console_and_the_rule`, T0)

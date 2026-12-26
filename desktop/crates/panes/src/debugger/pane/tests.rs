@@ -919,20 +919,28 @@ fn a_key_that_continues_starts_a_program_when_none_runs() -> Check {
 /// with no program paused.
 #[test]
 fn a_command_with_nothing_to_do_says_why() -> Check {
-    use DebugStatus::{Idle, Paused, Running};
+    use DebugStatus::{Building, Idle, Paused, Running};
     let (mut rt, _) = scene("debugger/mockup")?;
     let (still, none) = (Some("Nothing is paused"), Some("Nothing is being debugged"));
     let (on, off) = (Some("It is not paused"), Some("Nothing is running"));
+    let early = Some("It is still building");
     for (status, said) in [
-        (Paused, [None, off, None, None]),
-        (Running, [on, None, still, None]),
+        (Paused, [None, off, None, None, None]),
+        (Running, [on, None, still, None, None]),
         // Continue asks what to start.
-        (Idle, [None, off, still, none]),
+        (Idle, [None, off, still, none, none]),
+        (Building, [on, off, still, early, None]),
     ] {
         tell(&mut rt, |state| state.status = status.clone());
         let win = &rt.state;
         let hub = win.hub.try_borrow()?;
-        let asks = [debug::CONTINUE, debug::PAUSE, debug::STEP_OVER, debug::STOP];
+        let asks = [
+            debug::CONTINUE,
+            debug::PAUSE,
+            debug::STEP_OVER,
+            debug::RESTART,
+            debug::STOP,
+        ];
         let whys = asks.map(|ask| why(&hub, win.window, ask, &Target::App));
         assert_eq!(whys, said, "{status:?}");
     }
