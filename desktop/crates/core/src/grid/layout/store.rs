@@ -126,25 +126,12 @@ pub(crate) mod kind {
     }
 }
 
-/// Slots kept by pane kind, as pairs of the kind's slug and the area. A kind this build lacks
-/// leaves its slot open, and a shape that does not tile reads as gone.
-pub(crate) mod kinds {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::grid::layout::Area;
-    use crate::pane::PaneKind;
-
-    pub fn serialize<S: Serializer>(list: &[(PaneKind, Area)], to: S) -> Result<S::Ok, S::Error> {
-        to.collect_seq(list.iter().map(|(kind, area)| (kind.slug(), area)))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        from: D,
-    ) -> Result<Vec<(PaneKind, Area)>, D::Error> {
-        let list = Vec::<(String, Area)>::deserialize(from)?;
-        let read = |(slug, area): (String, Area)| Some((PaneKind::from_slug(&slug)?, area));
-        Ok(list.into_iter().filter_map(read).collect())
-    }
+/// Slots kept by pane kind, as pairs of the kind's slug and the area.
+pub(crate) fn kinds<S: serde::Serializer>(
+    list: &[(crate::pane::PaneKind, super::Area)],
+    to: S,
+) -> Result<S::Ok, S::Error> {
+    to.collect_seq(list.iter().map(|(kind, area)| (kind.slug(), area)))
 }
 
 /// The saved layout a window shows, as its slug. One this build lacks reads as none.

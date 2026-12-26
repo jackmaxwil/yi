@@ -907,11 +907,15 @@ pub fn shell(
             .child(list)
             .child(foot(&look, under, typing));
     }
+    // A page is told its size before one opens, so Web draws itself, with a page or without.
+    let waits = |kind| {
+        kind != PaneKind::Web
+            && has::lacks(hub, kind).is_some()
+            && !has::shows(hub, win.window, kind)
+    };
     // Incident: the note pinned over All clipped the first tiles as the list scrolled under it.
     let (filled, note) = match (look.kept.screen, pane) {
-        (Screen::Pane, Some((pane, kind)))
-            if has::lacks(hub, kind).is_some() && !has::shows(hub, win.window, kind) =>
-        {
+        (Screen::Pane, Some((pane, kind))) if waits(kind) => {
             let pane = PaneCx {
                 hub,
                 pane,

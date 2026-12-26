@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Records a turn that writes files, against a real `yi serve` on faux/faux-1.
 
-Usage: chat_edits.py WORK [answer] (keep it short: the socket lives there). A git project and a
+Usage: chat_edits.py WORK [answer|turns] (keep it short: the socket lives there). A git project and a
 checkout of it beside it; the project's worker is swapped for one fed a cassette whose turn writes
 notes.txt, writes it again changed, and writes lane.txt in the checkout. Every frame of the turn's
 connection goes to fixtures/wire/chat-edits.jsonl, the paths replaced as that folder's README says.
-With `answer` the turn is one `answer` call, and the frames go to answer-call.jsonl.
+With `answer` the turn is one `answer` call, and the frames go to answer-call.jsonl. With `turns`
+three prompts write a file, change it with `edit`, and read it and the README, which only has a
+namesake written in a folder; the frames go to edit-turns.jsonl.
 """
 import json, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ANSWER = sys.argv[2:] == ["answer"]
-OUT = ROOT / "fixtures/wire" / ("answer-call.jsonl" if ANSWER else "chat-edits.jsonl")
+KIND = "".join(sys.argv[2:])
+NAMES = {"": "chat-edits", "answer": "answer-call", "turns": "edit-turns"}
+OUT = ROOT / "fixtures/wire" / f"{NAMES[KIND]}.jsonl"
 sys.path.insert(0, str(ROOT / "tests/journeys/daily"))
 import run as daily  # noqa: E402
 
@@ -25,9 +28,12 @@ def reply(content, stop):
             "model": "faux-1", "usage": USAGE, "stopReason": stop, "timestamp": 0}
 
 
+def call(id, name, arguments):
+    return reply([{"type": "toolCall", "id": id, "name": name, "arguments": arguments}], "toolUse")
+
+
 def write(id, path, content):
-    call = {"type": "toolCall", "id": id, "name": "write", "arguments": {"path": path, "content": content}}
-    return reply([call], "toolUse")
+    return call(id, "write", {"path": path, "content": content})
 
 
 class Logged(daily.Wire):
@@ -63,10 +69,17 @@ def main():
     cassette = work / "cassette.jsonl"
     turn = [write("w1", "notes.txt", "one\ntwo\n"), write("w2", "notes.txt", "one\nthree\n"),
             write("w3", str(lane / "lane.txt"), "kept apart\n"), reply([{"type": "text", "text": "done"}], "stop")]
-    if ANSWER:
+    prompts = ["write the notes"]
+    if KIND == "turns":
+        done = turn[-1]
+        turn = [write("w1", "größe.txt", "one\ntwo\n"), done,
+                call("e1", "edit", {"patch": "[größe.txt]\nPUT >$:\n+three"}), done,
+                call("r1", "read", {"path": "größe.txt"}), call("r2", "read", {"path": "README"}),
+                write("w2", "sub/README", "another\n"), done]
+        prompts += ["add a line", "read it back"]
+    if KIND == "answer":
         text = "The `retry` gate waits **two** seconds, then asks again.\n\n- It gives up after five tries.\n- Café ☕ is kept whole."
-        call = {"type": "toolCall", "id": "a1", "name": "answer", "arguments": {"summary": "Done: the retry gate is in.", "text": text}}
-        turn = [reply([call], "toolUse")]
+        turn = [call("a1", "answer", {"summary": "Done: the retry gate is in.", "text": text})]
     cassette.write_text("\n".join(json.dumps(line) for line in turn) + "\n")
     worker = work / "worker.sh"
     worker.write_text(f'#!/bin/sh\nexec yi "$@" --faux "{cassette}"\n')
@@ -81,8 +94,9 @@ def main():
         rig.close()
         wire = Logged(sock, log)
         session = wire.request("session/new", {"cwd": str(folder), "mcpServers": []})["sessionId"]
-        wire.send("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": "write the notes"}]})
-        wire.until(daily.idle)
+        for words in prompts:
+            wire.send("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": words}]})
+            wire.until(daily.idle)
         wire.close()
     finally:
         daily.harness.stop_server(server)

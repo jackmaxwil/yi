@@ -488,6 +488,9 @@ fn stop_shows_over_a_running_row_under_the_pointer_and_stops_that_child() -> Che
         "an ended child has none"
     );
     press(&mut rt, stop)?;
+    let aborts = |l: &&String| l.contains("_yi/child_abort");
+    assert_eq!(sent.borrow().iter().filter(aborts).count(), 0, "it asks");
+    press(&mut rt, stop)?;
     let lines = sent.borrow();
     let aborts: Vec<&String> = lines
         .iter()

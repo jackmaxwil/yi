@@ -13,19 +13,24 @@ use yd_core::command::by_kind::{
     AGENT_STOP, AGENT_TRACE, EXPLAIN, PUT_BACK, THREAD_STOP, THREAD_TRACE, WHICH_TURN,
 };
 use yd_core::command::table::{Run, Target};
-use yd_core::feed::SourceCmd;
+use yd_core::feed::{CHANGES, FeedEvent, SourceCmd};
 use yd_core::findings::view::{Scope, findings};
 use yd_core::ids::{CommandId, ThreadId};
 use yd_core::kind::Kind;
-use yd_core::msg::Effect;
+use yd_core::msg::{Effect, Msg};
+use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::child_address;
+use yd_core::row::Row;
 use yd_core::wire::replay::play;
+use yd_panes::agents::desc::STOP;
+use yd_panes::chat::pane::child::OPEN;
 use yd_panes::findings::desc::OPEN_AGENT;
 use yd_panes::trace::desc::OPEN_THREAD;
+use yd_ui::grid_view::picker;
 use yd_ui::menu::command_box::{self, Ran};
 use yd_ui::menu::context;
 use yd_ui::shown;
-use yd_ui::win::Win;
+use yd_ui::win::{Win, dispatch};
 
 type Fault = Box<dyn Error>;
 type Check = Result<(), Fault>;
@@ -35,6 +40,9 @@ const CHILD: &str = include_str!("../../../../fixtures/wire/child-turn.jsonl");
 const RUNS: usize = 129;
 /// One prompt that wrote two files, whole.
 const EDITS: &str = include_str!("../../../../fixtures/wire/chat-edits.jsonl");
+/// Three prompts: one writes `größe.txt`, the next changes it with `edit`, the last reads it and
+/// `README` and writes `sub/README`.
+const TURNS: &str = include_str!("../../../../fixtures/wire/edit-turns.jsonl");
 /// What was in the box before a row was pressed.
 const TYPED: &str = "Erst die Größe prüfen ✓";
 
@@ -46,6 +54,8 @@ pub struct App {
     /// Gets past what the app asks before it draws, as a phone's face check.
     pub ready: fn(&mut Runtime<Win>) -> Check,
     pub size: (f32, f32),
+    /// Whether a finger presses it: a hold opens a menu, as a right-click does on a Mac.
+    pub touch: bool,
 }
 
 type Sent = Rc<RefCell<Vec<String>>>;
@@ -118,6 +128,52 @@ fn menu(runtime: &mut Runtime<Win>, address: &Address) {
     settle(runtime);
 }
 
+/// Opens the menu on what is drawn under a key ending `end`, by the press a person makes.
+fn hold(app: &App, runtime: &mut Runtime<Win>, end: &str) -> Check {
+    let key = ending(runtime, end)?.key.ok_or("no key")?;
+    runtime.update(move |_, tx| tx.scroll_key_to(key, 60.0));
+    settle(runtime);
+    let [x, y, w, h] = ending(runtime, end)?.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    if app.touch {
+        runtime.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        // Rune times a hold by its frame clock: 48 frames are 0.8 s.
+        for _ in 0..48 {
+            runtime.frame(1.0 / 60.0);
+        }
+        runtime.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    } else {
+        runtime.secondary_down(x, y);
+        runtime.secondary_up(x, y);
+    }
+    settle(runtime);
+    Ok(())
+}
+
+/// Brings a panel to the front, as its row of the command box does.
+fn panel(runtime: &mut Runtime<Win>, kind: PaneKind) -> Check {
+    let command = picker::show(kind).ok_or("no command shows it")?;
+    runtime.update(move |win, tx| {
+        command_box::run(win, tx, Run::new(command));
+    });
+    settle(runtime);
+    Ok(())
+}
+
+/// Presses what reads `words`.
+fn press_words(runtime: &mut Runtime<Win>, words: &str) -> Check {
+    let all = runtime.elements();
+    let mut live = all.iter().filter(|element| !element.exiting);
+    let found = live.find(|e| e.text.as_deref() == Some(words));
+    let [x, y, w, h] = found.ok_or_else(|| format!("nothing reads {words}"))?.rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle(runtime);
+    Ok(())
+}
+
 fn row(command: CommandId) -> String {
     format!("{}.row.{}", context::KEY, command.0)
 }
@@ -188,6 +244,61 @@ pub fn stop_ends_what_it_names(app: &App) -> Check {
     Ok(())
 }
 
+/// Every Stop of a child asks before the work is lost, in the chat's own row, in the child's chat
+/// and in the Agents panel; the chat's own turn ends at the first press.
+pub fn every_stop_of_a_child_asks_once(app: &App) -> Check {
+    let (mut runtime, sent) = playing(app, CHILD, RUNS)?;
+    let (id, child) = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
+        let agent = thread.agents.first().ok_or("no child")?;
+        let at = child_address(&thread.id, &agent.id)?;
+        (agent.id.clone(), at)
+    };
+    let stops = |method: &str| sent.borrow().iter().filter(|l| l.contains(method)).count();
+    let asks = |runtime: &mut Runtime<Win>, stop: &str, before: usize| -> Check {
+        assert!(!says(runtime, context::LOST), "{stop}: said unasked");
+        tap(runtime, stop)?;
+        assert_eq!(stops("_yi/child_abort"), before, "{stop}: no question");
+        assert!(says(runtime, context::LOST), "{stop}: no reason");
+        tap(runtime, stop)?;
+        assert_eq!(stops("_yi/child_abort"), before + 1, "{stop}");
+        Ok(())
+    };
+    asks(&mut runtime, &format!(".spawned.{}.stop", id.as_str()), 0)?;
+    panel(&mut runtime, PaneKind::Agents)?;
+    // On a phone a child's row opens its chat, whose Stop is pressed last.
+    let before = if app.touch {
+        1
+    } else {
+        tap(&mut runtime, &format!(".row.{}", id.as_str()))?;
+        asks(&mut runtime, &format!(".{}", STOP.0), 1)?;
+        tap(&mut runtime, &format!(".row.{}", id.as_str()))?;
+        2
+    };
+    let all = runtime.elements();
+    let mut keys = all.iter().filter_map(|e| e.key.as_deref());
+    let own = keys
+        .find(|key| key.contains(".row.thread:"))
+        .ok_or("no first row")?;
+    tap(&mut runtime, own)?;
+    tap(&mut runtime, &format!(".{}", STOP.0))?;
+    assert_eq!(stops("session/cancel"), 1, "the chat's turn ends at once");
+    runtime.update(move |win, tx| {
+        command_box::run(win, tx, Run::new(OPEN).on(Target::Thing(child.clone())));
+    });
+    settle(&mut runtime);
+    let all = runtime.elements();
+    let live = all
+        .iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key.as_deref());
+    let mut stop = live.filter(|k| k.starts_with("chat-") && k.ends_with(".stop"));
+    let stop = stop.find(|key| !key.contains(".spawned."));
+    let stop = stop.ok_or("no Stop over the child's chat")?.to_owned();
+    asks(&mut runtime, &stop, before)
+}
+
 /// With no turn running, Stop is off and says so; a press on it does nothing.
 pub fn stop_says_when_nothing_is_running(app: &App) -> Check {
     let (mut runtime, sent) = playing(app, EDITS, usize::MAX)?;
@@ -210,32 +321,65 @@ pub fn stop_says_when_nothing_is_running(app: &App) -> Check {
     Ok(())
 }
 
-/// A chat, a child and a line each lead to the turn that made them, in Trace.
+/// A chat, a child and a line each lead to the turn that made them, in Trace: of their own chat,
+/// though the window shows another.
 pub fn the_rows_that_name_a_turn_open_it(app: &App) -> Check {
     let (mut runtime, _) = playing(app, CHILD, RUNS)?;
+    play(&mut runtime.state.hub.try_borrow_mut()?.model, EDITS)?;
     let (thread, child) = {
         let hub = runtime.state.hub.try_borrow()?;
         let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
         let agent = thread.agents.first().ok_or("no child")?;
         (thread.address()?, child_address(&thread.id, &agent.id)?)
     };
+    let other = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut ids = hub.model.wire.threads.keys();
+        let other = ids.find(|id| id.as_str() != thread.id()).cloned();
+        other.ok_or("no other chat")?
+    };
+    shown::show(&mut runtime.state, other.clone());
+    settle(&mut runtime);
     menu(&mut runtime, &child);
     tap(&mut runtime, &row(AGENT_TRACE))?;
+    {
+        let hub = runtime.state.hub.try_borrow()?;
+        let shows = shown::thread(&hub, runtime.state.window).map(|t| t.id.as_str());
+        assert_eq!(shows, Some(thread.id()), "the trace of another chat");
+    }
     assert!(says(&runtime, "sleeper"), "the child's step");
     ending(&runtime, ".pane-header")?;
+    shown::show(&mut runtime.state, other);
+    settle(&mut runtime);
     menu(&mut runtime, &thread);
     tap(&mut runtime, &row(THREAD_TRACE))?;
-    let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
-    let path = {
-        let hub = runtime.state.hub.try_borrow()?;
-        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
-        let calls = thread.transcript.tools.values();
-        let mut paths = calls.filter_map(|call| call.args["path"].as_str());
-        paths.next().ok_or("no file was written")?.to_owned()
-    };
-    let lines = Address::new(Kind::Lines, path)?.part("L1");
+    ending(&runtime, ".pane-header")?;
+    let (mut runtime, _) = playing(app, TURNS, usize::MAX)?;
+    // The file was written, changed by `edit`, then read; README was only read, and the file of
+    // that name in a folder is another.
+    for (path, turn) in [
+        ("größe.txt", Some(2)),
+        ("sub/README", Some(3)),
+        ("README", None),
+    ] {
+        let lines = Address::new(Kind::Lines, path)?.part("L1");
+        menu(&mut runtime, &lines);
+        let found = ending(&runtime, &row(WHICH_TURN))?;
+        assert_eq!(found.disabled, turn.is_none(), "{path}");
+        let said = turn.map_or("No turn here wrote it".to_owned(), |n| format!("turn {n}"));
+        assert!(says(&runtime, &said), "{path}: not {said}");
+    }
+    let lines = Address::new(Kind::Lines, "größe.txt")?.part("L1");
     menu(&mut runtime, &lines);
     tap(&mut runtime, &row(WHICH_TURN))?;
+    let all = runtime.elements();
+    eprintln!(
+        "TRACE {:?}",
+        all.iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text.as_deref())
+            .collect::<Vec<_>>()
+    );
     assert!(
         ending(&runtime, ".pane-header")?
             .key
@@ -271,6 +415,82 @@ pub fn lines_are_put_back_only_after_a_question(app: &App) -> Check {
         }
     }
     Err("no line of the file is offered to be put back".into())
+}
+
+/// An uncommitted change that drops lines 12 to 21, and one after it that adds a new line 20.
+const SHIFTED: &str = "--- a/notes.txt\n+++ b/notes.txt\n\
+    @@ -9,16 +9,6 @@\n 9\n 10\n 11\n-12\n-13\n-14\n-15\n-16\n-17\n-18\n-19\n-20\n-21\n 22\n 23\n 24\n\
+    @@ -27,6 +17,7 @@\n 27\n 28\n 29\n+neu ✓\n 30\n 31\n 32\n";
+
+/// The change put back is the one the pressed line is in, though another holds its number; a line
+/// that did not change, or is of an edit since written over, puts none back.
+pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
+    let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&asked);
+    runtime.state.hub.try_borrow_mut()?.set_sink(move |effect| {
+        if let Effect::Source(_, SourceCmd::Revert { hunk, .. }) = effect {
+            heard.borrow_mut().push(hunk);
+        }
+    });
+    let change = Row::new("change:notes.txt")
+        .text("status", "M")
+        .text("patch", SHIFTED);
+    let (added, removed) = ("1", "10");
+    let change = change.text("added", added).text("removed", removed);
+    runtime.update(move |win, _| {
+        dispatch(
+            win,
+            Msg::Feed(CHANGES, FeedEvent::Reset(vec![change.clone()])),
+        );
+    });
+    let put = row(PUT_BACK);
+    let at = |line: u32| Address::new(Kind::Lines, "notes.txt").map(|a| a.part(format!("L{line}")));
+    for (pressed, hunk) in [
+        (Some(".row.notes.txt:1:3.L20"), 1),
+        (Some(".row.notes.txt:0:11.L20"), 0),
+        // The open file's own menu names the line as it is now.
+        (None, 1),
+    ] {
+        panel(&mut runtime, PaneKind::Changes)?;
+        match pressed {
+            Some(end) => hold(app, &mut runtime, end)?,
+            None => menu(&mut runtime, &at(20)?),
+        }
+        tap(&mut runtime, &put)?;
+        ending(&runtime, &format!(".ask.notes.txt:{hunk}"))
+            .map_err(|e| format!("{pressed:?}: {e}"))?;
+        press_words(&mut runtime, "Put back")?;
+        let text = asked.borrow_mut().pop().ok_or("nothing was put back")?;
+        assert_eq!(text.contains("+neu ✓"), hunk == 1, "{pressed:?}: {text}");
+    }
+    // The press on Changes is over once its row ran: the command box names the line as it is now.
+    hold(app, &mut runtime, ".row.notes.txt:0:11.L20")?;
+    context::close(&mut runtime.state);
+    let line = at(20)?;
+    runtime.update(move |win, tx| {
+        command_box::run(win, tx, Run::new(PUT_BACK).on(Target::Thing(line.clone())));
+    });
+    settle(&mut runtime);
+    ending(&runtime, ".ask.notes.txt:1")?;
+    for (pressed, why) in [
+        (Some(".row.notes.txt:1:4.L21"), "Nothing here changed"),
+        (
+            Some(".row.edit:notes.txt:0:0.L1"),
+            "It is of an earlier version",
+        ),
+        (None, "Nothing here changed"),
+    ] {
+        match pressed {
+            Some(end) => hold(app, &mut runtime, end)?,
+            None => menu(&mut runtime, &at(21)?),
+        }
+        assert!(ending(&runtime, &put)?.disabled, "{pressed:?}");
+        assert!(says(&runtime, why), "{pressed:?}: not {why}");
+        context::close(&mut runtime.state);
+        settle(&mut runtime);
+    }
+    Ok(())
 }
 
 /// A step that started a child, and a finding a child works on, each open that child's chat.
@@ -344,7 +564,6 @@ pub fn the_menus_rows_fit_the_hand(app: &App, least: f32, most: f32, put_back: &
 /// The box is full: every row that would put one more thing in it says so and is off.
 pub fn a_full_box_says_so_in_the_rows_that_fill_it(app: &App) -> Check {
     use yd_core::address::attach::AttachMsg;
-    use yd_core::msg::Msg;
     let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
     runtime.update(|win, _| {
         for n in 0..200 {
@@ -370,6 +589,8 @@ pub fn a_full_box_says_so_in_the_rows_that_fill_it(app: &App) -> Check {
         &Address::new(Kind::Lines, "src/lib.rs")?.part("L3"),
     );
     assert!(ending(&runtime, &row(ATTACH))?.disabled);
+    let chip = format!("{}.ask.{}", context::KEY, EXPLAIN.0);
+    assert!(ending(&runtime, &chip)?.disabled, "words with no thing");
     assert!(says(&runtime, "The chat holds all it can"));
     Ok(())
 }

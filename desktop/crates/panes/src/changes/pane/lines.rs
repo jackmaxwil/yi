@@ -156,7 +156,7 @@ fn file_items(items: &mut Vec<Item>, files: &[Rc<File>], f: usize, state: &State
 }
 
 /// The one number a line shows: a removed line its old number, any other its new one.
-fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
+pub(super) fn number(kind: LineKind, old: Option<u32>, new: Option<u32>) -> Option<u32> {
     if kind == LineKind::Removed { old } else { new }
 }
 

@@ -66,6 +66,15 @@ pub(crate) fn front(win: &Win) -> PaneId {
     front.unwrap_or(SCENE_PANE)
 }
 
+/// Brings a panel of the session `thread` to the front.
+pub(crate) fn show_of(win: &mut Win, tx: &mut Tx, thread: &ThreadId, kind: PaneKind, show: Show) {
+    shown::show(win, thread.clone());
+    // Incident: the window's panels changed with its session on the next poll, which took away the
+    // panel opened here, and "Show its trace" of another chat showed the chat alone.
+    crate::has::tell(win, tx);
+    show(win, tx, kind);
+}
+
 /// The thread a `thread` address names.
 fn thread<'a>(hub: &'a Hub, address: &Address) -> Option<&'a Thread> {
     let named = ThreadId::new(address.id());
@@ -114,8 +123,8 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
             true
         }
         (THREAD_TRACE, Kind::Thread) => {
-            shown::show(win, ThreadId::new(address.id()));
-            show(win, tx, PaneKind::Trace);
+            let thread = ThreadId::new(address.id());
+            show_of(win, tx, &thread, PaneKind::Trace, show);
             true
         }
         (THREAD_FORK, Kind::Thread) => {
@@ -140,7 +149,7 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
         }
         (PUT_BACK, Kind::Lines) => {
             let hub = win.hub.try_borrow().ok();
-            let hunk = hub.and_then(|hub| changes::pane::hunk_at(&hub, address).ok());
+            let hunk = hub.and_then(|hub| changes::pane::hunk_at(&hub, win.window, address).ok());
             hunk.map(|(path, hunk)| {
                 show(win, tx, PaneKind::Changes);
                 changes::pane::offer(win, tx, path, hunk);
@@ -208,7 +217,7 @@ fn thing(
             let turn = shown::thread(hub, window).and_then(|t| by_kind::turn_of(t, address.id()));
             turn.is_none().then_some("No turn here wrote it")
         }
-        (PUT_BACK, Kind::Lines) => changes::pane::hunk_at(hub, address).err(),
+        (PUT_BACK, Kind::Lines) => changes::pane::hunk_at(hub, window, address).err(),
         (REFERENCES, Kind::Lines) => code_view::refs::why(hub, window, address),
         (_, Kind::Finding) => findings::pane::why(hub, window, command, address),
         (AGENT_STOP | AGENT_TRACE, Kind::Agent) => agents::pane::why(hub, window, command, address),

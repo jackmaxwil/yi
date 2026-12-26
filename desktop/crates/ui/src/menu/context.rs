@@ -29,7 +29,7 @@ use yd_core::tokens::Tokens;
 use crate::chrome::tabs;
 use crate::grid_view::aimed;
 use crate::grid_view::view::alone;
-use crate::kit::button::PRESS_SCALE;
+use crate::kit::button::{PRESS_SCALE, off};
 use crate::kit::chip::{Chip, chip};
 use crate::kit::icons::{SEARCH, glyph};
 use crate::line_icon;
@@ -81,12 +81,24 @@ pub struct Open {
     pub sure: Option<CommandId>,
 }
 
+/// The menu open in each window, and the key it was opened on.
 #[derive(Debug, Default)]
-pub struct Menus(pub BTreeMap<WindowId, Open>);
+pub struct Menus(pub BTreeMap<WindowId, Open>, BTreeMap<WindowId, String>);
+
+/// The element this window's menu was opened on, also while its picked row runs: two rows of a
+/// diff may name one line.
+pub fn pressed(hub: &Hub, window: WindowId) -> Option<&str> {
+    let menus = hub.panes.get::<Menus>(None)?;
+    menus.1.get(&window).map(String::as_str)
+}
+
+/// Why a child agent's Stop asks first, said wherever it can be pressed.
+pub const LOST: &str = "What it has not finished is lost. Press again to stop it.";
 
 /// Opens the menu in `window`; one already open there is replaced.
 pub fn open_in(hub: &mut Hub, window: WindowId, at: [f32; 2], thing: Thing) {
     if let Some(menus) = hub.panes.get_mut::<Menus>(None) {
+        menus.1.remove(&window);
         menus.0.insert(
             window,
             Open {
@@ -105,10 +117,10 @@ pub fn close(win: &mut Win) -> bool {
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return false;
     };
-    let gone = hub
-        .panes
-        .get_mut::<Menus>(None)
-        .and_then(|menus| menus.0.remove(&window));
+    let gone = hub.panes.get_mut::<Menus>(None).and_then(|menus| {
+        menus.1.remove(&window);
+        menus.0.remove(&window)
+    });
     gone.is_some()
 }
 
@@ -136,6 +148,9 @@ pub fn secondary(win: &mut Win, at: [f32; 2], key: &str, thing: Option<Thing>) -
     let window = win.window;
     if let Ok(mut hub) = win.hub.try_borrow_mut() {
         open_in(&mut hub, window, at, thing);
+        if let Some(menus) = hub.panes.get_mut::<Menus>(None) {
+            menus.1.insert(window, key.to_owned());
+        }
     }
     true
 }
@@ -233,14 +248,26 @@ fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
 /// Closes the menu, then does what was picked to the thing. A pick nothing carries out opens
 /// the menu again saying so, as a button does.
 fn pick(win: &mut Win, tx: &mut Tx, command: CommandId) {
-    let open = win.hub.try_borrow().ok().and_then(|hub| {
-        let menus = hub.panes.get::<Menus>(None)?;
-        menus.0.get(&win.window).cloned()
+    let window = win.window;
+    let open = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
+        let menus = hub.panes.get_mut::<Menus>(None)?;
+        menus.0.remove(&window)
     });
-    close(win);
     let Some(open) = open else {
         return;
     };
+    run(win, tx, command, open);
+    // The key outlives its menu only while the row runs, or while the row asks again.
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(menus) = hub.panes.get_mut::<Menus>(None)
+        && !menus.0.contains_key(&window)
+    {
+        menus.1.remove(&window);
+    }
+}
+
+/// Carries out a picked row about what its menu was open on.
+fn run(win: &mut Win, tx: &mut Tx, command: CommandId, open: Open) {
     let Open { thing, sure, .. } = &open;
     let thing = thing.clone();
     if let Some(pane) = shell(&thing).filter(|_| [COPY_SELECTION, PASTE].contains(&command)) {
@@ -256,9 +283,10 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId) {
         }
         return;
     }
-    if command == AGENT_STOP && *sure != Some(command) {
-        let said = "What it has not finished is lost. Press again to stop it.".to_owned();
-        return again(win, open, said, Some(command));
+    // A chat's own agent is its running turn, which its Stop ends at once.
+    let child = !thing.address.id().starts_with("thread:");
+    if command == AGENT_STOP && child && *sure != Some(command) {
+        return again(win, open, LOST.to_owned(), Some(command));
     }
     // A question carries its thing: it is attached first, and stays when it already was.
     let known = win.hub.try_borrow().is_ok_and(|hub| attached(&hub, &thing));
@@ -483,6 +511,11 @@ impl Drawn<'_> {
                 true => face.h(HIT.of(tokens)).px(12.0),
                 false => face,
             };
+            // The full box's reason stands under Attach, two rows up.
+            let on = Target::Thing(self.open.thing.address.clone());
+            if let Some(why) = command_box::why(self.hub, self.win.window, command, &on) {
+                return off(face, words, why);
+            }
             face.on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, command))
         };
         let asks = row()

@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 
+use crate::address::in_folder;
 use crate::address::uri::Address;
 use crate::command::table::{Command, Route};
 use crate::command::tools::{container, lsp, plugin};
@@ -13,6 +14,7 @@ use crate::kind::Kind;
 use crate::pane::{Opens, PaneKind, Place};
 use crate::reduce::step::commands as wire;
 use crate::reduce::threads::Thread;
+use crate::reduce::turns::Message;
 
 /// The record's line icons by name; the view draws each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,25 +460,35 @@ pub fn items(kind: Kind) -> &'static [Item] {
     }
 }
 
-/// The turn of `thread` that last wrote the file at `path`: the turn under way when the
-/// newest tool call naming the path started.
+/// The turn of `thread` that last wrote the file at `path`: the newest with a call in its messages
+/// whose patch is of that file.
 pub fn turn_of(thread: &Thread, path: &str) -> Option<u32> {
-    let names = |value: &Value| match value {
-        Value::String(named) => named == path || named.ends_with(&format!("/{path}")),
-        _ => false,
+    // Incident: a file written in one turn and read in the next was said to be the next one's.
+    let path = in_folder(path, &thread.cwd);
+    let ours = |patched: &str| {
+        let named = in_folder(patched, &thread.cwd);
+        // A file in another tree, as in a Yi checkout, keeps its whole path.
+        let elsewhere = named.starts_with('/').then_some(named);
+        let tree = elsewhere.and_then(|named| named.strip_suffix(path));
+        named == path || tree.is_some_and(|tree| tree.ends_with('/'))
     };
-    let touched = thread
-        .transcript
-        .tools
-        .values()
-        .filter(|tool| match &tool.args {
-            Value::Object(args) => args.values().any(names),
-            other => names(other),
-        });
-    let at = touched.filter_map(|tool| tool.started).max()?;
-    let turns = thread.transcript.turns();
-    let under_way = turns.iter().rev().find(|turn| turn.started <= at)?;
-    Some(under_way.number)
+    let wrote = |id: &str| {
+        let Some(tool) = thread.transcript.tools.get(id) else {
+            return false;
+        };
+        let patch = tool.details.get("patch").and_then(Value::as_str);
+        let lines = patch.into_iter().flat_map(str::lines);
+        let mut to = lines.filter_map(|line| line.strip_prefix("+++ b/"));
+        crate::writes(&tool.name, &tool.details) && to.any(ours)
+    };
+    let messages = &thread.transcript.messages;
+    let mut turns = thread.transcript.turns().into_iter().rev();
+    let last = turns.find(|turn| {
+        let end = turn.first.saturating_add(turn.len);
+        let own = messages.get(turn.first..end).unwrap_or_default();
+        own.iter().flat_map(Message::calls).any(wrote)
+    })?;
+    Some(last.number)
 }
 
 pub const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -> Command {

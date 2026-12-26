@@ -43,6 +43,7 @@ const APP: does::App = does::App {
     poll: crate::root::poll,
     ready: |_| Ok(()),
     size: (1400.0, 900.0),
+    touch: false,
 };
 
 #[test]
@@ -83,4 +84,14 @@ fn lines_are_put_back_only_after_a_question_on_a_mac() -> Check {
 #[test]
 fn a_step_and_a_finding_open_their_agent_on_a_mac() -> Check {
     does::a_step_and_a_finding_open_their_agent(&APP)
+}
+
+#[test]
+fn every_stop_of_a_child_asks_once() -> Check {
+    does::every_stop_of_a_child_asks_once(&APP)
+}
+
+#[test]
+fn the_change_put_back_is_the_one_pressed() -> Check {
+    does::the_change_put_back_is_the_one_pressed(&APP)
 }
