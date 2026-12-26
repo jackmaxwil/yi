@@ -87,6 +87,7 @@ pub const SETTINGS: &str = "_yi/settings";
 pub const SET_DEFAULT: &str = "_yi/set_default";
 pub const EXT_LIST: &str = "_yi/ext_list";
 pub const EXT_ACT: &str = "_yi/ext_act";
+pub const LOGIN: &str = "_yi/login";
 pub const LOCAL: &str = "_yi/local";
 pub const PAIR_CODE: &str = "_yi/pair_code";
 pub const CHILD_REPLAY: &str = "_yi/child_replay";
@@ -180,6 +181,11 @@ pub fn of_thread(thread: &ThreadId) -> Value {
     json!({"sessionId": thread})
 }
 
+/// `auto` when nobody typed `/recap`: the server then may decline, and stays quiet.
+pub fn recap(thread: &ThreadId, auto: bool) -> Value {
+    json!({"sessionId": thread, "auto": auto})
+}
+
 /// One child agent of a thread: what `_yi/child_replay` and `_yi/child_abort` take.
 pub fn of_child(thread: &ThreadId, child: &AgentId) -> Value {
     json!({"sessionId": thread, "childId": child.as_str()})
@@ -239,6 +245,10 @@ pub fn ext_act_text(
     target: Option<&str>,
 ) -> String {
     json!({"kind": kind, "id": id, "action": action, "target": target}).to_string()
+}
+
+pub fn login_text(id: &str, key: &str) -> String {
+    json!({"id": id, "key": key}).to_string()
 }
 
 pub fn set_default(setting: &str, value: Value) -> Value {

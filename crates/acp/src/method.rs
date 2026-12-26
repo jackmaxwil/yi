@@ -7,6 +7,7 @@ use yi_types::acp_method::{
     AcpTrackedResult, AcpUnpairResult, AcpWhyAnswer, AcpWhyResult, AcpWorkerReplaceResult,
 };
 use yi_types::plan::doc::Plan;
+use yi_types::recap::{AcpRecapResult, RecapRecord};
 use yi_types::settings::SettingRow;
 use yi_types::todo::TodoList;
 use yi_types::wire::SessionMetadata;
@@ -77,6 +78,10 @@ pub fn suggest(answer: Result<Option<String>, String>) -> Value {
         reason,
         extra: Map::new(),
     })
+}
+
+pub fn recap(answer: Result<Option<RecapRecord>, String>) -> Value {
+    reply!(&AcpRecapResult::of(answer))
 }
 
 pub fn rewind(

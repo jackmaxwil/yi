@@ -34,6 +34,7 @@ impl AgentSession {
             ),
             other => other,
         };
+        crate::web_search::rebind(self);
         if self.status() == Status::Idle {
             start_ext(&self.shared, &prompt_text(&prompt));
         }
