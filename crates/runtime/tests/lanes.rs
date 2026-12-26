@@ -291,6 +291,29 @@ fn a_retired_session_frees_its_lane_for_the_same_session_to_resume() -> TestResu
     Ok(())
 }
 
+/// Dies with a chat that was unloaded while idle back in another slot than the one it left, so
+/// the file a person has open there is no longer the chat's.
+#[test]
+fn a_session_comes_back_to_the_slot_it_left_past_a_lower_free_one() -> TestResult {
+    let rig = Rig::new("came-back")?;
+    let pool = rig.pool(3)?;
+    let first = pool.claim("s-one", ClaimBase::Main)?;
+    let second = pool.claim("s-two", ClaimBase::Main)?;
+    let lowest = first.path().to_path_buf();
+    let left = second.path().to_path_buf();
+    drop((first, second));
+    let back = pool.claim("s-two", ClaimBase::Main)?;
+    assert_eq!(back.path(), left, "it left this one");
+    let other = pool.claim("s-new", ClaimBase::Main)?;
+    assert_eq!(other.path(), lowest, "a new one takes the lowest");
+    drop(back);
+    let taken = pool.claim("s-third", ClaimBase::Main)?;
+    assert_eq!(taken.path(), left, "nothing is held for the one that left");
+    let back = pool.claim("s-two", ClaimBase::Main)?;
+    assert_ne!(back.path(), left, "and it takes a free one");
+    Ok(())
+}
+
 /// Probe repos deleted and recreated at the same path left slots whose `.git` named a gitdir
 /// that was gone, and every later claim in the project died on `not a git repository`.
 #[test]
@@ -1168,6 +1191,8 @@ fn a_resumed_session_after_a_clean_quit_keeps_its_commits() -> TestResult {
         "fresh slot"
     );
     fresh.release()?;
+    // The slot it left goes to another, or it would only get that one back.
+    let _taken = pool.claim("s-three", ClaimBase::Main)?;
     other.release()?;
     let reused = pool.claim("s-one", ClaimBase::Main)?;
     assert_eq!(reused.slot(), free, "the resume reused a free slot");

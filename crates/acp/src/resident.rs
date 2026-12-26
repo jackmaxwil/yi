@@ -7,7 +7,17 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
+use yi_types::acp_method::{LSP_METHOD, LSP_PERMIT_METHOD};
+use yi_types::commit::{COMMIT_MESSAGE_METHOD, COMMIT_METHOD, PUSH_METHOD};
+use yi_types::debug::DEBUG_METHOD;
+use yi_types::draft::DRAFT_METHOD;
+use yi_types::edits::EDITS_METHOD;
+use yi_types::history::HISTORY_METHOD;
+use yi_types::lane::{MERGE_METHOD, REVERT_HUNK_METHOD};
+use yi_types::search::SEARCH_METHOD;
+use yi_types::settle::{BRING_METHOD, SETTLE_METHOD};
 use yi_types::subagent::ChildStatus;
+use yi_types::testing::TESTS_METHOD;
 
 use crate::attach::Incoming;
 use crate::update::{PendingPrompts, prompt_dropped_update, update_notification};
@@ -58,6 +68,33 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
         }
     }
     true
+}
+
+/// Whether a person asks this as they work. What an app asks on a clock, or again because the host
+/// said something moved, is not theirs: it would keep every chat that only shows loaded for good.
+fn by_hand(method: &str, params: &Value) -> bool {
+    let word = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+    match method {
+        DRAFT_METHOD => match word("do") {
+            "peek" => false,
+            "open" => !crate::draft::watched(word("sessionId"), word("path")),
+            _ => true,
+        },
+        HISTORY_METHOD => word("do") != "list" || params.get("after").is_some_and(Value::is_string),
+        TESTS_METHOD => word("do") != "open",
+        DEBUG_METHOD | BRING_METHOD => word("do") != "look",
+        LSP_METHOD => !matches!(word("operation"), "diagnostics" | "hints" | "servers"),
+        EDITS_METHOD
+        | SEARCH_METHOD
+        | SETTLE_METHOD
+        | LSP_PERMIT_METHOD
+        | MERGE_METHOD
+        | COMMIT_METHOD
+        | COMMIT_MESSAGE_METHOD
+        | PUSH_METHOD
+        | REVERT_HUNK_METHOD => true,
+        _ => false,
+    }
 }
 
 /// Whether dropping the session would stop or lose something, so it stays loaded however idle.
@@ -148,6 +185,16 @@ impl AcpState {
     /// would otherwise be held forever by the eviction that unloaded it.
     pub(crate) fn release_parked(&self, id: &str) {
         yi_runtime::schedule::release_unloaded(&self.schedules_root, id);
+    }
+
+    /// Incident: only a turn counted as use, so a chat a person had been editing in for ten minutes
+    /// was unloaded under them, and what they typed next went nowhere.
+    pub(crate) fn used(&self, method: &str, params: &Value) {
+        let id = params.get("sessionId").and_then(Value::as_str);
+        let handle = id.and_then(|id| self.sessions.get(id));
+        if let Some(handle) = handle.filter(|_| by_hand(method, params)) {
+            (handle.last_active).store(crate::daemon::now_ms(), Ordering::Relaxed);
+        }
     }
 
     /// A request that replays a store, retires one, or loads one and so may unload another.
@@ -270,6 +317,59 @@ impl AcpState {
 mod tests {
     use super::*;
     use serde_json::json;
+    use yi_types::debug::DebugAsk;
+    use yi_types::draft::DraftAsk;
+    use yi_types::history::HistoryAsk;
+    use yi_types::settle::BringAsk;
+    use yi_types::testing::TestsAsk;
+
+    /// Dies with a chat dropped while a person works in its files, or with one that is only shown
+    /// kept for good by what an app asks on its own.
+    #[test]
+    fn a_persons_asks_are_use_and_an_apps_own_are_not() -> Result<(), serde_json::Error> {
+        let hash = || "é".to_owned();
+        let lsp = |operation: &str| json!({"operation": operation});
+        let theirs = [
+            (DRAFT_METHOD, serde_json::to_value(DraftAsk::Open)?),
+            (
+                DRAFT_METHOD,
+                serde_json::to_value(DraftAsk::Save { hash: hash() })?,
+            ),
+            (EDITS_METHOD, json!({"do": "apply"})),
+            (SEARCH_METHOD, json!({"query": "é"})),
+            (
+                HISTORY_METHOD,
+                serde_json::to_value(HistoryAsk::Text { version: hash() })?,
+            ),
+            (SETTLE_METHOD, json!({"do": "start"})),
+            (TESTS_METHOD, serde_json::to_value(TestsAsk::List)?),
+            (COMMIT_METHOD, json!({})),
+            (LSP_METHOD, lsp("hover")),
+            (LSP_METHOD, lsp("rename")),
+        ];
+        for (method, params) in theirs {
+            assert!(by_hand(method, &params), "{method} {params}");
+        }
+        let apps = [
+            (DRAFT_METHOD, serde_json::to_value(DraftAsk::Peek)?),
+            (
+                HISTORY_METHOD,
+                serde_json::to_value(HistoryAsk::List { after: None })?,
+            ),
+            (TESTS_METHOD, serde_json::to_value(TestsAsk::Open)?),
+            (DEBUG_METHOD, serde_json::to_value(DebugAsk::Look)?),
+            (BRING_METHOD, serde_json::to_value(BringAsk::Look)?),
+            (LSP_METHOD, lsp("diagnostics")),
+            (LSP_METHOD, lsp("servers")),
+            (yi_types::commit::CHANGES_METHOD, json!({"seen": "é"})),
+            (yi_types::acp::JOB_OUTPUT_METHOD, json!({"job": 1})),
+            ("session/list", json!({})),
+        ];
+        for (method, params) in apps {
+            assert!(!by_hand(method, &params), "{method} {params}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_lag_refuses_only_unanswered_prompts() -> Result<(), Box<dyn std::error::Error>> {

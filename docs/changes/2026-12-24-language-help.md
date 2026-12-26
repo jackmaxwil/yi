@@ -1,15 +1,15 @@
 ---
 issue: Closes #3210
-growth: +5571 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
-raise: crate acp +35
+growth: +5691 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+raise: crate acp +142
 raise: crate lsp +132
 raise: crate cli +4
 raise: crate console +1946
-raise: crate runtime +1733
+raise: crate runtime +1743
 raise: crate tools +21
-raise: crate types +1788
-raise: comments +339
-raise: tests +3938
+raise: crate types +1791
+raise: comments +346
+raise: tests +4057
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -72,8 +72,14 @@ what the hooks of a commit wrote. No server is given the words of a key store or
 may not read, wherever either is linked to, and no list shows a line of one; a fix never reaches git's
 own files, by whichever name.
 
-A line with a problem has a mark in the margin, in a place of its own beside the breakpoint's and
-the test's, so none covers the number.
+In the terminal and on the Mac a line with a problem has a mark in the margin, in a place of its own
+beside the breakpoint's and the test's, so none covers the number.
+
+A chat whose files a person works in counts as used, not only one with a turn: opening, saving and
+undoing, search and replace, the timeline, clashes, tests, the debugger, a commit and questions about
+the language. What an app asks by itself does not count, so a chat that is only shown may still leave
+memory after ten minutes. It then comes back to the same copy of the project, unless another chat
+took that copy meanwhile, and the next press and what is typed after it reach the file.
 
 No code of a folder runs because a file was opened. The server runs in Yi's sandbox with no network
 and may write only its own cache, and the settings that run build scripts, plugins or a project's

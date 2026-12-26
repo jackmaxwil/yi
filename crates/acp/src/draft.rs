@@ -33,6 +33,14 @@ fn open() -> MutexGuard<'static, VecDeque<Watch>> {
     OPEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether `session` has the file open already, by its path here or in the session's folder.
+pub(crate) fn watched(session: &str, path: &str) -> bool {
+    let named = |held: &Watch| Path::new(path).ends_with(&held.path);
+    open()
+        .iter()
+        .any(|held| held.session == session && named(held))
+}
+
 /// Puts `watch` last; true when nothing was watched before it.
 fn watch(watch: Watch) -> bool {
     let mut open = open();

@@ -137,6 +137,11 @@ impl Host {
 
     /// A host whose settings also hold `lsp`, its language servers.
     fn with(lsp: &str) -> Result<Self, Box<dyn Error>> {
+        Self::dropping(lsp, None)
+    }
+
+    /// One that also drops a chat from memory once nobody has used it for `idle` milliseconds.
+    fn dropping(lsp: &str, idle: Option<&str>) -> Result<Self, Box<dyn Error>> {
         // Short: the daemon's socket path has 104 bytes.
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(format!("/tmp/yp{}-{n}", std::process::id()));
@@ -160,6 +165,7 @@ impl Host {
         let (socket, sessions) = (dir.join("yi.sock"), dir.join("sessions"));
         let socket = socket.display().to_string();
         let mut serve = command(&home);
+        serve.envs(idle.map(|idle| (yi_types::IDLE_UNLOAD_VAR, idle)));
         serve.args(["serve", "--socket", &socket, "--session-dir"]);
         serve.arg(&sessions);
         serve.args(["--model", "faux/faux-1", "--confirm", "--relay"]);
@@ -816,6 +822,98 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
+}
+
+/// The folders of the project's copies that a session holds.
+fn copies(home: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut held = Vec::new();
+    for pool in std::fs::read_dir(home.join(".yi/lanes"))?.flatten() {
+        for file in std::fs::read_dir(pool.path())?.flatten() {
+            let path = file.path();
+            let state = std::fs::read_to_string(&path).unwrap_or_default();
+            let state: serde_json::Value = serde_json::from_str(&state).unwrap_or_default();
+            if state["session"].is_string() {
+                held.push(path.with_extension(""));
+            }
+        }
+    }
+    Ok(held)
+}
+
+/// Incident: a chat dropped as idle while a person read came back in another copy of the project,
+/// so the press on Edit was lost and what was typed next went nowhere.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_chat_dropped_while_a_person_reads_takes_the_next_press_and_every_letter() -> Check {
+    let host = Host::dropping("{}", Some("4000"))?;
+    let root = PathBuf::from(host.project());
+    std::fs::write(root.join(FILE), "// 日本\nlet limit = 20;\n")?;
+    git(&root, &["init", "-q"])?;
+    git(&root, &["add", FILE])?;
+    git(&root, &["commit", "-q", "-m", "é"])?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    // The second has the second copy, so it is not the lowest free one once both are dropped.
+    let mut threads = phone
+        .runtime
+        .state
+        .hub
+        .try_borrow()?
+        .model
+        .wire
+        .threads
+        .clone();
+    let first = threads.pop_first().ok_or("no chat")?.0;
+    let place = thread_list::thing(Kind::Place, &host.project()).ok_or("no place")?;
+    let new = Msg::Command(Route::Wire, Ran::new(NEW).on(place));
+    dispatch(&mut phone.runtime.state, new);
+    let second = move |model: &Model| {
+        let mut threads = model.wire.threads.values();
+        threads.find(|thread| thread.id != first).cloned()
+    };
+    phone.until("the second is listed", |_, model| second(model).is_some())?;
+    let own = second(&phone.runtime.state.hub.try_borrow()?.model).ok_or("no second")?;
+    let row = format!("{}.sidebar-row", own.id.as_str());
+    phone.back_to(&row)?;
+    phone.press(&row)?;
+    phone.sent()?;
+    phone.until("the second has answered", |_, model| {
+        second(model).is_some_and(|thread| matches!(thread.state, Run::Idle { stop: Some(_) }))
+    })?;
+    let lane = second(&phone.runtime.state.hub.try_borrow()?.model).and_then(|own| own.workdir);
+    let lane = lane.ok_or("it has no copy")?.cwd;
+    assert!(
+        lane.ends_with("/1") && copies(&host.home)?.len() == 2,
+        "{lane}"
+    );
+    let read = DraftId {
+        thread: own.id,
+        path: format!("{lane}/{FILE}"),
+    };
+    let file = format!("yi://file/{FILE}").parse()?;
+    phone
+        .runtime
+        .update(move |win, tx| open_file(win, tx, file));
+    let typed = |model: &Model| model.wire.drafts.get(&read).cloned();
+    phone.until("the file may be typed into", |_, model| {
+        typed(model).is_some_and(|draft| draft.writable())
+    })?;
+    phone.until("both chats are dropped", |_, _| {
+        copies(&host.home).is_ok_and(|held| held.is_empty())
+    })?;
+    phone.press(".begin")?;
+    phone.until("the keyboard is up", |win, _| {
+        win.edits.values().any(|edit| edit.focused)
+    })?;
+    for letter in ["m", "i", "ñ", "e", " "] {
+        phone.runtime.key(KeyEvent::from(Key::Text(letter.into())));
+        phone.frame();
+    }
+    phone.until("the host keeps the words", |_, model| {
+        typed(model).is_some_and(|draft| draft.safe() && draft.text.contains("miñe "))
+    })
 }
 
 /// Dies with a phone that runs the host's tests before a press, cannot show why one failed, put it

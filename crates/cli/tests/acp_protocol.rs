@@ -2715,6 +2715,47 @@ fn a_worker_unloads_only_idle_sessions_and_reloads_the_one_it_unloaded() -> Test
     client.finish()
 }
 
+/// Incident: only a turn counted as use, so a chat a person had been editing in for ten minutes
+/// was unloaded under them. The chat beside it, which nobody touches, is.
+#[test]
+fn a_chat_whose_files_are_worked_in_is_not_the_idle_one() -> TestResult {
+    let dir = temp_dir("resident-files")?;
+    let mut client = AcpClient::spawn_unloading(&dir, "5000")?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let worked = new_idle_session(&mut client, &dir, 0)?;
+    let idle = new_idle_session(&mut client, &dir, 1)?;
+    let began = std::time::Instant::now();
+    for n in 2.. {
+        // Each asks for a file of its own: a file open already is asked again by the app alone.
+        std::fs::write(dir.join(format!("é{n}.txt")), "é")?;
+        let path = format!("é{n}.txt");
+        let params = json!({"sessionId": worked, "path": path, "do": "open"});
+        let opened = client.request(&format!("open-{n}"), "_yi/draft", params)?;
+        assert!(
+            opened.last().is_some_and(|f| f.get("error").is_none()),
+            "{opened:?}"
+        );
+        // Before the list and not after it: the next ask would load a dropped chat again unseen.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        // Opening a chat is one of the moments the idle ones are dropped.
+        let cwd = json!({"cwd": dir.display().to_string()});
+        client.request(&format!("new-{n}"), "session/new", cwd)?;
+        let loaded = attached(&mut client, &format!("list-{n}"))?;
+        assert!(
+            loaded.contains(&worked),
+            "dropped while it was worked in: {loaded:?}"
+        );
+        if !loaded.contains(&idle) {
+            return client.finish();
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "{loaded:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Incident: closing a session the worker had unloaded started loading it again, so the close
 /// answered Ok and the session it closed was back in memory a moment later.
 #[test]
