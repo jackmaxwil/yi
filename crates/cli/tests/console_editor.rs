@@ -949,29 +949,45 @@ fn the_foot_names_the_find_and_the_keys_that_work() -> TestResult {
     Ok(())
 }
 
-/// Dies with the whole text joined and compared more than once a key: 50,000 lines took a frame.
+/// Dies with a key in the largest file one may edit taking a frame: every line was looked up in a
+/// table once two edits lay far apart, and the whole text joined and compared more than once a key.
 #[test]
-fn a_key_in_a_50_000_line_file_costs_less_than_a_frame() -> TestResult {
-    let long: String = (0..50_000)
-        .map(|n| format!("let row_{n} = {n};\n"))
+fn a_key_in_the_largest_file_costs_less_than_a_frame() -> TestResult {
+    // Both limits, 65,536 lines and 2 MiB, less room for what is typed here.
+    let long: String = (0..63_400)
+        .map(|n| format!("let row_{n:06} = fetch({n:06});\n"))
         .collect();
     let mut desk = Desk::open(&long)?;
-    desk.play("key ctrl-end\ntype x\nkey ctrl-home")?;
-    desk.rest()?;
-    desk.rows()?;
-    desk.held = true;
-    let mut spent = Vec::new();
-    for _ in 0..20 {
-        let began = Instant::now();
-        desk.play("type y")?;
-        desk.app.tick(&desk.outbound);
+    for (before, pasted) in [
+        ("cmd-down\ntype x\ncmd-up", 0),
+        ("key enter", 0),
+        ("cmd-down\nkey enter\ncmd-up", 2_000),
+    ] {
+        desk.held = false;
+        desk.play(before)?;
+        let paste = input_event(&ConsoleStep::Paste(
+            "let pasted_line = put(1);\n".repeat(pasted),
+        ));
+        desk.app
+            .handle_event(&desk.outbound, paste.ok_or("no paste")?);
+        desk.rest()?;
         desk.rows()?;
-        spent.push(began.elapsed());
+        desk.held = true;
+        assert!(desk.text()?.contains("\nx"), "typed at the end as well");
+        assert!(desk.editor()?.text.cursor().0 < 2_010, "back at the top");
+        let mut spent = Vec::new();
+        for _ in 0..20 {
+            let began = Instant::now();
+            desk.play("type y")?;
+            desk.app.tick(&desk.outbound);
+            desk.rows()?;
+            spent.push(began.elapsed());
+        }
+        // The least of the twenty: another process can only slow a key down.
+        let least = spent.iter().min().ok_or("no key")?;
+        println!("a key after {before:?}: {least:?}");
+        assert!(*least < Duration::from_millis(16), "{before:?}: {spent:?}");
     }
-    // The least of the twenty: another process can only slow a key down.
-    let least = spent.iter().min().ok_or("no key")?;
-    println!("a key in 50,000 lines: {least:?}");
-    assert!(*least < Duration::from_millis(16), "{spent:?}");
     Ok(())
 }
 

@@ -54,8 +54,6 @@ pub struct Draft {
     seen: Option<u64>,
     view_seen: Option<u64>,
     marks: Vec<Range<usize>>,
-    base_lines: Vec<String>,
-    window: Option<Range<usize>>,
     pub dirty: bool,
     kept: bool,
     kept_at: Option<Instant>,
@@ -84,8 +82,6 @@ impl Draft {
             seen: None,
             view_seen: None,
             marks: Vec::new(),
-            base_lines: vec![String::new()],
-            window: None,
             dirty: false,
             kept: false,
             kept_at: None,
@@ -166,41 +162,7 @@ impl Editor {
         if draft.view_seen == Some(self.rev) {
             return;
         }
-        let lines = self.text.lines();
-        let whole = 0..draft.base_lines.len();
-        let window = draft
-            .window
-            .as_ref()
-            .filter(|_| draft.base_lines.len() == lines.len());
-        let old = window
-            .and_then(|range| draft.base_lines.get(range.clone()))
-            .unwrap_or(&draft.base_lines);
-        let new = window
-            .and_then(|range| lines.get(range.clone()))
-            .unwrap_or(lines);
-        let start = window.map_or(0, |range| range.start);
-        let (different, mut marks) = changed_text_lines(old, new);
-        for run in &mut marks {
-            run.start = run.start.saturating_add(start);
-            run.end = run.end.saturating_add(start);
-        }
-        if window.is_none() && draft.base_lines.len() == lines.len() {
-            let head = draft
-                .base_lines
-                .iter()
-                .zip(lines)
-                .take_while(|(a, b)| a == b)
-                .count();
-            let tail = draft
-                .base_lines
-                .iter()
-                .rev()
-                .zip(lines.iter().rev())
-                .take(whole.end.saturating_sub(head))
-                .take_while(|(a, b)| a == b)
-                .count();
-            draft.window = Some(head..whole.end.saturating_sub(tail));
-        }
+        let (different, marks) = changed_text_lines(draft.buffer.was(), self.text.lines());
         draft.dirty = draft.buffer.ready() && draft.buffer.read_only().is_none() && different;
         draft.marks = if draft.dirty { marks } else { Vec::new() };
         if draft.seen != Some(self.rev) {
@@ -234,22 +196,9 @@ impl Editor {
         self.rev = self.rev.saturating_add(1);
         self.widest = None;
         self.primes.edited(row);
-        self.draft.window = None;
         self.found = None;
         let latest = *self.draft.since.get_or_insert(at) + LONGEST;
         self.draft.due = Some(latest.min(at + PAUSE));
-    }
-
-    pub(crate) fn touched_line(&mut self, row: usize, at: Instant) {
-        let window = self.draft.window.take();
-        self.touched(row, at);
-        self.draft.window = window.map(|range| {
-            if range.is_empty() {
-                row..row.saturating_add(1)
-            } else {
-                range.start.min(row)..range.end.max(row.saturating_add(1))
-            }
-        });
     }
 
     pub(crate) fn next_ask(&mut self, at: Instant) -> Option<DraftAsk> {
@@ -278,8 +227,6 @@ impl Editor {
         let answered = draft.buffer.answered(result, &draft.now);
         draft.seen = None;
         draft.view_seen = None;
-        draft.base_lines = draft.buffer.was().split('\n').map(str::to_owned).collect();
-        draft.window = None;
         draft.saving &= !answered.saved && answered.refused.is_none();
         draft.saving &= draft.buffer.clash().is_none();
         if let Some(why) = answered.refused {

@@ -71,8 +71,6 @@ impl Editor {
             return;
         }
         let before = self.text.cursor();
-        let selected = self.text.selection_range().is_some();
-        let lines = self.text.lines().len();
         if !self.draft.typable() && !moves(key.code) {
             return;
         }
@@ -102,19 +100,7 @@ impl Editor {
             } else {
                 0
             };
-            let local = plain
-                && !selected
-                && before.0 == self.text.cursor().0
-                && lines == self.text.lines().len()
-                && matches!(
-                    key.code,
-                    KeyCode::Char(_) | KeyCode::Backspace | KeyCode::Delete | KeyCode::Tab
-                );
-            if local {
-                self.touched_line(row, at);
-            } else {
-                self.touched(row, at);
-            }
+            self.touched(row, at);
         }
     }
 

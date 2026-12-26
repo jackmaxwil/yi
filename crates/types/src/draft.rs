@@ -211,27 +211,83 @@ pub fn changed_lines(was: &str, now: &str) -> Vec<std::ops::Range<usize>> {
 
 /// Whether the text changed and its changed-line runs, with the current text held as lines.
 #[must_use]
-pub fn changed_text_lines(was: &[String], now: &[String]) -> (bool, Vec<std::ops::Range<usize>>) {
-    let old: Vec<&str> = was.iter().map(String::as_str).collect();
+pub fn changed_text_lines(was: &str, now: &[String]) -> (bool, Vec<std::ops::Range<usize>>) {
+    let old: Vec<&str> = was.split('\n').collect();
     let new: Vec<&str> = now.iter().map(String::as_str).collect();
     line_changes(&old, &new)
 }
 
 fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>>) {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut parts = vec![(0_usize, old, new)];
+    while let Some((mut above, mut old, mut new)) = parts.pop() {
+        let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        (old, new) = (old.split_at(head).1, new.split_at(head).1);
+        above = above.saturating_add(head);
+        let tail = old.iter().rev().zip(new.iter().rev());
+        let tail = tail.take_while(|(a, b)| a == b).count();
+        old = old.split_at(old.len().saturating_sub(tail)).0;
+        new = new.split_at(new.len().saturating_sub(tail)).0;
+        if let Some((a, b)) = agree(old, new) {
+            let ((old, old_rest), (new, new_rest)) = (old.split_at(a), new.split_at(b));
+            parts.push((above.saturating_add(b), old_rest, new_rest));
+            parts.push((above, old, new));
+            continue;
+        }
+        for at in unpinned(old, new) {
+            let line = above.saturating_add(at);
+            match runs.last_mut() {
+                Some(run) if run.end == line => run.end = line.saturating_add(1),
+                _ => runs.push(line..line.saturating_add(1)),
+            }
+        }
+    }
+    (old != new, runs)
+}
+
+/// The fewest lines in a row that are the same on purpose.
+const STRETCH: usize = 32;
+/// How far from its place in the other text a line is looked for.
+const REACH: usize = 1_024;
+
+/// A line inside a long stretch both texts share, so what is above it and below it is compared
+/// alone. Incident: a table of every line between two edits far apart took 16 ms a key.
+fn agree(old: &[&str], new: &[&str]) -> Option<(usize, usize)> {
+    if old.len().min(new.len()) < 2 * STRETCH {
+        return None;
+    }
+    // With all that was put in or taken out below a line, it is as far from the top as it was; with
+    // all of it above, as far from the end.
+    let from_end = |b: usize| old.len().saturating_add(b).checked_sub(new.len());
+    let eighths = [4, 2, 6, 1, 3, 5, 7].map(|part| (new.len() / 8).saturating_mul(part));
+    let mut tried = eighths.into_iter().flat_map(|at| (at..).step_by(4).take(4));
+    tried.find_map(|b| {
+        let line = new.get(b)?;
+        let near = [Some(b), from_end(b)].into_iter().flatten();
+        let near =
+            near.flat_map(|a| (0..REACH).flat_map(move |n| [a.checked_sub(n), a.checked_add(n)]));
+        let there = near.flatten().filter(|a| old.get(*a) == Some(line));
+        there
+            .take(8)
+            .find(|a| {
+                let ((above, below), (new_above, new_below)) = (old.split_at(*a), new.split_at(b));
+                let up = above.iter().rev().zip(new_above.iter().rev());
+                let up = up.take(STRETCH).take_while(|(a, b)| a == b).count();
+                let down = below.iter().zip(new_below).take(STRETCH);
+                up.saturating_add(down.take_while(|(a, b)| a == b).count()) >= STRETCH
+            })
+            .map(|a| (a, b))
+    })
+}
+
+/// The lines of `new` that no line found once in both texts pins to one of `old`.
+fn unpinned(old: &[&str], new: &[&str]) -> Vec<usize> {
     use std::collections::HashMap;
     let same = |a: usize, b: usize| old.get(a).is_some_and(|line| new.get(b) == Some(line));
-    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let room = old.len().min(new.len()).saturating_sub(head);
-    let ends = old.iter().rev().zip(new.iter().rev()).take(room);
-    let tail = ends.take_while(|(a, b)| a == b).count();
-    let (old_end, new_end) = (
-        old.len().saturating_sub(tail),
-        new.len().saturating_sub(tail),
-    );
     // Each line's place in either text; `None` once it is seen there twice.
     let mut places: HashMap<&str, [Option<Option<usize>>; 2]> = HashMap::new();
-    for (side, lines, end) in [(0, old, old_end), (1, new, new_end)] {
-        for (at, line) in lines.iter().enumerate().take(end).skip(head) {
+    for (side, lines) in [(0, old), (1, new)] {
+        for (at, line) in lines.iter().enumerate() {
             if let Some(place) = places.entry(line).or_default().get_mut(side) {
                 *place = Some(place.is_none().then_some(at));
             }
@@ -256,8 +312,8 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
             None => piles.push(pin),
         }
     }
-    let mut kept = vec![false; new_end.saturating_sub(head)];
-    let mut keep = |b: usize| match kept.get_mut(b.saturating_sub(head)) {
+    let mut kept = vec![false; new.len()];
+    let mut keep = |b: usize| match kept.get_mut(b) {
         Some(kept) => !std::mem::replace(kept, true),
         None => false,
     };
@@ -269,21 +325,14 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
         // Invariant: a line already kept ends a walk, whose own walk went on past it; without that
         // every pin walks the whole text.
         (1..)
-            .take_while(|n| a >= head + n && b >= head + n && same(a - n, b - n) && keep(b - n))
+            .take_while(|n| a >= *n && b >= *n && same(a - n, b - n) && keep(b - n))
             .for_each(drop);
         (1..)
-            .take_while(|n| a + n < old_end && b + n < new_end && same(a + n, b + n) && keep(b + n))
+            .take_while(|n| same(a + n, b + n) && keep(b + n))
             .for_each(drop);
     }
-    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
-    for (at, _) in kept.iter().enumerate().filter(|(_, kept)| !**kept) {
-        let line = head.saturating_add(at);
-        match runs.last_mut() {
-            Some(run) if run.end == line => run.end = line.saturating_add(1),
-            _ => runs.push(line..line.saturating_add(1)),
-        }
-    }
-    (head != old.len() || old.len() != new.len(), runs)
+    let kept = kept.iter().enumerate().filter(|(_, kept)| !**kept);
+    kept.map(|(at, _)| at).collect()
 }
 
 /// The file as it stands beside a draft it changed under; `text` is none when it is gone.
@@ -593,10 +642,29 @@ mod tests {
         assert_eq!(changed_lines(was, &was.replace("    1\n", "")), same);
         assert_eq!(changed_lines("", "a\nb"), std::slice::from_ref(&(0..2)));
         assert_eq!(changed_lines("a\nb", ""), std::slice::from_ref(&(0..1)));
-        let long: String = (0..50_000).map(|n| format!("line {n}\n")).collect();
-        let edited = long
-            .replace("line 7\n", "x\n")
-            .replace("line 49000\n", "y\nz\n");
-        assert_eq!(changed_lines(&long, &edited), [7..8, 49_000..49_002]);
+        let lines: Vec<String> = (0..50_000).map(|n| format!("line {n}")).collect();
+        let long = lines.join("\n");
+        let mut now = lines.clone();
+        now.insert(49_000, "y".to_owned());
+        now.remove(30_000);
+        now.insert(7, "x".to_owned());
+        assert_eq!(
+            changed_lines(&long, &now.join("\n")),
+            [7..8, 49_000..49_001]
+        );
+        // A block moved into the middle is what changed, not all it moved past.
+        let mut now = lines.clone();
+        let block: Vec<String> = now.drain(7..507).collect();
+        now.splice(25_000..25_000, block);
+        let moved = changed_lines(&long, &now.join("\n"));
+        assert_eq!(moved, std::slice::from_ref(&(25_000..25_500)));
+        for long in [63, 64, 65, 200] {
+            let mut now = lines[..long].to_vec();
+            for at in [0, long / 2, long - 1] {
+                now[at].push('é');
+            }
+            let changed = changed_lines(&lines[..long].join("\n"), &now.join("\n"));
+            assert_eq!(changed, [0..1, long / 2..long / 2 + 1, long - 1..long]);
+        }
     }
 }
