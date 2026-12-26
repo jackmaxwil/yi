@@ -22,8 +22,9 @@ One call, alone and last in the turn. The turn ends there; nothing holds a proce
 ```json
 {"on": "job"}
 {"on": "job://26", "hold": 120}
-{"on": "exec://python3 scripts/forge_pr.py pr status 2473?every=10s", "until": "regex:success", "for": "30m"}
-{"on": "file:///tmp/build/done", "for": "10m"}
+{"on": "exec://python3 scripts/forge_pr.py pr status 2473?every=10s", "until": "regex:success"}
+{"on": "file:///tmp/build/done"}
+{"on": "exec://test -f /work/run.scored?every=1m", "for": "6h"}
 {"on": "clock://in 2m"}
 {"on": "clock://at 2026-12-02T09:00:00"}
 ```
@@ -31,7 +32,8 @@ One call, alone and last in the turn. The turn ends there; nothing holds a proce
 - `job` is this session's newest background job, `job://N` a named one. Its result starts your next turn as `<async_result job="N" ran=".." limit=".." after="..">`.
 - `exec://<command>?every=<n>s|m|h` runs the command on that cadence. It is met when `until` holds; with no `until`, when the command exits 0. `until` takes `exit=0`, `exit!=0`, `regex:<pattern>`, `json:<dotted.key>=<val|alt>`, or a substring of the output.
 - `file://<path>` is met when the path exists.
-- `for` is the longest a probe or a path is watched, one hour unless set. Past it the wake says `timed_out`.
+- `for` is a limit, not an estimate: one hour unless set, and past it the wake says `timed_out`. Leave it out unless the watch must outlive an hour. A met condition wakes you at once whatever the limit is, so a short one only buys an empty turn. Set a short one when the question is whether the job has hung.
+- A command `bash` moved to the background is `job`, not a probe on its log: `job` ends when the command does, pass or fail, and has no limit.
 - `clock://in 90s`, `in 2m`, `in 3h`, or `clock://at <ISO time>`.
 - `hold` (5-300 s) keeps the turn open for the answer instead of ending it. Use it only when the next step in this same turn needs the result. A one-shot `yi ask` and a subagent always hold.
 

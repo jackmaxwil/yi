@@ -25,7 +25,8 @@ pub(super) fn line<'a>(thread: Option<&'a Thread>, to: &Send, draft: &str) -> Op
 /// A box that already holds words when a turn ends wants no suggestion: the pause is dropped.
 pub(super) fn held(key: &str, thread: Option<&Thread>, draft: &str) -> Option<El> {
     let thread = thread?;
-    let waits = matches!(thread.suggestion, Suggestion::Armed(_) | Suggestion::Asking);
+    let waits = matches!(thread.suggestion, Suggestion::Armed(_) | Suggestion::Asking)
+        || thread.recap_due.is_some();
     if !waits || draft.trim().is_empty() {
         return None;
     }
@@ -43,18 +44,23 @@ fn drop(win: &mut Win, pane: PaneId) {
 /// Takes the keys that answer a shown line; a key while one is still to come drops it, since
 /// the person is writing. Returns whether the key was the suggestion's own.
 pub(super) fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent) -> bool {
-    let state = {
+    let (state, recaps) = {
         let Ok(hub) = win.hub.try_borrow() else {
             return false;
         };
         let Some(thread) = shown(&hub, pane) else {
             return false;
         };
-        thread.suggestion.clone()
+        (thread.suggestion.clone(), thread.recap_due.is_some())
     };
     let empty = super::edit(win, pane).text.is_empty();
     let text = match state {
-        Suggestion::Quiet => return false,
+        Suggestion::Quiet => {
+            if recaps {
+                drop(win, pane);
+            }
+            return false;
+        }
         Suggestion::Showing(text) if empty => text,
         Suggestion::Armed(_) | Suggestion::Asking | Suggestion::Showing(_) => {
             drop(win, pane);
