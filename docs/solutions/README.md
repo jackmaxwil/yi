@@ -908,5 +908,6 @@ edited by hand.
 - [D935](adr/d935.md) - an edited message goes back to before it only once Send is pressed, and the...
 - [D936](adr/d936.md) - a row nobody can carry out is deleted, not drawn grey with "coming"
 - [D937](adr/d937.md) - VMs, Assets and Remote desktop are not offered
+- [D938](adr/d938.md) - a person's unsaved text of a file is held by the host, one draft a file in...
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
