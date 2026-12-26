@@ -906,5 +906,7 @@ edited by hand.
 - [D933](adr/d933.md) - After a failed write or command a message still runs its reads and searches...
 - [D934](adr/d934.md) - Yi writes a recap by itself after five quiet minutes, on by default
 - [D935](adr/d935.md) - an edited message goes back to before it only once Send is pressed, and the...
+- [D936](adr/d936.md) - a row nobody can carry out is deleted, not drawn grey with "coming"
+- [D937](adr/d937.md) - VMs, Assets and Remote desktop are not offered
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.
