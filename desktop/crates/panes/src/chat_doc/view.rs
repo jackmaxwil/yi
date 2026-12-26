@@ -27,7 +27,7 @@ use crate::chat::composer::{Composer, Form, Send, drawn, refused};
 use crate::chat::messages::{
     Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
-use crate::chat::pane::{Chat, chat_mut, jump};
+use crate::chat::pane::{Chat, acts, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
 use crate::chat_doc::turn_map;
@@ -311,9 +311,11 @@ impl Page<'_> {
         self.hover.tokens
     }
 
-    fn said(&self, words: &str, message: &Message) -> Said {
+    /// The whole message a block is of: a block draws a part of it, or no more than a cap.
+    fn said(&self, message: &Message) -> Said {
+        let words = message.said().map(|said| acts::words(&said, false));
         Said {
-            words: words.to_owned(),
+            words: words.unwrap_or_default(),
             thread: self.thread.id.clone(),
             entry: message.entry.clone(),
         }
@@ -408,7 +410,7 @@ impl Page<'_> {
                 continue;
             };
             if user {
-                out.push(self.ask(message, &said));
+                out.push(self.ask(at, message, &said));
                 if at == turn.first && !steps.is_empty() {
                     out.push(self.steps(&steps, worked));
                 }
@@ -487,7 +489,7 @@ impl Page<'_> {
         out
     }
 
-    fn ask(&self, message: &Message, said: &str) -> El {
+    fn ask(&self, at: usize, message: &Message, said: &str) -> El {
         let tokens = self.tokens();
         let attached = said
             .split_whitespace()
@@ -518,8 +520,8 @@ impl Page<'_> {
                     .selectable(true)
                     .selection_color(a11y::selection(tokens)),
             );
-        let said = self.said(&shown, message);
-        self.hover.block(Block::Ask, &facts, Some(said), body)
+        let said = self.said(message);
+        self.hover.block(Block::Ask(at), &facts, Some(said), body)
     }
 
     fn steps(&self, steps: &[&yd_core::reduce::turns::ToolCall], worked: u64) -> El {
@@ -564,7 +566,7 @@ impl Page<'_> {
             ),
         ];
         let body = prose(self.tokens(), lead, false, false);
-        let said = self.said(lead, message);
+        let said = self.said(message);
         self.hover
             .block(Block::Answer(at), &facts, Some(said), body)
     }
@@ -594,7 +596,7 @@ impl Page<'_> {
             .gap(10.0)
             .children((!body.trim().is_empty()).then(|| prose(tokens, body, false, false)))
             .children(shown);
-        let said = self.said(body, message);
+        let said = self.said(message);
         self.hover
             .block(Block::Changes, &facts, Some(said), content)
     }
@@ -627,6 +629,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             pane: pane.pane,
             tokens,
             doc: pane.state::<Doc>(),
+            copied: acts::copied(pane.hub),
         },
         chat: pane.state::<Chat>(),
         model,

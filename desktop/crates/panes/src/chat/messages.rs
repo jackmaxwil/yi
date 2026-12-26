@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use crate::chat::pane::acts::{self, Foot};
 use crate::chat::pane::child::spawned;
 use crate::chat::pane::{View, chat_mut, toggle};
 use crate::chat::tools::Why;
@@ -11,7 +12,7 @@ use crate::chat::{notices, pace, plan, tools, waits, work};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::Markdown;
 use yd_core::address::uri::{Address, hidden};
-use yd_core::ids::{Millis, PaneId};
+use yd_core::ids::{EntryId, Millis, PaneId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::said::{Level, Notice};
@@ -251,6 +252,8 @@ pub struct Frame<'a> {
     pub touch: bool,
     /// The message whose line a tap showed, by its index.
     pub revealed: Option<usize>,
+    /// The key of the message just copied, whose button says so.
+    pub copied: Option<&'a str>,
 }
 
 impl Frame<'_> {
@@ -289,7 +292,12 @@ impl Frame<'_> {
         for (n, words) in self.sending.iter().enumerate() {
             let key = format!("{}.sending.{n}", self.key);
             out.push(self.bubble(&key, words));
-            out.push(self.said_by_you("you · sending".to_owned()));
+            out.push(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .child(self.by_you("you · sending".to_owned())),
+            );
         }
         if turns.is_empty() {
             out.push(self.open_turn(None));
@@ -389,7 +397,7 @@ impl Frame<'_> {
         let mut hasher = DefaultHasher::new();
         self.transcript.fresh.hash(&mut hasher);
         (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
-        (self.running, self.orb).hash(&mut hasher);
+        (self.running, self.orb, self.copied).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         pace::hash(&mut hasher);
@@ -476,6 +484,7 @@ impl Frame<'_> {
                 self.folded.contains(&turn.number),
                 self.touch,
                 self.revealed,
+                self.copied,
             ),
             self.plans,
             self.stamp,
@@ -788,6 +797,8 @@ impl Frame<'_> {
             );
         }
         let mut led = None;
+        // The reply the foot belongs to: under a pointer the two light up together.
+        let mut spoken = key.clone();
         for (n, block) in said.blocks.iter().enumerate() {
             let at = (place.at, n);
             match block {
@@ -798,6 +809,7 @@ impl Frame<'_> {
                         Some(from) => self.replied(from),
                         None => (key.clone(), format!("{key}.said.{n}")),
                     };
+                    spoken.clone_from(&key);
                     out.push(self.reply((&key, tap), words, message, said, place));
                     if let (Some(screen), Some((at, mime, body))) = (self.page, &self.live)
                         && *at == place.at
@@ -856,6 +868,7 @@ impl Frame<'_> {
                     if let Some(answer) = answer.filter(|_| place.writes) {
                         self.speaks((steps, plan, work.as_deref_mut()), false, out);
                         let (key, tap) = self.replied(place.at);
+                        spoken.clone_from(&key);
                         out.push(self.reply((&key, tap), &answer.words, message, said, place));
                     }
                     if answer.is_some() || call.is_some_and(|call| call.name == ANSWER_TOOL) {
@@ -879,8 +892,15 @@ impl Frame<'_> {
             }
         }
         let wrote = said.blocks.iter().any(|b| matches!(b, Block::Text(_)));
-        if (wrote || place.writes) && (!self.touch || self.revealed == Some(place.at)) {
-            out.push(self.meta(&key, message, said, place));
+        if !wrote && !place.writes {
+            return;
+        }
+        let shown = !self.touch || self.revealed == Some(place.at);
+        let line = shown.then(|| self.meta(&spoken, message, said, place));
+        // A reply still being written is not whole yet: its button comes with its end.
+        match message.done {
+            Some(_) => out.push(self.foot(&spoken, (message, said), line, place.writes)),
+            None => out.extend(line),
         }
     }
 
@@ -954,15 +974,37 @@ impl Frame<'_> {
         if total > MAX_CHARS {
             out.push(self.cut(total));
         }
-        if !self.touch || self.revealed == Some(at) {
-            out.push(self.said_by_you(meta));
-        }
+        let line = (!self.touch || self.revealed == Some(at)).then(|| self.by_you(meta));
+        out.push(self.foot(key, (message, said), line, false));
         out
+    }
+
+    /// The row under a message: `line`, what it was and when, and its buttons.
+    fn foot(
+        &self,
+        key: &str,
+        (message, said): (&Message, &Said),
+        line: Option<El>,
+        answers: bool,
+    ) -> El {
+        let entry = message.entry.as_ref().map(EntryId::as_str);
+        let of = |copied: &str| {
+            let stored = copied.split_once('/');
+            copied == key || stored.is_some_and(|(_, at)| Some(at) == entry)
+        };
+        Foot {
+            tokens: self.tokens,
+            key,
+            copied: self.copied.is_some_and(of),
+            user: said.user,
+        }
+        .view(line, acts::words(said, answers))
     }
 
     /// The person's words, at the right in their bubble.
     fn bubble(&self, key: &str, words: &str) -> El {
-        row().w_full().justify_end().pl(24.0).child(
+        let whole = row().w_full().justify_end().pl(24.0);
+        whole.hover_group_shared(Foot::over(key)).child(
             col()
                 .key(format!("{key}.bubble"))
                 .shrink()
@@ -983,13 +1025,12 @@ impl Frame<'_> {
     }
 
     /// The line under the person's bubble.
-    fn said_by_you(&self, meta: String) -> El {
-        row().w_full().justify_end().child(
-            text(meta)
-                .font(META)
-                .color(colour(self.tokens.faint))
-                .truncate(),
-        )
+    fn by_you(&self, meta: String) -> El {
+        text(meta)
+            .font(META)
+            .color(colour(self.tokens.faint))
+            .truncate()
+            .min_w(0.0)
     }
 
     fn cut(&self, total: usize) -> El {
@@ -1036,6 +1077,7 @@ impl Frame<'_> {
             .key(format!("{key}.answer"))
             .label(words)
             .w_full()
+            .hover_group_shared(Foot::over(key))
             .gap(2.0)
             .streaming(streaming)
             .child(body);
@@ -1175,7 +1217,8 @@ impl Frame<'_> {
             .key(format!("{key}.meta"))
             .font(META.lh(13.0))
             .color(tint)
-            .truncate();
+            .truncate()
+            .min_w(0.0);
         if !self.changes || place.files == 0 || message.done.is_none() {
             return line;
         }
@@ -1184,11 +1227,12 @@ impl Frame<'_> {
             .key(format!("{key}.changed"))
             .role("button")
             .label("Show the changes")
-            .w_full()
+            .shrink()
+            .min_w(0.0)
             .h(line_hit(self.tokens))
             .center_y()
             .cursor(Cursor::Pointer)
-            .child(line.min_w(0.0))
+            .child(line)
             .on_press(|win: &mut Win, tx: &mut Tx| {
                 show_pane(win, tx, PaneKind::Changes);
             })

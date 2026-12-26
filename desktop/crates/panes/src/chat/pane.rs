@@ -1,5 +1,6 @@
 //! Chat pane: the conversation, the approval card and the composer.
 
+pub(crate) mod acts;
 pub mod agents;
 mod anchor;
 pub mod child;
@@ -19,7 +20,8 @@ use std::rc::Rc;
 use rune::{
     Cx, El, GrowthSpec, ScrollPos, ScrollSource, ScrollSpec, Shadow, Tx, col, el, row, spacer,
 };
-use yd_core::ids::{PaneId, SettingKey, ThreadId};
+use yd_core::command::table::Target;
+use yd_core::ids::{CommandId, PaneId, SettingKey, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::threads::{Run as State, Thread};
@@ -46,7 +48,16 @@ use crate::copy::empty::{SERVER, THREADLESS, down, threadless};
 use crate::copy::labels;
 
 pub use anchor::Anchor;
-pub use environment::carry;
+
+/// What the pane itself does: a message's own rows, and its environment column.
+pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
+    acts::carry(win, tx, command, target) || environment::carry(win, tx, command, target)
+}
+
+/// Steps what the pane shows for a moment only: the word a copy is answered with.
+pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
+    acts::tick(win, tx)
+}
 
 /// What one chat pane remembers: the ask it has up and where it is read. The thread it
 /// shows is its window's (`yd_ui::shown`), which also opens and closes it on the wire.
@@ -189,6 +200,9 @@ impl View {
         }
     }
 }
+
+/// Points a pane keeps clear at each side of its messages.
+const MARGIN: f32 = 8.0;
 
 /// Which [`View`] is in force: compact on a Mac, collapsed on a phone, whose app says so.
 pub const VIEW: &str = "chat.view";
@@ -408,6 +422,11 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/slash-menu",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::slash_menu,
+        },
+        Scene {
+            name: "chat/copied",
+            stage: Stage::View(framed),
+            setup: acts::scene,
         },
         Scene {
             name: "chat/tree",
@@ -670,6 +689,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             anchor: chat.map(|chat| &chat.anchor),
             touch: yd_ui::theme::scale::HIT.of(tokens) > 0.0,
             revealed: chat.and_then(|chat| chat.revealed),
+            copied: acts::copied(pane.hub),
             changes: yd_ui::theme::scale::HIT.of(tokens) > 0.0
                 && model
                     .grid
@@ -860,7 +880,7 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
 
 /// The reading column: as wide as Just chat's and in the pane's middle once the pane is wider.
 fn reading(column: El) -> El {
-    column.w_full().max_w(WIDTH).self_center().px(8.0)
+    column.w_full().max_w(WIDTH).self_center().px(MARGIN)
 }
 
 /// Gives the keyboard to the waiting card as the pane switches to a thread, unless the

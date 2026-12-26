@@ -18,6 +18,7 @@ use yd_ui::theme::scale::{HOVER, LINE_MENU, SHADOW_TIP, TIP};
 use yd_ui::win::{Win, dispatch};
 
 use crate::chat::messages::line;
+use crate::chat::pane::acts;
 use crate::chat_doc::view::Doc;
 
 /// One hover-intent delay for every detail: a pass quicker than this shows nothing.
@@ -36,7 +37,8 @@ const EXCERPT: usize = 200;
 pub enum Block {
     /// An earlier turn's folded line, by its number.
     Turn(u32),
-    Ask,
+    /// What was asked, by its index in the transcript.
+    Ask(usize),
     Steps,
     /// A finished answer, by its index in the transcript.
     Answer(usize),
@@ -49,7 +51,7 @@ impl Block {
     fn part(self) -> String {
         match self {
             Block::Turn(n) => format!("turn.{n}"),
-            Block::Ask => "ask".to_owned(),
+            Block::Ask(at) => format!("ask.{at}"),
             Block::Steps => "steps".to_owned(),
             Block::Answer(at) => format!("answer.{at}"),
             Block::Changes => "changes".to_owned(),
@@ -58,7 +60,7 @@ impl Block {
     }
 }
 
-/// What a block's actions act on: its words and the message they belong to.
+/// What a block's actions act on: the message it is of, whole, and which one that is.
 pub struct Said {
     pub words: String,
     pub thread: ThreadId,
@@ -76,6 +78,8 @@ pub struct Hover<'a> {
     pub pane: PaneId,
     pub tokens: &'a Tokens,
     pub doc: Option<&'a Doc>,
+    /// The key of the block just copied, whose strip says so.
+    pub copied: Option<&'a str>,
 }
 
 impl Hover<'_> {
@@ -147,7 +151,8 @@ impl Hover<'_> {
             excerpt: Some(line(&words, EXCERPT)),
             image: None,
         });
-        let copied = words.clone();
+        let (at, copied) = (key.to_owned(), words.clone());
+        let done = self.copied == Some(key);
         let fork = said.entry.is_some().then(|| thing.clone()).flatten();
         row()
             .pin(None, Some(-11.0), Some(0.0), None)
@@ -162,8 +167,11 @@ impl Hover<'_> {
                 ..Shadow::default()
             })
             .child(
-                segment("Copy", "copy")
-                    .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
+                segment(if done { acts::COPIED } else { "Copy" }, "copy").on_press(
+                    move |win: &mut Win, tx: &mut Tx| {
+                        acts::copy(win, tx, at.clone(), copied.clone());
+                    },
+                ),
             )
             .child(segment("Attach", "attach").on_press(move |win: &mut Win| {
                 if let Some(thing) = thing.clone() {

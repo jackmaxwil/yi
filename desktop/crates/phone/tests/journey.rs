@@ -154,7 +154,7 @@ impl Host {
 
     /// A fresh code, as the host shows it. A code works once, so each pairing asks again.
     fn code(&self) -> Result<String, Box<dyn Error>> {
-        let shown = self.daemon(&["pair"])?;
+        let shown = self.daemon(&["pair", "code"])?;
         let code = shown.split_whitespace().nth(2).ok_or("no code shown")?;
         Ok(code.to_owned())
     }
@@ -292,12 +292,22 @@ impl Phone {
         });
         let mut phone = Self { runtime };
         phone.frame();
+        // The face check the app opens on, passed.
+        phone.runtime.resolve_user_presence(Ok(())).ok();
+        phone.frame();
         phone
     }
 
     fn frame(&mut self) {
         self.runtime.update(|_, _| {});
         self.runtime.frame(1.0 / 60.0);
+    }
+
+    /// A second of frames: what a press or an answer set moving has come to rest.
+    fn settled(&mut self) {
+        for _ in 0..60 {
+            self.frame();
+        }
     }
 
     fn hosts(&self) -> Result<&State, &'static str> {
@@ -333,6 +343,7 @@ impl Phone {
     }
 
     fn press(&mut self, end: &str) -> Check {
+        self.settled();
         let [x, y, w, h] = self.rect(end)?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         self.runtime.pointer_down(x, y);
@@ -393,14 +404,28 @@ impl Phone {
         self.until("the session is listed", |_, model| {
             !model.wire.threads.is_empty()
         })?;
+        // The app opens on New chat: the list is one press back.
+        self.press("phone.back")?;
         self.press(".sidebar-row")?;
         self.sent()?;
         self.ended()
     }
 
     fn sent(&mut self) -> Check {
-        self.typed(".composer.input", PROMPT)?;
+        self.says(PROMPT)
+    }
+
+    fn says(&mut self, words: &str) -> Check {
+        self.typed(".composer.input", words)?;
         self.press(".composer.send")
+    }
+
+    /// What a press on the button whose key ends so puts on the clipboard.
+    fn copies(&mut self, end: &str) -> Result<String, Box<dyn Error>> {
+        let clipboard = rune::clipboard::memory();
+        self.runtime.use_clipboard(&clipboard);
+        self.press(end)?;
+        Ok(clipboard.text().ok_or("an empty clipboard")?.to_string())
     }
 
     fn waits(&mut self) -> Check {
@@ -506,7 +531,7 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
     let me = clients.keys().next().ok_or("nothing is paired")?;
     assert!(me.starts_with("phone-"), "the phone paired as {me}");
     host.daemon(&["unpair", me])?;
-    phone.press("phone.back")?;
+    phone.press("narrow.back")?;
     phone.press("phone.hosts.open")?;
     phone.press(&format!("phone.hosts.row.{name}"))?;
     let refused = format!(
@@ -516,7 +541,8 @@ fn a_phone_pairs_with_a_real_host_prompts_it_and_is_refused_in_its_words() -> Ch
         matches!(&model.wire.link, Link::Down { why: Down::Closed(said), .. } if *said == refused)
     })?;
     // The host's words name a laptop's command; under them the phone says what it can do.
-    phone.press("phone.hosts.open")?;
+    phone.press("phone.hosts.back")?;
+    phone.settled();
     phone.rect(&format!("phone.hosts.again.{name}"))?;
     Ok(())
 }
@@ -550,5 +576,57 @@ fn a_cut_while_a_turn_waits_brings_its_ask_back_and_allow_still_ends_it_twenty_t
         phone.allowed()?;
         assert_eq!(host.user_messages()?, round + 1, "after cut {round}");
     }
+    Ok(())
+}
+
+/// Each stored message of the one session: whether the person said it, and its words.
+fn said(model: &Model) -> Vec<(bool, String)> {
+    let threads = model.wire.threads.values().next();
+    let messages = threads.into_iter().flat_map(|t| &t.transcript.messages);
+    let read = messages.map(|message| match message.said() {
+        Some(said) if message.entry.is_some() => {
+            let blocks = said.blocks.into_iter();
+            let words = blocks.filter_map(|block| match block {
+                yd_core::reduce::said::Block::Text(words) => Some(words),
+                _ => None,
+            });
+            (said.user, words.collect::<Vec<_>>().join("\n\n"))
+        }
+        _ => (false, String::new()),
+    });
+    read.collect()
+}
+
+/// Not all ASCII, over two lines, with Markdown the bubble draws and a copy keeps.
+const TYPED: &str = "Fasse `über.rs` zusammen 🙂\nund zwar **kurz**";
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_phone_copies_what_was_said_to_a_real_host() -> Check {
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.says(TYPED)?;
+    phone.until("the second prompt is stored", |_, model| {
+        said(model)
+            .iter()
+            .any(|(user, words)| *user && words == TYPED)
+    })?;
+    phone.ended()?;
+    let all = said(&phone.runtime.state.hub.try_borrow()?.model);
+    let at = |of: bool| {
+        all.iter()
+            .rposition(|(user, words)| *user == of && !words.is_empty())
+    };
+    let (prompt, answer) = (at(true).ok_or("no prompt")?, at(false).ok_or("no answer")?);
+    assert_eq!(phone.copies(&format!(".message.{prompt}.copy"))?, TYPED);
+    phone.rect(&format!(".message.{prompt}.copied"))?;
+    let copied = phone.copies(&format!(".message.{answer}.copy"))?;
+    assert_eq!(
+        Some(copied.as_str()),
+        all.get(answer).map(|(_, words)| words.as_str())
+    );
     Ok(())
 }

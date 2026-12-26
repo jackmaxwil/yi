@@ -11,6 +11,7 @@ use yd_ui::win::{Hub, Win};
 use super::{DEF, scenes};
 use crate::test_support::settle;
 
+mod acts;
 mod agents;
 mod ask;
 mod composer;
