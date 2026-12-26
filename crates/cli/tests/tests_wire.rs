@@ -279,7 +279,7 @@ fn two_apps_on_one_session_see_one_run_and_either_stops_it() -> TestResult {
 }
 
 /// Dies with a result shown as of the text on screen after a replace, its undo, a version put
-/// back, a clash answered or main brought in changed it, or as edited once the text is back.
+/// back, a clash answered, a second look or main brought in, or as edited once the text is back.
 #[test]
 fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> TestResult {
     let dir = Scratch::new("yi-tests-old")?;
@@ -340,6 +340,15 @@ fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> 
             "over": hash(over.as_bytes()), "hash": hash(put.as_bytes())})
     };
     hand("_yi/draft", whole(&was, &mine))?;
+    is(&mut app, true)?;
+    // Another app's first look at the tests, with the words still not saved.
+    let looked = serde_json::from_value(hand("_yi/tests", json!({"do": "open"}))?)?;
+    let AcpTestsChanged { files, .. } = looked;
+    let mut tests = files.iter().flat_map(|file| &file.tests);
+    assert!(
+        tests.all(|test| test.old == test.state.finished()),
+        "{files:?}"
+    );
     is(&mut app, true)?;
     hand("_yi/draft", whole(&mine, &was))?;
     is(&mut app, false)?;

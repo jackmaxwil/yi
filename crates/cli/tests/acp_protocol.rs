@@ -2791,6 +2791,57 @@ fn a_chat_whose_edit_is_refused_again_and_again_is_idle() -> TestResult {
     Ok(())
 }
 
+/// Dies with a chat unloaded, and its copy of the project handed back, while what a person typed
+/// is on its way into a file there; or with one kept for good by an ask long answered.
+#[test]
+fn a_chat_stays_until_the_draft_it_was_sent_is_kept() -> TestResult {
+    let dir = temp_dir("resident-drafting")?;
+    std::fs::write(dir.join("é.txt"), "é\n")?;
+    let mut client = AcpClient::spawn_unloading(&dir, "1500")?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let typing = new_idle_session(&mut client, &dir, 0)?;
+    // Idle for less long than the first, so the first is due once this one is gone.
+    let beside = new_idle_session(&mut client, &dir, 1)?;
+    // The lock each draft ask waits for.
+    let lock = dir.join("home/.yi/drafts.lock");
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(lock)?;
+    held.lock()?;
+    let hash = |text: &str| yi_types::draft::hash(text.as_bytes());
+    client.send(
+        &json!({"jsonrpc": "2.0", "id": "typed", "method": "_yi/draft", "params": {
+        "sessionId": typing, "path": "é.txt", "do": "edit", "at": 0, "cut": 0, "put": "日本",
+        "over": hash("é\n"), "hash": hash("日本é\n")}}),
+    )?;
+    let mut n = 1_usize;
+    let mut until_gone = |client: &mut AcpClient, gone: &str| -> Result<_, Box<dyn Error>> {
+        let began = std::time::Instant::now();
+        loop {
+            n += 1;
+            // Opening a chat is one of the moments the idle ones are dropped.
+            let cwd = json!({"cwd": dir.display().to_string()});
+            client.request(&format!("new-{n}"), "session/new", cwd)?;
+            let loaded = attached(client, &format!("list-{n}"))?;
+            if !loaded.iter().any(|id| id == gone) {
+                return Ok(loaded);
+            }
+            let late = began.elapsed() > std::time::Duration::from_secs(60);
+            assert!(!late, "{gone} never goes: {loaded:?}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+    let loaded = until_gone(&mut client, &beside)?;
+    assert!(loaded.contains(&typing), "gone with an edit on its way");
+    drop(held);
+    let kept = client.read_until(|frame| frame["id"] == "typed")?;
+    let kept = kept.last().ok_or("no answer")?;
+    assert_eq!(kept["result"]["hash"], hash("日本é\n"), "{kept}");
+    until_gone(&mut client, &typing)?;
+    client.finish()
+}
+
 /// Incident: closing a session the worker had unloaded started loading it again, so the close
 /// answered Ok and the session it closed was back in memory a moment later.
 #[test]

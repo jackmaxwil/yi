@@ -284,8 +284,9 @@ impl Book {
         }
     }
 
-    /// Takes a new reading of the files, every result it still has a test for kept.
-    pub(super) fn take(&mut self, root: &Path, scan: &Scan) {
+    /// Takes a new reading of the files, and of what is not saved in them, every result it still
+    /// has a test for kept.
+    pub(super) fn take(&mut self, root: &Path, scan: &Scan, drafts: Vec<(String, u64)>) {
         if self.root != root {
             (self.files, self.known) = (BTreeMap::new(), HashMap::new());
             (self.root, self.run) = (root.to_path_buf(), None);
@@ -335,7 +336,9 @@ impl Book {
         self.known
             .retain(|(path, name), _| held.contains(&(path, name)));
         let aged = std::mem::replace(&mut self.files, files);
-        self.age(&scan.texts);
+        let mut texts = scan.texts.clone();
+        texts.extend(drafts);
+        self.age(&texts);
         if aged != self.files || scan.units != self.units || scan.cut != self.cut {
             self.rev = self.rev.saturating_add(1);
             self.cut.clone_from(&scan.cut);

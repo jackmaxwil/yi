@@ -239,10 +239,10 @@ impl Help {
 
     /// Why there is no help, or what it lacks, in words; nothing while it works in full.
     pub fn note(&self) -> Option<&str> {
-        self.refusal().or(self.note.as_deref())
+        self.refusal.as_deref().or(self.note.as_deref())
     }
 
-    /// Why what was last asked for by hand brought nothing, until the next key or question.
+    /// Why what a person asked for was not done, until they do something else.
     pub fn refusal(&self) -> Option<&str> {
         self.refusal.as_deref()
     }

@@ -107,6 +107,7 @@ pub(crate) fn pinned(handle: &SessionHandle) -> bool {
     session.status() == yi_runtime::Status::Running
         || session.settling()
         || handle.checks.is_open()
+        || std::sync::Arc::strong_count(&handle.drafting) > 1
         || !crate::update::queued(&handle.prompts).is_empty()
         || session.pending_count() > 0
         || handle

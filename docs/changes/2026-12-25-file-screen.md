@@ -1,7 +1,7 @@
 ---
 issue: Closes #3220
 growth: +164 the words the terminal's menu of a file shares with the apps, Changes and the answers of a question for a file, and the chat a file was opened from, read before the editor takes the keys; weighed for deletion: the rows about the line the cursor is on stay, since the terminal has no right click on a word
-raise: comments +5, crate console +211, crate types +5
+raise: comments +4, crate console +209
 raise: tests +226
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
@@ -58,7 +58,7 @@ The terminal's menu of a file calls the rows it shares with the apps by the same
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach to chat
 and no Project folder, and keeps eight rows about the line the cursor is on. Changes there opens the
 changes of the session the file is read through, and is left out without one: of two chats in one
-folder, the one the file was opened from, or the one whose agent showed it. What an asked
-question came to is said over the problem on the line. The Mac loses the line at the foot of Files,
-Changes and Code, the Restart button and the clock over a file, and has the three dots. A menu is
-never wider than the window, so large text on a phone does not cut it.
+folder, the one the file was opened from, or the one whose agent showed it. The Mac
+loses the line at the foot of Files, Changes and Code, the Restart button and the clock over a file,
+and has the three dots. A menu is never wider than the window, so large text on a phone does not cut
+it.
