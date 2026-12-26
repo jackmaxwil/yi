@@ -267,7 +267,8 @@ fn a_window_never_draws_or_offers_remote_desktop() -> Check {
         assert_eq!(drawn, Vec::<&str>::new(), "{saved}");
     }
     let hub = rt.state.hub.try_borrow()?;
-    let listed = yd_ui::menu::command_box::search(&hub, "remote desktop");
+    let listed =
+        yd_ui::menu::command_box::search(&hub, yd_core::ids::WindowId(0), "remote desktop");
     assert!(listed.is_empty(), "{listed:?}");
     Ok(())
 }

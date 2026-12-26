@@ -27,6 +27,7 @@ use yd_core::row::Rows;
 use yd_core::settings::schema::SettingValue;
 
 use crate::grid_view;
+use crate::grid_view::view::narrow;
 use crate::kit::icons::{SEARCH, glyph};
 use crate::kit::key_hint::key_hint;
 use crate::menu::context;
@@ -111,10 +112,11 @@ pub fn limit(hub: &mut Hub, lacks: &'static [CommandId], why: Why) {
     }
 }
 
-/// Whether this app has `id` to offer at all.
-pub fn has(hub: &Hub, id: CommandId) -> bool {
+/// Whether this app has `id` to offer at all, in `window` where the place asking is in one.
+pub fn has(hub: &Hub, window: Option<WindowId>, id: CommandId) -> bool {
     let kept = hub.panes.get::<WindowCommands>(None);
-    !kept.is_some_and(|kept| kept.lacks.contains(&id))
+    let lacks = kept.is_some_and(|kept| kept.lacks.contains(&id));
+    !lacks && !window.is_some_and(|window| narrow::lacks(hub, window, id))
 }
 
 /// Why `id` cannot run now on `target`; its row says so and takes no press.
@@ -416,7 +418,7 @@ impl Found {
 
 /// What `query` finds, in order: commands aimed at the app, threads by title, then files by
 /// path. Every word must be in the name, in any case.
-pub fn search(hub: &Hub, query: &str) -> Vec<Found> {
+pub fn search(hub: &Hub, window: WindowId, query: &str) -> Vec<Found> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let fits = |name: &str| {
         let name = name.to_lowercase();
@@ -426,7 +428,7 @@ pub fn search(hub: &Hub, query: &str) -> Vec<Found> {
     let map = keymap(hub);
     // The window carries New Chat with no target, so the box offers it with the app's own.
     let commands = table.iter().filter(|c| c.kinds.is_empty() || c.id == NEW);
-    let commands = commands.filter(|c| has(hub, c.id));
+    let commands = commands.filter(|c| has(hub, Some(window), c.id));
     let titled = commands.filter_map(|command| {
         let title = grid_view::picker::title(&hub.model.grid, command)?;
         fits(&title).then_some((command, title))
@@ -462,12 +464,13 @@ pub fn search(hub: &Hub, query: &str) -> Vec<Found> {
 
 /// The shortcut map as rows, in the order of the Mac menus, whose title, menu or key has
 /// every word of `query`.
-pub fn sheet(hub: &Hub, query: &str) -> Vec<(Found, &'static str)> {
+pub fn sheet(hub: &Hub, window: WindowId, query: &str) -> Vec<(Found, &'static str)> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let (map, table) = (keymap(hub), table(hub));
     let mut rows = Vec::new();
     for (group, listed) in map.groups() {
-        for row in listed.into_iter().filter(|row| has(hub, row.command)) {
+        let had = |id| has(hub, Some(window), id);
+        for row in listed.into_iter().filter(|row| had(row.command)) {
             let command = table.find(row.command);
             let title = command.map_or(Some(Cow::Borrowed(row.title)), |command| {
                 grid_view::picker::title(&hub.model.grid, command)
@@ -531,10 +534,10 @@ fn found_now(win: &Win) -> Vec<Found> {
         return Vec::new();
     };
     if boxed.keys {
-        let listed = sheet(&hub, &boxed.query);
+        let listed = sheet(&hub, win.window, &boxed.query);
         return listed.into_iter().map(|(found, _)| found).collect();
     }
-    search(&hub, &boxed.query)
+    search(&hub, win.window, &boxed.query)
 }
 
 /// Return runs the active row, arrows move it, Esc closes the box.
@@ -628,8 +631,8 @@ fn view(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
         .child(popover::raised(&k, surface, k.radius.md));
     layer.push(mount);
     let listed: Vec<(Found, &str)> = match boxed.keys {
-        true => sheet(hub, &boxed.query),
-        false => search(hub, &boxed.query)
+        true => sheet(hub, win.window, &boxed.query),
+        false => search(hub, win.window, &boxed.query)
             .into_iter()
             .map(|f| (f, ""))
             .collect(),

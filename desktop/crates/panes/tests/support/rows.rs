@@ -434,7 +434,7 @@ fn listen(root: &Root, hub: &mut Hub) {
 /// Every command the command box lists, each run on a window of its own.
 pub fn entries(root: &Root) -> Result<Vec<Pressed>, Fault> {
     let win = (root.init)();
-    let listed = command_box::search(&*win.hub.try_borrow()?, "");
+    let listed = command_box::search(&*win.hub.try_borrow()?, win.window, "");
     let mut pressed = Vec::new();
     for found in listed {
         let Found::Command(id, title, _) = found else {

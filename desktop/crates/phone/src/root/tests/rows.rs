@@ -6,9 +6,17 @@ mod walk;
 #[path = "../../../../panes/tests/support/does.rs"]
 mod does;
 
+use rune::{Runtime, TouchPhase};
 use walk::{Root, all_carried, buttons, entries, menus, promises};
+use yd_core::command::by_kind::items;
+use yd_core::command::table::FLIP_CHAT;
+use yd_core::kind::Kind;
+use yd_core::pane::PaneKind;
+use yd_ui::grid_view::{picker, view};
+use yd_ui::menu::command_box::{self, Found};
+use yd_ui::menu::context;
 
-use super::Check;
+use super::{Check, HELD_FRAMES, MAIN, SIZE, Win, frames, long, place};
 use crate::start::far::{self, SHARED};
 
 /// The phone's window once a host is joined, with every panel a host can fill.
@@ -143,4 +151,73 @@ fn a_menus_question_goes_with_its_agent() -> Check {
 fn a_menu_stays_in_its_room_on_a_phone() -> Check {
     let aside = ((844.0, 390.0), [0.0, 59.0, 21.0, 59.0]);
     does::a_menu_stays_in_its_room(&APP, &[(APP.size, super::INSETS), aside])
+}
+
+/// The bar's rows in the menu a finger held low in Changes opens, and what the command box
+/// offers of the grid's own, the panels to show aside, in a window of `size`.
+fn arranging(
+    runtime: &mut Runtime<Win>,
+    size: (f32, f32),
+) -> Result<[Vec<&'static str>; 2], Box<dyn std::error::Error>> {
+    frames(runtime, size);
+    runtime.update(|win, tx| yd_panes::compact::show(win, tx, PaneKind::Changes));
+    frames(runtime, size);
+    let changes = |key: &String| key.starts_with("changes-") && key.ends_with(".rows");
+    let rows = runtime
+        .elements()
+        .iter()
+        .find_map(|e| e.key.clone().filter(changes));
+    let [x, y, w, h] = place(runtime, &rows.ok_or("no changes")?)?;
+    let (x, y) = (x + w / 2.0, y + h - 30.0);
+    runtime.touch(1, TouchPhase::Started, x, y, 0.0);
+    for _ in 0..HELD_FRAMES {
+        runtime.frame(1.0 / 60.0);
+    }
+    runtime.touch(1, TouchPhase::Ended, x, y, 0.8);
+    frames(runtime, size);
+    place(runtime, &format!("{}.row.thing.ask", context::KEY))?;
+    let bar = items(Kind::Pane).iter().map(|item| item.command.0);
+    let bar = bar.filter(|id| place(runtime, &format!("{}.row.{id}", context::KEY)).is_ok());
+    let hub = runtime.state.hub.try_borrow()?;
+    let found = command_box::search(&hub, MAIN, "");
+    let listed = |id| {
+        let is = |found: &Found| matches!(found, Found::Command(each, ..) if *each == id);
+        found.iter().any(is)
+    };
+    let grid = view::commands().filter(|each| picker::pane_of(each.id).is_none());
+    let grid = grid.map(|each| each.id).chain([FLIP_CHAT]);
+    let grid = grid.filter(|id| listed(*id)).map(|id| id.0);
+    Ok([bar.collect(), grid.collect()])
+}
+
+/// Dies with a row or a command on a phone that only changes a grid it does not draw: Split
+/// right showed nothing (#3223). A command new to the grid has to be decided on here.
+#[test]
+fn a_phone_offers_nothing_that_only_arranges_a_grid() -> Check {
+    let mut runtime = long()?;
+    let [bar, grid] = arranging(&mut runtime, SIZE)?;
+    assert_eq!(bar, Vec::<&str>::new());
+    let shows = ["tab.close", "tab.previous", "tab.next", "pane.close"];
+    assert_eq!(grid, shows);
+    context::close(&mut runtime.state);
+    let [bar, grid] = arranging(&mut runtime, (1194.0, 834.0))?;
+    let bars = [
+        "pane.to-side",
+        "pane.to-shelf",
+        "tab.split-right",
+        "tab.split-down",
+        "tab.keep",
+        "tab.keep-across",
+        "pane.always-here",
+    ];
+    assert_eq!(bar, bars, "an iPad draws the grid");
+    for id in [
+        "pane.split",
+        "pane.keep-across",
+        "layout.review",
+        "layout.flip-chat",
+    ] {
+        assert!(grid.contains(&id), "{id}: {grid:?}");
+    }
+    Ok(())
 }
