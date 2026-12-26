@@ -133,3 +133,8 @@ fn usage_limits_open_as_a_card_on_a_mac() -> Check {
 fn a_skill_is_picked_by_its_name_on_a_mac() -> Check {
     gaps::a_skill_is_picked_by_its_name(&APP, 0.0)
 }
+
+#[test]
+fn several_questions_are_answered_in_words_on_a_mac() -> Check {
+    gaps::several_questions_are_answered_in_words(&APP)
+}

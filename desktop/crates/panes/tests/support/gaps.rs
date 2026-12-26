@@ -5,10 +5,15 @@ use std::error::Error;
 
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
+use yd_core::address::attach::AttachMsg;
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
+use yd_core::kind::Kind;
+use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::view;
-use yd_ui::win::Win;
+use yd_ui::win::{Win, dispatch};
 
 use super::does::{App, Sent, ending, playing, says, settle, tap};
 
@@ -455,5 +460,39 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
         glass <= app.size.1 * 0.6,
         "the list hides the chat: {glass}"
     );
+    Ok(())
+}
+
+/// A turn a real server ended on two questions, up to the prompt that answered them.
+const ASK: &str = include_str!("../../../../fixtures/wire/ask-goal.jsonl");
+
+/// Two questions at once are each answered in words from the box: the first sends nothing, a
+/// command still runs between them, and the last sends both with what was attached.
+pub fn several_questions_are_answered_in_words(app: &App) -> Check {
+    let prompts = ASK.lines().enumerate();
+    let mut prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let (until, _) = prompts.nth(1).ok_or("no second prompt")?;
+    let (mut runtime, sent) = playing(app, ASK, until)?;
+    let file = Thing {
+        label: "notes.md".to_owned(),
+        address: Address::new(Kind::File, "notes.md")?,
+        excerpt: None,
+        image: None,
+    };
+    runtime.update(move |win, _| dispatch(win, Msg::Attach(AttachMsg::Toggle(file))));
+    assert!(says(&runtime, "Keep the reader's cache, or drop it?"));
+    say(&mut runtime, "Behalten, aber höchstens 1 s")?;
+    assert!(asked(&sent, "session/prompt").is_err(), "one is left");
+    assert!(says(&runtime, "How stale may a read be?"));
+    say(&mut runtime, "/queue")?;
+    assert_eq!(asked(&sent, "_yi/slash")?["params"]["line"], "queue");
+    assert!(says(&runtime, "How stale may a read be?"));
+    say(&mut runtime, "so frisch wie möglich")?;
+    let prompt = asked(&sent, "session/prompt")?["params"]["prompt"].to_string();
+    let both = "or drop it? → Behalten, aber höchstens 1 s\\nHow stale may a read be? → so frisch wie möglich";
+    assert!(prompt.contains(both), "{prompt}");
+    assert!(prompt.contains("notes.md"), "{prompt}");
+    let hub = runtime.state.hub.try_borrow()?;
+    assert!(hub.model.attached.things.is_empty(), "it goes once");
     Ok(())
 }

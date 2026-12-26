@@ -165,3 +165,8 @@ fn usage_limits_open_as_a_card_on_a_phone() -> Check {
 fn a_skill_is_picked_by_its_name_on_a_phone() -> Check {
     gaps::a_skill_is_picked_by_its_name(&APP, 43.9)
 }
+
+#[test]
+fn several_questions_are_answered_in_words_on_a_phone() -> Check {
+    gaps::several_questions_are_answered_in_words(&APP)
+}

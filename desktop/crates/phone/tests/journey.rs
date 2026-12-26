@@ -174,11 +174,17 @@ impl Host {
     /// Swaps the project's worker for one whose every turn makes a bash call and so waits on
     /// its ask: `yi serve` takes no cassette itself, so the worker is `yi acp` handed one.
     fn hold_turns(&self, turns: usize) -> Check {
+        let turn: Vec<&str> = CASSETTE.lines().take(2).collect();
+        self.replies(&format!("{}\n", turn.join("\n")).repeat(turns))
+    }
+
+    /// Swaps the project's worker for one whose model says `cassette`, a line a reply.
+    fn replies(&self, cassette: &str) -> Check {
         let dir = self.home.with_file_name("worker");
         std::fs::create_dir_all(&dir)?;
-        let turn: Vec<&str> = CASSETTE.lines().take(2).collect();
-        let cassette = dir.join("cassette.jsonl");
-        std::fs::write(&cassette, format!("{}\n", turn.join("\n")).repeat(turns))?;
+        let held = dir.join("cassette.jsonl");
+        std::fs::write(&held, cassette)?;
+        let cassette = held;
         let script = format!(
             "#!/bin/sh\nexec '{}' \"$@\" --faux '{}'\n",
             yi().display(),

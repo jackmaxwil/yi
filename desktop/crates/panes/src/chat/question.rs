@@ -94,6 +94,20 @@ fn answer(win: &mut Win, pane: PaneId, asked: &[Asked], answer: String) {
     }
 }
 
+/// Takes the words sent from the box as the answer to the question on the card, while several wait;
+/// false when one or none does, and the words are the reply themselves.
+pub(super) fn typed(win: &mut Win, pane: PaneId, words: &str) -> bool {
+    let asked = win.hub.try_borrow().ok().and_then(|hub| {
+        let thread = crate::chat::pane::shown(&hub, pane)?;
+        Some(waiting(thread))
+    });
+    let Some(asked) = asked.filter(|asked| asked.len() > 1) else {
+        return false;
+    };
+    answer(win, pane, &asked, words.to_owned());
+    true
+}
+
 /// A digit picks its option, `s` skips, as on the terminal's card.
 fn key(win: &mut Win, pane: PaneId, asked: &[Asked], open: &Asked, event: &KeyEvent) -> bool {
     let Key::Text(typed) = &event.key else {

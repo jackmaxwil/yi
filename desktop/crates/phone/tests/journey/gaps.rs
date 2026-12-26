@@ -39,6 +39,43 @@ fn a_list_setting_changed_on_the_phone_is_in_the_hosts_file() -> Check {
     Ok(())
 }
 
+/// Dies with two questions a real turn ended on answered by the phone's first words alone, the
+/// second question gone, or with either answer lost on the way to the session on the host.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn two_questions_answered_in_words_on_the_phone_reach_the_host_together() -> Check {
+    const ASKS: &str = include_str!("../../../../fixtures/wire/ask-goal.reply.jsonl");
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    let replies: Vec<&str> = ASKS.lines().skip(3).collect();
+    host.replies(&format!("{}\n", replies.join("\n")))?;
+    phone.sent()?;
+    let asks = |phone: &mut Phone, words: &str| -> Check {
+        for _ in 0..600 {
+            if phone
+                .reads(".question.prompt")
+                .is_ok_and(|said| said == words)
+            {
+                return Ok(());
+            }
+            phone.frame();
+        }
+        Err(format!("the phone never asks {words}").into())
+    };
+    asks(&mut phone, "Keep the reader's cache, or drop it?")?;
+    phone.says("Behalten, höchstens 1 s")?;
+    asks(&mut phone, "How stale may a read be?")?;
+    phone.says("so frisch wie möglich")?;
+    let both = "Keep the reader's cache, or drop it? → Behalten, höchstens 1 s\n\
+        How stale may a read be? → so frisch wie möglich";
+    phone.holds(&[PROMPT, PROMPT, both])?;
+    assert_eq!(host.user_messages()?, 3);
+    Ok(())
+}
+
 /// Every file under `dir` that holds `bytes`.
 fn holding(dir: &Path, bytes: &[u8]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let mut found = Vec::new();

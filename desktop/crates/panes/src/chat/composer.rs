@@ -38,6 +38,7 @@ use yd_ui::win::{Hub, Win, dispatch, field};
 use crate::chat::approval;
 use crate::chat::messages::{line, short};
 use crate::chat::pane::{View, shown};
+use crate::chat::question;
 
 pub(crate) mod again;
 pub(crate) mod back;
@@ -274,6 +275,9 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         (Send::Prompt, slash::Typed::Words(said)) => said.to_owned(),
         (Send::New(_) | Send::Answer(_), _) => words,
     };
+    if *to == Send::Prompt && question::typed(win, pane, &paste::expand(win, pane, &words)) {
+        return clear(win, pane);
+    }
     let attached = win.hub.try_borrow().ok();
     let attached = attached.is_some_and(|hub| !hub.model.attached.things.is_empty());
     let command = match to {
@@ -425,6 +429,7 @@ pub(crate) fn add(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, words: &s
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
     if let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned())) {
         dispatch(win, Msg::Command(Route::Wire, run));
+        dispatch(win, Msg::Attach(AttachMsg::Clear));
     }
 }
 
