@@ -1,648 +1,350 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use regex::Regex;
+use crate::memory::rank;
 
-use super::Skill;
+/// Words a message may put between the words of a phrase, counted over the whole phrase.
+const GAP: usize = 2;
+const WORD: usize = 10;
+const FIXED: usize = 2 * WORD;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HintKind {
-    Directive,
-    Phrase,
-}
-
+/// `whole`: a line of the message is this phrase and nothing else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub skill: String,
-    pub kind: HintKind,
-    pub facet: Option<String>,
-    pub start: usize,
-    pub end: usize,
+    pub phrase: String,
+    pub whole: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct Candidate {
-    pub skill: Skill,
-    pub score: f64,
-    pub hits: Vec<Hit>,
+enum Form {
+    Loose(Vec<String>),
+    /// Every word as written: `ship it` without its filler would fire on any "ship".
+    Words(Vec<String>),
+    /// Punctuation is part of it (`error[E`), so it is searched as text.
+    Text(String),
 }
 
-#[derive(Clone)]
-struct Pattern {
-    skill: String,
-    kind: HintKind,
-    facet: Option<String>,
+struct Phrase {
+    skill: usize,
     text: String,
-    tokens: Vec<String>,
-}
-
-struct Document {
-    skill: Skill,
-    fields: [BTreeMap<String, usize>; 4],
+    form: Form,
 }
 
 pub struct Matcher {
-    documents: Vec<Document>,
-    patterns: Vec<Pattern>,
-    anchors: BTreeMap<String, Vec<(usize, usize)>>,
-    document_frequency: BTreeMap<String, usize>,
-    average_lengths: [f64; 4],
+    skills: Vec<String>,
+    phrases: Vec<Phrase>,
+    by_first: BTreeMap<String, Vec<usize>>,
+    vocabulary: BTreeSet<String>,
 }
 
-#[derive(Clone)]
-struct Token {
-    text: String,
-    start: usize,
-    end: usize,
+pub fn phrases(frontmatter: &BTreeMap<String, String>) -> Vec<String> {
+    let field = |key: &str| frontmatter.get(key).map(String::as_str).unwrap_or_default();
+    let mut all = yi_types::settings::comma_list(field("trigger"));
+    let rows = field("match_phrases").lines();
+    all.extend(
+        rows.filter_map(|row| row.split_once(": "))
+            .flat_map(|(_, row)| row.split(" | "))
+            .map(|phrase| phrase.trim().to_owned())
+            .filter(|phrase| !phrase.is_empty()),
+    );
+    all
 }
 
-fn tokens(source: &str) -> Vec<Token> {
-    static EXPRESSION: std::sync::OnceLock<Option<Regex>> = std::sync::OnceLock::new();
-    let Some(expression) = EXPRESSION.get_or_init(|| {
-        Regex::new(r"[\p{Alphabetic}\p{Number}_]+|[^\s\p{Alphabetic}\p{Number}_]").ok()
-    }) else {
-        return Vec::new();
-    };
-    expression
-        .find_iter(source)
-        .map(|found| Token {
-            text: found.as_str().to_lowercase(),
-            start: found.start(),
-            end: found.end(),
-        })
-        .collect()
-}
-
-fn phrases(skill: &Skill) -> Vec<Pattern> {
-    let mut patterns = Vec::new();
-    if let Some(triggers) = skill.frontmatter.get("trigger") {
-        for text in triggers
-            .split(',')
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            patterns.push(Pattern {
-                skill: skill.name.clone(),
-                kind: HintKind::Directive,
-                facet: None,
-                text: text.to_owned(),
-                tokens: tokens(text).into_iter().map(|token| token.text).collect(),
-            });
-        }
-    }
-    if let Some(groups) = skill.frontmatter.get("match_phrases") {
-        for row in groups.lines().map(str::trim).filter(|row| !row.is_empty()) {
-            let Some((facet, alternatives)) = row.split_once(": ") else {
-                continue;
-            };
-            for text in alternatives
-                .split(" | ")
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-            {
-                patterns.push(Pattern {
-                    skill: skill.name.clone(),
-                    kind: HintKind::Phrase,
-                    facet: Some(facet.to_owned()),
-                    text: text.to_owned(),
-                    tokens: tokens(text).into_iter().map(|token| token.text).collect(),
-                });
-            }
-        }
-    }
-    patterns
-}
-
-fn frequencies(source: &str) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::new();
-    for token in tokens(source) {
-        *counts.entry(token.text).or_insert(0) += 1;
-    }
-    counts
-}
-
-impl Matcher {
-    pub fn new(skills: Vec<Skill>) -> Self {
-        let patterns: Vec<Pattern> = skills.iter().flat_map(phrases).collect();
-        let mut pattern_frequency = BTreeMap::new();
-        for pattern in &patterns {
-            for token in pattern.tokens.iter().collect::<BTreeSet<_>>() {
-                *pattern_frequency.entry(token.clone()).or_insert(0_usize) += 1;
-            }
-        }
-        let mut anchors: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
-        for (index, pattern) in patterns.iter().enumerate() {
-            let Some((position, _)) =
-                pattern
-                    .tokens
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(position, token)| {
-                        (
-                            pattern_frequency.get(*token).copied().unwrap_or(0),
-                            std::cmp::Reverse(token.len()),
-                            *position,
-                        )
-                    })
-            else {
-                continue;
-            };
-            anchors
-                .entry(pattern.tokens[position].clone())
-                .or_default()
-                .push((index, position));
-        }
-        let documents: Vec<Document> = skills
-            .into_iter()
-            .map(|skill| {
-                let body = std::fs::read_to_string(&skill.path)
-                    .map(|source| super::body(&source).to_owned())
-                    .unwrap_or_default();
-                let headings = body
-                    .lines()
-                    .filter(|line| line.starts_with('#'))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let description = format!(
-                    "{} {}",
-                    skill.description,
-                    skill
-                        .frontmatter
-                        .get("trigger")
-                        .cloned()
-                        .unwrap_or_default()
-                );
-                Document {
-                    fields: [
-                        frequencies(&skill.name.replace('-', " ")),
-                        frequencies(&description),
-                        frequencies(&headings),
-                        frequencies(&body),
-                    ],
-                    skill,
-                }
-            })
-            .collect();
-        let mut document_frequency = BTreeMap::new();
-        for document in &documents {
-            let terms: BTreeSet<String> = document
-                .fields
-                .iter()
-                .flat_map(|field| field.keys().cloned())
-                .collect();
-            for term in terms {
-                *document_frequency.entry(term).or_insert(0_usize) += 1;
-            }
-        }
-        let count = documents.len().max(1) as f64;
-        let mut average_lengths = [0.0; 4];
-        for (field, average) in average_lengths.iter_mut().enumerate() {
-            *average = documents
-                .iter()
-                .map(|document| document.fields[field].values().sum::<usize>())
-                .sum::<usize>() as f64
-                / count;
-        }
-        Self {
-            documents,
-            patterns,
-            anchors,
-            document_frequency,
-            average_lengths,
-        }
-    }
-
-    pub fn hits(&self, query: &str) -> Vec<Hit> {
-        let query_tokens = tokens(query);
-        let query_text: Vec<String> = query_tokens
-            .iter()
-            .map(|token| token.text.clone())
-            .collect();
-        let mut hits = Vec::new();
-        for (query_index, token) in query_tokens.iter().enumerate() {
-            let Some(candidates) = self.anchors.get(&token.text) else {
-                continue;
-            };
-            for (pattern_index, anchor) in candidates {
-                let Some(pattern) = self.patterns.get(*pattern_index) else {
-                    continue;
-                };
-                if pattern.tokens.is_empty() {
-                    continue;
-                }
-                let Some(start) = query_index.checked_sub(*anchor) else {
-                    continue;
-                };
-                let end = start.saturating_add(pattern.tokens.len());
-                if query_text.get(start..end) != Some(pattern.tokens.as_slice()) {
-                    continue;
-                }
-                if let (Some(first), Some(last)) =
-                    (query_tokens.get(start), query_tokens.get(end - 1))
-                {
-                    hits.push(Hit {
-                        skill: pattern.skill.clone(),
-                        kind: pattern.kind,
-                        facet: pattern.facet.clone(),
-                        start: first.start,
-                        end: last.end,
-                    });
-                }
-            }
-        }
-        for pattern in &self.patterns {
-            if !pattern.text.starts_with("error[") {
-                continue;
-            }
-            for found in query.match_indices(&pattern.text) {
-                hits.push(Hit {
-                    skill: pattern.skill.clone(),
-                    kind: pattern.kind,
-                    facet: pattern.facet.clone(),
-                    start: found.0,
-                    end: found.0 + pattern.text.len(),
-                });
-            }
-        }
-        hits.sort_by_key(|hit| (hit.start, hit.end, hit.skill.clone()));
-        hits.dedup_by(|a, b| {
-            a.skill == b.skill
-                && a.kind == b.kind
-                && a.facet == b.facet
-                && a.start == b.start
-                && a.end == b.end
-        });
-        hits
-    }
-
-    pub fn shortlist(&self, query: &str) -> Vec<Candidate> {
-        let hits = self.hits(query);
-        let terms: BTreeSet<String> = tokens(query).into_iter().map(|token| token.text).collect();
-        let count = self.documents.len().max(1) as f64;
-        let mut candidates: Vec<Candidate> = self
-            .documents
-            .iter()
-            .map(|document| {
-                let mut score = 0.0;
-                for term in &terms {
-                    let df = self.document_frequency.get(term).copied().unwrap_or(0) as f64;
-                    let idf = (1.0 + (count - df + 0.5) / (df + 0.5)).ln();
-                    let mut frequency = 0.0;
-                    for (field, weight) in [5.0, 3.0, 2.0, 0.35].into_iter().enumerate() {
-                        let length = document.fields[field].values().sum::<usize>() as f64;
-                        let normalization =
-                            0.25 + 0.75 * length / self.average_lengths[field].max(1.0);
-                        frequency += weight
-                            * document.fields[field].get(term).copied().unwrap_or(0) as f64
-                            / normalization;
-                    }
-                    score += idf * frequency / (frequency + 1.2);
-                }
-                Candidate {
-                    hits: hits
-                        .iter()
-                        .filter(|hit| hit.skill == document.skill.name)
-                        .cloned()
-                        .collect(),
-                    skill: document.skill.clone(),
-                    score,
-                }
-            })
-            .collect();
-        candidates.sort_by(|a, b| {
-            let a_directive = a.hits.iter().any(|hit| hit.kind == HintKind::Directive);
-            let b_directive = b.hits.iter().any(|hit| hit.kind == HintKind::Directive);
-            b_directive
-                .cmp(&a_directive)
-                .then_with(|| (!b.hits.is_empty()).cmp(&(!a.hits.is_empty())))
-                .then_with(|| b.score.total_cmp(&a.score))
-                .then_with(|| a.skill.name.cmp(&b.skill.name))
-        });
-        candidates.truncate(6);
-        candidates
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decision {
-    Load,
-    Suggest,
-    Silent,
-}
-
-#[derive(Clone, Debug)]
-pub struct Proposal {
-    pub skill: Skill,
-    pub decision: Decision,
-    pub reason: String,
-    pub explicit: bool,
-}
-
-fn clauses(query: &str) -> Vec<String> {
-    query
-        .split(['.', '!', '?', '\n'])
-        .map(|clause| clause.trim().to_lowercase())
-        .filter(|clause| !clause.is_empty())
-        .collect()
-}
-
-fn affirmative(clause: &str) -> bool {
-    ![
-        "explain",
-        "what does",
-        "what is",
-        "do not",
-        "don't",
-        "never",
-    ]
-    .iter()
-    .any(|prefix| clause.starts_with(prefix))
-}
-
-fn contains_any(clause: &str, phrases: &[&str]) -> bool {
-    let words: Vec<&str> = (clause.split(|character: char| !character.is_alphanumeric()))
+fn words(text: &str) -> Vec<String> {
+    text.replace('\u{2019}', "'")
+        .split(|c: char| !(rank::word(c) || c == '\''))
+        .map(|word| word.trim_matches('\'').to_lowercase())
         .filter(|word| !word.is_empty())
-        .collect();
-    let padded = format!(" {} ", words.join(" "));
-    phrases
-        .iter()
-        .any(|phrase| padded.contains(&format!(" {phrase} ")))
+        .collect()
+}
+
+fn stems(words: &[String]) -> Vec<String> {
+    words.iter().map(|word| stem(word)).collect()
+}
+
+fn content(words: &[String]) -> Vec<String> {
+    let kept = words.iter().filter(|word| !rank::is_filler(word));
+    kept.map(|word| stem(word)).collect()
+}
+
+fn stem(word: &str) -> String {
+    if !word.is_ascii() || word.len() < 5 {
+        return word.to_owned();
+    }
+    let endings = [
+        ("ies", "y"),
+        ("ing", ""),
+        ("ied", "y"),
+        ("ed", ""),
+        ("es", "e"),
+        ("s", ""),
+    ];
+    let cut = (endings.iter()).find_map(|(ending, back)| {
+        let base = word.strip_suffix(ending)?;
+        (base.len() >= 3 && !word.ends_with("ss")).then(|| format!("{base}{back}"))
+    });
+    let mut stem = cut.unwrap_or_else(|| word.to_owned());
+    let mut tail = stem.chars().rev();
+    let (last, before) = (tail.next(), tail.next());
+    if stem.len() > 3 && last == before && !matches!(last, Some('s' | 'l' | 'e')) {
+        stem.pop();
+    }
+    if stem.len() > 4 && stem.ends_with('e') {
+        stem.pop();
+    }
+    stem
+}
+
+fn near(one: &str, other: &str) -> bool {
+    let (a, b) = (one.chars().count(), other.chars().count());
+    a.max(b) >= 5 && a.abs_diff(b) <= 1 && crate::memory::edit_distance(one, other) <= 1
+}
+
+fn form(text: &str) -> Option<Form> {
+    let plain =
+        |c: char| rank::word(c) || c.is_whitespace() || matches!(c, '-' | '\'' | '\u{2019}');
+    if !text.chars().all(plain) || text.ends_with('\'') {
+        return Some(Form::Text(text.to_lowercase()));
+    }
+    let raw = words(text);
+    let mut meaning = content(&raw);
+    meaning.dedup();
+    match meaning.as_slice() {
+        [] | [_] if raw.len() > 1 => Some(Form::Words(stems(&raw))),
+        [] => None,
+        _ => Some(Form::Loose(meaning)),
+    }
 }
 
 impl Matcher {
-    pub fn proposals(&self, query: &str) -> Vec<Proposal> {
-        let mut proposals: Vec<Proposal> = explicit_names(query)
-            .into_iter()
-            .filter_map(|name| {
-                self.documents
-                    .iter()
-                    .find(|document| document.skill.name == name)
-                    .map(|document| Proposal {
-                        skill: document.skill.clone(),
-                        decision: Decision::Load,
-                        reason: "explicit name".to_owned(),
-                        explicit: true,
-                    })
+    /// `skills` in order of preference: the earlier one wins an even match.
+    pub fn new<'a>(skills: impl IntoIterator<Item = (&'a str, Vec<String>)>) -> Self {
+        let mut matcher = Self {
+            skills: Vec::new(),
+            phrases: Vec::new(),
+            by_first: BTreeMap::new(),
+            vocabulary: BTreeSet::new(),
+        };
+        for (name, phrases) in skills {
+            let skill = matcher.skills.len();
+            matcher.skills.push(name.to_owned());
+            for text in phrases {
+                let Some(form) = form(&text) else {
+                    continue;
+                };
+                let first = match &form {
+                    Form::Loose(words) => {
+                        matcher.vocabulary.extend(words.iter().cloned());
+                        words.first()
+                    }
+                    Form::Words(words) => words.first(),
+                    Form::Text(_) => None,
+                };
+                if let Some(first) = first {
+                    let at = matcher.phrases.len();
+                    matcher.by_first.entry(first.clone()).or_default().push(at);
+                }
+                matcher.phrases.push(Phrase { skill, text, form });
+            }
+        }
+        matcher
+    }
+
+    fn known(&self, word: &str) -> Vec<&str> {
+        if let Some(known) = self.vocabulary.get(word) {
+            return vec![known];
+        }
+        let Some(first) = word.chars().next() else {
+            return Vec::new();
+        };
+        (self.vocabulary.range(first.to_string()..))
+            .take_while(|known| known.starts_with(first))
+            .filter(|known| near(known, word))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn starting(&self, word: &str) -> impl Iterator<Item = (usize, &Phrase)> {
+        let at = self.by_first.get(word).into_iter().flatten();
+        at.filter_map(|at| Some((*at, self.phrases.get(*at)?)))
+    }
+
+    pub fn hits(&self, text: &str) -> Vec<Hit> {
+        let mut best: BTreeMap<usize, (usize, usize, bool)> = BTreeMap::new();
+        let mut hit = |at: usize, phrase: &Phrase, score: usize, line: &str| {
+            let said = line.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
+            let said = said.strip_prefix("please ").unwrap_or(&said);
+            let whole = said == phrase.text.to_lowercase();
+            let held = best.entry(phrase.skill).or_insert((score, at, whole));
+            let whole = whole || held.2;
+            if score > held.0 {
+                *held = (score, at, whole);
+            }
+            held.2 = whole;
+        };
+        let folded = text.to_lowercase();
+        for (at, phrase) in self.phrases.iter().enumerate() {
+            if let Form::Text(needle) = &phrase.form
+                && folded.contains(needle)
+            {
+                hit(at, phrase, FIXED, text);
+            }
+        }
+        for line in text.lines() {
+            let raw = words(line);
+            let every = stems(&raw);
+            for (start, word) in every.iter().enumerate() {
+                let rest = every.get(start..).unwrap_or_default();
+                for (at, phrase) in self.starting(word) {
+                    if matches!(&phrase.form, Form::Words(words) if rest.starts_with(words)) {
+                        hit(at, phrase, FIXED, line);
+                    }
+                }
+            }
+            let said: Vec<Vec<&str>> = content(&raw).iter().map(|word| self.known(word)).collect();
+            for (start, first) in said.iter().enumerate() {
+                let rest = said.get(start.saturating_add(1)..).unwrap_or_default();
+                for (at, phrase) in first.iter().flat_map(|word| self.starting(word)) {
+                    if let Form::Loose(words) = &phrase.form
+                        && let Some(between) = in_order(words.get(1..).unwrap_or_default(), rest)
+                    {
+                        let score = words.len().saturating_mul(WORD).saturating_sub(between);
+                        hit(at, phrase, score, line);
+                    }
+                }
+            }
+        }
+        let mut ranked: Vec<(usize, (usize, usize, bool))> = best.into_iter().collect();
+        ranked.sort_by_key(|(skill, (score, _, _))| (std::cmp::Reverse(*score), *skill));
+        let named = ranked.into_iter().filter_map(|(skill, (_, at, whole))| {
+            Some(Hit {
+                skill: self.skills.get(skill)?.clone(),
+                phrase: self.phrases.get(at)?.text.clone(),
+                whole,
             })
-            .collect();
-        let clauses = clauses(query);
-        let mut inferred = Vec::new();
-        for candidate in self.shortlist(query) {
-            let name = candidate.skill.name.as_str();
-            if proposals.iter().any(|proposal| proposal.skill.name == name) {
-                continue;
-            }
-            let directive = self.patterns.iter().any(|pattern| {
-                pattern.skill == name
-                    && pattern.kind == HintKind::Directive
-                    && clauses.iter().any(|clause| {
-                        clause.trim_start_matches("please ") == pattern.text.to_lowercase()
-                    })
-            });
-            let profile = clauses.iter().any(|clause| {
-                if !affirmative(clause) {
-                    return false;
-                }
-                match name {
-                    "debug" => {
-                        contains_any(clause, &["diagnose", "debug", "figure out why", "why is"])
-                            && contains_any(
-                                clause,
-                                &["failed", "failing", "error", "traceback", "linker"],
-                            )
-                    }
-                    "assess" => {
-                        contains_any(clause, &["analyze", "assess", "audit", "evaluate", "rate"])
-                            && contains_any(
-                                clause,
-                                &[
-                                    "repository",
-                                    "repo",
-                                    "codebase",
-                                    "architecture",
-                                    "subsystem",
-                                ],
-                            )
-                            && !contains_any(clause, &["finished change", "acceptance criteria"])
-                    }
-                    "land" => contains_any(
-                        clause,
-                        &["commit and pr", "commit and push", "ship it", "ship this"],
-                    ),
-                    _ => false,
-                }
-            });
-            if directive || profile {
-                inferred.push(Proposal {
-                    skill: candidate.skill,
-                    decision: Decision::Load,
-                    reason: if directive {
-                        "exact directive"
-                    } else {
-                        "reviewed profile"
-                    }
-                    .to_owned(),
-                    explicit: false,
-                });
-            }
-        }
-        if inferred.len() > 1 {
-            for proposal in &mut inferred {
-                proposal.decision = Decision::Suggest;
-                proposal.reason = "unresolved rival".to_owned();
-            }
-        }
-        proposals.extend(inferred);
-        if !proposals
-            .iter()
-            .any(|proposal| proposal.decision == Decision::Load)
-        {
-            let named: BTreeSet<String> = proposals
-                .iter()
-                .map(|proposal| proposal.skill.name.clone())
-                .collect();
-            for candidate in self.shortlist(query).into_iter().take(2) {
-                if named.contains(&candidate.skill.name) {
-                    continue;
-                }
-                if candidate.hits.is_empty() && candidate.score <= 0.5 {
-                    continue;
-                }
-                proposals.push(Proposal {
-                    skill: candidate.skill,
-                    decision: Decision::Suggest,
-                    reason: "local retrieval".to_owned(),
-                    explicit: false,
-                });
-            }
-        }
-        proposals
+        });
+        named.collect()
     }
 }
 
-pub fn explicit_names(query: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for line in query.lines() {
-        let line = line.trim();
-        for candidate in [line, line.strip_prefix("use ").unwrap_or("")] {
-            let Some(rest) = candidate.strip_prefix('$') else {
-                continue;
-            };
-            let name: String = rest
-                .chars()
-                .take_while(|character| {
-                    character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
-                })
-                .collect();
-            if !name.is_empty() {
-                names.push(name);
-            }
+/// How many words stand between `words` said in order; none past [`GAP`] of them.
+fn in_order(words: &[String], said: &[Vec<&str>]) -> Option<usize> {
+    let window = said.iter().take(words.len().saturating_add(GAP));
+    let mut left = words.iter().peekable();
+    let mut between = 0_usize;
+    for heard in window {
+        let Some(next) = left.peek() else {
+            break;
+        };
+        if heard.contains(&next.as_str()) {
+            left.next();
+        } else {
+            between = between.saturating_add(1);
         }
     }
-    names.sort();
-    names.dedup();
-    names
+    left.peek().is_none().then_some(between)
+}
+
+/// The skills a `$name` that opens a line, or follows its opening `use`, asks for.
+pub fn explicit_names(query: &str) -> BTreeSet<String> {
+    let lines = query.lines().map(str::trim);
+    let asked =
+        lines.filter_map(|line| line.strip_prefix("use ").unwrap_or(line).strip_prefix('$'));
+    asked
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| crate::rules::name_char(*c))
+                .collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
     use super::{Matcher, explicit_names};
-    use crate::skills::Skill;
 
-    fn skill(name: &str, frontmatter: &[(&str, &str)], description: &str) -> Skill {
-        Skill {
-            name: name.to_owned(),
-            description: description.to_owned(),
-            path: PathBuf::from("/missing/SKILL.md"),
-            frontmatter: frontmatter
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect::<BTreeMap<_, _>>(),
+    fn said(phrase: &str, message: &str) -> bool {
+        let skills = [("skill", vec![phrase.to_owned()])];
+        !Matcher::new(skills).hits(message).is_empty()
+    }
+
+    /// Dies when a request in other words than the phrase's goes unnoticed: a longer sentence, a
+    /// word ending, a typo, a curly apostrophe or an accent.
+    #[test]
+    fn a_phrase_is_heard_in_loose_wording() {
+        for (phrase, message) in [
+            ("create a plan", "Create a technical implementation plan"),
+            ("create a plan", "can you create the plan for me"),
+            ("ship in pr", "shipt it in pr"),
+            ("commit and push", "committing this and pushing it"),
+            ("brainstorm names", "brainstrm some names"),
+            ("investigate crash", "investigaet why it crashes"),
+            ("rate it", "Rate it."),
+            ("doesn't start", "yi doesn\u{2019}t start"),
+            (
+                "r\u{e9}sum\u{e9} du plan",
+                "R\u{e9}sum\u{e9} rapide du plan",
+            ),
+            ("pressure-test", "pressure test this idea"),
+        ] {
+            assert!(said(phrase, message), "`{phrase}` missed: {message}");
         }
     }
 
+    /// Dies when a phrase fires on a word that merely holds it, on a third word in between, on its
+    /// words in another order or on another line, or on a lone meaning word without its filler.
     #[test]
-    fn rare_anchors_respect_token_boundaries() {
-        let matcher = Matcher::new(vec![skill(
-            "assess",
-            &[("trigger", "audit")],
-            "Audit a repository",
-        )]);
-        assert_eq!(matcher.hits("Fix the audio audition screen").len(), 0);
-        assert_eq!(matcher.hits("Audit this repository").len(), 1);
+    fn a_phrase_is_not_heard_in_words_that_only_resemble_it() {
+        for (phrase, message) in [
+            ("rate it", "migrate it"),
+            ("ship it", "the ship is late"),
+            ("create a plan", "create one very long technical plan"),
+            ("create a plan", "the plan is to create a file"),
+            ("create a plan", "create a file\nplan nothing"),
+            ("ship pr", "shop pr"),
+            ("review plan", "preview the plan"),
+        ] {
+            assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
+        }
+    }
+
+    /// Dies when a compiler's or a panic's own text loses its punctuation: `thread '` would then
+    /// fire on every mention of a thread.
+    #[test]
+    fn a_phrase_with_punctuation_is_read_as_text() {
+        assert!(said("error[E", "rustc says error[E0277] here"));
+        assert!(said("thread '", "thread 'main' panicked"));
+        assert!(!said("thread '", "the reply thread is long"));
+        assert!(!said("error[E", "an error everywhere"));
     }
 
     #[test]
-    fn profiles_require_an_affirmative_request_and_a_same_clause_witness() {
-        let matcher = Matcher::new(vec![skill(
-            "debug",
-            &[],
-            "Diagnose a failing build or a linker error",
-        )]);
-        let proposals = matcher
-            .proposals("my build is failing with a weird linker error, can you figure out why");
-        assert!(proposals.iter().any(|proposal| {
-            proposal.skill.name == "debug" && proposal.decision == super::Decision::Load
-        }));
-        assert!(
-            !matcher
-                .proposals("Explain why the docs say not to run cargo test")
-                .iter()
-                .any(|proposal| proposal.decision == super::Decision::Load)
-        );
-    }
-
-    #[test]
-    fn publishing_loads_only_for_an_affirmative_directive() {
-        let matcher = Matcher::new(vec![skill(
-            "land",
-            &[],
-            "Commit and push work as a pull request",
-        )]);
-        assert!(
-            matcher
-                .proposals("commit and pr")
-                .iter()
-                .any(|proposal| proposal.decision == super::Decision::Load)
-        );
-        assert!(
-            !matcher
-                .proposals("Explain what ship it means")
-                .iter()
-                .any(|proposal| proposal.decision == super::Decision::Load)
-        );
-    }
-
-    #[test]
-    fn profile_words_do_not_match_inside_other_words() {
-        let matcher = Matcher::new(vec![skill("assess", &[], "Assess repository architecture")]);
-        assert!(
-            !matcher
-                .proposals("orchestrate the reusable primitives")
-                .iter()
-                .any(|proposal| proposal.decision == super::Decision::Load)
-        );
-        assert!(matcher.proposals("continue").is_empty());
-    }
-
-    #[test]
-    fn two_supported_candidates_become_suggestions() {
-        let matcher = Matcher::new(vec![
-            skill("land", &[], "Commit and push work as a pull request"),
-            skill("plan", &[("trigger", "commit and pr")], "Plan the work"),
+    fn the_fullest_match_comes_first_and_an_even_one_keeps_the_given_order() {
+        let phrases = |all: &[&str]| all.iter().map(|text| (*text).to_owned()).collect();
+        let matcher = Matcher::new([
+            ("repo", phrases(&["open pr"])),
+            ("bundled", phrases(&["open pr"])),
+            ("long", phrases(&["open pr", "open pr for review"])),
         ]);
-        let proposals = matcher.proposals("commit and pr");
-        assert_eq!(proposals.len(), 2);
-        assert!(
-            proposals
-                .iter()
-                .all(|proposal| proposal.decision == super::Decision::Suggest)
+        let hits = matcher.hits("Open a pr for the review");
+        let ranked: Vec<(&str, &str)> = (hits.iter())
+            .map(|hit| (hit.skill.as_str(), hit.phrase.as_str()))
+            .collect();
+        assert_eq!(
+            ranked,
+            [
+                ("long", "open pr for review"),
+                ("repo", "open pr"),
+                ("bundled", "open pr"),
+            ]
         );
-    }
-
-    #[test]
-    fn grouped_phrases_nominate_a_triggerless_skill_once_per_facet() {
-        let matcher = Matcher::new(vec![skill(
-            "search",
-            &[(
-                "match_phrases",
-                "source.prior-session: previous session | last session",
-            )],
-            "Search earlier sessions",
-        )]);
-        let hits = matcher.hits("What changed in the previous session?");
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].facet.as_deref(), Some("source.prior-session"));
-    }
-
-    #[test]
-    fn diagnostic_prefixes_keep_their_punctuation() {
-        let matcher = Matcher::new(vec![skill(
-            "debug",
-            &[("trigger", "error[E")],
-            "Read a compiler error",
-        )]);
-        assert_eq!(matcher.hits("rustc error[E0277] failed").len(), 1);
-    }
-
-    #[test]
-    fn body_description_recall_does_not_require_a_trigger() {
-        let matcher = Matcher::new(vec![skill(
-            "search",
-            &[],
-            "Find what a parent or earlier session decided",
-        )]);
-        let candidates = matcher.shortlist("What did the parent decide in the previous session?");
-        assert_eq!(candidates[0].skill.name, "search");
-        assert!(candidates[0].score > 0.0);
     }
 
     #[test]
     fn explicit_names_require_a_directive_position() {
-        assert_eq!(explicit_names("use $search now"), vec!["search"]);
-        assert_eq!(explicit_names("$land"), vec!["land"]);
-        assert!(explicit_names("Explain what $land does").is_empty());
+        let names = |text| explicit_names(text).into_iter().collect::<Vec<_>>();
+        assert_eq!(names("use $search now"), ["search"]);
+        assert_eq!(names("$land"), ["land"]);
+        assert!(names("Explain what $land does").is_empty());
     }
 }

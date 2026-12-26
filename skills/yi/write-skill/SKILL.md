@@ -52,9 +52,9 @@ replaced at each update, so never put one there.
       Write release notes from merged pull requests, in our format. Use
       when the user asks for a changelog or is about to tag a version. Do
       NOT use for commit messages.
-    trigger: release notes, changelog
     match_phrases: |
-      action.release: what changed since | cut a release
+      action.release: release notes | cut a release | update the changelog
+      situation.tag: about to tag | what changed since
     ---
 
     # release-notes
@@ -68,12 +68,16 @@ replaced at each update, so never put one there.
   only about the first 60 characters: begin with what it does. Then when to
   use it, in the words a user would type, then the nearest case it is not
   for.
-- **trigger** is text that, anywhere in the user's message, points Yi at the
-  skill. Capitals do not matter and parts of words count, so `open a pr`
-  also fires on "open a project". Choose phrases that mean this and little
-  else: `changelog`, not `write`. Two skills at most are pointed at a message.
-- **match_phrases** are looser wordings, each line a label and phrases
-  between bars. They count only when `skills.routing` is `preview` or `auto`.
+- **match_phrases** point Yi at the skill when the user's message holds one:
+  rows of a label and phrases between bars. Write the two or three words that
+  carry the request, in the words people type: `create a plan` also hears
+  "create a technical implementation plan" and "creating the plan". Word
+  endings, small words, a typo and up to two extra words do not matter; the
+  order does. A phrase with one meaningful word (`ship it`) counts only as
+  written, and one with punctuation (`error[E`) is searched as text. Leave out
+  a lone common word: `changelog`, not `write`. Two skills at most are pointed
+  at a message, the fullest match first. `trigger:`, a comma list, is the
+  older spelling and is read the same way.
 - `within: <path>` lists the skill only in a repository that has that path.
 
 ## Writing it
@@ -102,13 +106,17 @@ there. Putting its text in front of Yi unasked, which `skills.routing`
 `yi trust skill <name>`. Any edit needs that again, and
 `yi trust revoke-skill <name>` takes it back.
 
-1. Does it appear when it should? Try three messages it is for and three
-   near misses, in a scratch copy of the project. Each is a real run, so cap
-   it; a hit prints the skill's address:
+1. Does it appear when it should? Try messages it is for, and near misses:
+   sentences that share its words and want something else. This costs nothing
+   and prints what a session here would add behind the message:
 
-        yi ask --here --tokens 20000 --json "cut the changelog" | grep -o 'yi://skills/[a-z-]*'
+        yi debug skills --match "what has changed since 1.4?"
 
-   `yi debug skills` shows whether it is listed at all, and from which file.
+        Relevant: yi://skills/release-notes (matched "what changed since")
+
+   `silent` means no skill was pointed at. `--replay <file>` does it for a file
+   of messages, one a line, and `yi debug skills` alone shows whether the skill
+   is listed, and from which file.
 2. Does it help? Run the tasks that failed before, each in a fresh child:
    once plain, once told to read the skill. Compare the results, not how
    confident they sound.
@@ -135,10 +143,10 @@ the two good ideas in it.
 
 ## When it goes wrong
 
-- It never fires: the description says what it is but not when. Add the
-  words the user really typed.
-- It fires on everything: a trigger is too common. Cut it, and name the case
-  it is not for.
+- It never fires: add the words the user really typed as a phrase, and say
+  when to use it in the description.
+- It fires on everything: the line it adds quotes the phrase that matched.
+  Cut that phrase or give it a second word.
 - It is read and ignored: too long, or it argues with the project's own
   instructions. Shorten it, or fix the conflict.
 - It worked once: a command in it moved. Run them all again.
