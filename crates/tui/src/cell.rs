@@ -407,7 +407,7 @@ impl ToolCell {
             if mode != TranscriptMode::Thinking || self.patch().is_some() || self.name == "todo" {
                 (Vec::new(), false)
             } else {
-                let body = self.body(theme, cache);
+                let body = self.body(false, theme, cache);
                 let keep = crate::budget::shown_rows(budget, body.len());
                 let cut = keep < body.len();
                 let elision = |row: &Line| {
@@ -439,19 +439,25 @@ impl ToolCell {
                     None => (body.into_iter().take(keep).collect(), cut),
                 }
             };
-        let repeats_digest = |digest: &str| {
-            preview.first().is_some_and(|row| {
-                row.spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>()
-                    .trim()
-                    == digest.trim()
-            })
+        let opened = if expanded && self.patch().is_none() {
+            self.body(true, theme, cache)
+        } else {
+            Vec::new()
         };
-        let repeated = digest.as_deref().is_some_and(repeats_digest);
+        // Incident: only the folded rows were asked, so an opened card drew its first line twice.
+        let repeated = digest.as_deref().and_then(|digest| {
+            let rows = if expanded { &opened } else { &preview };
+            let at = rows.iter().position(|row| !crate::history::is_blank(row))?;
+            let said: String = rows
+                .get(at)?
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
+            (said.trim() == digest.trim()).then_some(at)
+        });
         if let Some(digest) = digest
-            && !repeated
+            && repeated.is_none()
         {
             let detail = if failed {
                 Style::default().fg(theme.error)
@@ -479,7 +485,7 @@ impl ToolCell {
                 body.extend(capped(&row, inner, "  ", theme, ELIDED_ROWS));
             }
         } else if expanded {
-            for line in self.body(theme, cache) {
+            for line in opened {
                 body.extend(capped(&line, inner, "     ", theme, revealed));
             }
         } else {
@@ -493,7 +499,7 @@ impl ToolCell {
             let mut left = budget;
             for (at, line) in preview.into_iter().enumerate() {
                 // Invariant: a failed call's reason shows whole, where the preview opens on it too.
-                let whole = failed && repeated && at == 0;
+                let whole = failed && repeated == Some(at);
                 let cap = if whole {
                     revealed
                 } else {
@@ -561,8 +567,7 @@ impl ToolCell {
             // Incident: `fgj … | head -20; echo ---` reported the tail's 0 over a `command
             // not found`, and the reader saw a green pass where nothing ran.
             if code == 0
-                && self
-                    .preview
+                && crate::transcript::folded_rows(&self.preview, &self.details)
                     .iter()
                     .any(|row| row.contains("command not found"))
             {
@@ -639,9 +644,9 @@ impl ToolCell {
 
     /// Typed, not a raw dump: a read hangs off a line-number gutter and a search
     /// groups hits under each path rather than repeating it ten times.
-    fn body(&self, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
+    fn body(&self, whole: bool, theme: &Theme, cache: &mut CommandCache) -> Vec<Line<'static>> {
         let running = self.status == ToolStatus::Running;
-        let key = (theme.palette(), self.preview.len(), running);
+        let key = (theme.palette(), self.preview.len(), running, whole);
         if !running && let Some(rows) = cache.painted(key) {
             crate::metrics::cache(true);
             return rows;
@@ -649,8 +654,9 @@ impl ToolCell {
         crate::metrics::cache(false);
         let subject = subject_of(&self.name, &self.summary);
         let printed = cache.printed(&self.name, subject, theme);
-        let rows =
-            crate::result_paint::body(&self.name, subject, &self.preview, running, theme, printed);
+        let folded = (!whole).then(|| crate::transcript::folded_rows(&self.preview, &self.details));
+        let kept = folded.as_deref().unwrap_or(&self.preview);
+        let rows = crate::result_paint::body(&self.name, subject, kept, running, theme, printed);
         if !running {
             cache.keep_painted(key, rows.clone());
         }
@@ -670,9 +676,7 @@ impl ToolCell {
 
     /// The result's line count, read back from the preview and its elision marker.
     fn lines_total(&self) -> usize {
-        self.preview.iter().fold(0usize, |total, row| {
-            total.saturating_add(crate::transcript::hidden_count(row).unwrap_or(1))
-        })
+        crate::transcript::rows_total(&self.preview)
     }
 
     /// Yi showed no result lines, so a finished call left no trace of its
@@ -902,9 +906,9 @@ mod tests {
         let mut pen = crate::pen::Pen::new(0, Some("bash".to_owned()), now);
         let mut cache = CommandCache::default();
         pen.raw = serde_json::json!({"command": "first\nsecond\nthird"}).to_string();
-        let first = pen.card(now).body(&theme, &mut cache);
+        let first = pen.card(now).body(false, &theme, &mut cache);
         pen.raw = serde_json::json!({"command": "first\nsecond\nthird\nfourth"}).to_string();
-        let second = pen.card(now).body(&theme, &mut cache);
+        let second = pen.card(now).body(false, &theme, &mut cache);
         let text = |rows: &[Line<'static>]| {
             rows.iter()
                 .flat_map(|row| &row.spans)
@@ -923,10 +927,10 @@ mod tests {
         let theme = Theme::new(ColorTier::TrueColor, true);
         let cell = read_cell();
         let mut cache = crate::result_paint::CommandCache::default();
-        let first = cell.body(&theme, &mut cache);
+        let first = cell.body(false, &theme, &mut cache);
         let parsed = crate::metrics::snapshot().parses;
         assert!(parsed > 0, "the first paint reads the rows");
-        let second = cell.body(&theme, &mut cache);
+        let second = cell.body(false, &theme, &mut cache);
         assert_eq!(second.len(), first.len());
         assert_eq!(
             crate::metrics::snapshot().parses,
@@ -942,9 +946,9 @@ mod tests {
         let theme = Theme::new(ColorTier::TrueColor, true);
         let cell = read_cell();
         let mut cache = crate::result_paint::CommandCache::default();
-        let first = cell.body(&theme, &mut cache).len();
+        let first = cell.body(false, &theme, &mut cache).len();
         assert!(first > 0);
-        let _ = cell.body(&theme, &mut cache);
+        let _ = cell.body(false, &theme, &mut cache);
         let counts = crate::metrics::snapshot();
         assert!(counts.grammar_rows >= 2, "{counts:?}");
         assert_eq!(counts.prose_rows, 0, "{counts:?}");

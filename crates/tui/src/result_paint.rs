@@ -6,8 +6,8 @@ use crate::highlight::{self, Lang};
 
 type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
 
-/// What a painted card was made from: the palette, how many rows it holds, and whether it runs.
-type PaintedKey = (u64, usize, bool);
+/// What a painted card was made from: the palette, its row count, whether it runs, and is open.
+type PaintedKey = (u64, usize, bool, bool);
 
 #[derive(Default)]
 pub(crate) struct CommandCache {

@@ -39,11 +39,8 @@ pub fn show_controls(text: &str) -> String {
 /// Incident: the edit cell drew only the patch, so a caller check the model quoted never reached
 /// the screen. A diff carries neither the `syntax:` verdicts nor the trailing ripwire block.
 pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
-    if let Some(rows) = card_rows(details) {
-        return rows;
-    }
     if details.get("patch").is_none() {
-        return preview_lines(text, 80, 40);
+        return whole_lines(text);
     }
     let header = |line: &str| line.starts_with('[') && line.ends_with(']') && line.contains('#');
     let files = text.lines().filter(|line| header(line)).count();
@@ -64,7 +61,7 @@ pub(crate) fn result_preview(text: &str, details: &Value) -> Vec<String> {
 
 /// The tool's own picks beat the view's window: the same lines the model read, cut to what a
 /// card can show, with each hidden run counted. Absent for every tool that picks nothing.
-fn card_rows(details: &Value) -> Option<Vec<String>> {
+pub(crate) fn card_rows(details: &Value) -> Option<Vec<String>> {
     let card = details.get("card")?;
     let mut rows = Vec::new();
     for window in card.get("windows")?.as_array()? {
@@ -117,22 +114,60 @@ pub(crate) fn preview_lines(text: &str, head: usize, tail: usize) -> Vec<String>
         .and_then(|value| serde_json::to_string_pretty(&value).ok());
     let text = pretty.as_deref().unwrap_or(text);
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() <= head.saturating_add(tail) {
-        return lines.into_iter().map(show_controls).collect();
+    ends(&lines, head, tail)
+}
+
+fn ends(lines: &[&str], head: usize, tail: usize) -> Vec<String> {
+    let last = lines.len().saturating_sub(tail);
+    let shown = |rows: &[&str]| {
+        rows.iter()
+            .map(|row| show_controls(row))
+            .collect::<Vec<_>>()
+    };
+    match (lines.get(..head), lines.get(head..last), lines.get(last..)) {
+        (Some(first), Some(middle), Some(rest)) if !middle.is_empty() => {
+            let mut rows = shown(first);
+            rows.push(hidden_notice(rows_total(middle)));
+            rows.extend(shown(rest));
+            rows
+        }
+        _ => shown(lines),
     }
-    let omitted = lines.len().saturating_sub(head.saturating_add(tail));
-    lines
-        .iter()
-        .take(head)
-        .map(|line| show_controls(line))
-        .chain(std::iter::once(hidden_notice(omitted)))
-        .chain(
-            lines
-                .iter()
-                .skip(lines.len().saturating_sub(tail))
-                .map(|line| show_controls(line)),
-        )
-        .collect()
+}
+
+/// What an opened card can show: tools bound their own text well below this many rows.
+pub(crate) fn whole_lines(text: &str) -> Vec<String> {
+    preview_lines(text, 4_000, 2_000)
+}
+
+/// What a folded card draws from: the tool's own picks, else both ends of the kept rows.
+pub(crate) fn folded_rows(kept: &[String], details: &Value) -> Vec<String> {
+    let Some(mut rows) = card_rows(details) else {
+        let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+        return ends(&kept, 80, 40);
+    };
+    drop_told(&mut rows, details);
+    rows
+}
+
+/// Drops the rows the card says elsewhere, and the blanks they leave at the end.
+pub(crate) fn drop_told(rows: &mut Vec<String>, details: &Value) {
+    let code = details.get("exitCode").and_then(Value::as_i64);
+    let told = code
+        .filter(|code| *code != 0)
+        .map(|code| format!("exit code: {code}"));
+    rows.retain(|row| {
+        !row.starts_with(yi_types::todo_row::OPEN) && Some(row.trim()) != told.as_deref()
+    });
+    while rows.last().is_some_and(|row| row.trim().is_empty()) {
+        rows.pop();
+    }
+}
+
+pub(crate) fn rows_total(rows: &[impl AsRef<str>]) -> usize {
+    rows.iter().fold(0usize, |total, row| {
+        total.saturating_add(hidden_count(row.as_ref()).unwrap_or(1))
+    })
 }
 
 pub(crate) fn thinking_of(content: &[Content]) -> String {
@@ -605,7 +640,7 @@ impl AnswerTrack {
 
 #[cfg(test)]
 mod card_tests {
-    use super::result_preview;
+    use super::card_rows;
     use serde_json::json;
 
     #[test]
@@ -623,7 +658,7 @@ mod card_tests {
                 "tail": 0,
             },
         });
-        let rows = result_preview("raw text the view would otherwise window", &details);
+        let rows = card_rows(&details).unwrap_or_default();
         assert_eq!(
             rows,
             vec![
@@ -638,6 +673,9 @@ mod card_tests {
     #[test]
     fn a_trailing_gap_is_counted_after_the_last_window() {
         let details = json!({"card": {"windows": [{"gap": 0, "lines": ["ok"]}], "tail": 17}});
-        assert_eq!(result_preview("", &details), vec!["ok", "… 17 more lines"]);
+        assert_eq!(
+            card_rows(&details).unwrap_or_default(),
+            vec!["ok", "… 17 more lines"]
+        );
     }
 }
