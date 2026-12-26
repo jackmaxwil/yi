@@ -15,7 +15,7 @@ use yd_core::row::Tone;
 use yd_core::tokens::Tokens;
 use yd_ui::code::edit::mark as mark_key;
 use yd_ui::code::hover::{Card, FADE, Link, Press, card, sheet};
-use yd_ui::kit::button::{Button, WORDS, button};
+use yd_ui::kit::button::{Button, WORDS, button, off};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{HIT, RADIUS_CHIP, SEMIBOLD, touch};
@@ -377,9 +377,13 @@ fn fill_bar(pane: &PaneCx<'_>, key: &str, what: Fill) -> El {
         Fill::Symbols => field.on_input_change(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
     };
     let rename = matches!(what, Fill::Rename(_)).then(|| {
-        button(tokens, Button::Primary, "Rename", Some("↵"))
-            .key(format!("{key}.help.rename"))
-            .on_press(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx))
+        let shown = button(tokens, Button::Primary, "Rename", Some("↵"));
+        let shown = shown.key(format!("{key}.help.rename"));
+        let named = pane.edits.and_then(|edits| edits.get(&filled(id)));
+        match named.is_some_and(|edit| !edit.text.trim().is_empty()) {
+            true => shown.on_press(move |win: &mut Win, tx: &mut Tx| fill(win, id, tx)),
+            false => off(shown, "Rename", "Type a new name first"),
+        }
     });
     let shut = button(tokens, Button::Ghost, "Close", None)
         .key(format!("{key}.help.close"))

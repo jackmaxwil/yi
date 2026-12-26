@@ -8,6 +8,9 @@ cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
 cut: desktop/crates/panes/src/files/pane/tests.rs | fn panes_on_the_agents_checkout_say_so_and_can_show_the_project_folder() | the foot it tested is gone; `a_files_menu_shows_the_project_folder_and_one_word_says_it_does` holds the row that took its place
 cut: desktop/crates/panes/src/compact.rs | /// The session's state in a word, for the right of the top row. Idle says nothing. | the word moved the name off the middle; `compact/top.rs` draws the row, and the dot carries the state
+cut: desktop/crates/panes/tests/support/rows.rs | pub const DEBUGGER: [&str; 8] = [ | the debugger on the host carries out the buttons this list excused, so it is gone from the rows gate
+cut: desktop/crates/app/src/shell/view/tests/rows.rs |     debugger: &[&walk::DEBUGGER], | that list is gone
+cut: desktop/crates/phone/src/root/tests/rows.rs |     debugger: &[ | that list is gone, and the phone's debugger runs on the host
 cut: none desktop/crates/ui/src/menu/context.rs
 cut: none desktop/crates/app/src/shell/view/scenes.rs
 cut: none crates/console/src/menu.rs

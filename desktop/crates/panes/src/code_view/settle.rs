@@ -3,14 +3,14 @@
 
 use std::hash::Hash;
 
-use rune::{Cursor, El, Key, KeyEvent, Tx, row, text};
+use rune::{El, Key, KeyEvent, Tx, row, text};
 use yd_core::ids::PaneId;
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::{Draft, DraftAct, SettleAct};
 use yd_core::tokens::Tokens;
 use yd_ui::code::doc::LineNo;
 use yd_ui::code::edit;
-use yd_ui::kit::button::{Button, WORDS, button};
+use yd_ui::kit::button::{Button, WORDS, button, off};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::colour;
 use yd_ui::theme::scale::touch;
@@ -173,14 +173,13 @@ pub(super) fn standing_part(
     (Some(screen.standing()), part)
 }
 
+const LEFT: &str = "Settle every clash first";
+
 fn save(tokens: &Tokens, key: &str, id: PaneId, ready: bool) -> El {
     let save = head::save(tokens, key, ready);
     match ready {
         true => head::saves(save, id),
-        false => save
-            .opacity(0.4)
-            .cursor(Cursor::Default)
-            .help("Settle every clash first"),
+        false => off(save, "Save", LEFT).help(LEFT),
     }
 }
 

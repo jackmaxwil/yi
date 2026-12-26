@@ -164,6 +164,13 @@ impl Desk {
         Some(live.find(|e| e.key.as_deref() == Some(key))?.rect)
     }
 
+    /// What the button at `key` says of why it cannot be pressed now.
+    pub fn off(&self, key: &str) -> Option<String> {
+        let mut all = self.rt.elements().into_iter().filter(|e| !e.exiting);
+        let button = all.find(|e| e.key.as_deref() == Some(key))?;
+        button.label.filter(|_| button.disabled)
+    }
+
     pub fn says(&self, words: &str) -> bool {
         let all = self.rt.elements();
         let mut live = all.iter().filter(|e| !e.exiting);
@@ -330,6 +337,7 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
     assert_eq!((desk.text(), &*desk.host.text), (&*theirs, &*theirs));
     desk.tap("code-0.undo")?;
     assert_eq!(desk.text(), theirs, "nothing of this app's is left");
+    assert!(desk.off("code-0.undo").is_some(), "and the button says so");
     let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
     let edit = edit.ok_or("no editor")?;
     edit.set_caret(0);
@@ -784,6 +792,9 @@ fn words_kept_from_another_app_show_at_once() -> Check {
     desk.yi_writes(&disk)?;
     assert_eq!(desk.text(), "from the phone\n");
     assert!(desk.rect("code-0.save").is_some(), "to be saved from here");
+    // Nothing of them was typed here, so an Undo that could be pressed would do nothing.
+    let off = "Undo: Nothing was typed since it opened";
+    assert_eq!(desk.off("code-0.undo").as_deref(), Some(off));
     let editor = desk.rt.state.hub.try_borrow()?;
     let editor = editor
         .panes

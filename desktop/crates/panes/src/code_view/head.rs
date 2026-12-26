@@ -15,7 +15,7 @@ use yd_core::reduce::state::Link;
 use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::X;
-use yd_ui::kit::button::{Button, WORDS, button, finger};
+use yd_ui::kit::button::{Button, WORDS, button, finger, off};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::kit::status::dot;
 use yd_ui::line_icon;
@@ -25,7 +25,7 @@ use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, PRESS, touch};
 use yd_ui::win::Win;
 
-use super::edit::{Editor, act, draft_of, undo, with};
+use super::edit::{Editor, act, draft_of, text_of, undo, with};
 use super::{find, help, past, settle};
 use crate::files::pane::menu::project;
 
@@ -265,11 +265,21 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
             (said, tokens.faint, presses)
         }
         None => {
+            // Words kept from before the app was closed have no steps to take back.
+            let steps = pane.edits.and_then(|edits| edits.get(&text_of(id)));
+            let steps = steps.is_some_and(|edit| edit.history_len().0 > 0);
             let undoes = dirty.filter(|_| !finger).map(|_| {
-                button(tokens, Button::Plain, "Undo", None)
+                let shown = button(tokens, Button::Plain, "Undo", None)
                     .key(format!("{key}.undo"))
                     .preserve_focus_on_press(true)
-                    .on_press(move |win: &mut Win, tx: &mut Tx| undo(win, id, false, tx))
+                    .on_press(move |win: &mut Win, tx: &mut Tx| undo(win, id, false, tx));
+                if steps {
+                    return shown;
+                }
+                // Still pressed, to no end: a press on a disabled button takes the keyboard away.
+                let shown = off(shown, "Undo", "Nothing was typed since it opened");
+                let shown = shown.disabled(false).aria_disabled(true);
+                shown.aria_disabled_pressable(true)
             });
             let saves = dirty.map(|draft| saves(save(tokens, key, draft.clash().is_none()), id));
             let said = dirty.and_then(|draft| wrong(draft, up));

@@ -9,12 +9,15 @@ use std::fmt::Write as _;
 use rune::{Cx, El, ElementInfo, Env, Runtime, Tx, col, el};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{HELP, items};
+use yd_core::command::by_kind::{HELP, items, whole};
+use yd_core::command::run::shown_path;
 use yd_core::command::table::{Run, Target};
 use yd_core::feed::SourceCmd;
-use yd_core::ids::{CommandId, FeedId};
+use yd_core::ids::{CommandId, FeedId, PaneId};
 use yd_core::kind::Kind;
 use yd_core::msg::Effect;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::threads::Workdir;
 use yd_panes::registry;
 use yd_ui::grid_view::view::alone;
 use yd_ui::menu::command_box::{self, Found, Ran};
@@ -186,8 +189,22 @@ static APP: Scene = Scene {
     setup: |_| {},
 };
 
-/// The first thing of each kind a scene shows. A session, a folder and a pane are drawn by no
-/// pane, so they are named from the scene's threads and grid.
+/// A file of a chat that works in a copy of its own, so there is another folder to show.
+static COPY: Scene = Scene {
+    name: "a copy",
+    stage: Stage::Pane(PaneKind::Code),
+    setup: |hub| {
+        let file = scenes().find(|scene| scene.name == "code/unsaved");
+        file.into_iter().for_each(|scene| (scene.setup)(hub));
+        for thread in hub.model.wire.threads.values_mut() {
+            let cwd = "/work/lanes/é".to_owned();
+            thread.workdir = Some(Workdir { cwd, lane: None });
+        }
+    },
+};
+
+/// The first thing of each kind a scene shows. A session, a folder, a pane and the open file
+/// are drawn by no pane, so they are named from the scene's threads, grid and tabs.
 fn things(runtime: &Runtime<Win>) -> Result<Vec<Thing>, Fault> {
     let hub = runtime.state.hub.try_borrow()?;
     let keys = live(runtime).into_iter().filter_map(|element| element.key);
@@ -197,7 +214,9 @@ fn things(runtime: &Runtime<Win>) -> Result<Vec<Thing>, Fault> {
     let session = session.and_then(|thread| thread.address().ok());
     let pane = hub.model.grid.panes.first();
     let pane = pane.and_then(|pane| Address::new(Kind::Pane, pane.id.0.to_string()).ok());
-    let named = [session, folder, pane].into_iter().flatten();
+    let file = shown_path(&hub.model, PaneId(0));
+    let file = file.and_then(|path| Address::new(Kind::File, path).ok());
+    let named = [session, folder, pane, file].into_iter().flatten();
     let named = named.map(|address| Thing::at(&hub.model, address));
     let mut seen = BTreeSet::new();
     let first = drawn.chain(named).filter(|thing| seen.insert(thing.kind()));
@@ -227,7 +246,7 @@ fn opened(runtime: &mut Runtime<Win>, thing: &Thing) -> Result<Vec<ElementInfo>,
 /// A kind whose own rows no scene can show fails.
 pub fn menus(root: &Root) -> Result<Vec<Pressed>, Fault> {
     let mut pressed: BTreeMap<(&str, String), Pressed> = BTreeMap::new();
-    for scene in scenes().chain([&APP]) {
+    for scene in scenes().chain([&APP, &COPY]) {
         let mut runtime = started(root, scene)?;
         let mut used = false;
         for thing in things(&runtime)? {
@@ -277,12 +296,17 @@ pub fn menus(root: &Root) -> Result<Vec<Pressed>, Fault> {
             pressed.insert((kind.slug(), String::new()), row);
         }
     }
-    for item in HELP {
+    let helps = HELP.iter().map(|item| (Kind::Lines, item));
+    let wholes = Kind::ALL.iter().flat_map(|kind| {
+        let groups = whole(*kind).into_iter().flatten().copied().flatten();
+        groups.map(|item| (*kind, item))
+    });
+    for (kind, item) in helps.chain(wholes) {
         let command = item.command.0.to_owned();
         pressed
-            .entry((Kind::Lines.slug(), command.clone()))
+            .entry((kind.slug(), command.clone()))
             .or_insert_with(|| Pressed {
-                place: format!("menu {}", Kind::Lines.slug()),
+                place: format!("menu {}", kind.slug()),
                 command,
                 refused: Some("no scene offers it".to_owned()),
                 ..Pressed::default()
@@ -407,6 +431,74 @@ pub fn buttons(root: &Root) -> Result<Vec<Pressed>, Fault> {
     Ok(pressed.into_values().chain(dead_ones).collect())
 }
 
+/// Every button drawn over a file, its timeline and clashes too, each pressed on a window of its
+/// own. A button of one place is known by its key less what it numbers.
+pub fn controls(root: &Root) -> Result<Vec<Pressed>, Fault> {
+    let mut pressed: BTreeMap<(&str, String), Pressed> = BTreeMap::new();
+    let files = |scene: &&Scene| matches!(scene.stage, Stage::Pane(PaneKind::Code));
+    for scene in scenes().filter(files) {
+        let drawn = live(&started(root, scene)?);
+        // The one picked of a list has nothing more to do, and a scene's pane is in no grid.
+        let ours = |e: &&ElementInfo| e.role == "button" && !e.item_selected;
+        for button in drawn.iter().filter(ours) {
+            let key = button.key.as_deref().unwrap_or_default();
+            if key.is_empty() || key.contains(".pane-") {
+                continue;
+            }
+            let named: String = key.chars().filter(|c| !c.is_ascii_digit()).collect();
+            let at = (scene.name, named);
+            if pressed.contains_key(&at) {
+                continue;
+            }
+            let why = button.label.clone().unwrap_or_default();
+            let mut row = Pressed {
+                place: scene.name.to_owned(),
+                command: key.split_once('.').map_or(key, |(_, part)| part).to_owned(),
+                label: inside(&drawn, button).join(" "),
+                off: button.disabled.then_some(why),
+                ..Pressed::default()
+            };
+            if row.off.is_none() {
+                row.refused = idle(&mut started(root, scene)?, key)?.map(str::to_owned);
+            }
+            // What it does is seen only in the app's grid or with a server: a test presses it there.
+            if ALONE.contains(&row.command.as_str()) {
+                row.off = row.refused.take();
+            }
+            pressed.insert(at, row);
+        }
+    }
+    Ok(pressed.into_values().collect())
+}
+
+/// Frames enough for a tooltip to be up.
+const REST: usize = 45;
+
+/// [`still`], where a press may also change what is kept and wait for a host to answer. The
+/// pointer is over the button first: its tooltip is no answer to a press.
+fn idle(runtime: &mut Runtime<Win>, key: &str) -> Result<Option<&'static str>, Fault> {
+    let kept = |runtime: &Runtime<Win>| -> Result<_, Fault> {
+        let hub = runtime.state.hub.try_borrow()?;
+        let (model, wire) = (&hub.model, &hub.model.wire);
+        let of_file = (wire.drafts.clone(), wire.pasts.clone(), wire.langs.clone());
+        Ok((
+            of_file,
+            model.tables.clone(),
+            model.attached.clone(),
+            model.grid.clone(),
+        ))
+    };
+    if let Some([x, y, w, h]) = keyed(&live(runtime), key).map(|e| e.rect) {
+        runtime.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..REST {
+            runtime.frame(1.0 / 30.0);
+        }
+    }
+    let before = kept(runtime)?;
+    let still = still(runtime, key);
+    Ok(still.filter(|_| kept(runtime).is_ok_and(|now| now == before)))
+}
+
 /// The switches drawn, each known by the knob in it.
 fn switches(all: &[ElementInfo]) -> Vec<String> {
     let keys = all.iter().filter_map(|element| element.key.as_deref());
@@ -496,9 +588,33 @@ pub fn promises(root: &Root) -> Result<Vec<String>, Fault> {
     Ok(found)
 }
 
+/// The buttons over a file that do nothing in a scene alone, each with its test in [`LIVE`].
+const ALONE: [&str; 3] = ["tree", "state.code.pick-file", "fix-bar.apply"];
+
 /// The rows no scene can run, each with the test that runs it: one needs a second window, a file
 /// on disk or a session under way. A row that is off in every scene and not named here fails.
-const LIVE: [(&str, &str); 31] = [
+const LIVE: [(&str, &str); 37] = [
+    (
+        "tree",
+        "the_tree_opens_on_the_file_and_back_returns_to_its_place_and_words",
+    ),
+    (
+        "state.code.pick-file",
+        "an_empty_code_panel_picks_a_file_from_files",
+    ),
+    (
+        "fix-bar.apply",
+        "a_rest_on_a_name_shows_its_card_and_fix_changes_the_words",
+    ),
+    ("undo", "undo_takes_back_only_what_was_typed_here"),
+    (
+        "help.rename",
+        "a_rename_starts_from_the_name_and_is_one_step_to_undo",
+    ),
+    (
+        "save",
+        "a_press_begins_typing_there_and_save_writes_the_file",
+    ),
     ("window.cycle", "windows::hub::tests::apart"),
     ("design.hand", "design::pane::tests"),
     (

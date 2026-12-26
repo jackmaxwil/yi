@@ -131,6 +131,9 @@ pub(in crate::code_view) fn view(pane: &PaneCx<'_>, key: &str, wide: Option<f32>
     let body = body
         .focusable(true)
         .on_press(move |_: &mut Win, tx: &mut Tx| focus(id, tx))
+        // Said after the press, which alone would make a screen reader call all of it a button.
+        .role("group")
+        .label("Clashes")
         .on_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| keys(win, id, event, tx));
     let scrolls = col()
         .key(format!("{key}.settle.rows"))

@@ -55,6 +55,8 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
         Ok(why(&*win.hub.try_borrow()?, win.window, SAVE))
     };
     assert_eq!(off(&desk)?, Some("Settle every clash first"));
+    let shown = desk.off("code-0.save");
+    assert_eq!(shown.as_deref(), Some("Save: Settle every clash first"));
     desk.rt.update(|win, tx| {
         _ = carry(win, tx, SAVE, &Target::App);
     });
