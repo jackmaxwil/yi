@@ -154,7 +154,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
 /// The mockup's chat over the reply a real server gave for a Kimi login.
 pub(crate) fn scene(hub: &mut yd_ui::win::Hub) {
     const REPLIES: &str =
-        include_str!("../../../../../../crates/types/tests/fixtures/acp/methods/quota-v1.jsonl");
+        include_str!("../../../../../../crates/types/tests/fixtures/acp/apps/quota-v1.jsonl");
     crate::chat::pane::scenes::mockup(hub);
     let wire = &mut hub.model.wire;
     let reply = Frame::decode(REPLIES.lines().last().unwrap_or_default().as_bytes());

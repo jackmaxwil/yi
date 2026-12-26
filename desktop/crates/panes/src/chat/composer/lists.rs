@@ -264,7 +264,7 @@ pub(super) fn menu(
 /// The mockup's chat with a `$` typed, over the skills a real server listed.
 pub(crate) fn scene(hub: &mut Hub) {
     const REPLIES: &str =
-        include_str!("../../../../../../crates/types/tests/fixtures/acp/methods/skills-v1.jsonl");
+        include_str!("../../../../../../crates/types/tests/fixtures/acp/apps/skills-v1.jsonl");
     crate::chat::pane::scenes::drafted(hub, "Ship it with $");
     let reply = Frame::decode(REPLIES.lines().nth(1).unwrap_or_default().as_bytes());
     let wire = &mut hub.model.wire;

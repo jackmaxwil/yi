@@ -357,7 +357,7 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
 
 /// What a real server said of a Kimi login, and of a provider with none: request, then reply.
 const QUOTA: &str =
-    include_str!("../../../../../crates/types/tests/fixtures/acp/methods/quota-v1.jsonl");
+    include_str!("../../../../../crates/types/tests/fixtures/acp/apps/quota-v1.jsonl");
 
 /// `/quota` opens what each subscription has left as a card: a share, a reset, every login on one
 /// press; a provider that cannot be read says why, and an older server is asked for its text.
@@ -417,7 +417,7 @@ pub fn usage_limits_open_as_a_card(app: &App, least: f32) -> Check {
 
 /// What a real server listed for a project with a skill of its own: request, then reply.
 const SKILLS: &str =
-    include_str!("../../../../../crates/types/tests/fixtures/acp/methods/skills-v1.jsonl");
+    include_str!("../../../../../crates/types/tests/fixtures/acp/apps/skills-v1.jsonl");
 
 /// `$` lists the skills of the chat's folder as the terminal's box does: more letters narrow the
 /// list, a press or Return writes the name, and it goes to Yi in the message.

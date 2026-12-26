@@ -38,9 +38,9 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("why-v1.jsonl", through::<AcpWhyResult>),
         ("rewrite-v1.jsonl", through::<AcpRewriteResult>),
         ("session-list-v1.jsonl", through::<AcpSessionList>),
-        ("secret-v1.jsonl", through::<AcpSecretResult>),
-        ("quota-v1.jsonl", through::<AcpQuotaResult>),
-        ("skills-v1.jsonl", through::<AcpSkillsResult>),
+        ("../apps/secret-v1.jsonl", through::<AcpSecretResult>),
+        ("../apps/quota-v1.jsonl", through::<AcpQuotaResult>),
+        ("../apps/skills-v1.jsonl", through::<AcpSkillsResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
     assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 25);
