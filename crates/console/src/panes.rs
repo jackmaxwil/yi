@@ -419,7 +419,7 @@ pub fn review_parts(
                     .map(|row| Line::styled(row.clone(), theme.muted_style())),
             );
         }
-        let (drawn, at) = comment::draw(comments, (path, patch), width, theme, &mut body);
+        let (drawn, at) = comment::draw(comments, (&patches, path, patch), width, theme, &mut body);
         lines.extend(drawn.into_iter().map(|(row, line)| (row, index, line)));
         cursor = cursor.or(at);
         body.push(Line::default());

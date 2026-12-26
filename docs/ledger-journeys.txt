@@ -343,6 +343,7 @@ console review comments | `drive::gaps::a_comment_keeps_the_line_it_was_opened_o
 console review comments | `drive::gaps::a_comment_whose_line_an_edit_took_is_still_typed_seen_and_sent_whole`
 console review comments | `drive::gaps::an_open_comments_words_stay_until_its_own_keys_end_it`
 console review comments | `drive::gaps::a_comment_typed_between_takes_the_first_press_of_land_back`
+console review comments | `drive::gaps::a_comment_stays_in_its_file_when_another_ends_in_its_name`
 console review comments | `drive::gaps::two_chats_hold_their_own_comments_across_a_switch`
 console new chat elsewhere | `console_drive::a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists`
 console new chat elsewhere | `drive::gaps::a_chat_starts_in_a_folder_picked_in_the_palette`

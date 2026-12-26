@@ -261,6 +261,67 @@ fn a_comment_whose_line_an_edit_took_is_still_typed_seen_and_sent_whole() -> Tes
     Ok(())
 }
 
+/// A branch that moves `"version"` in the package at the root and in one beside it, or in that only.
+fn bumped(frame: &Value, root: bool) -> Vec<Value> {
+    let bump = |path: &str, at: u32| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{at} +{at} @@\n\
+             -  \"version\": \"1.0.0\",\n+  \"version\": \"1.1.0\",\n"
+        )
+    };
+    let mut files = vec![json!(["app/package.json", 1, 1])];
+    let mut patch = bump("app/package.json", 9);
+    if root {
+        files.push(json!(["package.json", 1, 1]));
+        patch.push_str(&bump("package.json", 5));
+    }
+    let branch = json!({"base": "main", "files": files, "patch": patch, "untracked": 0});
+    vec![ok(frame, branch)]
+}
+
+/// Dies with a comment sent with the number the same words have in another file whose path ends in
+/// the same name, or drawn in both files, or in that one once its own has left the branch.
+#[test]
+fn a_comment_stays_in_its_file_when_another_ends_in_its_name() -> TestResult {
+    let alone = |frame: &Value| bumped(frame, false);
+    let dir = wide(
+        "review-comment-twins",
+        reviewed(vec![
+            Step::Expect("_yi/branch_diff", |frame| bumped(frame, true)),
+            Step::Expect("_yi/branch_diff", alone),
+            Step::Expect("_yi/branch_diff", alone),
+            Step::Expect("_yi/branch_diff", alone),
+            Step::Expect("session/prompt", prompt_stream),
+        ]),
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 Review · branch · 2 files\n\
+         key alt-right\n\
+         key down\n\
+         key enter\n\
+         wait-frame 3000 ▸ +    │\n\
+         key enter\n\
+         type why\n\
+         key enter\n\
+         wait-frame 3000 [package.json:5 #1]\n\
+         snap both\n\
+         key s\n\
+         key s\n\
+         key s\n\
+         wait-frame 3000 You · package.json:5, not here now · why\n\
+         key alt-left\n\
+         key enter\n\
+         wait-frame 5000 package.json#L5\n\
+         snap sent\n\
+         quit\n",
+    )?;
+    let both = snapped(&dir, "both")?;
+    assert_eq!(both.matches("You · why").count(), 1, "{both}");
+    let sent = snapped(&dir, "sent")?;
+    assert!(!sent.contains("app/package.json#L"), "{sent}");
+    Ok(())
+}
+
 /// Dies with typed words dropped by a press on another line or moved by the palette, and with a
 /// comment past the cap taken and cut: at the cap it goes in, one byte over it stays in its box.
 #[test]
@@ -311,6 +372,12 @@ fn a_comment_typed_between_takes_the_first_press_of_land_back() -> TestResult {
              wait-frame 3000 l again to /land s-alpha\n\
              key enter\n\
              wait-frame 3000 !l again to /land\n\
+             key l\n\
+             wait-frame 3000 l again to /land s-alpha\n\
+             key alt-left\n\
+             wait-frame 3000 !l again to /land\n\
+             key alt-right\n\
+             key enter\n\
              key enter\n\
              type late\n\
              key enter\n\

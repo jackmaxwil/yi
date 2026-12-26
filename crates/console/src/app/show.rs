@@ -101,7 +101,7 @@ impl App {
         }
         let press = matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release);
         if press {
-            self.news.back();
+            self.news.away = false;
         }
         // Invariant: only a second `l` lands, so whatever else is pressed or pasted, anywhere, takes
         // the first one back.
@@ -111,7 +111,10 @@ impl App {
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
         if (press && !again) || click || matches!(event, Event::Paste(_)) {
             for diff in self.state.diffs.values_mut() {
-                diff.land_armed = None;
+                if diff.land_armed.take().is_some() {
+                    diff.rev = diff.rev.saturating_add(1);
+                    self.dirty = true;
+                }
             }
         }
     }

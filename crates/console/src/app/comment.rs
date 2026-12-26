@@ -145,7 +145,7 @@ pub(crate) fn strays(
     body: &mut Vec<Line<'static>>,
 ) -> Option<usize> {
     let rows = comments.map(|comments| comments.rows(theme));
-    let shown = |spot: &Spot| files.iter().any(|(path, _)| same_file(path, &spot.path));
+    let shown = |spot: &Spot| home(files, &spot.path).is_some();
     let mut last = None;
     for (spot, _, row) in rows.into_iter().flatten().filter(|(spot, ..)| !shown(spot)) {
         last = Some((body.len(), spot));
@@ -156,26 +156,33 @@ pub(crate) fn strays(
     (comments?.at.as_ref() == Some(spot)).then_some(row)
 }
 
+/// The one file of `files` a comment is on: a name that fits two is the nearest in length.
+fn home<'a>(files: &'a [(String, String)], on: &str) -> Option<&'a (String, String)> {
+    let rooted = |path: &str| std::path::Path::new(path).is_absolute();
+    let same = files
+        .iter()
+        .filter(|(path, _)| path == on || (rooted(path) != rooted(on) && same_file(path, on)));
+    same.min_by_key(|(path, _)| path.len().abs_diff(on.len()))
+}
+
 /// Draws one file's patch into `body`, its comments under their lines and those whose line is gone
 /// above them all; hands back the row each line starts at with its number, and the cursor's row.
 pub(crate) fn draw(
     comments: Option<&Comments>,
-    (path, patch): (&str, &str),
+    (files, path, patch): (&[(String, String)], &str, &str),
     width: usize,
     theme: &Theme,
     body: &mut Vec<Line<'static>>,
 ) -> (Vec<(usize, u64)>, Option<usize>) {
     let (mut lines, mut cursor) = (Vec::new(), None);
+    let here = |on: &str| home(files, on).is_some_and(|(at, _)| at == path);
     let rows = comments.map(|comments| comments.rows(theme));
     let rows: Vec<_> = (rows.into_iter().flatten())
-        .filter(|(spot, ..)| same_file(&spot.path, path))
+        .filter(|(spot, ..)| here(&spot.path))
         .map(|(spot, text, row)| (now_at(patch, spot.line, text), spot, row))
         .collect();
     let at = comments.and_then(|comments| {
-        let at = comments
-            .at
-            .as_ref()
-            .filter(|at| same_file(&at.path, path))?;
+        let at = comments.at.as_ref().filter(|at| here(&at.path))?;
         match comments.draft {
             Some(_) => Some(rows.last()?.0),
             None => Some(Some(at.line)),
@@ -402,7 +409,7 @@ impl App {
         };
         let text = diff.comments.about.clone();
         let files = crate::render::review_files(diff, scope);
-        let patch = files.iter().find(|(path, _)| same_file(path, &spot.path));
+        let patch = home(&files, &spot.path);
         if let Some(line) = patch.and_then(|(_, patch)| now_at(patch, spot.line, &text)) {
             spot.line = line;
             diff.comments.at = Some(spot.clone());
@@ -500,6 +507,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dies with a comment on a name two files end in put on the other: git names a file from the
+    /// root, an edit from the disk.
+    #[test]
+    fn a_comment_is_on_one_file_however_the_others_end() {
+        let files = |paths: &[&str]| -> Vec<(String, String)> {
+            let whole = |path: &&str| ((*path).to_owned(), String::new());
+            paths.iter().map(whole).collect()
+        };
+        let (from_git, on_disk) = (["app/ü.json", "ü.json"], ["/r/app/ü.json", "/r/ü.json"]);
+        for (listed, on, want) in [
+            (from_git, "ü.json", Some("ü.json")),
+            (from_git, "/r/ü.json", Some("ü.json")),
+            (from_git, "/r/app/ü.json", Some("app/ü.json")),
+            (on_disk, "ü.json", Some("/r/ü.json")),
+            (on_disk, "app/ü.json", Some("/r/app/ü.json")),
+            (["app/ü.json", "b.rs"], "ü.json", None),
+        ] {
+            let listed = files(&listed);
+            let found = home(&listed, on).map(|(path, _)| path.as_str());
+            assert_eq!(found, want, "{on} in {listed:?}");
+        }
+    }
 
     /// Dies with a comment drawn under another line that happens to read the same, further off than
     /// an edit moves one, or under the first such line and not the nearest.

@@ -1498,7 +1498,8 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
   and while its window is not in front it also says an approval in the focused chat, a question (the
   chat's own or a child's), a failed turn and a finished one, each with its first line of
-  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second, and a key
+  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second: approvals,
+  then questions, failures and finishes, and a question answered before its turn is not said. A key
   or the window's return drops those still to come. A finish is said for the turns the chime plays
   for, once the work rests, and `console.sound: false` silences both. None of these is written into
   a chat, and a terminal that reports no focus gets only the first. A turn this console

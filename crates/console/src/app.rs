@@ -762,8 +762,8 @@ impl App {
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
         match event {
-            CtEvent::FocusGained => self.news.back(),
-            CtEvent::FocusLost => self.news.left(),
+            CtEvent::FocusGained => self.news.away = false,
+            CtEvent::FocusLost => self.news.away = true,
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
                 yi_types::trace::key();
