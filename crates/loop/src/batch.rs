@@ -71,7 +71,7 @@ async fn execute_one(
     let resolved = crate::repair::repair_tool_name(&call.name, &borrowed)
         .map(str::to_owned)
         .unwrap_or_else(|| call.name.clone());
-    let Some(tool) = tools.iter().find(|tool| tool.name() == resolved.as_str()) else {
+    let Some(tool) = named(tools, &resolved) else {
         let text = format!("Tool {} not found", call.name);
         return Finalized {
             call,
@@ -184,10 +184,12 @@ async fn join_all<F: std::future::Future<Output = Finalized>>(
 /// One message is admitted whole: a call that cannot run stops its siblings before any of them has
 /// a side effect, so a refused batch costs one round trip instead of a refusal per call.
 fn refusal(tools: &[Arc<dyn AgentTool>], call: &ExtractedCall) -> Option<String> {
-    let tool = tools
-        .iter()
-        .find(|tool| tool.name() == call.name.as_str())?;
+    let tool = named(tools, &call.name)?;
     tool.validate(&call.arguments).err()
+}
+
+fn named<'a>(tools: &'a [Arc<dyn AgentTool>], name: &str) -> Option<&'a Arc<dyn AgentTool>> {
+    tools.iter().find(|tool| tool.name() == name)
 }
 
 fn fail_one(
@@ -223,16 +225,14 @@ pub(crate) async fn execute_tool_calls(
     signal: &InterruptSignal,
     emit: &mut (dyn FnMut(AgentEvent) + Send),
 ) -> (Vec<Finalized>, bool) {
-    let tool_of = |call: &ExtractedCall| {
-        (context.tools.iter()).find(|tool| tool.name() == call.name.as_str())
-    };
     let parallel_ok = |call: &ExtractedCall| {
         mode == ExecutionMode::Parallel
-            && tool_of(call)
+            && named(&context.tools, &call.name)
                 .is_some_and(|tool| tool.execution_mode(&call.arguments) == ExecutionMode::Parallel)
     };
     let looks = |call: &ExtractedCall| {
-        tool_of(call).is_some_and(|tool| tool.runs_after_failure(&call.arguments))
+        named(&context.tools, &call.name)
+            .is_some_and(|tool| tool.runs_after_failure(&call.arguments))
     };
     if !signal.is_fired() && calls.len() > MESSAGE_CALLS {
         let sent = calls.len();
