@@ -2,5 +2,6 @@
 
 pub mod files;
 pub mod look;
+pub mod prose;
 pub mod scale;
 pub mod wash;

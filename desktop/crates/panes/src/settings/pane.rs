@@ -18,7 +18,7 @@ use std::io::Write as _;
 use rune::{Cx, El, Icon, Tx, col, el, row};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::by_kind::{self, PANE_ALWAYS, PANE_NEVER, SETTING_COPY, SETTING_RESET};
+use yd_core::command::by_kind::{self, PANE_ALWAYS, SETTING_COPY, SETTING_RESET};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{CommandId, PaneId, SettingKey, WindowId};
@@ -85,10 +85,10 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     true
 }
 
-/// "Always open here" and "Never open by itself" on a pane or its tab: the word is written to
-/// the settings file, or taken back when it was the one in force. True for either command.
+/// "Always open here" on a pane or its tab: the word is written to the settings file, or taken
+/// back when it was the one in force. True for that command.
 pub fn pane_word(win: &mut Win, _: &mut Tx, command: CommandId, target: &Target) -> bool {
-    if ![PANE_ALWAYS, PANE_NEVER].contains(&command) {
+    if command != PANE_ALWAYS {
         return false;
     }
     let (Target::Thing(address), Ok(mut hub)) = (target, win.hub.try_borrow_mut()) else {
@@ -147,7 +147,10 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         count,
         meta: String::new(),
         // The cross on All and Changed goes back to the group's tab, which has none.
-        fixed: matches!(which, Which::Group | Which::Plugins | Which::Mcp),
+        fixed: matches!(
+            which,
+            Which::Group | Which::Plugins | Which::Mcp | Which::Providers
+        ),
         preview: false,
         dot: false,
     };
@@ -160,6 +163,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
             tab(Which::All, &FILE, "All".to_owned(), count(rows.len())),
             tab(Which::Plugins, &FILE, "Plugins".to_owned(), None),
             tab(Which::Mcp, &FILE, "MCP".to_owned(), None),
+            tab(Which::Providers, &FILE, "Providers".to_owned(), None),
             tab(
                 Which::Changed,
                 &CHECK,
@@ -244,7 +248,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let link = down(pane);
-    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp);
+    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
     let add = fields::drawn(pane, Part::Add, "");
     let confirm = state.confirm.as_deref();
     let body = manage::view(&manage::Drawn {

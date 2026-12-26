@@ -145,10 +145,13 @@ fn the_panel_closes_on_escape_a_press_outside_and_a_layout_chosen() -> Check {
     let changes = yd_panes::registry::scenes().find(|scene| scene.name == "changes/mockup");
     (changes.ok_or("no changes scene")?.setup)(&mut *runtime.state.hub.try_borrow_mut()?);
     rest(&mut runtime);
+    assert_eq!(kinds(&runtime)?, [PaneKind::Chat], "changes open nothing");
+    runtime.update(|win, tx| view::run(win, tx, CommandId("pane.show-changes"), Target::App));
+    rest(&mut runtime);
     assert_eq!(
         kinds(&runtime)?,
         [PaneKind::Changes, PaneKind::Chat],
-        "Changes takes its place once there are changes"
+        "opened, it takes the place the layout has for it"
     );
     let hub = runtime.state.hub.try_borrow()?;
     let size = Size {
@@ -435,51 +438,37 @@ fn panes_of_one_place_open_as_tabs_and_a_press_on_a_tab_brings_it_in_front() -> 
     Ok(())
 }
 
-/// The session gets changes while a code pane is in front: Changes joins that slot as a tab
-/// with a dot, nothing drawn moves, and the dot goes once the tab has been in front.
+/// The folder gets changes while a code pane is open: nothing opens, moves or joins its tabs.
 #[test]
-fn a_kind_with_something_new_opens_as_a_tab_with_a_dot_and_moves_nothing() -> Check {
+fn a_kind_with_something_new_opens_nothing_and_moves_nothing() -> Check {
     use yd_ui::grid_view::view::{Act, act, show_pane};
     let mut runtime = settled("shell/mockup")?;
-    say(&mut runtime, "agents never");
     runtime.update(|win, tx| {
         act(win, tx, Act::Show(yd_core::grid::saved::BLANK.slug));
         show_pane(win, tx, PaneKind::Code);
     });
     rest(&mut runtime);
-    let frames = |runtime: &Runtime<Win>| -> Vec<(String, [f32; 4])> {
+    let bars = |runtime: &Runtime<Win>| -> Vec<(String, [f32; 4])> {
         let shown = runtime.elements();
         let live = shown.into_iter().filter(|e| !e.exiting);
-        let frame = |e: ElementInfo| Some((e.key.filter(|k| k.ends_with(".pane-frame"))?, e.rect));
-        live.filter_map(frame).collect()
+        let part = |key: &String| key.ends_with(".pane-frame") || key.ends_with(".pane-tab");
+        let bar = |e: ElementInfo| Some((e.key.filter(part)?, e.rect));
+        live.filter_map(bar).collect()
     };
-    let before = frames(&runtime);
+    let before = bars(&runtime);
     assert_eq!(kinds(&runtime)?, [PaneKind::Chat, PaneKind::Code]);
     let changes = yd_panes::registry::scenes().find(|scene| scene.name == "changes/mockup");
     (changes.ok_or("no changes scene")?.setup)(&mut *runtime.state.hub.try_borrow_mut()?);
     rest(&mut runtime);
-    assert_eq!(frames(&runtime), before, "nothing drawn moved");
-    let keyed = |runtime: &Runtime<Win>, end: &str| -> Vec<String> {
-        let keys = runtime.elements().into_iter().filter_map(|e| e.key);
-        keys.filter(|key| key.starts_with("code-") && key.ends_with(end))
-            .collect()
+    assert_eq!(kinds(&runtime)?, [PaneKind::Chat, PaneKind::Code]);
+    let keys = |bars: Vec<(String, [f32; 4])>| bars.into_iter().map(|(key, _)| key);
+    let (was, now) = (before.clone(), bars(&runtime));
+    assert!(keys(was).eq(keys(now.clone())), "no tab came");
+    let frames = |bars: Vec<(String, [f32; 4])>| {
+        let frame = |(key, _): &(String, [f32; 4])| key.ends_with(".pane-frame");
+        bars.into_iter().filter(frame).collect::<Vec<_>>()
     };
-    let [dot] = &keyed(&runtime, ".pane-tab-dot")[..] else {
-        return Err("the new tab carries no dot".into());
-    };
-    let tab = dot.replace(".pane-tab-dot", ".pane-tab");
-    tap(&mut runtime, &tab)?;
-    assert!(kinds(&runtime)?.contains(&PaneKind::Changes), "pressed");
-    let back = runtime.elements().into_iter().filter_map(|e| e.key);
-    let mut back = back.filter(|key| key.starts_with("changes-") && key.contains(".tab-pane-"));
-    let back = back.find(|key| key.ends_with(".pane-tab"));
-    tap(&mut runtime, &back.ok_or("no way back to the code pane")?)?;
-    assert_eq!(keyed(&runtime, ".pane-tab-dot"), [] as [String; 0], "seen");
-    assert_eq!(
-        keyed(&runtime, ".pane-tab").len(),
-        2,
-        "and it is still a tab"
-    );
+    assert_eq!(frames(now), frames(before), "nothing drawn moved");
     Ok(())
 }
 

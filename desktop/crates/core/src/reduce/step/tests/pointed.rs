@@ -274,6 +274,11 @@ fn a_filled_window_and_a_pane_out_in_its_own_are_told_as_they_are() -> Check {
         thread,
     };
     step(&mut model, Msg::Grid(have));
+    let files = GridMsg::Open {
+        window: MAIN,
+        kind: PaneKind::Files,
+    };
+    step(&mut model, Msg::Grid(files));
     let other = |pane: &&crate::grid::windows::Pane| pane.kind != PaneKind::Code;
     let mut others = model.grid.panes.iter().filter(other).map(|pane| pane.id);
     let chat = others.find(|pane| drawn(&model, *pane));

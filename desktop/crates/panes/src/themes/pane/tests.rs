@@ -10,6 +10,7 @@ use yd_ui::theme::files::{self, Library};
 use yd_ui::theme::scale::{ON_PRIMARY, inks};
 use yd_ui::win::{Hub, Win};
 
+use crate::test_support::settle;
 use crate::themes::editor::names;
 
 fn window(setup: fn(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
@@ -56,19 +57,13 @@ fn texts(rt: &Runtime<Win>) -> Vec<String> {
         .collect()
 }
 
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
-}
-
 fn press(rt: &mut Runtime<Win>, key: &str) -> Result<(), Box<dyn Error>> {
     let [x, y, w, h] = find(rt, key)?.rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    settle(rt);
+    settle(rt, 60, 1.0 / 60.0);
     Ok(())
 }
 
@@ -85,7 +80,7 @@ fn type_in(rt: &mut Runtime<Win>, words: &str) {
         key: Key::Enter,
         mods: Mods::default(),
     });
-    settle(rt);
+    settle(rt, 60, 1.0 / 60.0);
 }
 
 fn yi(hub: &mut Hub) {

@@ -56,8 +56,8 @@ pub const OPENS_ROW: Setting = Setting {
     group: Cow::Borrowed("Layout"),
     name: Cow::Borrowed("Panes that open by themselves"),
     description: Cow::Borrowed(
-        "One line a pane: its name, a space, then never, or the place it is always open in \
-         (work, side, shelf, chat).",
+        "One line a pane: its name, a space, then the place it is always open in (work, side, \
+         shelf, chat). No other pane opens by itself.",
     ),
     control: Control::Text,
     store: Store::App,

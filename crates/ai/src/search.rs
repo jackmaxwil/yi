@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 use yi_types::message::Usage;
 use yi_types::model::Model;
 
+pub use crate::exa::ExaSearch;
+
 use crate::auth::Secret;
 use crate::request::{PostJsonError, ProxyConfig};
 
@@ -106,6 +108,7 @@ impl Default for SearchEngine {
 pub enum SearchMode {
     Instant,
     Fast,
+    Lite,
     #[default]
     Auto,
     DeepLite,
@@ -114,9 +117,10 @@ pub enum SearchMode {
 }
 
 impl SearchMode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Instant,
         Self::Fast,
+        Self::Lite,
         Self::Auto,
         Self::DeepLite,
         Self::Deep,
@@ -127,10 +131,20 @@ impl SearchMode {
         match self {
             Self::Instant => "instant",
             Self::Fast => "fast",
+            Self::Lite => "lite",
             Self::Auto => "auto",
             Self::DeepLite => "deep-lite",
             Self::Deep => "deep",
             Self::DeepReasoning => "deep-reasoning",
+        }
+    }
+
+    pub fn exa_type(self) -> &'static str {
+        match self {
+            Self::Instant | Self::Fast | Self::Lite => "lite",
+            Self::Auto => "auto",
+            Self::DeepLite => "deep-lite",
+            Self::Deep | Self::DeepReasoning => "deep",
         }
     }
 }
@@ -144,7 +158,7 @@ impl std::str::FromStr for SearchMode {
             .find(|mode| mode.as_str() == value)
             .ok_or_else(|| {
                 SearchError::InvalidInput(format!(
-                    "mode must be instant, fast, auto, deep-lite, deep or deep-reasoning; got {value}"
+                    "mode must be lite, auto, deep-lite, deep, or a legacy instant, fast or deep-reasoning; got {value}"
                 ))
             })
     }
@@ -193,6 +207,12 @@ pub struct SearchRequest {
     pub count: ResultCount,
     pub domains: Vec<SearchDomain>,
     pub mode: SearchMode,
+    pub exclude_domains: Vec<SearchDomain>,
+    pub published_after: Option<String>,
+    pub published_before: Option<String>,
+    pub objective: Option<String>,
+    pub max_age_hours: Option<i32>,
+    pub user_identifier: Option<String>,
 }
 
 impl SearchRequest {
@@ -207,6 +227,12 @@ impl SearchRequest {
             count,
             domains,
             mode,
+            exclude_domains: Vec::new(),
+            published_after: None,
+            published_before: None,
+            objective: None,
+            max_age_hours: None,
+            user_identifier: None,
         }
     }
 }
@@ -216,6 +242,7 @@ pub struct SearchCitation {
     pub title: String,
     pub url: SearchUrl,
     pub excerpt: String,
+    pub published: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +291,8 @@ pub struct SearchResponse {
     pub searches: SearchCount,
     pub upstream: Option<String>,
     pub usage: Usage,
+    pub notices: Vec<String>,
+    pub request_id: Option<String>,
 }
 
 fn http_advice(status: u16) -> String {
@@ -308,9 +337,13 @@ pub trait SearchProvider: Send + Sync {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError>;
 }
 
+pub(crate) fn redact(credential: &Secret, text: String) -> String {
+    text.replace(credential.expose(), "***")
+}
+
 pub struct SideSearch {
     model: Model,
-    credential: Secret,
+    credential: Option<Secret>,
     engine: SearchEngine,
     proxy: Option<ProxyConfig>,
     routing: Option<Value>,
@@ -325,7 +358,6 @@ impl SideSearch {
         proxy: Option<ProxyConfig>,
         routing: Option<Value>,
     ) -> Result<Self, SearchError> {
-        let credential = credential.ok_or(SearchError::MissingCredential)?;
         let dialect = Dialect::of(&model.provider)
             .ok_or_else(|| SearchError::UnsupportedProvider(model.provider.clone()))?;
         Ok(Self {
@@ -338,8 +370,13 @@ impl SideSearch {
         })
     }
 
-    fn redact(&self, text: String) -> String {
-        text.replace(self.credential.expose(), "***")
+    fn key(&self) -> Result<Secret, SearchError> {
+        if let Some(seed) = &self.credential {
+            return Ok(Secret::new(seed.expose().to_owned()));
+        }
+        crate::auth::resolve_with_proxy(self.model.provider.as_str(), self.proxy.as_ref())
+            .map(|resolved| resolved.secret)
+            .ok_or(SearchError::MissingCredential)
     }
 
     fn route(&self) -> SearchRoute {
@@ -394,6 +431,8 @@ impl SideSearch {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             usage: parsed_usage,
+            notices: Vec::new(),
+            request_id: None,
         })
     }
 
@@ -582,8 +621,8 @@ impl SideSearch {
         ))
     }
 
-    fn wire(&self, request: &SearchRequest) -> WireRequest {
-        let bearer = || format!("Bearer {}", self.credential.expose());
+    fn wire(&self, request: &SearchRequest, credential: &Secret) -> WireRequest {
+        let bearer = || format!("Bearer {}", credential.expose());
         let url = |suffix: &str| format!("{}{suffix}", self.model.base_url.trim_end_matches('/'));
         match self.dialect {
             Dialect::OpenRouter => {
@@ -639,7 +678,7 @@ impl SideSearch {
                     body,
                     url: url("/v1/messages"),
                     headers: vec![
-                        ("x-api-key", self.credential.expose().to_owned()),
+                        ("x-api-key", credential.expose().to_owned()),
                         ("anthropic-version", "2023-06-01".to_owned()),
                     ],
                 }
@@ -653,7 +692,7 @@ impl SideSearch {
                 WireRequest {
                     body,
                     url: url(&format!("/models/{}:generateContent", self.model.id)),
-                    headers: vec![("x-goog-api-key", self.credential.expose().to_owned())],
+                    headers: vec![("x-goog-api-key", credential.expose().to_owned())],
                 }
             }
             Dialect::OpenAi => {
@@ -695,6 +734,7 @@ fn cite(title: Option<&str>, url: &str, excerpt: Option<&str>) -> SearchCitation
         title: title.unwrap_or(url).to_owned(),
         url: SearchUrl::new(url),
         excerpt: excerpt.unwrap_or_default().to_owned(),
+        published: None,
     }
 }
 
@@ -758,7 +798,8 @@ fn links_in(answer: &str) -> Vec<SearchCitation> {
 
 impl SearchProvider for SideSearch {
     fn search(&self, request: &SearchRequest) -> Result<SearchResponse, SearchError> {
-        let WireRequest { body, url, headers } = self.wire(request);
+        let credential = self.key()?;
+        let WireRequest { body, url, headers } = self.wire(request, &credential);
         let encoded =
             serde_json::to_string(&body).map_err(|error| SearchError::Other(error.to_string()))?;
         let response = crate::request::post_json(
@@ -770,10 +811,12 @@ impl SearchProvider for SideSearch {
             READ_TIMEOUT,
         )
         .map_err(|error| match error {
-            PostJsonError::Transport(message) => SearchError::Transport(self.redact(message)),
+            PostJsonError::Transport(message) => {
+                SearchError::Transport(redact(&credential, message))
+            }
             PostJsonError::Http { status } => SearchError::Http { status },
             PostJsonError::Protocol(message) => self.billed(
-                SearchError::Protocol(self.redact(message)),
+                SearchError::Protocol(redact(&credential, message)),
                 Usage::unknown(),
             ),
         })?;

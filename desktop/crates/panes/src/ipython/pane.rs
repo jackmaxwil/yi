@@ -67,8 +67,8 @@ pub struct Notebook {
     full: BTreeSet<String>,
 }
 
-/// Under an `ipython` step of the thread's own conversation: the way to that cell here. A
-/// child's step is not one: its cells ran in the child's own kernel.
+/// Under an opened `ipython` step of the thread's own conversation: the way to that cell here.
+/// A child's step is not one: its cells ran in the child's own kernel.
 pub fn link(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<El> {
     let found = thread
         .transcript
@@ -84,7 +84,8 @@ pub fn link(key: &str, tokens: &Tokens, thread: &Thread, call: &str) -> Option<E
         .cursor(Cursor::Pointer)
         .label(words)
         .on_press(move |win: &mut Win, tx: &mut Tx| open(win, tx, &id));
-    Some(row().h(16.0).pl(19.0).center_y().child(link))
+    let tall = yd_ui::theme::scale::line_hit(tokens).max(16.0);
+    Some(row().h(tall).pl(19.0).center_y().child(link))
 }
 
 /// Shows the window's IPython pane, opening one when it has none, scrolled to cell `call`.

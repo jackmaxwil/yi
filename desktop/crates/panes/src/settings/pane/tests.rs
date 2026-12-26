@@ -13,7 +13,7 @@ use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE};
 use yd_ui::win::{Hub, Win};
 
 use super::{DEF, scenes};
-use crate::test_support::press;
+use crate::test_support::{press, settle};
 
 type Check = Result<(), Box<dyn Error>>;
 
@@ -43,14 +43,8 @@ fn draw(setup: fn(&mut Hub)) -> Result<Runtime<Win>, Box<dyn Error>> {
         (1200.0, 750.0),
         Env::new(true, 1.0),
     );
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     Ok(rt)
-}
-
-fn settle(rt: &mut Runtime<Win>) {
-    for _ in 0..4 {
-        rt.frame(0.016);
-    }
 }
 
 fn find<'a>(tree: &'a [ElementInfo], key: &str) -> Result<&'a ElementInfo, Box<dyn Error>> {
@@ -59,7 +53,7 @@ fn find<'a>(tree: &'a [ElementInfo], key: &str) -> Result<&'a ElementInfo, Box<d
 }
 
 fn tap(rt: &mut Runtime<Win>, key: &str) -> Check {
-    crate::test_support::tap(rt, key, settle)
+    crate::test_support::tap(rt, key, |rt| settle(rt, 4, 0.016))
 }
 
 /// Replaces everything in the text view with `words`.
@@ -407,7 +401,7 @@ fn settings_asks_yi_for_its_rows_and_a_search_for_effort_finds_thinking() -> Che
         Env::new(true, 1.0),
     );
     let sent = sink(&rt)?;
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     let asked = sent
         .borrow()
         .iter()
@@ -427,7 +421,7 @@ fn settings_asks_yi_for_its_rows_and_a_search_for_effort_finds_thinking() -> Che
         state.ok_or("no pane state")?.search = "effort".to_owned();
     }
     rt.invalidate();
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     find(&rt.elements(), &format!("{PANE}.row.thinking"))?;
     Ok(())
 }
@@ -447,7 +441,7 @@ fn a_long_value_is_cut_and_its_settings_name_kept() -> Check {
         Env::new(true, 1.0),
     );
     let sent = sink(&rt)?;
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     let asked = sent
         .borrow()
         .iter()
@@ -469,7 +463,7 @@ fn a_long_value_is_cut_and_its_settings_name_kept() -> Check {
         state.ok_or("no pane state")?.group = Some("Models".to_owned());
     }
     rt.invalidate();
-    settle(&mut rt);
+    settle(&mut rt, 4, 0.016);
     let tree = rt.elements();
     let [rx, _, rw, _] = find(&tree, &format!("{PANE}.row.model"))?.rect;
     let [cx, _, cw, _] = find(&tree, &format!("{PANE}.control.model"))?.rect;

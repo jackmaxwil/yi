@@ -64,6 +64,7 @@ fn response(answer: &str, excerpt: &str) -> SearchResponse {
             title: "Rust release".to_owned(),
             url: SearchUrl::new("https://doc.rust-lang.org/releases"),
             excerpt: excerpt.to_owned(),
+            published: None,
         }],
         route: SearchRoute::new("openrouter", "deepseek/deepseek-v4-flash"),
         engine: SearchEngine::default(),
@@ -71,6 +72,8 @@ fn response(answer: &str, excerpt: &str) -> SearchResponse {
         searches: SearchCount::new(1),
         upstream: Some("Venice".to_owned()),
         usage,
+        notices: Vec::new(),
+        request_id: None,
     }
 }
 
@@ -102,11 +105,109 @@ fn validation_refuses_bad_arguments_before_calling_the_provider() -> TestResult 
         json!({"query": "rust", "domains": "example.com"}),
         json!({"query": "rust", "mode": "recent"}),
         json!({"query": "rust", "recency": "week"}),
+        json!({"query": "rust", "livecrawl": "always"}),
+        json!({"query": "rust", "useAutoprompt": true}),
+        json!({"query": "rust", "category": "news"}),
     ] {
         let (tool, provider) = tool_with(Ok(response("answer", "excerpt")));
         assert!(tool.validate(&args(input.clone())).is_err(), "{input}");
         assert_eq!(provider.calls(), 0, "{input}");
     }
+    Ok(())
+}
+
+#[test]
+fn current_optional_fields_validate_and_legacy_calls_still_validate() -> TestResult {
+    let (tool, _) = tool_with(Ok(response("answer", "excerpt")));
+    tool.validate(&args(json!({"query": "rust"})))?;
+    tool.validate(&args(json!({
+        "query": "rust",
+        "mode": "lite",
+        "excludeDomains": ["example.com"],
+        "publishedAfter": "2026-01-01",
+        "publishedBefore": "2026-12-31",
+        "objective": "rank the release notes first"
+    })))?;
+    tool.validate(&args(json!({"query": "rust", "mode": "instant"})))?;
+    let too_long = "x".repeat(4_097);
+    assert!(
+        tool.validate(&args(json!({"query": "rust", "objective": too_long})))
+            .is_err()
+    );
+    let at_limit = "x".repeat(4_096);
+    tool.validate(&args(json!({"query": "rust", "objective": at_limit})))?;
+    let schema = tool.schema();
+    let properties = schema["properties"].as_object().ok_or("properties")?;
+    for key in [
+        "excludeDomains",
+        "publishedAfter",
+        "publishedBefore",
+        "objective",
+        "maxAgeHours",
+    ] {
+        assert!(properties.contains_key(key), "{schema}");
+    }
+    for key in ["livecrawl", "useAutoprompt", "category"] {
+        assert!(!properties.contains_key(key), "{schema}");
+    }
+    Ok(())
+}
+
+#[test]
+fn chosen_optional_fields_reach_the_provider_and_an_omitted_field_stays_unset() -> TestResult {
+    let (tool, provider) = tool_with(Ok(response("answer", "excerpt")));
+    let output = tool.execute(
+        args(json!({
+            "query": "rust",
+            "mode": "deep-lite",
+            "excludeDomains": ["example.com"],
+            "publishedAfter": "2026-01-01",
+            "publishedBefore": "2026-12-31",
+            "objective": "rank the release notes first",
+            "maxAgeHours": 24
+        })),
+        &ToolContext::new(std::env::temp_dir()),
+    );
+    assert!(!output.is_error, "{}", text(&output));
+    let seen = provider
+        .requests
+        .lock()
+        .map_err(|_| "requests")?
+        .first()
+        .cloned()
+        .ok_or("provider request")?;
+    assert_eq!(seen.mode, SearchMode::DeepLite);
+    assert_eq!(
+        seen.exclude_domains
+            .first()
+            .map(yi_ai::search::SearchDomain::as_str),
+        Some("example.com")
+    );
+    assert_eq!(seen.published_after.as_deref(), Some("2026-01-01"));
+    assert_eq!(seen.published_before.as_deref(), Some("2026-12-31"));
+    assert_eq!(
+        seen.objective.as_deref(),
+        Some("rank the release notes first")
+    );
+    assert_eq!(seen.max_age_hours, Some(24));
+
+    let (tool, provider) = tool_with(Ok(response("answer", "excerpt")));
+    let output = tool.execute(
+        args(json!({"query": "rust"})),
+        &ToolContext::new(std::env::temp_dir()),
+    );
+    assert!(!output.is_error, "{}", text(&output));
+    let seen = provider
+        .requests
+        .lock()
+        .map_err(|_| "requests")?
+        .first()
+        .cloned()
+        .ok_or("provider request")?;
+    assert!(seen.exclude_domains.is_empty());
+    assert!(seen.published_after.is_none());
+    assert!(seen.objective.is_none());
+    assert!(seen.max_age_hours.is_none());
     Ok(())
 }
 
@@ -196,6 +297,7 @@ fn the_citation_body_cap_names_kept_total_cap_and_narrowing_advice() -> TestResu
             title: format!("Source {index}"),
             url: SearchUrl::new(format!("https://example.com/{index}")),
             excerpt: "é".repeat(2_000),
+            published: None,
         })
         .collect();
     let (tool, _) = tool_with(Ok(result));
@@ -230,6 +332,7 @@ fn a_citation_cut_at_the_result_boundary_keeps_one_loud_notice() -> TestResult {
         title: "Later source".to_owned(),
         url: SearchUrl::new("https://example.com/later"),
         excerpt: "later".to_owned(),
+        published: None,
     });
     let (tool, _) = tool_with(Ok(result));
     let output = tool.execute(
@@ -248,11 +351,29 @@ fn a_citation_cut_at_the_result_boundary_keeps_one_loud_notice() -> TestResult {
 }
 
 #[test]
+fn notices_follow_the_citations_in_the_tool_result() -> TestResult {
+    let mut result = response("answer", "excerpt");
+    result.notices = vec!["filters were relaxed".to_owned()];
+    result.citations[0].published = Some("2026-12-01".to_owned());
+    let (tool, _) = tool_with(Ok(result));
+    let output = tool.execute(
+        args(json!({"query": "rust"})),
+        &ToolContext::new(std::env::temp_dir()),
+    );
+    let text = text(&output);
+    assert!(
+        text.contains("1. Rust release\nhttps://doc.rust-lang.org/releases\n2026-12-01\nexcerpt"),
+        "{text}"
+    );
+    assert!(text.contains("\n\nNotices\nfilters were relaxed"), "{text}");
+    Ok(())
+}
+
+#[test]
 fn the_tool_description_discloses_egress_and_approximate_cost() -> TestResult {
     let (tool, _) = tool_with(Ok(response("answer", "excerpt")));
     let description = tool.description();
-    assert!(description.contains("OpenRouter"), "{description}");
-    assert!(description.contains("Anthropic"), "{description}");
+    assert!(description.contains("Exa"), "{description}");
     assert!(description.contains("leaves this machine"), "{description}");
     assert!(description.contains("about $0.01"), "{description}");
     Ok(())

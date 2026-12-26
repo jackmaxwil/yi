@@ -4,7 +4,7 @@
 mod panel;
 mod rows;
 
-pub(crate) use rows::Plans;
+pub(crate) use rows::{Plans, Rows};
 
 pub use panel::{folding as panel, goal};
 
@@ -58,7 +58,13 @@ impl Track {
     }
 
     /// One call's row, under the step its result says it ran in.
-    pub fn call(&mut self, frame: &Frame, call: &ToolCall, steps: &mut Vec<El>, out: &mut Vec<El>) {
+    pub fn call(
+        &mut self,
+        frame: &Frame,
+        (call, why): (&ToolCall, Option<tools::Why>),
+        steps: &mut Vec<El>,
+        out: &mut Vec<El>,
+    ) {
         if !self.rows.continues(frame, call) {
             self.rows.flush(frame, steps);
         }
@@ -81,7 +87,7 @@ impl Track {
             open.ended = call.ended.or(open.ended);
         }
         if !self.rows.take(frame, call, steps) {
-            steps.push(tools::step(frame, call));
+            steps.push(tools::step(frame, call, why));
         }
         if moved.ticked.is_some() {
             self.close(frame, None, steps, out);

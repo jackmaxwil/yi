@@ -76,7 +76,7 @@ impl yi_loop::run::StreamFn for Scripted {
         if let Ok(mut choices) = self.choices.lock() {
             choices.push(context.tool_choice.clone());
         }
-        let (sender, receiver) = tokio::sync::mpsc::channel(64);
+        let (sender, receiver) = tokio::sync::mpsc::channel(1024);
         let events = match self.responses.lock() {
             Ok(mut queue) if !queue.is_empty() => stream_with_deltas(&queue.remove(0)),
             _ => {
@@ -2925,6 +2925,102 @@ async fn a_nonzero_exit_stops_the_message_and_a_failed_read_does_not()
     )
     .await?;
     assert_eq!(ran.lock().map_err(|_| "poisoned")?.as_slice(), ["t0", "e0"]);
+    Ok(())
+}
+
+/// A read-kind call by its execution mode; `looks` is what still runs after a failure.
+struct Look {
+    name: &'static str,
+    looks: bool,
+}
+
+impl AgentTool for Look {
+    fn definition(&self) -> ToolDef {
+        ToolDef {
+            name: self.name.to_owned(),
+            description: "a look".to_owned(),
+            parameters: json!({"type": "object"}),
+            freeform: None,
+        }
+    }
+
+    fn runs_after_failure(&self, _args: &Map<String, Value>) -> bool {
+        self.looks
+    }
+
+    fn execute<'a>(
+        &'a self,
+        _tool_call_id: &'a str,
+        _args: Map<String, Value>,
+        _signal: &'a InterruptSignal,
+    ) -> ToolFuture<'a> {
+        Box::pin(async move {
+            ToolOutcome {
+                result: error_tool_result("looked"),
+                is_error: false,
+            }
+        })
+    }
+}
+
+fn step_and_looks() -> Vec<Arc<dyn AgentTool>> {
+    let look = |name, looks| -> Arc<dyn AgentTool> { Arc::new(Look { name, looks }) };
+    let bash = Step {
+        name: "bash",
+        gates: true,
+        ran: Arc::default(),
+    };
+    vec![Arc::new(bash), look("read", true), look("answer", false)]
+}
+
+/// Dies with a read answered "not executed" because an edit before it failed, or with the answer
+/// and the test beside it running over work that did not happen.
+#[tokio::test]
+async fn a_read_still_runs_after_a_failed_write_and_an_answer_does_not()
+-> Result<(), Box<dyn std::error::Error>> {
+    let outcomes = one_message(
+        vec![
+            ("b0", "bash", json!({"fail": true})),
+            ("r0", "read", json!({})),
+            ("a0", "answer", json!({})),
+            ("r1", "read", json!({})),
+            ("b1", "bash", json!({})),
+        ],
+        step_and_looks(),
+    )
+    .await?;
+    let kinds: Vec<_> = (outcomes.iter())
+        .map(|(id, _, kind, _)| (id.as_str(), kind.as_deref()))
+        .collect();
+    let expected = [
+        ("b0", None),
+        ("r0", None),
+        ("a0", Some("not_run")),
+        ("r1", None),
+        ("b1", Some("not_run")),
+    ];
+    assert_eq!(kinds, expected);
+    Ok(())
+}
+
+/// Dies with a message of five hundred calls running: 64 run whole, 65 run none and the first
+/// result says how many were sent, the cap and what to send instead.
+#[tokio::test]
+async fn a_message_over_the_call_cap_runs_nothing_and_says_so()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (sent, runs) in [(64_usize, true), (65, false)] {
+        let ids: Vec<String> = (0..sent).map(|n| format!("r{n}")).collect();
+        let calls = ids.iter().map(|id| (id.as_str(), "read", json!({})));
+        let outcomes = one_message(calls.collect(), step_and_looks()).await?;
+        assert_eq!(outcomes.len(), sent, "every call is answered once");
+        for (id, _, kind, _) in &outcomes {
+            assert_eq!(kind.is_none(), runs, "{sent}: {id}");
+        }
+        let first = outcomes.first().map_or("", |outcome| outcome.3.as_str());
+        let notice =
+            "[0 of 65 calls ran: one message carries at most MESSAGE_CALLS (64); send at most 64";
+        assert_eq!(first.starts_with(notice), !runs, "{first}");
+    }
     Ok(())
 }
 

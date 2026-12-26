@@ -16,9 +16,11 @@ impl AcpState {
             Err(error) => return Some(Err(error)),
         };
         let session = std::sync::Arc::clone(&handle.session);
+        let auto = params.get("auto") == Some(&Value::Bool(true));
         let sink = std::sync::Arc::clone(&self.sink);
         tokio::spawn(async move {
-            let answer = crate::method::suggest(yi_runtime::recap::recap_session(&session).await);
+            let answer =
+                crate::method::recap(yi_runtime::recap::recap_session(&session, auto).await);
             crate::respond(&sink, request, Ok(answer));
         });
         None

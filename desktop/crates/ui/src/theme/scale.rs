@@ -2,7 +2,6 @@
 //! 1.3, 1.4, 1.5), and Yi Dark's file read into tokens, falling back by name.
 
 use rune::{El, TextStyle};
-use rune_kit::MarkdownStyle;
 use yd_core::row::ShapeError;
 use yd_core::tokens::{Rgba, ThemeFile, ThemeValue, TokenError, Tokens, rgb, rgba};
 
@@ -66,15 +65,6 @@ pub fn code_line(tokens: &Tokens) -> TextStyle {
         }
         .lh(13.0),
         false => CODE_LINE.lh(tokens.line),
-    }
-}
-
-/// `style` with a phone's code blocks in [`code_line`]: the kit's are 13 on 20 whatever the prose
-/// is, sixteen points of glass beside a fourteen-point reply.
-pub fn fenced(style: MarkdownStyle, tokens: &Tokens) -> MarkdownStyle {
-    match touch(tokens) && zoom(tokens) > 1.0 {
-        true => style.code_block_font(code_line(tokens)),
-        false => style,
     }
 }
 
@@ -210,6 +200,7 @@ pub const CODE_INLAY: Ink = Ink("code.inlay", white(0.08));
 pub const TERMINAL_BACKGROUND: Ink = Ink("terminal.background", black(0.2));
 pub const TERMINAL_CARET_INK: Ink = Ink("terminal.caret_ink", black(1.0));
 pub const ON_NOTE: Ink = Ink("text.on_note", rgb(0x16, 0x13, 0x0a));
+pub const STRONG: Ink = Ink("text.strong", white(1.0));
 pub const HANDLE: Ink = Ink("fill.handle", white(1.0));
 pub const GUIDE: Ink = Ink("line.guide", rgb(0xff, 0x4f, 0x8b));
 
@@ -246,6 +237,7 @@ pub const INK_GROUPS: &[(&str, &[Part])] = &[
             (CONTEXT_TAG, "Context tag", "a box's name tag"),
             (CONTEXT_PREVIEW, "Preview", "a previewed box's frame"),
             (ON_NOTE, "On note", "a mark-up note's words"),
+            (STRONG, "Strong", "a reply's headings and bold"),
         ],
     ),
     (

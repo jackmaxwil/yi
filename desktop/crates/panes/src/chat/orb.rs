@@ -5,14 +5,17 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::{Color, Cx, El, LiveShape, Shape, Tx, canvas, canvas_live, row, text};
+use rune::{Color, Cx, El, LiveShape, Shape, Tx, canvas, canvas_live, col, row, text};
 use yd_core::ids::{PaneId, WindowId};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::narrow;
-use yd_ui::theme::look::{BODY, colour};
+use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::win::{Hub, Win};
 use yi_orb::{Orb, OrbFrame, OrbState};
+
+use crate::chat::messages::took;
+use crate::chat::pane::View;
 
 #[cfg(test)]
 mod tests;
@@ -137,14 +140,19 @@ fn paint(frame: &OrbFrame, [ink, ground]: Tone, side: f32, weight: f32) -> Shape
     })
 }
 
-/// The orb on the composer's top edge, above any card there, with its state's word, so it is
-/// always what sits over where you type; at rest the `Yi` mark.
-pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>) -> Option<El> {
+/// Whether the orb has its place over the composer. Incident: on a phone the keyboard, an approval
+/// card, the orb and the composer took every point of the transcript; the keyboard sends it away.
+pub fn up(hub: &Hub, pane: PaneId, cx: &Cx<Win>) -> bool {
     let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
-    // Incident: on a phone the keyboard, an approval card, the orb and the composer took
-    // every point of the transcript; while the keyboard is up the orb and its loop go.
     let posed = narrow::of(hub, window).and_then(|one| one.insets);
-    if posed.map_or_else(|| cx.keyboard_inset(), |(_, keyboard)| keyboard) > 0.0 {
+    posed.map_or_else(|| cx.keyboard_inset(), |(_, keyboard)| keyboard) <= 0.0
+}
+
+/// The orb on the composer's top edge, above any card or line there, with what the agent is at;
+/// in the collapsed view, whose lines carry no clock, for how long too.
+pub fn pinned(hub: &Hub, key: &str, (pane, thread): (PaneId, &Thread), cx: &Cx<Win>) -> Option<El> {
+    let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
+    if !up(hub, pane, cx) {
         LIT.with(|windows| windows.try_borrow_mut().map(|mut w| w.remove(&window)).ok());
         return None;
     }
@@ -168,11 +176,30 @@ pub fn pinned(hub: &Hub, key: &str, pane: PaneId, thread: &Thread, cx: &Cx<Win>)
     if resting {
         return Some(row.child(mark(tokens, REST, BOLD)));
     }
-    let word = want.map(|state| text(state.label()).font(BODY).color(colour(tokens.fg)));
-    Some(
-        row.child(canvas_live(&shape).size(SIDE, SIDE))
-            .children(word),
-    )
+    let row = row.child(canvas_live(&shape).size(SIDE, SIDE));
+    let ink = colour(tokens.fg);
+    let folded = View::of(hub) == View::Collapsed;
+    // The chat's lines say which tool; beside them the orb would say it twice.
+    let word = want.map(|state| match state {
+        OrbState::Reading
+        | OrbState::Searching
+        | OrbState::Browsing
+        | OrbState::Editing
+        | OrbState::Executing
+        | OrbState::Computing
+            if folded =>
+        {
+            OrbState::Working.label()
+        }
+        _ => state.label(),
+    });
+    let word = word.map(|word| text(word).font(BODY).color(ink));
+    let began = thread.transcript.messages.iter().rfind(|m| m.opens_turn());
+    let began = began.filter(|_| folded);
+    let ran = began.map(|asked| hub.model.now.0.saturating_sub(asked.at.0));
+    let ran = ran.filter(|ran| *ran >= 1_000);
+    let ran = ran.map(|ran| text(took(ran)).font(META).color(colour(tokens.faint)));
+    Some(row.child(col().grow(1.0).min_w(0.0).children(word).children(ran)))
 }
 
 /// The `Yi` mark at rest, `side` points square with its dots `weight` times wide, painted

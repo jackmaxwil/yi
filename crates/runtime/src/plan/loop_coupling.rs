@@ -106,35 +106,38 @@ pub fn stop_posture(plan: &Plan) -> StopPosture {
     if plan.state != PlanState::Active || plan.finished() {
         return StopPosture::Quiet;
     }
-    let mut blocked_on_child = false;
-    let mut running_inline = false;
-    let mut failed = false;
+    if !plan.ready().is_empty() {
+        return StopPosture::Continue;
+    }
+    let (mut asks, mut cadence, mut remedy, mut running_inline) = (false, false, false, false);
     for todo in &plan.todos {
         match &todo.state {
             TodoState::Blocked { on, note: _ } => match on {
-                BlockedOn::User => return StopPosture::Ask,
-                BlockedOn::External { probe: _ } | BlockedOn::Other(_) => {
-                    return StopPosture::Cadence;
-                }
-                BlockedOn::Child(_) => blocked_on_child = true,
+                BlockedOn::User => asks = true,
+                BlockedOn::External { probe: _ } | BlockedOn::Other(_) => cadence = true,
+                BlockedOn::Child(_) => remedy = true,
                 BlockedOn::Channel { .. } | BlockedOn::Watch(_) => {}
             },
-            TodoState::Running { by } => {
-                if by.as_str() == OWNER_AGENT {
-                    running_inline = true;
-                }
-            }
-            TodoState::Failed { cause: _, last: _ } => failed = true,
+            TodoState::Failed { cause: _, last: _ } => remedy = true,
+            TodoState::Running { by } => running_inline |= by.as_str() == OWNER_AGENT,
             TodoState::Pending
             | TodoState::Done { .. }
             | TodoState::Abandoned
             | TodoState::Other(_) => {}
         }
     }
-    if !plan.ready().is_empty() || blocked_on_child || running_inline || failed {
-        return StopPosture::Continue;
+    // A todo split into a sub-plan stays running here, so it cannot outrank an external wait.
+    if cadence && !asks {
+        StopPosture::Cadence
+    } else if running_inline {
+        StopPosture::Continue
+    } else if asks {
+        StopPosture::Ask
+    } else if remedy {
+        StopPosture::Continue
+    } else {
+        StopPosture::Quiet
     }
-    StopPosture::Quiet
 }
 
 /// The windowed re-injection: counts (hidden included) plus the frontier,
@@ -329,6 +332,31 @@ mod tests {
             },
         )?])?;
         assert_eq!(stop_posture(&asking), StopPosture::Ask);
+
+        let waits = |on| TodoState::Blocked {
+            on,
+            note: "which registry".to_owned(),
+        };
+        let mut after = todo("announce", TodoState::Pending)?;
+        after.after.push(TodoLabel::new("ship")?);
+        for (on, alone) in [
+            (BlockedOn::User, StopPosture::Ask),
+            (BlockedOn::External { probe: None }, StopPosture::Cadence),
+        ] {
+            let ship = todo("ship", waits(on))?;
+            let beside = plan_of(vec![ship.clone(), todo("docs", TodoState::Pending)?])?;
+            assert_eq!(
+                stop_posture(&beside),
+                StopPosture::Continue,
+                "docs can move"
+            );
+            let by = AgentId::owner();
+            let mid = plan_of(vec![ship.clone(), todo("code", TodoState::Running { by })?])?;
+            let asked = alone == StopPosture::Ask;
+            assert_eq!(stop_posture(&mid) == StopPosture::Continue, asked);
+            let behind = plan_of(vec![ship, after.clone()])?;
+            assert_eq!(stop_posture(&behind), alone, "announce waits on ship");
+        }
 
         let waiting = plan_of(vec![todo(
             "ship",

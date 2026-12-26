@@ -8,6 +8,7 @@ use yd_core::feed::{FOLDERS, SourceCmd};
 use yd_core::ids::RowId;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::path::base_name;
 use yd_core::row::Rows;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::FOLDER;
@@ -88,7 +89,7 @@ pub fn view(model: &Model, tokens: &Tokens, host: &str, pick: fn(&mut Win, &mut 
     let mut head = None;
     if let Some((path, names, more)) = &listing {
         let at = Path::new(path);
-        let name = at.file_name().and_then(|n| n.to_str()).unwrap_or(path);
+        let name = base_name(path);
         head = Some((name.to_owned(), path.clone()));
         if let Some(up) = at.parent().and_then(Path::to_str) {
             let up = up.to_owned();

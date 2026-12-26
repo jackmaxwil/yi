@@ -3,8 +3,8 @@
 use rune::Tx;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, PANE_ALWAYS, PANE_NEVER, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS, TAB_PULL_OUT,
-    TAB_SPLIT_DOWN, TAB_SPLIT_RIGHT, pane_named,
+    self, PANE_ALWAYS, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS, TAB_PULL_OUT, TAB_SPLIT_DOWN,
+    TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
 use yd_core::command::tools;
@@ -55,7 +55,7 @@ pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
     };
     let chat = grid.kind(pane) == Some(PaneKind::Chat) && grid.thing(pane).is_none();
     match command {
-        PANE_ALWAYS | PANE_NEVER => by_kind::word(grid, command, address).is_some(),
+        PANE_ALWAYS => by_kind::word(grid, command, address).is_some(),
         // The window's own chat shows every session: there is nothing to keep it from.
         TAB_KEEP | TAB_KEEP_ACROSS => !chat,
         // A pane out in its own window has no window to be pulled out of.

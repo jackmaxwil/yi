@@ -308,7 +308,7 @@ impl Rows {
 
     fn draw(&self, frame: &Frame, call: &ToolCall, tries: Option<Tries>) -> El {
         let Some((record, said)) = plans(frame).calls.get(call.id.as_str()) else {
-            return tools::step(frame, call);
+            return tools::step(frame, call, None);
         };
         let said = Said {
             tries,

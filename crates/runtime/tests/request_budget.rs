@@ -1247,6 +1247,29 @@ fn read_through(tools: &SessionTools, path: &str) -> Result<(bool, String), Box<
     Ok((outcome.is_error, text))
 }
 
+/// Dies with a tool that speaks, records or acts running behind a failed call: `ask_user`, `offer`
+/// and `annotate` are read-kind, and a job `wait` or a plain `ls` is read-kind for that call.
+#[test]
+fn only_a_lookup_runs_behind_a_failed_call() -> TestResult {
+    let (_root, _, tools, _) = session_tools()?;
+    let args = json!({ "on": "job", "command": "ls", "path": "a.txt" });
+    let args = args.as_object().cloned().unwrap_or_default();
+    let mut looks: Vec<String> = (tools.iter())
+        .filter(|tool| tool.runs_after_failure(&args))
+        .map(|tool| tool.name().into_owned())
+        .collect();
+    looks.sort();
+    let lookups = [
+        "get_context",
+        "grep",
+        "read",
+        "session_search",
+        "web_search",
+    ];
+    assert_eq!(looks, lookups);
+    Ok(())
+}
+
 /// Every description the model may read: the session's tools, and `show`, which only a session
 /// whose client can show things carries.
 fn described(tools: &[std::sync::Arc<dyn yi_loop::tool::AgentTool>]) -> Vec<String> {

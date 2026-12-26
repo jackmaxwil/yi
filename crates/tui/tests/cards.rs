@@ -152,27 +152,64 @@ fn a_tool_only_assistant_entry_summarizes_its_calls() -> TestResult {
     Ok(())
 }
 
+fn counted(lines: usize) -> String {
+    let lines: Vec<String> = (1..=lines).map(|n| format!("line {n}")).collect();
+    lines.join("\n")
+}
+
+/// The rows under the first card's rail, folded and then opened by a press on it.
+fn pressed(text: &str, details: serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let mut app = app();
+    common::tool_ended(&mut app, ("c1", "bash"), text, false, details);
+    let body = |app: &App| {
+        let rows = flat(&app.reflowed(10_000));
+        let body = rows.iter().filter_map(|row| row.trim().strip_prefix("│ "));
+        body.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let folded = body(&app);
+    app.toggle_open(0);
+    (folded, body(&app))
+}
+
+/// Dies on a card that kept only the tool's picks, so a press found nothing more to show, and on
+/// an opened card that drew its first line as a summary above the same line.
 #[test]
-fn a_long_result_keeps_head_and_tail_in_verbose() -> TestResult {
-    let text: Vec<String> = (1..=130).map(|n| format!("line {n}")).collect();
-    let rows = verbose_rows(&text.join("\n"));
-    for needle in [
-        "line 1",
-        "line 80",
-        "… 10 more lines",
-        "line 91",
-        "line 130",
-    ] {
-        assert!(
-            rows.iter().any(|r| r.contains(needle)),
-            "{needle}: {rows:?}"
-        );
-    }
-    assert!(!rows.iter().any(|r| r.contains("line 85")), "{rows:?}");
-    let whole: Vec<String> = (1..=120).map(|n| format!("line {n}")).collect();
-    let rows = verbose_rows(&whole.join("\n"));
-    assert!(!rows.iter().any(|r| r.contains("more lines")), "{rows:?}");
-    Ok(())
+fn a_pressed_card_shows_every_line_once_past_the_tools_picks() {
+    let text = counted(130);
+    let picks = json!({ "exitCode": 0, "card": { "windows": [
+        { "gap": 0, "lines": ["line 1", "line 2"] },
+        { "gap": 126, "lines": ["line 129", "line 130"] },
+    ], "tail": 0 } });
+    let whole: Vec<&str> = text.lines().collect();
+    let (folded, opened) = pressed(&text, picks);
+    assert_eq!(
+        folded,
+        [
+            "line 1",
+            "line 2",
+            "… 126 more lines",
+            "line 129",
+            "line 130"
+        ]
+    );
+    assert_eq!(opened, whole);
+    let (folded, opened) = pressed(&text, serde_json::Value::Null);
+    assert_eq!(folded.last().map(String::as_str), Some("… 126 more lines"));
+    assert_eq!(opened, whole);
+    let (_, opened) = pressed("\nfirst\nsecond", serde_json::Value::Null);
+    assert_eq!(opened.iter().filter(|row| *row == "first").count(), 1);
+}
+
+#[test]
+fn an_opened_card_counts_what_it_drops_only_past_six_thousand_lines() {
+    let (_, opened) = pressed(&counted(6_000), serde_json::Value::Null);
+    assert_eq!(opened.len(), 6_000);
+    let (folded, opened) = pressed(&counted(6_001), serde_json::Value::Null);
+    assert_eq!(
+        opened.get(4_000).map(String::as_str),
+        Some("… 1 more lines")
+    );
+    assert_eq!(folded.last().map(String::as_str), Some("… 5997 more lines"));
 }
 
 #[test]

@@ -71,6 +71,7 @@ impl App {
                 let tab = match query.trim() {
                     "mcp" => Some(crate::settings::MCP),
                     "plugins" => Some(crate::settings::PLUGINS),
+                    "providers" => Some(crate::settings::PROVIDERS),
                     _ => None,
                 };
                 if let Some(tab) = tab {

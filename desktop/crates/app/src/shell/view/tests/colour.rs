@@ -141,7 +141,8 @@ fn an_ipython_cell_reads_as_python_and_only_a_traceback_of_its_output_is_tinted(
     let t = tokens(&runtime)?;
     let closed = step(&runtime, "t4")?;
     let first = text_of(&runtime, &format!("{closed}.target"))?;
-    assert_eq!(first, "import json");
+    // The cell opens with `import json`, which says nothing of what it is for.
+    assert_eq!(first, "print(json.dumps({'rows': 3, 'ok': True}))");
     let cell = open(&mut runtime, "t4")?;
     let code = painted(&runtime, KIND_GLYPH, &format!("{cell}.command"))?;
     assert!(holds(&code, colour(t.keyword)), "import is a keyword");

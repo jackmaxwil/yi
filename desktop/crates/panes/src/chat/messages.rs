@@ -5,10 +5,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use crate::chat::pane::child::spawned;
-use crate::chat::pane::{chat_mut, toggle};
-use crate::chat::{notices, pace, plan, tools, waits};
+use crate::chat::pane::{View, chat_mut, toggle};
+use crate::chat::tools::Why;
+use crate::chat::{notices, pace, plan, recap, tools, waits, work};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune_kit::Markdown;
 use yd_core::address::uri::{Address, hidden};
 use yd_core::ids::{Millis, PaneId};
 use yd_core::kind::Kind;
@@ -20,7 +21,8 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{RADIUS_CARET, fenced, line_hit};
+use yd_ui::theme::prose::prose as prose_style;
+use yd_ui::theme::scale::{RADIUS_CARET, line_hit};
 use yd_ui::win::Win;
 
 /// Characters one message may draw; the rest is named in a notice where it is cut.
@@ -42,6 +44,8 @@ impl Default for Budget {
 }
 /// Points between the conversation's rows.
 pub const GAP: f32 = 8.0;
+/// Rows folding open and shut in a turn that is over: a quarter of a second, with no bounce.
+pub(super) const FOLD: rune::Spring = rune::Spring::new(0.25, 0.0);
 /// Seconds a word of a streaming answer takes to fade in: the framework's feathered edge.
 const WORD_FADE: f32 = 0.18;
 
@@ -74,20 +78,45 @@ pub fn clean(text: &str, cap: usize) -> (String, usize) {
     (out, total)
 }
 
-/// `text` with each lone number and full stop (or bracket) made words: CommonMark reads "6."
-/// as an empty list item, which a model means only inside a list it is writing.
-pub fn unlisted(text: &str) -> String {
+/// `text` for CommonMark: a lone "6." is words, not an empty item, and an only-bold line is a small
+/// heading, which the last line of a `live` answer becomes once it is over.
+pub fn marked(text: &str, live: bool) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let blank = |at: Option<&&str>| at.is_none_or(|line| line.trim().is_empty());
     let mut out = Vec::with_capacity(lines.len());
+    let mut fence: Option<&str> = None;
     for (at, line) in lines.iter().enumerate() {
         let word = line.trim();
+        let ticks = ["```", "~~~"].into_iter().find(|f| word.starts_with(f));
+        if fence.is_some() || ticks.is_some() {
+            fence = match fence {
+                Some(open) if ticks == Some(open) => None,
+                open => open.or(ticks),
+            };
+            out.push((*line).to_owned());
+            continue;
+        }
         let number = word
             .strip_suffix(['.', ')'])
             .filter(|n| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()));
-        let alone = blank(at.checked_sub(1).and_then(|i| lines.get(i))) && blank(lines.get(at + 1));
-        match (number, word.chars().last()) {
-            (Some(number), Some(stop)) if alone => out.push(format!("{number}\\{stop}")),
+        let opens = blank(at.checked_sub(1).and_then(|i| lines.get(i)));
+        let next = lines.get(at + 1);
+        // A row of dashes or equals signs makes the line over it a heading of its own.
+        let ruled = next.is_some_and(|n| {
+            let n = n.trim();
+            !n.is_empty() && (n.bytes().all(|b| b == b'-') || n.bytes().all(|b| b == b'='))
+        });
+        let title = line
+            .trim_end()
+            .strip_prefix("**")
+            .and_then(|t| t.strip_suffix("**"))
+            .filter(|t| !t.trim().is_empty() && !t.contains("**"))
+            .filter(|_| opens && !ruled && (next.is_some() || !live));
+        match (number, word.chars().last(), title) {
+            (Some(number), Some(stop), _) if opens && blank(next) => {
+                out.push(format!("{number}\\{stop}"));
+            }
+            (_, _, Some(title)) => out.push(format!("#### {title}")),
             _ => out.push((*line).to_owned()),
         }
     }
@@ -191,6 +220,10 @@ pub struct Frame<'a> {
     /// An ask holds this thread up.
     pub held: bool,
     pub moving: bool,
+    /// The agent is at work, so the open turn's last run is still going.
+    pub running: bool,
+    /// The orb is up to say that the agent thinks.
+    pub orb: bool,
     /// The reader lifted this pane's byte budget: every turn of the thread is drawn here.
     pub every: bool,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
@@ -224,6 +257,12 @@ impl Frame<'_> {
     /// Whether the thought or step `id` is drawn open: as the view opens it, unless pressed.
     pub fn open(&self, id: &CallId, thought: bool) -> bool {
         self.view.opens(thought) != self.steps.contains(id)
+    }
+
+    /// Whether a step and the thought that led to it are one row: in the collapsed view, and
+    /// under a finger wherever both fold.
+    pub fn lean(&self) -> bool {
+        self.view == View::Collapsed || (self.touch && self.view == View::Compact)
     }
 
     /// The turns this pane draws, newest kept: the byte budget cuts whole turns off the front
@@ -291,18 +330,25 @@ impl Frame<'_> {
         let all = &self.transcript.messages;
         let first = turn.map_or(0, |turn| turn.first);
         let shown = all.get(first..).unwrap_or_default();
-        let skip = shown.len().saturating_sub(MAX_SHOWN);
+        let skip = self.skipped(shown);
         let build = || {
             let mut rows = Vec::new();
             if skip > 0 {
                 rows.push(self.notice(&format!(
-                    "[…] {MAX_SHOWN} of {} messages of this turn shown (newest); scroll the thread's history for the rest",
+                    "[…] {} of {} messages of this turn shown (newest, MAX_SHOWN {MAX_SHOWN}); scroll the thread's history for the rest",
+                    shown.len().saturating_sub(skip),
                     shown.len()
                 )));
             }
             self.range(turn, first..all.len(), skip, &mut rows);
             rows.extend(spawned(self, None));
             self.noted(turn.map_or(Millis(0), |turn| turn.started), &mut rows);
+            // Nothing streams into a turn that is over: paced as streamed text is, two hundred
+            // steps folded away over three seconds, the pane empty under them.
+            let rows = match self.running {
+                true => rows,
+                false => rows.into_iter().map(|row| row.fold_glide(FOLD)).collect(),
+            };
             // Incident: wrapped in a column of their own, the rows were no growth rows, and a
             // streamed answer drew its whole height on its first frame.
             self.turn("open", rows).growth(GrowthSpec::default())
@@ -311,6 +357,23 @@ impl Frame<'_> {
             Some(version) => memo(format!("{}.messages", self.key), version, build),
             None => build(),
         }
+    }
+
+    /// How many of the open turn's messages are left out: all but the newest [`MAX_SHOWN`]. A
+    /// folded run is counted from its first step, or its count would move with every message.
+    fn skipped(&self, shown: &[Message]) -> usize {
+        let skip = shown.len().saturating_sub(MAX_SHOWN);
+        if self.view != View::Collapsed || skip == 0 {
+            return skip;
+        }
+        let speaks = |message: &Message| {
+            message.said().is_some_and(|said| {
+                said.user || said.blocks.iter().any(|b| matches!(b, Block::Text(_)))
+            })
+        };
+        let before = shown.get(..skip).unwrap_or_default();
+        let spoke = before.iter().rposition(speaks);
+        spoke.map_or(0, |at| at.saturating_add(1))
     }
 
     /// What the kept rows were built from, hashed; none while a row holds a field or a clock.
@@ -326,6 +389,7 @@ impl Frame<'_> {
         let mut hasher = DefaultHasher::new();
         self.transcript.fresh.hash(&mut hasher);
         (self.moving, self.held, self.folder, self.stamp, self.view).hash(&mut hasher);
+        (self.running, self.orb).hash(&mut hasher);
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         pace::hash(&mut hasher);
@@ -334,6 +398,7 @@ impl Frame<'_> {
             .as_ref()
             .map(|(at, mime, body)| (*at, *mime, body));
         live.hash(&mut hasher);
+        self.thread.recap.hash(&mut hasher);
         for note in &self.thread.notes {
             (note.at.0, &note.text, note.asked).hash(&mut hasher);
         }
@@ -480,6 +545,8 @@ impl Frame<'_> {
         // turn called them; only what is said between them takes the conversation's gap.
         let mut steps = Vec::new();
         let mut plan = plan::Track::new(turn.map_or(0, |turn| turn.number));
+        let folds = self.view == View::Collapsed;
+        let mut work = work::Run::default();
         let mut told: Vec<(String, Notice)> = Vec::new();
         let close = |told: &mut Vec<(String, Notice)>, at: usize, out: &mut Vec<El>| {
             if !told.is_empty() {
@@ -492,19 +559,29 @@ impl Frame<'_> {
         for (index, (message, said)) in messages.iter().zip(&read).enumerate().skip(skip) {
             let at = range.start.saturating_add(index);
             if let Some((job, printed)) = self.transcript.arrival(message) {
+                let key = format!("{}.arrived.{at}", self.key);
+                let row = || waits::arrived(self.tokens, &key, &job, &printed);
+                if work.going() {
+                    work.note(message, (at, 0), vec![row()]);
+                    continue;
+                }
                 plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
-                let key = format!("{}.arrived.{at}", self.key);
-                out.push(waits::arrived(self.tokens, &key, &job, &printed));
+                out.push(row());
                 continue;
             }
             if let Some(watch) = message.watched() {
+                let key = format!("{}.watched.{at}", self.key);
+                let row = || waits::watched(self.tokens, &key, &watch);
+                if work.going() {
+                    work.note(message, (at, 0), vec![row()]);
+                    continue;
+                }
                 plan.said(self, &mut steps);
                 flush(&mut steps, out);
                 close(&mut told, at, out);
-                let key = format!("{}.watched.{at}", self.key);
-                out.push(waits::watched(self.tokens, &key, &watch));
+                out.push(row());
                 continue;
             }
             let ended = message.told_end();
@@ -512,9 +589,14 @@ impl Frame<'_> {
                 continue;
             }
             if let Some(notice) = message.notice() {
+                let key = format!("{}.notice.{at}", self.key);
+                if work.going() && notice.level == Level::Model {
+                    work.note(message, (at, 0), notices::fold(self, at, &[(key, notice)]));
+                    continue;
+                }
                 plan.said(self, &mut steps);
                 flush(&mut steps, out);
-                let key = format!("{}.notice.{at}", self.key);
+                work.land(self, false, out);
                 if notice.level == Level::Model {
                     told.push((key, notice));
                 } else {
@@ -555,10 +637,13 @@ impl Frame<'_> {
                 writes: writes.is_some(),
                 from,
             };
-            self.message(message, said, at, (&mut steps, &mut plan), out);
+            let work = folds.then_some(&mut work);
+            self.message(message, said, at, (&mut steps, &mut plan, work), out);
         }
         plan.end(self, &mut steps, out);
         flush(&mut steps, out);
+        let newest = range.end == self.transcript.messages.len();
+        work.land(self, self.running && newest, out);
         close(&mut told, range.end, out);
     }
 
@@ -594,9 +679,11 @@ impl Frame<'_> {
                 ));
             }
         }
+        let recap = self.thread.recapped(since);
+        out.extend(recap.map(|recap| recap::view(self.tokens, self.key, recap, BODY)));
     }
 
-    fn notice(&self, words: &str) -> El {
+    pub(super) fn notice(&self, words: &str) -> El {
         text(words)
             .font(META)
             .color(colour(self.tokens.faint))
@@ -679,24 +766,22 @@ impl Frame<'_> {
 
     /// Draws `message`, read as `said`, into `out`; its tool rows wait in `steps` for the
     /// rows that follow.
-    fn message(
-        &self,
+    fn message<'r>(
+        &'r self,
         message: &Message,
-        said: &Said,
+        said: &'r Said,
         place: Place,
-        (steps, plan): (&mut Vec<El>, &mut plan::Track),
+        (steps, plan, mut work): Waiting<'_, 'r>,
         out: &mut Vec<El>,
     ) {
         let key = format!("{}.message.{}", self.key, place.at);
         if said.user {
-            plan.said(self, steps);
-            flush(steps, out);
+            self.speaks((steps, plan, work), false, out);
             out.extend(self.user(&key, message, said, place.at));
             return;
         }
         if said.stopped {
-            plan.said(self, steps);
-            flush(steps, out);
+            self.speaks((steps, plan, work.as_deref_mut()), false, out);
             // A Stop is the person's own act, not a fault: it reads as the turn's meta line.
             out.push(
                 text(format!("Stopped · {}", wall(message.at, self.local)))
@@ -705,11 +790,12 @@ impl Frame<'_> {
                     .color(colour(self.tokens.faint)),
             );
         }
+        let mut led = None;
         for (n, block) in said.blocks.iter().enumerate() {
+            let at = (place.at, n);
             match block {
                 Block::Text(words) => {
-                    plan.said(self, steps);
-                    flush(steps, out);
+                    self.speaks((steps, plan, work.as_deref_mut()), false, out);
                     // The stored reply takes the place, and the key, of the one its call drew.
                     let (key, tap) = match place.from {
                         Some(from) => self.replied(from),
@@ -734,41 +820,61 @@ impl Frame<'_> {
                     }
                 }
                 Block::Thinking(words) => {
-                    flush(steps, out);
                     let key = format!("{key}.thought.{n}");
                     let took = message.thought(n);
                     if message.thinks(n, said.blocks.len()) {
-                        out.extend(thinking(self.tokens, &key, words, took));
-                    } else {
-                        let id = CallId::new(format!("thought.{}.{n}", place.at));
-                        out.extend(self.thought(&key, id, words, took));
+                        flush(steps, out);
+                        let Some(work) = work.as_deref_mut() else {
+                            out.extend(thinking(self.tokens, &key, words, took, THINKING));
+                            continue;
+                        };
+                        let rows = thinking(self.tokens, &key, words, took, TRAILED);
+                        // The orb says that Yi thinks; the measure would say it twice.
+                        let rows = rows.into_iter().skip(usize::from(self.orb));
+                        work.think(message, at, rows.collect());
+                        work.land(self, self.running, out);
+                        continue;
+                    }
+                    let next = said.blocks.get(n.saturating_add(1));
+                    let leads = self.lean()
+                        && matches!(next, Some(Block::Call(id)) if self.transcript.tools.get(id.as_str()).is_some_and(tools::plain));
+                    if leads {
+                        led = Some(Why { words });
+                        continue;
+                    }
+                    let id = CallId::new(format!("thought.{}.{n}", place.at));
+                    let rows = self.thought(&key, id, words, took);
+                    match work.as_deref_mut() {
+                        Some(work) => work.note(message, at, rows),
+                        None => {
+                            flush(steps, out);
+                            out.extend(rows);
+                        }
                     }
                 }
                 Block::Call(id) => {
+                    let led = led.take();
                     let call = self.transcript.tools.get(id.as_str());
                     let answer = said.answer.as_ref().filter(|answer| answer.call == *id);
                     if let Some(answer) = answer.filter(|_| place.writes) {
-                        plan.said(self, steps);
-                        flush(steps, out);
+                        self.speaks((steps, plan, work.as_deref_mut()), false, out);
                         let (key, tap) = self.replied(place.at);
                         out.push(self.reply((&key, tap), &answer.words, message, said, place));
                     }
                     if answer.is_some() || call.is_some_and(|call| call.name == ANSWER_TOOL) {
                         continue;
                     }
-                    if let Some(call) = call {
-                        plan.call(self, call, steps, out);
-                    }
-                    // The link is its step's: under the children it would read as theirs.
-                    steps.extend(crate::ipython::pane::link(
-                        self.key,
-                        self.tokens,
-                        self.thread,
-                        id,
-                    ));
                     let children = spawned(self, Some(id.as_str()));
-                    let children: Vec<El> = children.into_iter().collect();
-                    if !children.is_empty() {
+                    // Named by its thought, which the run began with while it was still read.
+                    let at = (at.0, at.1.saturating_sub(usize::from(led.is_some())));
+                    if let (Some(work), Some(call)) = (work.as_deref_mut(), call) {
+                        work.call(message, at, (call, led), children);
+                        continue;
+                    }
+                    if let Some(call) = call {
+                        plan.call(self, (call, led), steps, out);
+                    }
+                    if children.is_some() {
                         plan.hold();
                     }
                     steps.extend(children);
@@ -778,6 +884,15 @@ impl Frame<'_> {
         let wrote = said.blocks.iter().any(|b| matches!(b, Block::Text(_)));
         if (wrote || place.writes) && (!self.touch || self.revealed == Some(place.at)) {
             out.push(self.meta(&key, message, said, place));
+        }
+    }
+
+    /// Something other than a step comes next: what waits is drawn before it.
+    fn speaks(&self, (steps, plan, work): Waiting, live: bool, out: &mut Vec<El>) {
+        plan.said(self, steps);
+        flush(steps, out);
+        if let Some(work) = work {
+            work.land(self, live, out);
         }
     }
 
@@ -908,12 +1023,11 @@ impl Frame<'_> {
             true => Vec::new(),
             false => yi_browser::visual_fences(&shown),
         };
-        let style = MarkdownStyle::neutral(true).body_font(BODY.lh(17.25));
-        let style = fenced(style, self.tokens);
+        let style = prose_style(self.tokens, BODY.lh(17.25));
         // Markdown sets inline code between direction isolates; the label is the plain words.
         let words = shown.replace('`', "");
         let folder = self.folder.to_owned();
-        let body = Markdown::new(unlisted(&shown))
+        let body = Markdown::new(marked(&shown, streaming))
             .streaming(streaming)
             .reveal(fade.unwrap_or(0.0))
             .selectable(true)
@@ -1128,6 +1242,14 @@ pub(super) fn open_file(win: &mut Win, tx: &mut rune::Tx, path: &std::path::Path
     yd_ui::menu::command_box::run(win, tx, asked);
 }
 
+/// The rows not yet drawn: the steps, the plan step they sit under, and the run that folds them
+/// all in the collapsed view.
+type Waiting<'a, 'r> = (
+    &'a mut Vec<El>,
+    &'a mut plan::Track,
+    Option<&'a mut work::Run<'r>>,
+);
+
 /// Where a message sits: its number in the transcript, its turn, and the files that turn's
 /// steps changed.
 #[derive(Clone, Copy)]
@@ -1142,7 +1264,9 @@ struct Place {
 }
 
 /// Lines of a thought drawn while it is reasoned, its newest: the terminal's window of one.
-const THINKING: f32 = 8.0;
+pub(crate) const THINKING: f32 = 8.0;
+/// The same under a run's trail, whose lines stand over it.
+const TRAILED: f32 = 4.0;
 /// Bytes of it laid out for them: more than fill the window at a document's width.
 const THINKING_BYTES: usize = 2_400;
 
@@ -1164,23 +1288,30 @@ fn newest(words: &str) -> &str {
     line.filter(|rest| rest.len() > step / 2).unwrap_or(tail)
 }
 
+/// Whole seconds, as a line that counts them says it: `34 s`, `2m 5s`.
+pub fn took(ms: u64) -> String {
+    match ms {
+        0..60_000 => format!("{} s", ms / 1_000),
+        _ => span(ms),
+    }
+}
+
 /// `Thinking · 12 s · 3.1K chars`, or `Thought` once it is over: counted, never summarised.
-fn measured(word: &str, words: &str, took: Option<Millis>) -> String {
+fn measured(word: &str, words: &str, at: Option<Millis>) -> String {
     let chars = u64::try_from(words.chars().count()).unwrap_or(u64::MAX);
-    let took = took.filter(|took| took.0 >= 1_000);
-    let took = took.map(|took| match took.0 {
-        ms @ 0..60_000 => format!(" · {} s", ms / 1_000),
-        ms => format!(" · {}", span(ms)),
-    });
-    format!(
-        "{word}{} · {} chars",
-        took.unwrap_or_default(),
-        count(chars)
-    )
+    let ran = at.filter(|ran| ran.0 >= 1_000);
+    let ran = ran.map(|ran| format!(" · {}", took(ran.0)));
+    format!("{word}{} · {} chars", ran.unwrap_or_default(), count(chars))
 }
 
 /// A thought while it is reasoned: its measure over its newest lines, which grow to a window.
-pub(crate) fn thinking(tokens: &Tokens, key: &str, words: &str, took: Option<Millis>) -> Vec<El> {
+pub(crate) fn thinking(
+    tokens: &Tokens,
+    key: &str,
+    words: &str,
+    took: Option<Millis>,
+    window: f32,
+) -> Vec<El> {
     let faint = colour(tokens.faint);
     let head = text(measured("Thinking", words, took))
         .font(META)
@@ -1193,7 +1324,7 @@ pub(crate) fn thinking(tokens: &Tokens, key: &str, words: &str, took: Option<Mil
     let window = col()
         .key(format!("{key}.window"))
         .w_full()
-        .max_h(THINKING * BODY.line_height)
+        .max_h(window * BODY.line_height)
         .clip_rounded(0.0)
         .justify_end()
         .child(lines);
@@ -1252,7 +1383,7 @@ pub(crate) fn flush(steps: &mut Vec<El>, out: &mut Vec<El>) {
 mod tests {
     use std::error::Error;
 
-    use super::{clean, count, span, typed};
+    use super::{clean, count, marked, span, typed};
 
     /// Dies with "Only for this sessionReply with one word": a stored message's text parts are
     /// the person's lines, and its attached addresses are not words they typed.
@@ -1265,6 +1396,40 @@ mod tests {
         );
         assert_eq!(typed("fix it\nyi://file/src/a.rs"), "fix it");
         assert_eq!(typed("fix it yi://file/src/a.rs"), "fix it");
+    }
+
+    /// Dies with a reply's bold line drawn as body text over its section, or with one in a code
+    /// block, a list or a running sentence raised, or raised before its line is over.
+    #[test]
+    fn a_line_that_is_only_bold_is_a_small_heading() {
+        let whole = |text: &str| marked(text, false);
+        assert_eq!(
+            whole("**Next step**\n\nSay the word."),
+            "#### Next step\n\nSay the word."
+        );
+        assert_eq!(whole("a\n\n**Why:**\nit"), "a\n\n#### Why:\nit");
+        for same in [
+            "```md\n**Next step**\n```",
+            "- **Next step**",
+            "  **Next step**",
+            "**One** and **two**",
+            "a line\n**runs on**\nto here",
+            "**Title**\n---",
+            "****",
+        ] {
+            assert_eq!(whole(same), same);
+        }
+        assert_eq!(marked("**Next step**", true), "**Next step**");
+        assert_eq!(marked("**Next step**\n", true), "#### Next step\n");
+        assert_eq!(whole("**Next step**"), "#### Next step");
+    }
+
+    /// Dies with "6." a bullet with nothing after it, or with a backslash put into code.
+    #[test]
+    fn a_lone_number_is_words_and_code_is_left_alone() {
+        assert_eq!(marked("6.", false), "6\\.");
+        assert_eq!(marked("5. five\n6.", false), "5. five\n6.");
+        assert_eq!(marked("```\n\n6.\n\n```", false), "```\n\n6.\n\n```");
     }
 
     #[test]

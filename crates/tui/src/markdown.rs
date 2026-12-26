@@ -1,4 +1,4 @@
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -7,9 +7,11 @@ use crate::colors::{Over, Theme};
 use crate::wrap::{hard_wrap, wrap_line};
 use words::{code_hue, marked_words};
 
+mod heads;
 mod run;
 mod settled;
 pub(crate) mod words;
+pub(crate) use heads::Under;
 pub use run::{
     Block, VISUAL_ROWS, chip_blocks, is_page_extension, picture_rows, render_answer, run_chip,
 };
@@ -194,6 +196,7 @@ pub(crate) fn line_start(source: &str, at: usize) -> usize {
 
 fn last_block(source: &str) -> (usize, Option<OpenFence>) {
     let mut last_top = 0;
+    let mut heads = heads::Heads::default();
     let mut depth = 0usize;
     // Open lists: (start number, items seen, loose); open items: (start, shown number, list).
     let mut lists: Vec<(Option<u64>, u64, bool)> = Vec::new();
@@ -201,12 +204,12 @@ fn last_block(source: &str) -> (usize, Option<OpenFence>) {
     let mut quotes = 0usize;
     let mut fence: Option<OpenFence> = None;
     for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+        if depth == 0 && matches!(event, Event::Start(_)) {
+            last_top = heads.over(source, &event, &range, range.start);
+            fence = None;
+        }
         match event {
             Event::Start(tag) => {
-                if depth == 0 {
-                    last_top = range.start;
-                    fence = None;
-                }
                 match tag {
                     Tag::List(start) => lists.push((start, 0, false)),
                     Tag::Item => {
@@ -378,6 +381,10 @@ struct Builder<'t> {
     link: Option<(String, String)>,
     table: Option<TableState>,
     item_gap: Option<bool>,
+    /// How many rows were out when a heading ended: the block that starts there sits against it.
+    headed: Option<usize>,
+    /// A paragraph whose first line, only bold, is a small heading over the rest.
+    bold_line: bool,
     /// Where an open visual fence's rows began, so it can keep [`run::VISUAL_ROWS`] for its page.
     visual_from: Option<usize>,
     /// An html or svg fence's mime, what it draws as, and its body while it is read.
@@ -487,6 +494,9 @@ impl Builder<'_> {
 
     fn blank(&mut self) {
         self.flush_line();
+        if self.headed == Some(self.out.len()) {
+            return;
+        }
         if !self.out.last().is_some_and(|l| l.spans.is_empty()) && !self.out.is_empty() {
             self.out.push(Line::default());
         }
@@ -686,7 +696,7 @@ fn reduce_inline<'e>(b: &mut Builder, event: Event<'e>) -> Option<Event<'e>> {
         Event::End(TagEnd::Emphasis) => b.pop_style(),
         // Weight, not hue: a bold paragraph in the heading's colour read as a heading.
         Event::Start(Tag::Strong) => b.push_style(|s| s.add_modifier(Modifier::BOLD)),
-        Event::End(TagEnd::Strong) => b.pop_style(),
+        Event::End(TagEnd::Strong) => b.close_strong(),
         Event::Start(Tag::Strikethrough) => {
             b.push_style(|s| s.add_modifier(Modifier::CROSSED_OUT));
         }
@@ -849,6 +859,8 @@ fn paint(
         link: None,
         table: None,
         item_gap: None,
+        headed: None,
+        bold_line: false,
         visual_from: None,
         visual_body: None,
     };
@@ -866,41 +878,14 @@ fn paint(
         let Some(event) = reduce_inline(&mut b, event) else {
             continue;
         };
-        if run::visual_event(&mut b, &event, source, range) {
+        if run::visual_event(&mut b, &event, source, range.clone()) {
             continue;
         }
         match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                b.blank();
-                let heading = b.theme.pick(Over::MdHeading, b.theme.accent);
-                let second = b.theme.pick(Over::MdHeading, b.theme.cyan);
-                // The level has to be legible without the literal `#` marks
-                // Yi drops.
-                b.push_style(move |s| match level {
-                    HeadingLevel::H1 => s.fg(heading).add_modifier(Modifier::BOLD),
-                    HeadingLevel::H2 => s.fg(second).add_modifier(Modifier::BOLD),
-                    HeadingLevel::H3 => s.add_modifier(Modifier::BOLD),
-                    _ => s.add_modifier(Modifier::ITALIC),
-                });
-            }
-            Event::End(TagEnd::Heading(level)) => {
-                b.pop_style();
-                b.flush_line();
-                // A cell cannot grow, so the top level earns a rule beneath it instead.
-                if level == HeadingLevel::H1 {
-                    // Incident: at the full width, `> # Title` drew a rule two columns past it.
-                    let prefix = b.prefix();
-                    let length = b.width.saturating_sub(prefix.width()).min(40);
-                    let rule: String = std::iter::repeat_n('━', length).collect();
-                    b.out.push(Line::from(Span::styled(
-                        format!("{prefix}{rule}"),
-                        Style::default().fg(b.theme.pick(Over::MdHeading, b.theme.accent)),
-                    )));
-                }
-                b.blank();
-            }
-            Event::Start(Tag::Paragraph) => b.blank(),
-            Event::End(TagEnd::Paragraph) => b.flush_line(),
+            Event::Start(Tag::Heading { level, .. }) => b.open_heading(level),
+            Event::End(TagEnd::Heading(level)) => b.close_heading(level),
+            Event::Start(Tag::Paragraph) => b.open_paragraph(source.get(range).unwrap_or_default()),
+            Event::End(TagEnd::Paragraph) => b.close_paragraph(),
             Event::Start(Tag::BlockQuote(_)) => {
                 b.settle_marker();
                 b.blank();

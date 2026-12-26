@@ -213,7 +213,9 @@ fn breaks(source: &str) -> Vec<Cut> {
         source,
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
     );
+    let mut under = crate::markdown::Under::default();
     for (event, range) in parser.into_offset_iter() {
+        under.see(source, &event, &range);
         match event {
             Event::Start(tag) => {
                 match tag {
@@ -294,6 +296,7 @@ fn breaks(source: &str) -> Vec<Cut> {
     let table = table_span(source);
     cuts.retain(|cut| {
         cut.at > 0
+            && !under.contains(&cut.at)
             && !table.as_ref().is_some_and(|table| inside(cut.at, table))
             && !crate::markdown::undecided(source, cut.at)
     });

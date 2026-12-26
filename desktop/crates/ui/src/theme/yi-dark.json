@@ -106,6 +106,7 @@
     "line.guide": "#ff4f8b",
     "fill.handle": "#ffffff",
     "text.on_note": "#16130a",
+    "text.strong": "#ffffff",
     "ring.menu": "rgba(255, 255, 255, 0.12)",
     "ring.card": "rgba(255, 255, 255, 0.14)",
     "ring.swatch": "rgba(255, 255, 255, 0.35)",

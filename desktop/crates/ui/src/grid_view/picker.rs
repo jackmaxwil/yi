@@ -7,7 +7,7 @@ use yd_core::grid::saved::{FIRST_OWN, OwnId, Slug};
 use yd_core::grid::windows::Windows;
 use yd_core::ids::{CommandId, SettingKey};
 use yd_core::pane::PaneKind;
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store, choice};
 
 mod panel;
 mod places;
@@ -91,13 +91,6 @@ const SAVED: &[Choice] = &[
     choice("Code", "code"),
     choice("Just chat", "just-chat"),
 ];
-
-const fn choice(label: &'static str, value: &'static str) -> Choice {
-    Choice {
-        label: Cow::Borrowed(label),
-        value: Cow::Borrowed(value),
-    }
-}
 
 const fn setting(
     key: &'static str,

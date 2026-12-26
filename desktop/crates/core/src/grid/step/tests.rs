@@ -70,8 +70,7 @@ pub(super) fn have(model: &mut Model, kinds: &[PaneKind], thread: Option<&str>) 
 pub(super) fn reread(model: &Model) -> Result<(String, Windows), Box<dyn std::error::Error>> {
     let text = serde_json::to_string(&model.grid)?;
     let mut read: Windows = serde_json::from_str(&text)?;
-    read.shows = model.grid.shows.clone();
-    read.fronts = model.grid.fronts.clone();
+    read.news = model.grid.news.clone();
     Ok((text, read))
 }
 

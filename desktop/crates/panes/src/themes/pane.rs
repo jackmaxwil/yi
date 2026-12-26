@@ -8,7 +8,7 @@ use yd_core::address::uri::Address;
 use yd_core::ids::{PaneId, SettingKey, ThemeId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
+use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store, choice};
 use yd_core::tokens::Tokens;
 use yd_ui::grid_view::view::narrow;
 use yd_ui::kit::bars::{footer, header, lead};
@@ -96,13 +96,6 @@ pub const THEME: &str = "appearance.theme";
 pub const DENSITY: &str = "appearance.density";
 /// How much of the desktop shows through the window: one less the window glass's strength.
 pub const GLASS: &str = "appearance.glass";
-
-const fn choice(label: &'static str, value: &'static str) -> Choice {
-    Choice {
-        label: Cow::Borrowed(label),
-        value: Cow::Borrowed(value),
-    }
-}
 
 const fn sky(scene: Sky) -> Choice {
     choice(scene.name, scene.id)

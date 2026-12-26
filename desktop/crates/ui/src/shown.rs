@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use yd_core::address::uri::Address;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{CHANGES, FILES, FeedEvent, LSP, OPEN_FILES, SourceCmd};
+use yd_core::grid::step::{GridMsg, step};
+use yd_core::grid::windows::Windows;
 use yd_core::ids::{PaneId, RowId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
@@ -179,9 +181,12 @@ fn made(win: &mut Win) {
         return;
     };
     if let Some(born) = model.wire.born(ticket) {
-        shown.picked.insert(window, born.id.clone());
+        let thread = born.id.clone();
+        shown.picked.insert(window, thread.clone());
         shown.fresh.remove(&window);
         shown.chosen.remove(&window);
+        // The panes opened beside New chat are this session's; the next New chat has none.
+        step(&mut model.grid, GridMsg::Born { window, thread });
     } else if let Some(failure) = model.wire.failed(ticket)
         && let Some(Fresh::Sent { pane, words, .. }) = shown.fresh.insert(window, Fresh::Open)
     {
@@ -347,6 +352,12 @@ fn learn(hub: &mut Hub, window: WindowId) {
     }
 }
 
+/// Whether `pane` is one of `window`'s, drawn or not. Incident: a Terminal pane out of sight in
+/// the thread switched to kept the shells of the one left, and a blank one took their place.
+fn holds(grid: &Windows, window: WindowId, pane: PaneId) -> bool {
+    grid.window_of(pane).or(grid.home_of(pane)) == Some(window)
+}
+
 /// Gives this window's Terminal panes the shells of `to` and parks the ones they hold, still
 /// running; a thread new to a pane takes the shells made before any thread, else gets one.
 fn hand_over(win: &mut Win, to: Option<ThreadId>) -> bool {
@@ -363,7 +374,7 @@ fn hand_over(win: &mut Win, to: Option<ThreadId>) -> bool {
     // A hand-off's shell belongs to its command, not to the thread the window shows.
     let mine = |pane: &&yd_core::grid::windows::Pane| {
         pane.kind == PaneKind::Terminal
-            && model.grid.window_of(pane.id) == Some(window)
+            && holds(&model.grid, window, pane.id)
             && handoff::of_pane(model, pane.id).is_none()
     };
     let mut took = false;
@@ -400,7 +411,7 @@ pub fn restart_shells(win: &mut Win, folder: Option<&str>) {
     let Hub { model, panes, .. } = &mut *hub;
     let mine = |pane: &&yd_core::grid::windows::Pane| {
         pane.kind == PaneKind::Terminal
-            && model.grid.window_of(pane.id) == Some(window)
+            && holds(&model.grid, window, pane.id)
             && handoff::of_pane(model, pane.id).is_none()
     };
     let mut hung = Vec::new();
@@ -486,6 +497,11 @@ pub fn sync(win: &mut Win) -> bool {
         }
     }
     if was.folder != now.folder && !now.folder.is_empty() {
+        // Another folder's files and changes are not this one's: they go before its own come.
+        let others = [FILES, CHANGES].iter().filter(|_| !was.folder.is_empty());
+        for feed in others.copied() {
+            dispatch(win, Msg::Feed(feed, FeedEvent::Reset(Vec::new())));
+        }
         for feed in [FILES, CHANGES, LSP] {
             let root = SourceCmd::Root(PathBuf::from(&now.folder));
             dispatch(win, Msg::Source(feed, root));
@@ -512,7 +528,8 @@ mod tests {
 
     use yd_core::feed::FeedEvent;
     use yd_core::ids::Millis;
-    use yd_core::msg::{Effect, step};
+    use yd_core::msg::Effect;
+    use yd_core::pane::PaneKind;
     use yd_core::reduce::step::commands::NEW;
     use yd_core::row::Row;
     use yd_core::wire::replay::{play, play_line};
@@ -662,7 +679,7 @@ mod tests {
         let id = thread(&hub, WINDOW).ok_or("no thread")?.id.clone();
         let row = Row::new(format!("worktree:yi/{}", id.as_str())).text("path", LANE);
         let row = row.cell("changed", Value::Flag(changed));
-        step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(row)));
+        yd_core::msg::step(&mut hub.model, Msg::Feed(CHANGES, FeedEvent::Upsert(row)));
         drop(hub);
         asked.borrow_mut().clear();
         Ok((win, asked))
@@ -678,7 +695,7 @@ mod tests {
         assert_eq!(roots_sent(&asked), roots);
         // The git source reads the checkout afresh and its rows go a moment: the thread stays.
         let reset = Msg::Feed(CHANGES, FeedEvent::Reset(Vec::new()));
-        step(&mut win.hub.try_borrow_mut()?.model, reset);
+        yd_core::msg::step(&mut win.hub.try_borrow_mut()?.model, reset);
         asked.borrow_mut().clear();
         assert!(!sync(&mut win), "nothing is pointed back at the project");
         assert_eq!(roots_sent(&asked), []);
@@ -819,6 +836,69 @@ mod tests {
         assert!(!fresh(&hub, WINDOW));
         let shows = thread(&hub, WINDOW).map(|thread| thread.id.as_str());
         assert_eq!(shows, Some("zzz-ours"));
+        Ok(())
+    }
+
+    /// Dies with a panel opened beside New chat gone, or in New chat still, once its words are
+    /// a session.
+    #[test]
+    fn the_panes_opened_in_new_chat_are_the_sessions_it_becomes() -> Result<(), Box<dyn Error>> {
+        let (mut win, asked) = window()?;
+        let (window, kind) = (WINDOW, PaneKind::Trace);
+        let show = GridMsg::Show {
+            window,
+            saved: "chat",
+        };
+        for change in [show, GridMsg::Open { window, kind }] {
+            step(&mut win.hub.try_borrow_mut()?.model.grid, change);
+        }
+        let open_in = |win: &Win, thread: Option<&ThreadId>| -> Result<bool, Box<dyn Error>> {
+            let hub = win.hub.try_borrow()?;
+            let mut panes = hub.model.grid.panes.iter();
+            let pane = panes.find(|pane| pane.kind == kind).ok_or("no pane")?;
+            Ok(pane.scope.holds(thread))
+        };
+        assert!(open_in(&win, None)?, "opened in New chat");
+        let id = send_new(&mut win, &asked)?;
+        let made = r#"{"sessionId":"zzz-ours"}"#;
+        answer(
+            &win,
+            &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{made}}}"#),
+        )?;
+        sync(&mut win);
+        assert!(open_in(&win, Some(&ThreadId::new("zzz-ours")))?);
+        assert!(!open_in(&win, None)?, "the next New chat has none");
+        Ok(())
+    }
+
+    /// Dies with the last session's changes and files on screen under another folder's.
+    #[test]
+    fn another_folders_files_and_changes_go_as_the_session_does() -> Result<(), Box<dyn Error>> {
+        let (mut win, _) = window()?;
+        sync(&mut win);
+        let other = {
+            let hub = win.hub.try_borrow()?;
+            let shown = thread(&hub, WINDOW).ok_or("no thread")?;
+            let folder = works_in(&hub, shown);
+            let elsewhere = |thread: &&Thread| works_in(&hub, thread) != folder;
+            let mut threads = hub.model.wire.threads.values();
+            threads.find(elsewhere).map(|thread| thread.id.clone())
+        };
+        for feed in [FILES, CHANGES] {
+            let row = FeedEvent::Upsert(Row::new("src/a.rs"));
+            dispatch(&mut win, Msg::Feed(feed, row));
+        }
+        assert!(!sync(&mut win), "the same session keeps them");
+        let rows = |win: &Win| -> Result<Vec<usize>, Box<dyn Error>> {
+            use yd_core::row::Rows;
+            let hub = win.hub.try_borrow()?;
+            let rows = |feed| hub.model.tables.get(feed).map_or(0, Rows::len);
+            Ok([FILES, CHANGES].map(rows).to_vec())
+        };
+        assert_eq!(rows(&win)?, [1, 1]);
+        show(&mut win, other.ok_or("every thread is in one folder")?);
+        sync(&mut win);
+        assert_eq!(rows(&win)?, [0, 0]);
         Ok(())
     }
 

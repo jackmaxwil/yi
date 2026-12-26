@@ -1,13 +1,14 @@
-//! Opening a pane where panes of its place go: for the person, and by itself for a rule.
+//! Opening a pane where panes of its place go: for the person, for the model that points at
+//! something, and by itself for a kind the person always opens.
 
-use super::{add, edit, find, fresh, handled, hidden_idle, raise, same_pane};
+use super::{add, edit, find, fresh, handled, hidden_idle, idle, raise, same_pane, settle};
 use crate::address::uri::Address;
 use crate::grid::layout::{ChatSide, Edge, GridError, Layout, Point, Size};
 use crate::grid::leave::{split, stack};
 use crate::grid::place::place;
 use crate::grid::saved::JUST_CHAT;
 use crate::grid::swap::{Spot, Zone, join, land, own, rect_in, spot_at};
-use crate::grid::windows::{Pane, Scope, WindowOp, Windows};
+use crate::grid::windows::{Pane, Scope, WindowOp, Windows, session};
 use crate::ids::{PaneId, WindowId};
 use crate::pane::{PaneKind, Place};
 
@@ -114,6 +115,8 @@ pub(in crate::grid) fn point(
 ) -> Result<(), GridError> {
     grid.window(id).ok_or(GridError::NoSuchWindow(id))?;
     let pane = match grid.about_in(id, kind, thing) {
+        // Out in a window of its own it is seen there: its slot here is not raised for it.
+        Some(pane) if grid.origin_of(pane) == Some(id) => return Ok(()),
         Some(pane) => {
             handled(grid, id, pane);
             pane
@@ -211,10 +214,12 @@ pub(super) fn seat(grid: &mut Windows, id: WindowId, pane: PaneId) -> Result<boo
         .into_iter()
         .max_by(|(_, a), (_, b)| (a.w * a.h).total_cmp(&(b.w * b.h)));
     let (beside, room) = largest.ok_or(GridError::NoSuchWindow(id))?;
-    let edge = if room.w >= room.h {
-        Edge::Right
-    } else {
-        Edge::Bottom
+    // Incident: with the chat at the left, the first pane opened beside it took the left and
+    // pushed the chat to the right. As kept, the chat is at the right and work goes before it.
+    let edge = match room.w >= room.h {
+        true if grid.kind(beside) == Some(PaneKind::Chat) => Edge::Left,
+        true => Edge::Right,
+        false => Edge::Bottom,
     };
     edit(grid, id, |layout| split(layout, beside, edge, pane))?;
     // The list column goes to the far side from the chat and the shelf along the bottom,
@@ -241,7 +246,7 @@ pub(super) fn seat(grid: &mut Windows, id: WindowId, pane: PaneId) -> Result<boo
     Ok(false)
 }
 
-/// Opens a pane for each of `kinds` that opens by itself. One with no room opens nothing:
+/// Opens a pane for each of `kinds` the person always opens. One with no room opens nothing:
 /// the change it came with still holds.
 pub(super) fn arrivals(grid: &mut Windows, window: WindowId, kinds: Vec<PaneKind>) {
     for kind in kinds {
@@ -252,32 +257,37 @@ pub(super) fn arrivals(grid: &mut Windows, window: WindowId, kinds: Vec<PaneKind
     }
 }
 
-/// A rule's pane: `kind` has something to show in this session for the first time, so a pane
-/// of it joins its place as a quiet tab the window's own. One the window holds is enough.
+/// Whether `window` holds the chat of the session it shows: a pane's own window does not, nor
+/// Settings, nor one whose chat is a guest from another.
+fn is_home(grid: &Windows, window: WindowId) -> bool {
+    let holds = |pane: PaneId| {
+        let found = grid.window(window);
+        found.is_some_and(|found| found.layout.holds(pane))
+    };
+    let mut chats = grid.panes.iter().filter(|pane| {
+        let guest = grid.origin_of(pane.id).is_some_and(|from| from != window);
+        pane.kind == PaneKind::Chat && pane.thing.is_none() && !guest
+    });
+    chats.any(|pane| holds(pane.id))
+}
+
+/// A pane of a `kind` the person always opens: it joins its place as a quiet tab the window's
+/// own. One the window holds in this session is enough.
 fn arrive(grid: &mut Windows, window: WindowId, kind: PaneKind) -> Result<(), GridError> {
     let found = grid.window(window).ok_or(GridError::NoSuchWindow(window))?;
-    // Just chat is a page to read: nothing opens beside it by itself. Nor in a window that
-    // is not the session's home: a pane's own window, Settings, a chat that is a guest.
-    let home = |pane: &&Pane| {
-        let own = pane.kind == PaneKind::Chat && pane.thing.is_none();
-        let guest = grid.origin_of(pane.id).is_some_and(|from| from != window);
-        own && found.layout.holds(pane.id) && !guest
-    };
-    if found.saved == Some(JUST_CHAT.slug) || !grid.panes.iter().any(|pane| home(&pane)) {
+    // Just chat is a page to read: nothing opens beside it by itself.
+    if found.saved == Some(JUST_CHAT.slug) || !is_home(grid, window) {
         return Ok(());
     }
     let shown = grid.shows.get(&window);
     let here = |pane: &&Pane| pane.seated || pane.scope.holds(shown);
     let held = |pane: &&Pane| pane.kind == kind && pane.thing.is_none() && here(pane);
-    let mut held = grid.panes.iter().filter(held);
-    if let Some(known) = held
-        .find(|pane| found.layout.holds(pane.id))
-        .map(|pane| pane.id)
+    if grid
+        .panes
+        .iter()
+        .filter(held)
+        .any(|pane| found.layout.holds(pane.id))
     {
-        // The window's own pane of the kind is back with something new: a dot if it is behind.
-        for pane in grid.panes.iter_mut().filter(|pane| pane.id == known) {
-            pane.unseen = pane.seated;
-        }
         return Ok(());
     }
     let hidden = hidden_idle(grid, kind, None);
@@ -289,5 +299,53 @@ fn arrive(grid: &mut Windows, window: WindowId, kind: PaneKind) -> Result<(), Gr
     if let Some(made) = grid.panes.iter_mut().find(|other| other.id == pane) {
         (made.seated, made.scope, made.unseen) = (true, Scope::Window, behind);
     }
+    Ok(())
+}
+
+/// A layout with no chat, or one whose chat was closed, has nothing of a session no pane was
+/// opened in: that session's chat opens. Not in a window that only draws a pane out of another.
+pub(super) fn never_bare(grid: &mut Windows, window: WindowId) -> Result<(), GridError> {
+    let layout = &find(grid, window)?.layout.clone();
+    let mut docked = layout.docked().map(|(pane, _)| pane);
+    let stays = |pane| grid.showing(window, pane) || grid.origin_of(pane).is_some();
+    if docked.any(stays) {
+        return Ok(());
+    }
+    let mut tried = grid.clone();
+    if open(&mut tried, window, PaneKind::Chat, None, None).is_ok()
+        && settle(&mut tried, window).is_ok()
+    {
+        *grid = tried;
+    }
+    Ok(())
+}
+
+/// Puts back the panes of `held` a layout picked in one session left with no slot and that are
+/// open in others too: each waits in its place, out of sight here, for its own sessions.
+pub(super) fn return_others(
+    grid: &mut Windows,
+    window: WindowId,
+    held: &[PaneId],
+) -> Result<(), GridError> {
+    let shown = session(grid.shows.get(&window));
+    let named = find(grid, window)?;
+    let named = (named.saved, named.own);
+    for id in held.iter().copied() {
+        let mut tried = grid.clone();
+        let found = tried.panes.iter_mut().find(|pane| pane.id == id);
+        let Some(Scope::Sessions(list)) = found.filter(|pane| !pane.seated).map(|p| &mut p.scope)
+        else {
+            continue;
+        };
+        list.retain(|other| *other != shown);
+        if list.is_empty() || !idle(grid, id) {
+            continue;
+        }
+        if seat(&mut tried, window, id).is_ok() && settle(&mut tried, window).is_ok() {
+            *grid = tried;
+        }
+    }
+    let window = find(grid, window)?;
+    (window.saved, window.own) = named;
     Ok(())
 }

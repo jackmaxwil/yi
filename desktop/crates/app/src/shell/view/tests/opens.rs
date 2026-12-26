@@ -1,5 +1,5 @@
-//! "Always open here" and "Never open by itself" on a pane's bar, in the real window: the
-//! word lands in the settings, the row is ticked, and a tab behind speaks for its own pane.
+//! "Always open here" on a pane's bar, in the real window: the word lands in the settings, the
+//! row is ticked, and a tab behind speaks for its own pane.
 
 use std::error::Error;
 
@@ -18,7 +18,6 @@ use crate::root;
 
 const MENU: &str = "window.context-menu";
 const ALWAYS: &str = "window.context-menu.row.pane.always-here";
-const NEVER: &str = "window.context-menu.row.pane.never-alone";
 
 /// A right-click on the first tab whose key starts `start` and holds `part`; the key.
 pub(super) fn menu(
@@ -55,15 +54,13 @@ fn said(runtime: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
 fn a_word_on_a_panes_tab_is_written_ticked_and_taken_back() -> Check {
     let mut runtime = settled("shell/everything")?;
     menu(&mut runtime, "changes-", "")?;
-    assert!(live(&runtime, ALWAYS) && live(&runtime, NEVER), "both rows");
-    tap(&mut runtime, NEVER)?;
-    assert_eq!(said(&runtime)?, "changes never");
+    tap(&mut runtime, ALWAYS)?;
+    assert_eq!(said(&runtime)?, "changes work");
     assert!(!live(&runtime, MENU), "the pick closed the menu");
     menu(&mut runtime, "changes-", "")?;
     let shown = runtime.elements();
-    assert!(row_text(&shown, NEVER)?.contains('✓'), "the word in force");
-    assert!(!row_text(&shown, ALWAYS)?.contains('✓'), "and only it");
-    tap(&mut runtime, NEVER)?;
+    assert!(row_text(&shown, ALWAYS)?.contains('✓'), "the word in force");
+    tap(&mut runtime, ALWAYS)?;
     assert_eq!(said(&runtime)?, "", "picked again, it is taken back");
     // A pane the person opened is the session's until always is said on it.
     runtime.update(|win, _| {
@@ -109,10 +106,11 @@ fn the_chat_is_offered_no_word_and_a_tab_behind_speaks_for_its_own_pane() -> Che
     let head = row_text(&runtime.elements(), "window.context-menu-head")?;
     let named = head.contains(kind.title()) && head.contains(&format!("yi://pane/{}", behind.0));
     assert!(named, "{head:?} is not {kind:?}");
-    tap(&mut runtime, NEVER)?;
-    assert_eq!(said(&runtime)?, format!("{} never", kind.slug()));
+    tap(&mut runtime, ALWAYS)?;
+    let said = said(&runtime)?;
+    assert!(said.starts_with(&format!("{} ", kind.slug())), "{said:?}");
     menu(&mut runtime, "chat-", "")?;
     assert!(live(&runtime, MENU), "the chat has a menu");
-    assert!(!live(&runtime, ALWAYS) && !live(&runtime, NEVER), "no word");
+    assert!(!live(&runtime, ALWAYS), "no word");
     Ok(())
 }
