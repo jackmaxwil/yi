@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use yi_types::draft::{Buffer, Clash, DraftAsk, DraftResult, Splice, changed_text_lines};
+use yi_types::draft::{Buffer, Clash, DraftAsk, DraftResult, Splice, changed_cached_lines};
 use yi_types::steps::{follow, row_after};
 
 use crate::model::{Editor, SessionId};
@@ -44,6 +44,8 @@ pub struct Draft {
     /// The clashes are being settled in place of the text.
     pub(crate) settling: Option<Settling>,
     now: String,
+    saved: String,
+    saved_lines: Vec<String>,
     seen: Option<u64>,
     view_seen: Option<u64>,
     marks: Vec<Range<usize>>,
@@ -72,6 +74,8 @@ impl Draft {
             saving: false,
             settling: None,
             now: String::new(),
+            saved: String::new(),
+            saved_lines: vec![String::new()],
             seen: None,
             view_seen: None,
             marks: Vec::new(),
@@ -177,7 +181,7 @@ impl Editor {
         if draft.view_seen == Some(self.rev) {
             return;
         }
-        let (different, marks) = changed_text_lines(draft.buffer.was(), self.text.lines());
+        let (different, marks) = changed_cached_lines(&draft.saved_lines, self.text.lines());
         draft.dirty = draft.buffer.ready() && draft.buffer.read_only().is_none() && different;
         draft.marks = if draft.dirty { marks } else { Vec::new() };
         if draft.seen != Some(self.rev) {
@@ -240,6 +244,10 @@ impl Editor {
         let ready = draft.buffer.ready();
         let bar = draft.buffer.clash().map(|clash| clash.disk.clone());
         let answered = draft.buffer.answered(result, &draft.now);
+        if draft.saved != draft.buffer.was() {
+            draft.saved = draft.buffer.was().to_owned();
+            draft.saved_lines = draft.saved.split('\n').map(str::to_owned).collect();
+        }
         draft.seen = None;
         draft.view_seen = None;
         draft.saving &= !answered.saved && answered.refused.is_none();
@@ -457,6 +465,46 @@ mod tests {
             now,
         );
         Tabs::new(editor)
+    }
+
+    #[test]
+    fn large_file_marks_do_not_reindex_the_saved_text_on_every_key() {
+        let old: String = (0..10_000)
+            .map(|n| format!("{n} {}\n", "日本abc".repeat(10)))
+            .collect();
+        let at = Instant::now();
+        let mut editor = Editor::new("a.txt", &old, String::new());
+        editor.hurry(at);
+        editor.next_ask(at);
+        editor.answered(
+            Ok(DraftResult {
+                text: Some(old.clone()),
+                ..DraftResult::default()
+            }),
+            at,
+        );
+        editor.text.insert_char('Q');
+        editor.touched(0, at);
+        let began = Instant::now();
+        for _ in 0..100 {
+            editor.rev = editor.rev.saturating_add(1);
+            editor.sync_view();
+            std::hint::black_box(editor.draft.marks());
+        }
+        let cached = began.elapsed();
+        let began = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(yi_types::draft::changed_text_lines(
+                &old,
+                editor.text.lines(),
+            ));
+        }
+        let uncached = began.elapsed();
+        assert_eq!(editor.draft.marks(), std::slice::from_ref(&(0..1)));
+        assert!(
+            cached.as_nanos().saturating_mul(10) < uncached.as_nanos().saturating_mul(9),
+            "cached {cached:?}, uncached {uncached:?}"
+        );
     }
 
     #[test]
