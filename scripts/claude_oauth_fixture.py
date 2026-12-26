@@ -2,6 +2,7 @@
 """Check Claude Code OAuth constants against the installed binary and the fixture."""
 
 import argparse
+import os
 import base64
 import hashlib
 import json
@@ -9,10 +10,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = Path(
-    "~/.bun/install/global/node_modules/"
-    "@anthropic-ai/claude-code-darwin-arm64/claude"
-)
+BINARY = Path(os.environ.get("CLAUDE_CODE_BINARY", ""))
 FIXTURE = ROOT / "crates/oauth/tests/fixtures/claude_oauth_2.1.336.json"
 
 VERIFIER = "a" * 43

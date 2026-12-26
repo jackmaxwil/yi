@@ -50,14 +50,21 @@ fn usage() -> i32 {
     2
 }
 
-fn claude_config() -> Option<yi_types::config::ClaudeConfig> {
-    let home = std::env::var_os("HOME")?;
+fn claude_config() -> Result<Option<yi_types::config::ClaudeConfig>, String> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(None);
+    };
     let path = std::path::PathBuf::from(home)
         .join(".yi")
         .join("config.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let (config, _) = yi_types::config::parse(&raw).ok()?;
-    config.claude
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let (config, _) = yi_types::config::parse(&raw)
+        .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
+    Ok(config.claude)
 }
 
 fn print_list() -> i32 {
@@ -202,6 +209,26 @@ fn parse_login_args(args: &[String]) -> Result<LoginArgs, i32> {
     Ok(parsed)
 }
 
+fn login_options(
+    no_browser: bool,
+    org_uuid: Option<String>,
+    email: Option<String>,
+    sso: bool,
+    config: Option<yi_types::config::ClaudeConfig>,
+) -> LoginOptions {
+    let config = config.unwrap_or_default();
+    LoginOptions {
+        no_browser,
+        org_uuid: org_uuid.or(config.org_uuid),
+        login_hint: email.or(config.login_hint),
+        login_method: if sso {
+            Some("sso".to_owned())
+        } else {
+            config.login_method
+        },
+    }
+}
+
 fn login(args: &[String]) -> i32 {
     let LoginArgs {
         no_browser,
@@ -281,19 +308,18 @@ fn login(args: &[String]) -> i32 {
     if let Some(lifetime) = refresh {
         return refresh_only(kind, lifetime, proxy.as_ref());
     }
-    let config = if claude { claude_config() } else { None };
-    let options = LoginOptions {
-        no_browser,
-        org_uuid: org_uuid.or_else(|| config.as_ref().and_then(|config| config.org_uuid.clone())),
-        login_hint: email.or_else(|| config.as_ref().and_then(|config| config.login_hint.clone())),
-        login_method: if sso {
-            Some("sso".to_owned())
-        } else {
-            config
-                .as_ref()
-                .and_then(|config| config.login_method.clone())
-        },
+    let config = if claude {
+        match claude_config() {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return 2;
+            }
+        }
+    } else {
+        None
     };
+    let options = login_options(no_browser, org_uuid, email, sso, config);
     let result = match kind {
         registry::Kind::Cursor => crate::cursor::login_ureq(no_browser, proxy.as_ref()),
         registry::Kind::OauthCode(spec) => {
@@ -370,5 +396,82 @@ pub fn run(verb: &str, args: &[String]) -> i32 {
         "login" => login(args),
         "logout" => logout(args),
         _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn claude_url(options: &LoginOptions) -> Result<String, Box<dyn std::error::Error>> {
+        let registry::Kind::OauthCode(spec) = crate::claude::profile() else {
+            return Err("claude is not an OAuth profile".into());
+        };
+        let registry::Login::Paste(login) = &spec.login else {
+            return Err("claude is not a paste login".into());
+        };
+        let pkce = crate::pkce::generate_anthropic()?;
+        Ok(flow::authorize_url(
+            &spec,
+            &login.authorize,
+            &login.redirect_uri,
+            &pkce,
+            options,
+        ))
+    }
+
+    #[test]
+    fn flags_reach_the_authorize_url_in_claude_code_order() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let args: Vec<String> = [
+            "claude",
+            "--org-uuid",
+            "org-1",
+            "--email",
+            "user@example.com",
+            "--sso",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let Ok(parsed) = parse_login_args(&args) else {
+            return Err("claude flags did not parse".into());
+        };
+        let options = login_options(true, parsed.org_uuid, parsed.email, parsed.sso, None);
+        let url = claude_url(&options)?;
+        assert!(
+            url.contains("&orgUUID=org-1&login_hint=user%40example.com&login_method=sso"),
+            "{url}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_fills_what_the_flags_leave_out_and_a_flag_wins()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let config = yi_types::config::ClaudeConfig {
+            org_uuid: Some("org-2".to_owned()),
+            login_hint: Some("cfg@example.com".to_owned()),
+            login_method: Some("sso".to_owned()),
+        };
+        let options = login_options(true, Some("org-1".to_owned()), None, false, Some(config));
+        let url = claude_url(&options)?;
+        assert!(
+            url.contains("&orgUUID=org-1&login_hint=cfg%40example.com&login_method=sso"),
+            "{url}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_flags_and_no_config_send_no_optional_parameters() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let url = claude_url(&login_options(true, None, None, false, None))?;
+        assert!(
+            !url.contains("orgUUID=")
+                && !url.contains("login_hint=")
+                && !url.contains("login_method="),
+            "{url}"
+        );
+        Ok(())
     }
 }

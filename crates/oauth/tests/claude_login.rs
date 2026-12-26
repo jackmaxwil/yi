@@ -565,9 +565,8 @@ fn cli_rejects_claude_only_flags_for_other_providers() {
     reason = "this offline drift check runs the fixture extraction script"
 )]
 fn fixture_matches_installed_claude_binary() -> Res {
-    let binary = "~/.bun/install/global/node_modules/@anthropic-ai/claude-code-darwin-arm64/claude";
-    if !std::path::Path::new(binary).is_file() {
-        return Ok(());
+    if std::env::var_os("CLAUDE_CODE_BINARY").is_none() {
+        return Err("CLAUDE_CODE_BINARY is not set: point it at the installed Claude Code binary to run the drift check".into());
     }
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
