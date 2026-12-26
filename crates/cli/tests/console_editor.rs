@@ -710,7 +710,9 @@ fn undo_puts_in_nothing_a_piece_put_back_brought_already() -> TestResult {
     let block = "key down\nkey down\nkey down\nkey shift-down\nkey shift-down\nkey shift-down";
     let last = "key down\nkey down\nkey shift-down";
     let first = "key down\nkey shift-down";
-    for take in ["key down\nkey end", first, last, block] {
+    let two = "key down\nkey shift-down\nkey backspace\nkey shift-down";
+    let letters = "key down\nkey end\nkey backspace\nkey backspace";
+    for take in ["key down\nkey end", first, last, block, two, letters] {
         let mut desk = Desk::new(old)?;
         let (home, root) = (desk.dir.join("home"), desk.root());
         let git = |args: &[&str]| -> TestResult {
@@ -734,7 +736,7 @@ fn undo_puts_in_nothing_a_piece_put_back_brought_already() -> TestResult {
         yi_runtime::commit::put_back(&home, &root, FILE, id)?;
         desk.stir()?;
         assert_eq!(desk.text()?, old, "{take}");
-        assert!(!desk.says().contains("undo skips"), "{}", desk.says());
+        assert!(desk.says().contains("undo skips"), "{}", desk.says());
         desk.play("cmd-u")?;
         desk.rest()?;
         let seen = (desk.text()?, desk.file()?, desk.says());

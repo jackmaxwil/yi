@@ -423,11 +423,15 @@ impl App {
         }
         let session = match kind {
             SideKind::Notebook => self.state.focused_session(),
-            SideKind::Diff => self.searched_session(),
+            SideKind::Diff => self.session_here(),
         };
         if kind == SideKind::Diff {
+            // A review can commit: it is never another chat's because this pane has none.
             let Some(session) = &session else {
-                return self.note("no session in this pane");
+                return self.note(match self.on_editor() {
+                    true => "no chat works in this file's folder",
+                    false => "no session in this pane",
+                });
             };
             let panes = self.state.tab().map(|tab| tab.layout.pane_ids());
             let open = panes.into_iter().flatten().find(|id| {
@@ -438,20 +442,8 @@ impl App {
                 return self.focus_pane(open);
             }
         }
-        self.open_side(home, session, kind);
-        let matches_kind = |pane: &crate::model::Pane| match kind {
-            SideKind::Notebook => matches!(pane.content, PaneContent::Notebook { .. }),
-            SideKind::Diff => matches!(pane.content, PaneContent::SessionDiff { .. }),
-        };
-        let side = self
-            .state
-            .tab()
-            .map(|tab| tab.layout.pane_ids())
-            .unwrap_or_default()
-            .into_iter()
-            .find(|id| *id != home && self.state.panes.get(id).is_some_and(matches_kind));
-        if let (Some(side), Some(tab)) = (side, self.state.tab_mut()) {
-            tab.layout.focus_pane(side);
+        if let Some(side) = self.open_side(home, session, kind) {
+            self.focus_pane(side);
         }
     }
 }
@@ -753,30 +745,68 @@ mod tests {
         assert_eq!(app.state.panes.len(), 1, "reopened behind the user's back");
     }
 
-    /// Dies with the review's key saying "no session in this pane" to a person who just saved a
-    /// file, or with a second review opened beside the first.
+    /// Dies with the review of another chat of the tab in front, whose work a commit from there
+    /// would take, with a second one opened, or with a file nobody's chat works on given to one.
     #[test]
-    fn the_review_opens_from_a_file_and_only_once() {
-        let (mut app, session) = app_with_session();
+    fn the_review_key_opens_the_review_of_the_pane_it_is_pressed_in() {
+        let (mut app, alpha) = app_with_session();
         let (outbound, _) = Outbound::capture();
-        let home = app.state.focused_pane_id();
-        app.state.split_focused(Direction::Horizontal);
-        let file = app.state.focused_pane_id().expect("a second pane");
-        assert_ne!(Some(file), home);
-        if let Some(pane) = app.state.focused_pane_mut() {
-            let editor = crate::model::Editor::new("/repo/é.rs", "x\n", "/repo".to_owned());
-            pane.content = PaneContent::Editor(Box::new(crate::editor_view::Tabs::new(editor)));
+        let a = app.state.focused_pane_id().expect("a pane");
+        let beta = SessionId("s-beta".to_owned());
+        let open = |app: &mut App, content| {
+            app.state.split_focused(Direction::Horizontal);
+            app.state.focused_pane_mut().expect("a pane").content = content;
+            app.state.focused_pane_id().expect("a pane")
+        };
+        let chat = PaneContent::Session {
+            session: Some(beta.clone()),
+            chat: None,
+        };
+        let b = open(&mut app, chat);
+        for (id, root) in [(&alpha, "/repo é"), (&beta, "/other")] {
+            app.state.upsert_row(crate::model::SessionRow {
+                id: id.clone(),
+                root: root.to_owned(),
+                status: crate::model::SessionStatus::Idle,
+                attached: true,
+                name: None,
+                created_ms: 0,
+                last_ms: 0,
+                pinned: None,
+            });
         }
-        for _ in 0..2 {
-            app.focus_pane(file);
+        let file = |app: &mut App, path: &str| {
+            let editor = crate::model::Editor::new(path, "x\n", "/other".to_owned());
+            let tabs = crate::editor_view::Tabs::new(editor);
+            open(app, PaneContent::Editor(Box::new(tabs)))
+        };
+        let (mine, nobodys) = (file(&mut app, "/other/é.rs"), file(&mut app, "/else/é.rs"));
+        let press = |app: &mut App, pane| {
+            app.focus_pane(pane);
             app.toggle_side(&outbound, SideKind::Diff);
             let shown = app.state.focused_pane().map(|pane| &pane.content);
-            assert!(
-                matches!(shown, Some(PaneContent::SessionDiff { session: of, .. }) if *of == session)
-            );
-            assert_eq!(app.state.panes.len(), 3, "one review");
+            let of = match shown {
+                Some(PaneContent::SessionDiff { session, .. }) => Some(session.clone()),
+                _ => None,
+            };
+            (of, app.state.panes.len())
+        };
+        assert_eq!(press(&mut app, nobodys), (None, 4));
+        let said = app.state.banner.clone();
+        assert_eq!(said.as_deref(), Some("no chat works in this file's folder"));
+        for (pane, of, panes) in [
+            (a, &alpha, 5),
+            (b, &beta, 6),
+            (a, &alpha, 6),
+            (mine, &beta, 6),
+        ] {
+            assert_eq!(press(&mut app, pane), (Some(of.clone()), panes));
         }
-        app.toggle_side(&outbound, SideKind::Diff);
-        assert_eq!(app.state.panes.len(), 2, "the key closes it from inside");
+        let inside = app.state.focused_pane_id().expect("the review");
+        assert_eq!(
+            press(&mut app, inside).1,
+            5,
+            "the key closes it from inside"
+        );
     }
 }

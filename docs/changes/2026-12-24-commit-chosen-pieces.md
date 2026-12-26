@@ -2,13 +2,14 @@
 issue: Closes #3204
 growth: +6390 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +217
-raise: crate console +1900
+raise: crate console +1934
 raise: crate permission +2
 raise: crate runtime +3245
 raise: crate tools +448
-raise: crate types +581
-raise: comments +386
-raise: tests +4996
+raise: crate types +614
+raise: comments +388
+raise: tests +5127
+cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
 cut: none crates/runtime/src/lane/hostgit.rs
@@ -55,11 +56,13 @@ uncommitted files too. A commit made here is in each file's timeline as the pers
 timeline is read again when one ends. A Save that lands as a piece goes back is kept, what is merged
 is the very commit that was checked, and a merge first clears what a killed commit left.
 
-A piece put back is not put in a second time by undo in an editor that had deleted it, and a line
-put in beside one like it is followed as what it is. On a phone the branch's files and commits are
+Where a piece put back, or any other words from elsewhere, come in at the place an editor deleted
+words from, undo leaves that place as it is and says it skips it, so the text is never there twice.
+A line put in beside one like it is followed as what it is. On a phone the branch's files and commits are
 read again once the work moves or the branch is picked, and a clashing file opens in front of the
 list. Bringing main in is not offered while main holds the same files. In the terminal the review's
-key works from an open file too, and goes to a review that is open already.
+key works from an open file too, for the chat whose folder holds it, and goes to that chat's review
+if it is open already.
 
 Two Yis open on one repository no longer undo each other's git settings. What a pushed branch
 follows, a dropped or renamed branch, `yi bind`, a remote that `yi host` adds and origin's `HEAD` are

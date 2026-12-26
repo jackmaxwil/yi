@@ -145,37 +145,42 @@ impl Step {
         })
     }
 
-    /// Whether one of `outs` puts in to `text` just what this step would, at the same place, so that
-    /// it is taken back already. That one goes: both sides lead on from the text with the words in.
-    fn is_done(&self, outs: &mut Vec<Splice>, text: impl FnOnce() -> String) -> bool {
-        let [Swap { at, here, there }] = &self.0[..] else {
-            return false;
+    /// Stands the words this step only puts in, and what one of `outs` does, at one place where
+    /// `text` reads the same with them there: a line deleted beside one like it is either of the two.
+    fn meet(&mut self, outs: &mut [Splice], text: &str) {
+        let starts = |at: usize| {
+            let head = text.get(..at);
+            head.is_some_and(|head| head.is_empty() || head.ends_with('\n'))
         };
-        let like = |out: &Splice| here.is_empty() && out.cut == 0 && out.put.len() == there.len();
-        if !outs.iter().any(like) {
-            return false;
+        let whole = |at: usize, words: &str| words.ends_with('\n') && starts(at);
+        for swap in self.0.iter_mut().filter(|swap| swap.here.is_empty()) {
+            let mine = room(text, swap.at, &swap.there);
+            // Whole lines stay whole: what ends the line before them is not of them.
+            if !starts(swap.at)
+                && let Some(at) = (swap.at..=mine.1).find(|at| starts(*at))
+            {
+                slide(&mut swap.at, &mut swap.there, at);
+            }
+            for out in outs.iter_mut().filter(|out| !out.put.is_empty()) {
+                let theirs = match out.cut {
+                    0 => room(text, out.at, &out.put),
+                    cut => (out.at, out.at.saturating_add(cut)),
+                };
+                let lines = whole(out.at, &out.put) || whole(swap.at, &swap.there);
+                let fits = |at: &usize| match lines {
+                    true => starts(*at),
+                    false => text.is_char_boundary(*at),
+                };
+                let mut both = mine.0.max(theirs.0)..=mine.1.min(theirs.1);
+                if let Some(at) = both.find(fits) {
+                    slide(&mut swap.at, &mut swap.there, at);
+                    if out.cut == 0 {
+                        slide(&mut out.at, &mut out.put, at);
+                    }
+                    break;
+                }
+            }
         }
-        let text = text();
-        let found = outs.iter().position(|out| {
-            // The words between the two places, of which one is empty: `é` before an `é` or after.
-            let words = |from: usize, to: usize| text.as_bytes().get(from..to).unwrap_or_default();
-            let (on, off) = (words(*at, out.at), words(out.at, *at));
-            let mine = off.iter().chain(there.as_bytes()).chain(on);
-            like(out) && mine.eq(on.iter().chain(out.put.as_bytes()).chain(off))
-        });
-        let Some((n, out)) = found.and_then(|n| Some((n, outs.get(n)?))) else {
-            return false;
-        };
-        let (first, last) = (out.at.min(*at), out.at.max(*at));
-        let near = |out: &&Splice| out.at <= last && out.at.saturating_add(out.cut) >= first;
-        if outs.iter().filter(near).count() > 1 {
-            return false;
-        }
-        outs.remove(n);
-        for out in outs.iter_mut().filter(|out| out.at > last) {
-            out.at = out.at.saturating_add(there.len());
-        }
-        true
     }
 
     /// This step in the text `out` leaves, less the words `out` changed, and `out` in the text
@@ -187,12 +192,15 @@ impl Step {
         for mut swap in self.0 {
             let Swap { at, here, there } = &swap;
             let to = at.saturating_add(here.len());
-            if end <= *at {
+            // Invariant: words put in where this step would put back what it took may be those very
+            // words; it puts back none there, as a text is never to hold them twice.
+            let again = here.is_empty() && !out.put.is_empty() && out.at <= *at && end >= *at;
+            if end <= *at && !again {
                 swap.at = out.moved(*at);
                 swaps.push(swap);
                 continue;
             }
-            if out.at >= to {
+            if out.at >= to && !again {
                 past.at = past
                     .at
                     .saturating_add(there.len())
@@ -235,6 +243,34 @@ impl Step {
     }
 }
 
+/// The first and the last place where `words`, put in to `text` at `at`, could as well be put in,
+/// turned round, to the same text.
+fn room(text: &str, at: usize, words: &str) -> (usize, usize) {
+    let (before, after) = text.as_bytes().split_at_checked(at).unwrap_or_default();
+    let same = |(a, b): &(&u8, &u8)| a == b;
+    let back = words
+        .as_bytes()
+        .iter()
+        .rev()
+        .cycle()
+        .zip(before.iter().rev());
+    let on = words.as_bytes().iter().cycle().zip(after);
+    let back = back.take_while(same).count();
+    let on = on.take_while(same).count();
+    (at.saturating_sub(back), at.saturating_add(on))
+}
+
+/// Puts `words` in at `to` in place of `at`, turned round as [`room`] has them.
+fn slide(at: &mut usize, words: &mut String, to: usize) {
+    let mut put = words.clone().into_bytes();
+    let len = put.len().max(1);
+    put.rotate_right(at.saturating_sub(to) % len);
+    put.rotate_left(to.saturating_sub(*at) % len);
+    if let Ok(put) = String::from_utf8(put) {
+        (*at, *words) = (to, put);
+    }
+}
+
 /// Where the words from byte `from` to byte `to` are after `all`: nothing put in at either end of
 /// them is among them.
 #[must_use]
@@ -267,19 +303,16 @@ pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
     let mut outs = Splice::all_between(old, new);
     let mut less = 0_usize;
     let all = std::mem::take(steps);
-    // The text before step `at`, worked out only where it is looked at.
+    // The text before step `at`, worked out only where a step puts words back.
     let (mut text, mut at) = (old.to_owned(), 0);
     for (n, step) in all.iter().enumerate() {
         let mut step = step.clone().parted();
-        let here = || {
+        if step.0.iter().any(|swap| swap.here.is_empty()) {
             for one in all.get(at..n).unwrap_or_default() {
                 text = one.apply(&text).unwrap_or_default();
             }
             at = n;
-            text.clone()
-        };
-        if step.is_done(&mut outs, here) {
-            continue;
+            step.meet(&mut outs, &text);
         }
         let bytes = step.bytes();
         for out in &mut outs {

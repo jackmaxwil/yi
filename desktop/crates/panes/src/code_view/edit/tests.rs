@@ -313,19 +313,24 @@ fn undo_takes_back_only_what_was_typed_here() -> Check {
 #[test]
 fn undo_puts_in_nothing_that_was_put_back_already() -> Check {
     let old = "a\nx é\nx é\n{\n  日本\n}\nend\n";
-    for gone in ["é", "x é\n", "{\n  日本\n}\n"] {
+    let two: &[&str] = &["{\n", "  日本\n"];
+    for gone in [&["é"][..], &["x é\n"], &["{\n  日本\n}\n"], two] {
         let mut desk = Desk::open(|hub, host| host.yi_writes(&mut hub.model, old))?;
         desk.press_line(1)?;
-        let at = old.find(gone).ok_or("no words")?;
-        let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
-        let edit = edit.ok_or("no editor")?;
-        edit.set_selection(at, at + gone.len());
-        press(&mut desk.rt, Key::Backspace, false);
+        for one in gone {
+            let at = desk.text().find(one).ok_or("no words")?;
+            let edit = desk.rt.state.edits.get_mut(&text_of(SCENE_PANE));
+            let edit = edit.ok_or("no editor")?;
+            edit.set_selection(at, at + one.len());
+            press(&mut desk.rt, Key::Backspace, false);
+        }
         desk.pass(500)?;
-        assert_eq!(desk.text(), old.replacen(gone, "", 1));
+        assert_eq!(desk.text(), old.replacen(&gone.concat(), "", 1));
         desk.other_types(old)?;
         assert_eq!(desk.text(), old);
-        desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        for _ in gone {
+            desk.rt.update(|win, tx| undo(win, SCENE_PANE, false, tx));
+        }
         assert_eq!(desk.text(), old, "{gone:?}");
     }
     Ok(())
@@ -496,8 +501,10 @@ fn undo_leaves_exactly_the_other_apps_text() {
                     let steps = edit.history_len();
                     let lost = super::steps::take_in(&mut edit, &text);
                     assert_eq!(edit.text, text, "round {round}");
+                    // A step of two carets may lose one place and keep the other: said, not gone.
                     let left = edit.history_len();
-                    assert_eq!(steps.0 + steps.1, left.0 + left.1 + lost, "round {round}");
+                    let gone = steps.0 + steps.1 - left.0 - left.1;
+                    assert!(gone <= lost, "round {round}: {gone} gone, {lost} said");
                 }
             }
         }
