@@ -175,7 +175,16 @@ fn a_deleted_file_comes_back_from_its_timeline() -> TestResult {
     desk.rest()?;
     desk.play("key alt-h")?;
     desk.rest()?;
+    desk.held = true;
     desk.play("key enter")?;
+    desk.rest()?;
+    // Shown as unsaved at once, before the host answers.
+    let rows = desk.rows()?;
+    assert!(
+        has(&rows, "✎ limit.rs ●") && has(&rows, "1▎fn limit() {"),
+        "{rows:#?}"
+    );
+    desk.held = false;
     desk.rest()?;
     assert!(desk.says().starts_with("that version is in the editor"));
     desk.play("key ctrl-s")?;
