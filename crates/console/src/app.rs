@@ -20,7 +20,7 @@ use crate::model::{
     ConsoleState, Link, Mode, PaneContent, RequestId, SessionId, SessionRow, SessionStatus, Zone,
     now_ms,
 };
-use crate::notify::{NoteQueue, OscFlavor, escape};
+use crate::notify::{NoteQueue, OscFlavor};
 use port::EventSeq;
 
 pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -71,6 +71,7 @@ pub struct App {
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
+    news: notices::News,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
     pub chime: chat::Chime,
@@ -143,6 +144,7 @@ impl App {
             pending_close: None,
             animate: false,
             notes: NoteQueue::default(),
+            news: notices::News::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
             chime: chat::Chime::default(),
@@ -262,7 +264,7 @@ impl App {
             self.dirty = true;
         }
         self.close_idle_notebooks(now);
-        self.tick_notes(now);
+        self.tick_notes(shown);
         self.tick_places(outbound);
         self.tick_records(outbound, now);
         self.check_editors(now);
@@ -309,40 +311,6 @@ impl App {
                 self.animations.remove(index);
             } else {
                 index = index.saturating_add(1);
-            }
-        }
-    }
-
-    /// Delay then re-validate: a note fires only when the session still
-    /// holds the armed status and is not the pane the user is looking at.
-    fn tick_notes(&mut self, now: Instant) {
-        if self.notes.is_empty() {
-            return;
-        }
-        let focused = self.state.focused_session();
-        for note in self.notes.due(now) {
-            if focused.as_ref() == Some(&note.session) {
-                continue;
-            }
-            let still = self
-                .state
-                .sessions
-                .get(&note.session)
-                .is_some_and(|row| row.status == note.status);
-            if !still {
-                continue;
-            }
-            let SessionStatus::Blocked = note.status else {
-                continue;
-            };
-            let short = self.state.sessions.get(&note.session).map_or_else(
-                || note.session.0.chars().take(12).collect(),
-                SessionRow::label,
-            );
-            let body = "needs your approval";
-            self.note(&format!("{short} {body}"));
-            if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
-                self.osc_out.push(seq);
             }
         }
     }
@@ -424,7 +392,7 @@ impl App {
                         self.state
                             .set_session_status(&session, SessionStatus::Blocked);
                         self.notes
-                            .arm(&session, SessionStatus::Blocked, Instant::now());
+                            .arm(&session, SessionStatus::Blocked, self.clock.now());
                         self.offer_ask(request_id, params);
                     }
                     _ => {
@@ -595,7 +563,7 @@ impl App {
             }
             match status {
                 SessionStatus::Blocked => {
-                    self.notes.arm(&id, status, Instant::now());
+                    self.notes.arm(&id, status, self.clock.now());
                 }
                 _ => self.notes.disarm(&id),
             }
@@ -794,6 +762,8 @@ impl App {
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
         match event {
+            CtEvent::FocusGained => self.news.away = false,
+            CtEvent::FocusLost => self.news.away = true,
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
                 yi_types::trace::key();
@@ -837,7 +807,6 @@ impl App {
                 }
                 _ => {}
             },
-            _ => {}
         }
     }
 
@@ -965,6 +934,7 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod notices;
 pub mod port;
 mod recap;
 mod records;

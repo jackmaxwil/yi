@@ -735,7 +735,7 @@ fn run_console(
             autostart,
             auto_side: true,
             auto_watch: false,
-            sound: false,
+            sound: true,
             title: None,
             open_apps,
             sidebar,

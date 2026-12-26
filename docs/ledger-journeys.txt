@@ -346,6 +346,8 @@ console attached chats | `drive::gaps::a_sessions_menu_attaches_it_and_refuses_t
 console lists pane | `drive::gaps::a_finding_is_read_and_goes_out_with_the_next_prompt`
 console lists pane | `drive::gaps::the_last_turn_and_the_workers_log_are_read_beside_the_chat`
 console lists pane | `console_drive::a_console_lists_a_turns_steps_and_reads_the_workers_log_from_the_daemon`
+console background notices | `drive::gaps::a_console_in_the_background_says_what_ended_and_one_in_front_does_not`
+console background notices | `drive::gaps::a_console_in_the_background_says_what_its_open_chat_waits_for`
 console settings pane | `pane_scroll::a_block_that_lands_at_once_rolls_in_a_row_a_frame` (T0)
 console settings pane | `tui_e2e::an_orb_moved_by_a_commit_is_placed_in_the_frame_that_moved_it` (T0)
 console settings pane | `chat::a_pane_revealing_a_reply_wakes_the_console_every_frame` (T0)

@@ -92,7 +92,7 @@
     "id": "console.sound",
     "label": "Chime",
     "tab": "Interface",
-    "help": "play a short chime when a turn you sent from this console ends, through the player the platform ships",
+    "help": "play a short chime when a turn you sent from this console ends, through the player the platform ships; while the console's window is in the background the terminal's own notice says it finished too",
     "kind": {
       "type": "toggle"
     },

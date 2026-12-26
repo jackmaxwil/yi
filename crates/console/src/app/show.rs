@@ -92,7 +92,11 @@ fn file_url(path: &Path) -> String {
 impl App {
     /// A key or the mouse came in: the user is at the console. A resize is the terminal's.
     pub(super) fn touched(&mut self, event: &ratatui::crossterm::event::Event) {
-        if !matches!(event, ratatui::crossterm::event::Event::Resize(..)) {
+        use ratatui::crossterm::event::Event;
+        if !matches!(
+            event,
+            Event::Resize(..) | Event::FocusLost | Event::FocusGained
+        ) {
             self.last_input = Some(self.clock.now());
         }
     }

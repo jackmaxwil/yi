@@ -1494,7 +1494,13 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s: an approval in a chat
+  that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
+  and while its window is not in front it also says an approval in the focused chat, a question (the
+  chat's own or a child's), a failed turn and a finished one, each with its first line of words. A
+  finish is said for the turns the chime plays for, once the work rests, and `console.sound: false`
+  silences both. None of these is written into a chat, and a terminal that reports no focus gets
+  only the first. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
   unless `console.sound` is false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned

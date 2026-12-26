@@ -124,6 +124,8 @@ pub enum ConsoleStep {
     Mouse(MouseKind, u16, u16),
     Cmd(yi_tui::keymap::SingleKey),
     Paste(String),
+    /// The window going to the front or leaving it, as a terminal reports it.
+    Window(CtEvent),
 }
 
 /// The drive harness speaks crossterm, so a script runs the same button mapping a terminal does.
@@ -189,6 +191,14 @@ pub fn parse_script(source: &str) -> Result<Vec<ConsoleStep>, String> {
             steps.push(ConsoleStep::Paste(rest.to_owned()));
             continue;
         }
+        if let Some(rest) = line.strip_prefix("window ") {
+            steps.push(ConsoleStep::Window(match rest.trim() {
+                "front" => CtEvent::FocusGained,
+                "away" => CtEvent::FocusLost,
+                other => return Err(error(format!("window is front or away, got {other:?}"))),
+            }));
+            continue;
+        }
         let parsed = yi_tui::drive::parse_script(line).map_err(error)?;
         if parsed
             .iter()
@@ -203,7 +213,10 @@ pub fn parse_script(source: &str) -> Result<Vec<ConsoleStep>, String> {
     }
     yi_tui::drive::refuse_repeated_snaps(steps.iter().filter_map(|step| match step {
         ConsoleStep::Tui(step) => Some(step),
-        ConsoleStep::Mouse(..) | ConsoleStep::Cmd(_) | ConsoleStep::Paste(_) => None,
+        ConsoleStep::Mouse(..)
+        | ConsoleStep::Cmd(_)
+        | ConsoleStep::Paste(_)
+        | ConsoleStep::Window(_) => None,
     }))?;
     Ok(steps)
 }
@@ -352,7 +365,8 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
         stdout,
         EnterAlternateScreen,
         EnableBracketedPaste,
-        ratatui::crossterm::event::EnableMouseCapture
+        ratatui::crossterm::event::EnableMouseCapture,
+        ratatui::crossterm::event::EnableFocusChange
     );
     let _ = execute!(
         stdout,
@@ -660,6 +674,7 @@ fn place_notebook_image(app: &mut App, out: &mut impl std::io::Write) {
 fn restore_terminal() {
     let mut stdout = std::io::stdout();
     let _ = stdout.execute(ratatui::crossterm::event::PopKeyboardEnhancementFlags);
+    let _ = stdout.execute(ratatui::crossterm::event::DisableFocusChange);
     let _ = stdout.execute(ratatui::crossterm::event::DisableMouseCapture);
     let _ = stdout.execute(DisableBracketedPaste);
     let _ = stdout.execute(LeaveAlternateScreen);
@@ -733,6 +748,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
         client::spawn_restarting(options.link.clone(), event_tx.clone(), None);
     let mut app = App::new(options.root.clone(), theme);
     app.wake = Some(event_tx);
+    app.osc_flavor = notify::OscFlavor::Osc9;
     if drive
         .script
         .iter()
@@ -803,6 +819,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             (ConsoleStep::Paste(text), _) => {
                 app.handle_event(&outbound, CtEvent::Paste(text.clone()));
             }
+            (ConsoleStep::Window(event), _) => app.handle_event(&outbound, event),
             (ConsoleStep::Tui(Step::TypeMs(ms)), _) => type_ms = ms,
             (ConsoleStep::Tui(Step::Snap(name)), _) => pending_snap = Some(name),
             (ConsoleStep::Tui(Step::Tick(ms)), _) => tick(&mut app, &outbound, &events, ms),

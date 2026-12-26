@@ -1,5 +1,6 @@
 //! What the desktop does that the console did not, each driven from the keys to the screen.
 
+use yi_types::event::RunEnd;
 use yi_types::todo::{CheckLast, RowCheck};
 
 use super::*;
@@ -383,4 +384,178 @@ fn the_last_turn_and_the_workers_log_are_read_beside_the_chat() -> TestResult {
         (180, 40),
     )
     .map(|_| ())
+}
+
+/// A prompt's whole run, ending on `rest` for `reason`, as the daemon sends it.
+fn ends_on(frame: &Value, rest: Vec<AgentMessage>, reason: Option<RunEnd>) -> Vec<Value> {
+    let said = frame
+        .pointer("/params/prompt/0/text")
+        .and_then(Value::as_str);
+    let said = said.unwrap_or_default();
+    let seq = 10 + 10 * u64::try_from(said.len()).unwrap_or(0);
+    let mut messages = vec![user_message(said)];
+    messages.extend(rest);
+    let mut frames = vec![ok(frame, json!({}))];
+    let shown = format!("reply to {said}");
+    frames.extend(turn("s-alpha", seq, said, &assistant(&shown)));
+    for frame in &mut frames {
+        if frame.pointer("/params/update/event/type") == Some(&json!("agent_end")) {
+            let end = AgentEvent::AgentEnd {
+                messages: messages.clone(),
+                reason: reason.clone(),
+            };
+            frame["params"]["update"]["event"] = json!(end);
+        }
+    }
+    frames
+}
+
+fn finishes(frame: &Value) -> Vec<Value> {
+    ends_on(
+        frame,
+        vec![assistant("\nThe naïve tide is in.\nMore.")],
+        None,
+    )
+}
+
+fn fails(frame: &Value) -> Vec<Value> {
+    let mut reply = assistant("half a");
+    if let AgentMessage::Assistant { error_message, .. } = &mut reply {
+        *error_message = Some("429 slow down".to_owned());
+    }
+    ends_on(frame, vec![reply], Some(RunEnd::Error))
+}
+
+fn asks(frame: &Value) -> Vec<Value> {
+    let mut call = assistant("");
+    if let AgentMessage::Assistant { content, .. } = &mut call {
+        content.push(Content::ToolCall {
+            id: "q1".to_owned(),
+            name: "ask_user".to_owned(),
+            arguments: json!({"question": "Neap or spring?"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            thought_signature: None,
+            namespace: None,
+        });
+    }
+    let answer = AgentMessage::ToolResult {
+        tool_call_id: "q1".to_owned(),
+        tool_name: "ask_user".to_owned(),
+        content: Vec::new(),
+        details: None,
+        usage: None,
+        added_tool_names: None,
+        is_error: false,
+        timestamp: 0,
+    };
+    ends_on(frame, vec![call, answer], None)
+}
+
+fn stops(frame: &Value) -> Vec<Value> {
+    ends_on(frame, vec![assistant("cut")], Some(RunEnd::Aborted))
+}
+
+fn child_asks() -> Vec<Value> {
+    vec![update(
+        "s-alpha",
+        json!({"sessionUpdate": "_yi/subagent_update", "id": "c1", "name": "scout",
+            "status": "running", "activity": "executing", "toolUseCount": 2, "tokenCount": 100,
+            "flag": {"state": "needs_you", "note": "asks r1: which port?"}}),
+    )]
+}
+
+fn in_alpha() -> Vec<Step> {
+    vec![
+        Step::Expect("initialize", init_reply),
+        Step::Expect("session/list", two_session_list),
+        Step::Expect("session/list", empty_list),
+        Step::Expect("session/resume", resume_alpha),
+        Step::Expect("_yi/seen", seen_ok),
+    ]
+}
+
+/// The notices a run handed its terminal, in the order it did.
+fn told(dir: &std::path::Path) -> Result<Vec<String>, Box<dyn Error>> {
+    let log = osc_log(dir)?;
+    let notices = log.lines().filter(|line| line.contains("]9;"));
+    let bare = notices.map(|line| line.trim_matches(|c: char| c.is_control()).to_owned());
+    Ok(bare.collect())
+}
+
+/// Dies with a console in the background silent about the one thing its open chat waits for.
+#[test]
+fn a_console_in_the_background_says_what_its_open_chat_waits_for() -> TestResult {
+    let dir = Scratch::new("yi-console-frames-waits")?;
+    let mut steps = in_alpha();
+    steps.push(Step::Push(child_asks));
+    steps.push(Step::Push(permission_request));
+    run_opts(
+        "waits",
+        Some(steps),
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         wait-frame 5000 scout\nwait-frame 5000 rm -rf target\nwindow away\n\
+         tick 900\ntick 200\ntick 2000\nquit\n",
+        false,
+        SidebarMode::Full,
+        Some(dir.to_path_buf()),
+        (100, 30),
+    )?;
+    let mut told = told(&dir)?;
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            "]9;yi: s-alpha: asks: scout · which port?",
+            "]9;yi: s-alpha: needs your approval",
+        ]
+    );
+    Ok(())
+}
+
+/// Dies with an ending the user is told of while they look at the console, or not told of while
+/// they are in another program; the terminal's notice is the one thing that reaches them there.
+#[test]
+fn a_console_in_the_background_says_what_ended_and_one_in_front_does_not() -> TestResult {
+    let dir = Scratch::new("yi-console-frames-notices")?;
+    let sent = |text: &str| {
+        format!(
+            "type {text}\nkey enter\nwait-frame 5000 reply to {text}\nwait-idle 5000\n\
+             tick 1100\n"
+        )
+    };
+    let script = format!(
+        "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
+         {}window away\n{}{}{}{}window front\n{}window away\ntick 1100\nquit\n",
+        sent("a"),
+        sent("bb"),
+        sent("ccc"),
+        sent("dddd"),
+        sent("eeeee"),
+        sent("ffffff"),
+    );
+    let mut steps = in_alpha();
+    for reply in [finishes, finishes, fails, asks, stops, finishes] {
+        steps.push(Step::Expect("session/prompt", reply));
+    }
+    run_opts(
+        "notices",
+        Some(steps),
+        &script,
+        false,
+        SidebarMode::Full,
+        Some(dir.to_path_buf()),
+        (100, 30),
+    )?;
+    let told = told(&dir)?;
+    assert_eq!(
+        told,
+        [
+            "]9;yi: s-alpha: finished: The naïve tide is in.",
+            "]9;yi: s-alpha: failed: 429 slow down",
+            "]9;yi: s-alpha: asks: Neap or spring?",
+        ]
+    );
+    Ok(())
 }
