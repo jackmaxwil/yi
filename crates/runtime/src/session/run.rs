@@ -1264,6 +1264,7 @@ mod tests {
             "/fixture:review path=src/app.ts",
             "mcp:fixture",
             "Review src/app.ts",
+            session.abort_epoch(),
         )?;
         let mut config = LoopConfig::new(faux_model());
         wire::wire_environment(&mut config, &shared);

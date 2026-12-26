@@ -38,7 +38,7 @@ struct Anim {
 }
 
 mod kind;
-pub use kind::RequestKind;
+pub use kind::{Ask, RequestKind};
 
 pub(crate) struct Pending {
     pub(crate) kind: RequestKind,
@@ -477,7 +477,7 @@ impl App {
             | RequestKind::Fork(_)
             | RequestKind::Steer(..)
             | RequestKind::Shutdown
-            | RequestKind::Sidebar
+            | RequestKind::Sidebar(_)
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
             | RequestKind::Recap(..)
@@ -745,7 +745,7 @@ impl App {
             Action::ToggleSidebar => {
                 self.state.cycle_sidebar();
                 let value = json!({"id": "console.sidebar", "value": self.state.sidebar.key()});
-                self.send_request(outbound, RequestKind::Sidebar, "_yi/set_default", value);
+                self.save_side(outbound, value);
             }
             Action::Menu => self.open_menu_for_focus(),
             Action::Pin => self.pin_focus(outbound),

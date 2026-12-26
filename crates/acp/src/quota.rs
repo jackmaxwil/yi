@@ -29,20 +29,19 @@ impl AcpState {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        let args = args.to_owned();
         let session = std::sync::Arc::clone(&handle.session);
+        let ask = yi_runtime::slash::mcp_prompt(&session, line);
+        let args = args.to_owned();
         let sink = std::sync::Arc::clone(&self.sink);
         if command == "compact" {
             tokio::spawn(async move {
                 let text = yi_runtime::slash::compact(&session, &args).await;
                 respond(&sink, request, Ok(crate::method::text(text)));
             });
-        } else if prompt {
-            let (host, command) = (std::sync::Arc::clone(&handle.host), command.to_owned());
+        } else if let Some(ask) = ask {
+            let host = std::sync::Arc::clone(&handle.host);
             tokio::task::spawn_blocking(move || {
-                let text = yi_runtime::slash::mcp_prompt(&session, &host, &command, &args);
-                let text = text.unwrap_or_else(|| format!("unknown command: /{command}"));
-                respond(&sink, request, Ok(crate::method::text(text)));
+                respond(&sink, request, Ok(crate::method::text(ask.run(&host))));
             });
         } else {
             tokio::task::spawn_blocking(move || {

@@ -237,12 +237,12 @@ pub(crate) fn slash_off_thread(
     line: String,
     reply_tx: &std::sync::mpsc::Sender<crate::app::UiEvent>,
 ) {
-    let session = Arc::clone(session);
-    let host = Arc::clone(host);
+    let (session, host) = (Arc::clone(session), Arc::clone(host));
     let reply_tx = reply_tx.clone();
     // Incident: a verb that starts a turn (`/queue` on an idle session) spawns it, and a plain
     // thread has no runtime, so it panicked with "there is no reactor running".
     let runtime = tokio::runtime::Handle::current();
+    let ask = yi_runtime::slash::mcp_prompt(&session, &line);
     std::thread::spawn(move || {
         let (command, args) = yi_runtime::slash::split(&line);
         if command == "host"
@@ -264,7 +264,7 @@ pub(crate) fn slash_off_thread(
             return;
         } else {
             let _entered = runtime.enter();
-            yi_runtime::slash::mcp_prompt(&session, &host, command, args)
+            ask.map(|ask| ask.run(&host))
                 .or_else(|| yi_runtime::slash::run(&session, command, args))
         }
         .unwrap_or_else(|| format!("unknown command: /{command}"));

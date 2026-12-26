@@ -33,6 +33,7 @@ fn served(
     let fake = dir.join("fake-security");
     let body = "if [ \"$1\" != add-generic-password ]; then exit 1; fi\n\
         if [ -e \"$HOME/locked\" ]; then echo 'the keychain is locked' >&2; exit 1; fi\n\
+        if [ -e \"$HOME/asks\" ]; then : > \"$HOME/asked\"; fi\n\
         while [ -e \"$HOME/asks\" ]; do sleep 0.05; done\n\
         cat > \"$HOME/kept\"";
     std::fs::write(&fake, format!("#!/bin/sh\n{body}\n"))?;
@@ -254,6 +255,26 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     let answers = format!("{kept}{refused}{locked}");
     assert!(!answers.contains("0123456789"), "{answers}");
     assert_eq!(holding(&dir, VALUE.as_bytes())?, [home.join("kept")]);
+    Ok(())
+}
+
+/// Dies with a secret given while its project restarts never answered: the app's card waited on.
+#[test]
+fn a_secret_asked_about_as_its_project_restarts_is_answered() -> TestResult {
+    let (dir, _daemon, mut client, session) = served(json!({}), &[])?;
+    let home = dir.join("home");
+    std::fs::write(home.join("asks"), "")?;
+    let give = json!({"sessionId": session, "name": "db.pass", "value": "größe-1"});
+    client.send("w", "_yi/secret", give)?;
+    until("the keychain to ask", || {
+        home.join("asked").exists().then_some(())
+    })?;
+    let line = json!({"sessionId": session, "line": "reload project"});
+    client.send("r", "_yi/slash", line)?;
+    let frames = client.read_until(|frame| frame["id"] == "w")?;
+    let left = frames.last().ok_or("no answer")?;
+    assert_eq!(left["error"]["message"], "worker exited", "{left}");
+    std::fs::remove_file(home.join("asks"))?;
     Ok(())
 }
 

@@ -580,6 +580,7 @@ impl Supervisor {
             Input::WorkerReply(root, frame) => self.forward_response_to_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
+                    self.unanswered(&root);
                     self.swap_exited(&root).await;
                 } else if self.swap_restoring(&root, generation) {
                     self.fall_back(&root, "it exited before restoring").await;
@@ -827,18 +828,7 @@ impl Supervisor {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
-        let dead: Vec<u64> = self
-            .requests
-            .iter()
-            .filter(|(_, request)| request.root == root)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in dead {
-            if let Some(request) = self.requests.remove(&id) {
-                let exited = error_frame(request.original, -32603, "worker exited");
-                self.send_client(request.client, exited);
-            }
-        }
+        self.unanswered(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
         let sessions = &self.sessions;
@@ -856,6 +846,15 @@ impl Supervisor {
         self.parked
             .retain(|id, _| self.sessions.get(id).is_some_and(|e| e.root != root));
         self.abandon_swap(&root, "the worker exited");
+    }
+
+    /// Answers every request the worker of `root` left open as it ended, a planned end included.
+    pub(crate) fn unanswered(&mut self, root: &str) {
+        let left = self.requests.extract_if(|_, asked| asked.root == root);
+        for (_, asked) in left.collect::<Vec<_>>() {
+            let exited = error_frame(asked.original, -32603, "worker exited");
+            self.send_client(asked.client, exited);
+        }
     }
 
     async fn handle_client_closed(&mut self, client: ClientId) {

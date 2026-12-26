@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 use yi_tui::colors::{Theme, accent_rgb, leaf_name, name_tile, tile_style_at};
 
-use crate::app::App;
+use crate::app::{App, Ask, Pending, RequestKind};
 use crate::avatar::Placement;
 use crate::client::Outbound;
 use crate::keys::{self, Action};
@@ -830,27 +830,37 @@ impl App {
         let roots = saved_order(&self.state);
         let was = std::mem::replace(&mut self.state.side.saved, roots.clone());
         let params = serde_json::json!({"id": ORDER, "value": roots, "was": was});
-        self.send_request(
-            outbound,
-            crate::app::RequestKind::Sidebar,
-            "_yi/set_default",
-            params,
-        );
+        self.save_side(outbound, params);
     }
 
-    /// The order config holds, once no later move is on its way; one refused because another
-    /// client saved another is read again and shown.
-    pub(crate) fn absorb_sidebar(&mut self, outbound: &Outbound, reply: &serde_json::Value) {
+    pub(crate) fn save_side(&mut self, outbound: &Outbound, params: serde_json::Value) {
+        let kind = RequestKind::Sidebar(Ask::Save);
+        self.send_request(outbound, kind, "_yi/set_default", params);
+    }
+
+    /// The order config holds, once no later move is on its way. A move refused for any reason
+    /// has it read again and shown, since the next move is judged against it.
+    pub(crate) fn absorb_sidebar(
+        &mut self,
+        outbound: &Outbound,
+        ask: Ask,
+        reply: &serde_json::Value,
+    ) {
         if let Some(why) = reply.pointer("/error/message").and_then(|why| why.as_str()) {
             self.note(why);
-            if why.contains("changed elsewhere") {
-                let (kind, all) = (crate::app::RequestKind::Sidebar, serde_json::json!({}));
-                self.send_request(outbound, kind, "_yi/settings", all);
+            if ask == Ask::Save {
+                let all = serde_json::json!({});
+                self.send_request(
+                    outbound,
+                    RequestKind::Sidebar(Ask::Read),
+                    "_yi/settings",
+                    all,
+                );
             }
             return;
         }
-        let kind = crate::app::RequestKind::Sidebar;
-        if self.pending.values().any(|other| other.kind == kind) {
+        let saves = |other: &Pending| other.kind == RequestKind::Sidebar(Ask::Save);
+        if self.pending.values().any(saves) {
             return;
         }
         let rows = reply

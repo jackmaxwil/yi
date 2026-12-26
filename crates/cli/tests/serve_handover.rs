@@ -251,7 +251,7 @@ fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> Te
 
 /// A new install that passes `--version` and can neither serve nor run a worker: the old server
 /// keeps the socket, its sessions load again on its own build, its ledger is written again, the
-/// request names the failure, and the next connect does not retry it.
+/// request names the failure, one it left open is answered, and the next connect does not retry.
 #[test]
 fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let dir = Scratch::new("yi-handover-fail")?;
@@ -259,12 +259,16 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let installed = install(&home, &shipped(&home))?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
-    let (daemon, socket) = spawn_daemon_from(
-        yi_command_at(&installed, &home),
-        &dir,
-        &home,
-        &["--model", "faux/faux-1"],
+    // A keychain that is still asking its person when the server hands over.
+    let asks = dir.join("asks");
+    std::fs::write(
+        &asks,
+        "#!/bin/sh\n[ \"$1\" = add-generic-password ] || exit 1\nexec sleep 20\n",
     )?;
+    std::fs::set_permissions(&asks, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let mut command = yi_command_at(&installed, &home);
+    command.env("YI_SECURITY_CLI", &asks);
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
@@ -281,7 +285,14 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
 
     install_script(&home, &dir, "--never")?;
 
-    let refused = client.request("w", "_yi/worker_replace", json!({}))?;
+    let give = json!({"sessionId": session, "name": "db.pass", "value": "größe-1"});
+    client.send("k", "_yi/secret", give)?;
+    client.send("w", "_yi/worker_replace", json!({}))?;
+    let frames = client.read_until(|frame| frame["id"] == "w")?;
+    let secret = frames.iter().find(|frame| frame["id"] == "k");
+    let secret = secret.ok_or("the secret was never answered")?;
+    assert_eq!(secret["error"]["message"], "worker exited", "{secret}");
+    let refused = frames.last().ok_or("no answer")?;
     let why = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(
         why.contains("did not take over") && why.contains("exit status: 3"),
