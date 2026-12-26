@@ -5,7 +5,7 @@ use std::time::Duration;
 use rune::{Cursor, El, Icon, LiveRegion, Tx, row, text};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    ANSWER_COPY, ANSWER_REWIND, MESSAGE_COPY, MESSAGE_EDIT, MESSAGE_FORK,
+    ANSWER_COPY, ANSWER_REWIND, ANSWER_TRACE, MESSAGE_COPY, MESSAGE_EDIT, MESSAGE_FORK,
 };
 use yd_core::command::table::Target;
 use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
@@ -26,6 +26,7 @@ use crate::chat::composer::{again, back};
 use crate::chat::messages::{GAP, typed};
 use crate::chat::pane::child::bound;
 use crate::chat::pane::shown;
+use crate::trace::pane as trace;
 use yd_core::reduce::step::commands::message_address;
 
 static COPY: Icon = line_icon!(
@@ -164,19 +165,22 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     let Target::Thing(address) = target else {
         return false;
     };
-    if [MESSAGE_EDIT, ANSWER_REWIND, MESSAGE_FORK].contains(&command) {
+    if [MESSAGE_EDIT, ANSWER_TRACE, ANSWER_REWIND, MESSAGE_FORK].contains(&command) {
         let found = win.hub.try_borrow().ok().and_then(|hub| {
             let (thread, message) = find(&hub, address)?;
             let mut messages = thread.transcript.messages.iter();
             let at = messages.position(|other| std::ptr::eq(other, message))?;
             let to = message_address(&thread.id, message.entry.as_ref()?).ok()?;
             let pane = chat(&hub, win.window, &thread.id);
-            Some((pane, at, to, message.opens_turn()))
+            Some((pane, at, to, message.opens_turn(), thread.id.clone()))
         });
         match found {
-            Some((pane, at, _, _)) if command == MESSAGE_EDIT => again::begin(win, tx, pane, at),
-            Some((pane, at, _, _)) if command == ANSWER_REWIND => back::offer(win, pane, at),
-            Some((pane, _, to, prompt)) => back::fork(win, pane, to, !prompt),
+            Some((pane, at, ..)) if command == MESSAGE_EDIT => again::begin(win, tx, pane, at),
+            Some((pane, at, ..)) if command == ANSWER_REWIND => back::offer(win, pane, at),
+            Some((_, at, .., thread)) if command == ANSWER_TRACE => {
+                trace::of_message(win, tx, thread, at);
+            }
+            Some((pane, _, to, prompt, _)) => back::fork(win, pane, to, !prompt),
             None => {}
         }
         return true;

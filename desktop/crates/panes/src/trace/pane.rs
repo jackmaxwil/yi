@@ -10,19 +10,21 @@ use rune::{Align, Cx, El, TextCase, TextStyle, Tx, col, el, row, spacer, text};
 use yd_core::address::attach::ATTACH as ATTACH_THING;
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{FeedEvent, Table};
-use yd_core::ids::{CommandId, FeedId, PaneId};
+use yd_core::ids::{CommandId, FeedId, PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::{ALLOW, DENY as DENY_ASK};
+use yd_core::reduce::threads::Thread;
 use yd_core::row::{Rows, Tone};
 use yd_core::trace::{Header, Trace};
 use yd_ui::chrome::tabs::{Tab, Tabs};
+use yd_ui::grid_view::view::focused;
 use yd_ui::kit::bars::{header, lead};
 use yd_ui::list::row::{id_of, thing};
 use yd_ui::list::view::worded;
 use yd_ui::overlay::pick::Finder;
-use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
+use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{LABEL, META, colour, tone};
 use yd_ui::win::{Hub, Win, dispatch};
 
@@ -65,8 +67,36 @@ const HEADING: TextStyle = TextStyle {
     ..META
 };
 
-/// The rows the pane draws and the header read from them: the model's own when something
-/// fills the feed, else the last turn of the shown thread.
+/// The turn a pane was asked to show, and how many its session had then: the pane follows the
+/// newest again once there is another.
+#[derive(Default)]
+struct Picked(Option<(ThreadId, u32, usize)>);
+
+/// The turn of `thread` that `pane` was asked for, while it still holds.
+fn picked(hub: &Hub, pane: PaneId, thread: &Thread) -> Option<u32> {
+    let (of, number, turns) = hub.panes.get::<Picked>(Some(pane))?.0.as_ref()?;
+    (*of == thread.id && *turns == thread.transcript.turns().len()).then_some(*number)
+}
+
+/// Opens this window's Trace on the turn the message at `at` of `thread` is in.
+pub(crate) fn of_message(win: &mut Win, tx: &mut Tx, thread: ThreadId, at: usize) {
+    crate::compact::show(win, tx, PaneKind::Trace);
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let pane = focused(&hub, win.window).unwrap_or(SCENE_PANE);
+    let turns = hub.model.wire.threads.get(&thread);
+    let turns = turns.map(|thread| thread.transcript.turns());
+    let turns = turns.unwrap_or_default();
+    let turn = turns.iter().rfind(|turn| turn.first <= at);
+    let turn = turn.map(|turn| (thread, turn.number, turns.len()));
+    if let Some(picked) = hub.panes.get_mut::<Picked>(Some(pane)) {
+        picked.0 = turn;
+    }
+}
+
+/// The rows the pane draws and the header read from them: the model's own when something fills
+/// the feed, else the turn of the shown thread it was asked for, or the last.
 fn shown(hub: &Hub, pane: PaneId) -> Option<(Cow<'_, Table>, Header)> {
     let fed = hub.model.tables.get(FEED).filter(|table| table.len() > 0);
     let table = match fed {
@@ -74,7 +104,7 @@ fn shown(hub: &Hub, pane: PaneId) -> Option<(Cow<'_, Table>, Header)> {
         None => {
             let thread = yd_ui::shown::of_pane(hub, pane)?;
             let mut table = Table::default();
-            let rows = Trace::of(thread, None, hub.model.now)?.rows();
+            let rows = Trace::of(thread, picked(hub, pane, thread), hub.model.now)?.rows();
             table.apply(FeedEvent::Reset(rows));
             Cow::Owned(table)
         }

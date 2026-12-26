@@ -11,11 +11,13 @@ cut: none desktop/crates/panes/src/chat/messages.rs
 cut: none desktop/crates/panes/src/chat/pane/tree.rs
 cut: none desktop/crates/panes/src/chat_doc/hover.rs
 cut: none desktop/crates/panes/src/chat_doc/view.rs
+cut: none desktop/crates/panes/src/trace/pane.rs
 cut: none desktop/crates/phone/tests/journey.rs
 ledger+: desktop app | a sent message is edited in the box and sent again from before it, on every app that shows the session, with nothing lost when it is refused (`chat::pane::tests::again::an_edit_goes_back_first_and_sends_the_new_words_once_the_server_has`, T0)
 decision: an edited message goes back to before it only once Send is pressed, and the server is asked to go back first and given the words after it answers | the terminal goes back first and leaves the words in the box, so a person who changes their mind has already lost the later turns from view; here a cancel changes nothing, and a refusal finds the words still in the box | send `_yi/rewind` as the edit begins and let its unsent words fill the box
 ledger+: desktop app | go back to before an answer, with the files or without, by its menu or the session tree, and fork from any stored message into the same pane (`chat::pane::tests::back::going_back_offers_the_terminals_two_choices_and_goes_to_before_the_prompt`, T0)
 ledger+: desktop app | words typed while a turn runs join it as in the terminal, and one that still waits is edited, removed or taken back with Up (`chat::pane::tests::queued::return_puts_words_into_the_running_turn_and_up_takes_the_newest_back`, T0)
+ledger+: desktop app | an answer's menu opens Trace on the turn it is in (`root::tests::trace::the_trace_of_an_earlier_answer_is_its_turns_not_the_newest`, T0)
 ledger+: rewind while a turn runs | goes back to a branch that was left, not only up the branch it is on (`rewind_branch::a_branch_that_was_left_can_be_gone_back_to`, T0)
 ---
 Every message in the Mac and phone apps has a Copy button in the row under it. A finger always sees it, at a size it can press; on a Mac it comes up under the pointer and moves nothing. It copies the words as they were written, Markdown and all, and a message drawn short is still copied whole. The button says "Copied" for a moment.
@@ -33,3 +35,5 @@ After going back, the chat shows only the messages of the branch it is on, as th
 On a phone the row of buttons under a message is 28 points high and stands close to it. The buttons still take a finger's 44 points, out of the message's own margin and the space below it.
 
 While Yi works, Return sends your words into the running turn, as it does in the terminal, and Yi reads them at its next step. They used to wait for the turn's end. A message with something attached still waits for it. Each message that waits has Edit and Remove beside it, and Up in an empty box takes the newest back. If the turn read it first, the line over the box says so. Stop still keeps what was waiting until you send it.
+
+"Show the trace of this answer" in an answer's menu used to do nothing. It opens Trace on the turn the answer is in; when a new turn begins, Trace shows that one.
