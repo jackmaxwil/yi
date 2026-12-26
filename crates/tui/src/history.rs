@@ -323,11 +323,11 @@ impl History {
         self.cells.get(index)
     }
 
-    /// Whether a press on the cell at `index` opens it: a call and a thought hold more than they show.
+    /// Whether a press on the cell at `index` opens it: these hold more than they show.
     pub fn can_open(&self, index: usize) -> bool {
         matches!(
             self.cells.get(index),
-            Some(Cell::Tool(_) | Cell::Thought { .. })
+            Some(Cell::Tool(_) | Cell::Explored(_) | Cell::Thought { .. })
         )
     }
 
@@ -510,6 +510,13 @@ impl History {
             Some(Cell::Tool(tool)) => &tool.pictures,
             _ => &[],
         }
+    }
+
+    /// Whether a recap saying `summary` is drawn already: a replay and a later ask bring one twice.
+    pub(crate) fn recapped(&self, summary: &str) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| matches!(cell, Cell::Recap { summary: drawn, .. } if drawn == summary))
     }
 
     pub fn source(&self, index: usize) -> Option<&str> {

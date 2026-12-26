@@ -147,7 +147,10 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         count,
         meta: String::new(),
         // The cross on All and Changed goes back to the group's tab, which has none.
-        fixed: matches!(which, Which::Group | Which::Plugins | Which::Mcp),
+        fixed: matches!(
+            which,
+            Which::Group | Which::Plugins | Which::Mcp | Which::Providers
+        ),
         preview: false,
         dot: false,
     };
@@ -160,6 +163,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
             tab(Which::All, &FILE, "All".to_owned(), count(rows.len())),
             tab(Which::Plugins, &FILE, "Plugins".to_owned(), None),
             tab(Which::Mcp, &FILE, "MCP".to_owned(), None),
+            tab(Which::Providers, &FILE, "Providers".to_owned(), None),
             tab(
                 Which::Changed,
                 &CHECK,
@@ -244,7 +248,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let link = down(pane);
-    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp);
+    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
     let add = fields::drawn(pane, Part::Add, "");
     let confirm = state.confirm.as_deref();
     let body = manage::view(&manage::Drawn {

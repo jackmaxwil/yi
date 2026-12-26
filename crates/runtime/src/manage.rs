@@ -105,7 +105,97 @@ pub fn list(home: &Path) -> Result<Vec<ManageRow>, String> {
     if mcp_page::enabled(home) {
         rows.extend(mcp_page::servers()?.iter().map(mcp_row));
     }
+    rows.extend(provider_rows(home));
     Ok(rows)
+}
+
+fn provider_ids(home: &Path) -> Vec<String> {
+    let mut ids = yi_ai::auth::login_ids();
+    if let Some(providers) = crate::settings::user_config(home).and_then(|config| config.providers)
+    {
+        for (id, _) in providers.iter() {
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    ids.retain(|id| id != "faux");
+    ids.sort();
+    ids
+}
+
+fn provider_row(home: &Path, id: &str) -> ManageRow {
+    use ManageAction::{Login, Logout};
+    let env = yi_ai::auth::env_source(id);
+    let stored = yi_ai::auth::stored_key(home, id).is_some();
+    let paste = yi_ai::auth::paste_login(id);
+    let (state, source, actions) = if let Some(name) = env {
+        (
+            ManageState::Other("already set".to_owned()),
+            name,
+            Vec::new(),
+        )
+    } else if stored {
+        (
+            ManageState::Other("already set".to_owned()),
+            "login store".to_owned(),
+            vec![Logout],
+        )
+    } else {
+        (ManageState::Missing, String::new(), vec![Login])
+    };
+    let needs = if paste {
+        None
+    } else {
+        Some(format!("OAuth: run yi login {id} on the host"))
+    };
+    let summary = match &state {
+        ManageState::Missing => "missing".to_owned(),
+        _ => "already set".to_owned(),
+    };
+    ManageRow {
+        kind: ManageKind::Provider,
+        id: id.to_owned(),
+        state,
+        applies: Applies::Live,
+        actions,
+        version: None,
+        summary,
+        source,
+        needs,
+        transport: None,
+        target: None,
+        tools: None,
+        editable: paste,
+    }
+}
+
+fn provider_rows(home: &Path) -> Vec<ManageRow> {
+    provider_ids(home)
+        .iter()
+        .map(|id| provider_row(home, id))
+        .collect()
+}
+
+pub fn paste(home: &Path, id: &str, key: &str) -> Result<Vec<ManageRow>, String> {
+    yi_ai::auth::save_key_at(home, id, key)?;
+    list(home)
+}
+
+fn provider_act(home: &Path, id: &str, action: &ManageAction) -> Result<(), String> {
+    match action {
+        ManageAction::Login => {
+            if yi_ai::auth::paste_login(id) {
+                Err(format!("{id} takes a pasted key"))
+            } else {
+                Err(format!(
+                    "{id} is an OAuth login: run yi login {id} on this host, or yi login {id} --on <host> from another machine"
+                ))
+            }
+        }
+        ManageAction::Logout => yi_ai::auth::logout_at(home, id),
+        other => Err(format!("a provider has no action {other:?}")),
+    }
 }
 
 fn server_of(id: &str) -> Result<McpRow, String> {
@@ -169,6 +259,7 @@ pub fn act(
     match kind {
         ManageKind::Plugin => plugin_act(home, id, action)?,
         ManageKind::Mcp => mcp_act(id, action)?,
+        ManageKind::Provider => provider_act(home, id, action)?,
         ManageKind::Other(name) => return Err(format!("unknown kind {name}")),
     }
     list(home)

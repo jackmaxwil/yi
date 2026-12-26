@@ -258,9 +258,17 @@ fn tool_results(frames: &[Value]) -> Vec<(String, bool)> {
         .map(|event| &event["message"])
         .map(|message| {
             let text = message["content"][0]["text"].as_str().unwrap_or_default();
-            (text.to_owned(), message["isError"] == true)
+            (tool_text(text), message["isError"] == true)
         })
         .collect()
+}
+
+/// Incident: a capture past 500 ms appended the snapshots-off row, and an exact lent-tool
+/// answer then failed `ends_with` on the gone sentence.
+fn tool_text(text: &str) -> String {
+    text.rsplit_once('\n')
+        .filter(|(_, last)| last.starts_with("[… per-call snapshots off:"))
+        .map_or_else(|| text.to_owned(), |(head, _)| head.to_owned())
 }
 
 pub(crate) fn tool_result(frames: &[Value]) -> Result<(String, bool), Box<dyn Error>> {
