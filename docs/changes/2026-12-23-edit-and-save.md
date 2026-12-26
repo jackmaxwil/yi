@@ -1,4 +1,6 @@
 ---
+version: 0.1610.0
+decisions: D938
 issue: Closes #3194
 growth: +3044 one type for the rules of an unsaved text on both ends (`yi_types::draft::Buffer`: splices, answers that never came, a file that changed under it, what crosses), the host's store of it with the agent's notice, the console's bar, compare and paste, and the wire; weighed for deletion: the console's own save (deleted, with its tests), an operational-transform or CRDT merge (refused: one person types on several screens, so whole lines are kept and the last wins), a store in each app (refused: the phone could not carry on from the Mac), and the conflict screen, which waits for its own change; and undo that takes back only one's own words, some 400 lines of code in the three apps: neither editor lets its steps be moved, so the console's are read by walking undo and typed again (`console::steps`) and the Mac's and phone's read and written as the editor's own JSON (`code_view::edit::steps`), round one mover (`yi_types::steps`), which also keeps cursor, selection and scroll on their letters; telling several changes in one write apart was weighed for deletion and kept, as an agent editing above and below one's words is the common case
 raise: crate acp +181
@@ -36,8 +38,7 @@ keyboard. What is typed reaches the host within half a second and is kept there,
 a quit or a dead battery costs at most that much, and the next app to open the file carries on
 from the same words. Save writes the file only while it is still the one the words were typed
 on. If Yi or anything else changed it meanwhile, nothing is overwritten: a bar says so and
-offers Compare, Keep mine, or the file's own text. In the command box Save and Find say "No file is open", and Save "Nothing here is
-unsaved", when that is so. An agent that edits a file with unsaved
+offers Compare, Keep mine, or the file's own text. An agent that edits a file with unsaved
 words in it is told they are there. Undo takes back only what was typed in that app: a line
 another app or Yi put in stays, before, after or among one's own words, and undo and redo land
 on the right letters past it. A Replace All, a pasted block or the file's own text taken over

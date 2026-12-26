@@ -48,7 +48,6 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || logs::pane::carry(win, tx, command, target)
         || settings::pane::carry(win, tx, command, target)
         || findings::pane::carry(win, tx, command, target)
-        || code_view::edit::carry(win, tx, command, target)
         || code_view::refs::carry(win, tx, command, target)
         || debugger::pane::carry(win, tx, command, target)
         || lsp::pane::carry(win, tx, command, target)
