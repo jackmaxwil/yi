@@ -494,15 +494,15 @@ impl Drawn<'_> {
         asks.children(ASKS.iter().map(ask))
     }
 
-    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: f32) -> El {
+    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: [f32; 2]) -> El {
         let tokens = &self.hub.model.tokens;
         let own = whole(self.open.thing.kind()).is_some();
         let mut card = popover_shadow(
             col()
                 .key(KEY)
                 .absolute(at[0], at[1])
-                .w(WIDTH)
-                .max_h(room)
+                .w(WIDTH.min(room[0]))
+                .max_h(room[1])
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -557,7 +557,7 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
         at.min(far).max(EDGE)
     };
     let at = [place(open.at[0], 0, REACH), place(open.at[1], 1, tall)];
-    let room = room(1).map_or(f32::MAX, |room| room - 2.0 * EDGE);
+    let room = [0, 1].map(|axis| room(axis).map_or(f32::MAX, |room| room - 2.0 * EDGE));
     let scrim = full_scrim(SCRIM, |win: &mut Win, _: &mut Tx| {
         close(win);
     });

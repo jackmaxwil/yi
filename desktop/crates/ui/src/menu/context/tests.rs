@@ -33,8 +33,12 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
 }
 
 fn window() -> Window {
+    sized(SIZE)
+}
+
+fn sized(size: (f32, f32)) -> Window {
     let hub = Hub::new(&[], Vec::new());
-    let mut window = Runtime::new(Win::new(hub, WINDOW), root, SIZE, Env::new(true, 1.0));
+    let mut window = Runtime::new(Win::new(hub, WINDOW), root, size, Env::new(true, 1.0));
     window.on_key = Some(keys);
     rest(&mut window);
     window
@@ -194,6 +198,16 @@ fn every_string_frame_14_draws_in_the_menu_is_drawn() -> Check {
     );
     let row = found(&tree, &format!("{KEY}.row.{}", ATTACH.0)).ok_or("no row")?;
     assert_eq!(row.rect[3], 22.0);
+    Ok(())
+}
+
+/// Dies with a menu cut at the side of a phone whose text is set large, which zooms its page.
+#[test]
+fn a_menu_wider_than_the_window_is_as_wide_as_it() -> Check {
+    let mut window = sized((200.0, 750.0));
+    open_on(&mut window, [100.0, 40.0], line_18()?)?;
+    let card = found(&window.elements(), KEY).ok_or("no menu")?;
+    assert_eq!((card.rect[0], card.rect[2]), (4.0, 192.0));
     Ok(())
 }
 

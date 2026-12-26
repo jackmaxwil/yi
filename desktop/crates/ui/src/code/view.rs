@@ -423,6 +423,8 @@ impl CodeView {
                 stick_bottom: false,
             })
             .scroll_xy()
+            // A finger's drag that scrolls nothing would select the lines it goes over.
+            .always_bounce_y(view.small)
             .child(col().w_full().child(list))
     }
 
@@ -519,7 +521,8 @@ impl CodeView {
                     .child(label),
             );
         }
-        let tint = match self.marks.tint_of(no) {
+        let tint = self.marks.tint_of(no);
+        let tint = match tint.filter(|_| !self.doc.past_end(no)) {
             Some(Tint::Added) => Some((l.ok, 0.0, Some("+"))),
             Some(Tint::Removed) => Some((l.bad, 0.12, Some("-"))),
             Some(Tint::Current) => Some((l.need, 0.16, None)),

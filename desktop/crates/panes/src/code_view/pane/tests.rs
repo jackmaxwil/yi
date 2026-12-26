@@ -139,7 +139,9 @@ fn the_open_file_shows_with_its_tabs_its_path_and_its_facts() -> Check {
         0.0,
         "a new line has a bar, not a fill"
     );
-    assert!(element(&rt, "code-0.L24").is_ok() && element(&rt, "code-0.L25").is_err());
+    // The line past the last line end is there to type on, and nobody added it.
+    assert_eq!(words(&rt, "code-0.L24")?, ["24"]);
+    assert!(element(&rt, "code-0.L25").is_err());
     Ok(())
 }
 

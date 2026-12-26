@@ -108,7 +108,80 @@ fn a_drag_that_ends_on_a_name_opens_nothing() -> Check {
         let at = format!("{high}, typed into: {typed}");
         assert!(desk.rect("code-0.hover").is_none(), "a card, {at}");
         assert_eq!(desk.asked("hover"), 0, "{at}");
+        assert_eq!(desk.rt.state.edits.is_empty(), !typed, "{at}");
     }
+    Ok(())
+}
+
+/// Incident: with nothing to scroll no part of the page took the drag, so it selected lines, and
+/// the tap after it neither let go of them nor began typing.
+#[test]
+fn a_drag_selects_nothing_in_a_file_that_fits_the_screen() -> Check {
+    for (dx, dy) in [(0.0, -5.0), (0.0, 5.0), (60.0, 0.5), (-60.0, -3.0)] {
+        let mut desk = tall(1400.0)?;
+        let [x, y, _, h] = desk.rect("code-0.row.L9").ok_or("no line")?;
+        let (x, y) = (x + 120.0, y + h / 2.0);
+        desk.finger(TouchPhase::Started, x, y)?;
+        for step in [0.3, 0.6, 1.0] {
+            desk.finger(TouchPhase::Moved, x + dx * step, y + h * dy * step)?;
+        }
+        desk.finger(TouchPhase::Ended, x + dx, y + h * dy)?;
+        desk.pass(500)?;
+        let at = format!("{dx} {dy}");
+        assert!(desk.rt.touch_selection_snapshot().is_none(), "{at}");
+        assert!(desk.rt.state.edits.is_empty(), "{at}");
+        desk.finger_line(4)?;
+        assert!(!desk.rt.state.edits.is_empty(), "{at}: the tap types");
+    }
+    Ok(())
+}
+
+/// Incident: letters that came before the finger had lifted went in at the file's first letter.
+#[test]
+fn letters_that_come_with_a_tap_go_in_where_it_lands() -> Check {
+    for (found, early) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut desk = tall(780.0)?;
+        desk.rt.on_key = Some(super::super::super::pane::types);
+        if found {
+            desk.tap("code-0.finds")?;
+            desk.typed("Bucket");
+            desk.pass(100)?;
+            desk.tap("code-0.find.close")?;
+        }
+        let [_, y, _, h] = desk.rect("code-0.row.L4").ok_or("no line")?;
+        let [x, _, w, _] = desk.rect("code-0.code").ok_or("no text")?;
+        let (x, y) = (x + w - 5.0, y + h / 2.0);
+        if early {
+            desk.typed("é");
+        }
+        desk.finger(TouchPhase::Started, x, y)?;
+        if !early {
+            desk.typed("é");
+        }
+        desk.finger(TouchPhase::Ended, x, y)?;
+        desk.typed(" t");
+        desk.pass(500)?;
+        let line = desk.text().lines().nth(3).unwrap_or_default();
+        let at = format!("after a find: {found}, before the tap: {early}");
+        assert!(line.ends_with(";é t"), "{at}: {line}");
+    }
+    Ok(())
+}
+
+/// Dies with letters typed after a find that go to the file's start, or over the match it left.
+#[test]
+fn letters_after_a_find_go_in_behind_the_match_it_showed() -> Check {
+    let mut desk = tall(780.0)?;
+    desk.rt.on_key = Some(super::super::super::pane::types);
+    desk.tap("code-0.finds")?;
+    desk.typed("LIMIT");
+    desk.pass(100)?;
+    desk.tap("code-0.find.close")?;
+    desk.pass(500)?;
+    desk.typed("é");
+    desk.pass(500)?;
+    let line = desk.text().lines().nth(2).unwrap_or_default();
+    assert!(line.contains("LIMITé"), "{line}");
     Ok(())
 }
 

@@ -306,6 +306,12 @@ impl App {
                     chat.app.quote(&source);
                 }
             }
+            (Target::Pane(pane), Verb::CopyPath) => {
+                self.focus_pane(pane);
+                if let Some(path) = self.editor_mut().map(|editor| editor.path.clone()) {
+                    self.copy_out(&path);
+                }
+            }
             (Target::Pane(pane), Verb::Act(action)) => {
                 self.focus_pane(pane);
                 self.apply_action(outbound, action);

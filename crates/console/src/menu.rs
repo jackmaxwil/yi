@@ -42,6 +42,7 @@ pub enum Verb {
     Inspect,
     OpenWith(usize),
     Act(Action),
+    CopyPath,
     Open,
     OpenBeside,
     Pin,
@@ -119,11 +120,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
-            let code = facts.code.map(|asks| code_items(asks, facts.cmd));
-            let file = [
-                act("Timeline", Action::Timeline),
-                act("Who wrote this line", Action::WhoWrote),
-            ];
+            let file = facts.file.then(|| file_items(facts)).into_iter().flatten();
             let pane = [
                 Item {
                     blocked: facts.last_pane.then_some("last pane"),
@@ -133,10 +130,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
             ];
-            let file = file.into_iter().filter(|_| facts.file);
-            let code = code.into_iter().flatten();
-            // A folder's question comes first: its line says ⌥c answers it.
-            code.chain(file).chain(pane).collect()
+            file.chain(pane).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
@@ -155,30 +149,51 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     }
 }
 
-fn code_items(asks: bool, cmd: bool) -> Vec<Item> {
-    let act = |(label, ask)| {
-        let action = Action::Code(ask);
-        item(label, Verb::Act(action), chord_for(action, cmd))
+fn file_items(facts: &Facts) -> Vec<Item> {
+    let act = |(label, action): &(&str, Action)| {
+        item(label, Verb::Act(*action), chord_for(*action, facts.cmd))
     };
     let trust = [
-        ("Run this folder's code for more help", Code::Trust(true)),
-        ("Keep this folder's code off", Code::Trust(false)),
+        (
+            "Run this folder's code for more help",
+            Action::Code(Code::Trust(true)),
+        ),
+        (
+            "Keep this folder's code off",
+            Action::Code(Code::Trust(false)),
+        ),
+    ];
+    let file = [
+        ("Find", Action::Find),
+        ("History", Action::Timeline),
+        ("Changes", Action::ToggleDiff),
     ];
     let help = [
-        ("Show completions", Code::Complete),
-        ("Show what it is", Code::Explain),
-        ("Go to definition", Code::Definition),
-        ("Find references", Code::References),
-        ("Rename…", Code::Rename),
-        ("Quick fix…", Code::Fixes),
-        ("Problems", Code::Problems),
-        ("Outline", Code::Outline),
-        ("Go to symbol…", Code::Symbols),
-        ("Format", Code::Format),
-        ("Restart language servers", Code::Restart),
+        ("Outline", Action::Code(Code::Outline)),
+        ("Problems", Action::Code(Code::Problems)),
+        ("Go to symbol", Action::Code(Code::Symbols)),
+        ("Restart", Action::Code(Code::Restart)),
     ];
-    let trust = trust.into_iter().filter(|_| asks);
-    trust.chain(help).map(act).collect()
+    let line = [
+        ("Show completions", Action::Code(Code::Complete)),
+        ("Show what it is", Action::Code(Code::Explain)),
+        ("Go to definition", Action::Code(Code::Definition)),
+        ("Find references", Action::Code(Code::References)),
+        ("Rename…", Action::Code(Code::Rename)),
+        ("Quick fix…", Action::Code(Code::Fixes)),
+        ("Format", Action::Code(Code::Format)),
+    ];
+    let helped = |_: &&(&str, Action)| facts.code.is_some();
+    // A folder's question comes first: its line says ⌥c answers it.
+    let trust = trust.iter().filter(|_| facts.code == Some(true));
+    let own = trust
+        .chain(&file)
+        .chain(help.iter().filter(helped))
+        .map(act);
+    let copy = item("Copy path", Verb::CopyPath, "");
+    let line = line.iter().filter(helped).map(act);
+    let who = act(&("Who wrote this line", Action::WhoWrote));
+    own.chain([copy]).chain(line).chain([who]).collect()
 }
 
 fn parent(label: &str, children: Vec<Item>) -> Item {
@@ -440,6 +455,45 @@ mod tests {
         }
     }
 
+    /// Dies with a file's menu that has other words here than on the Mac and the phone, a row that
+    /// asks a language server where none reads the file, or a file's row on a chat's pane.
+    #[test]
+    fn a_files_menu_has_the_words_the_other_apps_have() {
+        let pane = crate::layout::PaneIds::default().allocate();
+        let rows = |file, code| {
+            let facts = Facts {
+                file,
+                code,
+                ..facts()
+            };
+            let items = items(&Target::Pane(pane), &facts).into_iter();
+            items.map(|item| item.label).collect::<Vec<_>>()
+        };
+        let none = ["Find", "History", "Changes", "Copy path"];
+        assert_eq!(
+            rows(true, None).get(..4),
+            Some(&none.map(str::to_owned)[..])
+        );
+        let helped = [
+            "Find",
+            "History",
+            "Changes",
+            "Outline",
+            "Problems",
+            "Go to symbol",
+            "Restart",
+            "Copy path",
+        ];
+        assert_eq!(
+            rows(true, Some(false)).get(..8),
+            Some(&helped.map(str::to_owned)[..])
+        );
+        assert_eq!(
+            rows(false, None).first().map(String::as_str),
+            Some("Close pane")
+        );
+    }
+
     /// Dies with the cursor on a row nobody sees, rows cut with no word of them, or a press that
     /// takes another row than the one under it.
     #[test]
@@ -456,6 +510,11 @@ mod tests {
             .flat_map(|level| level.items.iter().map(|item| item.label.clone()))
             .collect();
         let count = labels.len();
+        let wide = labels.iter().map(|label| label.chars().count()).max();
+        let is_whole = |row: &String, label: &str| {
+            let cells = row.chars().skip(6).take(wide.unwrap_or(0));
+            cells.collect::<String>().trim_end() == label
+        };
         let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         for height in [20_u16, 16, 8] {
             let mut terminal =
@@ -473,14 +532,14 @@ mod tests {
                     .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
                     .collect();
                 let on = menu.current().ok_or("no row")?.label.clone();
-                let y = (rows.iter().position(|row| row.contains(&on)))
+                let y = (rows.iter().position(|row| is_whole(row, &on)))
                     .ok_or_else(|| format!("{turn}: {on} is not shown in {rows:#?}"))?;
                 let cell = (10, u16::try_from(y)?);
                 assert!(buffer[cell].modifier.contains(Modifier::REVERSED), "{on}");
                 let hit = hit(&menu, &boxes, 10, cell.1);
                 let cursor = labels.iter().position(|label| *label == on);
                 assert_eq!(hit, Some((0, cursor)), "{on}");
-                let seen = |label: &&String| rows.iter().any(|row| row.contains(label.as_str()));
+                let seen = |label: &&String| rows.iter().any(|row| is_whole(row, label));
                 let shown = labels.iter().filter(seen).count();
                 let said = |arrow: &str| -> usize {
                     let row = rows.iter().find_map(|row| row.split_once(arrow));

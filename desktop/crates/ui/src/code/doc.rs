@@ -194,6 +194,11 @@ impl Doc {
         self.starts.len().saturating_sub(1)
     }
 
+    /// Whether `line` is only the empty one past the final line end: no line of the file.
+    pub fn past_end(&self, line: LineNo) -> bool {
+        self.starts.get(line.index()) == Some(&self.text.len())
+    }
+
     /// The byte range of 0-based lines `from..to` with their line ends, clamped to the text.
     pub fn span(&self, from: usize, to: usize) -> Range<usize> {
         let at = |i: usize| self.starts.get(i).copied().unwrap_or(self.text.len());

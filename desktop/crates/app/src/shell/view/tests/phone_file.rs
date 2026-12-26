@@ -98,8 +98,7 @@ fn a_path_of_sixty_letters_is_whole_on_the_screen() -> Check {
     Ok(())
 }
 
-/// A tree with sixty files beside the folders of the one that is open, deep in folders nobody
-/// has touched.
+/// A tree with sixty folders over the one that is open, deep in folders nobody has touched.
 fn grown(runtime: &mut Runtime<Win>, path: &'static str) {
     runtime.update(move |win, _| {
         let file = |id: &str, kind: &str| {
@@ -119,7 +118,8 @@ fn grown(runtime: &mut Runtime<Win>, path: &'static str) {
             files.find(&RowId::new(format!("file:{path}"))).cloned()
         });
         rows.extend(read);
-        rows.extend((0..60).map(|n| file(&format!("a{n:02}.rs"), "file")));
+        rows.extend((0..60).map(|n| file(&format!("a{n:02}"), "folder")));
+        rows.push(file("é.rs", "file"));
         dispatch(win, Msg::Feed(yd_core::feed::FILES, FeedEvent::Reset(rows)));
         dispatch(
             win,
@@ -181,7 +181,9 @@ fn a_file_pressed_in_the_tree_opens_and_the_tree_is_left() -> Check {
     let sign = part(&runtime, ".tree")?;
     tap(&mut runtime, &sign)?;
     let shown = runtime.elements();
-    let row = keys(&shown).into_iter().find(|key| key.contains(".row.a"));
+    let row = keys(&shown)
+        .into_iter()
+        .find(|key| key.ends_with(".row.é.rs"));
     let row = row.ok_or("no other file in view")?.to_owned();
     let name = row.split(".row.").nth(1).unwrap_or_default().to_owned();
     tap(&mut runtime, &row)?;

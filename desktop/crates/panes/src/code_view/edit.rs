@@ -33,6 +33,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 use super::bars::key_of;
 use super::find::{self, Find, Found};
 use super::help;
+use super::pane::{Owed, owed};
 use super::past;
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
@@ -123,6 +124,7 @@ pub struct Editor {
     now: Millis,
     changed: RefCell<Option<Changed>>,
     pub(super) signs: Signs,
+    pub(super) owed: Owed,
 }
 
 /// Files typed into and left, so coming back finds the undo history.
@@ -337,11 +339,23 @@ pub(super) fn stop(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     }
     let was = with(win, pane, |editor| editor.on.take()).flatten();
     let edit = win.edits.remove(&text_of(pane));
-    if let Some((id, edit)) = was.and_then(|was| was.draft).zip(edit)
+    if let Some((id, mut edit)) = was.and_then(|was| was.draft).zip(edit)
         && let Some(Left(left)) = win.local.get_mut::<Left>(Some(pane))
     {
+        // Nothing shows it while the file is read, so the next letter must not replace it.
+        edit.set_caret(edit.range().1);
         left.push((id, edit));
     }
+}
+
+/// Whether the file `pane` shows has a caret already: it is open, or it was typed into and left.
+pub(super) fn left(win: &Win, pane: PaneId) -> bool {
+    win.hub.try_borrow().ok().is_some_and(|hub| {
+        let id = id_of(&hub, pane);
+        let left = win.local.get::<Left>(Some(pane));
+        held(&hub, pane).is_some()
+            || left.is_some_and(|left| left.0.iter().any(|(of, _)| Some(of) == id.as_ref()))
+    })
 }
 
 /// The editor's text changed. Invariant: the editor may hold a file the pane no longer shows
@@ -542,6 +556,7 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     for pane in panes(win) {
         changed |= help::follow(win, pane, tx);
         find::follow(win, pane, tx);
+        changed |= owed(win, pane, tx, now);
     }
     changed |= help::send(win, tx, now);
     let due = win.hub.try_borrow().ok();

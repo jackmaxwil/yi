@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rune::{Cx, El, Key, KeyEvent, Tx, col, row, text};
 use yd_core::address::thing::Thing;
@@ -11,7 +12,7 @@ use yd_core::command::run::{PREVIEW, opened_last, previewed, shown_path};
 use yd_core::command::table::{Command, OPEN_FILE, Route, Run, Target};
 use yd_core::command::tools::lsp::{REFERENCES, RESTART};
 use yd_core::feed::{FILES, FeedEvent, FeedStatus, OPEN_FILES, SourceCmd, Table};
-use yd_core::ids::{PaneId, RowId, TabId};
+use yd_core::ids::{Millis, PaneId, RowId, TabId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -30,6 +31,7 @@ use yd_ui::kit::signs::Sign;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, TabAsk};
 use yd_ui::theme::look::{META, colour};
+use yd_ui::theme::scale::touch;
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
 use super::{bars, edit, head, help, past, refs, settle};
@@ -322,11 +324,10 @@ pub(super) fn selected(hub: &Hub, pane: PaneId) -> Option<LineNo> {
 }
 
 /// A letter typed while a file is read and no field has the keyboard, as one attached to an iPad
-/// sends it: typing begins there, in the lines in view. A window's key hook asks it last.
+/// sends it: typing begins there. A window's key hook asks it last.
 pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    // A space alone is a look at the thing pointed at, never the first letter of an edit.
     let words = match &event.key {
-        Key::Text(words) if words != " " && !event.mods.cmd && !event.mods.ctrl => words,
+        Key::Text(words) if !event.mods.cmd && !event.mods.ctrl => words,
         _ => return false,
     };
     let read = win.hub.try_borrow().ok().and_then(|hub| {
@@ -345,28 +346,92 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
             || yd_ui::shown::fresh(&hub, window)
             || edit::covering(&hub, pane).is_some();
         let here = tx.focused().is_none() || tx.focus_within(&bars::key_of(pane));
-        let seen = hub.panes.get::<InView>(Some(pane));
-        let path = shown_path(&hub.model, pane)?;
-        let seen = seen
-            .and_then(|seen| seen.0.as_ref())
-            .filter(|(of, ..)| of == path);
-        // The first line in view is often cut, and a caret on it would scroll the text to show it.
-        let first = seen.map(|(.., lines)| match lines.first().index() {
-            0 => lines.first(),
-            cut => LineNo::from_index(cut.saturating_add(1)).min(lines.last()),
-        });
-        let first = selected(&hub, pane).or(first);
-        // Words not saved have a caret of their own.
-        let first = first.filter(|_| edit::held(&hub, pane).is_none());
-        (here && !hid).then_some((pane, first.map(|line| (line, 0))))
+        let path = shown_path(&hub.model, pane)?.to_owned();
+        let waits = touch(&hub.model.tokens) && edit::held(&hub, pane).is_none();
+        (here && !hid).then_some((pane, waits.then_some(path)))
     });
-    let Some((pane, at)) = read else {
+    let Some((pane, waits)) = read else {
         return false;
     };
-    if edit::begin(win, pane, at, tx) {
-        edit::insert(win, pane, words, tx);
+    let mut owed = edit::with(win, pane, |editor| std::mem::take(&mut editor.owed));
+    let owed = owed.get_or_insert_default();
+    // A space alone is a look at the thing pointed at, never the first letter of an edit.
+    if words == " " && owed.words.is_empty() {
+        return false;
+    }
+    owed.words.push_str(words);
+    match waits {
+        Some(path) => {
+            owed.path = path;
+            let owed = std::mem::take(owed);
+            edit::with(win, pane, |editor| editor.owed = owed);
+            tx.wake_after(Duration::ZERO);
+        }
+        None => begin(win, pane, None, &owed.words, tx),
     }
     true
+}
+
+/// Incident: a key that overtook the tap it came with was typed at the file's first letter. So
+/// letters wait this long for a tap to say where they go.
+const TAP: Millis = Millis(250);
+
+/// Letters typed over a file that is read on a touch screen, until it is known where they go.
+#[derive(Debug, Default)]
+pub(super) struct Owed {
+    path: String,
+    words: String,
+    till: Option<Millis>,
+}
+
+/// Types the letters no tap came for, where the caret was or in the lines in view.
+pub(super) fn owed(win: &mut Win, pane: PaneId, tx: &mut Tx, now: Millis) -> bool {
+    let words = edit::with(win, pane, |editor| {
+        let owed = &mut editor.owed;
+        if owed.words.is_empty() {
+            return None;
+        }
+        let till = *owed.till.get_or_insert(Millis(now.0.saturating_add(TAP.0)));
+        if now < till {
+            tx.wake_after(Duration::from_millis(till.0.saturating_sub(now.0)));
+            return None;
+        }
+        Some(std::mem::take(owed))
+    });
+    let Some(owed) = words.flatten() else {
+        return false;
+    };
+    let hub = win.hub.try_borrow().ok();
+    let same = hub.is_some_and(|hub| shown_path(&hub.model, pane) == Some(&owed.path));
+    if same {
+        begin(win, pane, None, &owed.words, tx);
+    }
+    same
+}
+
+/// Typing begins with `words` at `at`, else where the caret was, else in the lines in view.
+fn begin(win: &mut Win, pane: PaneId, at: Option<(LineNo, usize)>, words: &str, tx: &mut Tx) {
+    let first = || {
+        if edit::left(win, pane) {
+            return None;
+        }
+        let hub = win.hub.try_borrow().ok()?;
+        let path = shown_path(&hub.model, pane)?;
+        let seen = hub.panes.get::<InView>(Some(pane));
+        let seen = seen.and_then(|seen| seen.0.as_ref());
+        // The first line in view is often cut, and a caret on it would scroll the text to show it.
+        let first =
+            seen.filter(|(of, ..)| of == path)
+                .map(|(.., lines)| match lines.first().index() {
+                    0 => lines.first(),
+                    cut => LineNo::from_index(cut.saturating_add(1)).min(lines.last()),
+                });
+        Some((selected(&hub, pane).or(first)?, 0))
+    };
+    let at = at.or_else(first);
+    if edit::begin(win, pane, at, tx) && !words.is_empty() {
+        edit::insert(win, pane, words, tx);
+    }
 }
 
 /// The file a surface was built for, kept by the handler that hears it.
@@ -466,7 +531,10 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
         ..needs
     })
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
-    .on_place(move |win, line, col, tx| _ = edit::begin(win, id, Some((line, col)), tx))
+    .on_place(move |win, line, col, tx| {
+        let owed = edit::with(win, id, |editor| std::mem::take(&mut editor.owed.words));
+        begin(win, id, Some((line, col)), &owed.unwrap_or_default(), tx);
+    })
     .on_visible(move |win, lines| {
         if let Ok(mut hub) = win.hub.try_borrow_mut()
             && let Some(seen) = hub.panes.get_mut::<InView>(Some(id))
