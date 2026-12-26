@@ -405,6 +405,20 @@ pub(crate) fn begin(win: &mut Win, tx: &mut Tx, pane: PaneId, words: &str) {
     tx.focus_when_shown(key, false);
 }
 
+/// Puts `words` after what the box of `pane` already holds, and the keyboard there; `key` is the
+/// composer's own. Invariant: what the person wrote is never lost to a question a row begins.
+pub(crate) fn add(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, words: &str) {
+    follow(win, pane);
+    let kept = edit(win, pane).text.trim_end().to_owned();
+    let text = match (kept.is_empty(), words.is_empty()) {
+        (true, _) => words.to_owned(),
+        (false, true) => kept,
+        (false, false) => format!("{kept}\n{words}"),
+    };
+    put(win, pane, text);
+    tx.focus_when_shown(format!("{key}.composer.input"), false);
+}
+
 /// Sends `words` to the pane's thread as the person's own reply, as Send does with a draft.
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
     if let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned())) {

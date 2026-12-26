@@ -50,6 +50,25 @@ pub fn finger(el: El, tokens: &Tokens) -> El {
     }
 }
 
+/// `face`, a button named `name`, as one that cannot be pressed now, with the reason it gives.
+pub fn off(face: El, name: &str, why: &str) -> El {
+    face.disabled(true)
+        .cursor(Cursor::Default)
+        .opacity(0.5)
+        .label(format!("{name}: {why}"))
+}
+
+/// The reasons beside a row of buttons, each said once.
+pub fn reasons(whys: impl IntoIterator<Item = &'static str>) -> Option<String> {
+    let mut said: Vec<&str> = Vec::new();
+    for why in whys {
+        if !said.contains(&why) {
+            said.push(why);
+        }
+    }
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
 fn shaped(tokens: &Tokens, kind: Button, label: &str, hint: Option<&str>, wraps: bool) -> El {
     let (fill, line, ink) = match kind {
         Button::Plain => (tokens.panel, tokens.control_line, tokens.fg),

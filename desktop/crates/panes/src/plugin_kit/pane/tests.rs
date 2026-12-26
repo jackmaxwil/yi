@@ -64,15 +64,14 @@ fn the_reach_switch_takes_the_grant_away_and_gives_it_back() -> Check {
     Ok(())
 }
 
+/// No host reads a file or runs a command for a plugin, so no switch may offer either.
 #[test]
-fn reading_files_says_it_is_not_available_yet() -> Check {
-    let mut rt = drawn()?;
-    tap(&mut rt, "plugin-kit-0.may.read-your-files")?;
+fn a_plugin_is_offered_only_the_reach_it_can_be_given() -> Check {
+    let rt = drawn()?;
     let tree = rt.elements();
-    let said = tree.iter().filter_map(|e| e.text.as_deref());
-    assert!(
-        said.into_iter()
-            .any(|t| t == "Read your files is not available yet")
-    );
+    let keys = tree.iter().filter_map(|e| e.key.as_deref());
+    let mut may = keys.filter(|k| k.contains(".may."));
+    assert!(may.clone().count() > 0);
+    assert!(may.all(|key| key.starts_with(REACH)));
     Ok(())
 }

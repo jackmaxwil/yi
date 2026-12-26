@@ -951,3 +951,51 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
 }
+
+/// Dies with a tile of All that opens on a spinner nothing ever ends: each panel a phone is
+/// offered, over a real host with no Mac app, comes to rest on what it holds or says it lacks.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn every_tile_of_all_comes_to_rest_over_a_host_with_no_mac_app() -> Check {
+    let host = Host::start()?;
+    let dir = host.home.with_file_name("phone");
+    let mut phone = Phone::first_run(&dir);
+    if let Ok(mut hub) = phone.runtime.state.hub.try_borrow_mut() {
+        // As the app's start does, from a folder no plugin was ever put in.
+        yd_panes::script_pane::pane::open(&mut hub, dir.join("panes"));
+    }
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    phone.press("narrow.bar.all")?;
+    phone.settled();
+    let tiles: Vec<(String, String)> = {
+        let shown = phone.runtime.elements();
+        let tiles = shown.iter().filter(|e| !e.exiting && e.role == "button");
+        let tiles = tiles.filter_map(|e| Some((e.key.clone()?, e.label.clone()?)));
+        let tiles = tiles.filter(|(key, _)| key.starts_with("narrow.all."));
+        tiles.filter(|(key, _)| key != "narrow.all.new").collect()
+    };
+    assert!(tiles.len() > 15, "{tiles:?}");
+    let mut spins = Vec::new();
+    for (key, label) in &tiles {
+        let slug = key.trim_start_matches("narrow.all.");
+        let kind = yd_core::pane::PaneKind::from_slug(slug).ok_or("no kind")?;
+        phone
+            .runtime
+            .update(move |win: &mut Win, tx: &mut rune::Tx| {
+                yd_panes::compact::show(win, tx, kind);
+            });
+        phone.settled();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(12) && phone.rect(".state.late").is_ok() {
+            phone.settled();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if phone.rect(".state.late").is_ok() {
+            spins.push(label);
+        }
+    }
+    assert!(spins.is_empty(), "{spins:?}");
+    Ok(())
+}

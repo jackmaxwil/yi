@@ -14,18 +14,16 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, row, spacer, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::{FileDiff, LineKind, parse};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::Table;
-use yd_core::ids::{FeedId, PaneId, ThreadId};
+use yd_core::ids::{FeedId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::segmented::segmented;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{CODE_LINE, META, NONE, colour, white};
@@ -39,9 +37,17 @@ use super::states::WORDS;
 
 pub const FEED: FeedId = yd_core::feed::CHANGES;
 
-/// What a row stands for: a diff line (`<pane key>.row.<path>:<hunk>:<index>.L<n>`) is that
-/// line of its file, a file's header (`.row.<path>`) the file.
-fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
+/// One row as its key spells it: a diff line (`<pane key>.row.<path>:<hunk>:<index>.L<n>`), or a
+/// file's header (`.row.<path>`).
+struct Pressed<'a> {
+    path: &'a str,
+    /// Whether it is of a commit or of an edit the chat made: a version since written over.
+    past: bool,
+    /// Its number, its hunk and its place there.
+    line: Option<(u32, usize, usize)>,
+}
+
+fn row_at(key: &str) -> Option<Pressed<'_>> {
     let (_, row) = key.split_once(".row.")?;
     // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
     if row.contains("/#") {
@@ -51,17 +57,26 @@ fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
         .into_iter()
         .find_map(|section| row.strip_prefix(section))
         .and_then(|row| Some(row.split_once(':')?.1));
-    let row = commit.or_else(|| row.strip_prefix("edit:")).unwrap_or(row);
-    let line = row.rsplit_once(".L").and_then(|(at, n)| {
+    let old = commit.or_else(|| row.strip_prefix("edit:"));
+    let (path, past) = (old.unwrap_or(row), old.is_some());
+    let line = path.rsplit_once(".L").and_then(|(at, n)| {
         let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
         let mut parts = at.rsplitn(3, ':');
-        let counted = |part: Option<&str>| part.is_some_and(|part| part.parse::<u32>().is_ok());
-        let placed = counted(parts.next()) && counted(parts.next());
-        parts.next().filter(|_| placed).map(|path| (path, number))
+        let (at, hunk) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((parts.next()?, (number, hunk, at)))
     });
-    let address = match line {
-        Some((path, n)) => Address::new(Kind::Lines, path).ok()?.part(format!("L{n}")),
-        None => Address::new(Kind::File, row).ok()?,
+    let (path, line) = line.map_or((path, None), |(path, line)| (path, Some(line)));
+    Some(Pressed { path, past, line })
+}
+
+/// What a row stands for: a diff line is that line of its file, a header the file.
+fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
+    let row = row_at(key)?;
+    let address = match row.line {
+        Some((n, ..)) => Address::new(Kind::Lines, row.path)
+            .ok()?
+            .part(format!("L{n}")),
+        None => Address::new(Kind::File, row.path).ok()?,
     };
     Some(Thing::at(&hub.model, address))
 }
@@ -91,6 +106,26 @@ fn tab(pane: &PaneCx<'_>) -> Tabs {
     }
 }
 
+/// A hunk a question is about: its file, its place among the file's hunks, and its lines.
+/// Incident: with its place alone, a question moved to the next change as one before it left.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Asked {
+    pub path: String,
+    pub hunk: usize,
+    pub lines: String,
+}
+
+impl Asked {
+    /// The question about a hunk of `path` as the pane lists it now; none when there is none.
+    fn of(hub: &Hub, path: &str, hunk: usize) -> Option<Self> {
+        let files = files(hub.model.tables.get(FEED));
+        let file = files.iter().find(|file| file.path == path)?;
+        let lines = lines::written(file.diff.as_ref()?.hunks.get(hunk)?);
+        let path = path.to_owned();
+        Some(Self { path, hunk, lines })
+    }
+}
+
 /// A comment being written under a line: the file, the line and the words so far.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Draft {
@@ -110,8 +145,8 @@ pub struct State {
     /// `body`: there is no store for them yet, so they live with the pane.
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
-    /// The hunk whose revert waits for a yes: its file and number.
-    pub confirm: Option<(String, usize)>,
+    /// The hunk whose revert waits for a yes.
+    pub confirm: Option<Asked>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
     pub merge: Option<(Option<ThreadId>, merge::Merge)>,
@@ -275,9 +310,6 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
     )
 }
 
-/// A bar narrower than this has no room for its controls and says what it compares with.
-const CONTROLS_FROM: f32 = 420.0;
-
 /// "vs main · a1b9f3e": what the changes are measured against, as the git feed's row says;
 /// a thread's own checkout is named first, since its edits are not in the project's folder.
 fn against(table: Option<&Table>) -> Option<String> {
@@ -297,20 +329,16 @@ fn lane(table: Option<&Table>) -> Option<&str> {
         .filter(|branch| branch.starts_with("yi/"))
 }
 
-fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
+fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Changes);
-    crate::files::pane::copy::under(pane, &key, diffs(pane, cx))
+    crate::files::pane::copy::under(pane, &key, diffs(pane))
 }
 
-fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
+fn diffs(pane: &PaneCx<'_>) -> El {
     let key = pane.key(PaneKind::Changes);
     let tokens = pane.tokens();
     let empty = State::default();
     let state = pane.state::<State>().unwrap_or(&empty);
-    // Invariant: the read is made on every run, whatever the body turns out to be.
-    let narrow = cx
-        .layout_size(&key)
-        .is_some_and(|size| size[0] < CONTROLS_FROM);
     let table = pane.model().tables.get(FEED);
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
@@ -370,23 +398,11 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let held = row().key(format!("{key}.files")).gap(5.0).shrink();
     let held = held.min_w(0.0).scroll_x();
     let bar = bar.child(held.children(chips)).child(spacer());
-    // The mockup's rule: the narrow bar drops its controls for what the diff is against.
-    let bar = if narrow || lane(table).is_some() {
-        let base = against(table).unwrap_or_default();
-        let base = text(base).font(META).color(colour(tokens.faint));
-        bar.child(base.truncate().shrink().min_w(0.0))
-            .children(merge::button_of(tokens, &key, pane.pane, table))
-    } else {
-        let mode = format!("{key}.mode");
-        bar.child(chip(tokens, Chip::Plain, "This turn", None, true))
-            .child(segmented(
-                tokens,
-                &mode,
-                &["Unified", "Split"],
-                0,
-                |_: &mut Win, _| {},
-            ))
-    };
+    let base = against(table).unwrap_or_default();
+    let base = text(base).font(META).color(colour(tokens.faint));
+    let bar = bar
+        .child(base.truncate().shrink().min_w(0.0))
+        .children(merge::button_of(tokens, &key, pane.pane, table));
     col()
         .key(key.clone())
         .w_full()
@@ -505,6 +521,83 @@ fn body(
             stick_bottom: false,
         })
         .child(stack)
+}
+
+/// The uncommitted hunk that holds the line `at` names, as its file and place, or why that line
+/// cannot be put back.
+pub(crate) fn hunk_at(
+    hub: &Hub,
+    window: WindowId,
+    at: &Address,
+) -> Result<(String, usize), &'static str> {
+    const NONE: &str = "Nothing here changed";
+    let part = at.part_text().and_then(|part| part.strip_prefix('L'));
+    let first = part.and_then(|part| part.split(['-', ':']).next());
+    let line: u32 = first.and_then(|n| n.parse().ok()).ok_or(NONE)?;
+    let files = files(hub.model.tables.get(FEED));
+    let file = files.iter().find(|file| file.path == at.id()).ok_or(NONE)?;
+    let hunks = file.diff.as_ref().map_or(&[][..], |diff| &diff.hunks);
+    let slug = PaneKind::Changes.slug();
+    // Incident: a removed line's old number took the press on the new line of that number, and the
+    // wrong change was put back. The pressed row names its hunk; an open file has no such row.
+    let row = yd_ui::menu::context::pressed(hub, window);
+    let row = row.filter(|key| key.strip_prefix(slug).is_some_and(|k| k.starts_with('-')));
+    let row = row.and_then(row_at).filter(|row| row.path == at.id());
+    let hunk = match row {
+        Some(row) if row.past => return Err("It is of an earlier version"),
+        Some(Pressed {
+            line: Some((n, hunk, l)),
+            ..
+        }) if n == line => {
+            let found = hunks.get(hunk).and_then(|hunk| hunk.lines.get(l));
+            let changed = found.is_some_and(|l| {
+                l.kind != LineKind::Context && lines::number(l.kind, l.old, l.new) == Some(n)
+            });
+            changed.then_some(hunk)
+        }
+        _ => hunks.iter().position(|hunk| {
+            let mut lines = hunk.lines.iter();
+            lines.any(|l| l.kind == LineKind::Added && l.new == Some(line))
+        }),
+    };
+    let hunk = hunk.ok_or(NONE)?;
+    match file.status.as_str() {
+        "A" => Err("A new file has no earlier version"),
+        _ => Ok((file.path.clone(), hunk)),
+    }
+}
+
+/// Asks in the pane in front whether to put `hunk` of `path` back, as its Revert does.
+pub(crate) fn offer(win: &mut Win, tx: &mut Tx, path: String, hunk: usize) {
+    let pane = crate::acts::front(win);
+    let key = format!("{}-{}.ask.{path}:{hunk}", PaneKind::Changes.slug(), pane.0);
+    let hub = win.hub.try_borrow().ok();
+    let asked = hub.and_then(|hub| Asked::of(&hub, &path, hunk));
+    change(win, pane, |state| {
+        state.file = Some(path);
+        state.confirm = asked;
+    });
+    tx.scroll_key_to(key, 60.0);
+}
+
+/// Brings the changes of the file at `path` to the top of the pane in front: the chat's own edit
+/// of it, else the file's in the folder. A path neither lists leaves the pane as it is.
+pub(crate) fn of_file(win: &mut Win, tx: &mut Tx, path: &str) {
+    let pane = crate::acts::front(win);
+    let named = win.hub.try_borrow().ok().and_then(|hub| {
+        let thread = yd_ui::shown::thread(&hub, win.window)?;
+        let (ours, folder) = (edits::edits(thread), files(hub.model.tables.get(FEED)));
+        let path = yd_core::address::in_folder(path, yd_ui::shown::works_in(&hub, thread));
+        let on = |file: &Rc<File>| file.path == path;
+        let own = ours.iter().position(on);
+        own.map(|f| lines::row_of(&ours, f, (ours.len(), 0, "")))
+            .or_else(|| folder.iter().any(on).then(|| path.to_owned()))
+    });
+    if let Some(named) = named {
+        let key = format!("{}-{}.row.{named}", PaneKind::Changes.slug(), pane.0);
+        change(win, pane, |state| state.file = Some(named));
+        tx.scroll_key_to(key, 0.0);
+    }
 }
 
 /// Changes this pane's state from a handler.

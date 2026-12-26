@@ -7,8 +7,6 @@ pub mod scenes;
 #[cfg(test)]
 mod tests;
 
-use std::borrow::Cow;
-
 use rune::{Cx, El, Tx, col, el};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
@@ -17,13 +15,11 @@ use yd_core::command::by_kind::{SCREEN_MARK, SCREEN_SHOT};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::command::tools::remote::{self, SCREEN};
 use yd_core::feed::{FeedStatus, REMOTE, SourceCmd, Table};
-use yd_core::ids::{CommandId, FeedId, PaneId, RowId, SettingKey};
+use yd_core::ids::{CommandId, FeedId, PaneId, RowId};
 use yd_core::kind::Kind;
-use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::row::Row;
-use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
 use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::view::show_pane;
 use yd_ui::overlay::pick::Finder;
@@ -38,39 +34,8 @@ use yd_ui::win::{Hub, Win, dispatch};
 use super::states::WORDS;
 use crate::design::markup;
 
-/// The feed this pane shows; the `machines` source fills it.
+/// The feed this pane shows. No source fills it, so the pane is offered nowhere.
 pub const FEED: FeedId = REMOTE;
-
-/// The setting that names the machine host: `none` or `recorded`.
-pub const ADAPTER: &str = "machines.adapter";
-const CHOICES: [Choice; 2] = [
-    Choice {
-        label: Cow::Borrowed("None"),
-        value: Cow::Borrowed("none"),
-    },
-    Choice {
-        label: Cow::Borrowed("Recorded data"),
-        value: Cow::Borrowed("recorded"),
-    },
-];
-const ADAPTER_ROW: Setting = Setting {
-    key: SettingKey::fixed(ADAPTER),
-    group: Cow::Borrowed("Machines"),
-    name: Cow::Borrowed("Machine host"),
-    description: Cow::Borrowed("Which host answers for VMs, assets and remote screens."),
-    control: Control::Select(Cow::Borrowed(&CHOICES)),
-    store: Store::App,
-    default: Some(SettingValue::Text(Cow::Borrowed("none"))),
-    value: None,
-};
-
-/// The adapter the setting names, as the source is told it.
-pub fn adapter(model: &Model) -> String {
-    match model.settings.value(ADAPTER) {
-        Some(SettingValue::Text(name)) => name.to_string(),
-        _ => "none".to_owned(),
-    }
-}
 
 /// The record's letterbox rule: the screen is held 5 points clear of the box on every side
 /// and never drawn below this scale.
@@ -117,8 +82,6 @@ impl Mode {
 pub struct State {
     pub screen: Screen,
     pub mode: Mode,
-    /// The VM whose screen was asked for; none shows the first the host has.
-    pub machine: Option<String>,
 }
 
 const fn button(id: CommandId, title: &'static str) -> Command {
@@ -127,12 +90,12 @@ const fn button(id: CommandId, title: &'static str) -> Command {
         title,
         key: None,
         menu: None,
-        kinds: &[],
+        kinds: &[Kind::Screen],
         route: Route::Model,
     }
 }
 
-/// The bar's buttons, as the command box lists them.
+/// The bar's buttons.
 pub const COMMANDS: &[Command] = &[
     button(remote::WATCH, "Watch the Screen"),
     button(remote::CONTROL, "Control the Screen"),
@@ -145,7 +108,7 @@ pub const DEF: PaneDef = PaneDef {
     view,
     scenes: scenes::SCENES,
     commands: COMMANDS,
-    settings: &[ADAPTER_ROW],
+    settings: &[],
     tabs: Some(tabs),
     on_tab: None,
     finder: Some(Finder::Keyed(thing_at)),
@@ -158,11 +121,6 @@ pub fn change(win: &mut Win, pane: PaneId, edit: impl FnOnce(&mut State)) {
     {
         edit(state);
     }
-}
-
-/// Shows `machine`'s screen in this pane: its element asks the source once it is drawn.
-pub fn open(win: &mut Win, pane: PaneId, machine: &str) {
-    change(win, pane, |state| state.machine = Some(machine.to_owned()));
 }
 
 fn table(hub: &Hub) -> Option<&Table> {
@@ -202,16 +160,6 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
     }
 }
 
-/// The ask that shows a machine: aimed at its `vm` address, at none for the first.
-fn ask_open(win: &mut Win, pane: PaneId, machine: Option<&str>) {
-    // The source finds the pane's screen in its state, so the state exists before the ask.
-    change(win, pane, |_| {});
-    let run = yd_core::command::table::Run::new(remote::OPEN);
-    let target = machine.and_then(|id| Address::new(Kind::Vm, id).ok());
-    let run = target.map_or(run.clone(), |address| run.on(Target::Thing(address)));
-    dispatch(win, Msg::Source(FEED, SourceCmd::Run(run)));
-}
-
 /// What the surface heard: Control hands it to the source, Mark up draws a region with it
 /// and nothing reaches the far side, Watch drops it.
 fn send(win: &mut Win, pane: PaneId, input: Input) {
@@ -241,13 +189,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let table = table(pane.hub);
     let row = header(table);
     let id = pane.pane;
-    let machine = state.machine.clone();
-    let asked = format!("{key}.open.{}", machine.as_deref().unwrap_or("first"));
-    let open = el().key(asked).w(0.0).h(0.0).on_layout_tx(
-        move |win: &mut Win, _: [f32; 4], _: &mut Tx| {
-            ask_open(win, id, machine.as_deref());
-        },
-    );
     let fail = match table.map(Table::status) {
         Some(FeedStatus::Error(why)) => Some(why.as_str()),
         _ => None,
@@ -256,17 +197,12 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let size = cx.layout_size(&held);
     let body = match (row, fail) {
         (None, Some(why)) => state_view(pane, &key, &Status::Error(why.to_owned()), &WORDS),
-        (None, None) if adapter(&pane.hub.model) == "none" => state_view(
-            pane,
-            &key,
-            &Status::Error(remote::NO_HOST.to_owned()),
-            &WORDS,
-        ),
         (None, None) => {
             let status = match table.map(Table::status) {
                 Some(FeedStatus::Offline) => Status::Offline(None),
                 Some(FeedStatus::Live | FeedStatus::Empty) => Status::Empty,
-                Some(FeedStatus::Loading | FeedStatus::Error(_)) | None => Status::Loading,
+                None => Status::Error(remote::NO_HOST.to_owned()),
+                Some(FeedStatus::Loading | FeedStatus::Error(_)) => Status::Loading,
             };
             state_view(pane, &key, &status, &WORDS)
         }
@@ -306,7 +242,6 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(open)
         .child(bar::bar(pane, &key, state.mode, row))
         .children(said_line.map(|line| bar::note(tokens, &key, &line)))
         .child(body)

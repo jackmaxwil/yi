@@ -128,8 +128,8 @@ pub fn icon_of(kind: PaneKind) -> &'static Icon {
         PaneKind::Files => &FOLDER,
         PaneKind::Changes => &DIFF,
         PaneKind::Terminal => &TERM,
-        PaneKind::Web | PaneKind::Assets => &GLOBE,
-        PaneKind::Remote | PaneKind::Vms => &MONITOR,
+        PaneKind::Web => &GLOBE,
+        PaneKind::Remote => &MONITOR,
         PaneKind::Code
         | PaneKind::Report
         | PaneKind::Logs
