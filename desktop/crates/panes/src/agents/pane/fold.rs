@@ -226,7 +226,7 @@ fn child(agent: &Agent, thread: &Thread, root: &RowId, now: Millis, waiting: &[&
         names.push("Open thread");
     }
     if live {
-        names.extend(["Pause", "More budget", "Stop"]);
+        names.push("Stop");
     }
     let mut row = Row::new(agent.id.as_str())
         .text("agent", &said.name)
@@ -299,7 +299,7 @@ fn root(thread: &Thread, root: &RowId, working: bool, waiting: &[&Ask]) -> Row {
     let names: &[&str] = if matches!(thread.state, Run::Idle { .. }) {
         &[]
     } else {
-        &["Pause", "More budget", "Stop"]
+        &["Stop"]
     };
     Row::new(root.as_str())
         .text("agent", title)

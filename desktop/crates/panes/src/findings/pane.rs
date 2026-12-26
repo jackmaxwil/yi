@@ -9,7 +9,7 @@ use yd_core::feed::{FeedEvent, Table};
 use yd_core::findings::state::Stage;
 use yd_core::findings::triage::{Act, TriageMsg};
 use yd_core::findings::view::{Finding, Scope, Severity, findings, ready};
-use yd_core::ids::{CommandId, FeedId, PaneId, TabId, ThreadId};
+use yd_core::ids::{AgentId, CommandId, FeedId, PaneId, TabId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -28,7 +28,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::findings::desc::{
     ACCEPT, ACCEPT_ALL, ALLOW_TEST, ASK_PROOF, COMMANDS, DESC, FIX_NOW, HUB, MERGE, NOT_A_PROBLEM,
-    severity_badge,
+    OPEN_AGENT, severity_badge,
 };
 
 use super::states::WORDS;
@@ -41,8 +41,6 @@ mod tests;
 
 /// Rows a scene or a source may send; while it holds none, the rows are the model's findings.
 pub const FEED: FeedId = FeedId::new("findings");
-/// The standing checks, one row each: `text`, `note`, and `on` as a flag.
-pub const CHECKS: FeedId = FeedId::new("findings-checks");
 /// The rule the compact list ends with (record 5.6).
 const SOURCES: &str = "From review, tests, logs, the desktop and your own comments";
 const CLOSED: TabId = TabId(1);
@@ -113,11 +111,18 @@ pub fn gather(hub: &Hub, pane: PaneId) -> Vec<Item> {
     };
     let found = findings(&hub.model, &thread, scope);
     let gate = ready(&found);
-    let item = |finding: Finding| Item {
-        row: fold::row_of(&finding, &gate),
-        finding,
+    let item = |finding: &Finding| Item {
+        row: fold::row_of(
+            finding,
+            &gate,
+            (
+                twin(&found, finding).is_some(),
+                keeper(hub, finding).is_some(),
+            ),
+        ),
+        finding: finding.clone(),
     };
-    found.into_iter().map(item).collect()
+    found.iter().map(item).collect()
 }
 
 /// The findings the list draws: the open ones or the closed ones, in the place picked.
@@ -137,7 +142,7 @@ fn counted(item: &&&Item) -> bool {
     item.finding.stage != Stage::Done
 }
 
-/// How many open findings each severity has. Invariant: the chips count what the header's
+/// How many open findings each severity has. Invariant: they count what the header's
 /// "N open" counts.
 pub fn severities(items: &[&Item]) -> Vec<String> {
     let of = |severity: Severity| {
@@ -190,11 +195,64 @@ fn act_of(command: CommandId) -> Option<Act> {
     }
 }
 
-/// The triage a command aimed at `target` asks for, read from what the window shows.
-fn triage(hub: &Hub, win: &Win, command: CommandId, target: &Target) -> Vec<TriageMsg> {
-    let thread = yd_ui::shown::thread(hub, win.window);
+/// The filed finding at the same place, which a suggestion merges into.
+fn twin<'a>(all: &'a [Finding], finding: &Finding) -> Option<&'a Finding> {
+    let same = |other: &&Finding| {
+        other.id != finding.id && other.stage.filed() && other.place == finding.place
+    };
+    all.iter().find(same)
+}
+
+/// Every finding of the project of the thread `window` shows, and that thread.
+fn all(hub: &Hub, window: WindowId) -> (ThreadId, Vec<Finding>) {
+    let thread = yd_ui::shown::thread(hub, window);
     let thread = thread.map_or_else(|| ThreadId::new(""), |thread| thread.id.clone());
     let all = findings(&hub.model, &thread, Scope::Project);
+    (thread, all)
+}
+
+/// The child agent that has `finding`, whose chat can be opened. None when nobody has it, or
+/// the session's own agent, whose chat is the one shown.
+fn keeper(hub: &Hub, finding: &Finding) -> Option<AgentId> {
+    let owner = finding.owner.as_ref()?;
+    let thread = hub.model.wire.threads.get(&finding.thread)?;
+    let mut agents = thread.agents.iter();
+    let agent = agents.find(|a| a.id == *owner || a.update.name == owner.as_str())?;
+    Some(agent.id.clone())
+}
+
+/// Why Accept All has nothing to do.
+pub fn why_all(hub: &Hub, window: WindowId) -> Option<&'static str> {
+    let (_, all) = all(hub, window);
+    let new = all.iter().any(|finding| finding.stage == Stage::New);
+    (!new).then_some("No new finding")
+}
+
+/// Why `command` has nothing to do on the finding `address` names: the shown project does not
+/// hold it, or no other is at its place to merge into.
+pub fn why(
+    hub: &Hub,
+    window: WindowId,
+    command: CommandId,
+    address: &Address,
+) -> Option<&'static str> {
+    if act_of(command).is_none() && ![MERGE, OPEN_AGENT].contains(&command) {
+        return None;
+    }
+    let (_, all) = all(hub, window);
+    let Some(finding) = all.iter().find(|f| f.id.as_str() == address.id()) else {
+        return Some(crate::acts::ELSEWHERE);
+    };
+    if command == OPEN_AGENT && keeper(hub, finding).is_none() {
+        return Some("No agent has it");
+    }
+    let alone = command == MERGE && twin(&all, finding).is_none();
+    alone.then_some("Nothing else is at this place")
+}
+
+/// The triage a command aimed at `target` asks for, read from what the window shows.
+fn triage(hub: &Hub, win: &Win, command: CommandId, target: &Target) -> Vec<TriageMsg> {
+    let (thread, all) = all(hub, win.window);
     let acts = |finding: &Finding, act: Act| TriageMsg::Act {
         thread: thread.clone(),
         finding: finding.id.clone(),
@@ -214,9 +272,7 @@ fn triage(hub: &Hub, win: &Win, command: CommandId, target: &Target) -> Vec<Tria
         return Vec::new();
     };
     if command == MERGE {
-        let same = |other: &&Finding| other.stage.filed() && other.place == finding.place;
-        let into = all.iter().find(same);
-        return into
+        return twin(&all, finding)
             .map(|into| TriageMsg::Merge {
                 finding: finding.id.clone(),
                 into: into.id.clone(),
@@ -256,6 +312,22 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         };
         pane.inspect(|pane| show(win, *pane, Form::Hub));
         return pane.is_some();
+    }
+    if command == OPEN_AGENT {
+        let owner = win.hub.try_borrow().ok().and_then(|hub| {
+            let Target::Thing(address) = target else {
+                return None;
+            };
+            let (_, all) = all(&hub, win.window);
+            let finding = all.into_iter().find(|f| f.id.as_str() == address.id())?;
+            let agent = keeper(&hub, &finding)?;
+            Some((finding.thread, agent))
+        });
+        return owner
+            .map(|(thread, agent)| {
+                crate::chat::pane::child::open_spawned(win, tx, &thread, &agent);
+            })
+            .is_some();
     }
     let asks = match win.hub.try_borrow() {
         Ok(hub) => triage(&hub, win, command, target),
@@ -337,8 +409,9 @@ pub fn scope_chip(pane: &PaneCx<'_>, key: &str) -> El {
         })
 }
 
-pub fn chips(tokens: &Tokens, items: &[&Item]) -> Vec<El> {
-    let each = |said: String| chip(tokens, Chip::Plain, &said, None, false);
+/// The count of each severity.
+pub fn severity_counts(tokens: &Tokens, items: &[&Item]) -> Vec<El> {
+    let each = |said: String| text(said).font(LABEL).color(colour(tokens.dim));
     severities(items).into_iter().map(each).collect()
 }
 
@@ -350,7 +423,7 @@ fn compact(pane: &PaneCx<'_>, key: &str, items: &[&Item]) -> El {
     let said = format!("{new} new · {fixing} being fixed");
     let left = [lead(tokens, &format!("{} open", open_count(items)))]
         .into_iter()
-        .chain(chips(tokens, items))
+        .chain(severity_counts(tokens, items))
         .chain([text(said).font(LABEL).color(colour(tokens.dim))])
         .collect();
     let mut table = Table::default();

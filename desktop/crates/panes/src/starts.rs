@@ -34,7 +34,8 @@ pub fn carry(
         START_AGENT => {
             show(win, tx, PaneKind::Chat);
             if let Some(chat) = chat(win) {
-                crate::chat::composer::begin(win, tx, chat, AGENT_ASK);
+                let key = format!("{}-{}", PaneKind::Chat.slug(), chat.0);
+                crate::chat::composer::add(win, tx, chat, &key, AGENT_ASK);
             }
         }
         RUN_CODE => {
@@ -49,7 +50,7 @@ pub fn carry(
 }
 
 /// The chat pane at home in this window.
-fn chat(win: &Win) -> Option<PaneId> {
+pub(crate) fn chat(win: &Win) -> Option<PaneId> {
     let hub = win.hub.try_borrow().ok()?;
     let grid = &hub.model.grid;
     let here = |pane: &&yd_core::grid::windows::Pane| {

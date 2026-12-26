@@ -12,10 +12,8 @@ use std::time::Duration;
 
 use rune::Waker;
 use rune::credentials::Credentials;
-use yd_core::command::table::Run as Ask;
-use yd_core::command::tools::remote;
 use yd_core::feed::{
-    CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, HOSTS, REMOTE, SourceCmd, TERMINAL, WEB,
+    CHANGES, FILES, FOLDERS, FeedEvent, FeedStatus, HOSTS, SourceCmd, TERMINAL, WEB,
 };
 use yd_core::ids::{FeedId, Millis, ThreadId};
 use yd_core::inbox::{Sender, inbox};
@@ -68,8 +66,6 @@ pub struct Running {
     up: (Option<Millis>, bool),
     /// The watched feeds a window showed a pane of at the last settle, as their sources were told.
     shown: BTreeSet<FeedId>,
-    /// The machines adapter the machines feeds were last told.
-    adapter: String,
     /// The panels Desktop on the host serves, said as the phone learns of each.
     offered: Option<Receiver<PaneKind>>,
 }
@@ -190,7 +186,6 @@ pub fn connect(win: &mut Win, link: Box<dyn Link>, wake: Waker) {
         read_at: 0,
         up: (None, false),
         shown: BTreeSet::new(),
-        adapter: String::new(),
         offered: None,
     };
     let config = Config {
@@ -247,8 +242,7 @@ pub fn settle(win: &mut Win) -> bool {
             let all = narrow::of(&hub, win.window).is_some_and(|one| one.screen == Seen::All);
             let open = far::WATCHED.iter().filter(|(_, kind)| {
                 let mut panes = grid.panes.iter().filter(|pane| pane.kind == *kind);
-                (all && *kind != PaneKind::Remote)
-                    || panes.any(|pane| grid.window_of(pane.id).is_some())
+                all || panes.any(|pane| grid.window_of(pane.id).is_some())
             });
             let open = open.map(|(feed, _)| *feed).collect::<BTreeSet<_>>();
             (
@@ -335,7 +329,7 @@ impl Running {
             return;
         }
         if !self.sources.contains_key(&feed) {
-            if feed.source == WEB.source || feed == REMOTE {
+            if feed.source == WEB.source {
                 match self.page(feed) {
                     Some(screen) => host.show(feed, screen),
                     None => return self.fail(feed, "no pane shows this page".to_owned()),
@@ -433,41 +427,16 @@ impl Running {
         let Some(host) = self.host.clone() else {
             return;
         };
-        let named = self.hub.upgrade().and_then(|hub| {
-            let mut hub = hub.try_borrow_mut().ok()?;
-            // Invariant: the source finds its screen in a Remote pane's state, made before the ask.
-            let remote = hub
-                .model
-                .grid
-                .panes
-                .iter()
-                .filter(|pane| pane.kind == PaneKind::Remote);
-            let remote: Vec<_> = remote.map(|pane| pane.id).collect();
-            for pane in remote {
-                hub.panes
-                    .get_mut::<yd_panes::remote::pane::State>(Some(pane));
-            }
-            Some(yd_panes::remote::pane::adapter(&hub.model))
-        });
-        let named = named.unwrap_or_else(|| self.adapter.clone());
         for (feed, _) in far::WATCHED {
             let (was, now) = (self.shown.contains(&feed), open.contains(&feed));
             let Some(run) = far::source(feed) else {
                 continue;
             };
-            // Invariant: the machines adapter is named before a list is first read, as on a Mac.
-            if far::MACHINES.contains(&feed) && now && (!was || self.adapter != named) {
-                let ask = Ask {
-                    text: Some(named.clone()),
-                    ..Ask::new(remote::ADAPTER)
-                };
-                self.ask(host.clone(), feed, run, SourceCmd::Run(ask));
-            }
             if was != now {
                 self.ask(host.clone(), feed, run, SourceCmd::Seen(now));
             }
         }
-        (self.shown, self.adapter) = (open, named);
+        self.shown = open;
     }
 
     /// Reads the far feeds again after a writing turn, a link back up, or a session shown in the

@@ -40,18 +40,20 @@ pub struct Entry {
 /// less what a menu cannot aim. Read once: the tables are static.
 pub fn table(hub: &Hub) -> &'static [Entry] {
     static TABLE: OnceLock<Vec<Entry>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let commands = command_box::table(hub);
-        let menus = command_box::menu_bar(hub);
-        let items = menus.into_iter().flat_map(|menu| menu.items);
-        let rows = items.filter_map(|item| {
-            let command = commands.find(item.command)?;
-            let enabled = item.enabled;
-            Some(Entry { command, enabled })
-        });
-        let rows = rows.filter(|entry| aimable(entry.command));
-        rows.take(SLOTS).collect()
-    })
+    TABLE.get_or_init(|| entries(hub))
+}
+
+fn entries(hub: &Hub) -> Vec<Entry> {
+    let commands = command_box::table(hub);
+    let menus = command_box::menu_bar(hub);
+    let items = menus.into_iter().flat_map(|menu| menu.items);
+    let rows = items.filter_map(|item| {
+        let command = commands.find(item.command)?;
+        let enabled = item.enabled;
+        Some(Entry { command, enabled })
+    });
+    let rows = rows.filter(|entry| aimable(entry.command));
+    rows.take(SLOTS).collect()
 }
 
 /// A menu has no pointer to aim with: it can run what is aimed at the app, at the thread the
@@ -607,6 +609,46 @@ pub(crate) mod tests {
             names,
             BTreeSet::from(["File", "Help", "Thread", "View", "Window", "Yi"])
         );
+        Ok(())
+    }
+
+    /// Every item can be picked, and one picked with a session shown is carried out or says why
+    /// it cannot be now.
+    #[test]
+    fn every_item_of_the_menu_bar_does_something() -> Result<(), Box<dyn Error>> {
+        let scene = || {
+            let win = crate::root::init();
+            let mut scenes = yd_panes::registry::scenes();
+            let scene = scenes.find(|scene| scene.name == "chat/mockup");
+            (scene.ok_or("no scene")?.setup)(&mut *win.hub.try_borrow_mut()?);
+            Ok::<Win, Box<dyn Error>>(win)
+        };
+        let first = scene()?;
+        let mut dead = Vec::new();
+        let hub = first.hub.try_borrow()?;
+        // A number nobody keeps a layout at is not put up.
+        let put_up = |e: &&Entry| picker::title(&hub.model.grid, e.command).is_some();
+        for entry in entries(&hub).iter().filter(put_up) {
+            let (win, id) = (scene()?, entry.command.id);
+            let aimed = {
+                let hub = win.hub.try_borrow()?;
+                let aimed = aim(&hub, win.window, entry.command);
+                aimed.filter(|at| command_box::why(&hub, win.window, id, at).is_none())
+            };
+            let view = |_: &Win, _: &mut rune::Cx<Win>| rune::el();
+            let mut runtime = rune::Runtime::new(win, view, (900.0, 600.0), rune::Env::default());
+            let ran = Rc::new(RefCell::new(None));
+            let heard = Rc::clone(&ran);
+            runtime.update(move |win: &mut Win, tx: &mut Tx| {
+                let run = aimed.map(|at| Run::new(id).on(at));
+                *heard.borrow_mut() = run.map(|run| command_box::run(win, tx, run));
+            });
+            let ran = *ran.borrow();
+            if !entry.enabled || ran.is_some_and(|ran| ran != command_box::Ran::Done) {
+                dead.push((entry.command.title, entry.enabled, ran));
+            }
+        }
+        assert!(dead.is_empty(), "{dead:?}");
         Ok(())
     }
 

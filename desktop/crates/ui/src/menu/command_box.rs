@@ -19,7 +19,7 @@ use yd_core::command::table::{
 };
 use yd_core::command::table::{declared, keycap};
 use yd_core::feed::FILES;
-use yd_core::ids::{CommandId, SettingKey, ThreadId, WindowId};
+use yd_core::ids::{CommandId, PaneId, SettingKey, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::reduce::step::commands::{ALLOW, ALWAYS, DENY, NEW, PIN};
@@ -84,21 +84,54 @@ const FILE_ROWS: usize = 200;
 /// What a window carries out itself, such as the shell's sidebar; the app installs it.
 pub type Carry = fn(&mut Win, &mut Tx, CommandId, &Target) -> bool;
 
+/// Why a command cannot run now on what it is aimed at, in words short enough for its row.
+pub type Why = fn(&Hub, WindowId, CommandId, &Target) -> Option<&'static str>;
+
 /// The commands the app's window carries out, and the function that does.
 #[derive(Debug, Default)]
 pub struct WindowCommands {
     pub ids: &'static [CommandId],
     pub carry: Option<Carry>,
+    /// What this app has no window or machine for: listed in no menu, on no button.
+    pub lacks: &'static [CommandId],
+    pub why: Option<Why>,
 }
 
 /// Lets the app carry out `ids`, the commands only its window can: tried before the route.
 pub fn install(hub: &mut Hub, ids: &'static [CommandId], carry: Carry) {
     if let Some(kept) = hub.panes.get_mut::<WindowCommands>(None) {
-        *kept = WindowCommands {
-            ids,
-            carry: Some(carry),
-        };
+        (kept.ids, kept.carry) = (ids, Some(carry));
     }
+}
+
+/// Names what this app cannot do at all, and what says why a command cannot run now.
+pub fn limit(hub: &mut Hub, lacks: &'static [CommandId], why: Why) {
+    if let Some(kept) = hub.panes.get_mut::<WindowCommands>(None) {
+        (kept.lacks, kept.why) = (lacks, Some(why));
+    }
+}
+
+/// Whether this app has `id` to offer at all.
+pub fn has(hub: &Hub, id: CommandId) -> bool {
+    let kept = hub.panes.get::<WindowCommands>(None);
+    !kept.is_some_and(|kept| kept.lacks.contains(&id))
+}
+
+/// Why `id` cannot run now on `target`; its row says so and takes no press.
+pub fn why(hub: &Hub, window: WindowId, id: CommandId, target: &Target) -> Option<&'static str> {
+    let why = hub.panes.get::<WindowCommands>(None)?.why?;
+    why(hub, window, id, target)
+}
+
+/// Why the button in `pane` that runs `run` cannot be pressed now.
+pub fn barred(hub: &Hub, pane: PaneId, run: &Run) -> Option<&'static str> {
+    let window = hub.model.grid.window_of(pane).unwrap_or(WindowId(0));
+    why(hub, window, run.command, &run.target)
+}
+
+/// What is said of a command pressed just as what it needs went away.
+pub fn refused(title: &str) -> String {
+    format!("{title} cannot run on this now")
 }
 
 /// Whether a command is carried out by the window rather than by its route.
@@ -166,8 +199,8 @@ pub fn keymap(hub: &Hub) -> Rc<Map> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ran {
     Done,
-    /// It is listed, and nothing carries it out yet.
-    NotBuilt(&'static str),
+    /// Nothing carried it out on what it was aimed at: its title.
+    Refused(&'static str),
     /// No table declares it.
     Unknown,
 }
@@ -212,7 +245,7 @@ pub fn run(win: &mut Win, tx: &mut Tx, run: Run) -> Ran {
     }
     match found {
         None => Ran::Unknown,
-        Some(command) if !Commands::built(command, |_| false) => Ran::NotBuilt(command.title),
+        Some(command) if !Commands::built(command, |_| false) => Ran::Refused(command.title),
         Some(command) => {
             dispatch(win, Msg::Command(command.route, run));
             Ran::Done
@@ -234,19 +267,22 @@ pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         .bound()
         .find(|(key, _)| bound(key, event, tx))
         .map(|(_, id)| id);
-    let Some(id) = hit else { return false };
-    let mut asked = Run::new(id);
-    // Incident: Return on New chat answered another thread's ask, with no card in view. A key
-    // answers only the ask of the thread this window shows, and pins only that thread.
-    if [ALLOW, ALWAYS, DENY, PIN].contains(&id) {
-        let thread = win.hub.try_borrow().ok().and_then(|hub| {
-            let shown = shown::thread(&hub, win.window).filter(|_| !shown::fresh(&hub, win.window));
-            shown?.address().ok()
-        });
-        let Some(thread) = thread else { return false };
-        asked = asked.on(Target::Thing(thread));
-    }
+    let Some(asked) = hit.and_then(|id| unaimed(win, id)) else {
+        return false;
+    };
     run(win, tx, asked) != Ran::Unknown
+}
+
+/// A command no pointer aims, at the thread the window shows where it needs one; none without.
+/// Incident: Return on New chat answered another thread's ask, with no card in view.
+fn unaimed(win: &Win, id: CommandId) -> Option<Run> {
+    let run = Run::new(id);
+    if ![ALLOW, ALWAYS, DENY, PIN, COPY_ADDRESS].contains(&id) {
+        return Some(run);
+    }
+    let hub = win.hub.try_borrow().ok()?;
+    let shown = shown::thread(&hub, win.window).filter(|_| !shown::fresh(&hub, win.window));
+    Some(run.on(Target::Thing(shown?.address().ok()?)))
 }
 
 /// Whether `event` is the map's chord `key`. The map's chords name the ⌘ the menus draw, so they
@@ -390,6 +426,7 @@ pub fn search(hub: &Hub, query: &str) -> Vec<Found> {
     let map = keymap(hub);
     // The window carries New Chat with no target, so the box offers it with the app's own.
     let commands = table.iter().filter(|c| c.kinds.is_empty() || c.id == NEW);
+    let commands = commands.filter(|c| has(hub, c.id));
     let titled = commands.filter_map(|command| {
         let title = grid_view::picker::title(&hub.model.grid, command)?;
         fits(&title).then_some((command, title))
@@ -430,7 +467,7 @@ pub fn sheet(hub: &Hub, query: &str) -> Vec<(Found, &'static str)> {
     let (map, table) = (keymap(hub), table(hub));
     let mut rows = Vec::new();
     for (group, listed) in map.groups() {
-        for row in listed {
+        for row in listed.into_iter().filter(|row| has(hub, row.command)) {
             let command = table.find(row.command);
             let title = command.map_or(Some(Cow::Borrowed(row.title)), |command| {
                 grid_view::picker::title(&hub.model.grid, command)
@@ -455,7 +492,16 @@ pub fn sheet(hub: &Hub, query: &str) -> Vec<(Found, &'static str)> {
 /// Runs the row picked: a command, a thread to show, a file to open.
 fn choose(win: &mut Win, tx: &mut Tx, found: Found) {
     let ran = match found {
-        Found::Command(id, ..) => run(win, tx, Run::new(id)),
+        Found::Command(id, title, _) => {
+            let asked = unaimed(win, id);
+            let hub = win.hub.try_borrow().ok();
+            let why = hub.and_then(|hub| why(&hub, win.window, id, &Target::App));
+            let why = why.or(asked.is_none().then_some("No session is shown"));
+            if let Some(why) = why {
+                return change(win, |b| b.said = Some(format!("{title}: {why}")));
+            }
+            asked.map_or(Ran::Unknown, |asked| run(win, tx, asked))
+        }
         Found::Thread(id, _) => {
             shown::show(win, id);
             Ran::Done
@@ -472,10 +518,8 @@ fn choose(win: &mut Win, tx: &mut Tx, found: Found) {
         Ran::Done => {
             close(win);
         }
-        Ran::NotBuilt(title) => change(win, |b| b.said = Some(format!("{title} is not built yet"))),
-        Ran::Unknown => change(win, |b| {
-            b.said = Some("Nothing carries this out".to_owned())
-        }),
+        Ran::Refused(title) => change(win, |b| b.said = Some(refused(title))),
+        Ran::Unknown => change(win, |b| b.said = Some(refused("This"))),
     }
 }
 
@@ -596,10 +640,14 @@ fn view(win: &Win, hub: &Hub, layer: &mut Vec<El>) {
             Found::Command(..) | Found::File(_) => None,
             Found::Thread(..) => Some(text("thread").font(META).color(colour(tokens.faint))),
         };
-        let item = PopupItem::new(found.id(), found.title());
-        let item = match group {
-            "" => item,
-            group => item.description(group),
+        let why = match &found {
+            Found::Command(id, ..) => why(hub, win.window, *id, &Target::App),
+            Found::Thread(..) | Found::File(_) => None,
+        };
+        let item = PopupItem::new(found.id(), found.title()).disabled(why.is_some());
+        let item = match why.or(Some(group).filter(|group| !group.is_empty())) {
+            Some(said) => item.description(said),
+            None => item,
         };
         match hint {
             Some(hint) => item.trailing(hint),

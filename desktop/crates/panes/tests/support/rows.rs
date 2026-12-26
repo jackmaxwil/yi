@@ -1,0 +1,531 @@
+//! Presses every row of every kind's menu, every button of every pane and every entry of the
+//! command box, through the carry of the root it is given. Desktop's tests and the phone's run it.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt::Write as _;
+
+use rune::{Cx, El, ElementInfo, Env, Runtime, Tx, col, el};
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
+use yd_core::command::by_kind::items;
+use yd_core::command::table::{Run, Target};
+use yd_core::feed::SourceCmd;
+use yd_core::ids::{CommandId, FeedId};
+use yd_core::kind::Kind;
+use yd_core::msg::Effect;
+use yd_panes::registry;
+use yd_ui::grid_view::view::alone;
+use yd_ui::menu::command_box::{self, Found, Ran};
+use yd_ui::menu::context;
+use yd_ui::overlay::pick;
+use yd_ui::pane::{Scene, Stage};
+use yd_ui::theme::scale;
+use yd_ui::win::{Hub, Win};
+
+type Fault = Box<dyn Error>;
+
+/// Tall enough that no menu scrolls and every opened row is on screen.
+const SIZE: (f32, f32) = (1200.0, 2400.0);
+/// What an app says when nothing carries a press out.
+const REFUSALS: [&str; 4] = [
+    "available yet",
+    "built yet",
+    "carries this out",
+    "cannot run on this now",
+];
+
+/// One root: what its window is before anything is drawn, and whether a finger presses it.
+pub struct Root {
+    pub init: fn() -> Win,
+    pub touch: bool,
+    /// Whether this app's source of a feed does the commands it is sent; else they come to nothing.
+    pub does: fn(FeedId) -> bool,
+    /// The debugger's buttons with nothing behind them here, which `jack/debug-on-host` (#3208)
+    /// rebuilds. One that is carried out fails until it is taken off, so the list only shrinks.
+    pub debugger: &'static [&'static [&'static str]],
+}
+
+thread_local! {
+    /// The last command sent to a source that drops it, since the press before.
+    static DROPPED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// How many effects the app sent.
+    static SENT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One row pressed: where it is drawn, what it runs, its words, and why it did nothing.
+#[derive(Debug, Default)]
+pub struct Pressed {
+    pub place: String,
+    pub command: String,
+    pub label: String,
+    pub refused: Option<String>,
+    /// The reason a row gives while it cannot run; such a row is not pressed.
+    pub off: Option<String>,
+}
+
+impl Pressed {
+    fn carried(&self) -> bool {
+        self.refused.is_none() && self.off.is_none()
+    }
+}
+
+/// The rows as lines, one a press, for a failing test.
+fn table<'a>(pressed: impl Iterator<Item = &'a Pressed>) -> String {
+    let mut out = String::new();
+    for row in pressed {
+        let end = match (&row.refused, &row.off) {
+            (Some(said), _) => format!("REFUSED {said}"),
+            (None, Some(why)) => format!("off: {why}"),
+            (None, None) => "done".to_owned(),
+        };
+        let _ = writeln!(
+            out,
+            "{} | {} | {} | {end}",
+            row.place, row.command, row.label
+        );
+    }
+    out
+}
+
+/// The scene alone under the window's menus: what a pane's rows and a menu need, on any root.
+fn draw(win: &Win, cx: &mut Cx<Win>) -> El {
+    let Ok(hub) = win.hub.try_borrow() else {
+        return col();
+    };
+    let body = match hub.stage {
+        Stage::Pane(kind) => alone(win, &hub, cx, kind),
+        Stage::View(view) => view(win, &hub, cx),
+        Stage::App => el().w_full().h_full(),
+    };
+    rune_kit::root(body, command_box::layer(win, &hub, cx))
+}
+
+fn started(root: &Root, scene: &Scene) -> Result<Runtime<Win>, Fault> {
+    let win = (root.init)();
+    {
+        let mut hub = win.hub.try_borrow_mut()?;
+        hub.scenes = registry::scenes().collect();
+        hub.stage = scene.stage;
+        (scene.setup)(&mut hub);
+        listen(root, &mut hub);
+        if root.touch {
+            hub.model.tokens = scale::phone(hub.model.tokens.clone(), 1.0);
+        }
+    }
+    let mut runtime = Runtime::new(win, draw, SIZE, Env::new(true, 1.0));
+    settle(&mut runtime);
+    Ok(runtime)
+}
+
+/// Enough frames for a press to be heard and answered. A scene with a turn running never rests.
+const FRAMES: usize = 3;
+
+fn settle(runtime: &mut Runtime<Win>) {
+    runtime.update(|_, _| {});
+    for _ in 0..FRAMES {
+        if !runtime.frame(1.0 / 30.0) {
+            break;
+        }
+    }
+}
+
+fn live(runtime: &Runtime<Win>) -> Vec<ElementInfo> {
+    let mut all = runtime.elements();
+    all.retain(|element| !element.exiting);
+    all
+}
+
+fn keyed<'a>(all: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
+    all.iter()
+        .find(|element| element.key.as_deref() == Some(key))
+}
+
+fn tap(runtime: &mut Runtime<Win>, key: &str) -> bool {
+    let all = live(runtime);
+    let Some([x, y, w, h]) = keyed(&all, key).map(|element| element.rect) else {
+        return false;
+    };
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    DROPPED.set(None);
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle(runtime);
+    true
+}
+
+/// The words on screen that say a press did nothing, or the source that dropped it.
+fn refusal(runtime: &Runtime<Win>) -> Option<String> {
+    if let Some(dropped) = DROPPED.take() {
+        return Some(dropped);
+    }
+    let all = live(runtime);
+    let words = all.iter().filter_map(|element| element.text.as_deref());
+    let mut refused = words.filter(|said| REFUSALS.iter().any(|not| said.contains(not)));
+    refused.next().map(str::to_owned)
+}
+
+/// The words drawn in `outer`, which are its parts in the tree: what floats over it is not.
+fn inside(all: &[ElementInfo], outer: &ElementInfo) -> Vec<String> {
+    let head = [outer.path.as_str(), "/"].concat();
+    let own = |element: &&ElementInfo| {
+        element.path == outer.path || element.path.starts_with(head.as_str())
+    };
+    let held = all.iter().filter(own);
+    held.filter_map(|element| element.text.clone()).collect()
+}
+
+/// Every scene of every pane, in the order of the pane table.
+fn scenes() -> impl Iterator<Item = &'static Scene> {
+    registry::scenes().filter(|scene| !matches!(scene.stage, Stage::App))
+}
+
+/// The app's own window with nothing played: the panes its grid opens with are things too.
+static APP: Scene = Scene {
+    name: "the app",
+    stage: Stage::App,
+    setup: |_| {},
+};
+
+/// The first thing of each kind a scene shows. A session, a folder and a pane are drawn by no
+/// pane, so they are named from the scene's threads and grid.
+fn things(runtime: &Runtime<Win>) -> Result<Vec<Thing>, Fault> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let keys = live(runtime).into_iter().filter_map(|element| element.key);
+    let drawn = keys.filter_map(|key| pick::thing_at(&hub, &key));
+    let session = hub.model.wire.listed().first().copied();
+    let folder = session.and_then(|thread| Address::new(Kind::Place, &thread.cwd).ok());
+    let session = session.and_then(|thread| thread.address().ok());
+    let pane = hub.model.grid.panes.first();
+    let pane = pane.and_then(|pane| Address::new(Kind::Pane, pane.id.0.to_string()).ok());
+    let named = [session, folder, pane].into_iter().flatten();
+    let named = named.map(|address| Thing::at(&hub.model, address));
+    let mut seen = BTreeSet::new();
+    let first = drawn.chain(named).filter(|thing| seen.insert(thing.kind()));
+    Ok(first.collect())
+}
+
+/// Opens the menu on `thing`, as a right-click or a held finger does.
+fn opened(runtime: &mut Runtime<Win>, thing: &Thing) -> Result<Vec<ElementInfo>, Fault> {
+    let thing = thing.clone();
+    runtime.update(move |win, _| {
+        let window = win.window;
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            context::open_in(&mut hub, window, [40.0, 40.0], thing);
+        }
+    });
+    settle(runtime);
+    let ours = [".row.", ".ask."].map(|part| [context::KEY, part].concat());
+    let mut all = live(runtime);
+    all.retain(|element| {
+        let key = element.key.as_deref().unwrap_or_default();
+        ours.iter().any(|ours| key.starts_with(ours.as_str()))
+    });
+    Ok(all)
+}
+
+/// Every row of every kind's menu, pressed in scene after scene until one press is carried out.
+/// A kind whose own rows no scene can show fails.
+pub fn menus(root: &Root) -> Result<Vec<Pressed>, Fault> {
+    let mut pressed: BTreeMap<(&str, String), Pressed> = BTreeMap::new();
+    for scene in scenes().chain([&APP]) {
+        let mut runtime = started(root, scene)?;
+        let mut used = false;
+        for thing in things(&runtime)? {
+            let kind = thing.kind().slug();
+            for row in opened(&mut runtime, &thing)? {
+                let key = row.key.unwrap_or_default();
+                let command = key.trim_start_matches(context::KEY);
+                let command = command.trim_start_matches(".row.");
+                let command = command.trim_start_matches(".ask.").to_owned();
+                let at = (kind, command.clone());
+                let had = pressed.get(&at);
+                if had.is_some_and(Pressed::carried) {
+                    continue;
+                }
+                let mut now = opened(&mut runtime, &thing)?;
+                // A row pressed before may have taken this one away: it is tried from the start.
+                if used && keyed(&now, &key).is_none_or(|row| row.disabled) {
+                    used = false;
+                    runtime = started(root, scene)?;
+                    now = opened(&mut runtime, &thing)?;
+                }
+                let Some(row) = keyed(&now, &key) else {
+                    continue;
+                };
+                let words = inside(&live(&runtime), row);
+                let why = words.get(1).cloned().unwrap_or_default();
+                let row = Pressed {
+                    place: format!("menu {kind}"),
+                    command,
+                    label: words.first().cloned().unwrap_or_default(),
+                    ..press(&mut runtime, row, why)
+                };
+                used |= row.off.is_none();
+                if had.is_none_or(|had| row.carried() || had.off.is_some()) {
+                    pressed.insert(at, row);
+                }
+            }
+        }
+    }
+    for kind in Kind::ALL {
+        if !items(*kind).is_empty() && !pressed.keys().any(|(at, _)| *at == kind.slug()) {
+            let row = Pressed {
+                place: format!("menu {}", kind.slug()),
+                refused: Some("no scene draws one, so its rows are not tried".to_owned()),
+                ..Pressed::default()
+            };
+            pressed.insert((kind.slug(), String::new()), row);
+        }
+    }
+    Ok(pressed.into_values().collect())
+}
+
+/// Presses `row` unless it is off, and says what came of it. `why` is what it gives for being off.
+fn press(runtime: &mut Runtime<Win>, row: &ElementInfo, why: String) -> Pressed {
+    let off = row.disabled.then_some(why);
+    if off.is_none() {
+        tap(runtime, row.key.as_deref().unwrap_or_default());
+    }
+    Pressed {
+        refused: refusal(runtime).filter(|_| off.is_none()),
+        off,
+        ..Pressed::default()
+    }
+}
+
+/// The command `key` ends with, when the element so keyed is a button that runs it.
+fn runs(ids: &[CommandId], key: &str) -> Option<CommandId> {
+    let ends = |id: &&CommandId| {
+        key.strip_suffix(id.0)
+            .is_some_and(|head| head.ends_with('.'))
+    };
+    let ours = !key.starts_with("window.");
+    ids.iter().filter(ends).find(|_| ours).copied()
+}
+
+/// The rows of a scene a button is tried on before it counts as refused there: a scene's rows are
+/// a record, and the agent or the file of one may be nowhere.
+const TRIES: usize = 3;
+
+/// Every button a pane draws for a command, pressed until one press is carried out.
+pub fn buttons(root: &Root) -> Result<Vec<Pressed>, Fault> {
+    let mut pressed: BTreeMap<(&str, CommandId), Pressed> = BTreeMap::new();
+    let mut dead_ones = Vec::new();
+    let mut flipped = BTreeSet::new();
+    for scene in scenes() {
+        let Stage::Pane(kind) = scene.stage else {
+            continue;
+        };
+        let mut tried: BTreeMap<CommandId, usize> = BTreeMap::new();
+        let mut runtime = started(root, scene)?;
+        let ids: Vec<CommandId> = {
+            let hub = runtime.state.hub.try_borrow()?;
+            let table = command_box::table(&hub);
+            table.iter().map(|command| command.id).collect()
+        };
+        let rows = live(&runtime).into_iter().filter_map(|element| element.key);
+        let rows: BTreeSet<String> = rows.filter(|key| key.contains(".row.")).collect();
+        for row in std::iter::once(None).chain(rows.into_iter().map(Some)) {
+            if let Some(row) = &row {
+                tap(&mut runtime, row);
+            }
+            let keys = live(&runtime).into_iter().filter_map(|element| element.key);
+            let open: Vec<(String, CommandId)> = keys
+                .filter_map(|key| runs(&ids, &key).map(|id| (key, id)))
+                .collect();
+            for key in switches(&live(&runtime)) {
+                if !flipped.insert(key.clone()) {
+                    continue;
+                }
+                let mut runtime = started(root, scene)?;
+                if let Some(row) = &row {
+                    tap(&mut runtime, row);
+                }
+                if let Some(dead) = still(&mut runtime, &key) {
+                    dead_ones.push(Pressed {
+                        place: format!("pane {}", kind.slug()),
+                        command: "a switch".to_owned(),
+                        label: key,
+                        refused: Some(dead.to_owned()),
+                        off: None,
+                    });
+                }
+            }
+            for (key, id) in open {
+                let at = (kind.slug(), id);
+                let had = pressed.get(&at);
+                let tries = tried.entry(id).or_default();
+                if had.is_some_and(Pressed::carried) || *tries >= TRIES {
+                    continue;
+                }
+                *tries += 1;
+                let mut runtime = started(root, scene)?;
+                if let Some(row) = &row {
+                    tap(&mut runtime, row);
+                }
+                let all = live(&runtime);
+                let Some(button) = keyed(&all, &key) else {
+                    continue;
+                };
+                let why = button.accessible_name.clone().unwrap_or_default();
+                let row = Pressed {
+                    place: format!("pane {}", kind.slug()),
+                    command: id.0.to_owned(),
+                    label: inside(&all, button).join(" "),
+                    ..press(&mut runtime, button, why)
+                };
+                if had.is_none_or(|had| row.carried() || had.off.is_some()) {
+                    pressed.insert(at, row);
+                }
+            }
+        }
+    }
+    Ok(pressed.into_values().chain(dead_ones).collect())
+}
+
+/// The switches drawn, each known by the knob in it.
+fn switches(all: &[ElementInfo]) -> Vec<String> {
+    let keys = all.iter().filter_map(|element| element.key.as_deref());
+    keys.filter_map(|key| key.strip_suffix(".knob").map(str::to_owned))
+        .collect()
+}
+
+/// Why a press on the switch `key` came to nothing: nothing moved, was said or was sent.
+fn still(runtime: &mut Runtime<Win>, key: &str) -> Option<&'static str> {
+    let drawn = |runtime: &Runtime<Win>| {
+        let all = live(runtime).into_iter();
+        all.map(|e| (e.key, e.text, e.rect)).collect::<Vec<_>>()
+    };
+    let (before, sent) = (drawn(runtime), SENT.get());
+    tap(runtime, key);
+    (drawn(runtime) == before && SENT.get() == sent).then_some("a switch with nothing behind it")
+}
+
+/// Hears what the app sends its sources, and keeps a command its source of that feed drops.
+fn listen(root: &Root, hub: &mut Hub) {
+    let does = root.does;
+    hub.set_sink(move |effect| {
+        SENT.set(SENT.get() + 1);
+        if let Effect::Source(feed, SourceCmd::Run(run)) = effect
+            && !does(feed)
+        {
+            let said = format!("the {} source drops {}", feed.source, run.command.0);
+            DROPPED.set(Some(said));
+        }
+    });
+}
+
+/// Every command the command box lists, each run on a window of its own.
+pub fn entries(root: &Root) -> Result<Vec<Pressed>, Fault> {
+    let win = (root.init)();
+    let listed = command_box::search(&*win.hub.try_borrow()?, "");
+    let mut pressed = Vec::new();
+    for found in listed {
+        let Found::Command(id, title, _) = found else {
+            continue;
+        };
+        let win = (root.init)();
+        listen(root, &mut *win.hub.try_borrow_mut()?);
+        let mut runtime = Runtime::new(win, draw, SIZE, Env::new(true, 1.0));
+        DROPPED.set(None);
+        let ran = std::rc::Rc::new(std::cell::Cell::new(None));
+        let heard = std::rc::Rc::clone(&ran);
+        runtime.update(move |win: &mut Win, tx: &mut Tx| {
+            heard.set(Some(command_box::run(win, tx, Run::new(id))));
+        });
+        let off = {
+            let win = (root.init)();
+            let hub = win.hub.try_borrow()?;
+            command_box::why(&hub, win.window, id, &Target::App).map(str::to_owned)
+        };
+        let done = off.is_some() || ran.get() == Some(Ran::Done);
+        let refused = (!done).then(|| format!("{:?}", ran.get()));
+        let refused = refused.or_else(|| DROPPED.take());
+        pressed.push(Pressed {
+            place: "command box".to_owned(),
+            command: id.0.to_owned(),
+            label: title.into_owned(),
+            refused,
+            off,
+        });
+    }
+    Ok(pressed)
+}
+
+/// What an element says of itself when nothing is behind it yet.
+const LATER: [&str; 4] = ["not built yet", "not available yet", "coming", ": later"];
+
+/// Every element of every pane that says it is for later, by its words, its name or its help.
+pub fn promises(root: &Root) -> Result<Vec<String>, Fault> {
+    let mut found = Vec::new();
+    for scene in scenes() {
+        let runtime = started(root, scene)?;
+        for element in live(&runtime) {
+            let said = [&element.text, &element.label, &element.accessible_name];
+            for said in said.into_iter().flatten() {
+                if LATER.iter().any(|later| said.contains(later)) {
+                    found.push(format!("{}: {said}", scene.name));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The debugger's buttons nothing carries out on any app.
+pub const DEBUGGER: [&str; 8] = [
+    "debugger.stop-when-changes",
+    "debugger.add-condition",
+    "debugger.turn-off",
+    "debugger.edit-condition",
+    "debugger.turn-on",
+    "debugger.stop-when-set",
+    "debugger.edit-watch",
+    "debugger.remove-watch",
+];
+
+/// The rows no scene can run, each with the test that runs it: one needs a second window, a file
+/// on disk or a session under way. A row that is off in every scene and not named here fails.
+const LIVE: [(&str, &str); 11] = [
+    ("window.cycle", "windows::hub::tests::apart"),
+    ("design.hand", "design::pane::tests"),
+    ("findings.accept-all", "findings::pane::tests"),
+    ("finding.fix-now", "findings::pane::tests"),
+    ("finding.allow-test", "findings::pane::tests"),
+    (
+        "finding.open-agent",
+        "a_step_and_a_finding_open_their_agent",
+    ),
+    ("trace.open-thread", "a_step_and_a_finding_open_their_agent"),
+    ("lines.put-back", "lines_are_put_back_only_after_a_question"),
+    ("lines.references", "shell::view::tests::tools"),
+    ("lines.which-turn", "the_rows_that_name_a_turn_open_it"),
+    ("plugins.open-source", "shell::view::tests::outside"),
+];
+
+/// Fails with every row that was refused, one a line, and every one named above that was not.
+pub fn all_carried(root: &Root, pressed: &[Pressed]) -> Result<(), Fault> {
+    let known = |row: &&Pressed| {
+        root.debugger
+            .iter()
+            .any(|l| l.contains(&row.command.as_str()))
+    };
+    let (listed, rest): (Vec<&Pressed>, Vec<&Pressed>) = pressed.iter().partition(known);
+    let carried: Vec<&Pressed> = listed.into_iter().filter(|r| r.refused.is_none()).collect();
+    let shut = |r: &&Pressed| r.off.is_some() && !LIVE.iter().any(|(id, _)| *id == r.command);
+    let refused = rest.into_iter().filter(|r| r.refused.is_some() || shut(r));
+    let refused: Vec<&Pressed> = refused.collect();
+    if pressed.is_empty() {
+        return Err("no row was pressed".into());
+    }
+    if refused.is_empty() && carried.is_empty() {
+        return Ok(());
+    }
+    let (one, two) = (refused.len(), carried.len());
+    let said = format!("{one} rows do nothing when pressed, {two} listed as #3208's are carried");
+    let bad = refused.into_iter().chain(carried);
+    Err(format!("{said}\n{}", table(bad)).into())
+}

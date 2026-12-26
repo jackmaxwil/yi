@@ -6,7 +6,7 @@ use crate::grid::windows::Windows;
 use crate::ids::PaneId;
 use crate::kind::Kind;
 use crate::model::Model;
-use crate::pane::PaneKind::{Changes, Chat};
+use crate::pane::PaneKind::{Changes, Chat, Containers, Files, Hosts};
 
 use super::GridMsg;
 use super::stacks::{show, window};
@@ -133,5 +133,29 @@ fn the_grid_file_keeps_what_a_pane_is_about() -> Check {
     assert_eq!(read.thing(first), model.grid.thing(first));
     let broken = text.replace("yi://agent/", "nowhere/");
     assert!(serde_json::from_str::<Windows>(&broken).is_err());
+    Ok(())
+}
+
+/// Incident: VMs and Assets left the app, and a grid file that named either would have been
+/// refused whole, with every other pane the person had arranged.
+#[test]
+fn a_grid_file_with_a_pane_this_build_lacks_keeps_the_others() -> Check {
+    let mut model = window("a");
+    open(&mut model, Files);
+    open(&mut model, Containers);
+    let kept = model.grid.clone();
+    open(&mut model, Hosts);
+    let text = serde_json::to_string(&model.grid)?;
+    let gone = text.replace("\"hosts\"", "\"vms\"");
+    assert_ne!(gone, text);
+    let read: Windows = serde_json::from_str(&gone)?;
+    read.check()?;
+    let kinds = |grid: &Windows| grid.panes.iter().map(|pane| pane.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(&read), kinds(&kept));
+    let slots = |grid: &Windows| {
+        let docked = grid.windows.iter().map(|w| w.layout.docked().count());
+        docked.collect::<Vec<_>>()
+    };
+    assert_eq!(slots(&read), slots(&kept));
     Ok(())
 }

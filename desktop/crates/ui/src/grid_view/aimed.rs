@@ -7,7 +7,7 @@ use yd_core::command::by_kind::{
     TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
-use yd_core::command::tools;
+use yd_core::command::tools::{self, lsp};
 use yd_core::grid::layout::Edge;
 use yd_core::grid::step::{GridMsg, takes};
 use yd_core::ids::{CommandId, PaneId, TabId};
@@ -19,6 +19,7 @@ use crate::chrome::tabs;
 use crate::grid_view::beside;
 use crate::grid_view::drag::GLIDE;
 use crate::grid_view::view::{Act, act, hears_tabs, kind_of, tabs_of};
+use crate::menu::command_box;
 use crate::pane::PaneCx;
 use crate::win::{Hub, Win, dispatch};
 
@@ -43,10 +44,27 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
     closing.map(|tab| tab.id).collect()
 }
 
+/// What a language server or the debugger does, both of them programs on a Mac: a client whose
+/// host fills its panels reads those two and can ask nothing of them.
+const FROM_THE_MAC: [CommandId; 6] = [
+    by_kind::REFERENCES,
+    by_kind::PROBLEM_FIX,
+    by_kind::BREAK_HERE,
+    by_kind::VARIABLE_WATCH,
+    lsp::RESTART,
+    lsp::FIXES,
+];
+
 /// Whether the menu offers `command` for what `address` names. A row that is not a bar's,
 /// or a thing that is no pane, is always offered.
 pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
-    if hub.model.wire.far.is_some() && tools::acts_on_machine(command) {
+    // Containers and services are the host's: a client whose host fills its panes has none.
+    let wire = &hub.model.wire;
+    let away = wire.far.is_some() || wire.served.is_some();
+    if wire.served.is_some() && FROM_THE_MAC.contains(&command) {
+        return false;
+    }
+    if !command_box::has(hub, command) || (away && tools::acts_on_machine(command)) {
         return false;
     }
     let grid = &hub.model.grid;

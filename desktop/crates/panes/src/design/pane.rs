@@ -192,6 +192,14 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     }
 }
 
+/// Why there is nothing to hand to the agent.
+pub fn why(hub: &Hub) -> Option<&'static str> {
+    let changes = changes::list(hub.model.tables.get(FEED));
+    changes
+        .is_empty()
+        .then_some("No design change to hand over")
+}
+
 /// Sends the shown thread one prompt: the changes as words, each changed element and the
 /// lines that draw it attached. None when there is nothing to hand over or no thread.
 fn hand(win: &mut Win) -> Option<()> {

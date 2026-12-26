@@ -874,7 +874,7 @@ fn shut_here(grid: &mut Windows, pane: PaneId) -> Result<bool, GridError> {
 
 /// Closes `pane` for good: out of its window, out of the window it left, and forgotten. A
 /// pane open in other sessions too only closes in this one.
-fn shut(grid: &mut Windows, pane: PaneId) -> Result<Vec<WindowOp>, GridError> {
+pub(crate) fn shut(grid: &mut Windows, pane: PaneId) -> Result<Vec<WindowOp>, GridError> {
     if shut_here(grid, pane)? {
         return Ok(Vec::new());
     }

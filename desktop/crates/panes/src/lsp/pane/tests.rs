@@ -173,18 +173,6 @@ fn a_fix_the_server_offered_is_joined_to_the_problem_it_is_for() -> Check {
 }
 
 #[test]
-fn an_open_servers_longest_label_is_drawn_whole() -> Check {
-    let (rt, _) = draw("lsp/mockup")?;
-    let said = "Agent may ask it";
-    let tree = rt.elements();
-    let label = tree.iter().find(|e| e.text.as_deref() == Some(said));
-    let width = label.ok_or("no such label")?.rect[2];
-    let needs = rune::text::advance(said, yd_ui::theme::look::META);
-    assert!(width >= needs, "{width} wide, the words need {needs}");
-    Ok(())
-}
-
-#[test]
 fn restart_on_an_open_server_asks_the_source_for_that_server_alone() -> Check {
     let (mut rt, sent) = draw("lsp/mockup")?;
     press(

@@ -169,14 +169,17 @@ fn return_runs_the_top_row_and_closes_the_box() -> Check {
 }
 
 #[test]
-fn a_command_that_is_not_built_says_so_and_runs_nothing() -> Check {
+fn a_command_nothing_carries_says_so_and_runs_nothing() -> Check {
     let (mut window, asked) = window()?;
     type_in(&mut window, "notifications")?;
     window.update(|_, tx| tx.focus(FIELD, false));
     rest(&mut window);
     press(&mut window, Key::Enter, Mods::default());
     let said = boxed(&window)?.and_then(|b| b.said);
-    assert_eq!(said.as_deref(), Some("Show Notifications is not built yet"));
+    assert_eq!(
+        said.as_deref(),
+        Some("Show Notifications cannot run on this now")
+    );
     assert!(shown(&window, &format!("{KEY}.said")));
     assert!(
         asked.borrow().is_empty(),

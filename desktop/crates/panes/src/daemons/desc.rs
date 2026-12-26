@@ -22,9 +22,6 @@ const fn button(id: CommandId, title: &'static str) -> Command {
     }
 }
 
-/// Signing a service in to what it talks to. Nothing carries it out: a press says so.
-pub const SIGN_IN: CommandId = CommandId("service.sign-in");
-
 /// The buttons of an opened service, by the words its row's `actions` cell names them with.
 /// The window carries each out (`feed::carry`); the table's own rows are elsewhere.
 const COMMANDS: &[Command] = &[
@@ -32,7 +29,6 @@ const COMMANDS: &[Command] = &[
     button(STOP, "Stop"),
     button(RESTART, "Restart"),
     button(LOGS, "Logs"),
-    button(SIGN_IN, "Sign in"),
 ];
 
 const fn col(field: &'static str, title: &'static str, width: Width, text: Text) -> Col {
@@ -121,10 +117,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_service_leads_with_the_fix_not_a_restart() -> Result<(), Box<dyn Error>> {
+    fn a_failed_service_offers_a_restart_and_its_log() -> Result<(), Box<dyn Error>> {
         let failed = open("mcp-figma")?;
-        assert_eq!(failed.commands, [SIGN_IN, RESTART, LOGS, ATTACH]);
-        assert_eq!(failed.titles[0].1, "Sign in");
+        assert_eq!(failed.commands, [RESTART, LOGS, ATTACH]);
         assert_eq!(failed.note.as_deref(), Some("down for 56 minutes"));
         Ok(())
     }

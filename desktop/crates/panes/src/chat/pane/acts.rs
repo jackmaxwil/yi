@@ -159,6 +159,13 @@ fn chat(hub: &Hub, window: WindowId, thread: &ThreadId) -> PaneId {
     panes.find(own).unwrap_or(SCENE_PANE)
 }
 
+/// The last message of `thread` the server has stored: where the whole session forks.
+pub(crate) fn last(thread: &Thread) -> Option<Address> {
+    let mut messages = thread.transcript.messages.iter().rev();
+    let entry = messages.find_map(|message| message.entry.as_ref())?;
+    message_address(&thread.id, entry).ok()
+}
+
 /// Carries out a message's own menu rows on the message `target` names; false for any other
 /// command.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {

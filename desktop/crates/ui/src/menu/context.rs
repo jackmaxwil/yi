@@ -14,8 +14,8 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, ASK, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
-    SELECTION, TOP, items, turn_of,
+    self, AGENT_STOP, ASKS, ATTACH, COPY_SELECTION, ENDS, FOOTER, Hint, Icon as Named, Item, PASTE,
+    SELECTION, TOP, items, question, turn_of,
 };
 use yd_core::command::table::keycap;
 use yd_core::command::table::{Run, Target};
@@ -40,7 +40,7 @@ use crate::shown;
 use crate::term::view as term;
 use crate::theme::look::{BODY, CODE, LABEL, META, colour};
 use crate::theme::scale::{
-    HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU,
+    HIT, HOVER, LINE_MENU, MENU, RADIUS_CHIP, RADIUS_MENU, RING_MENU, SEMIBOLD, SHADOW_MENU, touch,
 };
 use crate::win::{Hub, Win, dispatch};
 
@@ -60,16 +60,25 @@ const REACH: f32 = 252.0;
 const CHROME: f32 = 138.0;
 const EDGE: f32 = 4.0;
 const ITEM: f32 = 22.0;
+/// What a line under a row's name adds to the row.
+const WHY: f32 = 12.0;
 /// The menu paints over every pane and the grid's own menus.
 const OVER_ALL: i16 = 8;
+
+/// How tall a row is: a finger's height where a finger presses it.
+fn item_high(tokens: &Tokens) -> f32 {
+    HIT.of(tokens).max(ITEM)
+}
 
 /// One window's open menu: where it was opened and what it is about.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Open {
     pub at: [f32; 2],
     pub thing: Thing,
-    /// What the last pick came to when nothing carried it out.
+    /// What the last pick came to when nothing carried it out, or what it asks first.
     pub said: Option<String>,
+    /// The row that asked first: picked again, it is done.
+    pub sure: Option<CommandId>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +93,7 @@ pub fn open_in(hub: &mut Hub, window: WindowId, at: [f32; 2], thing: Thing) {
                 at,
                 thing,
                 said: None,
+                sure: None,
             },
         );
     }
@@ -195,7 +205,7 @@ fn pinned(hub: &Hub, thing: &Thing) -> bool {
 /// The words at an item's right: its key, its own words, or the turn that wrote the thing.
 fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
     // A finger's theme has no keys to press: a phone shows no chord, only a submenu's `›`.
-    let touch = crate::theme::scale::touch(&hub.model.tokens);
+    let touch = touch(&hub.model.tokens);
     match item.hint {
         Hint::None => None,
         Hint::Said(words) if touch && words != "›" => None,
@@ -222,15 +232,17 @@ fn hint(win: &Win, hub: &Hub, item: &Item, thing: &Thing) -> Option<String> {
 
 /// Closes the menu, then does what was picked to the thing. A pick nothing carries out opens
 /// the menu again saying so, as a button does.
-fn pick(win: &mut Win, tx: &mut Tx, command: CommandId, words: Option<&str>) {
+fn pick(win: &mut Win, tx: &mut Tx, command: CommandId) {
     let open = win.hub.try_borrow().ok().and_then(|hub| {
         let menus = hub.panes.get::<Menus>(None)?;
         menus.0.get(&win.window).cloned()
     });
     close(win);
-    let Some(Open { at, thing, .. }) = open else {
+    let Some(open) = open else {
         return;
     };
+    let Open { thing, sure, .. } = &open;
+    let thing = thing.clone();
     if let Some(pane) = shell(&thing).filter(|_| [COPY_SELECTION, PASTE].contains(&command)) {
         let copied = win
             .hub
@@ -244,29 +256,40 @@ fn pick(win: &mut Win, tx: &mut Tx, command: CommandId, words: Option<&str>) {
         }
         return;
     }
-    if command == ATTACH {
-        let thing = match win.hub.try_borrow() {
-            Ok(hub) => crate::overlay::pick::filled(&hub, thing),
-            Err(_) => thing,
+    if command == AGENT_STOP && *sure != Some(command) {
+        let said = "What it has not finished is lost. Press again to stop it.".to_owned();
+        return again(win, open, said, Some(command));
+    }
+    // A question carries its thing: it is attached first, and stays when it already was.
+    let known = win.hub.try_borrow().is_ok_and(|hub| attached(&hub, &thing));
+    if command == ATTACH || (question(command).is_some() && !known) {
+        let filled = match win.hub.try_borrow() {
+            Ok(hub) => crate::overlay::pick::filled(&hub, thing.clone()),
+            Err(_) => thing.clone(),
         };
-        dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
+        dispatch(win, Msg::Attach(AttachMsg::Toggle(filled)));
+    }
+    if command == ATTACH {
         return;
     }
-    let mut run = Run::new(command).on(Target::Thing(thing.address.clone()));
-    run.text = words.map(str::to_owned);
+    let run = Run::new(command).on(Target::Thing(thing.address));
     let title = match command_box::run(win, tx, run) {
         Ran::Done => return,
-        Ran::NotBuilt(title) => Some(title),
+        Ran::Refused(title) => Some(title),
         Ran::Unknown => None,
     };
-    let window = win.window;
-    let Ok(mut hub) = win.hub.try_borrow_mut() else {
-        return;
-    };
     let title = title.or_else(|| items_titled(command)).unwrap_or(command.0);
-    let said = Some(format!("{title} is not available yet"));
-    if let Some(menus) = hub.panes.get_mut::<Menus>(None) {
-        menus.0.insert(window, Open { at, thing, said });
+    again(win, open, command_box::refused(title), None);
+}
+
+/// Opens the menu again as it was, with `said` under its rows.
+fn again(win: &mut Win, open: Open, said: String, sure: Option<CommandId>) {
+    let window = win.window;
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(menus) = hub.panes.get_mut::<Menus>(None)
+    {
+        let said = Some(said);
+        menus.0.insert(window, Open { said, sure, ..open });
     }
 }
 
@@ -287,11 +310,16 @@ fn edits(hub: &Hub, open: &Open) -> Vec<&'static Item> {
     SELECTION.iter().filter(offered).collect()
 }
 
-/// The kind's own rows the menu offers for the thing it is open on.
-fn middle(hub: &Hub, open: &Open) -> Vec<&'static Item> {
+/// The rows the menu offers for the thing it is open on, a rule between the groups.
+fn groups(hub: &Hub, open: &Open) -> Vec<Vec<&'static Item>> {
     let address = &open.thing.address;
+    let kind = open.thing.kind();
     let offered = |item: &&Item| aimed::offered(hub, item.command, address);
-    items(open.thing.kind()).iter().filter(offered).collect()
+    let own = items(kind).iter().filter(offered).collect();
+    let ends = ENDS.iter().map(|group| group.iter().collect());
+    let first = [edits(hub, open), TOP.iter().collect(), own];
+    let groups = first.into_iter().chain(ends);
+    groups.filter(|group: &Vec<_>| !group.is_empty()).collect()
 }
 
 /// The words of the item that runs `command`, on any kind's menu.
@@ -361,33 +389,56 @@ impl Drawn<'_> {
         } else if item.command == PIN && pinned(self.hub, thing) {
             "Unpin"
         } else {
-            item.label
+            let short = by_kind::short(item.command).filter(|_| touch(tokens));
+            short.unwrap_or(item.label)
         };
         let hint = hint(self.win, self.hub, item, thing)
             .map(|words| text(words).font(META).color(colour(tokens.faint)));
         let item = *item;
-        row()
+        // A finger reads and hits larger rows than a pointer does.
+        let (drawn, words) = match touch(tokens) {
+            true => (14.0, BODY),
+            false => (11.0, LABEL),
+        };
+        let why = self.why(&item);
+        let tall = item_high(tokens) + if why.is_some() { WHY } else { 0.0 };
+        let heard = why.map(|why| format!("{label}: {why}"));
+        let ink = if why.is_some() {
+            tokens.faint
+        } else {
+            tokens.fg
+        };
+        let name = text(label).font(words).color(colour(ink));
+        let said = why.map(|why| text(why).font(META).color(colour(tokens.dim)));
+        let lines = [name].into_iter().chain(said);
+        let lines = lines.map(|line| line.truncate().min_w(0.0).max_w_full());
+        let face = row()
             .key(format!("{KEY}.row.{}", item.command.0))
+            .role("button")
+            .label(heard.unwrap_or_else(|| label.to_owned()))
             .w_full()
-            .h(ITEM)
+            .h(tall)
             .px(8.0)
             .gap(8.0)
             .center_y()
             .radius(RADIUS_CHIP.of(tokens))
-            .hover(colour(HOVER.of(tokens)))
+            .child(glyph(icon(item.icon), drawn, tokens.dim))
+            .child(col().min_w(0.0).shrink().children(lines))
+            .child(spacer())
+            .children(hint);
+        if why.is_some() {
+            return face.disabled(true);
+        }
+        face.hover(colour(HOVER.of(tokens)))
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
-            .child(glyph(icon(item.icon), 11.0, tokens.dim))
-            .child(
-                text(label)
-                    .font(LABEL)
-                    .color(colour(tokens.fg))
-                    .truncate()
-                    .min_w(0.0),
-            )
-            .child(spacer())
-            .children(hint)
-            .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, item.command, None))
+            .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, item.command))
+    }
+
+    /// Why the row cannot run on this now, said under its name in place of a press.
+    fn why(&self, item: &Item) -> Option<&'static str> {
+        let on = Target::Thing(self.open.thing.address.clone());
+        command_box::why(self.hub, self.win.window, item.command, &on)
     }
 
     fn rule(&self) -> El {
@@ -422,13 +473,17 @@ impl Drawn<'_> {
 
     fn asks(&self) -> El {
         let tokens = &self.hub.model.tokens;
-        let ask = |words: &&'static str| {
-            let words: &'static str = words;
-            chip(tokens, Chip::Pill, words, None, false)
-                .key(format!("{KEY}.ask.{words}"))
-                .on_press(move |win: &mut Win, tx: &mut Tx| {
-                    pick(win, tx, ASK, Some(words));
-                })
+        let ask = |command: &CommandId| {
+            let command = *command;
+            let words = question(command).unwrap_or_default();
+            let face = chip(tokens, Chip::Pill, words, None, false);
+            let face = face.key(format!("{KEY}.ask.{}", command.0));
+            let face = face.role("button").label(words);
+            let face = match touch(tokens) {
+                true => face.h(HIT.of(tokens)).px(12.0),
+                false => face,
+            };
+            face.on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, command))
         };
         let asks = row()
             .w_full()
@@ -440,15 +495,14 @@ impl Drawn<'_> {
         asks.children(ASKS.iter().map(ask))
     }
 
-    fn card(&self, at: [f32; 2], room: f32) -> El {
+    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: [f32; 2]) -> El {
         let tokens = &self.hub.model.tokens;
-        let middle = middle(self.hub, self.open);
         let mut card = popover_shadow(
             col()
                 .key(KEY)
                 .absolute(at[0], at[1])
-                .w(WIDTH)
-                .max_h(room)
+                .w(WIDTH.min(room[0]))
+                .max_h(room[1])
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -461,18 +515,8 @@ impl Drawn<'_> {
         .on_background_press(|_: &mut Win, _: &mut Tx| {})
         .child(self.head())
         .child(self.asks());
-        let edits = edits(self.hub, self.open);
-        if !edits.is_empty() {
-            card = card.children(edits.into_iter().map(|item| self.item(item)));
-            card = card.child(self.rule());
-        }
-        card = card.children(TOP.iter().map(|item| self.item(item)));
-        if !middle.is_empty() {
-            card = card.child(self.rule());
-            card = card.children(middle.into_iter().map(|item| self.item(item)));
-        }
-        for group in ENDS {
-            card = card.child(self.rule());
+        for (at, group) in groups.iter().enumerate() {
+            card = card.children((at > 0).then(|| self.rule()));
             card = card.children(group.iter().map(|item| self.item(item)));
         }
         let said = self.open.said.as_ref().map(|said| {
@@ -485,7 +529,7 @@ impl Drawn<'_> {
                 .child(line.wrap())
         });
         // The footer names ⌥ and a system menu, which a phone has neither of.
-        let keys = !crate::theme::scale::touch(tokens);
+        let keys = !touch(tokens);
         let footer = text(FOOTER).font(META).color(colour(tokens.faint)).wrap();
         let footer = keys.then(|| col().w_full().px(8.0).pt(4.0).pb(3.0).child(footer));
         card.children(said).children(footer)
@@ -503,9 +547,12 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     };
     // Incident: the menu kept the record's 380 points clear below it whatever its rows, and
     // a bar's seventeen ran 128 points off the bottom of the window.
-    let groups = ENDS.iter().map(|group| group.len()).sum::<usize>();
-    let rows = TOP.len() + middle(hub, open).len() + groups;
-    let tall = CHROME + ITEM * rows as f32;
+    let groups = groups(hub, open);
+    let rows = groups.iter().map(Vec::len).sum::<usize>();
+    let drawn = Drawn { win, hub, open };
+    let whys = groups.iter().flatten();
+    let whys = whys.filter(|item| drawn.why(item).is_some()).count();
+    let tall = WHY * whys as f32 + CHROME + item_high(&hub.model.tokens) * rows as f32;
     let size = cx.layout_size(SCRIM);
     let room = |axis: usize| size.and_then(|size| size.get(axis).copied());
     let place = |at: f32, axis: usize, reach: f32| {
@@ -513,12 +560,11 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
         at.min(far).max(EDGE)
     };
     let at = [place(open.at[0], 0, REACH), place(open.at[1], 1, tall)];
-    let room = room(1).map_or(f32::MAX, |room| room - 2.0 * EDGE);
+    let room = [0, 1].map(|axis| room(axis).map_or(f32::MAX, |room| room - 2.0 * EDGE));
     let scrim = full_scrim(SCRIM, |win: &mut Win, _: &mut Tx| {
         close(win);
     });
-    let drawn = Drawn { win, hub, open };
-    vec![scrim, drawn.card(at, room)]
+    vec![scrim, drawn.card(&groups, at, room)]
 }
 
 /// A ground over the whole window that runs `shut` on a press, primary or secondary.

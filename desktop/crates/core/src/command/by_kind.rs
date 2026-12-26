@@ -82,25 +82,23 @@ macro_rules! ids {
 }
 
 ids! {
-    ATTACH "thing.attach", ASK "thing.ask", HAND_OFF "thing.hand-off",
-    FINDING "thing.finding", NEW_FINDING "finding.new", WATCH "thing.watch", OPEN_PANE "thing.open-pane",
+    ATTACH "thing.attach", ASK "thing.ask", EXPLAIN "thing.explain",
+    WHY_HERE "thing.why-here", IS_SAFE "thing.is-it-safe", FINDING "thing.finding", NEW_FINDING "finding.new",
     COPY_ADDRESS "thing.copy-address", COPY_SELECTION "selection.copy", PASTE "selection.paste",
     REFERENCES "lines.references", WHICH_TURN "lines.which-turn", PUT_BACK "lines.put-back",
     BREAK_HERE "lines.break", REVEAL "file.reveal", FILE_CHANGES "file.changes",
-    FILE_THREADS "file.threads", THREAD_FORK "thread.fork-end", THREAD_PAUSE "thread.pause",
-    THREAD_TRACE "thread.trace", AGENT_PAUSE "agent.pause", AGENT_TRACE "agent.trace",
-    AGENT_BUDGET "agent.budget", LOG_AROUND "log-line.around", LOG_TURN "log-line.turn",
-    LOG_SOURCE "log-line.source", FINDING_ASSIGN "finding.assign",
-    FINDING_SIMILAR "finding.similar", FINDING_DISMISS "finding.dismiss",
+    THREAD_FORK "thread.fork-end", THREAD_STOP "thread.stop",
+    THREAD_TRACE "thread.trace", AGENT_STOP "agent.stop", AGENT_TRACE "agent.trace",
+    LOG_AROUND "log-line.around", LOG_SOURCE "log-line.source", FINDING_ASSIGN "finding.assign",
+    FINDING_DISMISS "finding.dismiss",
     FINDING_ACCEPT "finding.accept", FINDING_PROOF "finding.ask-proof",
     FINDING_ALLOW_TEST "finding.allow-test", FINDING_MERGE "finding.merge",
     FINDING_NOT_A_PROBLEM "finding.not-a-problem",
     PROBLEM_OPEN "problem.open", PROBLEM_FIX "problem.fix", SERVER_LOGS "lsp.logs",
-    SPAN_LOGS "span.logs", SPAN_RERUN "span.rerun", SPAN_SLOW "span.slow",
+    SPAN_LOGS "span.logs", SPAN_SLOW "span.slow",
     CONTAINER_LOGS "container.logs", CONTAINER_SHELL "container.shell",
-    CONTAINER_RESTART "container.restart", VM_SCREEN "vm.screen", VM_SNAPSHOT "vm.snapshot",
-    VM_RESTART "vm.restart", SERVICE_LOGS "service.logs", SERVICE_RESTART "service.restart",
-    SERVICE_STOP "service.stop", APPROVAL_EXPLAIN "approval.explain",
+    CONTAINER_RESTART "container.restart", SERVICE_LOGS "service.logs", SERVICE_RESTART "service.restart",
+    SERVICE_STOP "service.stop",
     ANSWER_TRACE "answer.trace", ANSWER_REWIND "answer.rewind", ANSWER_COPY "answer.copy",
     MESSAGE_FORK "message.fork", MESSAGE_EDIT "message.edit", MESSAGE_COPY "message.copy", TAB_SPLIT_RIGHT "tab.split-right",
     TAB_SPLIT_DOWN "tab.split-down", TAB_PULL_OUT "tab.pull-out", FRAME_OPEN "stack-frame.open",
@@ -177,19 +175,13 @@ pub fn word(
     Some((pane, kind, word))
 }
 
-/// The quick questions under the header, each asked of the thing with [`ASK`].
-pub const ASKS: &[&str] = &["Explain", "Why is this here?", "Is it safe?"];
+/// The quick questions under the header: rows of [`question`] every kind has.
+pub const ASKS: &[CommandId] = &[EXPLAIN, WHY_HERE, IS_SAFE];
 
-/// What every menu opens with: attach, ask, hand off.
+/// What every menu opens with: attach, ask.
 pub const TOP: &[Item] = &[
     item(ATTACH, "Attach to chat", Icon::Plus, Hint::Said("⏎")),
     item(ASK, "Ask Yi about this…", Icon::Chat, Hint::Said("⌘K")),
-    item(
-        HAND_OFF,
-        "Hand it to another agent",
-        Icon::Branch,
-        Hint::Said("›"),
-    ),
 ];
 
 /// The groups after the kind's own items, each under a separator.
@@ -200,29 +192,70 @@ pub const SELECTION: &[Item] = &[
 ];
 
 pub const ENDS: &[&[Item]] = &[
-    &[
-        plain(FINDING, "Make it a finding", Icon::Shield),
-        plain(WATCH, "Watch for this", Icon::Eye),
-    ],
-    &[
-        item(
-            OPEN_PANE,
-            "Open in a new pane",
-            Icon::Panel,
-            Hint::Said("›"),
-        ),
-        item(COPY_ADDRESS, "Copy its address", Icon::File, Hint::Key),
-    ],
+    &[plain(FINDING, "Make it a finding", Icon::Shield)],
+    &[item(
+        COPY_ADDRESS,
+        "Copy its address",
+        Icon::File,
+        Hint::Key,
+    )],
 ];
 
 /// The line under the items.
 pub const FOOTER: &str = "Same menu on anything. Hold ⌥ for the system menu.";
 
-const ALLOW_ITEMS: &[Item] = &[
-    plain(wire::ALLOW, "Allow once", Icon::Check),
-    plain(wire::ALWAYS, "Always allow this", Icon::Check),
-    plain(APPROVAL_EXPLAIN, "What will it do?", Icon::Search),
-];
+/// The words a row that is a question to Yi begins in the chat; [`ASK`] begins the person's own.
+pub fn question(command: CommandId) -> Option<&'static str> {
+    match command {
+        ASK => Some(""),
+        EXPLAIN => Some("Explain"),
+        WHY_HERE => Some("Why is this here?"),
+        IS_SAFE => Some("Is it safe?"),
+        SPAN_SLOW => Some("Why was it slow?"),
+        FRAME_EXPLAIN => Some("Explain how we got here"),
+        VARIABLE_SET => Some("Where is it set?"),
+        _ => None,
+    }
+}
+
+/// What a row says under a finger, in a menu whose head already names the thing: a word or two.
+/// Rows not here are as short as that already.
+pub fn short(command: CommandId) -> Option<&'static str> {
+    Some(match command {
+        ATTACH => "Attach",
+        ASK => "Ask Yi",
+        FINDING => "Make a finding",
+        COPY_ADDRESS => "Copy address",
+        WHICH_TURN => "Its turn",
+        PUT_BACK => "Put back",
+        BREAK_HERE => "Break here",
+        THREAD_FORK | MESSAGE_FORK => "Fork",
+        THREAD_STOP | AGENT_STOP => "Stop",
+        THREAD_TRACE | AGENT_TRACE | ANSWER_TRACE => "Trace",
+        wire::PIN => "Pin",
+        LOG_AROUND => "Logs around it",
+        FINDING_ACCEPT => "Accept",
+        FINDING_ASSIGN => "Give to an agent",
+        FINDING_MERGE => "Merge",
+        FINDING_DISMISS => "Never raise again",
+        SPAN_LOGS => "Logs",
+        SCREEN_SHOT => "Screenshot",
+        SCREEN_MARK => "Mark up",
+        ANSWER_REWIND => "Go back",
+        ANSWER_COPY | MESSAGE_COPY => "Copy",
+        MESSAGE_EDIT => "Edit",
+        FRAME_OPEN => "Open line",
+        FRAME_EXPLAIN => "Explain",
+        ELEMENT_SOURCE => "Show code",
+        SETTING_COPY => "Copy key",
+        SETTING_RESET => "Reset",
+        lsp::RESTART => "Restart",
+        SERVER_LOGS => "Log",
+        plugin::OPEN_SOURCE => "Open source",
+        plugin::RELOAD => "Reload",
+        _ => return None,
+    })
+}
 
 /// The kind's own items, the middle group. A kind the record gives none has none.
 pub fn items(kind: Kind) -> &'static [Item] {
@@ -247,20 +280,11 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
-        Kind::File => {
-            const {
-                &[
-                    plain(REVEAL, "Show in the file tree", Icon::Folder),
-                    plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff),
-                    plain(FILE_THREADS, "Every thread that touched it", Icon::Branch),
-                ]
-            }
-        }
         Kind::Thread => {
             const {
                 &[
                     plain(THREAD_FORK, "Fork from here", Icon::Branch),
-                    plain(THREAD_PAUSE, "Pause it", Icon::Stop),
+                    plain(THREAD_STOP, "Stop it", Icon::Stop),
                     plain(THREAD_TRACE, "Show its trace", Icon::Sliders),
                     item(wire::PIN, "Pin to the top", Icon::Pin, Hint::Key),
                 ]
@@ -269,9 +293,8 @@ pub fn items(kind: Kind) -> &'static [Item] {
         Kind::Agent => {
             const {
                 &[
-                    plain(AGENT_PAUSE, "Pause it", Icon::Stop),
+                    plain(AGENT_STOP, "Stop it", Icon::Stop),
                     plain(AGENT_TRACE, "Show its trace", Icon::Sliders),
-                    plain(AGENT_BUDGET, "Give it more budget", Icon::Plus),
                 ]
             }
         }
@@ -279,7 +302,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
             const {
                 &[
                     plain(LOG_AROUND, "Show logs around this moment", Icon::File),
-                    plain(LOG_TURN, "Jump to the turn at this time", Icon::Branch),
                     plain(LOG_SOURCE, "Only this source", Icon::Search),
                 ]
             }
@@ -292,7 +314,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
                     plain(FINDING_PROOF, "Ask for proof", Icon::Shield),
                     plain(FINDING_ALLOW_TEST, "Allow its test", Icon::Check),
                     plain(FINDING_MERGE, "Merge into the same place", Icon::Diff),
-                    plain(FINDING_SIMILAR, "Show ones like it", Icon::Search),
                     plain(FINDING_NOT_A_PROBLEM, "Not a problem", Icon::X),
                     plain(
                         FINDING_DISMISS,
@@ -306,7 +327,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
             const {
                 &[
                     plain(SPAN_LOGS, "Logs for this step", Icon::File),
-                    plain(SPAN_RERUN, "Run this step again", Icon::Reload),
                     plain(SPAN_SLOW, "Why was it slow?", Icon::Sliders),
                 ]
             }
@@ -320,15 +340,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
                     plain(container::STOP, "Stop", Icon::Stop),
                     plain(container::START, "Start", Icon::Check),
                     plain(container::REMOVE, "Remove", Icon::X),
-                ]
-            }
-        }
-        Kind::Vm => {
-            const {
-                &[
-                    plain(VM_SCREEN, "Open its screen", Icon::Monitor),
-                    plain(VM_SNAPSHOT, "Snapshot", Icon::Plus),
-                    plain(VM_RESTART, "Restart", Icon::Reload),
                 ]
             }
         }
@@ -349,7 +360,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
-        Kind::Command | Kind::Approval => ALLOW_ITEMS,
         Kind::Answer => {
             const {
                 &[
@@ -391,7 +401,6 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 &[
                     plain(ELEMENT_DESIGN, "Design this", Icon::Sliders),
                     plain(ELEMENT_SOURCE, "Show the code that draws it", Icon::File),
-                    plain(SCREEN_SHOT, "Screenshot it", Icon::Monitor),
                 ]
             }
         }
@@ -429,12 +438,15 @@ pub fn items(kind: Kind) -> &'static [Item] {
             }
         }
         Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
-        Kind::Comment
+        // A file's rows are the file screen's; a command and an approval are answered on their card.
+        Kind::File
+        | Kind::Command
+        | Kind::Approval
+        | Kind::Comment
         | Kind::Step
         | Kind::Turn
         | Kind::Card
         | Kind::Page
-        | Kind::Asset
         | Kind::Reference
         | Kind::Breakpoint
         | Kind::Notification
@@ -480,16 +492,16 @@ pub const fn aimed(id: CommandId, title: &'static str, kinds: &'static [Kind]) -
 
 /// The rows of every id the menu adds; the wire's allow, always and fork are the wire's own.
 pub const COMMANDS: &[Command] = &[
-    aimed(ATTACH, "Attach to Chat", &[]),
-    aimed(ASK, "Ask Yi About This", &[]),
-    aimed(HAND_OFF, "Hand It to Another Agent", &[]),
-    aimed(FINDING, "Make It a Finding", &[]),
-    aimed(NEW_FINDING, "New Finding", &[]),
-    aimed(WATCH, "Watch for This", &[]),
-    aimed(OPEN_PANE, "Open in a New Pane", &[]),
+    aimed(ATTACH, "Attach to Chat", Kind::ALL),
+    aimed(ASK, "Ask Yi About This", Kind::ALL),
+    aimed(EXPLAIN, "Explain This", Kind::ALL),
+    aimed(WHY_HERE, "Why Is This Here", Kind::ALL),
+    aimed(IS_SAFE, "Is It Safe", Kind::ALL),
+    aimed(FINDING, "Make It a Finding", Kind::ALL),
+    aimed(NEW_FINDING, "New Finding", Kind::ALL),
     Command {
         key: Some("cmd+shift+c"),
-        ..aimed(COPY_ADDRESS, "Copy Its Address", &[])
+        ..aimed(COPY_ADDRESS, "Copy Its Address", Kind::ALL)
     },
     aimed(REFERENCES, "Find References", &[Kind::Lines]),
     aimed(WHICH_TURN, "Which Turn Wrote This", &[Kind::Lines]),
@@ -497,18 +509,14 @@ pub const COMMANDS: &[Command] = &[
     aimed(BREAK_HERE, "Stop Here in the Debugger", &[Kind::Lines]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
     aimed(FILE_CHANGES, "What This Thread Changed", &[Kind::File]),
-    aimed(FILE_THREADS, "Every Thread That Touched It", &[Kind::File]),
     aimed(THREAD_FORK, "Fork Thread", &[Kind::Thread]),
-    aimed(THREAD_PAUSE, "Pause Thread", &[Kind::Thread]),
+    aimed(THREAD_STOP, "Stop Thread", &[Kind::Thread]),
     aimed(THREAD_TRACE, "Show Thread Trace", &[Kind::Thread]),
-    aimed(AGENT_PAUSE, "Pause Agent", &[Kind::Agent]),
+    aimed(AGENT_STOP, "Stop Agent", &[Kind::Agent]),
     aimed(AGENT_TRACE, "Show Agent Trace", &[Kind::Agent]),
-    aimed(AGENT_BUDGET, "Give Agent More Budget", &[Kind::Agent]),
     aimed(LOG_AROUND, "Show Logs Around This Moment", &[Kind::LogLine]),
-    aimed(LOG_TURN, "Jump to the Turn at This Time", &[Kind::LogLine]),
     aimed(LOG_SOURCE, "Only This Source", &[Kind::LogLine]),
     aimed(FINDING_ASSIGN, "Give Finding to an Agent", &[Kind::Finding]),
-    aimed(FINDING_SIMILAR, "Show Similar Findings", &[Kind::Finding]),
     aimed(FINDING_DISMISS, "Dismiss Finding", &[Kind::Finding]),
     aimed(FINDING_ACCEPT, "Accept Finding", &[Kind::Finding]),
     aimed(FINDING_PROOF, "Ask for Proof", &[Kind::Finding]),
@@ -531,7 +539,6 @@ pub const COMMANDS: &[Command] = &[
         &[Kind::LanguageServer],
     ),
     aimed(SPAN_LOGS, "Logs for This Step", &[Kind::Span]),
-    aimed(SPAN_RERUN, "Run This Step Again", &[Kind::Span]),
     aimed(SPAN_SLOW, "Why Was It Slow", &[Kind::Span]),
     aimed(CONTAINER_LOGS, "Container Logs", &[Kind::Container]),
     aimed(CONTAINER_SHELL, "Container Shell", &[Kind::Container]),
@@ -549,17 +556,9 @@ pub const COMMANDS: &[Command] = &[
         "Reload Plugin",
         &[Kind::Plugin, Kind::Number],
     ),
-    aimed(VM_SCREEN, "Open VM Screen", &[Kind::Vm]),
-    aimed(VM_SNAPSHOT, "Snapshot VM", &[Kind::Vm]),
-    aimed(VM_RESTART, "Restart VM", &[Kind::Vm]),
     aimed(SERVICE_LOGS, "Service Logs", &[Kind::Service]),
     aimed(SERVICE_RESTART, "Restart Service", &[Kind::Service]),
     aimed(SERVICE_STOP, "Stop Service", &[Kind::Service]),
-    aimed(
-        APPROVAL_EXPLAIN,
-        "What Will It Do",
-        &[Kind::Approval, Kind::Command],
-    ),
     aimed(ANSWER_TRACE, "Show Answer Trace", &[Kind::Answer]),
     aimed(
         ANSWER_REWIND,
@@ -620,7 +619,7 @@ pub const COMMANDS: &[Command] = &[
         "Show the Code That Draws It",
         &[Kind::Element],
     ),
-    aimed(SCREEN_SHOT, "Screenshot It", &[Kind::Screen, Kind::Element]),
+    aimed(SCREEN_SHOT, "Screenshot It", &[Kind::Screen]),
     aimed(SCREEN_MARK, "Mark It Up", &[Kind::Screen]),
 ];
 
@@ -644,6 +643,23 @@ mod tests {
         assert_eq!(missing, Vec::<&str>::new());
     }
 
+    /// Dies with a finger's menu that is wordy again: its head names the thing, so a row need not.
+    #[test]
+    fn a_finger_reads_a_word_or_two_in_every_row() {
+        let fixed = TOP.iter().chain(ENDS.iter().copied().flatten());
+        let rows = fixed.chain(Kind::ALL.iter().flat_map(|kind| items(*kind)));
+        let said = rows.map(|item| short(item.command).unwrap_or(item.label));
+        let long: Vec<&str> = said.filter(|said| said.chars().count() > 20).collect();
+        assert_eq!(long, Vec::<&str>::new());
+    }
+
+    /// The mockup's rows with nothing behind them: no command and no host's verb does one.
+    const LEFT_OUT: [&str; 3] = [
+        "Hand it to another agent",
+        "Watch for this",
+        "Open in a new pane",
+    ];
+
     /// The mockup's own table of the lines menu (`data/context_menu.json`), item by item.
     #[test]
     fn the_lines_menu_reads_as_the_mockup_draws_it() -> Result<(), Box<dyn Error>> {
@@ -658,6 +674,7 @@ mod tests {
             .iter()
             .filter(|row| row.get("type").and_then(Value::as_str) == Some("item"))
             .filter_map(|row| row.get("text").and_then(Value::as_str))
+            .filter(|said| !LEFT_OUT.contains(said))
             .collect();
         let ends = ENDS.iter().copied().flatten();
         let ours: Vec<&str> = TOP
@@ -672,7 +689,8 @@ mod tests {
             .and_then(Value::as_array)
             .ok_or("no chips")?;
         let chips: Vec<&str> = chips.iter().filter_map(Value::as_str).collect();
-        assert_eq!(chips, ASKS);
+        let asked: Vec<&str> = ASKS.iter().filter_map(|id| question(*id)).collect();
+        assert_eq!(chips, asked);
         let foot = rows
             .last()
             .and_then(|row| row.get("text"))

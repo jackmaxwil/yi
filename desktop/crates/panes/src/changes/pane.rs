@@ -24,8 +24,6 @@ use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::segmented::segmented;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{CODE_LINE, META, NONE, colour, white};
@@ -275,9 +273,6 @@ pub fn meta(pane: &PaneCx<'_>) -> String {
     )
 }
 
-/// A bar narrower than this has no room for its controls and says what it compares with.
-const CONTROLS_FROM: f32 = 420.0;
-
 /// "vs main · a1b9f3e": what the changes are measured against, as the git feed's row says;
 /// a thread's own checkout is named first, since its edits are not in the project's folder.
 fn against(table: Option<&Table>) -> Option<String> {
@@ -297,20 +292,16 @@ fn lane(table: Option<&Table>) -> Option<&str> {
         .filter(|branch| branch.starts_with("yi/"))
 }
 
-fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
+fn view(pane: &PaneCx<'_>, _: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Changes);
-    crate::files::pane::copy::under(pane, &key, diffs(pane, cx))
+    crate::files::pane::copy::under(pane, &key, diffs(pane))
 }
 
-fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
+fn diffs(pane: &PaneCx<'_>) -> El {
     let key = pane.key(PaneKind::Changes);
     let tokens = pane.tokens();
     let empty = State::default();
     let state = pane.state::<State>().unwrap_or(&empty);
-    // Invariant: the read is made on every run, whatever the body turns out to be.
-    let narrow = cx
-        .layout_size(&key)
-        .is_some_and(|size| size[0] < CONTROLS_FROM);
     let table = pane.model().tables.get(FEED);
     let shown = pane.thread().map(|thread| thread.id.clone());
     let ours = state.merge.as_ref().filter(|(of, _)| *of == shown);
@@ -370,23 +361,11 @@ fn diffs(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let held = row().key(format!("{key}.files")).gap(5.0).shrink();
     let held = held.min_w(0.0).scroll_x();
     let bar = bar.child(held.children(chips)).child(spacer());
-    // The mockup's rule: the narrow bar drops its controls for what the diff is against.
-    let bar = if narrow || lane(table).is_some() {
-        let base = against(table).unwrap_or_default();
-        let base = text(base).font(META).color(colour(tokens.faint));
-        bar.child(base.truncate().shrink().min_w(0.0))
-            .children(merge::button_of(tokens, &key, pane.pane, table))
-    } else {
-        let mode = format!("{key}.mode");
-        bar.child(chip(tokens, Chip::Plain, "This turn", None, true))
-            .child(segmented(
-                tokens,
-                &mode,
-                &["Unified", "Split"],
-                0,
-                |_: &mut Win, _| {},
-            ))
-    };
+    let base = against(table).unwrap_or_default();
+    let base = text(base).font(META).color(colour(tokens.faint));
+    let bar = bar
+        .child(base.truncate().shrink().min_w(0.0))
+        .children(merge::button_of(tokens, &key, pane.pane, table));
     col()
         .key(key.clone())
         .w_full()
@@ -505,6 +484,58 @@ fn body(
             stick_bottom: false,
         })
         .child(stack)
+}
+
+/// The uncommitted hunk that holds the line `at` names, as its file and place, or why that line
+/// cannot be put back.
+pub(crate) fn hunk_at(hub: &Hub, at: &Address) -> Result<(String, usize), &'static str> {
+    const NONE: &str = "Nothing here changed";
+    let part = at.part_text().and_then(|part| part.strip_prefix('L'));
+    let first = part.and_then(|part| part.split(['-', ':']).next());
+    let line: u32 = first.and_then(|n| n.parse().ok()).ok_or(NONE)?;
+    let files = files(hub.model.tables.get(FEED));
+    let file = files.iter().find(|file| file.path == at.id()).ok_or(NONE)?;
+    let hunks = file.diff.iter().flat_map(|diff| &diff.hunks);
+    let holds = |hunk: &rune_kit::diff::Hunk| {
+        let mut lines = hunk.lines.iter();
+        lines.any(|l| l.kind != rune_kit::diff::LineKind::Context && l.new.or(l.old) == Some(line))
+    };
+    let hunk = hunks.into_iter().position(holds).ok_or(NONE)?;
+    match file.status.as_str() {
+        "A" => Err("A new file has no earlier version"),
+        _ => Ok((file.path.clone(), hunk)),
+    }
+}
+
+/// Asks in the pane in front whether to put `hunk` of `path` back, as its Revert does.
+pub(crate) fn offer(win: &mut Win, tx: &mut Tx, path: String, hunk: usize) {
+    let pane = crate::acts::front(win);
+    let key = format!("{}-{}.ask.{path}:{hunk}", PaneKind::Changes.slug(), pane.0);
+    change(win, pane, |state| {
+        state.file = Some(path.clone());
+        state.confirm = Some((path, hunk));
+    });
+    tx.scroll_key_to(key, 60.0);
+}
+
+/// Brings the changes of the file at `path` to the top of the pane in front: the chat's own edit
+/// of it, else the file's in the folder. A path neither lists leaves the pane as it is.
+pub(crate) fn of_file(win: &mut Win, tx: &mut Tx, path: &str) {
+    let pane = crate::acts::front(win);
+    let named = win.hub.try_borrow().ok().and_then(|hub| {
+        let thread = yd_ui::shown::thread(&hub, win.window)?;
+        let (ours, folder) = (edits::edits(thread), files(hub.model.tables.get(FEED)));
+        let path = yd_core::address::in_folder(path, yd_ui::shown::works_in(&hub, thread));
+        let on = |file: &Rc<File>| file.path == path;
+        let own = ours.iter().position(on);
+        own.map(|f| lines::row_of(&ours, f, (ours.len(), 0, "")))
+            .or_else(|| folder.iter().any(on).then(|| path.to_owned()))
+    });
+    if let Some(named) = named {
+        let key = format!("{}-{}.row.{named}", PaneKind::Changes.slug(), pane.0);
+        change(win, pane, |state| state.file = Some(named));
+        tx.scroll_key_to(key, 0.0);
+    }
 }
 
 /// Changes this pane's state from a handler.

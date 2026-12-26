@@ -12,7 +12,8 @@ use yd_core::row::{Row, Value};
 
 use super::row::{piece, thing};
 use super::view::{Frame, Look};
-use crate::kit::button::{Button, button};
+use crate::grid_view::aimed;
+use crate::kit::button::{Button, button, off, reasons};
 use crate::menu::command_box::{self, Ran};
 use crate::theme::look::{LABEL, META};
 use crate::win::{Hub, Win};
@@ -24,13 +25,16 @@ const MONO_VALUE: TextStyle = LABEL.mono();
 /// The raw record of a line (record 5.5): mono, 9.5 on 14.
 const RAW: TextStyle = META.lh(14.0).mono();
 
-/// A fact's label, its value, and how wide the detail's label column is.
-type Fact<'a> = (&'a str, &'a Value, f32);
+/// The width of a fact's label (record 5.2.1).
+const LABEL_W: f32 = 56.0;
+
+/// A fact's label and its value.
+type Fact<'a> = (&'a str, &'a Value);
 
 /// One fact: its label, then its value. On a line of its own the value wraps; in the grid it
 /// stays on one line.
 fn fact(frame: &Frame, hub: &Hub, key: &str, pair: Fact<'_>, alone: bool) -> El {
-    let (label, value, wide) = pair;
+    let (label, value) = pair;
     let look = &frame.look;
     let font = match frame.desc.height {
         RowHeight::Row => LABEL,
@@ -42,7 +46,11 @@ fn fact(frame: &Frame, hub: &Hub, key: &str, pair: Fact<'_>, alone: bool) -> El 
         said.grow(1.0).min_w(0.0)
     };
     let key = [key, ".", label].concat();
-    let label = text(label).font(META).color(look.faint).truncate().w(wide);
+    let label = text(label)
+        .font(META)
+        .color(look.faint)
+        .truncate()
+        .w(LABEL_W);
     let value =
         row()
             .grow(1.0)
@@ -59,9 +67,9 @@ fn fact(frame: &Frame, hub: &Hub, key: &str, pair: Fact<'_>, alone: bool) -> El 
 /// The key and value grid: `per_line` equal columns, filled left to right (record 5.2.1).
 /// Where the list is too narrow for them the cells of a line wrap, down to one a line.
 fn grid(frame: &Frame, hub: &Hub, key: &str, detail: &Detail, per_line: NonZeroUsize) -> El {
-    let (facts, wide) = (&detail.facts, detail.label.0);
+    let facts = &detail.facts;
     let cell = |pair: Option<&(String, Value)>| match pair {
-        Some((label, value)) => fact(frame, hub, key, (label, value, wide), false),
+        Some((label, value)) => fact(frame, hub, key, (label, value), false),
         None => el(),
     };
     let line = |line: &[(String, Value)]| {
@@ -76,10 +84,8 @@ fn grid(frame: &Frame, hub: &Hub, key: &str, detail: &Detail, per_line: NonZeroU
 
 /// The label and content grid: one fact to a line, its value free to wrap and to hold tags.
 fn lines(frame: &Frame, hub: &Hub, key: &str, detail: &Detail) -> El {
-    let wide = detail.label.0;
-    let line = |(label, value): &(String, Value)| {
-        fact(frame, hub, key, (label, value, wide), true).w_full()
-    };
+    let line =
+        |(label, value): &(String, Value)| fact(frame, hub, key, (label, value), true).w_full();
     col()
         .w_full()
         .gap(3.0)
@@ -108,7 +114,7 @@ fn raw(look: &Look, said: &str) -> El {
 fn press(frame: &Frame, win: &mut Win, tx: &mut Tx, run: Run, title: &str) {
     let said = match command_box::run(win, tx, run) {
         Ran::Done => None,
-        Ran::NotBuilt(_) | Ran::Unknown => Some(format!("{title} is not available yet")),
+        Ran::Refused(_) | Ran::Unknown => Some(command_box::refused(title)),
     };
     frame.change(win, |state| state.say(said));
 }
@@ -128,11 +134,18 @@ fn buttons(frame: &Rc<Frame>, hub: &Hub, item: &Row, key: &str, detail: &Detail)
         Main::Command(main) => main == *id,
         Main::Neither => false,
     };
-    // A button no table declares would only ever say it is not available: it is not drawn.
-    let known = detail
-        .commands
-        .iter()
-        .filter(|id| table.find(**id).is_some());
+    // A button this app has no way to carry out is not drawn.
+    let on = |id: &CommandId| {
+        let aim = detail.aims.iter().find(|(command, _)| command == id);
+        aim.map_or_else(|| own.clone(), |(_, thing)| Target::Thing(thing.clone()))
+    };
+    let known = detail.commands.iter().filter(|id| {
+        let here = match on(id) {
+            Target::Thing(thing) => aimed::offered(hub, **id, &thing),
+            Target::App | Target::Pane(_) => command_box::has(hub, **id),
+        };
+        here && table.find(**id).is_some()
+    });
     let made = known.enumerate().map(|(at, id)| {
         let declared = table.find(*id);
         let named = detail.titles.iter().find(|(command, _)| command == id);
@@ -150,14 +163,19 @@ fn buttons(frame: &Rc<Frame>, hub: &Hub, item: &Row, key: &str, detail: &Detail)
         let bound = shown.map(|(_, bound)| *bound);
         let hint = bound.or(map.key(*id)).map(keycap);
         let face = button(tokens, kind, &title, hint.as_deref()).key(format!("{key}.{}", id.0));
-        let aim = detail.aims.iter().find(|(command, _)| command == id);
-        let target = aim.map_or_else(|| own.clone(), |(_, thing)| Target::Thing(thing.clone()));
-        let (frame, run) = (frame.clone(), Run::new(*id).on(target));
+        let (frame, run) = (frame.clone(), Run::new(*id).on(on(id)));
+        if let Some(why) = command_box::barred(hub, frame.pane, &run) {
+            return off(face, &title, why);
+        }
         face.on_press(move |win: &mut Win, tx: &mut Tx| {
             press(&frame, win, tx, run.clone(), &title);
         })
     });
-    let said = frame.said.as_deref().or(detail.note.as_deref());
+    let whys = detail.commands.iter();
+    let whys =
+        whys.filter_map(|id| command_box::barred(hub, frame.pane, &Run::new(*id).on(on(id))));
+    let said = [frame.said.clone().or(detail.note.clone()), reasons(whys)];
+    let said = said.into_iter().flatten();
     let note = said.map(|said| text(said).font(LABEL).color(look.faint).ml(4.0));
     row()
         .w_full()

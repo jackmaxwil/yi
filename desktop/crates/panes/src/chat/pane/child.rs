@@ -63,7 +63,7 @@ fn address(child: &Child) -> Option<Target> {
 
 /// The child an Open Agent Chat means: a child's address, an Agents row of the window's
 /// thread (`yi://agent/<id>`), else the window's newest child.
-fn aimed(hub: &Hub, window: WindowId, target: &Target) -> Option<Child> {
+pub(crate) fn aimed(hub: &Hub, window: WindowId, target: &Target) -> Option<Child> {
     if let Some((thread, agent)) = child_of(target) {
         return Some(Child { thread, agent });
     }

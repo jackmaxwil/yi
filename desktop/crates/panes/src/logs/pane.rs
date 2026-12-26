@@ -17,7 +17,7 @@ use yd_core::address::thing::Thing;
 use yd_core::command::by_kind::{LOG_AROUND, LOG_SOURCE, NEW_FINDING};
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::feed::{FeedStatus, SourceCmd, Table};
-use yd_core::ids::{CommandId, FeedId, PaneId, RowId};
+use yd_core::ids::{CommandId, FeedId, Millis, PaneId, RowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -290,6 +290,18 @@ pub fn only(win: &mut Win, tx: &mut Tx, source: &str) -> bool {
         };
     });
     true
+}
+
+/// Lists in the Logs pane in front every line around `at`, or all of them when it is not known.
+pub(crate) fn around(win: &mut Win, at: Option<Millis>) {
+    let pane = crate::acts::front(win);
+    change(win, pane, |state| {
+        state.filters = Filters {
+            levels: [true; 4],
+            around: at,
+            ..Filters::default()
+        };
+    });
 }
 
 /// Carries out a button of an opened line, or a right-click item on one: attach it, make a

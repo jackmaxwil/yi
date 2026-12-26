@@ -1,0 +1,86 @@
+//! Desktop's gate on rows that do nothing: every menu row, button and command box entry pressed.
+
+#[path = "../../../../../panes/tests/support/rows.rs"]
+mod walk;
+
+#[path = "../../../../../panes/tests/support/does.rs"]
+mod does;
+
+use super::Check;
+use walk::{Root, all_carried, buttons, entries, menus, promises};
+
+const ROOT: Root = Root {
+    init: crate::root::init,
+    touch: false,
+    does: |_| true,
+    debugger: &[&walk::DEBUGGER],
+};
+
+#[test]
+fn every_row_of_every_menu_does_something_on_a_mac() -> Check {
+    all_carried(&ROOT, &menus(&ROOT)?)
+}
+
+#[test]
+fn every_button_of_every_pane_does_something_on_a_mac() -> Check {
+    all_carried(&ROOT, &buttons(&ROOT)?)
+}
+
+#[test]
+fn every_entry_of_the_command_box_does_something_on_a_mac() -> Check {
+    all_carried(&ROOT, &entries(&ROOT)?)
+}
+
+#[test]
+fn nothing_a_pane_draws_says_it_is_for_later() -> Check {
+    assert_eq!(promises(&ROOT)?, Vec::<String>::new());
+    Ok(())
+}
+
+const APP: does::App = does::App {
+    init: crate::root::init,
+    view: crate::root::view,
+    poll: crate::root::poll,
+    ready: |_| Ok(()),
+    size: (1400.0, 900.0),
+};
+
+#[test]
+fn a_question_keeps_what_was_typed_and_sends_nothing_on_a_mac() -> Check {
+    does::a_question_keeps_what_was_typed_and_sends_nothing(&APP)
+}
+
+#[test]
+fn stop_ends_what_it_names_on_a_mac() -> Check {
+    does::stop_ends_what_it_names(&APP)
+}
+
+#[test]
+fn stop_says_when_nothing_is_running_on_a_mac() -> Check {
+    does::stop_says_when_nothing_is_running(&APP)
+}
+
+#[test]
+fn the_rows_that_name_a_turn_open_it_on_a_mac() -> Check {
+    does::the_rows_that_name_a_turn_open_it(&APP)
+}
+
+#[test]
+fn a_full_box_says_so_in_the_rows_that_fill_it_on_a_mac() -> Check {
+    does::a_full_box_says_so_in_the_rows_that_fill_it(&APP)
+}
+
+#[test]
+fn the_menus_rows_fit_the_hand_on_a_mac() -> Check {
+    does::the_menus_rows_fit_the_hand(&APP, 0.0, 34.0, "Put these lines back as they were")
+}
+
+#[test]
+fn lines_are_put_back_only_after_a_question_on_a_mac() -> Check {
+    does::lines_are_put_back_only_after_a_question(&APP)
+}
+
+#[test]
+fn a_step_and_a_finding_open_their_agent_on_a_mac() -> Check {
+    does::a_step_and_a_finding_open_their_agent(&APP)
+}

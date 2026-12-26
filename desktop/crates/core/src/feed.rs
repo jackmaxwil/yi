@@ -75,11 +75,7 @@ pub fn page_row_id(feed: FeedId) -> RowId {
 }
 /// Answers to a script pane's web requests; the `fetch` source fills it.
 pub const FETCH: FeedId = FeedId::new("fetch");
-/// Virtual machines; the `machines` source fills it.
-pub const VMS: FeedId = FeedId::new("vms");
-/// Hosts and other assets; the `machines` source fills it.
-pub const ASSETS: FeedId = FeedId::new("assets");
-/// The screen of one machine, its windows and rows; the `machines` source fills it.
+/// The screen of one machine, its windows and rows. No source fills it: only a scene does.
 pub const REMOTE: FeedId = FeedId::new("remote");
 
 /// Rows one table keeps; past it the oldest go, counted in [`Table::dropped`].

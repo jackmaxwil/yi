@@ -450,5 +450,6 @@ fn every_pane_has_a_command_that_shows_it() {
         .filter(|kind| super::picker::show(**kind).is_none())
         .map(|kind| kind.title())
         .collect();
-    assert_eq!(missing, Vec::<&str>::new(), "no command shows these panes");
+    let unoffered = [yd_core::pane::PaneKind::Remote.title()];
+    assert_eq!(missing, unoffered, "no command shows these panes");
 }

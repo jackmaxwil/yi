@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use yd_core::command::tools::{container, plugin, remote, service, web};
+use yd_core::command::tools::{container, plugin, service, web};
 use yd_core::feed::{
-    CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REMOTE, REPORT, ScreenInput, SourceCmd,
-    TERMINAL, WEB,
+    CONTAINERS, DAEMONS, FILES, FeedEvent, Pointer, REPORT, ScreenInput, SourceCmd, TERMINAL, WEB,
 };
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{FeedId, PaneId, RowId, SettingKey, ThreadId};
@@ -19,11 +18,8 @@ use yd_core::pane::{PaneKind, Place};
 use yd_core::row::{Row, Value};
 use yd_core::settings::schema::SettingValue;
 use yd_core::settings::store::SettingsMsg;
-use yd_panes::assets::desc::{OPEN_SHELL, SHOW_FINDINGS};
 use yd_panes::daemons::pane::LABELS;
-use yd_panes::remote::pane::ADAPTER;
-use yd_panes::vms::desc::OPEN_SCREEN;
-use yd_sources::{docker, launchd, machines};
+use yd_sources::{docker, launchd};
 use yd_ui::grid_view::picker;
 use yd_ui::menu::command_box;
 use yd_ui::win::{dispatch, field};
@@ -113,31 +109,23 @@ fn scratch(name: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(dir)
 }
 
-/// The fixture rows of the four list panes and a plugin, as their sources would have sent.
+/// The fixture rows of the two list panes and a plugin, as their sources would have sent.
 fn filled(runtime: &mut Runtime<Win>) -> Check {
     let mut hub = runtime.state.hub.try_borrow_mut()?;
-    let scenes = [
-        "assets/mockup",
-        "containers/mockup",
-        "vms/mockup",
-        "daemons/mockup",
-        "plugins/live",
-    ];
+    let scenes = ["containers/mockup", "daemons/mockup", "plugins/live"];
     command_box::borrow(&mut hub, &scenes);
     Ok(())
 }
 
 #[test]
-fn each_of_the_nine_new_panes_is_shown_by_its_show_command_and_draws_a_body() -> Check {
+fn each_of_the_seven_new_panes_is_shown_by_its_show_command_and_draws_a_body() -> Check {
     let panes = [
         (PaneKind::Web, "Storefront"),
         (PaneKind::Report, ""),
         (PaneKind::Script, "Queue depth"),
         (PaneKind::Plugins, "queue-depth"),
         (PaneKind::PluginKit, "Pieces a pane can use"),
-        (PaneKind::Assets, "hv-01"),
         (PaneKind::Containers, "atlas-api"),
-        (PaneKind::Vms, "ci-ubuntu"),
         (PaneKind::Daemons, "yi serve"),
     ];
     for (kind, part) in panes {
@@ -246,21 +234,6 @@ fn a_containers_log_lines_are_the_open_containers_output_and_never_rows() -> Che
     );
     let after = row_text(&runtime.elements(), "containers-0.pane-tab-bar")?;
     assert_eq!(after, before, "the tab counts log lines as containers");
-    Ok(())
-}
-
-#[test]
-fn the_host_picker_and_the_other_views_say_they_are_not_available_when_pressed() -> Check {
-    let (mut runtime, asks) = sourced("containers/mockup")?;
-    for (chip, said) in [
-        ("images", "Images is not available yet"),
-        ("volumes", "Volumes is not available yet"),
-        ("host", "Choosing a Docker host is not available yet"),
-    ] {
-        tap(&mut runtime, &format!("containers-0.{chip}"))?;
-        assert_eq!(row_text(&runtime.elements(), "containers-0.said")?, said);
-    }
-    assert!(asks.borrow().is_empty(), "{:?}", asks.borrow());
     Ok(())
 }
 
@@ -741,144 +714,21 @@ fn laid_out(saved: &'static str) -> Result<(Runtime<Win>, Asked), Box<dyn Error>
     Ok((runtime, asks))
 }
 
-/// Each button shows the pane it names in a layout that draws none; the container's two also
-/// reach what is behind them, and nothing is typed for an asset.
+/// A container's Shell shows a terminal in a layout that draws none, and types its line there.
 #[test]
-fn the_buttons_that_name_a_pane_show_it_aimed_at_the_row() -> Check {
-    let build = thing(Kind::Asset, "build-01")?;
-    let api = thing(Kind::Container, "atlas-api")?;
-    let cases = [
-        ("screens", OPEN_SHELL, PaneKind::Terminal, build.clone()),
-        ("screens", container::SHELL, PaneKind::Terminal, api),
-        (
-            "code",
-            OPEN_SCREEN,
-            PaneKind::Remote,
-            thing(Kind::Vm, "ci-ubuntu")?,
-        ),
-        ("code", SHOW_FINDINGS, PaneKind::Findings, build),
-    ];
-    for (saved, button, kind, row) in cases {
-        let (mut runtime, asks) = laid_out(saved)?;
-        assert!(
-            pane_of(&runtime, kind).is_err(),
-            "{kind:?} was there already"
-        );
-        run(&mut runtime, Run::new(button).on(row));
-        let key = pane_key(&runtime, kind)?;
-        assert!(live(&runtime, &key), "{button:?} does not draw {kind:?}");
-        let asks = asks.borrow();
-        let typed = asks.iter().find_map(|(feed, ask)| match ask {
-            SourceCmd::Input(line) if feed.source == TERMINAL.source => Some(line.as_slice()),
-            _ => None,
-        });
-        let exec = &b"docker exec -it atlas-api sh\r"[..];
-        assert_eq!(typed, (button == container::SHELL).then_some(exec));
-    }
-    Ok(())
-}
-
-/// The Remote pane in the real window on recorded data: its asks reach the source, what the
-/// source sends is drawn, and a press in Control goes out as a point of the screen.
-#[test]
-fn the_remote_pane_asks_its_source_draws_what_it_sends_and_control_reaches_it() -> Check {
-    let mut runtime = unframed("shell/everything")?;
-    let asks = asked(&runtime)?;
-    runtime.update(|win, _| {
-        let recorded = SettingValue::Text(Cow::Borrowed("recorded"));
-        let set = SettingsMsg::Set(SettingKey::fixed(ADAPTER), Some(recorded));
-        dispatch(win, Msg::Settings(set));
-    });
-    rest(&mut runtime);
-    let ran = |asks: &Asked| -> Vec<(CommandId, Option<String>)> {
-        let all = asks.borrow();
-        let runs = all.iter().filter_map(|(feed, ask)| match ask {
-            SourceCmd::Run(run) if *feed == REMOTE => Some((run.command, run.text.clone())),
-            _ => None,
-        });
-        runs.collect()
-    };
-    let told = ran(&asks);
-    assert!(
-        told.contains(&(remote::ADAPTER, Some("recorded".to_owned()))),
-        "{told:?}"
-    );
-    assert!(told.contains(&(remote::OPEN, None)), "{told:?}");
-
-    let pane = pane_of(&runtime, PaneKind::Remote)?;
-    let screen = {
-        let hub = runtime.state.hub.try_borrow()?;
-        let state = hub.panes.get::<yd_panes::remote::pane::State>(Some(pane));
-        state.ok_or("the pane keeps no screen")?.screen.clone()
-    };
-    let (tx, inbox) = inbox(|| {});
-    let show = |w, h, rgba| screen.push(w, h, rgba).map_err(|why| why.to_string());
-    machines::remote_screen(tx.feed(REMOTE), commands(&asks, REMOTE), &show)?;
-    inbox.drain(&mut runtime.state.hub.try_borrow_mut()?.model);
-    runtime.update(|_, _| {});
-    rest(&mut runtime);
-    let key = pane_key(&runtime, PaneKind::Remote)?;
-    assert!(
-        live(&runtime, &format!("{key}.screen.window:terminal")),
-        "no windows drawn"
-    );
-
-    tap(&mut runtime, &format!("{key}.mode.1"))?;
-    asks.borrow_mut().clear();
-    let shown = runtime.elements();
-    let [x, y, w, h] = by_key(&shown, &format!("{key}.surface"))
-        .ok_or("no surface")?
-        .rect;
-    let at = (x + w * 0.25, y + h * 0.75);
-    runtime.pointer_move(at.0, at.1);
-    runtime.pointer_down(at.0, at.1);
-    runtime.pointer_up(at.0, at.1);
-    rest(&mut runtime);
-    let pressed = asks.borrow().iter().find_map(|(feed, ask)| match ask {
-        SourceCmd::Screen(ScreenInput::Pointer {
-            phase: Pointer::Press,
-            x,
-            y,
-        }) if *feed == REMOTE => Some((*x, *y)),
+fn shell_on_a_container_shows_a_terminal_with_its_line_typed() -> Check {
+    let row = thing(Kind::Container, "atlas-api")?;
+    let (mut runtime, asks) = laid_out("screens")?;
+    let there = pane_of(&runtime, PaneKind::Terminal);
+    assert!(there.is_err(), "a terminal was there already");
+    run(&mut runtime, Run::new(container::SHELL).on(row));
+    let key = pane_key(&runtime, PaneKind::Terminal)?;
+    assert!(live(&runtime, &key), "no terminal is drawn");
+    let asks = asks.borrow();
+    let typed = asks.iter().find_map(|(feed, ask)| match ask {
+        SourceCmd::Input(line) if feed.source == TERMINAL.source => Some(line.as_slice()),
         _ => None,
     });
-    let (px, py) = pressed.ok_or("a press in Control did not reach the source")?;
-    assert!(
-        px.abs_diff(215) <= 1 && py.abs_diff(363) <= 1,
-        "({px}, {py})"
-    );
-
-    tap(&mut runtime, &format!("{key}.screenshot"))?;
-    let window = {
-        let hub = runtime.state.hub.try_borrow()?;
-        let taken = hub.model.attached.things.iter();
-        let taken: Vec<String> = taken.map(|t| t.address.to_string()).collect();
-        assert_eq!(taken, ["yi://screen/ci-ubuntu#t=17:58"]);
-        let found = yd_ui::overlay::pick::thing_at(&hub, &format!("{key}.screen.window:terminal"));
-        found.ok_or("the window is no thing")?.address
-    };
-    // The right-click row "Mark it up" on that window puts the pane's bar in Mark up.
-    let mark = yd_core::command::by_kind::SCREEN_MARK;
-    runtime.update(move |win, tx| {
-        view::run(win, tx, mark, Target::Thing(window.clone()));
-    });
-    rest(&mut runtime);
-    let hub = runtime.state.hub.try_borrow()?;
-    let state = hub.panes.get::<yd_panes::remote::pane::State>(Some(pane));
-    let mode = state.map(|state| state.mode);
-    assert_eq!(mode, Some(yd_panes::remote::pane::Mode::MarkUp));
-    Ok(())
-}
-
-#[test]
-fn open_screen_on_a_vm_asks_the_source_for_that_machine() -> Check {
-    let (mut runtime, asks) = laid_out("code")?;
-    let machine = thing(Kind::Vm, "db-01")?;
-    run(&mut runtime, Run::new(OPEN_SCREEN).on(machine.clone()));
-    let all = asks.borrow();
-    let opened = all.iter().any(|(feed, ask)| {
-        matches!(ask, SourceCmd::Run(run) if *feed == REMOTE && run.command == remote::OPEN && run.target == machine)
-    });
-    assert!(opened, "{all:?}");
+    assert_eq!(typed, Some(&b"docker exec -it atlas-api sh\r"[..]));
     Ok(())
 }
