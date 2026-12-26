@@ -1,4 +1,5 @@
 ---
+version: 0.1598.0
 issue: Closes #3230
 cut: none crates/tools/src/hashline/messages.rs
 raise: tests +39, comments +4, crate tools +33
