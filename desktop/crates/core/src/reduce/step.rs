@@ -16,14 +16,16 @@ use crate::msg::Effect;
 use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
-use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
+use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
+use crate::reduce::turns::words_of;
 use crate::reduce::usage::Tokens;
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::{Frame, Kept, Refusal, Update};
 use crate::wire::replay::{Sync, Taken};
 use crate::wire::request::{self, Request, RequestId};
 use crate::wire::shapes::AcpConfigOption;
+use yi_types::event::AgentEvent;
 
 /// How long a request may wait for its answer. A prompt is not held to it: the server
 /// answers one only when the thread takes it, which may be turns away.
@@ -174,6 +176,11 @@ impl Wire {
             Update::Event { seq, child, event } => {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
+                    if let (AgentEvent::MessageStart { message }, None) = (event, &child)
+                        && let Some(words) = words_of(message)
+                    {
+                        self.unsteered(&id, &words);
+                    }
                 }
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
@@ -445,8 +452,14 @@ impl Wire {
             Asked::Again {
                 thread,
                 text,
-                blocks,
-            } => self.prompt(&thread, text, blocks, at, out),
+                things,
+            } => self.prompt(&thread, text, things, at, out),
+            Asked::Unsteer { thread, text, to } => {
+                self.unsteered(&thread, &text);
+                if to == Back::Boxed {
+                    put_back(&mut self.thread(&thread).prefill, &text);
+                }
+            }
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
@@ -475,7 +488,11 @@ impl Wire {
                     Err(error) => watch.lost(&error.to_string()),
                 }
             }
-            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
+            Asked::Prompt { .. }
+            | Asked::Steer { .. }
+            | Asked::Seen(_)
+            | Asked::Handoff
+            | Asked::Other { .. } => {}
         }
     }
 
@@ -504,6 +521,21 @@ impl Wire {
                 // Several prompts may be lost at once; none of the user's words are dropped.
                 put_back(&mut self.thread(thread).prefill, text);
             }
+            // A server that takes no words into a turn gets them as a prompt once it is over.
+            (Asked::Steer { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
+                if self.unsteered(thread, text) {
+                    self.later.push(Later {
+                        thread: thread.clone(),
+                        text: text.clone(),
+                        things: Vec::new(),
+                    });
+                }
+            }
+            // The turn read it first: it is no longer one that waits, kept by a Stop or not.
+            (Asked::Unsteer { thread, text, to }, Refusal::Server { .. }) => match to {
+                Back::Kept => drop(self.unsent(thread, text)),
+                Back::Dropped | Back::Boxed => drop(self.unsteered(thread, text)),
+            },
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.
                 let stands = matches!(&why, Refusal::Server { code, .. } if *code != BUSY);
@@ -564,6 +596,8 @@ impl Wire {
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
                 | Asked::Again { .. }
+                | Asked::Steer { .. }
+                | Asked::Unsteer { .. }
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,

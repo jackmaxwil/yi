@@ -1,6 +1,6 @@
 //! Agent events into turns, messages and tool calls.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
@@ -344,6 +344,17 @@ impl Message {
     }
 }
 
+/// What a user message says, its blocks as one text; none for another role's.
+pub(crate) fn words_of(message: &AgentMessage) -> Option<Cow<'_, str>> {
+    let AgentMessage::User { content, .. } = message else {
+        return None;
+    };
+    Some(match content {
+        UserContent::Text(said) => said.into(),
+        UserContent::Blocks(blocks) => join_text(blocks, "").into(),
+    })
+}
+
 impl Transcript {
     /// The turns, found from the messages: each prompt the user typed starts one.
     pub fn turns(&self) -> Vec<Turn> {
@@ -442,13 +453,7 @@ impl Transcript {
             let Body::Message(body) = &message.body else {
                 return None;
             };
-            let AgentMessage::User { content, .. } = body.as_ref() else {
-                return None;
-            };
-            let said = match content {
-                UserContent::Text(said) => said.starts_with(text),
-                UserContent::Blocks(blocks) => join_text(blocks, "").starts_with(text),
-            };
+            let said = words_of(body)?.starts_with(text);
             message.entry.as_ref().filter(|_| said)
         })
     }

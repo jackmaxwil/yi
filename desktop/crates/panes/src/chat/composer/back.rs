@@ -67,24 +67,32 @@ pub(crate) fn offer(win: &mut Win, pane: PaneId, at: usize) {
 /// Why nothing goes back while a turn runs.
 const BUSY: &str = "Wait for the turn to end, then go back";
 
-fn send(win: &mut Win, pane: PaneId, command: CommandId, to: Address, how: Option<&str>) {
-    let window = win.window;
-    let Ok(mut hub) = win.hub.try_borrow_mut() else {
-        return;
-    };
-    let ticket = hub.model.wire.ticket();
-    let of = shown(&hub, pane).filter(|_| command == FORK);
-    let of = of.map(|thread| thread.id.clone());
-    if let Some(owed) = hub.panes.get_mut::<Owed>(None) {
-        owed.0.push((window, pane, ticket, of));
-    }
-    drop(hub);
-    let run = Run {
+fn aimed(command: CommandId, to: Address, how: Option<&str>) -> Run {
+    Run {
         command,
         target: Target::Thing(to),
         text: how.map(str::to_owned),
+    }
+}
+
+/// Runs `run` on the wire; what the server says of it is [`tick`]'s, over the box of `pane`. A
+/// fork shows there if the pane still shows the session `of`.
+pub(super) fn send(win: &mut Win, pane: PaneId, run: Run, of: Option<ThreadId>) {
+    let window = win.window;
+    let ticket = match win.hub.try_borrow() {
+        Ok(hub) => hub.model.wire.ticket(),
+        Err(_) => return,
     };
     dispatch(win, Msg::Command(Route::Wire, run));
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    // A command settled here asked the server nothing.
+    if hub.model.wire.waits(&ticket)
+        && let Some(owed) = hub.panes.get_mut::<Owed>(None)
+    {
+        owed.0.push((window, pane, ticket, of));
+    }
 }
 
 /// Takes the pane's thread back to `to`, an entry's address; with `files` the files go back to
@@ -97,7 +105,8 @@ pub(crate) fn go(win: &mut Win, pane: PaneId, to: Address, files: bool) {
         });
     super::note(win, pane, busy.then(|| BUSY.to_owned()));
     if !busy {
-        send(win, pane, REWIND, to, files.then_some("files"));
+        let run = aimed(REWIND, to, files.then_some("files"));
+        send(win, pane, run, None);
     }
 }
 
@@ -105,7 +114,9 @@ pub(crate) fn go(win: &mut Win, pane: PaneId, to: Address, files: bool) {
 /// an answer. The session it is of stays as it is.
 pub(crate) fn fork(win: &mut Win, pane: PaneId, to: Address, at: bool) {
     super::note(win, pane, None);
-    send(win, pane, FORK, to, at.then_some("at"));
+    let of = win.hub.try_borrow().ok();
+    let of = of.and_then(|hub| shown(&hub, pane).map(|thread| thread.id.clone()));
+    send(win, pane, aimed(FORK, to, at.then_some("at")), of);
 }
 
 /// Leaves the offer unanswered; false when there is none.
@@ -173,19 +184,24 @@ fn taken(win: &mut Win, pane: PaneId, files: bool) {
     }
 }
 
+/// A word that is pressed, as high as a line a finger can hit.
+pub(crate) fn press(tokens: &Tokens, key: String, words: &'static str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(words)
+        .min_h(line_hit(tokens))
+        .min_w(HIT.of(tokens))
+        .center()
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(META).color(colour(tokens.accent)))
+}
+
 /// The offer over the box: the terminal's two choices, and one more press before files move.
 pub(super) fn line(tokens: &Tokens, key: &str, pane: PaneId, files: bool) -> El {
     let press = |part: &str, words: &'static str, act: fn(&mut Win, PaneId)| {
-        row()
-            .key(format!("{key}.composer.back.{part}"))
-            .role("button")
-            .label(words)
-            .min_h(line_hit(tokens))
-            .min_w(HIT.of(tokens))
-            .center()
-            .cursor(Cursor::Pointer)
+        press(tokens, format!("{key}.composer.back.{part}"), words)
             .on_press(move |win: &mut Win, _: &mut Tx| act(win, pane))
-            .child(text(words).font(META).color(colour(tokens.accent)))
     };
     let words = match (files, touch(tokens)) {
         (true, true) => "Put back every file Yi changed since?",

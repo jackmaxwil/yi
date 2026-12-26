@@ -1,0 +1,157 @@
+//! While a turn runs: Return puts words into it, and what waits can be edited or removed.
+
+use std::error::Error;
+
+use rune::{Key, Runtime};
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
+use yd_core::kind::Kind;
+use yd_ui::theme::scale::phone;
+use yd_ui::win::{Hub, Win};
+
+use super::acts::ZOOM;
+use super::again::{BOX, SIZE, asked, drawn, hears, id, two_prompts};
+use super::tree::{Sent, sent, words};
+use super::{draw, has, key, press, settle, texts};
+
+type Check = Result<(), Box<dyn Error>>;
+
+const ROW: &str = "chat-0.composer.queued";
+const FIRST: &str = "größer, bitte 🙂";
+const SECOND: &str = "und die Doku";
+
+fn running(hub: &mut Hub) {
+    two_prompts(hub);
+    for thread in hub.model.wire.threads.values_mut() {
+        thread.state = yd_core::reduce::threads::Run::Running;
+    }
+}
+
+fn says(rt: &mut Runtime<Win>, words: &str) -> Check {
+    press(rt, BOX)?;
+    key(rt, Key::Text(words.into()), false);
+    key(rt, Key::Enter, false);
+    settle(rt, 30, 0.016);
+    Ok(())
+}
+
+fn answered(rt: &mut Runtime<Win>, sent: &Sent, method: &str, refused: Option<&str>) -> Check {
+    let asks = asked(sent, method);
+    let ask = asks.last().ok_or_else(|| format!("no {method}"))?;
+    let result = match refused {
+        Some(why) => format!(r#""error":{{"code":-32000,"message":"{why}"}}"#),
+        None => r#""result":{}"#.to_owned(),
+    };
+    hears(
+        rt,
+        &format!(r#"{{"jsonrpc":"2.0","id":{},{result}}}"#, id(ask)?),
+    );
+    settle(rt, 30, 0.016);
+    Ok(())
+}
+
+#[test]
+fn return_puts_words_into_the_running_turn_and_up_takes_the_newest_back() -> Check {
+    let mut rt = draw(running, SIZE)?;
+    let sent = sent(&rt)?;
+    says(&mut rt, FIRST)?;
+    says(&mut rt, SECOND)?;
+    let steers = asked(&sent, "_yi/steer");
+    assert_eq!(steers.len(), 2);
+    assert!(steers[0].contains(FIRST), "{}", steers[0]);
+    assert!(asked(&sent, "session/prompt").is_empty());
+    for words in [FIRST, SECOND] {
+        assert!(has(&rt.elements(), &format!("queued · {words}")));
+    }
+    key(&mut rt, Key::Up, false);
+    let back = asked(&sent, "_yi/unsteer");
+    assert!(back.len() == 1 && back[0].contains(SECOND), "{back:?}");
+    assert_eq!(words(&rt, BOX)?, "", "the turn may read them first");
+    answered(&mut rt, &sent, "_yi/unsteer", None)?;
+    assert_eq!(words(&rt, BOX)?, SECOND);
+    assert!(!has(&rt.elements(), &format!("queued · {SECOND}")));
+    assert!(has(&rt.elements(), &format!("queued · {FIRST}")));
+    Ok(())
+}
+
+#[test]
+fn a_queued_message_is_edited_only_into_an_empty_box_and_removed_at_a_press() -> Check {
+    let mut rt = draw(running, SIZE)?;
+    let sent = sent(&rt)?;
+    says(&mut rt, FIRST)?;
+    says(&mut rt, SECOND)?;
+    key(&mut rt, Key::Text("ein Entwurf".into()), false);
+    press(&mut rt, &format!("{ROW}.0.edit"))?;
+    assert!(asked(&sent, "_yi/unsteer").is_empty());
+    assert_eq!(words(&rt, BOX)?, "ein Entwurf");
+    let why = words(&rt, "chat-0.composer.unattached")?;
+    assert_eq!(why, "Send or clear what is in the box first");
+    press(&mut rt, &format!("{ROW}.0.remove"))?;
+    answered(&mut rt, &sent, "_yi/unsteer", None)?;
+    assert_eq!(words(&rt, BOX)?, "ein Entwurf");
+    assert!(
+        !has(&rt.elements(), &format!("queued · {FIRST}")),
+        "{}",
+        texts(&rt.elements())
+    );
+    // The one left was read before its press arrived: the box says so.
+    press(&mut rt, &format!("{ROW}.0.remove"))?;
+    answered(
+        &mut rt,
+        &sent,
+        "_yi/unsteer",
+        Some("und die Doku already reached the model"),
+    )?;
+    let why = words(&rt, "chat-0.composer.unattached")?;
+    assert_eq!(why, "Not done: und die Doku already reached the model");
+    assert!(!drawn(&rt, &format!("{ROW}.0.remove")));
+    Ok(())
+}
+
+/// A turn takes words alone: a message with a file waits for its end, as it did.
+#[test]
+fn a_message_with_something_attached_waits_and_comes_back_with_it() -> Check {
+    fn attached(hub: &mut Hub) {
+        running(hub);
+        if let Ok(address) = Address::new(Kind::File, "src/über.rs") {
+            hub.model.attached.things.push(Thing {
+                label: "über.rs".to_owned(),
+                address,
+                excerpt: None,
+                image: None,
+            });
+        }
+    }
+    let mut rt = draw(attached, SIZE)?;
+    let sent = sent(&rt)?;
+    says(&mut rt, FIRST)?;
+    assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+    assert!(rt.state.hub.try_borrow()?.model.attached.things.is_empty());
+    key(&mut rt, Key::Up, false);
+    settle(&mut rt, 30, 0.016);
+    assert_eq!(words(&rt, BOX)?, FIRST);
+    assert_eq!(rt.state.hub.try_borrow()?.model.attached.things.len(), 1);
+    assert!(sent.borrow().is_empty(), "nothing was asked of the server");
+    Ok(())
+}
+
+#[test]
+fn a_finger_finds_edit_and_remove_beside_a_long_queued_message() -> Check {
+    fn on_a_phone(hub: &mut Hub) {
+        running(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }
+    let mut rt = draw(on_a_phone, (320.0 / ZOOM, 800.0 / ZOOM))?;
+    says(&mut rt, &"und noch größer ".repeat(40))?;
+    let tree = rt.elements();
+    for part in ["edit", "remove"] {
+        let of = format!("{ROW}.0.{part}");
+        let found = tree
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(&of));
+        let [x, _, w, h] = found.ok_or_else(|| format!("no {of}"))?.rect;
+        assert!(h * ZOOM >= 31.5 && w * ZOOM >= 43.5, "{part}: {w} by {h}");
+        assert!((x + w) * ZOOM <= 320.0, "{part} is on the screen");
+    }
+    Ok(())
+}

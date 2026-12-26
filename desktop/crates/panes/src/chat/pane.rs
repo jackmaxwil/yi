@@ -440,6 +440,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: back::scene,
         },
         Scene {
+            name: "chat/queued",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::composer::queued,
+        },
+        Scene {
             name: "chat/tree",
             stage: Stage::Pane(PaneKind::Chat),
             setup: tree::scene,
@@ -869,6 +874,12 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
         queued: thread
             .map(|t| model.wire.behind(&t.id).collect())
             .unwrap_or_default(),
+        recall: thread
+            .map(|t| model.wire.recallable(&t.id))
+            .into_iter()
+            .flatten()
+            .map(|(words, _)| words)
+            .collect(),
         held: thread.is_some_and(|t| model.wire.holds(&t.id)),
         files: model.tables.get(yd_core::feed::FILES),
         hint: if model.attached.things.is_empty() {

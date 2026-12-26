@@ -19,6 +19,7 @@ mod back;
 mod composer;
 mod page;
 mod plan;
+mod queued;
 mod still;
 mod tree;
 mod work;

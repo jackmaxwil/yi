@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use rune::{Cursor, El, Tx, row, text};
+use rune::{El, Tx, row, text};
 use yd_core::address::attach::{AttachMsg, MAX_ATTACHED};
 use yd_core::address::thing::{Inline, Thing};
 use yd_core::address::uri::Address;
@@ -19,9 +19,10 @@ use yd_core::wire::frame::Refusal;
 use yd_core::wire::request::RequestId;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{HIT, line_hit, touch};
+use yd_ui::theme::scale::touch;
 use yd_ui::win::{Hub, Win, dispatch};
 
+use crate::chat::composer::back::press;
 use crate::chat::pane::{acts, shown};
 
 /// The message a pane's box writes again, of each session it shows.
@@ -355,18 +356,11 @@ pub(super) fn line(tokens: &Tokens, key: &str, pane: PaneId, sent: bool) -> El {
     };
     let said = text(words).font(META).color(colour(tokens.dim)).wrap();
     let out = (!sent).then(|| {
-        row()
-            .key(format!("{key}.composer.again.cancel"))
-            .role("button")
+        press(tokens, format!("{key}.composer.again.cancel"), "Cancel")
             .label("Cancel the edit")
-            .min_h(line_hit(tokens))
-            .min_w(HIT.of(tokens))
-            .center()
-            .cursor(Cursor::Pointer)
             .on_press(move |win: &mut Win| {
                 cancel(win, pane);
             })
-            .child(text("Cancel").font(META).color(colour(tokens.accent)))
     });
     row()
         .key(format!("{key}.composer.again"))

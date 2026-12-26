@@ -765,3 +765,43 @@ fn a_fork_from_a_message_opens_on_the_phone_with_what_was_said_before_it() -> Ch
     assert_eq!(phone.reads(".composer.input")?, TYPED);
     Ok(())
 }
+
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn words_typed_while_a_real_turn_waits_join_it_unless_they_are_taken_back() -> Check {
+    const BACK: &str = "lieber nicht 🙂";
+    let host = Host::start()?;
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    host.hold_turns(1)?;
+    phone.sent()?;
+    phone.waits()?;
+    phone.says(TYPED)?;
+    phone.says(BACK)?;
+    phone.press(".composer.queued.1.edit")?;
+    phone.until("the words are back in the box", |_, model| {
+        let mut waiting = model
+            .wire
+            .threads
+            .keys()
+            .flat_map(|id| model.wire.queued(id));
+        waiting.next() == Some(TYPED) && waiting.next().is_none()
+    })?;
+    phone.settled();
+    assert_eq!(phone.reads(".composer.input")?, BACK);
+    phone.allowed()?;
+    // The turn that was running read the first, and nothing sent the one taken back.
+    phone.holds(&[PROMPT, PROMPT, TYPED])?;
+    let held = said(&phone.runtime.state.hub.try_borrow()?.model);
+    let last = held.iter().rposition(|(_, words)| words == PROMPT);
+    let joined = held.iter().skip(last.ok_or("no prompt")?);
+    let before = joined.take_while(|(_, words)| words != TYPED);
+    assert!(
+        before.clone().all(|(_, words)| !words.contains("done")),
+        "{held:?}"
+    );
+    assert_eq!(host.user_messages()?, 3);
+    Ok(())
+}

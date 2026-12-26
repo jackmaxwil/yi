@@ -1,0 +1,206 @@
+//! Words typed into a running turn: until the turn shows them they can be taken back, and a Stop
+//! keeps them.
+
+use serde_json::{Value, json};
+
+use super::{Check, address, feed, head, played, run, sent, thread, update};
+use crate::address::thing::Thing;
+use crate::address::uri::Address;
+use crate::ids::{CommandId, ThreadId};
+use crate::kind::Kind;
+use crate::model::Model;
+use crate::reduce::step::commands::{CANCEL, PROMPT, SEND_QUEUED, STEER, TAKE_BACK, UNQUEUE};
+
+const TURN: &str = "01a1de97-bf6c-7514-9fae-b57db1eaa7e1";
+const WORDS: &str = "größer, bitte 🙂";
+const NEXT: &str = "und die Doku";
+
+/// The recorded turn after the server took its prompt: it runs.
+fn running() -> Result<Model, Box<dyn std::error::Error>> {
+    Ok(played(&head("turn.jsonl", 14)?)?.0)
+}
+
+fn asks(
+    model: &mut Model,
+    command: CommandId,
+    text: Option<&str>,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    sent(&run(model, command, address(Kind::Thread, TURN)?, text))
+}
+
+fn queued(model: &Model) -> Vec<&str> {
+    model.wire.queued(&ThreadId::new(TURN)).collect()
+}
+
+fn recallable(model: &Model) -> Vec<&str> {
+    let waiting = model.wire.recallable(&ThreadId::new(TURN)).into_iter();
+    waiting.map(|(words, _)| words).collect()
+}
+
+/// The server's answer to `asked`: a refusal when it says why.
+fn answers(
+    model: &mut Model,
+    asked: &Value,
+    why: Option<&str>,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let mut reply = json!({"jsonrpc": "2.0", "id": asked["id"]});
+    match why {
+        Some(why) => reply["error"] = json!({"code": -32000, "message": why}),
+        None => reply["result"] = json!({}),
+    }
+    sent(&feed(model, 8, &reply))
+}
+
+fn ends(model: &mut Model) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    let idle = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"});
+    sent(&feed(model, 9, &update(TURN, idle)))
+}
+
+fn methods(frames: &[Value]) -> Vec<&str> {
+    frames
+        .iter()
+        .filter_map(|frame| frame["method"].as_str())
+        .collect()
+}
+
+#[test]
+fn words_typed_into_a_turn_wait_until_the_turn_shows_them() -> Check {
+    let mut model = running()?;
+    let frames = asks(&mut model, STEER, Some(WORDS))?;
+    assert_eq!(methods(&frames), ["_yi/steer"]);
+    assert_eq!(
+        frames[0]["params"],
+        json!({"sessionId": TURN, "text": WORDS})
+    );
+    assert_eq!(queued(&model), [WORDS]);
+    assert_eq!(answers(&mut model, &frames[0], None)?, [Value::Null; 0]);
+    assert_eq!(queued(&model), [WORDS], "taken is not read");
+    let seq = match thread(&model, TURN)?.sync {
+        crate::wire::replay::Sync::Live(last) => last.map_or(0, |last| last + 1),
+        _ => return Err("the thread is not followed".into()),
+    };
+    let message = json!({"role": "user", "content": WORDS, "timestamp": 1, "attribution": "user"});
+    let shown = json!({"sessionUpdate": "_yi/event", "seq": seq,
+        "event": {"type": "message_start", "message": message}});
+    feed(&mut model, 8, &update(TURN, shown));
+    assert_eq!(queued(&model), [""; 0]);
+    assert_eq!(ends(&mut model)?, [Value::Null; 0], "it is not sent twice");
+    assert!(!model.wire.busy(&ThreadId::new(TURN)));
+    Ok(())
+}
+
+#[test]
+fn a_server_that_takes_no_words_into_a_turn_gets_them_as_the_next_prompt() -> Check {
+    let mut model = running()?;
+    let frames = asks(&mut model, STEER, Some(WORDS))?;
+    answers(&mut model, &frames[0], Some("unknown method _yi/steer"))?;
+    assert_eq!(queued(&model), [WORDS]);
+    let next = ends(&mut model)?;
+    assert_eq!(methods(&next), ["session/prompt"]);
+    assert_eq!(next[0]["params"]["prompt"][0]["text"], WORDS);
+    Ok(())
+}
+
+/// Incident: words Yi held past a Stop were never answered. They come back before the Stop.
+#[test]
+fn a_stop_takes_unread_words_back_and_keeps_them_for_the_person() -> Check {
+    let mut model = running()?;
+    let to = ThreadId::new(TURN);
+    for words in [WORDS, NEXT] {
+        asks(&mut model, STEER, Some(words))?;
+    }
+    let frames = asks(&mut model, CANCEL, None)?;
+    assert_eq!(
+        methods(&frames),
+        ["_yi/unsteer", "_yi/unsteer", "session/cancel"]
+    );
+    assert_eq!(frames[0]["params"]["text"], WORDS);
+    // The turn had read the first one before the Stop came.
+    answers(
+        &mut model,
+        &frames[0],
+        Some("größer, bitte 🙂 already reached the model"),
+    )?;
+    answers(&mut model, &frames[1], None)?;
+    assert_eq!(ends(&mut model)?, [Value::Null; 0], "nothing goes unasked");
+    assert_eq!(queued(&model), [NEXT]);
+    assert!(model.wire.holds(&to));
+    let sent = asks(&mut model, SEND_QUEUED, None)?;
+    assert_eq!(methods(&sent), ["session/prompt"]);
+    assert_eq!(sent[0]["params"]["prompt"][0]["text"], NEXT);
+    Ok(())
+}
+
+#[test]
+fn words_taken_back_are_the_boxs_once_the_server_gave_them_up() -> Check {
+    let mut model = running()?;
+    asks(&mut model, STEER, Some(WORDS))?;
+    let frames = asks(&mut model, TAKE_BACK, Some(WORDS))?;
+    assert_eq!(methods(&frames), ["_yi/unsteer"]);
+    assert_eq!(
+        thread(&model, TURN)?.prefill,
+        None,
+        "the turn may still read them"
+    );
+    assert_eq!(recallable(&model), [""; 0], "they are asked for once");
+    answers(&mut model, &frames[0], None)?;
+    assert_eq!(thread(&model, TURN)?.prefill.as_deref(), Some(WORDS));
+    assert_eq!(queued(&model), [""; 0]);
+
+    asks(&mut model, STEER, Some(NEXT))?;
+    let ticket = model.wire.ticket();
+    let frames = asks(&mut model, UNQUEUE, Some(NEXT))?;
+    answers(
+        &mut model,
+        &frames[0],
+        Some("und die Doku already reached the model"),
+    )?;
+    assert!(model.wire.failed(&ticket).is_some(), "the person is told");
+    assert_eq!(queued(&model), [""; 0], "it waits no longer");
+    assert_eq!(thread(&model, TURN)?.prefill.as_deref(), Some(WORDS));
+    Ok(())
+}
+
+#[test]
+fn a_prompt_not_sent_yet_is_taken_back_with_what_was_attached() -> Check {
+    let mut model = running()?;
+    let to = ThreadId::new(TURN);
+    model.attached.things.push(Thing {
+        label: "über.rs".to_owned(),
+        address: Address::new(Kind::File, "src/über.rs")?,
+        excerpt: None,
+        image: None,
+    });
+    assert_eq!(asks(&mut model, PROMPT, Some(WORDS))?, [Value::Null; 0]);
+    asks(&mut model, PROMPT, Some(NEXT))?;
+    let waiting = model.wire.recallable(&to);
+    let things: Vec<usize> = waiting.iter().map(|(_, things)| things.len()).collect();
+    assert_eq!(things, [1, 1]);
+    assert_eq!(asks(&mut model, UNQUEUE, Some(NEXT))?, [Value::Null; 0]);
+    assert_eq!(thread(&model, TURN)?.prefill, None);
+    asks(&mut model, TAKE_BACK, Some(WORDS))?;
+    assert_eq!(thread(&model, TURN)?.prefill.as_deref(), Some(WORDS));
+    assert_eq!(ends(&mut model)?, [Value::Null; 0], "neither is sent");
+    Ok(())
+}
+
+/// With the last held prompt removed the next one typed must not be held for a Stop long over.
+#[test]
+fn a_stop_is_over_once_nothing_it_kept_is_left() -> Check {
+    let mut model = running()?;
+    asks(&mut model, PROMPT, Some(WORDS))?;
+    asks(&mut model, CANCEL, None)?;
+    asks(&mut model, UNQUEUE, Some(WORDS))?;
+    feed(
+        &mut model,
+        8,
+        &update(
+            TURN,
+            json!({"sessionUpdate": "state_update", "state": "running"}),
+        ),
+    );
+    asks(&mut model, PROMPT, Some(NEXT))?;
+    assert!(!model.wire.holds(&ThreadId::new(TURN)));
+    assert_eq!(methods(&ends(&mut model)?), ["session/prompt"]);
+    Ok(())
+}

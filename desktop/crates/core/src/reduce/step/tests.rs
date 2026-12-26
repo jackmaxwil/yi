@@ -20,6 +20,8 @@ mod pointed;
 mod resume;
 mod rewrite;
 #[cfg(test)]
+mod steer;
+#[cfg(test)]
 mod suggest;
 #[cfg(test)]
 mod tree;

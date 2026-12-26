@@ -16,11 +16,11 @@ use yd_core::reduce::threads::{Ledger, Thread};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, META, colour};
-use yd_ui::theme::scale::{HIT, line_hit, touch};
+use yd_ui::theme::scale::{line_hit, touch};
 use yd_ui::win::{Hub, Win, ask, field};
 
 use super::chat_mut;
-use crate::chat::composer::back;
+use crate::chat::composer::back::{self, press};
 
 /// Rows drawn at once, around the picked one.
 const ROWS: usize = 12;
@@ -469,19 +469,6 @@ fn pick(win: &mut Win, pane: PaneId, id: Option<String>) {
             open.picked = id;
         }
     });
-}
-
-/// A word a finger can press.
-fn press(tokens: &Tokens, key: String, words: &'static str) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(words)
-        .min_h(line_hit(tokens))
-        .min_w(HIT.of(tokens))
-        .center()
-        .cursor(Cursor::Pointer)
-        .child(text(words).font(META).color(colour(tokens.accent)))
 }
 
 /// One row: in by its depth, a connector under its parent, then its runs. A pointer's press picks

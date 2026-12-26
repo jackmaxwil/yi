@@ -692,6 +692,12 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         draft: drawn(pane),
         refused: refused(pane),
         queued: model.wire.queued(&thread.id).collect(),
+        recall: model
+            .wire
+            .recallable(&thread.id)
+            .into_iter()
+            .map(|(words, _)| words)
+            .collect(),
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
