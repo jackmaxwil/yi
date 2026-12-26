@@ -200,6 +200,8 @@ pub struct Replay {
     pub window: Option<u64>,
     /// The entry the thread's branch ends at, on the last frame of a replay.
     pub leaf: Option<EntryId>,
+    /// The last frame of a thread gone back past its first prompt: it names no leaf.
+    pub bare: bool,
     /// The thread's totals, on its last frame: set, never added to.
     pub stats: Option<SessionStats>,
     /// Parts of the frame this build could not read, by field name.
@@ -423,6 +425,8 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
             .unread
             .extend(fields.remove("stats").map(|raw| ("stats", raw))),
     }
+    // Every frame but the last has a null leaf too, and only the last has totals.
+    replay.bare = fields.get("leafId") == Some(&Value::Null) && replay.stats.is_some();
     Some(replay)
 }
 
