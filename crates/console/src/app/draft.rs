@@ -64,19 +64,20 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: the one with the deepest folder that holds it, as a lane
-    /// may be inside its repository; of two alike the pane's own, else one on screen.
+    /// The session a file's asks go to: one on screen before any other, then the one with the
+    /// deepest folder that holds it, as a lane may be inside its repository, then the pane's own.
     pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
         let focused = self.state.focused_session();
-        let known = focused.iter().chain(shown).chain(&self.state.order);
+        let shown: Vec<_> = focused.iter().chain(shown).collect();
+        let known = shown.iter().copied().chain(&self.state.order);
         known
             .filter(|id| !tried.contains(id))
             .filter_map(|id| Some((id, self.folder_of(id)?)))
             .filter(|(_, folder)| file.starts_with(folder))
-            .min_by_key(|(_, folder)| Reverse(folder.components().count()))
+            .min_by_key(|(id, folder)| Reverse((shown.contains(id), folder.components().count())))
             .map(|(id, _)| id.clone())
     }
 

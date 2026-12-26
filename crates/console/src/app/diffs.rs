@@ -747,13 +747,15 @@ mod tests {
 
     /// Dies with the review of another chat of the tab in front, whose work a commit from there
     /// would take, with a second one opened, with a file nobody's chat works on given to one, or
-    /// with a lane's file given to the chat of the repository around it.
+    /// with a lane's file given to the chat of the repository around it, or one of the chat on
+    /// screen to an old chat that is only listed.
     #[test]
     fn the_review_key_opens_the_review_of_the_pane_it_is_pressed_in() {
         let (mut app, alpha) = app_with_session();
         let (outbound, _) = Outbound::capture();
         let a = app.state.focused_pane_id().expect("a pane");
         let beta = SessionId("s-beta".to_owned());
+        let old = SessionId("s-old".to_owned());
         let open = |app: &mut App, content| {
             app.state.split_focused(Direction::Horizontal);
             app.state.focused_pane_mut().expect("a pane").content = content;
@@ -764,7 +766,11 @@ mod tests {
             chat: None,
         };
         let b = open(&mut app, chat);
-        for (id, root) in [(&alpha, "/repo é"), (&beta, "/repo é/lanes/b")] {
+        for (id, root) in [
+            (&alpha, "/repo é"),
+            (&beta, "/repo é/lanes/b"),
+            (&old, "/repo é/docs"),
+        ] {
             app.state.upsert_row(crate::model::SessionRow {
                 id: id.clone(),
                 root: root.to_owned(),
@@ -781,10 +787,9 @@ mod tests {
             let tabs = crate::editor_view::Tabs::new(editor);
             open(app, PaneContent::Editor(Box::new(tabs)))
         };
-        let (mine, nobodys) = (
-            file(&mut app, "/repo é/lanes/b/é.rs"),
-            file(&mut app, "/else/é.rs"),
-        );
+        let mine = file(&mut app, "/repo é/lanes/b/é.rs");
+        let docs = file(&mut app, "/repo é/docs/é.rs");
+        let nobodys = file(&mut app, "/else/é.rs");
         let press = |app: &mut App, pane| {
             app.focus_pane(pane);
             app.toggle_side(&outbound, SideKind::Diff);
@@ -795,21 +800,21 @@ mod tests {
             };
             (of, app.state.panes.len())
         };
-        assert_eq!(press(&mut app, nobodys), (None, 4));
+        assert_eq!(press(&mut app, nobodys), (None, 5));
         let said = app.state.banner.clone();
         assert_eq!(said.as_deref(), Some("no chat works in this file's folder"));
         for (pane, of, panes) in [
-            (a, &alpha, 5),
-            (b, &beta, 6),
             (a, &alpha, 6),
-            (mine, &beta, 6),
+            (b, &beta, 7),
+            (docs, &alpha, 7),
+            (mine, &beta, 7),
         ] {
             assert_eq!(press(&mut app, pane), (Some(of.clone()), panes));
         }
         let inside = app.state.focused_pane_id().expect("the review");
         assert_eq!(
             press(&mut app, inside).1,
-            5,
+            6,
             "the key closes it from inside"
         );
     }
