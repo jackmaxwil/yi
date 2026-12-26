@@ -3,13 +3,14 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::Value;
 use yi_runtime::draft::{Saved, Stamps, answer, answer_telling, changed, stamps};
 use yi_runtime::timeline::record_save;
-use yi_types::draft::{AcpDraftChanged, DraftAsk, DraftParams};
+use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams};
 
 use crate::update::{draft_changed, update_notification};
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS, LineSink};
@@ -99,8 +100,13 @@ impl AcpState {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        let (store, lsp) = match self.session(params) {
-            Ok((handle, _)) => (handle.session.store(), handle.session.lsp_tool()),
+        let by_hand = crate::resident::by_hand(DRAFT_METHOD, params);
+        let (store, lsp, used) = match self.session(params) {
+            Ok((handle, _)) => (
+                handle.session.store(),
+                handle.session.lsp_tool(),
+                by_hand.then(|| Arc::clone(&handle.last_active)),
+            ),
             Err(error) => return Some(Err(error)),
         };
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
@@ -141,6 +147,9 @@ impl AcpState {
                     return crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
                 }
             };
+            if let Some(used) = used {
+                used.store(crate::daemon::now_ms(), Ordering::Relaxed);
+            }
             if peeks {
                 let answer = serde_json::to_value(result).unwrap_or(Value::Null);
                 return crate::respond(&sink, request, Ok(answer));

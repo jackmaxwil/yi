@@ -2724,8 +2724,10 @@ fn a_chat_whose_files_are_worked_in_is_not_the_idle_one() -> TestResult {
     client.request("init", "initialize", json!({"protocolVersion": 2}))?;
     let worked = new_idle_session(&mut client, &dir, 0)?;
     let idle = new_idle_session(&mut client, &dir, 1)?;
+    let limit = std::time::Duration::from_secs(5);
     let began = std::time::Instant::now();
     for n in 2.. {
+        let asked = std::time::Instant::now();
         // Each asks for a file of its own: a file open already is asked again by the app alone.
         std::fs::write(dir.join(format!("é{n}.txt")), "é")?;
         let path = format!("é{n}.txt");
@@ -2741,16 +2743,49 @@ fn a_chat_whose_files_are_worked_in_is_not_the_idle_one() -> TestResult {
         let cwd = json!({"cwd": dir.display().to_string()});
         client.request(&format!("new-{n}"), "session/new", cwd)?;
         let loaded = attached(&mut client, &format!("list-{n}"))?;
+        // A round slower than the limit makes both idle, and says nothing.
         assert!(
-            loaded.contains(&worked),
+            loaded.contains(&worked) || asked.elapsed() >= limit,
             "dropped while it was worked in: {loaded:?}"
         );
-        if !loaded.contains(&idle) {
+        if loaded.contains(&worked) && !loaded.contains(&idle) {
             return client.finish();
         }
         assert!(
             began.elapsed() < std::time::Duration::from_secs(60),
             "{loaded:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Incident: an app sends a refused edit again every two seconds, and each counted as use, so a
+/// chat with one stayed in memory for good.
+#[test]
+fn a_chat_whose_edit_is_refused_again_and_again_is_idle() -> TestResult {
+    let dir = temp_dir("resident-refused")?;
+    let mut client = AcpClient::spawn_unloading(&dir, "2500")?;
+    client.request("init", "initialize", json!({"protocolVersion": 2}))?;
+    let refused = new_idle_session(&mut client, &dir, 0)?;
+    let began = std::time::Instant::now();
+    for n in 1.. {
+        let edit = json!({"sessionId": refused, "path": "../é.txt", "do": "edit", "at": 0,
+            "cut": 0, "put": "é", "over": "", "hash": ""});
+        let answer = client.request(&format!("edit-{n}"), "_yi/draft", edit)?;
+        assert!(
+            answer.last().is_some_and(|f| f.get("error").is_some()),
+            "{answer:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        // Opening a chat is one of the moments the idle ones are dropped.
+        let cwd = json!({"cwd": dir.display().to_string()});
+        client.request(&format!("new-{n}"), "session/new", cwd)?;
+        if !attached(&mut client, &format!("list-{n}"))?.contains(&refused) {
+            return client.finish();
+        }
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(30),
+            "a refused edit keeps it loaded"
         );
     }
     Ok(())

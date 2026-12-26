@@ -70,9 +70,9 @@ fn owed(id: &str, wake: &WeakUnboundedSender<Incoming>) -> bool {
     true
 }
 
-/// Whether a person asks this as they work. What an app asks on a clock, or again because the host
-/// said something moved, is not theirs: it would keep every chat that only shows loaded for good.
-fn by_hand(method: &str, params: &Value) -> bool {
+/// Whether a person asks this as they work. What an app may ask by itself, on a clock or after a
+/// change, in the same words is not theirs: it would keep a chat that only shows loaded for good.
+pub(crate) fn by_hand(method: &str, params: &Value) -> bool {
     let word = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
         DRAFT_METHOD => match word("do") {
@@ -80,13 +80,17 @@ fn by_hand(method: &str, params: &Value) -> bool {
             "open" => !crate::draft::watched(word("sessionId"), word("path")),
             _ => true,
         },
-        HISTORY_METHOD => word("do") != "list" || params.get("after").is_some_and(Value::is_string),
+        HISTORY_METHOD => match word("do") {
+            "list" => params.get("after").is_some_and(Value::is_string),
+            "compare" => !word("now").starts_with("local://"),
+            _ => true,
+        },
+        SETTLE_METHOD => word("do") != "start" || params.get("again") == Some(&Value::Bool(true)),
         TESTS_METHOD => word("do") != "open",
         DEBUG_METHOD | BRING_METHOD => word("do") != "look",
         LSP_METHOD => !matches!(word("operation"), "diagnostics" | "hints" | "servers"),
         EDITS_METHOD
         | SEARCH_METHOD
-        | SETTLE_METHOD
         | LSP_PERMIT_METHOD
         | MERGE_METHOD
         | COMMIT_METHOD
@@ -187,12 +191,12 @@ impl AcpState {
         yi_runtime::schedule::release_unloaded(&self.schedules_root, id);
     }
 
-    /// Incident: only a turn counted as use, so a chat a person had been editing in for ten minutes
-    /// was unloaded under them, and what they typed next went nowhere.
+    /// Incident: only a turn counted as use, so a chat being edited in was unloaded under a person.
+    /// A draft's ask counts once answered: an app sends a refused edit again every two seconds.
     pub(crate) fn used(&self, method: &str, params: &Value) {
         let id = params.get("sessionId").and_then(Value::as_str);
         let handle = id.and_then(|id| self.sessions.get(id));
-        if let Some(handle) = handle.filter(|_| by_hand(method, params)) {
+        if let Some(handle) = handle.filter(|_| method != DRAFT_METHOD && by_hand(method, params)) {
             (handle.last_active).store(crate::daemon::now_ms(), Ordering::Relaxed);
         }
     }
@@ -341,7 +345,12 @@ mod tests {
                 HISTORY_METHOD,
                 serde_json::to_value(HistoryAsk::Text { version: hash() })?,
             ),
-            (SETTLE_METHOD, json!({"do": "start"})),
+            (
+                HISTORY_METHOD,
+                json!({"do": "compare", "was": null, "now": "git://é/a"}),
+            ),
+            (SETTLE_METHOD, json!({"do": "start", "again": true})),
+            (SETTLE_METHOD, json!({"do": "pick"})),
             (TESTS_METHOD, serde_json::to_value(TestsAsk::List)?),
             (COMMIT_METHOD, json!({})),
             (LSP_METHOD, lsp("hover")),
@@ -359,6 +368,11 @@ mod tests {
             (TESTS_METHOD, serde_json::to_value(TestsAsk::Open)?),
             (DEBUG_METHOD, serde_json::to_value(DebugAsk::Look)?),
             (BRING_METHOD, serde_json::to_value(BringAsk::Look)?),
+            (
+                HISTORY_METHOD,
+                json!({"do": "compare", "was": null, "now": "local://é"}),
+            ),
+            (SETTLE_METHOD, json!({"do": "start"})),
             (LSP_METHOD, lsp("diagnostics")),
             (LSP_METHOD, lsp("servers")),
             (yi_types::commit::CHANGES_METHOD, json!({"seen": "é"})),

@@ -314,6 +314,26 @@ fn a_session_comes_back_to_the_slot_it_left_past_a_lower_free_one() -> TestResul
     Ok(())
 }
 
+/// Incident: a stop between dropping a chat's branch and clearing its slot's record left every later
+/// claim at "pathspec 'yi/s-one' did not match", so the chat could not be opened again.
+#[test]
+fn a_session_whose_branch_went_before_its_record_gets_its_slot_back() -> TestResult {
+    let rig = Rig::new("half-left")?;
+    let pool = rig.pool(2)?;
+    let lane = pool.claim("s-one", ClaimBase::Main)?;
+    let left = lane.path().to_path_buf();
+    let record = left.with_extension("json");
+    let held = std::fs::read(&record)?;
+    drop(lane);
+    std::fs::write(&record, held)?;
+    std::fs::write(left.join("é.txt"), "written since")?;
+    let back = pool.claim("s-one", ClaimBase::Main)?;
+    assert_eq!(back.path(), left);
+    assert_eq!(head(&left)?.branch(), Some(back.branch()));
+    assert!(left.join("é.txt").is_file(), "and nothing in it is lost");
+    Ok(())
+}
+
 /// Probe repos deleted and recreated at the same path left slots whose `.git` named a gitdir
 /// that was gone, and every later claim in the project died on `not a git repository`.
 #[test]
