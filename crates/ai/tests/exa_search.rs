@@ -196,6 +196,43 @@ fn lite_refuses_max_age_hours() -> TestResult {
 }
 
 #[test]
+fn a_live_exa_search_uses_a_key_written_after_the_provider_was_built() -> TestResult {
+    let scratch = crate::scratch::Scratch::new("exa-live")?;
+    let previous_home = std::env::var_os("HOME");
+    let previous_key = std::env::var_os("EXA_API_KEY");
+    unsafe {
+        std::env::set_var("HOME", &*scratch);
+        std::env::remove_var("EXA_API_KEY");
+    }
+    let provider = ExaSearch::live(None).with_base("http://127.0.0.1:1");
+    let tokens = scratch.join(".yi/providers/tokens");
+    std::fs::create_dir_all(&tokens)?;
+    std::fs::write(
+        tokens.join("exa.json"),
+        r#"{"version":1,"kind":"key","access":"store-exa-key","refresh":null,"expires_ms":0}"#,
+    )?;
+    let (port, _, served) = crate::loopback_server::serve([reply("200 OK", HIGHLIGHTS)])?;
+    let provider = provider.with_base(format!("http://127.0.0.1:{port}"));
+    let response = provider.search(&request()?);
+    let requests = served.join().map_err(|_| "server thread panicked")?;
+    match previous_home {
+        Some(value) => unsafe { std::env::set_var("HOME", value) },
+        None => unsafe { std::env::remove_var("HOME") },
+    }
+    match previous_key {
+        Some(value) => unsafe { std::env::set_var("EXA_API_KEY", value) },
+        None => unsafe { std::env::remove_var("EXA_API_KEY") },
+    }
+    response?;
+    let captured = requests.first().ok_or("no request reached the server")?;
+    assert!(
+        captured.contains("store-exa-key"),
+        "the next search ignored the store write: {captured}"
+    );
+    Ok(())
+}
+
+#[test]
 fn env_exa_key_resolves_before_the_store() -> TestResult {
     let previous = std::env::var("EXA_API_KEY").ok();
     unsafe { std::env::set_var("EXA_API_KEY", "env-exa-key") };

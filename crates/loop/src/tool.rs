@@ -41,6 +41,13 @@ pub trait AgentTool: Send + Sync {
         self.execution_mode(args) == crate::config::ExecutionMode::Sequential
     }
 
+    /// Whether this call still runs once an earlier one ended its message: a plain look, never
+    /// a call that ends the turn or waits, which would act on work that did not happen.
+    #[must_use]
+    fn runs_after_failure(&self, _args: &Map<String, Value>) -> bool {
+        false
+    }
+
     fn execute<'a>(
         &'a self,
         tool_call_id: &'a str,

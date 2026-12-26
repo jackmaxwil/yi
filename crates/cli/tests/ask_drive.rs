@@ -22,6 +22,14 @@ fn asked(
     name: &str,
     turns: Vec<Vec<yi_types::message::Content>>,
 ) -> Result<(Vec<Value>, Scratch, String), Box<dyn Error>> {
+    asked_on(name, turns, None)
+}
+
+fn asked_on(
+    name: &str,
+    turns: Vec<Vec<yi_types::message::Content>>,
+    path: Option<&std::ffi::OsStr>,
+) -> Result<(Vec<Value>, Scratch, String), Box<dyn Error>> {
     let dir = Scratch::new(name)?;
     let (project, home) = (dir.join("shop"), dir.home()?);
     std::fs::create_dir_all(&project)?;
@@ -39,7 +47,11 @@ fn asked(
     let script = dir.join("script.jsonl");
     std::fs::write(&script, lines.join("\n"))?;
     let sessions = dir.join("sessions");
-    let output = yi_command(&home)
+    let mut command = yi_command(&home);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let output = command
         .args([
             "ask",
             "--yolo",
@@ -160,6 +172,57 @@ fn commands_that_change_no_file_earn_no_nudge_and_no_drive_row() -> TestResult {
     ];
     let (entries, _dir, stderr) = asked("yi-ask-looks", vec![looks, tick])?;
     let said = nudges(&entries);
+    assert!(
+        !said.iter().any(|nudge| nudge.contains("landed")),
+        "nothing landed, and the model was told it had: {said:#?}\n{stderr}"
+    );
+    assert_eq!(drive_rows(&entries), 0, "{stderr}");
+    Ok(())
+}
+
+/// Dies when snapshots turn off and the probe cannot say the tree is unmoved: the same
+/// read-only commands then earn "3 changes have landed" and a drive row.
+#[test]
+fn commands_that_change_no_file_earn_no_nudge_when_snapshots_are_off() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let shim = Scratch::new("yi-ask-looks-slow")?;
+    let path = std::env::var_os("PATH").ok_or("no PATH")?;
+    let real = (std::env::split_paths(&path).map(|dir| dir.join("git")))
+        .find(|candidate| candidate.is_file())
+        .ok_or("no git on PATH")?;
+    let body = format!(
+        "#!/bin/sh\ncase \"$*\" in *write-tree*) sleep 0.6;; esac\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    std::fs::write(shim.join("git"), body)?;
+    std::fs::set_permissions(shim.join("git"), std::fs::Permissions::from_mode(0o755))?;
+    let joined = std::env::join_paths(
+        std::iter::once(shim.to_path_buf()).chain(std::env::split_paths(&path)),
+    )?;
+    let looks = (LOOKS.iter().zip(["c1", "c2", "c3"]))
+        .map(|(command, id)| bash(id, command, None))
+        .collect();
+    let list = json!({"op": "set", "list": "- [ ] look around"});
+    let tick = vec![
+        faux_tool_call("c4", "todo", args(list)),
+        bash("c5", "ls; echo \"exit=$?\"", Some("t1 done")),
+    ];
+    let (entries, _dir, stderr) = asked_on("yi-ask-looks-off", vec![looks, tick], Some(&joined))?;
+    let said = nudges(&entries);
+    assert!(
+        entries.iter().any(|entry| {
+            entry["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|block| {
+                    block["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("per-call snapshots off"))
+                })
+        }),
+        "snapshots stayed on: {stderr}"
+    );
     assert!(
         !said.iter().any(|nudge| nudge.contains("landed")),
         "nothing landed, and the model was told it had: {said:#?}\n{stderr}"

@@ -33,18 +33,7 @@ impl App {
             }
             _ => Moves::default(),
         };
-        let code = cell
-            .details
-            .get("exitCode")
-            .and_then(serde_json::Value::as_i64);
-        let said_twice = code
-            .filter(|code| *code != 0)
-            .map(|code| format!("exit code: {code}"));
-        (cell.preview)
-            .retain(|row| !row.starts_with(ROW) && Some(row.trim()) != said_twice.as_deref());
-        while cell.preview.last().is_some_and(|row| row.trim().is_empty()) {
-            cell.preview.pop();
-        }
+        crate::transcript::drop_told(&mut cell.preview, &cell.details);
         if cell.name == "plan" && done {
             self.note_plan(&mut cell);
         }
