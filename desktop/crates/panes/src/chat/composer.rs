@@ -50,6 +50,7 @@ mod lists;
 mod options;
 mod paste;
 pub(crate) mod rewrite;
+pub(crate) mod secret;
 mod slash;
 mod suggest;
 
@@ -639,6 +640,15 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }
 
+/// The box gives up the keyboard for a field that comes over it.
+pub(crate) fn let_go(win: &mut Win, pane: PaneId) {
+    // Incident: a slash line's Return clears the draft, and a field changed in the same step
+    // with its model still focused keeps the keyboard over any focus asked for.
+    if let Some(draft) = win.edits.get_mut(&field(pane, DRAFT)) {
+        draft.focused = false;
+    }
+}
+
 /// Sets the draft to `text`, the caret at its end.
 fn put(win: &mut Win, pane: PaneId, text: String) {
     follow(win, pane);
@@ -985,6 +995,8 @@ pub struct Composer<'a> {
     /// Going back to an earlier point is offered, and whether it asks about the files:
     /// [`back::standing`].
     pub back: Option<bool>,
+    /// The value a `/secret` asks for: [`secret::standing`].
+    pub secret: Option<secret::Card<'a>>,
     pub form: Form,
     /// The window's height above the keyboard, in the view's points: a phone's box grows to two
     /// fifths of it before it scrolls. 0 keeps a pane's six lines.
@@ -1101,6 +1113,7 @@ impl Composer<'_> {
             .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
+            .children((self.secret.as_ref()).map(|card| secret::card(tokens, self.key, pane, card)))
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
             .children(lists::menu(tokens, self.key, pane, &draft.text))

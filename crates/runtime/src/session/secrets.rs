@@ -36,7 +36,7 @@ impl AgentSession {
                 suffix = suffix.saturating_add(1);
             }
             broker.put(&name, value).map_err(|err| err.to_string())?;
-            let (host, header) = crate::secret::host_header(&name);
+            let (host, header) = yi_types::secret::host_header(&name);
             let title = format!("Use the pasted secret {name}");
             let description = format!(
                 "saved {name} ({} chars, starts {}). Allow this session to use it? [y/N]",
@@ -90,7 +90,7 @@ impl AgentSession {
         }
         let broker = self.secret_broker().map_err(|err| err.to_string())?;
         broker.put(name, value).map_err(|err| err.to_string())?;
-        let (host, header) = crate::secret::host_header(name);
+        let (host, header) = yi_types::secret::host_header(name);
         let custody = if host.is_some() {
             Custody::Wire
         } else {

@@ -117,7 +117,10 @@ impl SecretBroker {
         BufReader::new(stdout).read_line(&mut line)?;
         let response: BrokerResponse = serde_json::from_str(&line)?;
         if let BrokerResponse::Error { message } = response {
-            return Err(SecretError::Refused(message));
+            // The broker words its own refusal with the same opening, and its tool ends in a newline.
+            let said = message.trim_end();
+            let said = said.strip_prefix("secret broker refused: ").unwrap_or(said);
+            return Err(SecretError::Refused(said.to_owned()));
         }
         Ok(response)
     }
@@ -833,24 +836,6 @@ pub fn remembered(home: &Path) -> Result<Vec<(String, Custody, Option<String>)>,
         .into_iter()
         .map(|(name, entry)| (name.0, entry.custody, entry.host))
         .collect())
-}
-
-pub fn host_header(name: &str) -> (Option<String>, Option<String>) {
-    match name.split('.').next().unwrap_or_default() {
-        "github" => (
-            Some("api.github.com".to_owned()),
-            Some("Authorization: token {}".to_owned()),
-        ),
-        "slack" => (
-            Some("slack.com".to_owned()),
-            Some("Authorization: Bearer {}".to_owned()),
-        ),
-        "google" => (
-            Some("generativelanguage.googleapis.com".to_owned()),
-            Some("x-goog-api-key: {}".to_owned()),
-        ),
-        _ => (None, None),
-    }
 }
 
 pub fn security_path() -> PathBuf {

@@ -3,6 +3,7 @@
 use std::error::Error;
 
 use serde_json::Value;
+use yi_types::acp_app::AcpSecretResult;
 use yi_types::acp_method::{
     AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpReadParams,
     AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
@@ -26,7 +27,7 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 10] = [
+    let typed: [(&str, Through); 11] = [
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
@@ -37,9 +38,10 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("why-v1.jsonl", through::<AcpWhyResult>),
         ("rewrite-v1.jsonl", through::<AcpRewriteResult>),
         ("session-list-v1.jsonl", through::<AcpSessionList>),
+        ("secret-v1.jsonl", through::<AcpSecretResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 17);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 21);
     Ok(())
 }
 

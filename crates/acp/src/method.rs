@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use yi_types::acp_app::AcpSecretResult;
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
@@ -29,6 +30,16 @@ pub fn empty() -> Value {
 
 pub fn text(text: String) -> Value {
     reply!(&AcpTextResult {
+        text,
+        extra: Map::new(),
+    })
+}
+
+pub fn secret(kept: Result<String, String>) -> Value {
+    let ok = kept.is_ok();
+    let (Ok(text) | Err(text)) = kept;
+    reply!(&AcpSecretResult {
+        ok,
         text,
         extra: Map::new(),
     })

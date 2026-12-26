@@ -78,6 +78,7 @@ pub const STEER: &str = "_yi/steer";
 /// Takes a steer back before the run reads it.
 pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
+pub const SECRET: &str = "_yi/secret";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
 /// The recap of the span since the thread's last user message: `_yi/recap`.
@@ -140,6 +141,7 @@ pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
 pub use yi_types::lane::CommitsResult;
+pub use yi_types::secret::{SecretName, host_header};
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
 pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;
@@ -202,6 +204,10 @@ pub fn steer(thread: &ThreadId, text: &str) -> Value {
 
 pub fn slash(thread: &ThreadId, line: &str) -> Value {
     json!({"sessionId": thread, "line": line})
+}
+
+pub fn secret(thread: &ThreadId, name: &str, value: &str) -> Value {
+    json!({"sessionId": thread, "name": name, "value": value})
 }
 
 pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {

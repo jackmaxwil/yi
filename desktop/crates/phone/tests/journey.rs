@@ -64,6 +64,8 @@ fn command(home: &Path) -> Command {
     command.env("HOME", home);
     // A busy machine refuses a session by its live load; the journey is not about admission.
     command.env(yi_types::HOST_SAMPLE_VAR, "cpus=8 load=200");
+    // Never the machine's own keychain: a secret goes to a script's file, or nowhere.
+    command.env("YI_SECURITY_CLI", home.join("security.sh"));
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
         command.env_remove(key);
     }

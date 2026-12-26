@@ -107,3 +107,8 @@ fn plugins_and_servers_open_from_the_box_on_a_mac() -> Check {
 fn a_servers_prompt_is_a_command_on_a_mac() -> Check {
     gaps::a_servers_prompt_is_a_command(&APP)
 }
+
+#[test]
+fn a_secret_is_shown_nowhere_on_a_mac() -> Check {
+    gaps::a_secret_is_shown_nowhere(&APP, 0.0)
+}

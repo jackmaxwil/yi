@@ -28,7 +28,7 @@ pub(crate) struct SecretView {
 
 impl SecretView {
     pub(crate) fn new(name: SecretName, tx: CommandSender) -> Self {
-        let (host, header) = yi_runtime::secret::host_header(name.as_str());
+        let (host, header) = yi_types::secret::host_header(name.as_str());
         let custody = if host.is_some() {
             Custody::Wire
         } else {

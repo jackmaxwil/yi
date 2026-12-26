@@ -16,8 +16,8 @@ use crate::settings::pane::act;
 use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the nine [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 27] = [
+/// `_yi/slash` but the ten [`run`] opens here; Yi refuses any other word in its own words.
+pub(crate) const COMMANDS: [(&str, &str); 28] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
@@ -43,6 +43,10 @@ pub(crate) const COMMANDS: [(&str, &str); 27] = [
     ("theme", "choose a theme"),
     ("learn", "read a skill"),
     ("queue", "run a message after this turn"),
+    (
+        "secret",
+        "keep a secret for this chat, as /secret github.token",
+    ),
     ("quota", "show subscription quota and when it resets"),
     (
         "local",
@@ -121,6 +125,10 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         // With words after it the line is Yi's to answer: `/mcp add name url`.
         "mcp" if line.trim() == "mcp" => act::show(win, tx, Tab::Mcp),
         "plugins" if line.trim() == "plugins" => act::show(win, tx, Tab::Plugins),
+        "secret" => {
+            let name = line.trim().strip_prefix("secret").unwrap_or_default();
+            super::secret::open(win, tx, pane, key, name);
+        }
         "tree" => crate::chat::pane::tree::open(win, tx, pane, key),
         "plantree" => crate::chat::pane::tree::open_plan(win, tx, pane, key),
         "editor" => {

@@ -19,7 +19,7 @@ pub fn parse_params<T: DeserializeOwned + Default>(params: &Value) -> T {
 }
 
 /// A string field; `""` when absent or not a string.
-fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub(crate) fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let value = Value::deserialize(deserializer)?;
     Ok(value.as_str().unwrap_or_default().to_owned())
 }

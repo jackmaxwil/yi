@@ -52,7 +52,26 @@ impl fmt::Debug for SecretName {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The host a name's first part sends its value to, and the header it goes in; none is for a command.
+pub fn host_header(name: &str) -> (Option<String>, Option<String>) {
+    match name.split('.').next().unwrap_or_default() {
+        "github" => (
+            Some("api.github.com".to_owned()),
+            Some("Authorization: token {}".to_owned()),
+        ),
+        "slack" => (
+            Some("slack.com".to_owned()),
+            Some("Authorization: Bearer {}".to_owned()),
+        ),
+        "google" => (
+            Some("generativelanguage.googleapis.com".to_owned()),
+            Some("x-goog-api-key: {}".to_owned()),
+        ),
+        _ => (None, None),
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretValue(pub String);
 

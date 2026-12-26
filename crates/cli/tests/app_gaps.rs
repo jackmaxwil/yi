@@ -1,6 +1,7 @@
 //! What the terminal does in its own process and an app asks the server for, over `yi serve`.
 
 use std::error::Error;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -27,7 +28,18 @@ fn served(
         std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
         std::fs::write(path, holds)?;
     }
-    let (daemon, socket) = crate::daemon::spawn_daemon_in(&dir, &home)?;
+    // Never the machine's own keychain: what it is given goes to a file, or is refused.
+    let fake = dir.join("fake-security");
+    let body = "if [ \"$1\" != add-generic-password ]; then exit 1; fi\n\
+        if [ -e \"$HOME/locked\" ]; then echo 'the keychain is locked' >&2; exit 1; fi\n\
+        while [ -e \"$HOME/asks\" ]; do sleep 0.05; done\n\
+        cat > \"$HOME/kept\"";
+    std::fs::write(&fake, format!("#!/bin/sh\n{body}\n"))?;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))?;
+    let mut command = crate::yi_bin::yi_command(&home);
+    command.env("YI_SECURITY_CLI", &fake);
+    let model = ["--model", "faux/faux-1"];
+    let (daemon, socket) = crate::daemon::spawn_daemon_from(command, &dir, &home, &model)?;
     let daemon = Reaped(daemon);
     let mut client = DaemonClient::connect(&socket)?;
     client.request("i", "initialize", json!({"protocolVersion": 2}))?;
@@ -63,5 +75,60 @@ fn an_mcp_servers_prompt_runs_from_any_client() -> TestResult {
         missing.contains("nosuch"),
         "the server's own refusal: {missing}"
     );
+    Ok(())
+}
+
+/// Every file under `dir` that holds `bytes`.
+fn holding(dir: &Path, bytes: &[u8]) -> Result<Vec<std::path::PathBuf>, Box<dyn Error>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            found.extend(holding(&path, bytes)?);
+        } else if path.is_file() {
+            let held = std::fs::read(&path)?;
+            if held.windows(bytes.len()).any(|part| part == bytes) {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Dies with a secret given at an app kept anywhere but the keychain, said back, or lost with no
+/// reason given when the keychain refuses it; or with the server held while the keychain asks.
+#[test]
+fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
+    const VALUE: &str = "ghp-größe-0123456789";
+    let (dir, _daemon, mut client, session) = served(json!({}), &[])?;
+    let give = |name: &str| json!({"sessionId": session, "name": name, "value": VALUE});
+    let kept = client.request("s", "_yi/secret", give("github.token"))?;
+    let said = kept["result"]["text"].as_str().unwrap_or_default();
+    assert_eq!(kept["result"]["ok"], true, "{kept}");
+    assert!(
+        said.contains("github.token") && said.contains("api.github.com"),
+        "{said}"
+    );
+    let home = dir.join("home");
+    assert_eq!(std::fs::read_to_string(home.join("kept"))?, VALUE);
+    std::fs::write(home.join("asks"), "")?;
+    client.send("w", "_yi/secret", give("github.token"))?;
+    let other = json!({"sessionId": session, "line": "queue"});
+    let meanwhile = client.request("o", "_yi/slash", other)?;
+    assert!(meanwhile["result"]["text"].is_string(), "{meanwhile}");
+    std::fs::remove_file(home.join("asks"))?;
+    let waited = client.read_until(|frame| frame["id"] == "w")?;
+    let waited = waited.last().ok_or("no answer")?;
+    assert_eq!(waited["result"]["ok"], true, "{waited}");
+    let refused = client.request("b", "_yi/secret", give("../oops"))?;
+    assert_eq!(refused["result"]["ok"], false, "{refused}");
+    std::fs::write(home.join("locked"), "")?;
+    let locked = client.request("l", "_yi/secret", give("db.pass"))?;
+    assert_eq!(locked["result"]["ok"], false, "{locked}");
+    let why = locked["result"]["text"].as_str().unwrap_or_default();
+    assert_eq!(why, "secret broker refused: the keychain is locked");
+    let answers = format!("{kept}{refused}{locked}");
+    assert!(!answers.contains("0123456789"), "{answers}");
+    assert_eq!(holding(&dir, VALUE.as_bytes())?, [home.join("kept")]);
     Ok(())
 }

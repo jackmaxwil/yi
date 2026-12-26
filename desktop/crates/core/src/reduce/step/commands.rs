@@ -9,7 +9,7 @@ use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
-use crate::reduce::state::{Asked, Back, Held, Later, Link, Wire};
+use crate::reduce::state::{Asked, Back, Given, Held, Later, Link, Secret, Wire};
 use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
 use crate::reduce::step::suggest::Suggestion;
@@ -39,6 +39,11 @@ pub const SEND_QUEUED: CommandId = CommandId("thread.send-queued");
 pub const STEER: CommandId = CommandId("thread.steer");
 /// The text is a slash command's line, such as `undo`.
 pub const SLASH: CommandId = CommandId("thread.slash");
+/// Asks for the value of the secret the text names; the view draws the field.
+pub const SECRET_ASK: CommandId = CommandId("thread.secret-ask");
+/// The text is the value of the secret asked for: it goes to Yi's keychain and is kept nowhere here.
+pub const SECRET_KEEP: CommandId = CommandId("thread.secret-keep");
+pub const SECRET_DROP: CommandId = CommandId("thread.secret-drop");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
 /// Takes the next prompt Yi offered away: shown, taken or typed over.
@@ -391,6 +396,16 @@ impl Wire {
                 return;
             }
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
+            (SECRET_ASK, Some(name)) => return self.secret_ask(thread, name, at),
+            (SECRET_DROP, _) => return self.secret = None,
+            (SECRET_KEEP, Some(value)) => {
+                let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {
+                    return;
+                };
+                secret.state = Given::Sent;
+                let params = request::secret(thread, secret.name.as_str(), value);
+                (request::SECRET, params)
+            }
             (SET_OPTION, Some(text)) => match text.split_once('=') {
                 Some((option, value)) => {
                     let params = request::set_option(thread, option, value);
@@ -408,6 +423,24 @@ impl Wire {
             _ => return,
         };
         self.call(method, params, at, out);
+    }
+
+    fn secret_ask(&mut self, thread: &ThreadId, name: &str, at: Millis) {
+        self.secret = None;
+        if name.is_empty() {
+            let usage = "usage: /secret <name>, for example /secret github.token";
+            return self.thread(thread).answer(at, usage.to_owned());
+        }
+        match yi_types::secret::SecretName::parse(name) {
+            Ok(name) => {
+                self.secret = Some(Secret {
+                    thread: thread.clone(),
+                    name,
+                    state: Given::Typing,
+                });
+            }
+            Err(why) => self.thread(thread).answer(at, format!("/secret: {why}")),
+        }
     }
 
     pub(crate) fn unsteer(

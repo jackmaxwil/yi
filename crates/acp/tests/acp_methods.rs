@@ -4,6 +4,7 @@ use std::error::Error;
 
 use serde_json::{Value, json};
 use yi_acp::method::{self, parse};
+use yi_types::acp_app::{AcpSecretParams, AcpSecretResult};
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams,
     AcpKernelExecuteParams, AcpPlanParams, AcpPlanResult, AcpRewindParams, AcpRewindResult,
@@ -214,6 +215,13 @@ fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
         assert_eq!(asked.length, old);
         Ok(result!(AcpRewriteResult, reply)
             .map(|(r, _)| method::rewrite(r.text.ok_or(r.reason.unwrap_or_default()))))
+    })?;
+    check("secret-v1.jsonl", &|params, reply| {
+        let asked: AcpSecretParams = parse(params);
+        assert_eq!(asked.name, old_text(params, "name"));
+        assert_eq!(asked.value.expose(), old_text(params, "value"));
+        Ok(result!(AcpSecretResult, reply)
+            .map(|(r, _)| method::secret(if r.ok { Ok(r.text) } else { Err(r.text) })))
     })?;
     check("session-list-v1.jsonl", &|_, reply| {
         let Some((list, _)) = result!(AcpSessionList, reply) else {

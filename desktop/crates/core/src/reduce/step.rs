@@ -16,7 +16,9 @@ use crate::msg::Effect;
 use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
-use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
+use crate::reduce::state::{
+    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Wire,
+};
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::turns::words_of;
 use crate::reduce::usage::Tokens;
@@ -482,6 +484,11 @@ impl Wire {
                     self.thread(&told).answer(at, said);
                 }
             }
+            Asked::Secret(thread) => {
+                let said = text(&result, "/text").unwrap_or_default();
+                let kept = result.pointer("/ok") == Some(&Value::Bool(true));
+                self.secret_told(&thread, kept, said, at);
+            }
             Asked::Plan(read) => {
                 self.thread(&read).ledger = Some(match serde_json::from_value(result) {
                     Ok(ledger) => Ledger::Read(Box::new(ledger)),
@@ -518,6 +525,22 @@ impl Wire {
         let agents = &mut self.thread(thread).agents;
         if let Some(agent) = crate::reduce::agents::agent(agents, child, at) {
             agent.gone = gone;
+        }
+    }
+
+    /// Yi's answer to a value it was given: kept, the card goes and the thread says so; not kept,
+    /// the card says why, or the thread does once the card was closed.
+    fn secret_told(&mut self, thread: &ThreadId, kept: bool, said: String, at: Millis) {
+        let open = self.secret.as_mut();
+        let open = open.filter(|open| open.thread == *thread && open.state == Given::Sent);
+        match open {
+            Some(open) if !kept => open.state = Given::Refused(said),
+            open => {
+                if open.is_some() {
+                    self.secret = None;
+                }
+                self.thread(thread).answer(at, said);
+            }
         }
     }
 
@@ -586,6 +609,16 @@ impl Wire {
             // A typed slash line was the person's own: its refusal is said where they typed it.
             (Asked::Slash(told), Refusal::Server { message, .. }) => {
                 self.thread(told).answer(at, message.clone());
+            }
+            (Asked::Secret(thread), Refusal::Server { code: UNKNOWN, .. }) => {
+                let old = "this Yi is too old to take a secret from an app".to_owned();
+                self.secret_told(thread, false, old, at);
+            }
+            (Asked::Secret(thread), Refusal::Server { message, .. }) => {
+                self.secret_told(thread, false, message.clone(), at);
+            }
+            (Asked::Secret(thread), other) => {
+                self.secret_told(thread, false, other.to_string(), at);
             }
             (Asked::Slash(told), other) => self.thread(told).answer(at, other.to_string()),
             (Asked::Plan(read), Refusal::Server { message, .. }) => {

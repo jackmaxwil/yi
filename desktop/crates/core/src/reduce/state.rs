@@ -60,6 +60,8 @@ pub struct Wire {
     pub local_said: Option<String>,
     /// Why Yi refused the last change to a setting, a plugin or a server; gone with the next ask.
     pub settings_refused: Option<String>,
+    /// The one secret being asked for, by `/secret`.
+    pub secret: Option<Secret>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
     /// The request that drew `square`: the daemon's end notice for another code leaves it.
@@ -193,6 +195,8 @@ pub enum Asked {
         to: Back,
     },
     Slash(ThreadId),
+    /// A secret given to a thread; its value is not told again.
+    Secret(ThreadId),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
     /// A next prompt for the thread: `_yi/suggest`.
@@ -252,6 +256,23 @@ pub(crate) struct Later {
     pub(crate) things: Vec<Thing>,
 }
 
+/// A secret asked of the person for `thread`. Its value is in the view's field alone, never here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Secret {
+    pub thread: ThreadId,
+    pub name: yi_types::secret::SecretName,
+    pub state: Given,
+}
+
+/// Where a [`Secret`] stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Given {
+    Typing,
+    Sent,
+    /// Yi did not keep it, and why.
+    Refused(String),
+}
+
 /// A request that got no result, for whoever asked to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -304,6 +325,7 @@ impl Asked {
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::SECRET, Some(thread)) => Self::Secret(thread),
             (request::PLAN, Some(thread)) => Self::Plan(thread),
             (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
             (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
@@ -382,6 +404,7 @@ impl Wire {
             | Asked::Steer { .. }
             | Asked::Unsteer { .. }
             | Asked::Slash(_)
+            | Asked::Secret(_)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }
             | Asked::Child { .. }

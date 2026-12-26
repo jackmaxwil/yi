@@ -1,4 +1,5 @@
 use serde_json::Value;
+use yi_types::acp_app::AcpSecretParams;
 use yi_types::acp_method::AcpSlashParams;
 
 use crate::{AcpState, respond};
@@ -49,6 +50,29 @@ impl AcpState {
                 respond(&sink, request, Ok(crate::method::text(text)));
             });
         }
+        None
+    }
+
+    /// `_yi/secret`: the keychain's own tool runs, so it is waited for off the request loop.
+    pub(crate) fn secret(
+        &mut self,
+        request: Value,
+        params: &Value,
+    ) -> Option<Result<Value, (i64, String)>> {
+        if let Ok(id) = Self::session_id(params) {
+            self.ensure_loaded(&id);
+        }
+        let (handle, _) = match self.session(params) {
+            Ok(found) => found,
+            Err(error) => return Some(Err(error)),
+        };
+        let session = std::sync::Arc::clone(&handle.session);
+        let sink = std::sync::Arc::clone(&self.sink);
+        let asked: AcpSecretParams = crate::method::parse(params);
+        tokio::task::spawn_blocking(move || {
+            let kept = session.keep_secret(&asked.name, asked.value.expose());
+            respond(&sink, request, Ok(crate::method::secret(kept)));
+        });
         None
     }
 }

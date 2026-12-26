@@ -268,3 +268,64 @@ pub fn a_servers_prompt_is_a_command(app: &App) -> Check {
     assert!(asked(&sent, "session/prompt").is_err());
     Ok(())
 }
+
+/// A secret is typed into its own field the moment it is asked for, is on screen, in the copy
+/// board, the box and the model nowhere, and leaves in one request; refused, it is typed again.
+pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
+    const VALUE: &str = "ghp-größe-0123456789";
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    let clipboard = rune::clipboard::memory();
+    runtime.use_clipboard(&clipboard);
+    let hidden = |runtime: &Runtime<Win>| -> Check {
+        let drawn = format!("{:?}", runtime.elements());
+        assert!(!drawn.contains("0123456789"), "on screen");
+        let model = format!("{:?}", runtime.state.hub.try_borrow()?.model);
+        assert!(!model.contains("0123456789"), "in the model");
+        Ok(())
+    };
+    say(&mut runtime, "/secret github.token")?;
+    assert!(says(&runtime, "Only api.github.com receives it"));
+    // No press on the field: the keys must already be its own.
+    write(&mut runtime, VALUE);
+    hidden(&runtime)?;
+    let boxed = ending(&runtime, ".composer.input")?.text;
+    assert!(!boxed.unwrap_or_default().contains("ghp"), "in the box");
+    for key in ["a", "c", "x"] {
+        runtime.key(KeyEvent {
+            key: Key::Text(key.into()),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        });
+        settle(&mut runtime);
+    }
+    assert_eq!(clipboard.text(), None);
+    let small: Vec<_> = heights(&runtime, ".composer.secret.")
+        .into_iter()
+        .filter(|(_, tall)| *tall < least)
+        .collect();
+    assert!(small.is_empty(), "too small to press: {small:?}");
+    tap(&mut runtime, ".composer.secret.keep")?;
+    let given = asked(&sent, "_yi/secret")?;
+    assert_eq!(given["params"]["name"], "github.token");
+    assert_eq!(given["params"]["value"], VALUE);
+    hidden(&runtime)?;
+    let no = json!({"ok": false, "text": "the keychain is locked"});
+    answer(&mut runtime, &given, "result", &no)?;
+    assert!(says(&runtime, "Not kept: the keychain is locked"));
+    tap(&mut runtime, ".composer.secret.input")?;
+    write(&mut runtime, "zwei-ß");
+    press(&mut runtime, Key::Enter);
+    let given = asked(&sent, "_yi/secret")?;
+    assert_eq!(given["params"]["value"], "zwei-ß", "the first one was kept");
+    let yes = json!({"ok": true, "text": "saved github.token (6 chars)"});
+    answer(&mut runtime, &given, "result", &yes)?;
+    assert!(ending(&runtime, ".composer.secret").is_err());
+    assert!(says(&runtime, "saved github.token"));
+    say(&mut runtime, "/secret ../oops")?;
+    assert!(ending(&runtime, ".composer.secret").is_err());
+    assert!(says(&runtime, "a name may only use letters"));
+    assert!(sent.borrow().iter().all(|line| !line.contains("ghp-")));
+    Ok(())
+}
