@@ -69,6 +69,7 @@ mod lsp_life;
 mod lsp_live;
 mod lsp_safety;
 mod lsp_service;
+mod manage_providers;
 mod memo;
 mod memory_inject;
 mod memory_journal;

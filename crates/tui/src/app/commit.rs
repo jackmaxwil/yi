@@ -49,7 +49,7 @@ impl App {
         self.write_cell(&cell);
     }
 
-    pub(super) fn write_cell(&mut self, cell: &Cell) {
+    pub(crate) fn write_cell(&mut self, cell: &Cell) {
         if matches!(cell, Cell::User { .. }) {
             self.pending_prompt_mark = true;
         }

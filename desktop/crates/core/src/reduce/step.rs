@@ -1,6 +1,7 @@
 //! One server event into the model, and one wire-routed command into a request.
 
 pub mod commands;
+pub mod recap;
 pub mod rewrite;
 pub mod suggest;
 #[cfg(test)]
@@ -260,6 +261,7 @@ impl Wire {
         let was = std::mem::replace(&mut thread.state, run);
         if over {
             self.arm(id, &was, at);
+            self.quiet(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
             self.asks.retain(|ask| &ask.thread != id);
         }
@@ -332,6 +334,7 @@ impl Wire {
             return;
         }
         self.suggest_due(at, out);
+        self.recap_due(at, out);
         self.send_drafts(at, out);
         self.send_langs(at, out);
         self.send_searches(at, out);
@@ -495,11 +498,7 @@ impl Wire {
             }
             Asked::Child { thread, child } => self.gone(&thread, &child, false, at),
             Asked::Suggest(thread) => self.suggested(&thread, &result, at),
-            Asked::Recap(recap) => {
-                if let Some(said) = text(&result, "/text") {
-                    self.thread(&recap).note(at, said.to_owned());
-                }
-            }
+            Asked::Recap { thread, auto } => self.recapped(&thread, auto, result, at),
             Asked::Rewrite { thread, draft } => self.rewrote(&thread, draft, Ok(&result)),
             Asked::Job(watched) => {
                 let Some(watch) = self.watches.get_mut(&watched) else {
@@ -604,6 +603,7 @@ impl Wire {
             (Asked::Plan(read), other) => {
                 self.thread(read).ledger = Some(Ledger::Refused(other.to_string()));
             }
+            (Asked::Recap { thread, auto }, _) => self.unrecapped(thread, *auto, &why, at),
             (Asked::Suggest(thread), _) => self.unsuggested(thread, &why, at),
             (Asked::Rewrite { thread, draft }, _) => {
                 let why = match &why {
@@ -637,7 +637,6 @@ impl Wire {
                 | Asked::New { .. }
                 | Asked::Options(_)
                 | Asked::Pin(_)
-                | Asked::Recap(_)
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)

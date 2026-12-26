@@ -245,3 +245,52 @@ pub fn login(args: &[String]) -> i32 {
 pub fn logout(args: &[String]) -> i32 {
     yi_oauth::cli::run("logout", args)
 }
+
+pub fn env_source(provider: &str) -> Option<String> {
+    env_key(provider)?;
+    env_var(provider)
+        .map(str::to_owned)
+        .or_else(|| custom_key(provider).and_then(|custom| custom.env.clone()))
+        .or_else(|| Some("config.json".to_owned()))
+}
+
+pub fn login_ids() -> Vec<String> {
+    registry::ids()
+}
+
+pub fn paste_login(provider: &str) -> bool {
+    matches!(
+        registry::lookup(provider),
+        Ok(Some(registry::Kind::ApiKey)) | Ok(None)
+    )
+}
+
+pub fn save_key_at(home: &std::path::Path, provider: &str, key: &str) -> Result<(), String> {
+    if env_key(provider).is_some() {
+        let source = env_source(provider).unwrap_or_else(|| "the environment".to_owned());
+        return Err(format!(
+            "{provider} already has a key from {source}; unset it before pasting"
+        ));
+    }
+    if !paste_login(provider) {
+        return Err(format!(
+            "{provider} is an OAuth login: run yi login {provider}"
+        ));
+    }
+    let credential = flow::login_api_key(key.to_owned()).map_err(|error| error.to_string())?;
+    Store::open(Store::root_under(home))
+        .save(provider, &credential)
+        .map_err(|error| error.to_string())
+}
+
+pub fn logout_at(home: &std::path::Path, provider: &str) -> Result<(), String> {
+    if env_key(provider).is_some() {
+        let source = env_source(provider).unwrap_or_else(|| "the environment".to_owned());
+        return Err(format!(
+            "{provider} is set from {source}; unset it to log out"
+        ));
+    }
+    Store::open(Store::root_under(home))
+        .delete(provider)
+        .map_err(|error| error.to_string())
+}
