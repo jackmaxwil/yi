@@ -110,6 +110,15 @@ impl Draft {
         self.why_not().is_none() && self.buffer.ready()
     }
 
+    /// Follows the saved text the buffer now has, so the next look compares with that.
+    fn refresh(&mut self) {
+        if self.saved != self.buffer.was() {
+            self.saved = self.buffer.was().to_owned();
+            self.saved_lines = self.saved.split('\n').map(str::to_owned).collect();
+        }
+        (self.seen, self.view_seen) = (None, None);
+    }
+
     pub(crate) fn was(&self) -> &str {
         self.buffer.was()
     }
@@ -262,12 +271,7 @@ impl Editor {
         let ready = draft.buffer.ready();
         let bar = draft.buffer.clash().map(|clash| clash.disk.clone());
         let answered = draft.buffer.answered(result, &draft.now);
-        if draft.saved != draft.buffer.was() {
-            draft.saved = draft.buffer.was().to_owned();
-            draft.saved_lines = draft.saved.split('\n').map(str::to_owned).collect();
-        }
-        draft.seen = None;
-        draft.view_seen = None;
+        draft.refresh();
         draft.saving &= !answered.saved && answered.refused.is_none();
         draft.saving &= draft.buffer.clash().is_none();
         if let Some(why) = answered.refused {
@@ -406,6 +410,7 @@ impl Editor {
             return why;
         }
         let back = self.draft.buffer.bring_back();
+        self.draft.refresh();
         if !self.draft.typable() {
             let why = self.draft.why_not().unwrap_or("it has not opened yet");
             return format!("this file only shows here: {why}");

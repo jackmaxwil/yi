@@ -35,6 +35,17 @@ cut: none desktop/crates/phone/src/start/far/page.rs
 cut: none desktop/crates/phone/tests/journey.rs
 cut: none desktop/docs/architecture.md
 cut: none desktop/tests/journeys/all/run.py
+cut: desktop/crates/core/src/wire/request.rs | pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value { | the host has its own language servers, so the Desktop puts no list of them there
+cut: desktop/crates/core/src/command/tools.rs | pub const OPEN: CommandId = CommandId("lsp.open"); | the host is told of a file's text with each question, so no command opens one
+cut: desktop/crates/phone/src/start.rs | offered: Option<Receiver<PaneKind>>, | a phone asks the host itself for every panel, so none is offered later by a Mac app
+cut: desktop/crates/ui/src/grid_view/aimed.rs | if wire.served.is_some() && FROM_THE_MAC.contains(&command) { | the host carries out every language command, so a phone hides none
+cut: desktop/crates/ui/src/code/marks.rs | pub fn glyph(mut self, line: LineNo, glyph: Glyph) -> Marks { | a line's problem has a column of its own, and its fixes are offered with the problem's card
+cut: desktop/crates/ui/src/code/view/tests.rs | .glyph(line(20), Glyph::Fix) | the bulb it drew is gone; the test now holds the problem mark to its own column
+cut: none crates/console/src/menu.rs
+cut: none desktop/crates/core/src/reduce/drafts/stand_in.rs
+cut: none desktop/crates/ui/src/code/edit.rs
+cut: none desktop/crates/ui/src/code/edit/tests.rs
+cut: none desktop/crates/ui/src/menu/context.rs
 decision: language help belongs to the host and is the same in every app: one server for each language and folder answers the terminal, the Mac, the phone and the model's tool, reads a person's unsaved text at the revision the app names, and runs restricted (Yi's sandbox, no network, writes to its own cache alone, a project's build scripts and plugins off) until a person answers once for that folder; the apps' switch `lsp.apps` is on and the model's `lsp.enabled` stays off, so nobody pays for a tool they did not ask for | the owner's rule "yi tui desktop and ios mobile must have parity", and the review of #3141, which found that a question held up the worker, that a cancel threw the loaded project away and that restricted was a list of polite options; a client in each app would have been a third and a fourth copy of the Desktop's | delete `_yi/lsp`'s typed items, `yi_types::lang` and the apps' help, and give the Desktop its own client back from this change's parent
 ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a rename or fix that reaches other files is shown line by line, made whole or not at all, and can be put back; a folder's own code runs only after one answer kept for every app, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer`, T2)
 ledger+: console editor and viewers | completions open under the line as it is typed and take Enter or Tab only once one is chosen, with a card for a name, a call's parameters, problems, rename, quick fix, outline and symbols on ⌥ keys or the ⌥c menu (`console_code::enter_is_the_texts_until_a_completion_is_chosen`, `console_code::a_name_is_followed_to_its_places`, T2)

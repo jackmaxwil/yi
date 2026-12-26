@@ -23,6 +23,18 @@ raise: crate runtime +1868
 raise: crate tools +27
 raise: crate types +1427
 raise: tests +3968
+cut: crates/console/src/draft.rs | pub(crate) fn clash_patch(&self) -> Option<String> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
+cut: crates/console/src/editor_view.rs | fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
+cut: desktop/crates/panes/src/code_view/bars.rs | pub(super) fn compare(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option<El> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
+cut: desktop/crates/panes/src/code_view/edit.rs | pub(super) compare: Option<usize>, | the pane holds the clash being settled, not a row of a whole-file compare
+cut: desktop/crates/panes/src/code_view/edit/scenes.rs | scene("code/compare", |hub| { | the scenes of settling show each clash where the compare was
+cut: desktop/crates/panes/src/code_view/edit/tests.rs | assert!(desk.rect("code-0.both").is_some()); | the compare it pressed is gone; `edit/tests/settle.rs` tests what took its place
+cut: crates/cli/tests/console_editor.rs | rows[3].ends_with("− is the file's, + is yours."), | the screen that settles a clash names each side over its own lines
+cut: none crates/acp/src/draft.rs
+cut: none crates/console/src/app/draft.rs
+cut: none desktop/crates/core/src/reduce/drafts.rs
+cut: none desktop/tests/journeys/daily/run.py
+cut: none scripts/guardrails/baselines/schemas.lock
 decision: merges resolve in the session's copy, and a clash never leaves the project folder half merged: a merge that would clash is refused before anything is written, no clock ends one that writes files, one git at a time writes a folder, a person can stop it, and what one that ended early left is named with a command that takes out only that, main is merged in git's object store, each clashing file is settled as a draft, and the session's branch takes the result in one fast-forward | plan section 4.7, approved by the owner 2026-12-23; `git merge` in the project folder left its markers there for a person to find | delete `_yi/settle` and `_yi/bring` with `runtime/src/draft/`, and give the changed-file bar its two-text comparison back
 ledger+: console editor and viewers | clashes of a changed file are settled one at a time with `1`, `2`, `3`, `4` for neither, or typed words over a result that shows what gets saved, and main is brought into a chat from the review, file by file (`console_editor::settle::clashes_are_settled_one_at_a_time_and_then_saved`, `console_editor::settle::main_is_brought_in_from_the_review_file_by_file`, T2)
 ledger+: desktop app | on the Mac, iPhone and iPad a file that clashes is settled a clash at a time with both sides and the result in view, and main is brought into a chat's own copy from Changes (`code_view::edit::tests::settle`, `changes::pane::tests::bring`, T0)

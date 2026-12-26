@@ -6,6 +6,7 @@ use yd_core::ids::{PaneId, ThreadId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{DebugAsk, DebugField, DebugHeld, quoted};
+use yd_core::reduce::threads::Thread;
 use yd_ui::a11y;
 use yd_ui::code::edit::code_input;
 use yd_ui::pane::PaneCx;
@@ -49,8 +50,12 @@ pub fn debugger(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&DebugHeld
 /// works in a checkout of its own: a line there is not that line of what runs.
 pub fn beside(hub: &Hub, pane: PaneId) -> Option<(&ThreadId, Option<&DebugHeld>)> {
     let thread = shown::of_pane(hub, pane)?;
-    let own = shown::panes_in(hub, thread) == shown::works_in(hub, thread);
-    debugger(hub, pane).filter(|_| own)
+    debugger(hub, pane).filter(|_| !another_copy(hub, thread))
+}
+
+/// Whether the panes of `thread` show the project's copy of its files, not the one that runs.
+pub fn another_copy(hub: &Hub, thread: &Thread) -> bool {
+    shown::panes_in(hub, thread) != shown::works_in(hub, thread)
 }
 
 pub fn ask(win: &mut Win, pane: PaneId, ask: DebugAsk) {
