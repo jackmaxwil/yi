@@ -116,6 +116,47 @@ fn login_logout_round_trip() -> TestResult {
     assert!(!home.join(".yi/providers/tokens/lonely.json").exists());
     Ok(())
 }
+fn claude_login_config_error(home: &std::path::Path, operation: &str) -> TestResult {
+    std::fs::write(home.join(".yi/config.last-good.json"), "{}")?;
+    let output = yi_command(home)
+        .args(["login", "claude", "--no-browser"])
+        .env_remove("HTTPS_PROXY")
+        .env_remove("HTTP_PROXY")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "error: cannot {operation} {}:",
+            home.join(".yi/config.json").display()
+        )),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "{}", stdout(&output));
+    Ok(())
+}
+
+#[test]
+fn claude_login_refuses_bad_config_json() -> TestResult {
+    let workspace = Workspace::new("claude-login-bad-config")?;
+    let home = workspace.0.join("home");
+    for contents in ["{", r#"{"claude":{"orgUuid":2}}"#] {
+        std::fs::write(home.join(".yi/config.json"), contents)?;
+        claude_login_config_error(&home, "parse")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_login_refuses_bad_config_read() -> TestResult {
+    let workspace = Workspace::new("claude-login-unreadable-config")?;
+    let home = workspace.0.join("home");
+    let config = home.join(".yi/config.json");
+    std::fs::remove_file(&config)?;
+    std::fs::create_dir(&config)?;
+    claude_login_config_error(&home, "read")
+}
 
 #[test]
 fn openai_codex_login_warns_only_for_a_user_profile() -> TestResult {
