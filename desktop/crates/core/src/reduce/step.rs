@@ -161,6 +161,11 @@ fn text(result: &Value, at: &str) -> Option<String> {
 impl Wire {
     fn frame(&mut self, frame: Frame, at: Millis, out: &mut Vec<Request>) {
         match frame {
+            // `/update` for no thread tells its lines to none.
+            Frame::Update {
+                thread,
+                update: Update::Notice(line),
+            } if thread.as_str().is_empty() => self.updating(line, false),
             Frame::Update { thread, update } => self.update(thread, update, at, out),
             Frame::Ask { id, params } => self.ask(id, *params, at, out),
             Frame::Reply { id, result } => self.settle(&id, result, at, out),
@@ -319,7 +324,8 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            let long = matches!(pending.asked, Asked::Prompt { .. } | Asked::Update);
+            late(pending.at) && !long
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -512,6 +518,7 @@ impl Wire {
                     self.thread(&told).answer(at, said);
                 }
             }
+            Asked::Update => self.updating(text(&result, "/text").unwrap_or_default(), true),
             Asked::Secret(thread) => {
                 let said = text(&result, "/text").unwrap_or_default();
                 let kept = result.pointer("/ok") == Some(&Value::Bool(true));
@@ -655,6 +662,7 @@ impl Wire {
             (Asked::Slash(told), Refusal::Server { message, .. }) => {
                 self.thread(told).answer(at, message.clone());
             }
+            (Asked::Update, why) => self.updating(why.to_string(), true),
             (Asked::Secret(thread), Refusal::Server { code: UNKNOWN, .. }) => {
                 let old = "this Yi is too old to take a secret from an app".to_owned();
                 self.secret_told(thread, false, old, at);

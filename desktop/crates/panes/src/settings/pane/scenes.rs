@@ -30,6 +30,7 @@ pub const SCENES: &[Scene] = &[
     scene("settings/manage", manage),
     scene("settings/servers", servers),
     scene("settings/local", local),
+    scene("settings/update", update),
     scene("settings/list", list),
     // The same pane under the fixtures of its two side columns: parity reads a scene by name.
     scene("settings-groups/mockup", mockup),
@@ -249,6 +250,21 @@ fn servers(hub: &mut Hub) {
         state.tab = Tab::Mcp;
         state.confirm = Some("Mcp/linear/Login".to_owned());
         state.problem = Some(super::manage::browser("linear", "this machine"));
+    }
+}
+
+/// Update Yi on a paired machine, asked once.
+fn update(hub: &mut Hub) {
+    mockup(hub);
+    hub.model.wire.far = Some("studio-mac".to_owned());
+    hub.model.wire.link = yd_core::reduce::state::Link::Up {
+        server: "0.1618.0".to_owned(),
+        since: yd_core::ids::Millis(0),
+        latency: None,
+    };
+    if let Some(state) = state(hub) {
+        state.tab = Tab::Update;
+        state.confirm = Some(super::update::ASKED.to_owned());
     }
 }
 

@@ -13,6 +13,7 @@ mod scenes;
 pub mod state;
 #[cfg(test)]
 mod tests;
+mod update;
 
 use std::io::Write as _;
 
@@ -32,6 +33,7 @@ use yd_core::reduce::step::commands::{MANAGE_READ, SETTINGS_READ};
 use yd_core::settings::store;
 use yd_ui::chrome::tabs::{FILE, SLIDERS, Tab, Tabs};
 use yd_ui::grid_view::picker;
+use yd_ui::kit::icons::LOWER;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick::Finder;
@@ -150,7 +152,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         // The cross on All and Changed goes back to the group's tab, which has none.
         fixed: matches!(
             which,
-            Which::Group | Which::Plugins | Which::Mcp | Which::Providers
+            Which::Group | Which::Plugins | Which::Mcp | Which::Providers | Which::Update
         ),
         preview: false,
         dot: false,
@@ -165,6 +167,7 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
             tab(Which::Plugins, &FILE, "Plugins".to_owned(), None),
             tab(Which::Mcp, &FILE, "MCP".to_owned(), None),
             tab(Which::Providers, &FILE, "Providers".to_owned(), None),
+            tab(Which::Update, &LOWER, "Update Yi".to_owned(), None),
             tab(
                 Which::Changed,
                 &CHECK,
@@ -253,7 +256,9 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .or_else(|| keys.problems.first().map(ToString::to_string));
     let problem = problem.or_else(|| model.wire.settings_refused.clone());
     let link = down(pane);
-    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
+    let on_update = state.tab == Which::Update;
+    let listed = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
+    let on_manage = on_update || listed;
     let add = fields::drawn(pane, Part::Add, "");
     let confirm = state.confirm.as_deref();
     let body = manage::view(&manage::Drawn {
@@ -270,6 +275,10 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         problem: problem.as_deref(),
         loading: model.wire.manage.is_empty() && link.is_none(),
     });
+    let body = match on_update {
+        true => update::view(pane, &key, confirm),
+        false => body,
+    };
     let said = match problem {
         Some(why) => Some((why, true)),
         None if model.wire.settings.is_empty() && link.is_none() => {
@@ -337,7 +346,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .min_h(0.0)
         .fill(colour(tint))
         .children(read_yi(model, &key))
-        .children(read_manage(model, &key, on_manage))
+        .children(read_manage(model, &key, listed))
         .children(read_local(model, &key));
     // A phone is narrower than the three columns: its groups are a list, each opening alone.
     if phone {

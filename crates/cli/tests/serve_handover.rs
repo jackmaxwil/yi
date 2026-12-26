@@ -962,8 +962,8 @@ fn slash_update_in_the_console_shows_the_update_and_moves_the_server() -> TestRe
     Ok(())
 }
 
-/// While `/update`'s child runs a second `/update` is refused by name and `/reload` is held,
-/// since a handover then would wait on the child; once it is done the move it asks for runs.
+/// While `/update`'s child runs a second is refused by name and `/reload` is held; once it is done
+/// the move it asks for runs. An app's button asks from no session and still gets its lines.
 #[test]
 fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestResult {
     let dir = Scratch::new("yi-update-once")?;
@@ -998,8 +998,16 @@ fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestRes
     )?;
     put(&bin, &dir.join("new-yi"))?;
     let line = |text: &str| json!({"sessionId": session, "line": text});
-    client.send("u1", "_yi/slash", line("update"))?;
-    client.read_until(|frame| frame["params"]["update"]["text"] == "started")?;
+    client.send(
+        "u1",
+        "_yi/slash",
+        json!({"sessionId": "", "line": "update"}),
+    )?;
+    let started = client.read_until(|frame| frame["params"]["update"]["text"] == "started")?;
+    assert_eq!(
+        started.last().map(|f| &f["params"]["sessionId"]),
+        Some(&json!(""))
+    );
     let answer = |frame: Value| frame["result"]["text"].as_str().map(str::to_owned);
     let second = answer(client.request("u2", "_yi/slash", line("update"))?);
     assert_eq!(

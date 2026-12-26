@@ -126,6 +126,7 @@ pub(super) fn run(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, line: &st
         // With words after it the line is Yi's to answer: `/mcp add name url`.
         "mcp" if line.trim() == "mcp" => act::show(win, tx, Tab::Mcp),
         "plugins" if line.trim() == "plugins" => act::show(win, tx, Tab::Plugins),
+        "update" if line.trim() == "update" => act::show(win, tx, Tab::Update),
         "secret" => {
             let name = line.trim().strip_prefix("secret").unwrap_or_default();
             super::secret::open(win, tx, pane, key, name);

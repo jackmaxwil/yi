@@ -15,6 +15,7 @@ pub enum Tab {
     Plugins,
     Mcp,
     Providers,
+    Update,
 }
 
 impl Tab {
@@ -29,6 +30,7 @@ impl Tab {
             Tab::Plugins => "Manage plugins",
             Tab::Mcp => "MCP servers",
             Tab::Providers => "Model providers",
+            Tab::Update => "Update Yi",
             Tab::Group | Tab::All | Tab::Changed => "",
         }
     }
@@ -41,6 +43,7 @@ impl Tab {
             Tab::Plugins,
             Tab::Mcp,
             Tab::Providers,
+            Tab::Update,
         ]
         .into_iter()
         .find(|tab| tab.id() == id)
@@ -91,7 +94,9 @@ impl State {
             return browse::search(rows, &self.search);
         }
         match self.tab {
-            Tab::All | Tab::Plugins | Tab::Mcp | Tab::Providers => rows.iter().collect(),
+            Tab::All | Tab::Plugins | Tab::Mcp | Tab::Providers | Tab::Update => {
+                rows.iter().collect()
+            }
             Tab::Changed => rows.iter().filter(|row| row.changed()).collect(),
             Tab::Group => {
                 let group = self.group_in(rows);

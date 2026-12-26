@@ -10,7 +10,7 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs as icons;
 use yd_ui::kit::bars::footer;
-use yd_ui::kit::icons::{SEARCH, glyph};
+use yd_ui::kit::icons::{LOWER, SEARCH, glyph};
 use yd_ui::kit::key_hint::key_hint;
 use yd_ui::line_icon;
 use yd_ui::theme::look::{BODY, LABEL, META, NONE, colour};
@@ -125,6 +125,7 @@ fn icon_of(group: &str) -> &'static rune::Icon {
         "MCP servers" => &icons::GLOBE,
         "Model providers" => &icons::TARGET,
         "Projects" => &icons::FOLDER,
+        "Update Yi" => &LOWER,
         "Models" => &icons::TARGET,
         "Permissions" => &icons::SHIELD,
         "Security" => &LOCK,
@@ -155,7 +156,7 @@ fn listed_row(d: &Drawn<'_>, name: &str, first: bool) -> El {
 }
 
 /// What the Mac has as tabs, a phone lists as a card of their own.
-const WAYS: [Tab; 3] = [Tab::Plugins, Tab::Mcp, Tab::Providers];
+const WAYS: [Tab; 4] = [Tab::Plugins, Tab::Mcp, Tab::Providers, Tab::Update];
 
 fn tab_row(d: &Drawn<'_>, tab: Tab, first: bool) -> El {
     let (pane, name) = (d.pane, tab.title());

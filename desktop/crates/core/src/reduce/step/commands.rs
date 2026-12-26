@@ -85,6 +85,8 @@ pub const DENY: CommandId = CommandId("approval.deny");
 pub const ANSWER: CommandId = CommandId("approval.answer");
 /// Answers every waiting ask `cancelled`: what the app does as it quits.
 pub const CANCEL_ASKS: CommandId = CommandId("approval.cancel-all");
+/// Puts Yi's newest release in place of the one this app is joined to.
+pub const UPDATE_YI: CommandId = CommandId("yi.update");
 /// Asks for the Plugins and MCP rows.
 pub const MANAGE_READ: CommandId = CommandId("manage.read");
 /// The text is the action as JSON: `{kind, id, action, target?}`, as `_yi/ext_act` takes it.
@@ -233,6 +235,10 @@ impl Wire {
             }
             SETTINGS_READ => {
                 self.call(request::SETTINGS, json!({}), at, out);
+            }
+            UPDATE_YI => {
+                let none = ThreadId::new("");
+                self.call(request::SLASH, request::slash(&none, "update"), at, out);
             }
             MANAGE_READ => {
                 self.call(request::EXT_LIST, json!({}), at, out);

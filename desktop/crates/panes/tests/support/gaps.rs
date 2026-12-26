@@ -9,10 +9,11 @@ use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{PROJECT_DOWN, PROJECT_UP};
-use yd_core::ids::ThreadId;
+use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
-use yd_core::msg::{Effect, Msg};
+use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::wire::event::WireEvent;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::view;
 use yd_ui::menu::context;
@@ -666,5 +667,66 @@ pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
     send(&mut runtime, "quietly")?;
     let quietly = end(&"quietly".into(), "stop");
     assert!(!ends(&mut runtime, &thread, &quietly)?, "sound off");
+    Ok(())
+}
+
+/// `/update` opens Update Yi, which names the Yi and the machine it is on, and sends nothing until
+/// the second press. Its lines and its answer show there, however long it takes.
+pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    runtime.state.hub.try_borrow_mut()?.model.wire.far = Some("B\u{fc}ro-Mac".to_owned());
+    say(&mut runtime, "/update")?;
+    follow(&mut runtime)?;
+    assert!(says(&runtime, " on B\u{fc}ro-Mac"));
+    let tall = heights(&runtime, ".update.go");
+    assert!(
+        tall.len() == 1 && tall.iter().all(|(_, high)| *high >= least),
+        "{tall:?}"
+    );
+    tap(&mut runtime, ".update.go")?;
+    assert!(says(&runtime, "in place of Yi on B\u{fc}ro-Mac"));
+    assert!(asked(&sent, "_yi/slash").is_err(), "not on one press");
+    tap(&mut runtime, ".update.go")?;
+    let update = asked(&sent, "_yi/slash")?;
+    assert_eq!(update["params"], json!({"sessionId": "", "line": "update"}));
+    assert!(says(&runtime, "Updating Yi on"));
+    assert!(ending(&runtime, ".update.go").is_err(), "it runs once");
+    let line = json!({"sessionUpdate": "_yi/notice", "text": "installed yi 0.1.0 \u{2192} 0.2.0"});
+    let params = json!({"sessionId": "", "update": line});
+    let frame = json!({"jsonrpc": "2.0", "method": "session/update", "params": params});
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        play(
+            &mut hub.model,
+            &json!({"dir": "recv", "frame": frame}).to_string(),
+        )?;
+        // A download may take minutes: the wait for other answers is half of one.
+        let at = Millis(hub.model.now.0.saturating_add(300_000));
+        step(&mut hub.model, Msg::Wire(WireEvent::Poll { at }));
+        let threads = &hub.model.wire.threads;
+        assert!(!threads.contains_key(&ThreadId::new("")), "no such chat");
+    }
+    settle(&mut runtime);
+    assert!(says(&runtime, "installed yi 0.1.0") && says(&runtime, "Updating Yi on"));
+    let done = json!({"text": "the server now serves yi 0.2.0"});
+    answer(&mut runtime, &update, "result", &done)?;
+    assert!(says(&runtime, "now serves yi 0.2.0") && !says(&runtime, "Updating Yi"));
+
+    tap(&mut runtime, ".update.go")?;
+    tap(&mut runtime, ".update.go")?;
+    let again = asked(&sent, "_yi/slash")?;
+    assert!(!says(&runtime, "0.2.0"), "the last one's lines are gone");
+    let why = json!({"code": -32601, "message": "unknown method _yi/slash"});
+    answer(&mut runtime, &again, "error", &why)?;
+    assert!(says(&runtime, "unknown method"));
+    ending(&runtime, ".update.go")?;
+    {
+        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
+        let (at, why) = (model.now, yd_core::wire::event::Down::NoServer);
+        step(model, Msg::Wire(WireEvent::Down { at, why }));
+    }
+    settle(&mut runtime);
+    assert!(says(&runtime, "Not joined to Yi on B\u{fc}ro-Mac"));
+    assert!(ending(&runtime, ".update.go").is_err());
     Ok(())
 }

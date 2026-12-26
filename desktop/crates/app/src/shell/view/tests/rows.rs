@@ -148,3 +148,8 @@ fn projects_are_put_in_order_on_a_mac() -> Check {
 fn a_finished_turn_chimes_for_words_sent_here_on_a_mac() -> Check {
     gaps::a_finished_turn_chimes_for_words_sent_here(&APP)
 }
+
+#[test]
+fn yi_is_updated_after_one_question_on_a_mac() -> Check {
+    gaps::yi_is_updated_after_one_question(&APP, 0.0)
+}

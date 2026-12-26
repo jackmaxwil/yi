@@ -180,3 +180,8 @@ fn projects_are_put_in_order_on_a_phone() -> Check {
 fn a_finished_turn_chimes_for_words_sent_here_on_a_phone() -> Check {
     gaps::a_finished_turn_chimes_for_words_sent_here(&APP)
 }
+
+#[test]
+fn yi_is_updated_after_one_question_on_a_phone() -> Check {
+    gaps::yi_is_updated_after_one_question(&APP, 43.9)
+}

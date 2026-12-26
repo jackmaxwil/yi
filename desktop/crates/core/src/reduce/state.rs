@@ -67,6 +67,8 @@ pub struct Wire {
     pub skills: Option<Skills>,
     /// The usage limits being shown, by `/quota`.
     pub limits: Option<Limits>,
+    /// The update of Yi asked for from here, running or over.
+    pub update: Option<Updating>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
     /// The request that drew `square`: the daemon's end notice for another code leaves it.
@@ -207,6 +209,8 @@ pub enum Asked {
     Secret(ThreadId),
     /// The skills of a folder.
     Skills(String),
+    /// Yi's own update: `/update`, for no thread.
+    Update,
     /// A thread's usage limits, and of which provider.
     Limits(ThreadId, String),
     /// The thread's plan ledger, for `/plantree`.
@@ -317,6 +321,14 @@ pub struct Limits {
     pub read: Read,
 }
 
+/// Yi putting its newest release in its own place, as its machine tells it: its lines so far,
+/// with its answer or why there is none after them once it is over.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Updating {
+    pub said: Vec<String>,
+    pub over: bool,
+}
+
 /// Where a [`Limits`] stands.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Read {
@@ -386,6 +398,7 @@ impl Asked {
             (request::RECAP, Some(thread)) => Self::Recap(thread),
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
+            (request::SLASH, Some(thread)) if thread.as_str().is_empty() => Self::Update,
             (request::SLASH, Some(thread)) => Self::Slash(thread),
             (request::SECRET, Some(thread)) => Self::Secret(thread),
             (request::SKILLS, _) => Self::Skills(text("/cwd").unwrap_or_default().to_owned()),
@@ -455,6 +468,7 @@ impl Wire {
             // A square asked for again hides the last one, which may be spent.
             Asked::Square => (self.square, self.square_asked) = (None, None),
             Asked::Settings | Asked::Manage => self.settings_refused = None,
+            Asked::Update => self.update = Some(Updating::default()),
             Asked::Prompt { thread, text } | Asked::Steer { thread, text } => {
                 self.typed(thread, text);
             }
@@ -478,6 +492,14 @@ impl Wire {
             | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
+        }
+    }
+
+    /// One more line of the update; the last once it is `over`.
+    pub(crate) fn updating(&mut self, line: String, over: bool) {
+        if let Some(update) = &mut self.update {
+            update.said.push(line);
+            update.over = over;
         }
     }
 
