@@ -167,7 +167,7 @@ pub(crate) fn render_navigator(
     }
     if entries.is_empty() {
         lines.push(Line::styled(
-            "   nothing matches — `in path` starts a chat there, `e path` opens a file, `md path`, `diff path`, `nb`",
+            "   nothing matches — `in path` starts a chat there, `attach name` adds one to the prompt, `e path` opens a file, `md path`, `diff path`, `nb`",
             theme.dim_style(),
         ));
     }

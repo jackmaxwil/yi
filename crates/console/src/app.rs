@@ -746,6 +746,7 @@ impl App {
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
             Action::NewElsewhere => self.open_navigator(elsewhere::IN),
+            Action::AttachChat => self.open_navigator(attach::ATTACH),
             Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
@@ -960,6 +961,7 @@ impl App {
 }
 
 mod asks;
+mod attach;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;

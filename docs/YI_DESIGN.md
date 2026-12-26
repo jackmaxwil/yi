@@ -1488,7 +1488,7 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   JSON, Quote, Inspect; on a prompt Re-ask from here and Rewind to here, the conversation or it and
   its files; on an answer Fork here, a side session beside the chat; Open in ▸ each app `open` in config.json
   names, run by the daemon on the message saved as markdown),
-  a pane (close, zoom, split) or a sidebar session (open, open beside, pin or unpin); ⌥c opens it for the
+  a pane (close, zoom, split) or a sidebar session (open, open beside, attach, pin); ⌥c opens it for the
   focused pane or session. A verb that never applies is absent, one blocked now is greyed with
   its reason, and a row with a key names it. With more than one pane in a tab, the focused pane's
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
@@ -1511,6 +1511,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
 - ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
   (in place, claiming no lane), a known project, or any folder of the daemon's machine, listed by
   `_yi/folders`. A console joined to another host lists no checkouts and says so.
+- ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
+  as one mark; the prompt carries its title and its `history://` address, never its words. A draft
+  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while

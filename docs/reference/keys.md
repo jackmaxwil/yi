@@ -27,6 +27,7 @@ session in front wears a tinted row.
 | `⌥1..9` | resume that rail slot into the focused pane |
 | `⌥n` | new session in the focused pane |
 | `⌥⇧n` | new session in a worktree, a project or a folder picked in the palette (`in path`) |
+| `⌥⇧a` | add another chat to the prompt, picked in the palette (`attach name`) |
 | `⌥v` `⌥s` `⌥x` `⌥z` | split right, split down, close, zoom |
 | `⌥←→↑↓` | move focus between panes (solo child focus when there is one pane) |
 | `⌥t` `⌥]` `⌥[` `ctrl+b 1..9` | tabs |

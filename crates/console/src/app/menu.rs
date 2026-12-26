@@ -319,6 +319,11 @@ impl App {
                     self.toggle_pin(outbound, &id);
                 }
             }
+            (Target::Session(index), Verb::Attach) => {
+                if let Some(id) = self.state.order.get(index).cloned() {
+                    self.attach_chat(&id);
+                }
+            }
             (Target::Session(index), Verb::OpenBeside) => {
                 self.state.selected = index;
                 self.state.cursor_moved = true;

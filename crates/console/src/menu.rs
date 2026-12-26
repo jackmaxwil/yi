@@ -45,6 +45,8 @@ pub enum Verb {
     Open,
     OpenBeside,
     Pin,
+    /// Put the session on the focused chat's prompt.
+    Attach,
     /// Start a session in the nth project directory of a `NewSession` menu.
     NewIn(usize),
 }
@@ -126,6 +128,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 Verb::Pin,
                 chord_for(Action::Pin, facts.cmd),
             ),
+            item("Attach to the prompt", Verb::Attach, ""),
         ],
     }
 }

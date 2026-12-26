@@ -25,6 +25,10 @@ impl App {
         if let Some(typed) = query.strip_prefix(super::elsewhere::IN) {
             return self.places(typed);
         }
+        if let Some(typed) = query.strip_prefix(super::attach::ATTACH) {
+            let chats = self.attachable(typed).into_iter();
+            return chats.map(PaletteEntry::Session).collect();
+        }
         let needle = query.trim().to_lowercase();
         let mut entries: Vec<PaletteEntry> = CHORDS
             .iter()
@@ -103,6 +107,11 @@ impl App {
                         if let Some(action) = CHORDS.get(index).and_then(|chord| chord.action) {
                             self.apply_action(outbound, action);
                         }
+                    }
+                    Some(PaletteEntry::Session(session))
+                        if query.starts_with(super::attach::ATTACH) =>
+                    {
+                        self.attach_chat(&session);
                     }
                     Some(PaletteEntry::Session(session)) => {
                         if let Some(pane_id) = self.state.focused_pane_id() {

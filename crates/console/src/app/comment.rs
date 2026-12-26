@@ -329,19 +329,6 @@ impl App {
         }
     }
 
-    /// Sets a thing in the draft of the chat that holds `session`: its mark there, or why not.
-    pub(super) fn attach(
-        &mut self,
-        session: &SessionId,
-        label: &str,
-        words: &str,
-    ) -> Result<String, String> {
-        let chat = self.state.chats_mut(session).into_iter().next();
-        chat.ok_or("no open chat holds this session, so there is no prompt to add to")?
-            .app
-            .attach(label, words)
-    }
-
     pub(super) fn comment_paste(&mut self, text: &str) -> bool {
         let Some(session) = self.on_review() else {
             return false;

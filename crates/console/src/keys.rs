@@ -46,6 +46,8 @@ pub enum Action {
     Menu,
     Settings,
     Pin,
+    /// Pick a chat in the palette to attach to this one's prompt.
+    AttachChat,
     /// Start a comment on a line of the chat's Review.
     Comment,
     /// Move the focused panel to a zone of the screen.
@@ -104,6 +106,7 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('t') => Some(Action::NewTab),
         KeyCode::Char(']') => Some(Action::NextTab),
         KeyCode::Char('[') => Some(Action::PrevTab),
+        KeyCode::Char('a' | 'A') if shifted => Some(Action::AttachChat),
         KeyCode::Char('n' | 'N') if shifted => Some(Action::NewElsewhere),
         KeyCode::Char('n') => Some(Action::NewSession),
         KeyCode::Char('/') => Some(Action::Navigator),
@@ -243,7 +246,7 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 32] = [
+pub const CHORDS: [Chord; 33] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
     chord(
@@ -274,6 +277,13 @@ pub const CHORDS: [Chord; 32] = [
         Some(Action::ToggleNotebook),
     ),
     chord("review pane", "⌥g", "⌘⇧R", "", Some(Action::ToggleDiff)),
+    chord(
+        "add another chat to the prompt",
+        "⌥⇧A",
+        "⌥⇧A",
+        "",
+        Some(Action::AttachChat),
+    ),
     chord(
         "comment on a changed line",
         "↵ in review",

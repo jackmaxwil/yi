@@ -145,3 +145,67 @@ fn a_chat_starts_in_a_folder_picked_in_the_palette() -> TestResult {
          quit\n",
     )
 }
+
+/// ⌥⇧A offers the other chats, never this one, and the prompt carries the picked one's address.
+#[test]
+fn a_chat_attached_to_a_prompt_goes_out_as_its_address() -> TestResult {
+    let sent = run_frames(
+        "attach-chat",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", prompt_stream),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         type go on from\n\
+         key alt-shift-a\n\
+         wait-frame 3000 › attach ▌\n\
+         type s-\n\
+         key enter\n\
+         wait-frame 3000 go on from [chat · s-beta #1]\n\
+         key enter\n\
+         wait-frame 5000 streamed answer\n\
+         quit\n",
+    )?;
+    for needle in [
+        "Attached: chat · s-beta",
+        "read(\"history://s-beta\") is its transcript",
+    ] {
+        assert!(sent.contains(needle), "{needle}\n{sent}");
+    }
+    Ok(())
+}
+
+/// The sidebar's menu attaches the session under the click, and refuses the one already open.
+#[test]
+fn a_sessions_menu_attaches_it_and_refuses_the_open_chat() -> TestResult {
+    run(
+        "attach-menu",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_alpha),
+            Step::Expect("_yi/seen", seen_ok),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 replayed world\n\
+         mouse right 5 3\n\
+         wait-frame 3000 Attach to the prompt\n\
+         key up\n\
+         key enter\n\
+         wait-frame 3000 that is the chat this prompt is in\n\
+         mouse right 5 5\n\
+         wait-frame 3000 Attach to the prompt\n\
+         key up\n\
+         key enter\n\
+         wait-frame 3000 [chat · s-beta #1]\n\
+         quit\n",
+    )
+}
