@@ -75,6 +75,8 @@ pub const PERMISSION: &str = "session/request_permission";
 pub const SHOW: &str = yi_types::acp::SHOW_METHOD;
 pub const SET_OPTION: &str = "session/set_config_option";
 pub const STEER: &str = "_yi/steer";
+/// Takes a steer back before the run reads it.
+pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";

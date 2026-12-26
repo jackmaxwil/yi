@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::time::Duration;
 
 use rune::Tx;
@@ -30,6 +31,8 @@ struct Pace {
     /// What `text` was read from, so words that did not grow are not read again.
     read: Option<(ThreadId, Freshness)>,
     text: String,
+    /// The place of the message `text` is in.
+    message: usize,
     /// The bytes of `text` on screen.
     shown: usize,
     /// The words are a thought's, which folds when anything follows it.
@@ -161,6 +164,9 @@ pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
             }
             pace.read = Some((thread.id.clone(), *fresh));
             pace.hear(newest(&thread.transcript), now);
+            if !pace.ends {
+                pace.message = thread.transcript.messages.len().saturating_sub(1);
+            }
         }
         let moved = pace.step(now);
         if pace.word().is_some() {
@@ -175,10 +181,21 @@ pub(crate) fn still(still: bool) {
     STILL.set(still);
 }
 
-/// The part of `words` to draw, and whether more of it waits.
-pub(crate) fn shown(words: &str) -> (&str, bool) {
+/// Whether a message of `range` has words that wait.
+pub(crate) fn waits(range: &Range<usize>) -> bool {
+    PACES.with(|paces| {
+        let paces = paces.try_borrow();
+        let mut paces = paces.iter().flat_map(|paces| paces.values());
+        paces.any(|pace| pace.behind() && range.contains(&pace.message))
+    })
+}
+
+/// The part of message `at`'s `words` to draw, and whether more of it waits.
+/// Incident: older answers that begin as the newest does were cut to what it had shown.
+pub(crate) fn shown(at: usize, words: &str) -> (&str, bool) {
     let of = |pace: &Pace| {
-        let same = pace.behind() && words.starts_with(&pace.text);
+        // The entry stored for a reply may stand after the call that wrote it.
+        let same = pace.behind() && at >= pace.message && words.starts_with(&pace.text);
         same.then_some(pace.shown)
     };
     let least = PACES.with(|paces| {

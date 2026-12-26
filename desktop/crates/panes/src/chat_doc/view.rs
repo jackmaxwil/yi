@@ -23,11 +23,11 @@ use yd_ui::theme::scale::{LINE_BAR, LINE_QUIET, LINE_SOFT, RADIUS_CARET, SEMIBOL
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused};
 use crate::chat::messages::{
     Block as Part, THINKING, clean, clock, line, marked, model_name, thinking, thought,
 };
-use crate::chat::pane::{Chat, chat_mut, jump};
+use crate::chat::pane::{Chat, acts, chat_mut, jump};
 use crate::chat_doc::hover::{Block, Hover, Said, cost, over};
 use crate::chat_doc::steps::{anchor, calls, card, changed, popover, summary};
 use crate::chat_doc::turn_map;
@@ -311,9 +311,15 @@ impl Page<'_> {
         self.hover.tokens
     }
 
-    fn said(&self, words: &str, message: &Message) -> Said {
+    /// The whole message a block is of: a block draws a part of it, or no more than a cap.
+    fn said(&self, at: usize, message: &Message) -> Said {
+        let words = message.said().map(|said| acts::words(&said, false));
         Said {
-            words: words.to_owned(),
+            edit: message.opens_turn().then(|| {
+                let busy = self.model.wire.busy(&self.thread.id);
+                (at, again::refusal(busy, message))
+            }),
+            words: words.unwrap_or_default(),
             thread: self.thread.id.clone(),
             entry: message.entry.clone(),
         }
@@ -408,7 +414,7 @@ impl Page<'_> {
                 continue;
             };
             if user {
-                out.push(self.ask(message, &said));
+                out.push(self.ask(at, message, &said));
                 if at == turn.first && !steps.is_empty() {
                     out.push(self.steps(&steps, worked));
                 }
@@ -428,13 +434,13 @@ impl Page<'_> {
             for (n, (title, body)) in rest.into_iter().enumerate() {
                 out.push(heading(tokens, &title));
                 if closing && n.saturating_add(1) == count {
-                    out.push(self.changes(message, &body, &edits, files, added, removed));
+                    out.push(self.changes((at, message), &body, &edits, files, added, removed));
                 } else {
                     out.push(prose(tokens, &body, false, false));
                 }
             }
             if closing && count == 0 {
-                out.push(self.changes(message, "", &edits, files, added, removed));
+                out.push(self.changes((at, message), "", &edits, files, added, removed));
             }
         }
         let open = self
@@ -487,7 +493,7 @@ impl Page<'_> {
         out
     }
 
-    fn ask(&self, message: &Message, said: &str) -> El {
+    fn ask(&self, at: usize, message: &Message, said: &str) -> El {
         let tokens = self.tokens();
         let attached = said
             .split_whitespace()
@@ -518,8 +524,8 @@ impl Page<'_> {
                     .selectable(true)
                     .selection_color(a11y::selection(tokens)),
             );
-        let said = self.said(&shown, message);
-        self.hover.block(Block::Ask, &facts, Some(said), body)
+        let said = self.said(at, message);
+        self.hover.block(Block::Ask(at), &facts, Some(said), body)
     }
 
     fn steps(&self, steps: &[&yd_core::reduce::turns::ToolCall], worked: u64) -> El {
@@ -564,14 +570,14 @@ impl Page<'_> {
             ),
         ];
         let body = prose(self.tokens(), lead, false, false);
-        let said = self.said(lead, message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Answer(at), &facts, Some(said), body)
     }
 
     fn changes(
         &self,
-        message: &Message,
+        (at, message): (usize, &Message),
         body: &str,
         edits: &[&yd_core::reduce::turns::ToolCall],
         files: usize,
@@ -594,7 +600,7 @@ impl Page<'_> {
             .gap(10.0)
             .children((!body.trim().is_empty()).then(|| prose(tokens, body, false, false)))
             .children(shown);
-        let said = self.said(body, message);
+        let said = self.said(at, message);
         self.hover
             .block(Block::Changes, &facts, Some(said), content)
     }
@@ -627,6 +633,7 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             pane: pane.pane,
             tokens,
             doc: pane.state::<Doc>(),
+            copied: acts::copied(pane.hub),
         },
         chat: pane.state::<Chat>(),
         model,
@@ -687,6 +694,13 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         draft: drawn(pane),
         refused: refused(pane),
         queued: model.wire.queued(&thread.id).collect(),
+        joining: model.wire.joining(&thread.id),
+        recall: model
+            .wire
+            .recallable(&thread.id)
+            .into_iter()
+            .map(|(words, _)| words)
+            .collect(),
         held: model.wire.holds(&thread.id),
         files: model.tables.get(yd_core::feed::FILES),
         hint: "Reply, or ask for a change to any section",
@@ -694,7 +708,11 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         rewrite: pane.state(),
         improve: crate::chat::composer::rewrite::position(&model.wire, Some(thread), false),
         search: crate::chat::composer::history::line(pane),
-        unattached: None,
+        unattached: pane
+            .state::<crate::chat::composer::Unattached>()
+            .and_then(|u| u.0.as_deref()),
+        again: again::standing(pane.hub, pane.pane, Some(thread)),
+        back: back::standing(pane.hub, pane.pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,
         send: Send::Prompt,

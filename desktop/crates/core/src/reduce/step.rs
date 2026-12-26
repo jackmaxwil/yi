@@ -17,20 +17,24 @@ use crate::msg::Effect;
 use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
-use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
+use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
+use crate::reduce::turns::words_of;
 use crate::reduce::usage::Tokens;
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::{Frame, Kept, Refusal, Update};
 use crate::wire::replay::{Sync, Taken};
 use crate::wire::request::{self, Request, RequestId};
 use crate::wire::shapes::AcpConfigOption;
+use yi_types::event::AgentEvent;
 
 /// How long a request may wait for its answer. A prompt is not held to it: the server
 /// answers one only when the thread takes it, which may be turns away.
 pub const DEADLINE: Millis = Millis(30_000);
 /// The server's code for a worker that is being swapped: the request may be made again.
 const BUSY: i64 = -32000;
+/// JSON-RPC: the server has no such method.
+const UNKNOWN: i64 = -32601;
 
 /// Folds one event from the wire client into the model.
 pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
@@ -124,7 +128,7 @@ fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
 }
 
 /// Words the server never took, back in the composer under any already there, a line each.
-fn put_back(prefill: &mut Option<String>, text: &str) {
+pub(crate) fn put_back(prefill: &mut Option<String>, text: &str) {
     *prefill = Some(match prefill.take() {
         Some(kept) => format!("{kept}\n{text}"),
         None => text.to_owned(),
@@ -177,6 +181,11 @@ impl Wire {
                     self.permission(&id, event);
                     if child.is_none() {
                         self.yi_wrote(&id, event);
+                    }
+                    if let (AgentEvent::MessageStart { message }, None) = (event, &child)
+                        && let Some(words) = words_of(message)
+                    {
+                        self.unsteered(&id, &words);
                     }
                 }
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
@@ -237,6 +246,7 @@ impl Wire {
         let over = matches!(run, Run::Idle { .. });
         let was = std::mem::replace(&mut thread.state, run);
         if over {
+            thread.transcript.forget_cut();
             self.arm(id, &was, at);
             self.quiet(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
@@ -263,6 +273,8 @@ impl Wire {
             since: at,
             latency,
         };
+        // The server may be a newer one, which can give them back.
+        self.steered.iter_mut().for_each(|held| held.kept = false);
         let shown = self.threads.values().filter(|thread| thread.views > 0);
         let shown: Vec<ThreadId> = shown.map(|thread| thread.id.clone()).collect();
         for id in shown {
@@ -285,7 +297,8 @@ impl Wire {
             for later in std::mem::take(&mut self.later) {
                 put_back(&mut self.thread(&later.thread).prefill, &later.text);
             }
-            self.stopped.clear();
+            let lent = self.steered.iter().filter(|held| !held.kept);
+            self.stopped = lent.map(|held| held.thread.clone()).collect();
         }
         let owed: Vec<RequestId> = self.pending.keys().cloned().collect();
         for id in owed {
@@ -451,8 +464,31 @@ impl Wire {
             }
             Asked::Rewind(rewound) => {
                 let unsent = text(&result, "/unsent").filter(|unsent| !unsent.is_empty());
-                self.thread(&rewound).prefill = unsent;
+                self.thread(&rewound).unsent = unsent;
             }
+            // The words the rewind left out were written again: these take their place.
+            Asked::Again {
+                thread,
+                text,
+                things,
+            } => self.prompt(&thread, text, things, at, out),
+            // Words the turn had shown by now are in the chat, whatever was asked for them.
+            Asked::Unsteer { thread, text, to } if self.unsteered(&thread, &text) => match to {
+                Back::Dropped => {}
+                Back::Boxed => put_back(&mut self.thread(&thread).prefill, &text),
+                Back::Sent => {
+                    let things = Vec::new();
+                    self.later.insert(
+                        0,
+                        Later {
+                            thread,
+                            text,
+                            things,
+                        },
+                    );
+                }
+            },
+            Asked::Unsteer { .. } => {}
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
@@ -478,7 +514,11 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
-            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
+            Asked::Prompt { .. }
+            | Asked::Steer { .. }
+            | Asked::Seen(_)
+            | Asked::Handoff
+            | Asked::Other { .. } => {}
         }
     }
 
@@ -509,11 +549,45 @@ impl Wire {
                     thread,
                     text,
                     before,
+                    gone: false,
+                    kept: false,
                 });
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
                 // Several prompts may be lost at once; none of the user's words are dropped.
                 put_back(&mut self.thread(thread).prefill, text);
+            }
+            // A server that takes no words into a turn gets them as a prompt once it is over.
+            (Asked::Steer { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
+                if self.unsteered(thread, text) {
+                    self.later.push(Later {
+                        thread: thread.clone(),
+                        text: text.clone(),
+                        things: Vec::new(),
+                    });
+                }
+            }
+            (Asked::Unsteer { thread, text, to }, Refusal::Server { code, .. }) => {
+                let runs = self.runs(thread);
+                let mut steered = self.steered.iter_mut();
+                let held = steered.find(|held| &held.thread == thread && &held.text == text);
+                match held {
+                    // A server older than the verb still has the words, and reads them.
+                    Some(held) if *code == UNKNOWN => held.kept = true,
+                    // The turn read them and is about to show them, or its end asks again.
+                    Some(_) if runs => {}
+                    Some(_) if *to == Back::Dropped => drop(self.unsteered(thread, text)),
+                    // Read as the next turn began, or lost with a server that started over: what
+                    // is stored tells, once the next poll has asked for it.
+                    Some(held) => {
+                        held.gone = true;
+                        let thread = self.thread(thread);
+                        if thread.sync.live() {
+                            thread.sync = Sync::Broken;
+                        }
+                    }
+                    None => {}
+                }
             }
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.
@@ -574,6 +648,9 @@ impl Wire {
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
+                | Asked::Again { .. }
+                | Asked::Steer { .. }
+                | Asked::Unsteer { .. }
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,

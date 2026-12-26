@@ -18,9 +18,7 @@ struct Kept {
     top: Cell<f32>,
     /// The view's zoom, so a row's place is kept in the glass's points.
     zoom: Cell<f32>,
-    /// Counts the layouts that moved the timeline: rows reported in one are compared.
-    pass: Cell<u32>,
-    /// The smallest row spanning the top in the newest layout that drew one.
+    /// The smallest row spanning the top in the newest layout, if one it reported does.
     row: RefCell<Option<Mark>>,
     /// From a redraw from nothing until the reader scrolls: the layouts between are not theirs.
     held: Cell<bool>,
@@ -33,7 +31,6 @@ struct Mark {
     /// Its top less the view's, in the glass's points.
     at: f32,
     height: f32,
-    pass: u32,
 }
 
 impl Anchor {
@@ -53,12 +50,14 @@ impl Anchor {
         self.0.zoom.set(zoom.max(1.0));
     }
 
-    /// Watches the timeline: each layout that moves it starts a pass.
+    /// Watches the timeline: what the rows told before a layout moved it is no longer so.
     pub(crate) fn timeline(&self, timeline: El) -> El {
         let kept = Rc::clone(&self.0);
         timeline.chain_on_layout_tx(move |_: &mut Win, _, tx: &mut Tx| {
             tx.live_only();
-            kept.pass.set(kept.pass.get().wrapping_add(1));
+            if !kept.held.get() {
+                kept.row.take();
+            }
         })
     }
 
@@ -73,29 +72,22 @@ impl Anchor {
         }
     }
 
-    /// Watches `row`, which scrolls back by `key`: the smallest row spanning the top in a pass is
-    /// where the reader is.
+    /// Watches `row`, which scrolls back by `key`: the smallest row spanning the top is where the
+    /// reader is.
     pub(crate) fn row(&self, row: El, key: Option<String>) -> El {
         let kept = Rc::clone(&self.0);
         row.chain_on_layout_tx(move |_: &mut Win, [_, y, _, height], tx: &mut Tx| {
             tx.live_only();
-            let (top, pass) = (kept.top.get(), kept.pass.get());
+            let top = kept.top.get();
             if kept.held.get() || y > top || top >= y + height {
                 return;
             }
             let mut kept_row = kept.row.borrow_mut();
-            let finer = kept_row
-                .as_ref()
-                .is_none_or(|m| m.pass != pass || height < m.height);
+            let finer = kept_row.as_ref().is_none_or(|m| height < m.height);
             if finer {
                 let at = (y - top) * kept.zoom.get().max(1.0);
                 let key = key.clone();
-                *kept_row = Some(Mark {
-                    key,
-                    at,
-                    height,
-                    pass,
-                });
+                *kept_row = Some(Mark { key, at, height });
             }
         })
     }

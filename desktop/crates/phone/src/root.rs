@@ -308,7 +308,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     let rested = yd_panes::has::tell(win, tx);
     yd_panes::chat::pane::put_away(win, tx);
     let orbed = yd_panes::chat::orb::tick(win, tx);
-    let written = yd_panes::chat::pace::tick(win, tx);
+    let written = yd_panes::chat::pace::tick(win, tx) | yd_panes::chat::pane::tick(win, tx);
     yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);

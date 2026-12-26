@@ -59,3 +59,44 @@ pub(crate) fn image_pasted(hub: &mut Hub) {
         yd_core::msg::Msg::Attach(AttachMsg::Toggle(thing)),
     );
 }
+
+/// Two messages typed while the recorded turn runs: one it was given, one that waits for its end
+/// with a file.
+pub(crate) fn queued(hub: &mut Hub) {
+    use yd_core::address::attach::AttachMsg;
+    use yd_core::address::thing::Thing;
+    use yd_core::address::uri::Address;
+    use yd_core::command::table::{Route, Run, Target};
+    use yd_core::kind::Kind;
+    use yd_core::msg::Msg;
+    use yd_core::reduce::step::commands::{PROMPT, STEER};
+    super::streaming(hub);
+    let id = hub.model.wire.threads.keys().next().cloned();
+    let to = id.and_then(|id| Address::new(Kind::Thread, id.as_str()).ok());
+    let (Some(to), Ok(file)) = (to, Address::new(Kind::File, "docs/guide.md")) else {
+        return;
+    };
+    let thing = Thing {
+        label: "guide.md".to_owned(),
+        address: file,
+        excerpt: None,
+        image: None,
+    };
+    let says = |command, words: &str| {
+        let run = Run {
+            command,
+            target: Target::Thing(to.clone()),
+            text: Some(words.to_owned()),
+        };
+        Msg::Command(Route::Wire, run)
+    };
+    let steer = "Keep the old name as an alias, and say in the changelog that it goes next year";
+    for msg in [
+        says(STEER, steer),
+        Msg::Attach(AttachMsg::Toggle(thing)),
+        says(PROMPT, "Then bring the guide in line"),
+        Msg::Attach(AttachMsg::Clear),
+    ] {
+        let _ = yd_core::msg::step(&mut hub.model, msg);
+    }
+}

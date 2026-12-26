@@ -4,6 +4,7 @@ use yi_types::message::{AgentMessage, Attribution, Content, HostSource, StopReas
 pub use yi_types::notice::Level;
 
 use crate::ids::AgentId;
+use crate::reduce::cells::Picture;
 use crate::reduce::turns::{Body, Message};
 
 /// One block of what was said, as a pane draws it.
@@ -103,6 +104,21 @@ impl Message {
             return None;
         };
         crate::reduce::agents::told(body).map(|(_, id, _)| id)
+    }
+
+    /// The pictures a prompt carries whole.
+    pub fn pictures(&self) -> Vec<Picture<'_>> {
+        let Body::Message(body) = &self.body else {
+            return Vec::new();
+        };
+        let AgentMessage::User {
+            content: UserContent::Blocks(blocks),
+            ..
+        } = body.as_ref()
+        else {
+            return Vec::new();
+        };
+        blocks.iter().filter_map(Picture::of).collect()
     }
 
     /// What the message says; none for a kind no pane shows, a tool's result among them.
