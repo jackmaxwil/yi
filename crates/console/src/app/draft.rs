@@ -64,8 +64,8 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: of a folder that none of the `tried` has, on screen, then
-    /// of the deepest folder that holds it, as a lane may be inside its repository.
+    /// The session a file's asks go to: on screen, then of a folder that none of the `tried` has,
+    /// then of the deepest folder that holds it, as a lane may be inside its repository.
     pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
@@ -80,7 +80,7 @@ impl App {
             .filter(|(_, folder)| file.starts_with(folder))
             .min_by_key(|(id, folder)| {
                 let deep = folder.components().count();
-                Reverse((!seen.contains(folder), shown.contains(id), deep))
+                Reverse((shown.contains(id), !seen.contains(folder), deep))
             })
             .map(|(id, _)| id.clone())
     }
