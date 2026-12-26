@@ -1,4 +1,5 @@
 ---
+version: 0.1601.0
 issue: Closes #3232
 shares: #3218 it re-pins other guides in the same fixture, one line each
 ---
