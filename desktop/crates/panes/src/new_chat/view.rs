@@ -27,6 +27,7 @@ use yd_ui::chrome::tabs::FOLDER;
 use yd_ui::kit::icons::{DOWN, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::pane::{PaneCx, SCENE_PANE, Scene, Stage};
+use yd_ui::shown::Refused;
 use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour, kit};
 use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
@@ -292,7 +293,9 @@ pub fn recent(hub: &Hub) -> Vec<String> {
 /// app started, else the newest project, else home (not for a far host: it is this machine's).
 pub fn folder(hub: &Hub, window: WindowId) -> Option<String> {
     let chosen = yd_ui::shown::chosen(hub, window).map(str::to_owned);
-    let shown = || yd_ui::shown::thread(hub, window).map(|t| t.cwd.clone());
+    // A session a phone saved has no folder until its host lists it.
+    let cwd = || yd_ui::shown::thread(hub, window).map(|t| t.cwd.clone());
+    let shown = || cwd().filter(|cwd| !cwd.is_empty());
     // The folder the app was launched in is this machine's, and a far host has no such folder.
     let started = || {
         let launched = hub.panes.get::<StartedIn>(None).and_then(|s| s.0.clone());
@@ -607,20 +610,6 @@ fn host_folder(win: &Win, tokens: &Tokens, host: &str) -> El {
         .on_submit(typed)
 }
 
-/// Says why a send did nothing when no folder is known: the words stay in the box.
-pub fn need_folder(win: &mut Win) {
-    let said = match win
-        .hub
-        .try_borrow()
-        .ok()
-        .and_then(|hub| elsewhere(&hub.model).map(str::to_owned))
-    {
-        Some(host) => format!("Pick a folder on {host} first"),
-        None => "Pick a folder first".to_owned(),
-    };
-    yd_ui::shown::refuse(win, said);
-}
-
 /// The branch a new thread starts on: the repository's base, else its branch.
 fn branch(model: &Model) -> Option<String> {
     let table = model.tables.get(CHANGES)?;
@@ -748,10 +737,23 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
     composer.view()
 }
 
-/// Why the last send started nothing, in the bad colour.
-fn refusal(hub: &Hub, window: WindowId) -> Option<El> {
-    let said = yd_ui::shown::refusal(hub, window)?;
-    let said = text(said.to_owned()).key(format!("{KEY}.refusal"));
+/// Why the last send started nothing, in the bad colour; the words stay in the box. What was
+/// wanted is not asked for once it is there: a `folder` to start in, or the host.
+fn refusal(hub: &Hub, window: WindowId, folder: &str) -> Option<El> {
+    let host = elsewhere(&hub.model);
+    let said = match yd_ui::shown::refusal(hub, window)? {
+        Refused::Said(said) => said.clone(),
+        Refused::NoFolder if folder.is_empty() => match host {
+            Some(host) => format!("Pick a folder on {host} first"),
+            None => "Pick a folder first".to_owned(),
+        },
+        Refused::Away if hub.model.wire.offline() => {
+            let host = host.unwrap_or("The host");
+            format!("{host} is not answering. Send again once it does.")
+        }
+        Refused::NoFolder | Refused::Away => return None,
+    };
+    let said = text(said).key(format!("{KEY}.refusal"));
     let ink = colour(hub.model.tokens.bad);
     Some(said.font(CHIP).color(ink).wrap())
 }
@@ -765,7 +767,7 @@ pub fn dock(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         .px(8.0)
         .pb(6.0)
         .gap(4.0)
-        .children(refusal(hub, win.window))
+        .children(refusal(hub, win.window, &folder))
         .child(composer(win, hub, cx, &folder))
 }
 
@@ -855,7 +857,7 @@ pub fn body(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
         }))
         .children(crate::chat::tray::view(&pane))
         .child(composer(win, hub, cx, &folder))
-        .children(refusal(hub, win.window))
+        .children(refusal(hub, win.window, &folder))
         .child(context)
         .children(
             far.filter(|_| asked)

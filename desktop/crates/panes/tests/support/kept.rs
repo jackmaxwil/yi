@@ -5,24 +5,29 @@ use std::error::Error;
 
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
+use yd_core::address::attach::AttachMsg;
+use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
 use yd_core::command::table::{OPEN_FILE, Route, Run, Target};
 use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::{Millis, PaneId, SettingKey};
+use yd_core::kind::Kind;
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::DraftId;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::row::Row;
 use yd_core::wire::event::{Down, WireEvent};
+use yd_core::wire::replay::play;
 use yd_core::wire::request::Request;
 use yd_panes::code_view::edit::SAVE;
 use yd_panes::settings::pane::act;
 use yd_ui::menu::command_box;
 use yd_ui::win::{Win, dispatch};
 
-use super::does::{App, Sent, ending, panel, playing, says, settle, tap};
+use super::does::{App, Sent, begun, ending, panel, playing, says, settle, tap};
 use super::gaps::{
-    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, late, press, rows_with, say,
+    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, late, plays, press, rows_with, say,
     settings, told, write,
 };
 
@@ -493,5 +498,143 @@ pub fn an_emptied_table_is_known_saved(app: &App) -> Check {
     answer(&mut runtime, &read, "result", &unset)?;
     assert!(!says(&runtime, "do not show it saved"));
     assert!(!says(&runtime, "Not saved"));
+    Ok(())
+}
+
+/// A session's replay as a phone keeps it: no folder, which only the host's list names.
+const SAVED: (&str, usize) = (
+    include_str!("../../../../fixtures/wire/resume-cursor.jsonl"),
+    57,
+);
+/// Lines of [`LISTS`] a host says as it answers, to its first list of sessions.
+const ANSWERS: usize = 29;
+const NEW: &str = "new-chat.composer.input";
+
+/// The app on New chat with its host not there yet, over what it `saved` of it.
+fn waiting(app: &App, saved: bool) -> Result<(Runtime<Win>, Sent), Fault> {
+    let win = (app.init)();
+    {
+        let mut hub = win.hub.try_borrow_mut()?;
+        hub.model.wire.far = Some("studio".to_owned());
+        hub.model.wire.host = Some("studio".to_owned());
+        let line = SAVED.0.lines().nth(SAVED.1).filter(|_| saved);
+        play(&mut hub.model, line.unwrap_or_default())?;
+        yd_ui::shown::start_in(&mut hub, win.window);
+    }
+    begun(app, win)
+}
+
+/// The host answers, and names its sessions, the `newest`th of them worked in last.
+fn answers(runtime: &mut Runtime<Win>, newest: usize) -> Check {
+    let lines: Vec<&str> = LISTS.lines().take(ANSWERS).collect();
+    for line in &lines {
+        plays(runtime, line)?;
+    }
+    let list: Value = serde_json::from_str(lines.last().ok_or("no list")?)?;
+    let mut list = list["frame"]["result"].clone();
+    list["sessions"][newest]["_meta"]["yi"]["lastEventMs"] = json!(1_999_999_999_999_u64);
+    told(runtime, "session/list", &list)
+}
+
+fn drops(runtime: &mut Runtime<Win>) -> Check {
+    let down = WireEvent::Down {
+        at: Millis(1),
+        why: Down::Closed("no route to host".to_owned()),
+    };
+    step(
+        &mut runtime.state.hub.try_borrow_mut()?.model,
+        Msg::Wire(down),
+    );
+    settle(runtime);
+    Ok(())
+}
+
+fn reads(runtime: &Runtime<Win>, field: &str) -> Result<String, Fault> {
+    Ok(ending(runtime, field)?.text.unwrap_or_default())
+}
+
+/// Dies with words typed in New chat gone as the host answers, or as another session is worked
+/// in, or with a folder still asked for once one is there.
+pub fn words_in_new_chat_outlast_the_host(app: &App) -> Check {
+    for saved in [true, false] {
+        let (mut runtime, sent) = waiting(app, saved)?;
+        let file = Address::new(Kind::File, "src/Maß.rs")?;
+        let thing = Thing::at(&runtime.state.hub.try_borrow()?.model, file);
+        dispatch(&mut runtime.state, Msg::Attach(AttachMsg::Toggle(thing)));
+        tap(&mut runtime, NEW)?;
+        write(&mut runtime, "frag zuerst, größer");
+        press(&mut runtime, Key::Enter);
+        assert!(says(&runtime, "Pick a folder on studio first"));
+        assert_eq!(reads(&runtime, NEW)?, "frag zuerst, größer");
+        answers(&mut runtime, 1)?;
+        assert_eq!(reads(&runtime, NEW)?, "frag zuerst, größer", "{saved}");
+        assert!(!says(&runtime, "Pick a folder"), "a folder is there");
+        write(&mut runtime, "!");
+        answers(&mut runtime, 4)?;
+        assert_eq!(reads(&runtime, NEW)?, "frag zuerst, größer!", "{saved}");
+        drops(&mut runtime)?;
+        write(&mut runtime, "?");
+        answers(&mut runtime, 2)?;
+        assert_eq!(reads(&runtime, NEW)?, "frag zuerst, größer!?", "{saved}");
+        let held = runtime.state.hub.try_borrow()?.model.attached.things.len();
+        assert_eq!(held, 1, "what was attached");
+        press(&mut runtime, Key::Enter);
+        let new = asked(&sent, "session/new")?;
+        assert!(
+            new["params"]["cwd"]
+                .as_str()
+                .is_some_and(|at| !at.is_empty())
+        );
+        assert_eq!(reads(&runtime, NEW)?, "", "sent");
+        write(&mut runtime, "danach");
+        drops(&mut runtime)?;
+        assert_eq!(
+            reads(&runtime, NEW)?,
+            "danach\nfrag zuerst, größer!?",
+            "no session was made of them"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with a folder the app knows asked for, or with words sent while the host is away gone:
+/// what is saved of the last session names no folder, and nothing is asked of a host that is away.
+pub fn words_sent_with_the_host_away_stay(app: &App) -> Check {
+    let (mut runtime, sent) = waiting(app, true)?;
+    yd_panes::new_chat::view::record(&runtime.state, "/srv/Büro");
+    tap(&mut runtime, NEW)?;
+    write(&mut runtime, "los");
+    press(&mut runtime, Key::Enter);
+    assert!(!says(&runtime, "Pick a folder"));
+    assert!(says(&runtime, "studio is not answering"));
+    assert_eq!(reads(&runtime, NEW)?, "los");
+    answers(&mut runtime, 1)?;
+    assert!(!says(&runtime, "is not answering"), "it does now");
+    press(&mut runtime, Key::Enter);
+    assert_eq!(asked(&sent, "session/new")?["params"]["cwd"], "/srv/Büro");
+    Ok(())
+}
+
+/// Dies with words typed in a chat's own box gone when the link drops and comes back. A phone
+/// draws no box while a far host is away.
+pub fn words_in_a_chat_outlast_the_link(app: &App) -> Check {
+    for far in [None, Some("studio".to_owned())] {
+        let (mut runtime, _) = playing(app, CHAT, CHAT.lines().count())?;
+        let away = far.is_some();
+        runtime.state.hub.try_borrow_mut()?.model.wire.far = far;
+        tap(&mut runtime, ".composer.input")?;
+        write(&mut runtime, "noch größer");
+        drops(&mut runtime)?;
+        if !away {
+            write(&mut runtime, "!");
+        }
+        answers(&mut runtime, 1)?;
+        let words = if away {
+            "noch größer"
+        } else {
+            "noch größer!"
+        };
+        assert_eq!(reads(&runtime, ".composer.input")?, words, "{away}");
+    }
     Ok(())
 }

@@ -538,3 +538,18 @@ fn an_emptied_table_is_known_saved_on_a_phone() -> Check {
 fn a_card_filled_in_leaves_an_ask_in_view_on_a_phone() -> Check {
     arrive::a_card_filled_in_leaves_an_ask_in_view(&APP, phones(1.0)[0])
 }
+
+#[test]
+fn words_in_new_chat_outlast_the_host_on_a_phone() -> Check {
+    kept::words_in_new_chat_outlast_the_host(&APP)
+}
+
+#[test]
+fn words_in_a_chat_outlast_the_link_on_a_phone() -> Check {
+    kept::words_in_a_chat_outlast_the_link(&APP)
+}
+
+#[test]
+fn words_sent_with_the_host_away_stay_on_a_phone() -> Check {
+    kept::words_sent_with_the_host_away_stay(&APP)
+}

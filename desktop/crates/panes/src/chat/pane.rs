@@ -33,7 +33,7 @@ use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::view::alone;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::overlay::pick::Finder;
-use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
+use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{colour, stamp};
 use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
@@ -542,6 +542,13 @@ pub const DEF: PaneDef = PaneDef {
 /// The thread pane `pane` shows: the one its window shows.
 pub(crate) fn shown(hub: &Hub, pane: PaneId) -> Option<&Thread> {
     yd_ui::shown::of_pane(hub, pane)
+}
+
+/// The session a draft in `pane` is for. Incident: New chat's was taken for the newest session's,
+/// so words typed before the host answered were gone once it named another.
+pub(crate) fn writes_to(hub: &Hub, pane: PaneId) -> Option<ThreadId> {
+    let of = shown(hub, pane).filter(|_| pane != SCENE_PANE);
+    of.map(|thread| thread.id.clone())
 }
 
 /// The pane's one tab, with the shown thread's turn, context and cost as its meta; a child's

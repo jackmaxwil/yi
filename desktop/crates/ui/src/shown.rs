@@ -29,6 +29,11 @@ use crate::win::{Hub, Win, dispatch, field};
 /// The composer's field in a pane: New chat puts refused words back into it.
 pub const DRAFT: &str = "draft";
 
+/// The words being written in one pane, as last changed: kept in the hub so they travel
+/// with the pane. The window that edits them holds the field itself (`Win.edits`).
+#[derive(Clone, Default)]
+pub struct Draft(pub TextEdit);
+
 /// A window's view of a thread as the wire and the sources last heard of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Open {
@@ -51,6 +56,17 @@ enum Fresh {
     },
 }
 
+/// Why New chat did not start a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// No folder was known to start it in: said until one is.
+    NoFolder,
+    /// Incident: nothing is asked of a far host that is away, so the words sent to it were gone.
+    Away,
+    /// What the server said.
+    Said(String),
+}
+
 /// Each window's pick and what it has open. It lives in the hub (`hub.panes`, under no
 /// pane) so every pane reads it and a scene can set it.
 #[derive(Debug, Default)]
@@ -60,8 +76,8 @@ pub struct Shown {
     fresh: BTreeMap<WindowId, Fresh>,
     /// The folder each window's New chat was pointed at, while it shows.
     chosen: BTreeMap<WindowId, String>,
-    /// Why New chat did not start a thread, in the server's words, until New chat changes.
-    refused: BTreeMap<WindowId, String>,
+    /// Why New chat did not start a thread, until New chat changes.
+    refused: BTreeMap<WindowId, Refused>,
     /// The checkout git named for a thread the server never said worked in one. Kept, since
     /// the git source drops its rows each time it is pointed at another folder.
     lanes: BTreeMap<ThreadId, String>,
@@ -131,19 +147,30 @@ pub fn choose(win: &mut Win, folder: String) {
     }
 }
 
-/// Says in New chat why a send did nothing; the next change of New chat takes it away.
-pub fn refuse(win: &mut Win, said: String) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(shown) = hub.panes.get_mut::<Shown>(None)
-    {
-        shown.refused.insert(win.window, said);
+/// Whether New chat can start nothing in `folder` now; it says why, and its words stay.
+pub fn stuck(win: &mut Win, folder: &str) -> bool {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return true;
+    };
+    let why = match (folder, hub.model.wire.offline()) {
+        ("", _) => Refused::NoFolder,
+        (_, true) => Refused::Away,
+        (_, false) => return false,
+    };
+    if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
+        // The words were for this folder, whichever project the host names newest.
+        if why == Refused::Away {
+            shown.chosen.insert(win.window, folder.to_owned());
+        }
+        shown.refused.insert(win.window, why);
     }
+    true
 }
 
 /// What New chat in `window` says of the send that did nothing, if one did not.
-pub fn refusal(hub: &Hub, window: WindowId) -> Option<&str> {
+pub fn refusal(hub: &Hub, window: WindowId) -> Option<&Refused> {
     let shown = hub.panes.get::<Shown>(None)?;
-    shown.refused.get(&window).map(String::as_str)
+    shown.refused.get(&window)
 }
 
 /// The folder New chat in `window` was pointed at, if one was chosen.
@@ -198,9 +225,21 @@ fn made(win: &mut Win) {
             Refusal::Server { message, .. } => message.clone(),
             other => other.to_string(),
         };
-        shown.refused.insert(window, said);
-        drop(hub);
-        win.edits.insert(field(pane, DRAFT), TextEdit::new(&words));
+        shown.refused.insert(window, Refused::Said(said));
+        // Incident: put in the window's field alone, they were taken for old words and the hub's
+        // empty copy was drawn over them.
+        let own = win.edits.entry(field(pane, DRAFT)).or_default();
+        let since = std::mem::take(&mut own.text);
+        let words = match since.is_empty() {
+            true => words,
+            false => format!("{since}\n{words}"),
+        };
+        let focused = own.focused;
+        *own = TextEdit::new(&words);
+        own.focused = focused;
+        if let Some(kept) = panes.get_mut::<Draft>(Some(pane)) {
+            kept.0 = own.clone();
+        }
     }
 }
 
@@ -937,7 +976,7 @@ mod tests {
         let hub = win.hub.try_borrow()?;
         assert_eq!(
             refusal(&hub, WINDOW),
-            Some("no model"),
+            Some(&Refused::Said("no model".to_owned())),
             "the server's words"
         );
         Ok(())

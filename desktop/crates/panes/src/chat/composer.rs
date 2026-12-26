@@ -31,13 +31,14 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
+pub use yd_ui::shown::Draft;
 use yd_ui::theme::look::{BODY, LABEL, META, READ_PROSE, colour};
 use yd_ui::theme::scale::{HIT, PRESS, RADIUS_BUTTON, line_hit};
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
 use crate::chat::messages::{line, short};
-use crate::chat::pane::{View, shown};
+use crate::chat::pane::{View, shown, writes_to};
 use crate::chat::question;
 
 pub(crate) mod again;
@@ -68,11 +69,6 @@ static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 /// The options the model chip picks: its effort, then the model.
 const MODEL: &[&str] = &["thought_level", "model"];
-
-/// The words being written in one pane, as last changed: kept in the hub so they travel
-/// with the pane. The window that edits them holds the field itself (`Win.edits`).
-#[derive(Clone, Default)]
-pub struct Draft(pub TextEdit);
 
 /// The turn, by its number, an Esc in the composer was pressed in while it ran: a second Esc
 /// in the same turn stops it, and any other key forgets it.
@@ -126,7 +122,7 @@ struct Parked {
 /// The session the pane shows now, when its draft is another's.
 fn elsewhere(hub: &Hub, pane: PaneId) -> Option<Option<ThreadId>> {
     let parked = hub.panes.get::<Parked>(Some(pane))?;
-    let now = shown(hub, pane).map(|thread| thread.id.clone());
+    let now = writes_to(hub, pane);
     (parked.thread.is_some() && parked.thread != now).then_some(now)
 }
 
@@ -137,7 +133,7 @@ fn follow(win: &mut Win, pane: PaneId) {
     let Ok(mut hub) = hub.try_borrow_mut() else {
         return;
     };
-    let now = shown(&hub, pane).map(|thread| thread.id.clone());
+    let now = writes_to(&hub, pane);
     let Some(next) = elsewhere(&hub, pane) else {
         if let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) {
             parked.thread = parked.thread.take().or(now);
@@ -287,8 +283,8 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
-    if matches!(to, Send::New(folder) if folder.is_empty()) {
-        return crate::new_chat::view::need_folder(win);
+    if matches!(to, Send::New(folder) if yd_ui::shown::stuck(win, folder)) {
+        return;
     }
     let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
