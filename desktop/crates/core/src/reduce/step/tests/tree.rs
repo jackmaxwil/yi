@@ -94,7 +94,7 @@ fn a_return_to_a_branch_left_while_away_shows_it_again_with_nothing_asked() -> C
     };
     let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
     run(&mut model, OPEN, address(Kind::Thread, THREAD)?, None);
-    // The second answer calls a tool, which goes and comes with it.
+    // The second answer calls a tool, which stays: a file it wrote is still written.
     let mut all = both_turns()?;
     let entries = all["params"]["update"]["entries"].as_array_mut();
     let mut entries = entries.ok_or("no entries")?.iter_mut().rev();
@@ -108,7 +108,7 @@ fn a_return_to_a_branch_left_while_away_shows_it_again_with_nothing_asked() -> C
     let first = whole.0[1].as_ref().ok_or("not stored")?.as_str();
     back["params"]["update"]["leafId"] = first.into();
     feed(&mut model, 9, &back);
-    assert_eq!(shown(&model)?, (whole.0[..2].to_vec(), Vec::new()));
+    assert_eq!(shown(&model)?, (whole.0[..2].to_vec(), whole.1.clone()));
     reconnect(&mut model);
     let update = &mut all["params"]["update"];
     update["from"] = update["entries"].as_array().map_or(0, Vec::len).into();
@@ -121,6 +121,55 @@ fn a_return_to_a_branch_left_while_away_shows_it_again_with_nothing_asked() -> C
         "nothing is read again: {asked:?}"
     );
     assert_eq!(shown(&model)?, whole);
+    Ok(())
+}
+
+/// Dies with the new answer's step gone at the next replay: a model that numbers its calls starts
+/// from the same number after a go-back, and the step went with the answer gone back past.
+#[test]
+fn a_call_with_the_id_of_one_gone_back_past_stays_through_a_replay() -> Check {
+    let calling = |id: &str, parent: &Value, command: &str| {
+        let args = json!({"command": command});
+        let call = json!({"type": "toolCall", "id": "bash:1", "name": "bash", "arguments": args});
+        let mut entry = both_turns()?["params"]["update"]["entries"]
+            .as_array_mut()
+            .and_then(|all| {
+                all.iter()
+                    .rfind(|e| e["message"]["role"] == "assistant")
+                    .cloned()
+            })
+            .ok_or("no answer")?;
+        entry["message"]["content"] = json!([call]);
+        (entry["id"], entry["parentId"]) = (id.into(), parent.clone());
+        Ok::<Value, Box<dyn std::error::Error>>(entry)
+    };
+    for whole in [false, true] {
+        let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
+        run(&mut model, OPEN, address(Kind::Thread, THREAD)?, None);
+        let mut replay = both_turns()?;
+        let update = &mut replay["params"]["update"];
+        let from = update["leafId"].clone();
+        let mut all = update["entries"].as_array().ok_or("no entries")?.clone();
+        all.push(calling("left", &from, "ls alt")?);
+        (update["entries"], update["leafId"]) = (json!(all), "left".into());
+        feed(&mut model, 9, &replay);
+        replay["params"]["update"]["leafId"] = from.clone();
+        feed(&mut model, 9, &replay);
+        let new = calling("new", &from, "ls größe")?;
+        reconnect(&mut model);
+        let update = &mut replay["params"]["update"];
+        (update["from"], update["entries"]) = match whole {
+            true => (0.into(), json!([all, vec![new]].concat())),
+            false => (all.len().into(), json!([new])),
+        };
+        update["leafId"] = "new".into();
+        feed(&mut model, 9, &replay);
+        let shown = &thread(&model, THREAD)?.transcript;
+        let last = shown.messages.last().ok_or("no message")?;
+        assert_eq!(last.calls().collect::<Vec<_>>(), ["bash:1"]);
+        let call = shown.tools.get("bash:1").ok_or("the step is gone")?;
+        assert_eq!(call.args["command"], "ls größe", "whole {whole}");
+    }
     Ok(())
 }
 

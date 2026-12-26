@@ -65,8 +65,8 @@ pub struct Transcript {
     /// The [`ToolCall::order`] of the last end of a tool that may have written files; 0 for none.
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
-    /// What [`Transcript::keep_branch`] hides: messages, and the calls they made.
-    left: (Vec<Message>, BTreeMap<CallId, ToolCall>),
+    /// The messages [`Transcript::keep_branch`] hides.
+    left: Vec<Message>,
     /// The message before the reply that was being written as its stream was lost.
     cut: Option<EntryId>,
     projection_sources: BTreeMap<EntryId, EntryId>,
@@ -475,8 +475,8 @@ impl Transcript {
         }
     }
 
-    /// Hides the stored messages off the leaf's branch, with their calls, and shows those hidden
-    /// before that are on it again.
+    /// Hides the stored messages off the leaf's branch, and shows those hidden before that are on
+    /// it again. Their calls stay: a file one wrote is still written, and branches may share ids.
     pub(crate) fn keep_branch(&mut self, entries: &Entries) {
         let branch = entries.branch();
         let off = |message: &Message| {
@@ -487,7 +487,7 @@ impl Transcript {
             .messages
             .extract_if(.., |message| message.entry.is_none());
         let live: Vec<Message> = live.collect();
-        let (mut all, mut calls) = mem::take(&mut self.left);
+        let mut all = mem::take(&mut self.left);
         if !all.is_empty() {
             all.append(&mut self.messages);
             let order = entries.order();
@@ -499,15 +499,8 @@ impl Transcript {
             });
             self.messages = all;
         }
-        self.tools.append(&mut calls);
-        let left: Vec<Message> = self
-            .messages
-            .extract_if(.., |message| off(message))
-            .collect();
-        for call in left.iter().flat_map(Message::calls) {
-            calls.extend(self.tools.remove_entry(call));
-        }
-        self.left = (left, calls);
+        let left = self.messages.extract_if(.., |message| off(message));
+        self.left = left.collect();
         self.messages.extend(live);
         self.moved();
     }
@@ -723,6 +716,8 @@ impl Transcript {
         if matches!(message, AgentMessage::ToolResult { .. }) {
             return;
         }
+        // The host died with the reply cut short: nothing else would end it.
+        self.forget_cut();
         self.streamed = 0;
         self.messages.push(Message {
             entry: None,

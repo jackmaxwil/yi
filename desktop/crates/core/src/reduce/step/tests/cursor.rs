@@ -165,6 +165,16 @@ fn a_reply_being_written_stays_while_the_session_is_read_again() -> Check {
             said(&thread(&ended, SESSION)?.transcript),
             said(&thread(&whole()?, SESSION)?.transcript)
         );
+        // The host died with the reply, so the next prompt comes with no end before it.
+        let mut next = model.clone();
+        let prompt =
+            json!({"role": "user", "content": "weiter", "timestamp": 0, "attribution": "user"});
+        let starts = json!({"type": "message_start", "message": prompt});
+        let told = json!({"sessionUpdate": "_yi/event", "seq": 31, "event": starts});
+        feed(&mut next, LATER, &update(SESSION, told));
+        let after = said(&thread(&next, SESSION)?.transcript);
+        assert_eq!(after.last().map(String::as_str), Some("user: weiter"));
+        assert_eq!(after.len(), before.len(), "the half reply went: {after:?}");
         // A turn that ends with nothing stored leaves no reply open.
         let idle = json!({"sessionUpdate": "state_update", "state": "idle"});
         feed(&mut model, LATER, &update(SESSION, idle));
