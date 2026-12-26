@@ -11,11 +11,15 @@ use yd_ui::win::{Hub, Win};
 use super::{DEF, scenes};
 use crate::test_support::settle;
 
+mod acts;
+mod again;
 mod agents;
 mod ask;
+mod back;
 mod composer;
 mod page;
 mod plan;
+mod queued;
 mod still;
 mod tree;
 mod work;
@@ -320,8 +324,8 @@ fn a_tap_focuses_the_composer_and_what_is_typed_shows_and_sends() -> Result<(), 
     let lines = sent.borrow();
     let prompt =
         |line: &String| line.contains("session/prompt") && line.contains("run the command");
-    // The scene's thread waits on an ask, so the prompt waits its turn and says so.
-    let queued = has(&rt.elements(), "queued · run the command");
+    // The scene's thread waits on an ask, so the words join its turn, and say so.
+    let queued = has(&rt.elements(), "joins this turn · run the command");
     assert!(lines.iter().any(prompt) || queued, "{lines:?}");
     drop(lines);
     let tree = rt.elements();

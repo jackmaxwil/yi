@@ -6,18 +6,18 @@ use rune::{Cursor, El, Shadow, TextStyle, Tx, col, row, text};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::command::table::{Route, Run, Target};
 use yd_core::ids::{EntryId, PaneId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::FORK;
 use yd_core::reduce::turns::Message;
 use yd_core::tokens::Tokens;
 use yd_ui::theme::look::{CODE, LABEL, colour};
 use yd_ui::theme::scale::{HOVER, LINE_MENU, SHADOW_TIP, TIP};
 use yd_ui::win::{Win, dispatch};
 
+use crate::chat::composer::{again, back};
 use crate::chat::messages::line;
+use crate::chat::pane::acts;
 use crate::chat_doc::view::Doc;
 
 /// One hover-intent delay for every detail: a pass quicker than this shows nothing.
@@ -36,7 +36,8 @@ const EXCERPT: usize = 200;
 pub enum Block {
     /// An earlier turn's folded line, by its number.
     Turn(u32),
-    Ask,
+    /// What was asked, by its index in the transcript.
+    Ask(usize),
     Steps,
     /// A finished answer, by its index in the transcript.
     Answer(usize),
@@ -49,7 +50,7 @@ impl Block {
     fn part(self) -> String {
         match self {
             Block::Turn(n) => format!("turn.{n}"),
-            Block::Ask => "ask".to_owned(),
+            Block::Ask(at) => format!("ask.{at}"),
             Block::Steps => "steps".to_owned(),
             Block::Answer(at) => format!("answer.{at}"),
             Block::Changes => "changes".to_owned(),
@@ -58,9 +59,11 @@ impl Block {
     }
 }
 
-/// What a block's actions act on: its words and the message they belong to.
+/// What a block's actions act on: the message it is of, whole, and which one that is.
 pub struct Said {
     pub words: String,
+    /// For the person's own words, their place in the transcript and why they cannot be edited.
+    pub edit: Option<(usize, Option<&'static str>)>,
     pub thread: ThreadId,
     pub entry: Option<EntryId>,
 }
@@ -76,6 +79,8 @@ pub struct Hover<'a> {
     pub pane: PaneId,
     pub tokens: &'a Tokens,
     pub doc: Option<&'a Doc>,
+    /// The key of the block just copied, whose strip says so.
+    pub copied: Option<&'a str>,
 }
 
 impl Hover<'_> {
@@ -147,7 +152,9 @@ impl Hover<'_> {
             excerpt: Some(line(&words, EXCERPT)),
             image: None,
         });
-        let copied = words.clone();
+        let (at, copied) = (key.to_owned(), words.clone());
+        let done = self.copied == Some(key);
+        let (pane, prompt) = (self.pane, said.edit.is_some());
         let fork = said.entry.is_some().then(|| thing.clone()).flatten();
         row()
             .pin(None, Some(-11.0), Some(0.0), None)
@@ -162,9 +169,20 @@ impl Hover<'_> {
                 ..Shadow::default()
             })
             .child(
-                segment("Copy", "copy")
-                    .on_press(move |_: &mut Win, tx: &mut Tx| tx.copy(copied.clone())),
+                segment(if done { acts::COPIED } else { "Copy" }, "copy").on_press(
+                    move |win: &mut Win, tx: &mut Tx| {
+                        acts::copy(win, tx, at.clone(), copied.clone());
+                    },
+                ),
             )
+            .children(said.edit.map(|(at, refused)| {
+                let face = segment("Edit", "edit").label(acts::EDIT);
+                let face = match refused {
+                    Some(why) => face.help(why).opacity(0.5),
+                    None => face,
+                };
+                face.on_press(move |win: &mut Win, tx: &mut Tx| again::begin(win, tx, pane, at))
+            }))
             .child(segment("Attach", "attach").on_press(move |win: &mut Win| {
                 if let Some(thing) = thing.clone() {
                     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
@@ -173,12 +191,7 @@ impl Hover<'_> {
             .child(
                 segment("Fork from here", "fork").on_press(move |win: &mut Win| {
                     if let Some(thing) = fork.clone() {
-                        let run = Run {
-                            command: FORK,
-                            target: Target::Thing(thing.address),
-                            text: Some("at".to_owned()),
-                        };
-                        dispatch(win, Msg::Command(Route::Wire, run));
+                        back::fork(win, pane, thing.address, !prompt);
                     }
                 }),
             )

@@ -262,18 +262,26 @@ fn take(win: &mut Win, pane: PaneId, event: Event) -> bool {
     }
 }
 
-/// Puts the words the thread hands back ([`Thread::prefill`]) in its empty box, and has New
-/// chat's rewritten there; drawn only while it holds some.
+/// Puts the words the thread hands back in its empty box, and has New chat's rewritten there. A
+/// rewind's ([`Thread::unsent`]) are let go when the box holds a draft, as in the terminal.
 pub(super) fn handed(key: &str, pane: PaneId, thread: Option<&Thread>, held: &str) -> Option<El> {
-    let thread = thread.filter(|thread| thread.prefill.is_some() && held.is_empty())?;
+    let waits = |t: &&Thread| t.unsent.is_some() || (t.prefill.is_some() && held.is_empty());
+    let thread = thread.filter(waits)?;
     let id = thread.id.clone();
     let give = move |win: &mut Win, _: [f32; 4], _: &mut rune::Tx| {
+        let empty = super::edit(win, pane).text.is_empty();
         let given = {
             let Ok(mut hub) = win.hub.try_borrow_mut() else {
                 return;
             };
             let thread = hub.model.wire.threads.get_mut(&id);
-            thread.and_then(|t| Some((t.prefill.take()?, std::mem::take(&mut t.improve))))
+            thread.and_then(|t| {
+                let unsent = t.unsent.take();
+                let words = [t.prefill.take_if(|_| empty), unsent.filter(|_| empty)];
+                let words: Vec<String> = words.into_iter().flatten().collect();
+                let improve = !words.is_empty() && std::mem::take(&mut t.improve);
+                (!words.is_empty()).then(|| (words.join("\n"), improve))
+            })
         };
         let Some((words, improve)) = given else {
             return;
