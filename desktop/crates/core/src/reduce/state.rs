@@ -10,6 +10,7 @@ use yi_types::settings::SettingRow;
 use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::drafts::{DraftId, Drafts};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::pointed::handoff::Handoff;
 use crate::reduce::said::Block;
@@ -77,6 +78,8 @@ pub struct Wire {
     /// New chat's pick on the improve control: a length, or `None` for off; unpicked, the
     /// server's own length.
     pub improve: Option<Option<RewriteLength>>,
+    /// Files being edited, their unsaved text with them.
+    pub drafts: Drafts,
     pub(crate) pending: BTreeMap<RequestId, Pending>,
     /// Prompts whose answer the connection lost: the server may hold them, so they wait.
     pub(crate) held: Vec<Held>,
@@ -216,6 +219,8 @@ pub enum Asked {
     Square,
     /// A slice of a background job's output, for its watch.
     Job(Watched),
+    /// How an edited file stands: `_yi/draft`.
+    Draft(DraftId),
     /// A hand-off's end told to its worker; a refusal ends it all the same.
     Handoff,
     /// A call whose answer carries nothing this app keeps.
@@ -278,6 +283,10 @@ impl Asked {
                 let job = params.get("job").and_then(Value::as_u64);
                 Self::Job((thread, job.unwrap_or_default()))
             }
+            (yi_types::draft::DRAFT_METHOD, Some(thread)) => Self::Draft(DraftId {
+                thread,
+                path: text("/path").unwrap_or_default().to_owned(),
+            }),
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -375,6 +384,7 @@ impl Wire {
             | Asked::Manage
             | Asked::Local
             | Asked::Job(_)
+            | Asked::Draft(_)
             | Asked::Handoff
             | Asked::New { .. }
             | Asked::Prompt { .. }

@@ -492,7 +492,8 @@ impl Wire {
         };
         let asked = self.waiting().any(|ask| &ask.thread == id);
         let flagged = thread.agents.iter().any(|agent| agent.flagged.is_some());
-        if asked || flagged {
+        let clashing = self.drafts.clashing(id).next().is_some();
+        if asked || flagged || clashing {
             return Status::NeedsYou;
         }
         match &thread.state {

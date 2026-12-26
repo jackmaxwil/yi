@@ -58,6 +58,7 @@ fn rebuilt(update: U<'_>) -> Result<Value, Box<dyn Error>> {
         U::PlanProgress(body) => build::plan_progress_update(body.plan),
         U::Name(body) => build::name_update(body.name),
         U::Notice(body) => build::notice(body.text),
+        U::DraftChanged(body) => build::draft_changed(body),
         U::Workdir(body) => build::workdir_update(body.cwd, body.lane),
         U::Landing(landing) => return one(&AgentEvent::LandingState { landing }),
         U::SubagentUpdate(body) => {
@@ -124,7 +125,7 @@ fn the_worker_writes_every_recorded_update_byte_for_byte() -> TestResult {
         assert_eq!(update_bytes(&frame)?, line);
         checked = checked.saturating_add(1);
     }
-    assert_eq!(checked, 65, "every fixture line");
+    assert_eq!(checked, 67, "every fixture line");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../types/tests/fixtures/acp/permission-closed-v1.jsonl");
     for line in std::fs::read_to_string(path)?.lines() {

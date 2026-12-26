@@ -179,6 +179,9 @@ impl Wire {
             Update::Event { seq, child, event } => {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
+                    if child.is_none() {
+                        self.yi_wrote(&id, event);
+                    }
                     if let (AgentEvent::MessageStart { message }, None) = (event, &child)
                         && let Some(words) = words_of(message)
                     {
@@ -196,7 +199,11 @@ impl Wire {
                     Taken::Apart => {}
                 }
             }
+            Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
             Update::Gap | Update::Replaced => {
+                if matches!(update, Update::Replaced) {
+                    self.look_drafts(Some(&id), at, out);
+                }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
                 }
@@ -274,6 +281,7 @@ impl Wire {
             self.resume(&id, at, out);
         }
         out.extend(self.answers());
+        self.look_drafts(None, at, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -312,6 +320,7 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.recap_due(at, out);
+        self.send_drafts(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -341,7 +350,7 @@ impl Wire {
         };
         let result = match result {
             Ok(result) => result,
-            Err(why) => return self.fail(id, pending, why, at),
+            Err(why) => return self.fail(id, pending, why, at, out),
         };
         let asked = pending.asked;
         match asked {
@@ -504,6 +513,7 @@ impl Wire {
                     Err(error) => watch.lost(&error.to_string()),
                 }
             }
+            Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
             Asked::Prompt { .. }
             | Asked::Steer { .. }
             | Asked::Seen(_)
@@ -521,9 +531,17 @@ impl Wire {
     }
 
     /// Keeps a request that got no result, and puts back what it would have changed.
-    fn fail(&mut self, id: &RequestId, pending: Pending, why: Refusal, at: Millis) {
+    fn fail(
+        &mut self,
+        id: &RequestId,
+        pending: Pending,
+        why: Refusal,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
         let asked = pending.asked;
         match (&asked, &why) {
+            (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -685,6 +703,7 @@ impl Thread {
             | Update::Event { .. }
             | Update::Gap
             | Update::Replaced
+            | Update::Drafted(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

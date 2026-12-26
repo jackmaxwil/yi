@@ -432,12 +432,12 @@ impl Cap {
 }
 
 /// Said when [`overwrite`] could not stage a sibling and wrote the file in place instead.
-pub(crate) const IN_PLACE: &str = "the file was written in place (no sibling could replace its name), so a reader during the write could see it short";
+pub const IN_PLACE: &str = "the file was written in place (no sibling could replace its name), so a reader during the write could see it short";
 
 /// Replaces the file the gate judged: a sibling temp renamed over its name once that name still
 /// names `file`, so no reader or crash ever sees it short; a hard-linked file is written in place.
 /// Returns [`IN_PLACE`] when the sibling could not be made or renamed and the write fell back.
-pub(crate) fn overwrite(
+pub fn overwrite(
     file: &std::fs::File,
     path: &Path,
     content: &[u8],
@@ -491,11 +491,14 @@ fn replace(
         held();
         let named = std::fs::symlink_metadata(path)?;
         let id = yi_permission::file_id;
-        if named.file_type().is_symlink() || id(&named) != id(&meta) {
+        let same = |now: &std::fs::Metadata| {
+            now.len() == meta.len() && now.modified().ok() == meta.modified().ok()
+        };
+        if named.file_type().is_symlink() || id(&named) != id(&meta) || !same(&named) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 format!(
-                    "{} no longer names the file that was opened (a link or another file was put there); nothing was written",
+                    "{} is not as it was opened (it was written, or a link or another file was put there); nothing was written",
                     path.display()
                 ),
             ));
@@ -599,6 +602,27 @@ mod tests {
         assert!(landed.is_err(), "the swapped name was written");
         assert!(fs::symlink_metadata(&path)?.file_type().is_symlink());
         assert_eq!(fs::read_to_string(&victim)?, "kept\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_written_in_place_before_the_rename_keeps_what_was_written()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Scratch::new("yi-tools-write-atomic-late")?;
+        let path = dir.join("a.txt");
+        fs::write(&path, "judged\n")?;
+        let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+        let name = path.clone();
+        let mut held = move || {
+            let _ = fs::write(&name, "another program's, longer\n");
+        };
+        let landed = super::replace(&file, &path, b"new\n", &mut held);
+        assert!(
+            landed.is_err(),
+            "the other program's words were written over"
+        );
+        assert_eq!(fs::read_to_string(&path)?, "another program's, longer\n");
+        assert_eq!(fs::read_dir(&*dir)?.count(), 1, "no sibling is left");
         Ok(())
     }
 

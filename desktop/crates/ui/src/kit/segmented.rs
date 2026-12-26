@@ -3,7 +3,7 @@
 use rune::{Cursor, El, row, text};
 use yd_core::tokens::Tokens;
 
-use crate::kit::button::PRESS_SCALE;
+use crate::kit::button::{PRESS_SCALE, finger};
 use crate::theme::look::{LABEL, NONE, colour};
 use crate::theme::scale::{PRESS, RADIUS_BUTTON, RADIUS_CHIP, SEGMENT_ON};
 
@@ -24,9 +24,11 @@ pub fn segmented<S: 'static>(
             (NONE, tokens.dim)
         };
         let pick = pick.clone();
-        row()
+        let item = row()
             .key(format!("{key}.{index}"))
-            .h(17.0)
+            .role("button")
+            .label(*words)
+            .min_h(17.0)
             .px(7.0)
             .center()
             .radius(RADIUS_CHIP.of(tokens))
@@ -35,11 +37,12 @@ pub fn segmented<S: 'static>(
             .press(colour(PRESS.of(tokens)))
             .press_scale(PRESS_SCALE)
             .child(text(*words).font(LABEL).color(colour(ink)))
-            .on_press(move |state: &mut S| pick(state, index))
+            .on_press(move |state: &mut S| pick(state, index));
+        finger(item, tokens)
     };
     row()
         .key(key)
-        .h(21.0)
+        .min_h(21.0)
         .padding(2.0)
         .center_y()
         .radius(RADIUS_BUTTON.of(tokens))

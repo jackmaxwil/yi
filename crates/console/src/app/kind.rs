@@ -35,4 +35,6 @@ pub enum RequestKind {
     Recap(SessionId, Option<u64>),
     Watch(PaneId),
     Handoff,
+    /// The editor, by its draft's id: its tab may have moved since the ask.
+    Draft(u64),
 }

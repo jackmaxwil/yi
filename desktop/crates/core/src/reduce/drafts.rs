@@ -1,0 +1,377 @@
+//! Files being edited: each keeps the text the person sees and Yi's own [`Buffer`], which says
+//! what to ask the server so that text is kept there, shared with other apps and saved.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+use yi_types::draft::{AcpDraftChanged, Buffer, DRAFT_METHOD, DraftParams, DraftResult};
+pub use yi_types::draft::{Clash, Splice, changed_lines};
+use yi_types::event::AgentEvent;
+pub use yi_types::steps::{Step, Swap, carry, follow, row_after};
+
+use crate::ids::{Millis, ThreadId};
+use crate::reduce::state::{Link, Wire};
+use crate::wire::frame::Refusal;
+use crate::wire::request::Request;
+
+/// An edit goes this long after the last key, and at least this often while typing goes on.
+pub const PAUSE: Millis = Millis(150);
+pub const LONGEST: Millis = Millis(500);
+/// How long a refused ask waits before it is made again.
+const AGAIN: Millis = Millis(2_000);
+/// Files kept; past it the ones looked at longest ago go, never one with words of its own.
+const KEPT: usize = 16;
+/// JSON-RPC's "method not found", from a server that predates drafts.
+const UNKNOWN: i64 = -32601;
+/// The server's code for a worker being swapped.
+const BUSY: i64 = -32000;
+
+/// A file by the thread it is edited through and its whole path on the thread's machine.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DraftId {
+    pub thread: ThreadId,
+    pub path: String,
+}
+
+/// What a person does to a file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftAct {
+    /// The file shows: how it stands is asked, once.
+    Open,
+    /// The text is now this.
+    Type(String),
+    Save,
+    /// Their text stays, over the file as it was shown to them.
+    Keep,
+    /// The file's text in place of theirs.
+    Take,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DraftMsg {
+    Act(DraftId, DraftAct),
+    /// The time is now this: what is due is sent. A window's poll sends it, as
+    /// [`Wire::drafts_due`] asks.
+    Now(Millis),
+    /// The app is leaving: what waits for a pause is sent.
+    Leave,
+}
+
+/// When a file's next ask goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum When {
+    /// With the next answer or notice, if there is anything to ask.
+    #[default]
+    Idle,
+    /// Typed into since the clock was last read.
+    Typed,
+    At(Millis),
+    Now,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Draft {
+    pub text: String,
+    /// Moves with every change of the text: an editor that has not made it takes it then.
+    pub stamp: u64,
+    /// That change was the person's own answer to a clash, which undo takes back.
+    pub own: bool,
+    /// When the server last said it holds what was typed.
+    pub kept: Option<Millis>,
+    /// Why the last ask was refused.
+    pub refused: Option<String>,
+    /// The thread's own agent wrote the file under words not saved, as its edit's result said.
+    pub by_yi: bool,
+    buffer: Buffer,
+    /// The path the server names the file by in its notices.
+    named: String,
+    /// When the first words not yet sent were typed.
+    since: Option<Millis>,
+    when: When,
+    looked: u64,
+}
+
+impl Draft {
+    pub fn ready(&self) -> bool {
+        self.buffer.ready()
+    }
+
+    pub fn read_only(&self) -> Option<&str> {
+        self.buffer.read_only()
+    }
+
+    /// Whether the file may be typed into now.
+    pub fn writable(&self) -> bool {
+        self.ready() && self.read_only().is_none()
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.buffer.dirty(&self.text)
+    }
+
+    /// Whether the server holds the text as it is now.
+    pub fn safe(&self) -> bool {
+        self.buffer.settled(&self.text)
+    }
+
+    pub fn clash(&self) -> Option<&Clash> {
+        self.buffer.clash()
+    }
+
+    pub fn was(&self) -> &str {
+        self.buffer.was()
+    }
+
+    pub fn base(&self) -> Option<&str> {
+        self.buffer.base()
+    }
+
+    /// Whether leaving now would lose words, or a save the person asked for.
+    fn owes(&self) -> bool {
+        self.writable() && !self.safe()
+    }
+
+    fn put(&mut self, text: String) {
+        self.text = text;
+        self.own = false;
+        self.stamp = self.stamp.saturating_add(1);
+    }
+
+    fn typed(&mut self, text: String) {
+        if !self.writable() || text == self.text {
+            return;
+        }
+        if self.when != When::Now {
+            self.when = When::Typed;
+        }
+        self.put(text);
+    }
+
+    /// Whether it may ask at `now`; words typed since the clock was last read start their pause.
+    fn due(&mut self, now: Millis) -> bool {
+        let later = |from: Millis, wait: Millis| Millis(from.0.saturating_add(wait.0));
+        if self.when == When::Typed {
+            let since = *self.since.get_or_insert(now);
+            self.when = When::At(later(now, PAUSE).min(later(since, LONGEST)));
+        }
+        if matches!(self.when, When::At(due) if due > now) {
+            return false;
+        }
+        (self.when, self.since) = (When::Idle, None);
+        true
+    }
+
+    fn lost(&mut self, retry: Option<Millis>) {
+        self.buffer.lost();
+        self.when = retry.map_or(When::Idle, When::At);
+    }
+}
+
+/// Every file being edited.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Drafts {
+    files: BTreeMap<DraftId, Draft>,
+    looks: u64,
+}
+
+impl Drafts {
+    pub fn get(&self, id: &DraftId) -> Option<&Draft> {
+        self.files.get(id)
+    }
+
+    /// The files of `thread` whose text on disk moved away from the person's.
+    pub fn clashing<'a>(&'a self, thread: &'a ThreadId) -> impl Iterator<Item = &'a DraftId> {
+        let files = self.files.iter();
+        files.filter_map(move |(id, d)| (id.thread == *thread && d.clash().is_some()).then_some(id))
+    }
+
+    /// The files with words no server has yet, or a save it has not made.
+    pub fn owed(&self) -> impl Iterator<Item = (&DraftId, &Draft)> {
+        self.files.iter().filter(|(_, draft)| draft.owes())
+    }
+
+    fn open(&mut self, id: &DraftId) -> &mut Draft {
+        self.looks = self.looks.saturating_add(1);
+        while self.files.len() >= KEPT && !self.files.contains_key(id) {
+            let idle = self.files.iter().filter(|(_, d)| d.safe() && !d.dirty());
+            let oldest = idle.min_by_key(|(_, draft)| draft.looked);
+            let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
+                break;
+            };
+            self.files.remove(&oldest);
+        }
+        let fresh = || Draft {
+            buffer: Buffer::new(),
+            named: id.path.clone(),
+            ..Draft::default()
+        };
+        let draft = self.files.entry(id.clone()).or_insert_with(fresh);
+        draft.looked = self.looks;
+        draft
+    }
+}
+
+impl Wire {
+    pub(crate) fn draft(&mut self, msg: DraftMsg, out: &mut Vec<Request>) {
+        let (id, act) = match msg {
+            DraftMsg::Act(id, act) => (id, act),
+            DraftMsg::Now(now) => {
+                let now = self.clock(now);
+                return self.send_drafts(now, out);
+            }
+            DraftMsg::Leave => {
+                for draft in self.drafts.files.values_mut().filter(|d| d.owes()) {
+                    draft.when = When::Now;
+                }
+                return self.send_drafts(self.seen, out);
+            }
+        };
+        let draft = self.drafts.open(&id);
+        draft.by_yi &= !matches!(act, DraftAct::Keep | DraftAct::Take);
+        match act {
+            DraftAct::Type(text) => return draft.typed(text),
+            DraftAct::Open => {}
+            DraftAct::Save => draft.buffer.save(),
+            DraftAct::Keep => draft.buffer.keep_mine(),
+            DraftAct::Take => draft.buffer.take_theirs(&draft.text),
+        }
+        draft.when = When::Now;
+    }
+
+    /// How long until [`DraftMsg::Now`] would send something: zero when it is due, none when
+    /// nothing is or the server is not there.
+    pub fn drafts_due(&self, now: Millis) -> Option<Millis> {
+        let up = matches!(self.link, Link::Up { .. });
+        let waits = self.drafts.files.values().filter(|_| up);
+        let waits = waits.filter_map(|draft| match draft.when {
+            When::Idle => None,
+            When::Typed | When::Now => Some(0),
+            When::At(due) => Some(due.0.saturating_sub(now.0)),
+        });
+        waits.min().map(Millis)
+    }
+
+    /// Asks what each file has to ask, one at a time a file.
+    pub(crate) fn send_drafts(&mut self, now: Millis, out: &mut Vec<Request>) {
+        if !matches!(self.link, Link::Up { .. }) {
+            return;
+        }
+        let mut asks = Vec::new();
+        for (id, draft) in &mut self.drafts.files {
+            if !draft.due(now) {
+                continue;
+            }
+            if let Some(ask) = draft.buffer.next(&draft.text) {
+                asks.push(DraftParams {
+                    session_id: id.thread.as_str().to_owned(),
+                    path: id.path.clone(),
+                    ask,
+                });
+            }
+        }
+        for ask in asks {
+            if let Ok(params) = serde_json::to_value(ask) {
+                self.call(DRAFT_METHOD, params, now, out);
+            }
+        }
+    }
+
+    pub(crate) fn drafted(
+        &mut self,
+        id: &DraftId,
+        answer: Result<Value, &Refusal>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        let host = self.host.as_deref().unwrap_or("this computer").to_owned();
+        let Some(draft) = self.drafts.files.get_mut(id) else {
+            return;
+        };
+        let again = Some(Millis(at.0.saturating_add(AGAIN.0)));
+        let answer = match answer {
+            Ok(result) => serde_json::from_value::<DraftResult>(result)
+                .map_err(|why| format!("the server's answer did not read: {why}")),
+            Err(Refusal::Server { code: BUSY, .. } | Refusal::TimedOut) => {
+                return draft.lost(again);
+            }
+            Err(Refusal::Lost | Refusal::Unsent) => return draft.lost(None),
+            Err(Refusal::Server { code: UNKNOWN, .. }) => Err(format!(
+                "Yi on {host} is older than this app: update it there to edit files"
+            )),
+            Err(Refusal::Server { message, .. }) => Err(message.clone()),
+        };
+        if let Ok(result) = &answer {
+            draft.named.clone_from(&result.path);
+        }
+        let clashed = draft.clash().is_some();
+        let told = draft.buffer.answered(answer, &draft.text);
+        draft.by_yi &= !clashed || draft.clash().is_some();
+        if let Some(text) = told.replace {
+            draft.put(text);
+            draft.own = told.own;
+        }
+        if told.kept {
+            draft.kept = Some(at);
+        }
+        // Words typed while the ask was out have waited long enough.
+        if draft.when != When::Idle {
+            draft.when = When::Now;
+        }
+        if told.refused.is_some() {
+            draft.when = again.map_or(When::Idle, When::At);
+        }
+        draft.refused = told.refused;
+        self.send_drafts(at, out);
+    }
+
+    /// The server's word that a file or its draft moved.
+    pub(crate) fn draft_told(
+        &mut self,
+        thread: &ThreadId,
+        notice: &AcpDraftChanged,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        for (id, draft) in &mut self.drafts.files {
+            if id.thread == *thread && draft.named == notice.path {
+                draft.buffer.told(notice);
+            }
+        }
+        self.send_drafts(at, out);
+    }
+
+    /// The agent of `thread` ended a step that wrote a file: one with unsaved words says so.
+    pub(crate) fn yi_wrote(&mut self, thread: &ThreadId, event: &AgentEvent) {
+        let AgentEvent::ToolExecutionEnd { result, .. } = event else {
+            return;
+        };
+        let patch = result.details.get("patch").and_then(Value::as_str);
+        let written = patch.unwrap_or_default().lines();
+        let written: Vec<_> = written.filter_map(|l| l.strip_prefix("+++ b/")).collect();
+        for (id, draft) in &mut self.drafts.files {
+            if id.thread == *thread && draft.dirty() {
+                draft.by_yi |= written.contains(&draft.named.as_str());
+            }
+        }
+    }
+
+    /// A connection or a worker started over: what each file of `thread`, or of every thread,
+    /// stands at is asked again.
+    pub(crate) fn look_drafts(
+        &mut self,
+        thread: Option<&ThreadId>,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
+        for (id, draft) in &mut self.drafts.files {
+            if thread.is_none_or(|thread| *thread == id.thread) {
+                draft.buffer.look();
+            }
+        }
+        self.send_drafts(at, out);
+    }
+}
+
+pub mod stand_in;
+#[cfg(test)]
+mod tests;

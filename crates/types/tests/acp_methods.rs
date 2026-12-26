@@ -8,6 +8,7 @@ use yi_types::acp_method::{
     AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
     AcpTextResult, AcpTodoResult, AcpTrackedResult, AcpWhyResult, AcpWorkerReplaceResult,
 };
+use yi_types::draft::{DraftParams, DraftResult};
 
 type Through = fn(&Value) -> Result<Value, Box<dyn Error>>;
 
@@ -26,7 +27,8 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 10] = [
+    let typed: [(&str, Through); 11] = [
+        ("draft-v1.jsonl", through::<DraftResult>),
         ("read-v1.jsonl", through::<AcpReadResult>),
         ("rewind-v1.jsonl", through::<AcpRewindResult>),
         ("todo-v1.jsonl", through::<AcpTodoResult>),
@@ -39,7 +41,7 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("session-list-v1.jsonl", through::<AcpSessionList>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 17);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 24);
     Ok(())
 }
 
@@ -65,6 +67,25 @@ fn a_recorded_read_request_is_what_its_params_type_writes() -> Result<(), Box<dy
         assert!(typed.extra.is_empty(), "a key no field names: {params}");
         assert_eq!(serde_json::to_value(typed)?, params);
     }
+    Ok(())
+}
+
+/// Dies with a `_yi/draft` ask renamed or a hash moved to another key: an app of one version types
+/// into a host of another by these names.
+#[test]
+fn a_recorded_draft_request_is_what_its_params_type_writes() -> Result<(), Box<dyn Error>> {
+    let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
+    let mut asks = 0_usize;
+    for line in std::fs::read_to_string(dir.join("draft-v1.jsonl"))?.lines() {
+        let frame: Value = serde_json::from_str(line)?;
+        let Some(params) = frame.get("params") else {
+            continue;
+        };
+        let typed: DraftParams = serde_json::from_value(params.clone())?;
+        assert_eq!(&serde_json::to_value(typed)?, params);
+        asks = asks.saturating_add(1);
+    }
+    assert_eq!(asks, 7);
     Ok(())
 }
 

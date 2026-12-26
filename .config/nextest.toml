@@ -70,8 +70,6 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |
@@ -145,8 +143,6 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |

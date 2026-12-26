@@ -3,6 +3,7 @@
 
 use crate::common;
 use crate::common::flat_trimmed as flat;
+use crate::dice::Dice;
 
 use serde_json::json;
 use yi_tui::app::{App, TuiOptions};
@@ -786,13 +787,6 @@ const HEADED: &[&str] = &[
     "---\n",
 ];
 
-fn next(state: &mut u64) -> u64 {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    *state >> 33
-}
-
 /// Two thousand generated streams at random heights and widths: scrollback equals its rebuild
 /// in all but the known seeds, where text still to arrive re-reads text already cut (a span
 /// closed later, a tab-indented fence in an item). A new mismatch or a fixed one both fail.
@@ -810,16 +804,15 @@ fn a_heading_scrolls_away_against_the_block_it_heads() {
 
 /// The seeds of two thousand streams whose scrollback is not their rebuild.
 fn parted(pieces: &[&str]) -> Vec<u64> {
-    let pick = |state: &mut u64, len: usize| usize::try_from(next(state)).unwrap_or(0) % len;
     let mut known = Vec::new();
     for seed in 0..2000u64 {
-        let mut state = seed + 1;
-        let count = 3 + pick(&mut state, 14);
+        let mut dice = Dice(seed + 1);
+        let count = 3 + dice.roll(14);
         let source: String = (0..count)
-            .map(|_| pieces[pick(&mut state, pieces.len())])
+            .map(|_| pieces[dice.roll(pieces.len())])
             .collect();
-        let rows = [6, 12, 40][pick(&mut state, 3)];
-        let width = [30, 60, 80, 120][pick(&mut state, 4)];
+        let rows = [6, 12, 40][dice.roll(3)];
+        let width = [30, 60, 80, 120][dice.roll(4)];
         let mut app = app(rows);
         app.set_width(width);
         let scroll = stream(&mut app, &source);

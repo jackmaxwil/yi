@@ -225,6 +225,7 @@ impl Registry {
             .init(move || Win::new(hub, id))
             .on_close(closed)
             .on_focus(front)
+            .on_quit_request(root::may_quit)
             .on_quit(root::quit)
             .on_visibility(visible);
         let handle = app.handle();

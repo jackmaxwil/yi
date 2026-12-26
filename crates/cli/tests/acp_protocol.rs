@@ -1458,7 +1458,7 @@ fn resume_can_opt_out_of_the_standard_replay_updates() -> TestResult {
     client.finish()
 }
 
-fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
+pub(crate) fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
     #[expect(
         clippy::disallowed_methods,
         reason = "the fixture is a real repository"

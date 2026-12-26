@@ -288,7 +288,7 @@ pub fn in_project(hub: &Hub, thread: &ThreadId) -> bool {
 }
 
 /// The folder the Files, Changes and Code panes read for `thread`.
-fn panes_in<'a>(hub: &'a Hub, thread: &'a Thread) -> &'a str {
+pub fn panes_in<'a>(hub: &'a Hub, thread: &'a Thread) -> &'a str {
     match in_project(hub, &thread.id) {
         true => thread.cwd.as_str(),
         false => works_in(hub, thread),
@@ -328,8 +328,8 @@ pub fn remember(hub: &mut Hub, thread: ThreadId, path: String) {
     }
 }
 
-/// Incident: Yi tells only the client attached as a session attaches that it works in a
-/// checkout of its own (`_yi/workdir`), so a second client reads it off git.
+/// Incident: Yi told only the client attached as a session attached that it works in a checkout
+/// of its own (`_yi/workdir`); a host that still does leaves a second client to read it off git.
 fn learn(hub: &mut Hub, window: WindowId) {
     let Hub { model, panes, .. } = hub;
     let picked = panes.get::<Shown>(None).and_then(|s| s.picked.get(&window));

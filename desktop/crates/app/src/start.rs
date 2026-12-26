@@ -31,7 +31,7 @@ use yd_sources::{registry, server};
 use yd_ui::disk::Disk;
 use yd_ui::term::view::state::Shells;
 use yd_ui::theme;
-use yd_ui::win::{Hub, Win, dispatch};
+use yd_ui::win::{Hub, Win, dispatch, hand_over};
 
 mod asks;
 mod folder;
@@ -319,9 +319,15 @@ pub fn settle(win: &mut Win) -> bool {
     any
 }
 
-/// Answers every waiting ask `cancelled`, writes the user's files, then stops the client and
-/// every source the app started. The daemon is left running: other clients share it.
+/// The file whose words the server does not have, after giving it a moment to take them.
+pub fn unkept(win: &mut Win) -> Option<(String, u64)> {
+    hand_over(win, GRACE)
+}
+
+/// Hands over unsaved words, answers every waiting ask `cancelled`, writes the user's files, then
+/// stops the client and every source the app started. The daemon is left running: others share it.
 pub fn quit(win: &mut Win) {
+    hand_over(win, GRACE);
     dispatch(win, Msg::Command(Route::Wire, Run::new(CANCEL_ASKS)));
     settle_files(win);
     let Some(running) = running(win) else { return };
@@ -731,6 +737,46 @@ mod tests {
             heard.try_recv().is_ok(),
             "the quick source finished before quit returned"
         );
+        Ok(())
+    }
+
+    /// Dies with words typed while no server is there gone at ⌘Q with nothing said, or an app
+    /// that never quits.
+    #[test]
+    fn a_quit_waits_once_for_words_that_are_kept_nowhere() -> Result<(), Box<dyn Error>> {
+        use crate::root::may_quit;
+        use rune::{QuitResponse, Tx};
+        use yd_core::ids::ThreadId;
+        use yd_core::msg::step;
+        use yd_core::reduce::drafts::stand_in::Host;
+        use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+        use yd_core::reduce::state::Link;
+
+        let mut win = crate::root::init();
+        let id = DraftId {
+            thread: ThreadId::new("s"),
+            path: "/repo/limit.rs".to_owned(),
+        };
+        let act = |act| Msg::Draft(DraftMsg::Act(id.clone(), act));
+        {
+            let mut hub = win.hub.try_borrow_mut()?;
+            hub.model.wire.link = Link::Up {
+                server: "1".to_owned(),
+                since: Millis(1),
+                latency: None,
+            };
+            let _asks_go_with_the_clock = step(&mut hub.model, act(DraftAct::Open));
+            let asked = step(&mut hub.model, Msg::Draft(DraftMsg::Now(Millis(1))));
+            Host::on(&id, "limit.rs", "fn limit() {}\n").answer(&mut hub.model, asked);
+        }
+        let tx = &mut Tx::default();
+        assert_eq!(may_quit(&mut win, tx), QuitResponse::Quit);
+        win.hub.try_borrow_mut()?.model.wire.link = Link::Starting;
+        for words in ["fn mine() {}\n", "fn mine_again() {}\n"] {
+            dispatch(&mut win, act(DraftAct::Type(words.to_owned())));
+            assert_eq!(may_quit(&mut win, tx), QuitResponse::Defer, "{words}");
+        }
+        assert_eq!(may_quit(&mut win, tx), QuitResponse::Quit);
         Ok(())
     }
 

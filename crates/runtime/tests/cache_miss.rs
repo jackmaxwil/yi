@@ -11,6 +11,9 @@ use yi_types::entry::Entry;
 use yi_types::message::AgentMessage;
 use yi_types::model::Model;
 
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
+
 type Replay = (BTreeMap<&'static str, usize>, Option<String>);
 
 fn replay(name: &str) -> Result<Replay, Box<dyn Error>> {
@@ -540,12 +543,10 @@ fn the_cheapest_ttl_costs_no_more_than_either_static_ttl_on_yis_sessions()
 /// A seeded trace of 400 requests: a 20k prompt growing 200-4,000 tokens a request and cut to
 /// 30k past 150k, with gaps drawn per `kind`.
 fn synthetic(kind: &str) -> Vec<(u64, u32)> {
-    let mut state: u64 = 7;
+    let mut dice = dice::Dice(7);
     let mut draw = |low: u64, high: u64| {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        low + (state >> 33) % (high - low + 1)
+        let sides = usize::try_from(high - low + 1).unwrap_or(usize::MAX);
+        low + u64::try_from(dice.roll(sides)).unwrap_or(0)
     };
     let (mut at, mut prompt, mut trace) = (0, 20_000u64, Vec::new());
     for n in 0..400u64 {

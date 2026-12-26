@@ -1766,3 +1766,87 @@ fn a_drag_of_the_conversation_puts_the_keyboard_away() -> Check {
     assert!(!typing(&runtime), "the drag left it up");
     Ok(())
 }
+
+/// Dies with words typed while an earlier edit is still on its way left in an app iOS ends once
+/// it is hidden.
+#[test]
+fn going_away_waits_for_the_words_typed_last() -> Check {
+    use yd_core::ids::Millis;
+    use yd_core::msg::Effect;
+    use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
+    use yd_core::reduce::state::Link as State;
+    use yd_core::wire::event::WireEvent;
+    let mut runtime = unlocked()?;
+    let (sender, inbox) = yd_core::inbox::inbox(|| {});
+    let (hears, heard) = channel::<String>();
+    // A server that takes a moment over each ask.
+    std::thread::spawn(move || {
+        let was = yi_types::draft::hash(b"fn limit() {}\n");
+        while let Ok(line) = heard.recv() {
+            std::thread::sleep(Duration::from_millis(30));
+            let asked: Value = serde_json::from_str(&line).unwrap_or_default();
+            let mut result = serde_json::json!({"path": "limit.rs", "base": was, "disk": was});
+            match asked["params"]["do"].as_str() {
+                Some("edit") => {
+                    result["hash"] = asked["params"]["hash"].clone();
+                    result["dirty"] = Value::Bool(true);
+                }
+                _ => {
+                    result["hash"] = Value::from(was.clone());
+                    result["text"] = Value::from("fn limit() {}\n");
+                }
+            }
+            let line = serde_json::json!({"jsonrpc": "2.0", "id": asked["id"], "result": result});
+            let line = Msg::Wire(WireEvent::Line(line.to_string()));
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    {
+        let mut hub = runtime.state.hub.try_borrow_mut()?;
+        hub.set_inbox(inbox);
+        hub.set_sink(move |effect| {
+            if let Effect::Wire(request) = effect {
+                hears.send(request.line).ok();
+            }
+        });
+        hub.model.wire.link = State::Up {
+            server: "1".to_owned(),
+            since: Millis(1),
+            latency: None,
+        };
+    }
+    let id = DraftId {
+        thread: ThreadId::new(THREAD),
+        path: "/repo/limit.rs".to_owned(),
+    };
+    let act = |win: &mut Win, act| {
+        dispatch(win, Msg::Draft(DraftMsg::Act(id.clone(), act)));
+        dispatch(win, Msg::Draft(DraftMsg::Leave));
+    };
+    act(&mut runtime.state, DraftAct::Open);
+    dispatch(&mut runtime.state, Msg::Draft(DraftMsg::Now(Millis(1))));
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        drain(&mut runtime.state);
+        let hub = runtime.state.hub.try_borrow()?;
+        if hub.model.wire.drafts.get(&id).is_some_and(|d| d.writable()) {
+            break;
+        }
+    }
+    act(
+        &mut runtime.state,
+        DraftAct::Type("fn first() {}\n".to_owned()),
+    );
+    act(
+        &mut runtime.state,
+        DraftAct::Type("fn second() {}\n".to_owned()),
+    );
+    leave(&mut runtime);
+    let hub = runtime.state.hub.try_borrow()?;
+    let draft = hub.model.wire.drafts.get(&id).ok_or("no draft")?;
+    assert_eq!(draft.text, "fn second() {}\n");
+    assert!(draft.safe(), "the server has the words typed last");
+    Ok(())
+}

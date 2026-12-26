@@ -331,7 +331,9 @@ impl App {
                     self.fan_out(id, || UiEvent::Reply(Reply::Notice(notice.clone())));
                 }
             }
+            Decoded::Draft(notice) => self.draft_changed(id, &notice),
             Decoded::Replaced => {
+                self.look_session(id);
                 let pane = self
                     .state
                     .panes
@@ -548,14 +550,15 @@ impl App {
             (_, None) => {}
         }
         pane.scroll_from_bottom = 0;
-        if let Some(PaneContent::Session {
-            session: Some(old),
-            chat: Some(chat),
-        }) = left
-            && old != *session
-            && !self.state.session_visible(&old)
-        {
-            self.state.park(old, chat);
+        match left {
+            Some(PaneContent::Session {
+                session: Some(old),
+                chat: Some(chat),
+            }) if old != *session && !self.state.session_visible(&old) => {
+                self.state.park(old, chat)
+            }
+            Some(left) => self.set_aside(left),
+            None => {}
         }
         self.state.banner = None;
         self.deliver_orphan_asks(session);
@@ -681,7 +684,7 @@ impl App {
             };
             let answered = verdict.and_then(|choice| chat.ask.take().map(|ask| (ask, choice)));
             if quit {
-                self.state.quit = true;
+                self.leave(outbound, Action::Quit);
             }
             if redraw {
                 self.dirty = true;
@@ -940,6 +943,7 @@ impl App {
 
     pub(super) fn park_prompts(&mut self) {
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+        self.lose_drafts();
     }
 
     /// The prompts a lost link left unanswered, in send order, each under its first request id.

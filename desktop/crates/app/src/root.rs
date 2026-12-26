@@ -4,7 +4,10 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use rune::{App, AppSpec, Cx, El, Key, KeyEvent, SystemMaterial, Titlebar, Tx, WindowOptions, col};
+use rune::{
+    App, AppSpec, Cx, El, Key, KeyEvent, QuitResponse, SystemMaterial, Titlebar, Tx, WindowOptions,
+    col,
+};
 use yd_core::command::table::{ACTUAL_SIZE, ZOOM_IN, ZOOM_OUT};
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
@@ -224,6 +227,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
+    let typed = yd_panes::code_view::edit::follow(win, tx, yd_sources::server::clock()());
     seen::poll(win);
     start::keep(win);
     if win.window == MAIN {
@@ -231,7 +235,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     }
     let heard = windows || settled || drained || shown || rested || told || hover || followed;
     let heard = heard || pointed || edited || orbed || written;
-    heard || themed || scripted || bound || asked || watched
+    heard || themed || scripted || bound || asked || watched || typed
 }
 
 /// Ticks the model's clock when a watch pane's job is due to be read, else wakes for when it
@@ -319,6 +323,23 @@ pub fn main(native: bool, hub: &Hub) -> App<Win> {
             }
         });
     })
+}
+
+/// Holds a quit once while words typed last are kept nowhere; the status bar says which.
+pub fn may_quit(win: &mut Win, _: &mut Tx) -> QuitResponse {
+    let owed = start::unkept(win);
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return QuitResponse::Quit;
+    };
+    let Some(said) = hub.panes.get_mut::<shell::status_bar::Unkept>(None) else {
+        return QuitResponse::Quit;
+    };
+    let held = owed.is_some() && said.0 != owed;
+    said.0 = owed;
+    match held {
+        true => QuitResponse::Defer,
+        false => QuitResponse::Quit,
+    }
 }
 
 /// The one quit hook, in every window still open: the window layer keeps its places, then

@@ -2,6 +2,7 @@
 
 pub mod colour;
 pub mod doc;
+pub mod edit;
 pub mod hover;
 pub mod line;
 pub mod marks;

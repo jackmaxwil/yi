@@ -8,11 +8,9 @@ use yi_tui::colors::Theme;
 use yi_tui::markdown::{cell_width, expand_tabs_at as expand};
 
 use crate::model::Editor;
+use yi_tui::diffview::{self, DiffBudget};
 
 use std::ops::{Deref, DerefMut};
-
-/// Rows above the text: the tab strip.
-pub(crate) const TAB_ROWS: u16 = 1;
 
 /// The files of one editor panel in tab order, one showing: `before`, `shown`, `after` is the
 /// strip left to right. It derefs to the showing file, so what edited the panel's editor still does.
@@ -45,6 +43,13 @@ impl Tabs {
             after: Vec::new(),
             drawn: Vec::new(),
         }
+    }
+
+    pub(crate) fn into_files(self) -> Vec<Editor> {
+        let mut files = self.before;
+        files.push(self.shown);
+        files.extend(self.after);
+        files
     }
 
     /// The showing file, the others dropped.
@@ -161,7 +166,7 @@ fn strip(tabs: &mut Tabs, area: Rect, theme: &Theme) -> Line<'static> {
     let items: Vec<String> = tabs
         .files()
         .map(|file| {
-            let mark = if file.dirty { " ●" } else { "" };
+            let mark = if file.draft.dirty { " ●" } else { "" };
             format!(
                 " {}{mark} ",
                 crate::render::short_path(&file.path)
@@ -317,10 +322,12 @@ pub(crate) fn widest(editor: &mut Editor) -> usize {
 
 pub(crate) fn cursor_cell(tabs: &Tabs, area: Rect) -> Option<(u16, u16)> {
     let editor = &tabs.shown;
+    if editor.draft.compare.is_some() {
+        return None;
+    }
     let inner = Rect {
-        y: area.y.saturating_add(TAB_ROWS),
-        height: area.height.saturating_sub(TAB_ROWS),
-        ..area
+        x: area.x,
+        ..editor.room
     };
     let (row, col) = editor.text.cursor();
     let line = editor.text.lines().get(row)?;
@@ -344,14 +351,33 @@ pub(crate) fn view(
     tabs: &mut Tabs,
     area: Rect,
     theme: &Theme,
+    cmd: bool,
 ) -> (String, Vec<Line<'static>>, Option<(usize, usize)>) {
-    let bar = strip(tabs, area, theme);
+    tabs.shown.sync_view();
+    let mut out = vec![strip(tabs, area, theme)];
+    let editor = &mut tabs.shown;
+    editor.draft.said = editor.draft.aside(std::time::Instant::now());
+    out.extend(bar(editor, area, theme));
+    let foot = foot(editor, area, theme, cmd);
+    let above = u16::try_from(out.len()).unwrap_or(u16::MAX);
+    let around = above.saturating_add(u16::try_from(foot.len()).unwrap_or(u16::MAX));
     let inner = Rect {
-        y: area.y.saturating_add(TAB_ROWS),
-        height: area.height.saturating_sub(TAB_ROWS),
+        y: area.y.saturating_add(above),
+        height: area.height.saturating_sub(around),
         ..area
     };
-    let editor = &mut tabs.shown;
+    editor.room = inner;
+    let mark = if editor.draft.dirty { " ●" } else { "" };
+    let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
+    if let Some((rows, extent)) = compared(editor, inner, theme) {
+        out.extend(rows);
+        out.resize(
+            usize::from(inner.height.saturating_add(above)),
+            Line::default(),
+        );
+        out.extend(foot);
+        return (title, out, extent);
+    }
     let height = usize::from(inner.height).max(1);
     let total = editor.text.lines().len();
     let cursor = editor.text.cursor();
@@ -384,29 +410,164 @@ pub(crate) fn view(
         width: inner.width,
         height: inner.height,
         selection: editor.text.selection_range(),
-        stale: editor.stale,
+        turn: editor.draft.turn,
     };
     let palette = theme.palette();
     let mut drawn = editor.drawn.take();
     let rows =
         crate::panes::cached(&mut drawn, key, palette, || body(editor, inner, theme)).clone();
     editor.drawn = drawn;
-    let mark = if editor.dirty { " ●" } else { "" };
     let extent = (total > height).then_some((total, editor.scroll_top));
-    let title = format!("✎ {}{mark}", crate::render::short_path(&editor.path));
-    let mut out = rows;
-    out.insert(0, bar);
+    out.extend(rows);
+    out.resize(
+        usize::from(inner.height.saturating_add(above)),
+        Line::default(),
+    );
+    out.extend(foot);
     (title, out, extent)
+}
+
+/// Keys and what each does, flowed over as many rows as `width` needs.
+fn hints(items: &[(&str, &str)], width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    const GAP: &str = "   ";
+    let key = Style::default()
+        .fg(theme.warning)
+        .add_modifier(Modifier::BOLD);
+    let mut rows = vec![Line::default()];
+    for (chord, what) in items {
+        let wide = format!("{chord} {what}").width();
+        let full = |row: &Line| row.width().saturating_add(GAP.len()).saturating_add(wide) > width;
+        if rows.last().is_some_and(|row| row.width() > 0 && full(row)) {
+            rows.push(Line::default());
+        }
+        if let Some(row) = rows.last_mut() {
+            if row.width() > 0 {
+                row.push_span(GAP);
+            }
+            row.push_span(Span::styled((*chord).to_owned(), key));
+            row.push_span(Span::styled(format!(" {what}"), theme.muted_style()));
+        }
+    }
+    rows
+}
+
+/// Why the file is only shown, or the clash and its answers; nothing for a file at rest.
+fn bar(editor: &Editor, area: Rect, theme: &Theme) -> Vec<Line<'static>> {
+    let width = usize::from(area.width);
+    let room = width.saturating_sub(2);
+    let strong = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+    let plain = Style::default().fg(theme.text);
+    let (said, keys) = if let Some(why) = editor.draft.why_not() {
+        let said = vec![
+            Span::styled("Read-only: ", strong),
+            Span::styled(why.to_owned(), plain),
+        ];
+        (said, Vec::new())
+    } else if let Some(clash) = editor.draft.clash() {
+        let yi = editor.draft.by_yi;
+        let what = match (&clash.disk, yi) {
+            (None, _) => "This file is gone from disk, or no longer text.",
+            (Some(_), true) => "Yi changed this file while you were typing.",
+            (Some(_), false) => "This file changed on disk while you were typing.",
+        };
+        let comparing = editor.draft.compare.is_some();
+        let then = match (comparing, yi) {
+            (false, _) => " Your text is safe.",
+            (true, true) => " − is Yi's, + is yours.",
+            (true, false) => " − is the file's, + is yours.",
+        };
+        let theirs = match (&clash.disk, yi) {
+            (None, _) => "drop mine",
+            (Some(_), true) => "take Yi's",
+            (Some(_), false) => "take the file's",
+        };
+        let compare = if comparing {
+            "back to the text"
+        } else {
+            "compare"
+        };
+        let keys = [
+            ("↵", compare),
+            ("k", "keep mine"),
+            ("r", theirs),
+            ("esc", "keep typing"),
+        ];
+        let said = vec![Span::styled(what, strong), Span::styled(then, plain)];
+        (said, hints(&keys, room, theme))
+    } else {
+        return Vec::new();
+    };
+    let said = yi_tui::wrap::wrap_line(&Line::from(said), room, "");
+    let ground = Style::default().bg(theme.selection_bg());
+    let rows = said.into_iter().chain(keys).enumerate().map(|(at, row)| {
+        let mut line = Line::from(Span::styled(if at == 0 { "● " } else { "  " }, strong));
+        line.spans.extend(row.spans);
+        let pad = width.saturating_sub(line.width());
+        line.push_span(" ".repeat(pad));
+        line.style(ground)
+    });
+    let mut rows: Vec<Line<'static>> = rows.collect();
+    if area.height >= 16 {
+        rows.insert(0, Line::default());
+        rows.push(Line::default());
+    }
+    rows
+}
+
+/// The last find and the editor's keys, under a rule; a short pane keeps its rows for the text.
+fn foot(editor: &Editor, area: Rect, theme: &Theme, cmd: bool) -> Vec<Line<'static>> {
+    if area.height < 12 {
+        return Vec::new();
+    }
+    let width = usize::from(area.width);
+    let mut rows = vec![Line::styled("─".repeat(width), theme.dim_style())];
+    if let Some((pattern, at)) = &editor.found {
+        rows.push(Line::from(vec![
+            Span::styled("find ", theme.muted_style()),
+            Span::styled(pattern.clone(), Style::default().fg(theme.text)),
+            Span::styled(format!("  {at}"), theme.muted_style()),
+        ]));
+    }
+    let edits = editor.draft.why_not().is_none();
+    let keys: Vec<(&str, &str)> = crate::keys::EDITOR
+        .iter()
+        .filter(|(_, _, what)| edits || *what == "find")
+        .map(|(with, without, what)| (if cmd { *with } else { *without }, *what))
+        .collect();
+    rows.extend(hints(&keys, width, theme));
+    rows
+}
+
+type Compared = (Vec<Line<'static>>, Option<(usize, usize)>);
+
+fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared> {
+    let mut compare = editor.draft.compare.take()?;
+    let key = (editor.draft.turn, inner.width);
+    let all = crate::panes::cached(&mut compare.drawn, key, theme.palette(), || {
+        match editor.clash_patch() {
+            Some(patch) => {
+                diffview::render(&patch, usize::from(inner.width), theme, DiffBudget::FULL)
+            }
+            None => vec![Line::styled("reading the file…", theme.muted_style())],
+        }
+    });
+    let height = usize::from(inner.height).max(1);
+    compare.top = compare.top.min(all.len().saturating_sub(height));
+    let rows = all.iter().skip(compare.top).take(height).cloned().collect();
+    let extent = (all.len() > height).then_some((all.len(), compare.top));
+    editor.draft.compare = Some(compare);
+    Some((rows, extent))
 }
 
 /// The visible window, primed from the nearest parse checkpoint.
 fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
-    let height = usize::from(inner.height).max(1);
+    let height = usize::from(inner.height);
     let gutter = editor.gutter();
     let mut lang = editor.primed_lang();
     let selection = editor.text.selection_range();
     let base = Style::default().fg(theme.text);
     let mut out = Vec::new();
+    let runs = editor.draft.marks();
     for (index, line) in editor
         .text
         .lines()
@@ -420,7 +581,16 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
             index.saturating_add(1),
             width = gutter.saturating_sub(1)
         );
-        let mut spans = vec![Span::styled(number, theme.dim_style())];
+        let run = runs.partition_point(|run| run.end <= index);
+        let changed = runs.get(run).is_some_and(|run| run.contains(&index));
+        let (number, bar) = match changed {
+            true => (number.trim_end().to_owned(), "▎"),
+            false => (number, ""),
+        };
+        let mut spans = vec![
+            Span::styled(number, theme.dim_style()),
+            Span::styled(bar, Style::default().fg(theme.accent)),
+        ];
         let selected = selection.and_then(|(start, end)| {
             let from = if index == start.0 { start.1 } else { 0 };
             let to = if index == end.0 {
@@ -452,16 +622,9 @@ fn body(editor: &mut Editor, inner: Rect, theme: &Theme) -> Vec<Line<'static>> {
             }
             (None, None) => spans.push(Span::styled(expand(line, 0), base)),
         }
-        let content = spans.split_off(1);
+        let content = spans.split_off(2);
         spans.extend(crop(content, editor.scroll_left));
         out.push(Line::from(spans));
-    }
-    if editor.stale {
-        out.truncate(height.saturating_sub(1));
-        out.push(Line::styled(
-            "file changed on disk · r reload · k keep",
-            Style::default().fg(theme.warning),
-        ));
     }
     out
 }
@@ -471,24 +634,7 @@ mod tests {
     use super::*;
 
     fn file(path: &str) -> Editor {
-        Editor {
-            path: path.to_owned(),
-            text: Box::new(tui_textarea::TextArea::default()),
-            dirty: false,
-            mtime: None,
-            stale: false,
-            scroll_top: 0,
-            widest: None,
-            scroll_left: 0,
-            lang: None,
-            primes: crate::model::Primes::default(),
-            rev: 0,
-            drawn: None,
-            last_cursor: (0, 0),
-            crlf: false,
-            final_newline: true,
-            workdir: "/repo".to_owned(),
-        }
+        Editor::new(path, "", "/repo".to_owned())
     }
 
     fn order(tabs: &Tabs) -> Vec<&str> {
