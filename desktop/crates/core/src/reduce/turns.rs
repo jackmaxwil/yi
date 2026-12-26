@@ -66,7 +66,7 @@ pub struct Transcript {
     pub wrote: u64,
     stored: BTreeSet<EntryId>,
     /// The messages [`Transcript::keep_branch`] hides.
-    left: Vec<Message>,
+    pub(super) left: Vec<Message>,
     /// The message before the reply that was being written as its stream was lost.
     cut: Option<EntryId>,
     projection_sources: BTreeMap<EntryId, EntryId>,

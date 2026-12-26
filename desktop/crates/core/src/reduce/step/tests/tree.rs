@@ -1,6 +1,7 @@
 //! The entry tree `/tree` lists, against a real rewind: both branches, the leaf's lit.
 
 use serde_json::{Value, json};
+use yi_types::message::{AgentMessage, HostSource};
 
 use super::commands::reconnect;
 use super::{Check, address, feed, head, played, recording, rows, run, sent, thread};
@@ -9,6 +10,7 @@ use crate::kind::Kind;
 use crate::msg::{Msg, step};
 use crate::reduce::step::commands::OPEN;
 use crate::reduce::threads::tree::{Entries, Filter, Row, shown, start};
+use crate::reduce::turns::{CallId, ToolCall};
 use crate::wire::event::WireEvent;
 use crate::wire::frame::Kept;
 
@@ -170,6 +172,44 @@ fn a_call_with_the_id_of_one_gone_back_past_stays_through_a_replay() -> Check {
         let call = shown.tools.get("bash:1").ok_or("the step is gone")?;
         assert_eq!(call.args["command"], "ls größe", "whole {whole}");
     }
+    Ok(())
+}
+
+/// Dies with a finished job listed as running again: only its arrival said that it was over, and
+/// that message is of the branch gone back past.
+#[test]
+fn a_job_that_ended_on_a_branch_gone_back_past_stays_ended() -> Check {
+    let (mut model, _) = played(&head("session-tree.jsonl", REWOUND)?)?;
+    let said = "<async_result job=\"3\">job 3 finished (exit 0): make größe\nbuilt</async_result>";
+    let message = AgentMessage::host_text(HostSource::Job, said, 20);
+    let mut replay = both_turns()?;
+    let update = &mut replay["params"]["update"];
+    let from = update["leafId"].clone();
+    let entries = update["entries"].as_array_mut().ok_or("no entries")?;
+    let ended = entries.iter().rfind(|entry| entry["message"].is_object());
+    let mut ended = ended.ok_or("no message")?.clone();
+    ended["message"] = serde_json::to_value(message)?;
+    (ended["id"], ended["parentId"]) = ("ended".into(), from.clone());
+    entries.push(ended);
+    update["leafId"] = "ended".into();
+    feed(&mut model, 9, &replay);
+    replay["params"]["update"]["leafId"] = from;
+    feed(&mut model, 9, &replay);
+    let threads = model.wire.threads.values_mut();
+    let mut threads = threads.filter(|thread| thread.id.as_str() == THREAD);
+    let starter = ToolCall {
+        id: CallId::new("c3"),
+        name: "bash".to_owned(),
+        args: json!({"command": "make größe"}),
+        details: json!({"job": 3, "backgrounded": true, "timeoutSecs": 300}),
+        started: Some(Millis(10)),
+        ..ToolCall::default()
+    };
+    let tools = &mut threads.next().ok_or("no thread")?.transcript.tools;
+    tools.insert(starter.id.clone(), starter);
+    let transcript = &thread(&model, THREAD)?.transcript;
+    assert_eq!(transcript.messages.len(), 4);
+    assert_eq!(transcript.jobs(Millis(30)), []);
     Ok(())
 }
 
