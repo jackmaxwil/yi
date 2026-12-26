@@ -306,6 +306,64 @@ async fn a_merge_folds_what_it_can_names_what_it_cannot_and_commits_nothing() ->
     Ok(())
 }
 
+/// Dies with a fold measured from the commit both trees were cut at: the uncommitted lines a copy
+/// was handed read as added on both sides, so an edit to one of them conflicts with itself.
+#[tokio::test]
+async fn an_edit_to_an_uncommitted_line_folds_back_into_the_tree_it_was_cut_from() -> TestResult {
+    let rig = rig("dirty-fold")?;
+    if !foldable(&rig)? {
+        return Ok(());
+    }
+    let total = "def total(items):\n    return sum(items)\n";
+    std::fs::write(rig.repo.join("orders.py"), total)?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-q", "-m", "orders"])?;
+    let average = "\n\ndef average(items):\n    return total(items) / len(items)\n";
+    std::fs::write(rig.repo.join("orders.py"), format!("{total}{average}"))?;
+    let into = rig.fork("into").await?;
+    let before = rig.worktrees()?;
+    rig.ask("tree.fork", json!({"from": "into", "name": "copy"}))
+        .await?;
+    let after = rig.worktrees()?;
+    let copy = (after.iter().find(|tree| !before.contains(tree))).ok_or("no copy")?;
+    let fixed = format!("{total}{average}").replace("len(items)", "max(len(items), 1)");
+    std::fs::write(copy.join("orders.py"), &fixed)?;
+    let reply = rig
+        .ask("tree.merge", json!({"tree": "into", "others": ["copy"]}))
+        .await?;
+    assert_eq!(reply["conflicts"], json!([]), "{reply:?}");
+    assert_eq!(read(&into.join("orders.py"))?, fixed);
+    let reply = rig
+        .ask("tree.merge", json!({"tree": "self", "others": ["into"]}))
+        .await?;
+    assert_eq!(reply["conflicts"], json!([]), "{reply:?}");
+    assert_eq!(read(&rig.repo.join("orders.py"))?, fixed);
+    Ok(())
+}
+
+/// Dies with every fold measured from the cut: a copy of a fork folded past that fork would drop
+/// the fork's own work and still say it merged.
+#[tokio::test]
+async fn a_copy_of_a_fork_folded_past_it_brings_the_forks_work_too() -> TestResult {
+    let rig = rig("past-fold")?;
+    if !foldable(&rig)? {
+        return Ok(());
+    }
+    let middle = rig.fork("middle").await?;
+    std::fs::write(middle.join("f1.txt"), "middle's\n")?;
+    let before = rig.worktrees()?;
+    rig.ask("tree.fork", json!({"from": "middle", "name": "copy"}))
+        .await?;
+    let after = rig.worktrees()?;
+    let copy = (after.iter().find(|tree| !before.contains(tree))).ok_or("no copy")?;
+    std::fs::write(copy.join("f2.txt"), "copy's\n")?;
+    rig.ask("tree.merge", json!({"tree": "self", "others": ["copy"]}))
+        .await?;
+    assert_eq!(read(&rig.repo.join("f1.txt"))?, "middle's\n");
+    assert_eq!(read(&rig.repo.join("f2.txt"))?, "copy's\n");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_rewind_puts_files_back_and_keeps_a_commit_where_it_was() -> TestResult {
     let rig = rig("rewind")?;
