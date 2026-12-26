@@ -1170,8 +1170,9 @@ A lane is a git worktree slot, leased from a per-repository pool and handed back
 - A claim resets the slot to `origin/main` (else `main`, `HEAD`, or a given commit), checks out
   `yi/<session>` and locks the worktree `session:<id>`; a `yi/<session>` holding commits the base
   lacks is checked out as it stands, never reset. With `lanes.slots` unset it never refuses.
-- A resumed session takes its own slot before any free one; a dead holder's clean slot with its
-  branch in `main` is free. A dirty tree is never free, with a session recorded or without one.
+- A resumed session takes its own slot before any free one, and one that left its slot clean gets
+  that slot back while no other session has it; a dead holder's clean slot with its branch in `main`
+  is free. A dirty tree is never free, with a session recorded or without one.
 - Every hand-back takes `self`: `discard` cleans the tree and deletes the branch, `release` detaches
   and warms, `Drop` detaches; over a dirty tree `release` and `Drop` keep the session and branch, so
   the slot is that session's orphan. `discard` and `yi lanes reap` are the only tree wipes, and each

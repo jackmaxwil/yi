@@ -400,7 +400,7 @@ pub(crate) fn foot(
     let tally = commit.picks.tally(commit.files());
     let mut spans = Vec::new();
     if !commit.files().is_empty() {
-        let said = format!("{} · {} · ", tally.pieces_line(), tally.files_line());
+        let said = format!("{} · {} ", tally.pieces_line(), tally.files_line());
         spans.push(Span::styled(said, theme.muted_style()));
         spans.extend(sums(tally.added, tally.removed, Style::default(), theme));
     }

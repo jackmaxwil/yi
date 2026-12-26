@@ -713,8 +713,7 @@ impl Pool {
                 return self.reclaim(slot, session);
             }
         }
-        for n in 0..self.slots {
-            let slot = SlotIndex(n);
+        for slot in self.slots_for(session) {
             // Invariant: the guard comes before the directory test, so a slot another claimer
             // is still creating reads held and two claimers never pick one fresh slot.
             let (guard, holder) = self.probe(slot)?;

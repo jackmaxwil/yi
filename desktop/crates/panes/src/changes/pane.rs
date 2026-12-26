@@ -20,9 +20,10 @@ use rune::{Cx, El, GrowthSpec, ScrollSpec, Tx, col, row, spacer, text};
 use rune_kit::diff::{FileDiff, parse};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::feed::Table;
+use yd_core::feed::{SourceCmd, Table};
 use yd_core::ids::{FeedId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
+use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
@@ -33,7 +34,7 @@ use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{code_line, line_hit};
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::{Hub, Win, dispatch};
 
 use lines::Draw;
 use yd_ui::states::status::{Status, body as state_body};
@@ -398,6 +399,10 @@ fn scoped(
         let of = hub.and_then(|hub| Some(yd_ui::shown::of_pane(&hub, id)?.id.clone()));
         if let (Some(of), Some(scope)) = (of, SCOPES.get(at)) {
             change(win, id, |state| state.scope = Some((of, *scope)));
+            // Main may have moved since, which changes nothing that is uncommitted.
+            if *scope == Scope::Branch {
+                dispatch(win, Msg::Source(FEED, SourceCmd::Refresh));
+            }
         }
     };
     let scopes = format!("{key}.scope");

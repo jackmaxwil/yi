@@ -36,23 +36,29 @@ impl Debugger {
         self.texts.look(&self.place.home);
         let text = self.texts.now(&self.place.home, &path);
         let line = mark.line.max(1);
-        let gone = self.marks_at(&path, line);
+        let gone = self.taken(&path, line);
         let kept = Breakpoint { path, line, ..mark };
         let done = self.marks.put(&gone, Some((kept, text)));
         self.marked(done);
     }
 
     pub(super) fn clear_mark(&mut self, path: &str, line: u64) {
-        let gone = self.marks_at(&self.marks.whole(path), line);
+        let gone = self.taken(&self.marks.whole(path), line);
         let done = self.marks.put(&gone, None);
         self.marked(done);
     }
 
-    fn marks_at(&self, path: &str, line: u64) -> Vec<Breakpoint> {
+    /// The breakpoints shown on `line`, which go; the one of this run goes here, as it is not kept.
+    fn taken(&mut self, path: &str, line: u64) -> Vec<Breakpoint> {
         let held = self.held.iter();
-        held.filter(|mark| mark.kept.path == path && mark.shown == line)
+        let gone: Vec<Breakpoint> = held
+            .filter(|mark| mark.kept.path == path && mark.shown == line)
             .map(|mark| mark.kept.clone())
-            .collect()
+            .collect();
+        if let Some(Goal::Launch(_, once)) = &mut self.goal {
+            once.take_if(|once| gone.iter().any(|gone| same(gone, &once.0)));
+        }
+        gone
     }
 
     fn marked(&mut self, done: Result<(), String>) {

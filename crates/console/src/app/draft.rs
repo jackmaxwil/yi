@@ -1,6 +1,7 @@
 //! The editors' drafts over the wire: which session each file is asked through, when the asks go
 //! out, what the answers and notices reach, and leaving with text the host has yet to keep.
 
+use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -64,25 +65,36 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: `from`, the one it was opened from, else the pane's own,
-    /// else one on screen, else any. Its folder holds the file.
+    /// The session a file's asks go to: `from`, the one it was opened from, else on screen, then of
+    /// a folder none of the `tried` has, then of the deepest, as a lane may be in its repository.
     pub(super) fn draft_session(
         &self,
         path: &str,
         tried: &[SessionId],
-        from: Option<SessionId>,
+        from: Option<&SessionId>,
     ) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
-        let focused = from.or_else(|| self.state.focused_session());
-        let mut known = focused.iter().chain(shown).chain(&self.state.order);
+        let focused = self.state.focused_session();
+        let shown: Vec<_> = focused.iter().chain(shown).collect();
+        let known = from.into_iter().chain(shown.iter().copied());
+        let known = known.chain(&self.state.order);
+        let seen: Vec<_> = tried.iter().filter_map(|id| self.folder_of(id)).collect();
         known
-            .find(|id| {
-                let holds = |folder: PathBuf| file.starts_with(folder);
-                !tried.contains(id) && self.folder_of(id).is_some_and(holds)
+            .filter(|id| !tried.contains(id))
+            .filter_map(|id| Some((id, self.folder_of(id)?)))
+            .filter(|(_, folder)| file.starts_with(folder))
+            .min_by_key(|(id, folder)| {
+                let deep = folder.components().count();
+                Reverse((
+                    from == Some(*id),
+                    shown.contains(id),
+                    !seen.contains(folder),
+                    deep,
+                ))
             })
-            .cloned()
+            .map(|(id, _)| id.clone())
     }
 
     /// Finds `editor` a session to ask through, or says why it is only shown.
@@ -96,7 +108,7 @@ impl App {
             editor.draft.stopped = Some(why);
             return;
         }
-        let session = self.draft_session(&editor.path, &editor.draft.tried, from);
+        let session = self.draft_session(&editor.path, &editor.draft.tried, from.as_ref());
         match &session {
             Some(_) => {
                 editor.draft.stopped = None;

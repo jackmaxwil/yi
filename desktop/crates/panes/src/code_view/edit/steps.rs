@@ -152,6 +152,42 @@ mod tests {
         assert_eq!(edit.text, "new\none日本\n");
     }
 
+    /// Dies with every step lost as another app puts the file back whole after words were deleted
+    /// from two carets, or puts back some of the lines of a deletion with an empty one among them.
+    #[test]
+    fn steps_outlive_words_another_app_put_back() {
+        let lines = "één\ntwé\nüdrei\n\n日本\n";
+        let blank: &[&[(usize, usize)]] = &[&[(6, 18)], &[(0, 13)], &[(0, 1)]];
+        let two: &[&[(usize, usize)]] = &[&[(5, 10)], &[(15, 16)], &[(8, 11), (12, 15)]];
+        for (old, cuts, theirs, back) in [
+            (lines, blank, "NEW\néén\n日本\n", "twé\nüdrei\n"),
+            (
+                "keep mine é\n甲\n丁\n",
+                two,
+                "keep é\n甲\n丁\n",
+                "keep mine é\n",
+            ),
+        ] {
+            let mut edit = TextEdit::new(old);
+            for cut in cuts {
+                let mut carets = cut.iter().map(|(from, to)| Caret::selection(*from, *to));
+                let first = carets.next().unwrap_or(Caret::caret(0));
+                edit.set_carets(first, carets.collect::<Vec<_>>());
+                edit.insert("");
+            }
+            take_in(&mut edit, theirs);
+            assert!(edit.history_len().0 > 0, "{old:?}");
+            while edit.history_len().0 > 0 {
+                edit.undo();
+            }
+            assert!(edit.text.contains(back), "{:?}", edit.text);
+            while edit.history_len().1 > 0 {
+                edit.redo();
+            }
+            assert_eq!(edit.text, theirs);
+        }
+    }
+
     /// Dies with a history of a shape this does not know costing text, a caret or a selection, or
     /// left behind as steps that no longer fit.
     #[test]

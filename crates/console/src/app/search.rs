@@ -60,10 +60,10 @@ impl App {
             .is_some_and(|pane| matches!(pane.content, PaneContent::Search(_)))
     }
 
-    /// The session the focused pane is about: a search from here covers its folder, and a file
-    /// opened from here is asked about through it.
+    /// The session the focused pane is about, or the one whose folder holds its file: a review
+    /// from here is of it, and a file opened from here is asked about through it.
     pub(super) fn session_here(&self) -> Option<SessionId> {
-        let here = match &self.state.focused_pane()?.content {
+        match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } | PaneContent::Child { session, .. } => {
                 Some(session.clone())
             }
@@ -74,13 +74,17 @@ impl App {
                 (tabs.draft.session.clone()).or_else(|| self.draft_session(&tabs.path, &[], None))
             }
             _ => self.state.focused_session(),
-        };
+        }
+    }
+
+    /// The session whose folder a search from the focused pane covers.
+    fn searched_session(&self) -> Option<SessionId> {
         let beside = || {
             let panes = self.state.tab()?.layout.pane_ids();
             let mut panes = panes.iter().filter_map(|id| self.state.panes.get(id));
             panes.find_map(|pane| pane.session().cloned())
         };
-        here.or_else(beside)
+        self.session_here().or_else(beside)
     }
 
     /// The tab's search pane takes the keys, one opening beside the focused pane if there is none.
@@ -97,7 +101,7 @@ impl App {
             }
             return self.state.focus_panes();
         }
-        let Some(session) = self.session_here() else {
+        let Some(session) = self.searched_session() else {
             return self.note("start a chat in a folder to search it");
         };
         let root = self.folder_of(&session).unwrap_or_default();

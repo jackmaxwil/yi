@@ -71,7 +71,7 @@ fn a_program_is_stopped_read_and_stepped_from_the_console() -> TestResult {
          wait-frame 20000 now  0\n\
          snap paused\n\
          key down\nkey down\nkey down\nkey enter\n\
-         wait-frame 8000 'big'\n\
+         wait-frame 8000 ▸ 'big'\n\
          key down\nkey down\nkey down\nkey down\nkey down\nkey enter\n\
          wait-frame 8000 000\n\
          {page}key down\n\

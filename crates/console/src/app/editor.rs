@@ -651,6 +651,14 @@ pub(super) mod tests {
                 app.open_editor(&path.display().to_string(), String::new());
                 app.send_drafts(&outbound, Instant::now());
             }
+            // It stays the chat's it was opened from though another's folder is nearer to it, until
+            // that chat refuses.
+            let near = dir.join(lane).join("é.rs").display().to_string();
+            let first = crate::model::SessionId("s-a".to_owned());
+            let own = app.draft_session(&near, &[], Some(&first));
+            assert_eq!(own.as_ref(), Some(&first), "lane: {lane:?}");
+            let next = app.draft_session(&near, &[first], None);
+            assert_eq!(next.map(|id| id.0).as_deref(), Some("s-b"));
             std::fs::remove_dir_all(&dir)?;
             let asks: Vec<serde_json::Value> = sent
                 .try_iter()

@@ -300,6 +300,16 @@ pub struct DebugState {
     pub extra: Map<String, Value>,
 }
 
+impl DebugState {
+    /// How many frames show where other lists share their room, until the rest are asked for: a
+    /// harness puts twenty under a test. The frame shown is always one of them.
+    #[must_use]
+    pub fn few_frames(&self) -> usize {
+        let few = FEW_FRAMES.max(self.frame.saturating_add(1));
+        few.min(self.frames.len())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugThread {
@@ -658,6 +668,8 @@ pub fn started(line: &str) -> Result<DebugAsk, String> {
         _ => Ok(DebugAsk::Launch(launch)),
     }
 }
+
+pub const FEW_FRAMES: usize = 5;
 
 /// The `[…]` row for a list cut at [`PAGE`]: what shows, what there is, and what brings more.
 #[must_use]

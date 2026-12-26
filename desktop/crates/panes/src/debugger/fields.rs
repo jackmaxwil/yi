@@ -10,7 +10,7 @@ use yd_ui::a11y;
 use yd_ui::code::edit::code_input;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
-use yd_ui::theme::look::colour;
+use yd_ui::theme::look::{CODE_LINE, colour};
 use yd_ui::theme::scale::HIT;
 use yd_ui::win::{Hub, Win, dispatch, field as field_of};
 
@@ -29,6 +29,8 @@ pub struct Typing {
     pub mark: Option<DebugField>,
     /// Why the line to run could not be read.
     pub said: Option<String>,
+    /// Whether a page that scrolls as one shows every frame.
+    pub frames: bool,
 }
 
 /// Changes what `pane`'s fields are for in place.
@@ -124,7 +126,7 @@ pub fn input(pane: &PaneCx<'_>, name: &'static str, label: &str, hint: &str) -> 
         .placeholder(hint, colour(tokens.faint))
         .grow(1.0)
         .min_w(0.0)
-        .min_h(HIT.of(tokens))
+        .py(((HIT.of(tokens) - CODE_LINE.line_height) / 2.0).max(0.0))
         .color(colour(tokens.fg))
         .caret(colour(tokens.fg), a11y::selection(tokens))
         .on_edit(move |win: &mut Win| field(win, id, name))

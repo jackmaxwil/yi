@@ -43,8 +43,12 @@ pub fn threads(view: &DebugView) -> Table {
     table(state.threads.iter().map(row).collect())
 }
 
-/// The shown frame's words are bright, the others dim.
 pub fn frames(view: &DebugView) -> Table {
+    first_frames(view, view.state.frames.len())
+}
+
+/// The first `few` frames. The shown one's words are bright, the others dim.
+pub fn first_frames(view: &DebugView, few: usize) -> Table {
     let state = &view.state;
     let row = |(n, frame): (usize, &DebugFrame)| {
         let here = n == state.frame;
@@ -65,7 +69,7 @@ pub fn frames(view: &DebugView) -> Table {
             ..row
         }
     };
-    table(state.frames.iter().enumerate().map(row).collect())
+    table(state.frames.iter().take(few).enumerate().map(row).collect())
 }
 
 /// A value that changed since the last stop is in the need colour, with what it was.

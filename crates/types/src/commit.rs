@@ -359,10 +359,15 @@ impl Tally {
         format!("{} of {} {noun}", self.picked, self.pieces)
     }
 
-    /// "2 files".
+    /// "2 files ·", before the lines they add and remove, or "0 files" where there are none.
     pub fn files_line(&self) -> String {
         let noun = if self.files == 1 { "file" } else { "files" };
-        format!("{} {noun}", self.files)
+        let sums = if (self.added, self.removed) != (0, 0) {
+            " ·"
+        } else {
+            ""
+        };
+        format!("{} {noun}{sums}", self.files)
     }
 }
 

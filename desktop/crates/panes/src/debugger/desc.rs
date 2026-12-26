@@ -97,7 +97,7 @@ pub const WATCHES: ListDesc = list(
 pub const STACK: ListDesc = list(
     Kind::StackFrame,
     &[
-        col("frame", Width::Px(18.0), Text::Name),
+        col("frame", Width::Px(30.0), Text::Name),
         col("function", Width::Fr(1.0), Text::Plain),
         col("at", Width::Px(84.0), Text::Faint),
     ],
@@ -111,7 +111,7 @@ pub const BREAKPOINTS: ListDesc = list(
         col("mark", Width::Px(12.0), Text::Plain),
         col("where", Width::Px(96.0), Text::Name),
         col("says", Width::Fr(1.0), Text::Faint),
-        col("hits", Width::Px(40.0), Text::Faint),
+        col("hits", Width::Px(40.0), Text::Number),
     ],
     false,
     breakpoint,

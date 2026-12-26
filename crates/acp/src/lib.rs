@@ -51,7 +51,7 @@ use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
-    AcpSlashParams, AcpTrackedParams,
+    AcpSlashParams, AcpTrackedParams, REWRITE_LENGTH_METHOD,
 };
 use yi_types::subagent::ChildId;
 
@@ -896,6 +896,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         continue;
                     }
                     let _span = yi_types::trace::span(format!("acp {method}"));
+                    state.used(&method, &params);
                     if state.reads_settled(&method, &params) {
                         state.writes_settled().await;
                     }
@@ -913,9 +914,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
-                        yi_types::acp_method::REWRITE_LENGTH_METHOD => {
-                            state.set_rewrite_length(&params)
-                        }
+                        REWRITE_LENGTH_METHOD => state.set_rewrite_length(&params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),

@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use yi_types::commit::{COMMIT_CHANGED, COMMIT_METHOD, PUSH_METHOD};
 
 use super::{CommitAct, LOOK, Uncommitted};
+use crate::feed::{CHANGES, SourceCmd};
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
@@ -333,5 +334,32 @@ fn what_a_commit_left_to_do_outlives_its_push() -> Check {
     app.answer(&push, json!({"pushed": "origin/work"}))?;
     let said = "Committed b534cf93. Run `git reset -- 日本` first. Pushed to origin/work.";
     assert_eq!(app.commit()?.said, Some((false, said.to_owned())));
+    Ok(())
+}
+
+/// Dies with the branch's own files and commits left as they were once the work moves: a phone
+/// reads them only when told to. Or with them read again at every look, though nothing moved.
+#[test]
+fn the_branch_is_read_again_once_the_work_moves_and_only_then() -> Check {
+    let mut app = App::shown()?;
+    let shown = recorded("changes")?;
+    let same = json!({"id": shown["id"], "same": true, "files": []});
+    let mut moved = shown.clone();
+    moved["id"] = json!("moved é");
+    let looks = [
+        (&shown, false),
+        (&same, false),
+        (&moved, true),
+        (&moved, false),
+        (&shown, true),
+    ];
+    for (n, (told, read)) in looks.into_iter().enumerate() {
+        let ask = app.act(CommitAct::Look(Millis(20 + (n as u64 + 1) * LOOK.0)))?;
+        let id = ask.first().ok_or("nothing was asked")?.0.clone();
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": told}).to_string();
+        let effects = step(&mut app.0, Msg::Wire(WireEvent::Line(line)));
+        let refresh = Effect::Source(CHANGES, SourceCmd::Refresh);
+        assert_eq!(effects.contains(&refresh), read, "look {n}");
+    }
     Ok(())
 }

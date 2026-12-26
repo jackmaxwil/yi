@@ -12,6 +12,7 @@ use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
 use yd_core::row::Row;
 use yd_ui::grid_view::view::open_here;
+use yi_types::settle::{BringFile, BringResult};
 
 use super::*;
 
@@ -350,5 +351,41 @@ fn a_tap_on_the_file_closes_the_list_of_chats_and_types() -> Check {
         let line = now.lines().nth(line).unwrap_or_default();
         assert!(line.ends_with("ñandú"), "{case}: {now}");
     }
+    Ok(())
+}
+
+/// Dies with a clashing file opened behind the list it was pressed in: a phone shows one panel,
+/// so the press did nothing a person could see.
+#[test]
+fn a_clashing_file_comes_to_the_front() -> Check {
+    let mut phone = opened(FAR_HOST, FAR_THREAD)?;
+    phone.press("narrow.bar.changes")?;
+    let stands = BringResult {
+        from: "main".to_owned(),
+        into: "yi/1".to_owned(),
+        active: true,
+        files: vec![BringFile {
+            path: "src/日本.rs".to_owned(),
+            left: 2,
+        }],
+        ..BringResult::default()
+    };
+    phone.runtime.update(move |win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let brings = &mut hub.model.wire.brings;
+            brings.entry(ThreadId::new(FAR_THREAD)).or_default().stands = Some(stands);
+        }
+    });
+    phone.frame();
+    phone.press(".bring-file.src/日本.rs")?;
+    for _ in 0..60 {
+        phone.frame();
+    }
+    let shown = phone.runtime.elements();
+    let front = |slug: &str| {
+        let mut keys = shown.iter().filter(|e| !e.exiting);
+        keys.any(|e| e.key.as_deref().is_some_and(|key| key.starts_with(slug)))
+    };
+    assert_eq!((front("changes-"), front("code-")), (false, true));
     Ok(())
 }

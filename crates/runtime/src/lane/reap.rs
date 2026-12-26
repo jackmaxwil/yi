@@ -371,9 +371,20 @@ impl Pool {
         self.reap_if(slot, Some(session))
     }
 
+    /// Incident: a chat unloaded while idle came back in another slot, and the file a person had
+    /// open there was no longer the one their app typed into. So the slot it left comes first.
+    pub(super) fn slots_for(&self, session: &str) -> Vec<SlotIndex> {
+        let mut slots: Vec<SlotIndex> = (0..self.slots).map(SlotIndex).collect();
+        slots.sort_by_cached_key(|slot| {
+            let last = self.read_state(*slot).ok().and_then(|state| state.last);
+            last.as_deref() != Some(session)
+        });
+        slots
+    }
+
     pub(super) fn clear_session(&self, slot: SlotIndex) -> Result<(), LaneError> {
         let mut state = self.read_state(slot)?;
-        state.session = None;
+        state.last = state.session.take().or(state.last);
         self.write_state(slot, &state)
     }
 
