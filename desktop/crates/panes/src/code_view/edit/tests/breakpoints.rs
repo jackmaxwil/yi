@@ -1,11 +1,17 @@
 //! The breakpoints beside a file's lines, as it is read and as it is typed into.
 
+use yd_core::address::uri::Address;
 use yd_core::command::by_kind::BREAK_HERE;
 use yd_core::command::tools::debug::BREAK;
+use yd_core::grid::step::GridMsg;
+use yd_core::kind::Kind;
+use yd_core::msg::Msg;
 use yd_core::reduce::debug::Breakpoint;
 use yd_core::reduce::threads::Workdir;
+use yd_ui::win::dispatch;
 
 use super::super::super::pane::thing_at;
+use super::super::panes;
 use super::*;
 use crate::debugger::pane;
 use crate::debugger::pane::scenes::{marked, stands, thread};
@@ -240,5 +246,20 @@ fn the_projects_copy_has_no_breakpoints_of_the_checkouts() -> Check {
     let [x, y, _, h] = desk.rect("code-0.L16").ok_or("no line")?;
     desk.press_at(x + 10.0, y + h / 2.0)?;
     assert_eq!(desk.debug, []);
+    // Nor is one set from Changes with no file open beside it.
+    desk.rt.update(|win, _| {
+        let (window, saved) = (win.window, "everything");
+        dispatch(win, Msg::Grid(GridMsg::Show { window, saved }));
+        for code in panes(win) {
+            dispatch(win, Msg::Grid(GridMsg::Close(code)));
+        }
+    });
+    assert_eq!(panes(&desk.rt.state), []);
+    let here = Target::Thing(Address::new(Kind::Lines, PATH)?.part("L16"));
+    let said = off(&desk, BREAK_HERE, &here)?;
+    assert_eq!(
+        (said, f9(&mut desk, here)?),
+        (Some(pane::ANOTHER_COPY), vec![])
+    );
     Ok(())
 }
