@@ -124,7 +124,11 @@ impl Step {
     /// The same step, holding only the words it changes: one press may change many lines, and the
     /// ones between them are not the person's.
     fn parted(self) -> Self {
-        let parts = self.0.into_iter().flat_map(|Swap { at, here, there }| {
+        let parts = self.0.into_iter().flat_map(|swap| {
+            if swap.here.is_empty() || swap.there.is_empty() {
+                return vec![swap];
+            }
+            let Swap { at, here, there } = swap;
             let all = Splice::each_between(&here, &there).into_iter().rev();
             let all = all.map(move |one| Swap {
                 at: at.saturating_add(one.at),
@@ -135,7 +139,7 @@ impl Step {
                     .to_owned(),
                 there: one.put,
             });
-            all.collect::<Vec<_>>()
+            all.collect()
         });
         Self(parts.collect())
     }
@@ -172,17 +176,30 @@ impl Step {
             let head = text.get(..at);
             head.is_some_and(|head| head.is_empty() || head.ends_with('\n'))
         };
+        let alone = self.0.len() == 1;
         for swap in self.0.iter_mut().filter(|swap| swap.here.is_empty()) {
             let sizes = swap.there.len()..=SEEN;
             let mut mine = None;
-            for out in outs
-                .iter_mut()
-                .filter(|out| sizes.contains(&out.came.len()))
-            {
+            for n in 0..outs.len() {
+                // Invariant: a change turned round to another place does not pass or touch the next.
+                let above = n.checked_sub(1).and_then(|n| outs.get(n));
+                let above = above.map_or(text.len(), |out| out.one.at.saturating_sub(1));
+                let below = outs.get(n.saturating_add(1)).map(|out| &out.one);
+                let below = below.map_or(0, |one| one.at.saturating_add(one.cut).saturating_add(1));
+                let sized = |out: &&mut Out| sizes.contains(&out.came.len());
+                let Some(out) = outs.get_mut(n).filter(sized) else {
+                    continue;
+                };
                 let one = &out.one;
-                let mine = *mine.get_or_insert_with(|| room(text, swap.at, &swap.there));
+                let mine = *mine.get_or_insert_with(|| match alone {
+                    true => room(text, swap.at, &swap.there),
+                    false => (swap.at, swap.at),
+                });
                 let theirs = match one.cut {
-                    0 => room(text, one.at, &one.put),
+                    0 if out.up.is_empty() => {
+                        let (from, to) = room(text, one.at, &one.put);
+                        (from.max(below), to.min(above))
+                    }
                     cut => (one.at, one.at.saturating_add(cut)),
                 };
                 // At the start of a line where one is, so that whole lines are whole.
@@ -193,14 +210,14 @@ impl Step {
                 };
                 let (mut took, mut put) = (swap.clone(), out.clone());
                 slide(&mut took.at, &mut took.there, at);
-                if one.cut == 0 {
+                if one.cut == 0 && out.up.is_empty() {
                     slide(&mut put.one.at, &mut put.one.put, at);
                     put.came.clone_from(&put.one.put);
                 }
                 if let Some(at) = put.find(&took, text) {
                     let end = at.saturating_add(took.there.len());
                     put.came.replace_range(at..end, "\0");
-                    put.up.push(took.there.clone());
+                    put.up.push(took.clone());
                     (*swap, *out) = (took, put);
                     break;
                 }
@@ -214,7 +231,7 @@ impl Step {
         for swap in self.0.iter().filter(|swap| swap.here.is_empty()) {
             let over = |out: &Out| {
                 let end = out.one.at.saturating_add(out.one.cut);
-                out.one.at < swap.at && swap.at < end && !out.up.contains(&swap.there)
+                out.one.at < swap.at && swap.at < end && !out.up.contains(swap)
             };
             let Some(n) = outs.iter().position(over) else {
                 continue;
@@ -227,21 +244,21 @@ impl Step {
                     put: String::new(),
                 };
                 out.one.cut = left;
-                outs.insert(n, Out::new(after));
+                outs.insert(n, Out::new(after, ""));
             }
         }
     }
 
     /// This step in the text `out` leaves, less the words `out` changed and the deletions given up
     /// for it, and `out` in the text this step leaves.
-    fn past(self, out: Splice, up: &[String]) -> (Self, Splice) {
+    fn past(self, out: Splice, up: &[Swap]) -> (Self, Splice) {
         let end = out.at.saturating_add(out.cut);
         let mut past = out.clone();
         let mut swaps: Vec<Swap> = Vec::with_capacity(self.0.len());
         for mut swap in self.0 {
             let Swap { at, here, there } = &swap;
             let to = at.saturating_add(here.len());
-            let again = here.is_empty() && out.at <= *at && end >= *at && up.contains(there);
+            let again = up.contains(&swap);
             if end <= *at && !again {
                 swap.at = out.moved(*at);
                 swaps.push(swap);
@@ -294,24 +311,37 @@ impl Step {
 #[derive(Debug, Clone)]
 struct Out {
     one: Splice,
+    /// What it took the place of, whose words it did not bring.
+    had: String,
     /// What it brought that no deletion has been given up for yet.
     came: String,
     /// The deletions of the step at hand that are given up for it.
-    up: Vec<String>,
+    up: Vec<Swap>,
 }
 
 impl Out {
-    fn new(one: Splice) -> Self {
-        let came = one.put.clone();
-        let up = Vec::new();
-        Self { one, came, up }
+    fn new(one: Splice, text: &str) -> Self {
+        let had = text.get(one.at..).and_then(|rest| rest.get(..one.cut));
+        Self {
+            had: had.unwrap_or_default().to_owned(),
+            came: one.put.clone(),
+            up: Vec::new(),
+            one,
+        }
     }
 
     /// Where in what it brought to `text` all that `took` puts back is.
     fn find(&self, took: &Swap, text: &str) -> Option<usize> {
+        // Words that stood in what it took the place of are not told from ones it brought.
+        let words = took.there.trim();
+        if !words.is_empty() && self.had.contains(words) {
+            return None;
+        }
         let end = self.one.at.saturating_add(self.one.cut);
         let (before, after) = (text.get(..self.one.at)?, text.get(end..)?);
-        let word = |one: Option<char>| one.is_some_and(char::is_alphanumeric);
+        let word = |one: Option<char>| {
+            one.is_some_and(|c| c == '_' || !c.is_ascii() || c.is_ascii_alphanumeric())
+        };
         // Invariant: words lost are worse than words that stand twice, so `is` in `this` is not
         // `is`. At the deletion's own place, though, its neighbour is the one it had.
         let whole = |at: &usize| {
@@ -386,7 +416,17 @@ pub fn row_after(all: &[Splice], old: &str, new: &str, row: usize) -> usize {
 /// Moves `steps`, each leading on from the one before and the first from `old`, to lead on from
 /// `new`, which came from elsewhere. Says how many no longer take back all they did.
 pub fn carry(steps: &mut Vec<Step>, old: &str, new: &str) -> usize {
-    let outs = Splice::all_between(old, new).into_iter().map(Out::new);
+    let mut outs = Splice::all_between(old, new);
+    // Two that touch, with an empty line between them, are one change of the words there.
+    outs.dedup_by(|one, last| {
+        let touch = one.at.saturating_add(one.cut) == last.at;
+        if touch {
+            (last.at, last.cut) = (one.at, one.cut.saturating_add(last.cut));
+            last.put.insert_str(0, &one.put);
+        }
+        touch
+    });
+    let outs = outs.into_iter().map(|one| Out::new(one, old));
     let mut outs: Vec<_> = outs.collect();
     let mut less = 0_usize;
     let mut text = old.to_owned();

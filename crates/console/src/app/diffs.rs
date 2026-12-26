@@ -818,4 +818,35 @@ mod tests {
             "the key closes it from inside"
         );
     }
+
+    /// Dies with a save held up by the old chats of a folder below, which the host all refuses,
+    /// while the chat of the repository around it is only listed too.
+    #[test]
+    fn a_refused_chat_gives_way_to_one_of_another_folder() {
+        let (mut app, _) = app_with_session();
+        for (id, root) in [
+            ("s-old1", "/repo é/docs"),
+            ("s-old2", "/repo é/docs"),
+            ("s-old3", "/repo é/docs"),
+            ("s-good", "/repo é"),
+        ] {
+            app.state.upsert_row(crate::model::SessionRow {
+                id: SessionId(id.to_owned()),
+                root: root.to_owned(),
+                status: crate::model::SessionStatus::Idle,
+                attached: true,
+                name: None,
+                created_ms: 0,
+                last_ms: 0,
+                pinned: None,
+            });
+        }
+        let asks = |tried: &[SessionId]| app.draft_session("/repo é/docs/é.rs", tried);
+        let first = asks(&[]).expect("a chat");
+        assert!(first.0.starts_with("s-old"), "{first:?}");
+        let next = asks(std::slice::from_ref(&first)).expect("a chat");
+        assert_eq!(next.0, "s-good");
+        let last = asks(&[first.clone(), next]).expect("a chat");
+        assert!(last.0.starts_with("s-old") && last != first, "{last:?}");
+    }
 }
