@@ -1,4 +1,5 @@
 ---
+version: 0.1605.0
 issue: Closes #3234
 shares: #3218 both edit crates/tui/src/transcript.rs: #3218 changes the answer's tracking near line 510, this branch the result rows above line 180, so git merges them unaided
 shares: #3141 both edit crates/tui/src/waitcard.rs: #3141 moves the plural helper, this branch changes two calls that keep a job's output, so git merges them unaided
