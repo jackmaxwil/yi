@@ -5,15 +5,17 @@ use std::error::Error;
 
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
-use yd_core::ids::{PaneId, SettingKey};
+use yd_core::ids::{Millis, PaneId, SettingKey};
+use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::wire::event::{Down, WireEvent};
 use yd_panes::settings::pane::act;
 use yd_ui::win::Win;
 
 use super::does::{App, Sent, ending, playing, says, settle, tap};
 use super::gaps::{
-    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, press, rows_with, say, settings,
-    told, write,
+    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, late, press, rows_with, say,
+    settings, told, write,
 };
 
 type Fault = Box<dyn Error>;
@@ -113,6 +115,71 @@ pub fn a_list_changed_elsewhere_is_not_written_over(app: &App) -> Check {
     let set = asked(&sent, "_yi/set_default")?;
     assert_eq!(set["params"]["was"], json!(["Größe AG"]));
     assert_eq!(set["params"]["value"], json!(["Größe AG", "DeepInfra"]));
+    Ok(())
+}
+
+/// Dies with a save whose answer never came called unsaved, though the list read again holds it;
+/// or with the words lost when it does not.
+pub fn a_save_with_no_answer_says_only_what_is_known(app: &App) -> Check {
+    let (mut runtime, sent) = open(app, "routing.order", &json!(["Größe AG"]))?;
+    let holding = |list: Value| rows_with(&[("routing.order", list)]);
+    let quiet = |runtime: &Runtime<Win>| {
+        let lines = ["Not saved", "No answer came", "in time", "closed before"];
+        assert!(!lines.iter().any(|line| says(runtime, line)), "{lines:?}");
+    };
+    let read = |then: Vec<Value>| {
+        let mut then = then.into_iter();
+        then.find(|request| request["method"] == "_yi/settings")
+    };
+
+    write(&mut runtime, "eins");
+    press(&mut runtime, Key::Enter);
+    asked(&sent, "_yi/set_default")?;
+    let again = read(late(&mut runtime)?).ok_or("the list was not read again")?;
+    quiet(&runtime);
+    let one = holding(json!(["Größe AG", "eins"]))?;
+    answer(&mut runtime, &again, "result", &one)?;
+    quiet(&runtime);
+    assert!(!typed(&runtime, "routing.order")?.contains("eins"));
+
+    write(&mut runtime, "zwei");
+    press(&mut runtime, Key::Enter);
+    asked(&sent, "_yi/set_default")?;
+    let again = read(late(&mut runtime)?).ok_or("the list was not read again")?;
+    answer(&mut runtime, &again, "result", &one)?;
+    let known = "No answer came, and Settings do not show it saved: zwei";
+    assert!(says(&runtime, known));
+    assert_eq!(typed(&runtime, "routing.order")?, "zwei");
+    while let Ok(read) = asked(&sent, "_yi/settings") {
+        answer(&mut runtime, &read, "result", &one)?;
+    }
+
+    press(&mut runtime, Key::Enter);
+    asked(&sent, "_yi/set_default")?;
+    let link = |runtime: &mut Runtime<Win>, event: WireEvent| -> Check {
+        step(
+            &mut runtime.state.hub.try_borrow_mut()?.model,
+            Msg::Wire(event),
+        );
+        settle(runtime);
+        Ok(())
+    };
+    let at = Millis(9_000_000);
+    let why = Down::NoServer;
+    link(&mut runtime, WireEvent::Down { at, why })?;
+    assert!(!says(&runtime, "zwei"), "nobody knows yet");
+    let (server, latency) = ("1".to_owned(), None);
+    let up = WireEvent::Up {
+        at,
+        server,
+        latency,
+    };
+    link(&mut runtime, up)?;
+    let again = asked(&sent, "_yi/settings")?;
+    let both = holding(json!(["Größe AG", "eins", "zwei"]))?;
+    answer(&mut runtime, &again, "result", &both)?;
+    quiet(&runtime);
+    assert!(!typed(&runtime, "routing.order")?.contains("zwei"));
     Ok(())
 }
 

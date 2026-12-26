@@ -266,6 +266,11 @@ fn a_list_changed_elsewhere_is_not_written_over_on_a_mac() -> Check {
 }
 
 #[test]
+fn a_save_with_no_answer_says_only_what_is_known_on_a_mac() -> Check {
+    kept::a_save_with_no_answer_says_only_what_is_known(&APP)
+}
+
+#[test]
 fn a_table_changed_elsewhere_is_asked_about_on_a_mac() -> Check {
     kept::a_table_changed_elsewhere_is_asked_about(&APP)
 }

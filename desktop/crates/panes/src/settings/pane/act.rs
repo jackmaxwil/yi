@@ -4,13 +4,16 @@
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use yd_core::command::table::{Route, Run};
 use yd_core::ids::{PaneId, SettingKey, TabId};
+use yd_core::model::Model;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
-use yd_core::reduce::state::Wire;
+use yd_core::reduce::state::{Link, Wire};
 use yd_core::reduce::step::commands::SETTINGS_READ;
 use yd_core::settings::schema::{Control, Setting, SettingValue};
 use yd_core::settings::store::value::{listed, shown, texts, typed};
 use yd_core::settings::store::{self, SettingsMsg};
+use yd_core::wire::frame::Refusal;
+use yd_core::wire::request::RequestId;
 use yd_ui::grid_view::picker::SHOW_SETTINGS;
 use yd_ui::menu::command_box;
 use yd_ui::win::{Win, dispatch, field as field_of};
@@ -355,26 +358,54 @@ fn add(win: &mut Win, pane: PaneId, row: &Setting, words: &str) {
     });
 }
 
-/// Whether Yi refused words that are not given back yet, once it has said what the row holds now.
+/// Whether Yi refused words that are not given back yet, once it has said what the row holds now:
+/// words a lost link left with no answer wait for the next one.
 pub(super) fn owes(wire: &Wire, state: &State) -> bool {
-    !wire.setting() && !state.sent.is_empty()
+    let unknown = |ticket: &RequestId| wire.failed(ticket).is_some_and(|fail| fail.why.unknown());
+    let down = !matches!(wire.link, Link::Up { .. });
+    let waits = down && state.sent.iter().any(|(ticket, _)| unknown(ticket));
+    !wire.setting() && !state.sent.is_empty() && !waits
+}
+
+/// Whether Yi's rows hold what was typed.
+fn saved(model: &Model, words: &Words) -> bool {
+    let rows = store::all(model);
+    let row = rows.iter().find(|row| row.key == words.key);
+    row.is_some_and(|row| match row.control {
+        Control::List => {
+            listed(row).is_some_and(|list| list.iter().any(|entry| entry == words.typed.trim()))
+        }
+        _ => typed(row, &words.typed).is_ok_and(|value| Some(value) == row.value),
+    })
 }
 
 /// Gives back the words Yi did not take, in the row they were typed in, and says which.
 pub(super) fn give_back(win: &mut Win, pane: PaneId) {
     let mut sent = Vec::new();
     with_state(win, pane, |state| sent = std::mem::take(&mut state.sent));
-    let hub = win.hub.try_borrow().ok();
-    let why = hub.map(|hub| {
-        sent.retain(|(ticket, _)| hub.model.wire.failed(ticket).is_some());
-        hub.model.wire.settings_refused.clone()
-    });
+    let mut why = None;
+    if let Ok(hub) = win.hub.try_borrow() {
+        sent.retain(|(ticket, words)| {
+            let Some(fail) = hub.model.wire.failed(ticket) else {
+                return false;
+            };
+            match &fail.why {
+                unknown if unknown.unknown() => return !saved(&hub.model, words),
+                Refusal::Server { message, .. } => why = Some(message.clone()),
+                other => why = Some(other.to_string()),
+            }
+            true
+        });
+    }
     let Some((_, first)) = sent.first().cloned() else {
         return;
     };
     let typed: Vec<&str> = sent.iter().map(|(_, words)| words.typed.trim()).collect();
-    let why = why.flatten().unwrap_or_default();
-    let why = format!("{why}. Not saved: {}", typed.join(", "));
+    let typed = typed.join(", ");
+    let why = match why {
+        Some(why) => format!("{why}. Not saved: {typed}"),
+        None => format!("No answer came, and Settings do not show it saved: {typed}"),
+    };
     let mut busy = true;
     with_state(win, pane, |state| {
         busy = state.editing.as_ref().is_some_and(|key| *key != first.key);

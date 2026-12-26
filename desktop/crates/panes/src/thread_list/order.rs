@@ -33,6 +33,7 @@ pub(super) fn refused(hub: &Hub) -> Option<String> {
         why if why.elsewhere() => {
             "The order was changed elsewhere, so your move was not saved. Move it again.".to_owned()
         }
+        why if why.unknown() => "No answer came, so your move may not have been saved.".to_owned(),
         Refusal::Server { message, .. } => format!("The order was not saved: {message}"),
         other => format!("The order was not saved: {other}"),
     })

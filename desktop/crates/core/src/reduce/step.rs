@@ -327,10 +327,11 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // The keychain may be asking the person at the machine, for as long as they take.
+            // The keychain asks its person for as long as they take, and a slash line may run a
+            // server's prompt or a compaction, which Yi ends itself and says why.
             let long = matches!(
                 pending.asked,
-                Asked::Prompt { .. } | Asked::Update | Asked::Secret(..)
+                Asked::Prompt { .. } | Asked::Slash(_) | Asked::Update | Asked::Secret(..)
             );
             late(pending.at) && !long
         });
@@ -721,12 +722,12 @@ impl Wire {
             (Asked::Update, why) => self.updating(why.to_string(), true),
             (Asked::Secret(thread, name), why) => {
                 let state = match why {
-                    Refusal::Lost | Refusal::TimedOut => Given::Unsure,
+                    why if why.unknown() => Given::Unsure,
                     Refusal::Server { code: UNKNOWN, .. } => {
                         Given::Refused("this Yi is too old to take a secret from an app".to_owned())
                     }
                     Refusal::Server { message, .. } => Given::Refused(message.clone()),
-                    Refusal::Unsent => Given::Refused(why.to_string()),
+                    why => Given::Refused(why.to_string()),
                 };
                 self.secret_told(id, thread, name, Err(state), at);
             }
@@ -789,13 +790,16 @@ impl Wire {
                 if let Some(was) = was {
                     self.exchange(id, was.clone());
                 }
-                if why.elsewhere() {
+                // With no answer the rows tell whether it was saved; a new link reads them itself.
+                let silent = *why == Refusal::TimedOut;
+                if why.elsewhere() || silent {
                     self.call(request::SETTINGS, json!({}), at, out);
                 }
-                self.settings_refused = Some(match why {
+                let said = match why {
                     Refusal::Server { message, .. } => message.clone(),
                     other => other.to_string(),
-                });
+                };
+                self.settings_refused = (!silent).then_some(said);
             }
             (Asked::Settings | Asked::Manage, Refusal::Server { message, .. }) => {
                 self.settings_refused = Some(message.clone());

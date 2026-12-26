@@ -312,7 +312,7 @@ impl Given {
             Self::Sent(_) => Some("Keeping it…".to_owned()),
             Self::Refused(why) => Some(format!("Not kept: {why}")),
             Self::Unsure => Some(
-                "No answer came, so it may have been kept. Giving it again is safe.".to_owned(),
+                "No answer came, so it may have been kept. If it was, giving it again is refused: it is there already.".to_owned(),
             ),
         }
     }

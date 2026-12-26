@@ -307,7 +307,27 @@ pub fn a_servers_prompt_is_a_command(app: &App) -> Check {
     let line = asked(&sent, "_yi/slash")?;
     assert_eq!(line["params"]["line"], "docs:review src/Maß.rs");
     assert!(asked(&sent, "session/prompt").is_err());
+    late(&mut runtime)?;
+    assert!(!says(&runtime, "in time"), "Yi waits up to 90 s itself");
+    let why = "/docs:review: yi mcp prompt gave no answer in 90 s";
+    answer(&mut runtime, &line, "result", &json!({"text": why}))?;
+    assert!(says(&runtime, why), "the host's own reason");
     Ok(())
+}
+
+/// Lets the time pass in which a request is given up, and gives what the app then asks for.
+pub fn late(runtime: &mut Runtime<Win>) -> Result<Vec<Value>, Fault> {
+    let then = {
+        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
+        let at = Millis(model.now.0.saturating_add(31_000));
+        step(model, Msg::Wire(WireEvent::Poll { at }))
+    };
+    settle(runtime);
+    let lines = then.into_iter().filter_map(|effect| match effect {
+        Effect::Wire(request) => Some(serde_json::from_str(&request.line)),
+        _ => None,
+    });
+    Ok(lines.collect::<Result<_, _>>()?)
 }
 
 /// A secret is typed into its own field the moment it is asked for, is on screen, in the copy
@@ -387,12 +407,7 @@ pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
 
     let first = give(&mut runtime, "github.token")?;
     assert!(says(&runtime, "keychain of Büro-Mac"));
-    {
-        let model = &mut runtime.state.hub.try_borrow_mut()?.model;
-        let at = Millis(model.now.0.saturating_add(31_000));
-        step(model, Msg::Wire(WireEvent::Poll { at }));
-    }
-    settle(&mut runtime);
+    late(&mut runtime)?;
     assert!(says(&runtime, "Keeping it"), "the keychain may be asking");
     tap(&mut runtime, ".composer.secret.cancel")?;
     let second = give(&mut runtime, "db.pass")?;
@@ -400,17 +415,25 @@ pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
     assert!(says(&runtime, "saved github.token"));
     assert!(says(&runtime, "Add a secret · db.pass") && says(&runtime, "Keeping it"));
     tap(&mut runtime, ".composer.secret.cancel")?;
-    give(&mut runtime, "db.pass")?;
+    let third = give(&mut runtime, "db.pass")?;
     answer(&mut runtime, &second, "result", &locked)?;
     assert!(says(&runtime, "db.pass · Not kept: the keychain is locked"));
     assert!(says(&runtime, "Keeping it"), "the later value's card stays");
+    let ended = json!({"code": -32603, "message": "worker exited"});
+    answer(&mut runtime, &third, "error", &ended)?;
+    let unsure = "No answer came, so it may have been kept. If it was, giving it again is refused";
+    assert!(says(&runtime, unsure), "Yi restarted under the keychain");
+    write(&mut runtime, "größe-1");
+    press(&mut runtime, Key::Enter);
+    asked(&sent, "_yi/secret")?;
+    assert!(says(&runtime, "Keeping it"));
     {
         let model = &mut runtime.state.hub.try_borrow_mut()?.model;
         let (at, why) = (model.now, yd_core::wire::event::Down::NoServer);
         step(model, Msg::Wire(WireEvent::Down { at, why }));
     }
     settle(&mut runtime);
-    assert!(says(&runtime, "No answer came, so it may have been kept"));
+    assert!(says(&runtime, unsure));
     ending(&runtime, ".composer.secret.input")?;
     Ok(())
 }
