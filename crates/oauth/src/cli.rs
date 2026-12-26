@@ -50,8 +50,10 @@ fn usage() -> i32 {
     2
 }
 
-fn claude_config() -> Result<Option<yi_types::config::ClaudeConfig>, String> {
-    let Some(home) = std::env::var_os("HOME") else {
+fn claude_config(
+    home: Option<std::ffi::OsString>,
+) -> Result<Option<yi_types::config::ClaudeConfig>, String> {
+    let Some(home) = home else {
         return Ok(None);
     };
     let path = std::path::PathBuf::from(home)
@@ -309,7 +311,7 @@ fn login(args: &[String]) -> i32 {
         return refresh_only(kind, lifetime, proxy.as_ref());
     }
     let config = if claude {
-        match claude_config() {
+        match claude_config(std::env::var_os("HOME")) {
             Ok(config) => config,
             Err(error) => {
                 eprintln!("error: {error}");
@@ -472,6 +474,21 @@ mod tests {
                 && !url.contains("login_method="),
             "{url}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_malformed_or_unreadable_config_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
+        let home = std::env::temp_dir().join(format!("yi-claude-config-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".yi"))?;
+        std::fs::write(home.join(".yi").join("config.json"), "{\"claude\": ")?;
+        let malformed = claude_config(Some(home.clone().into_os_string()));
+        std::fs::remove_file(home.join(".yi").join("config.json"))?;
+        std::fs::create_dir(home.join(".yi").join("config.json"))?;
+        let unreadable = claude_config(Some(home.clone().into_os_string()));
+        std::fs::remove_dir_all(&home)?;
+        assert!(malformed.is_err(), "{malformed:?}");
+        assert!(unreadable.is_err(), "{unreadable:?}");
         Ok(())
     }
 }

@@ -1,7 +1,7 @@
 ---
 issue: Closes #3217
-raise: tests +656, crate oauth +353, crate types +13
-growth: +366 Claude Code OAuth parity: profile endpoints and scopes, PKCE shape, wire body and header bytes, paste loop and optional authorize parameters, fixture-backed tests; weighed deleting the claude config section and the dedicated gzip waiver, kept both for parity and decoder safety
+raise: tests +671, crate oauth +370, crate types +13
+growth: +383 Claude Code OAuth parity: profile endpoints and scopes, PKCE shape, wire body and header bytes, paste loop and optional authorize parameters, fixture-backed tests; weighed deleting the claude config section and the dedicated gzip waiver, kept both for parity and decoder safety
 cut: none crates/oauth/src/cli.rs
 cut: none crates/oauth/src/flow.rs
 cut: none crates/oauth/tests/claude_login.rs
