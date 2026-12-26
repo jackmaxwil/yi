@@ -700,6 +700,12 @@ pub(crate) mod tests {
         assert_eq!(aim(&hub, win.window, allow), Some(Target::Thing(want)));
         let flip = find("layout.flip-chat").ok_or("no flip")?;
         assert_eq!(aim(&hub, win.window, flip), Some(Target::App));
+        let allow = *allow;
+        drop(hub);
+        // New chat shows no ask, so the menu's Return answers none.
+        yd_ui::shown::start_in(&mut *win.hub.try_borrow_mut()?, win.window);
+        let hub = win.hub.try_borrow()?;
+        assert_eq!(aim(&hub, win.window, &allow), None);
         Ok(())
     }
 }
