@@ -105,3 +105,10 @@ fn a_question_never_moves_to_another_change() -> Check {
 fn a_menus_question_goes_with_its_agent() -> Check {
     does::a_menus_question_goes_with_its_agent(&APP)
 }
+
+/// In the smallest window, and in one shorter than its longest menu.
+#[test]
+fn a_menu_stays_in_its_room_on_a_mac() -> Check {
+    let bare = [0.0; 4];
+    does::a_menu_stays_in_its_room(&APP, &[((720.0, 480.0), bare), ((720.0, 300.0), bare)])
+}

@@ -137,3 +137,10 @@ fn a_question_never_moves_to_another_change() -> Check {
 fn a_menus_question_goes_with_its_agent() -> Check {
     does::a_menus_question_goes_with_its_agent(&APP)
 }
+
+/// Upright, and on its side, where the island and the round corners take from the left and right.
+#[test]
+fn a_menu_stays_in_its_room_on_a_phone() -> Check {
+    let aside = ((844.0, 390.0), [0.0, 59.0, 21.0, 59.0]);
+    does::a_menu_stays_in_its_room(&APP, &[(APP.size, super::INSETS), aside])
+}

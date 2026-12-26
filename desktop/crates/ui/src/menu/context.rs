@@ -7,8 +7,8 @@ mod tests;
 use std::collections::BTreeMap;
 
 use rune::{
-    Cursor, Cx, El, Icon, Picked, PointerEvent, ScrollSpec, Shadow, TextStyle, Tx, col, el, row,
-    spacer, text,
+    Align, Cursor, Cx, El, Icon, Picked, PointerEvent, ScrollSpec, Shadow, Side, TextStyle, Tx,
+    col, el, row, spacer, text,
 };
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
@@ -34,6 +34,7 @@ use crate::kit::chip::{Chip, chip};
 use crate::kit::icons::{SEARCH, glyph};
 use crate::line_icon;
 use crate::menu::command_box::{self, Ran, borrow, table};
+use crate::menu::popup::SAFE;
 use crate::overlay::{boxes, pick};
 use crate::pane::{Scene, Stage};
 use crate::shown;
@@ -54,21 +55,12 @@ pub const KEY: &str = "window.context-menu";
 const HEAD: &str = "window.context-menu-head";
 const SCRIM: &str = "window.context-menu-scrim";
 const WIDTH: f32 = 244.0;
-/// How far from the window's right edge the menu's corner may open (record 4.10).
-const REACH: f32 = 252.0;
-/// The menu's height less its rows: the record's 380 with eleven rows of 22.
-const CHROME: f32 = 138.0;
 const EDGE: f32 = 4.0;
 const ITEM: f32 = 22.0;
 /// What a line under a row's name adds to the row.
 const WHY: f32 = 12.0;
 /// The menu paints over every pane and the grid's own menus.
 const OVER_ALL: i16 = 8;
-
-/// How tall a row is: a finger's height where a finger presses it.
-fn item_high(tokens: &Tokens) -> f32 {
-    HIT.of(tokens).max(ITEM)
-}
 
 /// One window's open menu: where it was opened and what it is about.
 #[derive(Debug, Clone, PartialEq)]
@@ -429,7 +421,7 @@ impl Drawn<'_> {
             false => (11.0, LABEL),
         };
         let why = self.why(&item);
-        let tall = item_high(tokens) + if why.is_some() { WHY } else { 0.0 };
+        let tall = HIT.of(tokens).max(ITEM) + if why.is_some() { WHY } else { 0.0 };
         let heard = why.map(|why| format!("{label}: {why}"));
         let ink = if why.is_some() {
             tokens.faint
@@ -530,14 +522,21 @@ impl Drawn<'_> {
         asks.children(ASKS.iter().filter(meant).map(ask))
     }
 
-    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: [f32; 2]) -> El {
+    /// Incident: a guess at the height ran the last rows off the window twice, last under a
+    /// phone's home bar, so Rune stands the card at `at`, or higher, by the height it lays out.
+    fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], wide: f32) -> El {
         let tokens = &self.hub.model.tokens;
         let mut card = popover_shadow(
             col()
                 .key(KEY)
-                .absolute(at[0], at[1])
-                .w(WIDTH.min(room[0]))
-                .max_h(room[1])
+                .w(wide)
+                .anchored_rect_fit([at[0], at[1], 0.0, 0.0], Side::Right, Align::Start, 0.0)
+                .anchored_flip(false)
+                .anchored_flip_align(false)
+                .anchored_margin(EDGE)
+                .anchored_round()
+                // The host's own bars Rune knows; a scene's are drawn as this.
+                .anchored_in(SAFE)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
@@ -584,26 +583,17 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     else {
         return Vec::new();
     };
-    // Incident: the menu kept the record's 380 points clear below it whatever its rows, and
-    // a bar's seventeen ran 128 points off the bottom of the window.
-    let groups = groups(hub, open);
-    let rows = groups.iter().map(Vec::len).sum::<usize>();
+    // Only a phone on its side has bars left and right, and its view is not zoomed.
+    let [_, right, _, left] = cx.safe_area();
+    let right = (cx.window_size().0 - right).floor() - EDGE;
+    let left = left.ceil() + EDGE;
+    let wide = WIDTH.min(right - left);
+    let at = [open.at[0].min(right - wide).max(left), open.at[1]];
     let drawn = Drawn { win, hub, open };
-    let whys = groups.iter().flatten();
-    let whys = whys.filter(|item| drawn.why(item).is_some()).count();
-    let tall = WHY * whys as f32 + CHROME + item_high(&hub.model.tokens) * rows as f32;
-    let size = cx.layout_size(SCRIM);
-    let room = |axis: usize| size.and_then(|size| size.get(axis).copied());
-    let place = |at: f32, axis: usize, reach: f32| {
-        let far = room(axis).map_or(f32::MAX, |room| room - reach);
-        at.min(far).max(EDGE)
-    };
-    let at = [place(open.at[0], 0, REACH), place(open.at[1], 1, tall)];
-    let room = [0, 1].map(|axis| room(axis).map_or(f32::MAX, |room| room - 2.0 * EDGE));
     let scrim = full_scrim(SCRIM, |win: &mut Win, _: &mut Tx| {
         close(win);
     });
-    vec![scrim, drawn.card(&groups, at, room)]
+    vec![scrim, drawn.card(&groups(hub, open), at, wide)]
 }
 
 /// A ground over the whole window that runs `shut` on a press, primary or secondary.
