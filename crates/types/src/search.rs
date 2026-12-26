@@ -2,6 +2,7 @@
 //! every app searches and replaces through.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -238,7 +239,7 @@ pub struct Finder {
     /// `wanted` has not been asked yet, or what it found may have changed.
     due: bool,
     next: Option<SearchAfter>,
-    files: Vec<SearchFile>,
+    files: Arc<Vec<SearchFile>>,
     cut: Vec<String>,
     ms: u64,
     refused: Option<String>,
@@ -346,7 +347,7 @@ impl Finder {
         };
         if first {
             (self.next, self.ms, self.refused) = (None, 0, None);
-            self.files.clear();
+            Arc::make_mut(&mut self.files).clear();
             self.cut.clear();
         }
         self.shown = Some(query);
@@ -358,6 +359,7 @@ impl Finder {
                 return;
             }
         };
+        let files = Arc::make_mut(&mut self.files);
         for file in page.files {
             if let Some(left) = self.left.get_mut(&file.path)
                 && left.hash != file.hash
@@ -369,14 +371,14 @@ impl Finder {
                     ..Left::default()
                 };
             }
-            match self.files.last_mut().filter(|last| last.path == file.path) {
+            match files.last_mut().filter(|last| last.path == file.path) {
                 Some(last) if last.hash == file.hash => last.hits.extend(file.hits),
                 // It changed between the two pages, so the lines of the first are not its lines now.
                 Some(last) => {
                     *last = file;
                     self.due = true;
                 }
-                None => self.files.push(file),
+                None => files.push(file),
             }
         }
         self.cut.extend(page.cut);
@@ -408,8 +410,10 @@ impl Finder {
         }
     }
 
+    /// Never changed in place while a [`std::sync::Weak`] of it is held, so what was worked out from
+    /// the files holds as long as that one points here.
     #[must_use]
-    pub fn files(&self) -> &[SearchFile] {
+    pub fn files(&self) -> &Arc<Vec<SearchFile>> {
         &self.files
     }
 
@@ -520,7 +524,7 @@ impl Finder {
     pub fn replace(&mut self, session_id: &str) -> Option<EditsParams> {
         self.replaces()?;
         let (mut files, mut keep) = (Vec::new(), Vec::new());
-        for file in &self.files {
+        for file in self.files.iter() {
             let mut edits = Vec::new();
             let had = keep.len();
             for hit in &file.hits {
