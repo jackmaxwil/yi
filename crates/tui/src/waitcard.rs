@@ -82,7 +82,7 @@ pub(crate) fn arrival(history: &History, text: &str) -> Option<Cell> {
         status,
         summary: String::new(),
         digest: None,
-        preview: crate::transcript::preview_lines(body, 80, 40),
+        preview: crate::transcript::preview_lines(body, 4_000, 2_000),
         elapsed_ms: 0,
         calls: 1,
         details: json!({
@@ -312,7 +312,7 @@ pub(crate) fn watched(details: Option<&Value>) -> Option<Cell> {
         status,
         summary: String::new(),
         digest: None,
-        preview: crate::transcript::preview_lines(&printed, 80, 40),
+        preview: crate::transcript::preview_lines(&printed, 4_000, 2_000),
         elapsed_ms: 0,
         calls: 1,
         details: details?.clone(),
