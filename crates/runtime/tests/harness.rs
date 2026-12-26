@@ -16,18 +16,16 @@ use yi_types::message::{AgentMessage, UserContent};
 type TestResult = Result<(), Box<dyn Error>>;
 
 fn repo(dir: &Path) -> Result<(), Box<dyn Error>> {
-    git(dir, &["init", "-q"])?;
-    Ok(())
+    git(dir, &["init", "-q"])
 }
 
 fn commit(dir: &Path) -> Result<(), Box<dyn Error>> {
     git(dir, &["add", "-A"])?;
-    git(dir, &["commit", "-q", "-m", "fixture"])?;
-    Ok(())
+    git(dir, &["commit", "-q", "-m", "fixture"])
 }
 
-fn started(cwd: &Path, home: &Path) -> Host {
-    let options = ExtOptions {
+fn options(cwd: &Path, home: &Path) -> ExtOptions {
+    ExtOptions {
         cwd: cwd.to_path_buf(),
         home: home.to_path_buf(),
         mode: yi_runtime::PermissionMode::Yolo,
@@ -38,8 +36,11 @@ fn started(cwd: &Path, home: &Path) -> Host {
         pointer: None,
         source: None,
         can_delegate: false,
-    };
-    let mut host = install(options);
+    }
+}
+
+fn started(cwd: &Path, home: &Path) -> Host {
+    let mut host = install(options(cwd, home));
     host.start(None, false);
     host
 }
@@ -125,6 +126,15 @@ fn action_reminder() -> TestResult {
 
 #[test]
 fn clear_skip() -> TestResult {
+    clear_skip_engines(1)
+}
+
+#[test]
+fn clear_skip_multiple_engines() -> TestResult {
+    clear_skip_engines(2)
+}
+
+fn clear_skip_engines(count: u8) -> TestResult {
     let dir = Scratch::new("yi-harness-skip")?;
     let project = dir.join("project");
     std::fs::create_dir_all(&project)?;
@@ -132,17 +142,19 @@ fn clear_skip() -> TestResult {
     std::fs::write(project.join("AGENTS.md"), "Do not edit secrets.env\n")?;
     std::fs::write(project.join("secrets.env"), "TOKEN=old\n")?;
     commit(&project)?;
-    let engine = RuleEngine::new(Vec::new());
-    compile(&project, &engine);
-    let denial = engine.check_tool("write", r#"{"path":"secrets.env","content":"TOKEN=new\n"}"#);
-    let denial = denial.ok_or("clear skip must be refused")?;
-    assert!(denial.contains("Denied by rule"), "{denial}");
-    assert!(denial.contains("secrets.env"), "{denial}");
-    assert!(
-        engine
-            .check_tool("write", r#"{"path":"ok.txt","content":"fine\n"}"#)
-            .is_none()
-    );
+    let engines: Vec<_> = (0..count).map(|_| RuleEngine::new(Vec::new())).collect();
+    for (number, engine) in (1..=count).zip(&engines) {
+        compile(&project, engine);
+        let deny = engine.check_tool("write", r#"{"path":"secrets.env","content":"TOKEN=new\n"}"#);
+        let denial = deny.ok_or_else(|| format!("engine {number}: clear skip must be refused"))?;
+        assert!(denial.contains("Denied by rule"), "{denial}");
+        assert!(denial.contains("secrets.env"), "{denial}");
+        assert!(
+            engine
+                .check_tool("write", r#"{"path":"ok.txt","content":"fine\n"}"#)
+                .is_none()
+        );
+    }
     Ok(())
 }
 
@@ -221,19 +233,7 @@ fn silent_repo_core() -> TestResult {
     commit(&project)?;
     assert!(silent(&project));
     assert!(discover_gate(&project).is_none());
-    let options = ExtOptions {
-        cwd: project.clone(),
-        home: home.clone(),
-        mode: yi_runtime::PermissionMode::Yolo,
-        user_system: String::new(),
-        schema_instruction: None,
-        context_window: 64_000,
-        global_skills: Vec::new(),
-        pointer: None,
-        source: None,
-        can_delegate: false,
-    };
-    let mut host = install(options);
+    let mut host = install(options(&project, &home));
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let into = std::sync::Arc::clone(&seen);
     host.set_deliver(std::sync::Arc::new(move |message| {
