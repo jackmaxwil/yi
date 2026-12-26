@@ -184,6 +184,39 @@ fn a_plugins_folder_says_how_it_stands_and_names_a_failing_line() -> Check {
     Ok(())
 }
 
+/// Dies with a Plugins list that looks for ever: a folder that is not there, or holds no plugin,
+/// is the answer that none is installed, and one whose folder is deleted leaves the list.
+#[test]
+fn a_folder_with_no_plugin_answers_that_there_is_none() -> Check {
+    use yd_core::feed::FeedStatus;
+    use yd_core::row::Rows;
+    let stands = |rt: &Runtime<Win>| {
+        let hub = rt.state.hub.try_borrow().ok()?;
+        let table = hub.model.tables.get(library::FEED)?;
+        Some((table.status().clone(), table.len()))
+    };
+    let none = Some((FeedStatus::Empty, 0));
+    let panes = folder("none")?;
+    let (mut rt, _) = draw(|hub| open(hub, panes.join("absent")))?;
+    at(&mut rt, 0.0);
+    assert_eq!(stands(&rt), none, "a folder that is not there");
+    std::fs::create_dir_all(&panes)?;
+    let (mut rt, _) = draw(|hub| open(hub, panes.clone()))?;
+    at(&mut rt, 0.0);
+    assert_eq!(stands(&rt), none, "an empty folder");
+
+    let dir = panes.join("größe");
+    std::fs::create_dir_all(&dir)?;
+    save(&dir.join("plugin.json"), MANIFEST)?;
+    save(&dir.join("pane.js"), ASKS)?;
+    at(&mut rt, 1.5);
+    assert_eq!(stands(&rt), Some((FeedStatus::Live, 1)), "one put in");
+    std::fs::remove_dir_all(&dir)?;
+    at(&mut rt, 3.0);
+    assert_eq!(stands(&rt), none, "and taken out again");
+    Ok(())
+}
+
 /// Dies when a stat's label runs past its tile into the next, as RETRYING did over DONE in a
 /// pane 190 points wide beside a chat.
 #[test]

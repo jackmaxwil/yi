@@ -140,3 +140,25 @@ fn the_link_is_in_no_label_or_text_and_the_square_is_named_for_its_host() -> Che
     assert_eq!(label, Some("pairing code for forge"));
     Ok(())
 }
+
+/// Dies with "1 hosts" on All's tile and in the panel's bar.
+#[test]
+fn one_host_is_said_as_one() -> Check {
+    use yd_core::feed::{FeedEvent, HOSTS};
+    use yd_core::msg::Msg;
+    use yd_core::msg::step;
+    use yd_core::row::Row;
+    let hub = Hub::new(crate::registry::PANES, Vec::new());
+    let mut hub = hub.try_borrow_mut()?;
+    for (names, said) in [
+        (vec![], "0 hosts"),
+        (vec!["zürich"], "1 host"),
+        (vec!["zürich", "lab"], "2 hosts"),
+    ] {
+        let rows = names.into_iter().map(Row::new).collect();
+        let _ = step(&mut hub.model, Msg::Feed(HOSTS, FeedEvent::Reset(rows)));
+        let line = crate::has::line(&hub, WindowId(0), yd_core::pane::PaneKind::Hosts);
+        assert_eq!(line.as_deref(), Some(said));
+    }
+    Ok(())
+}

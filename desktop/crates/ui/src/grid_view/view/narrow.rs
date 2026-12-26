@@ -4,11 +4,16 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use yd_core::command::by_kind::items;
+use yd_core::command::table::FLIP_CHAT;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{PaneId, ThreadId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 
-use super::focused;
+use super::{commands, focused};
+use crate::chrome::tabs;
+use crate::grid_view::picker;
 use crate::win::{Hub, Win, dispatch};
 
 /// What a narrow window draws between its top row and its bar.
@@ -58,6 +63,21 @@ pub struct Narrow(BTreeMap<WindowId, One>);
 /// What `window` keeps while it is narrow; none for a window that draws a grid.
 pub fn of(hub: &Hub, window: WindowId) -> Option<&One> {
     hub.panes.get::<Narrow>(None)?.0.get(&window)
+}
+
+/// Whether all `command` does is arrange or keep panes in a grid, which a narrow `window` does
+/// not draw: it offers none of them. What closes, turns or shows a pane changes the one it draws.
+pub fn lacks(hub: &Hub, window: WindowId, command: CommandId) -> bool {
+    let shows = [
+        tabs::CLOSE_TAB,
+        tabs::PREVIOUS_TAB,
+        tabs::NEXT_TAB,
+        tabs::CLOSE,
+    ];
+    let shows = shows.contains(&command) || picker::pane_of(command).is_some();
+    let bars = || items(Kind::Pane).iter().any(|item| item.command == command);
+    let grids = || command == FLIP_CHAT || commands().any(|each| each.id == command);
+    of(hub, window).is_some() && !shows && (bars() || grids())
 }
 
 /// The pane a narrow window should be filled with and is not: the one with the keys.

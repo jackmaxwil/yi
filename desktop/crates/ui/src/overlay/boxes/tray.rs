@@ -28,7 +28,7 @@ fn icon_of(kind: Kind) -> &'static Icon {
     match kind {
         Kind::Lines => &DIFF,
         Kind::Thread | Kind::Agent => &BRANCH,
-        Kind::Screen | Kind::Vm => &MONITOR,
+        Kind::Screen => &MONITOR,
         Kind::Element | Kind::Property => &GLOBE,
         Kind::File | Kind::Reference => &FILE,
         Kind::LogLine => &TERM,
@@ -43,7 +43,6 @@ fn icon_of(kind: Kind) -> &'static Icon {
         | Kind::Page
         | Kind::Span
         | Kind::Finding
-        | Kind::Asset
         | Kind::Container
         | Kind::Service
         | Kind::StackFrame

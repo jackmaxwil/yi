@@ -10,17 +10,6 @@ use yd_ui::menu::command_box;
 
 use super::*;
 
-/// The words the window shows now.
-fn words(runtime: &Runtime<Win>) -> Vec<String> {
-    let shown = runtime.elements();
-    let live = shown.into_iter().filter(|element| !element.exiting);
-    live.filter_map(|element| element.text).collect()
-}
-
-fn says(runtime: &Runtime<Win>, part: &str) -> bool {
-    words(runtime).iter().any(|said| said.contains(part))
-}
-
 /// Every request line a window sent.
 type Sent = Rc<RefCell<Vec<String>>>;
 
@@ -71,24 +60,6 @@ fn open_thread_shows_the_childs_own_session() -> Check {
         "{:?}",
         lines.borrow()
     );
-    Ok(())
-}
-
-#[test]
-fn a_button_nothing_carries_says_so_when_it_is_pressed_and_not_before() -> Check {
-    let (mut runtime, lines) = watched("agents/live")?;
-    tap(&mut runtime, "agents-0.row.tests")?;
-    assert!(
-        !says(&runtime, "not available yet"),
-        "a row says so unasked"
-    );
-    tap(&mut runtime, "agents-0.detail.tests.agents.pause")?;
-    assert!(
-        says(&runtime, "Pause is not available yet"),
-        "{:?}",
-        words(&runtime)
-    );
-    assert!(lines.borrow().is_empty(), "and nothing was sent");
     Ok(())
 }
 

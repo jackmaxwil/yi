@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 use yd_core::command::table::{Route, Run};
-use yd_core::feed::{FeedEvent, FeedStatus, REMOTE, SourceCmd, TERMINAL, WEB};
+use yd_core::feed::{FeedEvent, FeedStatus, SourceCmd, TERMINAL, WEB};
 use yd_core::findings::triage::{self, Triage, TriageMsg};
 use yd_core::ids::{FeedId, SettingKey};
 use yd_core::inbox::{Sender, inbox};
@@ -26,7 +26,6 @@ use yd_core::wire::event::{Down, WireEvent};
 use yd_core::wire::request::{FEED_PUT, FEED_PUT_EVERY_MS, feed_put};
 use yd_panes::settings::pane::{bind, file};
 use yd_sources::browser::{self, Chrome};
-use yd_sources::machines;
 use yd_sources::pty::{self, Screen, Spawn};
 use yd_sources::{registry, server};
 use yd_ui::disk::Disk;
@@ -489,10 +488,6 @@ impl Running {
                 shown.map_err(|why| why.to_string())
             };
             builder.spawn(move || browser::serve(launch, show, || laid.glass(), out, rx).ok())
-        } else if feed.source == REMOTE.source {
-            let screen = self.page(feed).ok_or("no pane shows this screen")?;
-            let show = move |w, h, rgba| screen.push(w, h, rgba).map_err(|why| why.to_string());
-            builder.spawn(move || machines::remote_screen(out, rx, &show).ok())
         } else {
             let def = registry::find(feed).ok_or("no source fills this feed")?;
             builder.spawn(move || (def.run)(out, rx).ok())

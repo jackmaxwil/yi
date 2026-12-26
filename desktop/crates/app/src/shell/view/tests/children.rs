@@ -285,6 +285,8 @@ fn stop_aborts_the_child_and_the_ended_child_keeps_its_pane_read_only() -> Check
     let note = row_text(&runtime.elements(), &format!("{child}.driven"))?;
     assert!(note.contains("parent thread drives"), "{note:?}");
     tap(&mut runtime, &format!("{child}.stop"))?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
+    tap(&mut runtime, &format!("{child}.stop"))?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
     let header = row_text(&runtime.elements(), &format!("{child}.child"))?;
@@ -429,7 +431,7 @@ fn a_child_the_server_no_longer_holds_says_so_in_its_pane() -> Check {
     Ok(())
 }
 
-/// The Stop in an opened Agents row aborts that child, as the child pane's own Stop does.
+/// The Stop in an opened Agents row aborts that child at the second press, as the child pane's own Stop does.
 #[test]
 fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
     let mut runtime = window(STOPPED, 129)?;
@@ -441,6 +443,8 @@ fn the_agents_detail_stop_aborts_the_child_while_it_runs() -> Check {
         .into_iter()
         .find(|key| key.starts_with(&detail) && key.ends_with("stop"));
     let stop = stop.ok_or_else(|| format!("no Stop in the detail: {:?}", keys(&runtime)))?;
+    tap(&mut runtime, &stop)?;
+    assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 0, "it asks");
     tap(&mut runtime, &stop)?;
     assert_eq!(asked_for(&sent, "_yi/child_abort", SLEEPER), 1);
     feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
@@ -484,5 +488,29 @@ fn option_arrows_walk_from_the_thread_to_its_children_and_back() -> Check {
     tap(&mut runtime, &format!("{composer}.composer.input"))?;
     strike(&mut runtime, Key::Down, alt);
     assert_eq!(focused_child(&runtime)?, agent(1));
+    Ok(())
+}
+
+/// Dies with an agent that ended by itself still said to lose its work at another press, in its
+/// opened row, where no Stop is left. A phone opens no row there.
+#[test]
+fn an_agent_that_ended_by_itself_is_asked_about_no_more() -> Check {
+    let mut runtime = window(STOPPED, 129)?;
+    let agents = pane_of(&runtime, "agents-", ".pane-header")?;
+    tap(&mut runtime, &format!("{agents}.row.{SLEEPER}"))?;
+    let detail = format!("{agents}.detail.{SLEEPER}");
+    let mut stops = keys(&runtime).into_iter();
+    let stop = stops.find(|key| key.starts_with(&detail) && key.ends_with("stop"));
+    let stop = stop.ok_or("no Stop in the detail")?;
+    let asks = |runtime: &Runtime<Win>| {
+        let all = runtime.elements();
+        let mut texts = all.iter().filter_map(|element| element.text.as_deref());
+        texts.any(|text| text == yd_ui::menu::context::LOST)
+    };
+    tap(&mut runtime, &stop)?;
+    assert!(asks(&runtime), "the first press asks");
+    feed(&mut runtime, STOPPED, 129, STOPPED.lines().count());
+    assert!(!live(&runtime, &stop), "it ended");
+    assert!(!asks(&runtime), "said with no Stop to press");
     Ok(())
 }

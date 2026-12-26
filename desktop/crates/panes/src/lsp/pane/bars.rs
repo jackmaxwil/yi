@@ -80,10 +80,10 @@ impl fmt::Display for Summary {
 }
 
 /// The requests the busiest server has answered this turn, read from its state line.
-pub(super) fn requests(servers: &Table) -> Option<u64> {
+pub(super) fn requests(servers: &Table) -> Option<usize> {
     let answered = |words: &str| {
         let (_, after) = words.split_once("answered ")?;
-        after.split_whitespace().next()?.parse::<u64>().ok()
+        after.split_whitespace().next()?.parse::<usize>().ok()
     };
     rows(servers)
         .filter_map(|row| answered(row.words("status")?))
@@ -114,13 +114,12 @@ pub(super) fn servers_head(tokens: &Tokens, key: &str, servers: &Table) -> El {
     .key(format!("{key}.pane-header"))
 }
 
-/// `Problems`, how many of each severity, and the scope they are listed for.
+/// `Problems` and how many of each severity.
 pub(super) fn problems_head(tokens: &Tokens, key: &str, problems: &Table) -> El {
     let summary = text(Summary::of(problems).to_string())
         .font(LABEL)
         .color(colour(tokens.dim));
-    let scope = chip(tokens, Chip::Plain, "This thread", None, true);
-    header(tokens, vec![lead(tokens, "Problems"), summary], vec![scope]).key(key)
+    header(tokens, vec![lead(tokens, "Problems"), summary], Vec::new()).key(key)
 }
 
 /// The rule at the foot: an accent dot, then the sentence.

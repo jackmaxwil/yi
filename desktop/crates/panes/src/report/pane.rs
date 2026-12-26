@@ -7,7 +7,6 @@ mod scenes;
 mod tests;
 
 use rune::{Cx, El, Tx, col, el, row, text};
-use yd_core::command::by_kind::turn_of;
 use yd_core::command::table::Run;
 use yd_core::command::tools::web;
 use yd_core::feed::{FeedStatus, SourceCmd};
@@ -78,6 +77,9 @@ pub fn newest(thread: &Thread) -> Option<Written> {
         (wrote && html).then_some((call, path))
     });
     let (call, path) = pages.max_by_key(|(call, _)| (call.started, call.id.clone()))?;
+    let turns = thread.transcript.turns();
+    let mut newest = turns.iter().rev();
+    let under_way = newest.find(|turn| call.started.is_some_and(|at| turn.started <= at));
     let bytes = call
         .args
         .get("content")
@@ -87,7 +89,7 @@ pub fn newest(thread: &Thread) -> Option<Written> {
         call: call.id.clone(),
         path: path.to_owned(),
         bytes,
-        turn: turn_of(thread, path),
+        turn: under_way.map(|turn| turn.number),
     })
 }
 

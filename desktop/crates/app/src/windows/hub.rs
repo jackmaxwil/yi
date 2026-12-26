@@ -33,7 +33,7 @@ mod scenes;
 mod tests;
 mod view;
 
-pub use apart::{APART, apart, cycle};
+pub use apart::{APART, alone, apart, cycle};
 pub use scenes::SCENES;
 
 use apart::{APART_AT, APART_SIZE, least};

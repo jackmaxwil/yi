@@ -407,6 +407,8 @@ impl Frame<'_> {
         self.steps.hash(&mut hasher);
         self.plans.hash(&mut hasher);
         pace::hash(&mut hasher);
+        let ending = self.asked.ending.map(|child| child.agent.as_str());
+        ending.hash(&mut hasher);
         let live = self
             .live
             .as_ref()

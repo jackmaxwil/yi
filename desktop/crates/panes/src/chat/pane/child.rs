@@ -17,6 +17,7 @@ use yd_ui::grid_view::drag::GLIDE;
 use yd_ui::grid_view::view::{Act, act, show_pane};
 use yd_ui::kit::button::{Button, button};
 use yd_ui::menu::command_box;
+use yd_ui::menu::context::LOST;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{BODY, LABEL, META, colour};
 use yd_ui::win::{Hub, Win, dispatch};
@@ -63,7 +64,7 @@ fn address(child: &Child) -> Option<Target> {
 
 /// The child an Open Agent Chat means: a child's address, an Agents row of the window's
 /// thread (`yi://agent/<id>`), else the window's newest child.
-fn aimed(hub: &Hub, window: WindowId, target: &Target) -> Option<Child> {
+pub(crate) fn aimed(hub: &Hub, window: WindowId, target: &Target) -> Option<Child> {
     if let Some((thread, agent)) = child_of(target) {
         return Some(Child { thread, agent });
     }
@@ -81,6 +82,43 @@ fn aimed(hub: &Hub, window: WindowId, target: &Target) -> Option<Child> {
         thread: thread.id.clone(),
         agent: agent.id.clone(),
     })
+}
+
+/// The child whose Stop was pressed once. A second press, on any Stop of that child, ends it.
+#[derive(Debug, Default)]
+struct Ending(Option<Child>);
+
+/// The child that a second press on its Stop ends; [`LOST`] is said beside each Stop of it.
+pub(crate) fn ending(hub: &Hub) -> Option<&Child> {
+    let child = hub.panes.get::<Ending>(None)?.0.as_ref()?;
+    let agent = agent(hub.model.wire.threads.get(&child.thread)?, child)?;
+    // Incident: an agent that ended by itself was still said to lose its work at a second press.
+    agent.ended().is_none().then_some(child)
+}
+
+/// A Stop of `child` was pressed: the first press asks, as the row of its menu does.
+pub(crate) fn stop(win: &mut Win, child: &Child) {
+    let sure = win.hub.try_borrow_mut().is_ok_and(|mut hub| {
+        let Some(asked) = hub.panes.get_mut::<Ending>(None) else {
+            return false;
+        };
+        let sure = asked.0.as_ref() == Some(child);
+        asked.0 = (!sure).then(|| child.clone());
+        sure
+    });
+    if let Some(target) = address(child).filter(|_| sure) {
+        let run = Run::new(CHILD_STOP).on(target);
+        dispatch(win, Msg::Command(Route::Wire, run));
+    }
+}
+
+/// What a Stop pressed once says in the chat.
+pub(super) fn lost(tokens: &Tokens, key: &str) -> El {
+    text(LOST)
+        .key(format!("{key}.ending"))
+        .font(META)
+        .color(colour(tokens.fg))
+        .wrap()
 }
 
 /// Carries out Open Agent Chat; false for any other command or a target that is no child.
@@ -248,19 +286,18 @@ pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agen
             .min_w(0.0)
     });
     let live = agent.filter(|agent| agent.ended().is_none() && !agent.gone);
-    let stop = live.and_then(|agent| {
-        let target = address(&Child {
-            thread: thread.id.clone(),
-            agent: agent.id.clone(),
-        })?;
-        let stop = button(tokens, Button::Ghost, "Stop", None)
+    let shown = live.map(|agent| Child {
+        thread: thread.id.clone(),
+        agent: agent.id.clone(),
+    });
+    let asked = shown
+        .as_ref()
+        .is_some_and(|child| ending(pane.hub) == Some(child));
+    let stop = live.zip(shown).map(|(agent, child)| {
+        button(tokens, Button::Ghost, "Stop", None)
             .key(format!("{key}.stop"))
             .label(format!("Stop {}", line(&agent.update.name, 40)))
-            .on_press(move |win: &mut Win| {
-                let run = Run::new(CHILD_STOP).on(target.clone());
-                dispatch(win, Msg::Command(Route::Wire, run));
-            });
-        Some(stop)
+            .on_press(move |win: &mut Win| self::stop(win, &child))
     });
     let task = agent.and_then(|agent| agent.update.task.as_deref());
     let task = task.map(|task| {
@@ -285,6 +322,7 @@ pub fn header(pane: &PaneCx<'_>, key: &str, thread: &Thread, agent: Option<&Agen
         .gap(2.0)
         .child(back)
         .child(head)
+        .children(asked.then(|| lost(tokens, key)))
         .children(task)
 }
 

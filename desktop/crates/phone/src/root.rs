@@ -6,7 +6,12 @@ use std::cell::Cell;
 use rune::{
     Anim, App, AppSpec, Cursor, Cx, Drag, El, KeyEvent, Phase, SwipeEdge, Tx, col, row, text,
 };
-use yd_core::command::table::Target;
+use yd_core::address::attach::PICK;
+use yd_core::command::by_kind::TAB_PULL_OUT;
+use yd_core::command::table::{
+    ACTUAL_SIZE, CYCLE_WINDOWS, OPEN_FOLDER, TOGGLE_NOTIFICATIONS, TOGGLE_SIDEBAR, Target, ZOOM_IN,
+    ZOOM_OUT,
+};
 use yd_core::grid::layout::MIN_WINDOW;
 use yd_core::grid::saved::BLANK;
 use yd_core::grid::step::GridMsg;
@@ -18,6 +23,7 @@ use yd_core::tokens::Tokens;
 use yd_panes::chat::pane::View;
 use yd_panes::compact::{EDGE, SWIPE};
 use yd_panes::{compact, new_chat, thread_list};
+use yd_ui::chrome::tabs::POP_OUT;
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::menu::command_box;
 use yd_ui::overlay::boxes;
@@ -51,6 +57,7 @@ pub fn init() -> Win {
         yd_core::settings::store::declare_projects(&mut hub.model.settings.rows);
         hub.model.settings.rows.push(lock::SETTING);
         command_box::install(&mut hub, &[], carry);
+        command_box::limit(&mut hub, LACKS, yd_panes::acts::why);
         let saved = BLANK.slug;
         let window = MAIN;
         step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
@@ -79,7 +86,7 @@ fn swiped(win: &mut Win, drag: &mut Drag, _tx: &mut Tx) {
 }
 
 /// What only the window does: the list's New row opens New chat, in the row's project when it
-/// names one, and the chat's own buttons.
+/// names one; then what a Mac does too, [`yd_panes::acts::carry`].
 fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == NEW {
         match target {
@@ -95,14 +102,22 @@ fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> boo
         tx.focus_when_shown("new-chat.composer.input", false);
         return true;
     }
-    yd_panes::starts::carry(win, tx, command, compact::show)
-        || yd_panes::code_view::edit::carry(win, tx, command, target)
-        || yd_panes::design::pane::carry(win, tx, command, target)
-        || yd_panes::agents::pane::carry(win, tx, command, target)
-        || yd_panes::chat::pane::child::carry(win, tx, command, target)
-        || yd_panes::chat::pane::moves::carry(win, tx, command, target)
-        || yd_panes::chat::pane::carry(win, tx, command, target)
+    yd_panes::acts::carry(win, tx, command, target, compact::show)
 }
+
+/// What a phone has no second window, menu bar, folder chooser or pointer for: listed nowhere.
+const LACKS: &[CommandId] = &[
+    CYCLE_WINDOWS,
+    OPEN_FOLDER,
+    TOGGLE_SIDEBAR,
+    ZOOM_IN,
+    ZOOM_OUT,
+    ACTUAL_SIZE,
+    TOGGLE_NOTIFICATIONS,
+    PICK,
+    POP_OUT,
+    TAB_PULL_OUT,
+];
 
 /// The theme the window was last fitted from and the shape it was fitted to. The touch sizes are
 /// made from the library's theme each time: they are not a theme to make sizes from again.

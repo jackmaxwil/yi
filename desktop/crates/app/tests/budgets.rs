@@ -9,7 +9,7 @@ use std::time::Instant;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use support::scene::{WINDOW, runtime, timed};
 use yd_core::command::table::{FLIP_CHAT, Route, Run};
-use yd_core::feed::{ASSETS, FeedEvent};
+use yd_core::feed::{DAEMONS, FeedEvent};
 use yd_core::ids::Millis;
 use yd_core::msg::{Msg, step};
 use yd_core::row::{Row, rows_from_json};
@@ -19,7 +19,7 @@ use yi_desktop::{root, scenes};
 
 type Check = Result<(), Box<dyn Error>>;
 
-const ASSET_ROWS: &str = include_str!("../../../fixtures/mockup/assets.rows.json");
+const SERVICE_ROWS: &str = include_str!("../../../fixtures/mockup/daemons.rows.json");
 const TURN: &str = include_str!("../../../fixtures/wire/turn.jsonl");
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -74,10 +74,10 @@ fn a_frame_with_eight_panes() -> Check {
 }
 
 fn many_rows(count: usize) -> Result<Vec<Row>, Box<dyn Error>> {
-    let template = rows_from_json(ASSET_ROWS)?;
+    let template = rows_from_json(SERVICE_ROWS)?;
     let rows = (0..count).map(|n| {
         let mut row = template[n % template.len()].clone();
-        row.id = yd_core::ids::RowId::new(format!("asset-{n:06}"));
+        row.id = yd_core::ids::RowId::new(format!("service-{n:06}"));
         row
     });
     Ok(rows.collect())
@@ -86,9 +86,9 @@ fn many_rows(count: usize) -> Result<Vec<Row>, Box<dyn Error>> {
 #[test]
 fn scrolling_one_hundred_thousand_rows() -> Check {
     let at_rest = resident_kib()?;
-    let mut rt = window("assets/mockup")?;
+    let mut rt = window("daemons/mockup")?;
     let rows = many_rows(100_000)?;
-    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(ASSETS, FeedEvent::Reset(rows))));
+    rt.update(move |win: &mut Win, _| dispatch(win, Msg::Feed(DAEMONS, FeedEvent::Reset(rows))));
     let first = timed(&mut rt, FRAME);
     let mut spread = Vec::new();
     for step in 0..200 {
