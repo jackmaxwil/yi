@@ -120,7 +120,7 @@ struct CallCaptures {
 }
 
 /// Whether the project's files differ from what the prompt in hand started on; `None` where
-/// no capture can say (no git, a slow tree, a capture still running past its wait).
+/// no capture can say (no git, or a capture still running past its wait).
 pub type TreeProbe = Arc<dyn Fn() -> Option<bool> + Send + Sync>;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(1);
@@ -144,11 +144,11 @@ fn calls_settled(cwd: &Path, wait: Duration) -> Calls {
     trees
 }
 
-/// The tree after the last call, once the capture that call started has finished.
+/// Incident: an over-budget capture left Flight::Off, so the probe answered nothing.
 fn settled_tree(cwd: &Path) -> Option<String> {
     let trees = calls_settled(cwd, SETTLE_WAIT);
     let tree = trees.get(cwd)?;
-    matches!(tree.flight, Flight::Idle)
+    matches!(tree.flight, Flight::Idle | Flight::Off { .. })
         .then(|| tree.last.clone())
         .flatten()
 }

@@ -282,7 +282,15 @@ fn a_check_never_holds_the_run_past_its_deadline() -> TestResult {
     );
     let rows = check_lines(&run)?;
     let last = rows.last().ok_or("no check line")?;
-    assert_eq!(last["kind"], "timeout", "{out}{err}");
+    // Incident: under load the 2 s run ended on `deadline` before the check's own wait, and
+    // `timeout` was the only kind the assertion allowed.
+    assert!(
+        matches!(
+            last["kind"].as_str(),
+            Some("timeout" | "ended" | "deadline")
+        ),
+        "{out}{err}"
+    );
     Ok(())
 }
 

@@ -87,14 +87,20 @@ impl Suggester {
     }
 }
 
-fn last_exchange(store: &yi_session::SharedSession) -> Result<(String, String), String> {
-    let messages = crate::title::main_messages(store)?;
-    let answered = messages.iter().rev().find_map(|message| match message {
+pub(crate) fn last_answer<'a>(
+    messages: impl DoubleEndedIterator<Item = &'a AgentMessage>,
+) -> Option<String> {
+    messages.rev().find_map(|message| match message {
         AgentMessage::Assistant { .. } => {
             Some(message.plain_text()).filter(|t| !t.trim().is_empty())
         }
         _ => None,
-    });
+    })
+}
+
+fn last_exchange(store: &yi_session::SharedSession) -> Result<(String, String), String> {
+    let messages = crate::title::main_messages(store)?;
+    let answered = last_answer(messages.iter());
     let asked = messages.iter().rev().find_map(|message| match message {
         AgentMessage::User {
             attribution: Attribution::User,

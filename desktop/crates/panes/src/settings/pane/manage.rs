@@ -5,7 +5,7 @@ use rune::{El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text, text_input};
 use yd_core::command::table::{Route, Run};
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
-use yd_core::reduce::step::commands::MANAGE_ACT;
+use yd_core::reduce::step::commands::{LOGIN, MANAGE_ACT};
 use yd_core::tokens::Tokens;
 use yd_core::wire::frame::Kept;
 use yd_core::wire::manage::{ManageAction as Act, ManageKind, ManageRow, ManageState};
@@ -67,7 +67,7 @@ fn asks_first(row: &ManageRow, action: &Act) -> bool {
     let starts = match row.kind {
         ManageKind::Plugin => matches!(action, Act::Install | Act::Update),
         ManageKind::Mcp => matches!(action, Act::Probe | Act::Restart),
-        ManageKind::Other(_) => false,
+        ManageKind::Provider | ManageKind::Other(_) => false,
     };
     *action == Act::Remove || (starts && row.needs.is_some())
 }
@@ -102,6 +102,23 @@ fn press(win: &mut Win, pane: PaneId, row: &ManageRow, action: &Act) {
         return;
     }
     act::with_state(win, pane, |state| state.confirm = None);
+    if row.kind == ManageKind::Provider && *action == Act::Login && row.editable {
+        let key = act::field(win, pane, Part::Add).text.clone();
+        if key.trim().is_empty() {
+            act::with_state(win, pane, |state| {
+                state.problem = Some("paste a key, then Log in".to_owned());
+            });
+            return;
+        }
+        act::field(win, pane, Part::Add).clear();
+        let text = request::login_text(&row.id, &key);
+        let run = Run {
+            text: Some(text),
+            ..Run::new(LOGIN)
+        };
+        dispatch(win, Msg::Command(Route::Wire, run));
+        return;
+    }
     send(win, row, action, None);
 }
 
@@ -185,7 +202,12 @@ fn one(look: &Look<'_>, item: &ManageRow, first: bool) -> El {
     .filter(|part| !part.is_empty())
     .collect::<Vec<_>>()
     .join(" · ");
-    let mut words = state_words(&item.state);
+    let mut words =
+        if item.kind == ManageKind::Provider && matches!(item.state, ManageState::Missing) {
+            "missing".to_owned()
+        } else {
+            state_words(&item.state)
+        };
     if let Some(version) = &item.version {
         words = format!("{words} {version}");
     }
@@ -267,13 +289,19 @@ pub fn view(d: &Drawn<'_>) -> El {
     let tokens = d.look.tokens;
     let kind = if d.tab == Tab::Mcp {
         ManageKind::Mcp
+    } else if d.tab == Tab::Providers {
+        ManageKind::Provider
     } else {
         ManageKind::Plugin
     };
     let shown = known(d.rows, &kind);
     let pane = d.look.pane;
-    let add = (d.tab == Tab::Mcp).then(|| {
-        let hint = "Add a server: <name> <url|command>";
+    let add = (d.tab == Tab::Mcp || d.tab == Tab::Providers).then(|| {
+        let hint = if d.tab == Tab::Providers {
+            "Paste a key, then Log in"
+        } else {
+            "Add a server: <name> <url|command>"
+        };
         let field = text_input(d.add, LABEL)
             .single_line()
             .key(format!("{}.add.input", d.look.key))
@@ -287,10 +315,27 @@ pub fn view(d: &Drawn<'_>) -> El {
             .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
                 let go = event.key == Key::Enter;
                 if go {
-                    submit(win, pane);
+                    let providers = win
+                        .hub
+                        .try_borrow()
+                        .ok()
+                        .and_then(|hub| {
+                            hub.panes
+                                .get::<super::state::State>(Some(pane))
+                                .map(|state| state.tab == Tab::Providers)
+                        })
+                        .unwrap_or(false);
+                    if !providers {
+                        submit(win, pane);
+                    }
                 }
                 go
             });
+        let field = if d.tab == Tab::Providers {
+            field.secure()
+        } else {
+            field
+        };
         row()
             .w_full()
             .px(12.0)

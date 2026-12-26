@@ -156,6 +156,10 @@ impl Tool for AnnotateTool {
         ToolKind::Read
     }
 
+    fn rests_on_earlier(&self) -> bool {
+        true
+    }
+
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {
         let kind = text(input, "kind").unwrap_or_default();
         if !KINDS.contains(&kind) {

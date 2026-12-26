@@ -157,6 +157,12 @@ pub trait Tool: Send + Sync {
         self.kind()
     }
 
+    /// True for a read-kind call that speaks or records for the calls before it (an answer, a
+    /// question, a mark), so a failed one stops it like a write.
+    fn rests_on_earlier(&self) -> bool {
+        false
+    }
+
     /// C8: a grammar for adapters that can take the input as raw text.
     fn freeform(&self) -> Option<yi_types::model::FreeformFormat> {
         None

@@ -123,11 +123,13 @@ pub fn primary_action(row: &ManageRow) -> Option<Act> {
     let login = matches!(row.state, ManageState::Unauthorized | ManageState::Expired)
         .then_some(Act::Login)
         .filter(|login| row.actions.contains(login));
-    login.or_else(|| {
-        [Act::Install, Act::Update, Act::Enable, Act::Probe]
-            .into_iter()
-            .find(|act| row.actions.contains(act))
-    })
+    login
+        .or_else(|| row.actions.contains(&Act::Login).then_some(Act::Login))
+        .or_else(|| {
+            [Act::Install, Act::Update, Act::Enable, Act::Probe]
+                .into_iter()
+                .find(|act| row.actions.contains(act))
+        })
 }
 
 /// What a press of an action key does on `row`: run now, ask first (with the sentence), or
