@@ -217,7 +217,16 @@ pub fn changed_text_lines(was: &str, now: &[String]) -> (bool, Vec<std::ops::Ran
     line_changes(&old, &new)
 }
 
-fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>>) {
+/// Compares the saved and current lines without rebuilding either line index.
+#[must_use]
+pub fn changed_cached_lines(was: &[String], now: &[String]) -> (bool, Vec<std::ops::Range<usize>>) {
+    line_changes(was, now)
+}
+
+fn line_changes<T: AsRef<str> + PartialEq>(
+    old: &[T],
+    new: &[T],
+) -> (bool, Vec<std::ops::Range<usize>>) {
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     let mut parts = vec![(0_usize, old, new)];
     while let Some((mut above, mut old, mut new)) = parts.pop() {
@@ -250,7 +259,7 @@ const REACH: usize = 1_024;
 
 /// A line inside a long stretch both texts share, so what is above it and below it is compared
 /// alone. Incident: a table of every line between two edits far apart took 16 ms a key.
-fn agree(old: &[&str], new: &[&str]) -> Option<(usize, usize)> {
+fn agree<T: AsRef<str> + PartialEq>(old: &[T], new: &[T]) -> Option<(usize, usize)> {
     if old.len().min(new.len()) < 2 * STRETCH {
         return None;
     }
@@ -279,14 +288,14 @@ fn agree(old: &[&str], new: &[&str]) -> Option<(usize, usize)> {
 }
 
 /// The lines of `new` that no line found once in both texts pins to one of `old`.
-fn unpinned(old: &[&str], new: &[&str]) -> Vec<usize> {
+fn unpinned<T: AsRef<str> + PartialEq>(old: &[T], new: &[T]) -> Vec<usize> {
     use std::collections::HashMap;
     let same = |a: usize, b: usize| old.get(a).is_some_and(|line| new.get(b) == Some(line));
     // Each line's place in either text; `None` once it is seen there twice.
     let mut places: HashMap<&str, [Option<Option<usize>>; 2]> = HashMap::new();
     for (side, lines) in [(0, old), (1, new)] {
         for (at, line) in lines.iter().enumerate() {
-            if let Some(place) = places.entry(line).or_default().get_mut(side) {
+            if let Some(place) = places.entry(line.as_ref()).or_default().get_mut(side) {
                 *place = Some(place.is_none().then_some(at));
             }
         }

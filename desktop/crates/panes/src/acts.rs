@@ -40,6 +40,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || across(win, tx, command, target, show)
         || settings::pane::pane_word(win, tx, command, target)
         || starts::carry(win, tx, command, show)
+        || code_view::edit::carry(win, tx, command, target)
         || agents::pane::carry(win, tx, command, target, show)
         || chat::pane::child::carry(win, tx, command, target)
         || chat::pane::moves::carry(win, tx, command, target)
