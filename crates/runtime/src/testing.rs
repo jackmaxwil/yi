@@ -333,7 +333,7 @@ impl Bench {
                 let mut book = locked(&self.book);
                 // A run's rows are of the files it began on.
                 if !book.going() {
-                    book.take(&root, &scan);
+                    self.take(&mut book, &root, &scan);
                 }
                 Ok(book.whole())
             }
@@ -350,6 +350,20 @@ impl Bench {
             TestsAsk::Run(of) => self.go(root, Goal::Run(of)),
             TestsAsk::Debug { path, name } => self.debug(&root, path, name),
         }
+    }
+
+    /// The words of a file that are not saved yet.
+    fn unsaved(&self, root: &Path, path: &str) -> Option<u64> {
+        kept(&self.home, &root.join(path)).map(|draft| scan::hash(&draft.text))
+    }
+
+    fn take(&self, book: &mut Book, root: &Path, scan: &Scan) {
+        let drafts = book.finished().into_iter().filter_map(|path| {
+            let text = self.unsaved(root, &path)?;
+            Some((path, text))
+        });
+        let drafts: Vec<_> = drafts.collect();
+        book.take(root, scan, drafts);
     }
 
     /// A run or a list, on a thread of its own.
@@ -427,7 +441,7 @@ impl Bench {
         if book.going() {
             return Err(GOING.to_owned());
         }
-        book.take(root, &scan);
+        self.take(&mut book, root, &scan);
         book.unbuilt();
         let plan = plan(&book, &scan, root, goal, &dir.0)?;
         let id = book.run.as_ref().map_or(1, |run| run.id.saturating_add(1));
@@ -560,11 +574,9 @@ impl Bench {
             .filter(|(at, path)| seen.insert(path.clone(), at.clone()).as_ref() != Some(at));
         let texts: HashMap<String, u64> = moved
             .map(|(_, path)| {
-                let unsaved = kept(&self.home, &root.join(&path));
-                let text = unsaved.map(|draft| draft.text);
-                let text = text.or_else(|| scan::text(root, &path));
-                let text = text.map_or(0, |text| scan::hash(&text));
-                (path, text)
+                let saved = || scan::text(root, &path).map(|text| scan::hash(&text));
+                let text = self.unsaved(root, &path).or_else(saved);
+                (path, text.unwrap_or(0))
             })
             .collect();
         let mut book = locked(&self.book);
