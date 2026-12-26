@@ -1,4 +1,5 @@
 ---
+version: 0.1597.0
 issue: Refs #3211
 growth: +375 weighed moving search pick into runtime and dropping the cli bind-once copy
 raise: tests +351, crate acp +32, crate ai +74, crate console +70, crate runtime +229, crate tui +2, crate types +25
