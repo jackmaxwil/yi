@@ -18,7 +18,9 @@ description: Verify a Yi TUI change against the rendered UI — headless drive m
 3. For those, run `scripts/tui_pty.py` — it forks the binary under a real
    PTY, answers ESC[6n cursor queries like an emulator, sets TIOCSWINSZ, and
    injects bytes. `script(1)` alone cannot verify the TUI: nothing answers
-   the CPR and the winsize is 0×0.
+   the CPR and the winsize is 0×0. For a picture of it on a Mac,
+   `python3 scripts/ghostty_shot.py --out <png> -- <command>` opens a real Ghostty
+   window, captures it by id and closes it.
 4. In-process tests use `VT100Backend` (tests/common) for escape-level
    assertions and `App::new` + `reduce_agent`/`take_commits` for reduction
    contracts. Any viewport-geometry test pre-scrolls the parser to a nonzero
