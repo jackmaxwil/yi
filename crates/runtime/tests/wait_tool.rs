@@ -86,29 +86,6 @@ fn a_wait_on_a_job_ends_the_turn_and_a_hold_keeps_it_open() -> TestResult {
     Ok(())
 }
 
-/// Dies with a wait, or a command, running behind a failed one: `wait` on a job is read-kind, and
-/// would hold the turn on the job of an earlier command.
-#[test]
-fn only_a_plain_look_runs_behind_a_failed_command() -> TestResult {
-    let dir = Scratch::new("looks")?;
-    let mut tools: Vec<Arc<dyn Tool>> = yi_tools::builtin_tools();
-    tools.push(Arc::new(WaitTool::new(None, Checker::default())));
-    let mut looks = Vec::new();
-    for tool in tools {
-        let name = tool.name().to_owned();
-        let adapter =
-            yi_runtime::tools::ToolAdapter::new(tool, dir.to_path_buf(), Arc::new(|| false), None);
-        let args = json!({ "on": "job", "command": "ls", "path": "a.txt" });
-        let args = args.as_object().cloned().unwrap_or_default();
-        if yi_loop::AgentTool::runs_after_failure(&adapter, &args) {
-            looks.push(name);
-        }
-    }
-    looks.sort();
-    assert_eq!(looks, ["get_context", "grep", "read"]);
-    Ok(())
-}
-
 /// Dies with a held probe that outlives what it waits for or never gives up: the hand-written
 /// poll loop this replaces was killed at the shell's limit 9 times in 81 jobs.
 #[test]

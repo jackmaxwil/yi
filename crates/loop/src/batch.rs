@@ -223,17 +223,16 @@ pub(crate) async fn execute_tool_calls(
     signal: &InterruptSignal,
     emit: &mut (dyn FnMut(AgentEvent) + Send),
 ) -> (Vec<Finalized>, bool) {
+    let tool_of = |call: &ExtractedCall| {
+        (context.tools.iter()).find(|tool| tool.name() == call.name.as_str())
+    };
     let parallel_ok = |call: &ExtractedCall| {
         mode == ExecutionMode::Parallel
-            && context.tools.iter().any(|tool| {
-                tool.name() == call.name.as_str()
-                    && tool.execution_mode(&call.arguments) == ExecutionMode::Parallel
-            })
+            && tool_of(call)
+                .is_some_and(|tool| tool.execution_mode(&call.arguments) == ExecutionMode::Parallel)
     };
     let looks = |call: &ExtractedCall| {
-        (context.tools.iter()).any(|tool| {
-            tool.name() == call.name.as_str() && tool.runs_after_failure(&call.arguments)
-        })
+        tool_of(call).is_some_and(|tool| tool.runs_after_failure(&call.arguments))
     };
     if !signal.is_fired() && calls.len() > MESSAGE_CALLS {
         let sent = calls.len();

@@ -154,6 +154,10 @@ impl Tool for ShowTool {
         ToolKind::Read
     }
 
+    fn rests_on_earlier(&self) -> bool {
+        true
+    }
+
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {
         address(input).and(strength(input)).map(drop)
     }

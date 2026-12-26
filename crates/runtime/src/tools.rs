@@ -406,9 +406,6 @@ impl ToolAdapter {
     }
 }
 
-/// `answer`, `ask_user`, `show` and `wait` are read-kind too, and would speak for the failed work.
-const LOOKS: [&str; 4] = ["read", "grep", "get_context", "web_search"];
-
 impl AgentTool for ToolAdapter {
     fn definition(&self) -> ToolDef {
         ToolDef {
@@ -434,7 +431,10 @@ impl AgentTool for ToolAdapter {
     }
 
     fn runs_after_failure(&self, args: &Map<String, Value>) -> bool {
-        LOOKS.contains(&self.tool.name()) && self.tool.kind_for(args) == yi_tools::ToolKind::Read
+        let read = yi_tools::ToolKind::Read;
+        (self.tool.kind() == read && self.tool.kind_for(args) == read)
+            && !self.tool.rests_on_earlier()
+            && !self.tool.user_program()
     }
 
     fn gates_message(&self, args: &Map<String, Value>) -> bool {
