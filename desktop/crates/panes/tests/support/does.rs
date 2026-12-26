@@ -75,17 +75,17 @@ pub fn playing(app: &App, recording: &str, to: usize) -> Result<(Runtime<Win>, S
 }
 
 pub fn begun(app: &App, win: Win) -> Result<(Runtime<Win>, Sent), Fault> {
-    let mut runtime = Runtime::new(win, app.view, app.size, Env::new(true, 1.0));
-    runtime.poll = Some(app.poll);
-    (app.ready)(&mut runtime)?;
-    settle(&mut runtime);
     let sent = Sent::default();
     let log = Rc::clone(&sent);
-    runtime.state.hub.try_borrow_mut()?.set_sink(move |effect| {
+    win.hub.try_borrow_mut()?.set_sink(move |effect| {
         if let Effect::Wire(request) = effect {
             log.borrow_mut().push(request.line);
         }
     });
+    let mut runtime = Runtime::new(win, app.view, app.size, Env::new(true, 1.0));
+    runtime.poll = Some(app.poll);
+    (app.ready)(&mut runtime)?;
+    settle(&mut runtime);
     Ok((runtime, sent))
 }
 

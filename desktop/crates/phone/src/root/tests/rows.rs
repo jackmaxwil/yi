@@ -170,3 +170,8 @@ fn a_skill_is_picked_by_its_name_on_a_phone() -> Check {
 fn several_questions_are_answered_in_words_on_a_phone() -> Check {
     gaps::several_questions_are_answered_in_words(&APP)
 }
+
+#[test]
+fn projects_are_put_in_order_on_a_phone() -> Check {
+    gaps::projects_are_put_in_order(&APP)
+}

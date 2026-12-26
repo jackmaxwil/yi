@@ -39,6 +39,8 @@ const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl"
 const KERNEL: &str = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
 /// A real server's turn whose child, `sleeper`, was stopped from the app.
 const STOPPED: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
+/// A real server's three projects in a saved order, a session in each.
+const PROJECTS: &str = include_str!("../../../../../fixtures/wire/projects.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -131,6 +133,16 @@ pub const SCENES: &[Scene] = &[
         name: "shell/thread-list",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_threads,
+    },
+    Scene {
+        name: "shell/projects",
+        stage: Stage::App,
+        setup: |hub| projects(hub, false),
+    },
+    Scene {
+        name: "shell/narrow-projects",
+        stage: Stage::View(phone_menu),
+        setup: |hub| projects(hub, true),
     },
     Scene {
         name: "shell/narrow",
@@ -378,6 +390,20 @@ fn recorded_on_phone(hub: &mut Hub, recording: &str) {
     let _ = play(&mut hub.model, recording);
     let thread = hub.model.wire.threads.keys().next().cloned();
     narrowed(hub, thread);
+}
+
+/// The projects in the order Yi keeps, the middle one's menu open over them.
+fn projects(hub: &mut Hub, narrow: bool) {
+    if narrow {
+        recorded_on_phone(hub, PROJECTS);
+        narrow::edit(hub, MAIN, |one| one.screen = Screen::Threads);
+    } else {
+        let _ = play(&mut hub.model, PROJECTS);
+    }
+    if let Ok(place) = Address::new(Kind::Place, "/Users/me/work/atlas-api") {
+        let at = if narrow { [40.0, 220.0] } else { [60.0, 180.0] };
+        context::open_in(hub, MAIN, at, Thing::at(&hub.model, place));
+    }
 }
 
 /// A phone's chat with the menu of a changed line open over it.

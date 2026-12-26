@@ -1,6 +1,8 @@
 //! The thread list: threads grouped by project, forks under their parent. A Mac's sidebar, a
 //! narrow window's home and a wide window's column draw it; `base` names a project's branch.
 
+pub(crate) mod order;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -23,7 +25,7 @@ use yd_ui::kit::status::{dot_colour, thread_dot};
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::menu::context::PIN_ICON;
-use yd_ui::shown::{chosen, fresh, roots, show, thread as current};
+use yd_ui::shown::{fresh, roots, show, thread as current};
 use yd_ui::theme::look::{BODY, LABEL, META, colour, stamp};
 use yd_ui::theme::scale::{
     DOT_HOLLOW, HIT, HOVER_QUIET, LINE_BRANCH, LINE_PICKED, RADIUS_CHIP, soft_edges,
@@ -520,20 +522,9 @@ fn tree(win: &Win, hub: &Hub, base: impl Fn(&str) -> Option<String>) -> Vec<Entr
     // The Pinned group holds the pins, so a project stays newest first, its pins in place.
     roots.sort_by_key(|thread| std::cmp::Reverse(thread.last_activity));
     let mut forks = children(wire);
-    let mut projects: Vec<&str> = Vec::new();
-    let chosen = chosen(hub, win.window).map(project);
-    for name in roots
-        .iter()
-        .map(|thread| project(&thread.cwd))
-        .chain(chosen)
-    {
-        if !projects.contains(&name) {
-            projects.push(name);
-        }
-    }
     let folds = hub.model.settings.folded();
     let mut out = Vec::new();
-    for name in projects {
+    for name in order::painted(hub, win.window) {
         let members: Vec<&&Thread> = roots
             .iter()
             .filter(|thread| project(&thread.cwd) == name)

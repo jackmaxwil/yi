@@ -224,6 +224,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
+    yd_panes::settings::pane::bind::read(win);
     seen::poll(win);
     start::keep(win);
     if win.window == MAIN {

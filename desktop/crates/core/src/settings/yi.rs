@@ -91,6 +91,16 @@ pub fn rows(sent: &[Kept<SettingRow>]) -> Vec<Setting> {
     sent.iter().filter_map(Kept::known).map(setting).collect()
 }
 
+/// The entries of the list `id` as the server last sent it; none when it sent no such row.
+pub fn list<'a>(sent: &'a [Kept<SettingRow>], id: &str) -> Option<Vec<&'a str>> {
+    let row = sent
+        .iter()
+        .filter_map(Kept::known)
+        .find(|row| row.id == id)?;
+    let entries = row.value.as_array().into_iter().flatten();
+    Some(entries.filter_map(Value::as_str).collect())
+}
+
 /// The command that writes `value` (`None` unsets it) as the server's default for `key`.
 pub fn write(key: &SettingKey, value: Option<&SettingValue>) -> Option<Run> {
     let target = Target::Thing(Address::new(Kind::Setting, key.as_str()).ok()?);

@@ -31,7 +31,7 @@ use crate::grid_view::aimed;
 use crate::grid_view::view::alone;
 use crate::kit::button::{PRESS_SCALE, off};
 use crate::kit::chip::{Chip, chip};
-use crate::kit::icons::{SEARCH, glyph};
+use crate::kit::icons::{LOWER, RAISE, SEARCH, glyph};
 use crate::line_icon;
 use crate::menu::command_box::{self, Ran, borrow, table};
 use crate::overlay::{boxes, pick};
@@ -381,6 +381,8 @@ fn icon(named: Named) -> &'static Icon {
         Named::Out => &tabs::OUT,
         Named::X => &tabs::X,
         Named::Pin => &PIN_ICON,
+        Named::Up => &RAISE,
+        Named::Down => &LOWER,
     }
 }
 

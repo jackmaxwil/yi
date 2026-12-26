@@ -3,8 +3,8 @@
 use rune::Tx;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, PANE_ALWAYS, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS, TAB_PULL_OUT, TAB_SPLIT_DOWN,
-    TAB_SPLIT_RIGHT, pane_named,
+    self, PANE_ALWAYS, PROJECT_DOWN, PROJECT_UP, TAB_CLOSE_OTHERS, TAB_KEEP, TAB_KEEP_ACROSS,
+    TAB_PULL_OUT, TAB_SPLIT_DOWN, TAB_SPLIT_RIGHT, pane_named,
 };
 use yd_core::command::table::Target;
 use yd_core::command::tools::{self, lsp};
@@ -66,6 +66,11 @@ pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
     }
     if !command_box::has(hub, command) || (away && tools::acts_on_machine(command)) {
         return false;
+    }
+    // A host or a box is a place too, but not one the list of sessions has a heading for.
+    if [PROJECT_UP, PROJECT_DOWN].contains(&command) {
+        let mut threads = wire.threads.values();
+        return threads.any(|thread| thread.cwd == address.id());
     }
     let grid = &hub.model.grid;
     let Some(pane) = pane_named(address) else {

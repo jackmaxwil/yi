@@ -9,16 +9,13 @@ use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::chrome::tabs::X;
 use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::icons::glyph;
-use yd_ui::line_icon;
+use yd_ui::kit::icons::{RAISE, glyph};
 use yd_ui::theme::look::{CODE, LABEL, colour};
 use yd_ui::theme::scale::{HIT, HOVER_QUIET, RADIUS_CHIP};
 use yd_ui::win::Win;
 
 use super::act::{self, Entry};
 use super::state::Part;
-
-static RAISE: Icon = line_icon!("raise", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 
 /// Whether the order of `key`'s entries means something: what is tried first, or a program and
 /// its arguments.

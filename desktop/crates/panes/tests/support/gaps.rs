@@ -8,14 +8,16 @@ use serde_json::{Value, json};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
+use yd_core::command::by_kind::{PROJECT_DOWN, PROJECT_UP};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::view;
+use yd_ui::menu::context;
 use yd_ui::win::{Win, dispatch};
 
-use super::does::{App, Sent, ending, playing, says, settle, tap};
+use super::does::{App, Sent, ending, hold, playing, row, says, settle, tap};
 
 type Fault = Box<dyn Error>;
 type Check = Result<(), Fault>;
@@ -123,6 +125,8 @@ fn rows_with(values: &[(&str, Value)]) -> Result<Value, Fault> {
 /// row follows at once, and goes back to what Yi holds when Yi refuses.
 pub fn a_list_setting_is_edited_in_place(app: &App, least: f32) -> Check {
     let (mut runtime, sent) = playing(app, LISTS, SETTINGS)?;
+    let read = asked(&sent, "_yi/settings")?;
+    answer(&mut runtime, &read, "result", &rows_with(&[])?)?;
     settings(app, &mut runtime, "routing.order")?;
     let row = ".control.routing.order";
     tap(&mut runtime, row)?;
@@ -494,5 +498,118 @@ pub fn several_questions_are_answered_in_words(app: &App) -> Check {
     assert!(prompt.contains("notes.md"), "{prompt}");
     let hub = runtime.state.hub.try_borrow()?;
     assert!(hub.model.attached.things.is_empty(), "it goes once");
+    Ok(())
+}
+
+/// The server's answer to a request the app made before its window was drawn.
+fn told(runtime: &mut Runtime<Win>, method: &str, result: &Value) -> Check {
+    let id = 9_000;
+    let send = json!({"id": id, "jsonrpc": "2.0", "method": method, "params": {}});
+    let recv = json!({"id": id, "jsonrpc": "2.0", "result": result});
+    let lines = [("send", send), ("recv", recv)]
+        .map(|(dir, frame)| json!({"dir": dir, "frame": frame}).to_string());
+    play(
+        &mut runtime.state.hub.try_borrow_mut()?.model,
+        &lines.join("\n"),
+    )?;
+    settle(runtime);
+    Ok(())
+}
+
+/// Closes the open menu, as Escape does in the window.
+fn shut(runtime: &mut Runtime<Win>) {
+    runtime.update(|win, _| {
+        context::close(win);
+    });
+    settle(runtime);
+}
+
+/// The projects as the list draws them, from the top.
+fn projects(runtime: &Runtime<Win>) -> Vec<String> {
+    let all = runtime.elements();
+    let mut heads: Vec<(f32, String)> = all
+        .iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| {
+            let key = element.key.as_deref()?.strip_prefix("shell.group.")?;
+            let name = key.strip_suffix(".sidebar-label")?;
+            Some((element.rect[1], name.to_owned()))
+        })
+        .collect();
+    heads.sort_by(|a, b| a.0.total_cmp(&b.0));
+    heads.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The projects stand as Yi's saved order has them, a new one after those, and a project's menu
+/// moves it one place; the order is sent whole, a folder with no session now kept in it.
+pub fn projects_are_put_in_order(app: &App) -> Check {
+    const ORDER: &str = "console.projectOrder";
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    let own = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no thread")?;
+        thread.cwd.clone()
+    };
+    let session = |cwd: &str, at: u64| json!({"sessionId": cwd, "cwd": cwd, "title": cwd, "_meta": {"yi": {"lastEventMs": at}}});
+    let later = 4_000_000_000_000_u64;
+    let all = [
+        session("/srv/alpha", later + 3),
+        session("/srv/Büro", later + 2),
+        session("/srv/gamma", later + 1),
+    ];
+    told(&mut runtime, "session/list", &json!({ "sessions": all }))?;
+    if app.touch {
+        tap(&mut runtime, "narrow.back")?;
+    }
+    let head = |name: &str| format!("shell.group.{name}.sidebar-label");
+    let last = yd_panes::thread_list::project(&own).to_owned();
+    assert_eq!(projects(&runtime), ["alpha", "Büro", "gamma", &last]);
+    hold(app, &mut runtime, &head("alpha"))?;
+    assert!(says(&runtime, "Yi has not answered yet"));
+    // An app reads the order as it connects, before anyone opens Settings; an older Yi has none.
+    let read = asked(&sent, "_yi/settings")?;
+    answer(&mut runtime, &read, "result", &json!({ "rows": [] }))?;
+    assert!(says(&runtime, "This host's Yi keeps no order"));
+    shut(&mut runtime);
+
+    let kept = |list: &Value| rows_with(&[(ORDER, list.clone())]);
+    let saved = json!(["/gone/Zebra", "/srv/Büro"]);
+    told(&mut runtime, "_yi/settings", &kept(&saved)?)?;
+    assert_eq!(projects(&runtime), ["Büro", "alpha", "gamma", &last]);
+
+    hold(app, &mut runtime, &head("gamma"))?;
+    tap(&mut runtime, &row(PROJECT_UP))?;
+    let set = asked(&sent, "_yi/set_default")?;
+    let order = json!(["/gone/Zebra", "/srv/Büro", "/srv/gamma", "/srv/alpha", own]);
+    assert_eq!(set["params"], json!({"id": ORDER, "value": order}));
+    // It is drawn at once, and a second move before the answer goes on from the first.
+    assert_eq!(projects(&runtime), ["Büro", "gamma", "alpha", &last]);
+    hold(app, &mut runtime, &head("alpha"))?;
+    tap(&mut runtime, &row(PROJECT_DOWN))?;
+    let second = asked(&sent, "_yi/set_default")?;
+    let after = json!(["/gone/Zebra", "/srv/Büro", "/srv/gamma", own, "/srv/alpha"]);
+    assert_eq!(second["params"]["value"], after);
+    answer(&mut runtime, &set, "result", &kept(&order)?)?;
+    let why = json!({"code": -32602, "message": "the file is locked"});
+    answer(&mut runtime, &second, "error", &why)?;
+    assert_eq!(projects(&runtime), ["Büro", "gamma", "alpha", &last]);
+
+    hold(app, &mut runtime, &head("Büro"))?;
+    let up = ending(&runtime, &row(PROJECT_UP))?;
+    assert!(up.disabled && says(&runtime, "It is the first"), "{up:?}");
+    tap(&mut runtime, &row(PROJECT_DOWN))?;
+    let set = asked(&sent, "_yi/set_default")?;
+    let order = json!(["/gone/Zebra", "/srv/gamma", "/srv/Büro", "/srv/alpha", own]);
+    assert_eq!(set["params"]["value"], order);
+    let why = json!({"code": -32602, "message": "the file is locked"});
+    answer(&mut runtime, &set, "error", &why)?;
+    assert_eq!(projects(&runtime), ["Büro", "gamma", "alpha", &last]);
+
+    hold(app, &mut runtime, &head(&last))?;
+    let down = ending(&runtime, &row(PROJECT_DOWN))?;
+    assert!(
+        down.disabled && says(&runtime, "It is the last"),
+        "{down:?}"
+    );
     Ok(())
 }

@@ -15,6 +15,7 @@ use yd_core::feed::SourceCmd;
 use yd_core::ids::{CommandId, FeedId};
 use yd_core::kind::Kind;
 use yd_core::msg::Effect;
+use yd_core::wire::replay::play;
 use yd_panes::registry;
 use yd_ui::grid_view::view::alone;
 use yd_ui::menu::command_box::{self, Found, Ran};
@@ -189,6 +190,16 @@ static APP: Scene = Scene {
     setup: |_| {},
 };
 
+/// Three projects in a saved order, the newest between the others: it can move both ways.
+static PROJECTS: Scene = Scene {
+    name: "three projects",
+    stage: Stage::App,
+    setup: |hub| {
+        let lists = include_str!("../../../../fixtures/wire/projects.jsonl");
+        let _ = play(&mut hub.model, lists);
+    },
+};
+
 /// The first thing of each kind a scene shows. A session, a folder and a pane are drawn by no
 /// pane, so they are named from the scene's threads and grid.
 fn things(runtime: &Runtime<Win>) -> Result<Vec<Thing>, Fault> {
@@ -230,7 +241,7 @@ fn opened(runtime: &mut Runtime<Win>, thing: &Thing) -> Result<Vec<ElementInfo>,
 /// A kind whose own rows no scene can show fails.
 pub fn menus(root: &Root) -> Result<Vec<Pressed>, Fault> {
     let mut pressed: BTreeMap<(&str, String), Pressed> = BTreeMap::new();
-    for scene in scenes().chain([&APP]) {
+    for scene in scenes().chain([&APP, &PROJECTS]) {
         let mut runtime = started(root, scene)?;
         let mut used = false;
         for thing in things(&runtime)? {
