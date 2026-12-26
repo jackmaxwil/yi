@@ -101,11 +101,12 @@ impl AcpState {
             Err(error) => return Some(Err(error)),
         };
         let by_hand = crate::resident::by_hand(DRAFT_METHOD, params);
-        let (store, lsp, used) = match self.session(params) {
+        let (store, lsp, used, asking) = match self.session(params) {
             Ok((handle, _)) => (
                 handle.session.store(),
                 handle.session.lsp_tool(),
                 by_hand.then(|| Arc::clone(&handle.last_active)),
+                Arc::clone(&handle.drafting),
             ),
             Err(error) => return Some(Err(error)),
         };
@@ -150,6 +151,8 @@ impl AcpState {
             if let Some(used) = used {
                 used.store(crate::daemon::now_ms(), Ordering::Relaxed);
             }
+            // Not at the end: the first file's task goes on to watch for the worker's life.
+            drop(asking);
             if peeks {
                 let answer = serde_json::to_value(result).unwrap_or(Value::Null);
                 return crate::respond(&sink, request, Ok(answer));

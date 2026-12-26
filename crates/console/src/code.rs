@@ -165,8 +165,8 @@ impl Code {
         }
     }
 
-    /// The lines under the text: the problem on the cursor's row, else how help stands, then the
-    /// one question about the folder until someone answers it in any app.
+    /// The lines under the text: why an ask was refused, else the problem on the cursor's row, else
+    /// how help stands; then the one question about the folder until someone answers it in any app.
     pub(crate) fn lines(&self, row: usize, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         let Some(help) = &self.help else {
             return Vec::new();
@@ -182,6 +182,7 @@ impl Code {
         };
         let counts = [count("error"), count("warning")];
         let counts: Vec<String> = counts.into_iter().flatten().collect();
+        let here = here.filter(|_| help.refusal().is_none());
         let (said, style) = match (here, help.note().or(help.lacks())) {
             (Some(mark), _) => {
                 let says = mark.says.lines().next().unwrap_or_default();
@@ -747,6 +748,41 @@ mod tests {
 
     fn words(lines: &[Line<'_>]) -> Vec<String> {
         lines.iter().map(ToString::to_string).collect()
+    }
+
+    /// Dies with a refusal never seen on a line that has a problem, or with that problem gone for as
+    /// long as a server works.
+    #[test]
+    fn a_refusal_shows_over_the_problem_of_its_line() {
+        let theme = Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+        let refused = answered(Ask::Definition, 5, Vec::new(), None);
+        let why = refused.refusal().unwrap_or_default().to_owned();
+        assert!(!why.is_empty());
+        let mut works = Help::new("a.rs", "test");
+        works.look(TEXT, 0);
+        for (_, sent) in works.next("s", 0) {
+            let starting = AcpLspResult {
+                state: "starting".to_owned(),
+                note: Some("reads é".to_owned()),
+                ..AcpLspResult::default()
+            };
+            works.answered(&sent.ticket.unwrap_or_default(), starting, 0);
+        }
+        assert_eq!(works.note(), Some("reads é"));
+        for (help, says) in [(refused, why.as_str()), (works, "● no value é")] {
+            let code = Code {
+                help: Some(help),
+                marks: vec![Mark {
+                    row: 0,
+                    cols: 4..5,
+                    kind: "error".to_owned(),
+                    says: "no value é".to_owned(),
+                }],
+                ..Code::default()
+            };
+            let shown = words(&code.lines(0, 60, &theme));
+            assert!(shown[0].starts_with(says), "{shown:?}");
+        }
     }
 
     /// Dies with a card that is cut without a word on it, or cut a line early.

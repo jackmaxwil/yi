@@ -242,6 +242,11 @@ impl Help {
         self.refusal.as_deref().or(self.note.as_deref())
     }
 
+    /// Why what a person asked for was not done, until they do something else.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
     /// `ready`, or why there is no help, as the host names it; empty before its first answer.
     pub fn state(&self) -> &str {
         &self.state

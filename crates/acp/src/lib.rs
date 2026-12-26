@@ -140,6 +140,8 @@ struct SessionHandle {
     forwarder: JoinHandle<()>,
     prompts: PendingPrompts,
     last_active: Arc<AtomicU64>,
+    /// Held by each draft ask until it is answered.
+    drafting: Arc<()>,
     running: Arc<AtomicBool>,
     checks: crate::check::Checks,
     /// Each request id's first answer: the log's records at open, then this worker's own.
@@ -253,6 +255,7 @@ impl AcpState {
                 forwarder: tokio::spawn(forward_parent(events, parent)),
                 prompts,
                 last_active,
+                drafting: Arc::default(),
                 answered,
             },
         );
