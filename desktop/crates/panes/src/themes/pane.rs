@@ -1,5 +1,6 @@
 //! Themes pane: the theme list and the editor for every value.
 
+use crate::copy::plural;
 use std::borrow::Cow;
 
 use rune::{Cursor, Cx, El, Icon, ScrollSpec, TextStyle, Tx, col, el, row, text};
@@ -249,7 +250,7 @@ fn list(pane: &PaneCx<'_>, key: &str, library: &Library, tokens: &Tokens) -> El 
     let new = chip(tokens, Chip::Plain, "New", Some(&PLUS), false)
         .key(format!("{key}.new"))
         .on_press(move |win: &mut Win, tx: &mut Tx| copy(win, tx, id));
-    let count = format!("{} themes", library.themes.len());
+    let count = plural(library.themes.len(), "theme", "themes");
     let head = header(
         tokens,
         vec![

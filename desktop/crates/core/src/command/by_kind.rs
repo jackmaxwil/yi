@@ -175,7 +175,7 @@ pub fn word(
     Some((pane, kind, word))
 }
 
-/// The quick questions under the header: rows of [`question`] every kind has.
+/// The quick questions under the header, each on the kinds its command is aimed at.
 pub const ASKS: &[CommandId] = &[EXPLAIN, WHY_HERE, IS_SAFE];
 
 /// What every menu opens with: attach, ask.
@@ -496,7 +496,17 @@ pub const COMMANDS: &[Command] = &[
     aimed(ASK, "Ask Yi About This", Kind::ALL),
     aimed(EXPLAIN, "Explain This", Kind::ALL),
     aimed(WHY_HERE, "Why Is This Here", Kind::ALL),
-    aimed(IS_SAFE, "Is It Safe", Kind::ALL),
+    aimed(
+        IS_SAFE,
+        "Is It Safe",
+        &[
+            Kind::File,
+            Kind::Lines,
+            Kind::Command,
+            Kind::Step,
+            Kind::Approval,
+        ],
+    ),
     aimed(FINDING, "Make It a Finding", Kind::ALL),
     aimed(NEW_FINDING, "New Finding", Kind::ALL),
     Command {

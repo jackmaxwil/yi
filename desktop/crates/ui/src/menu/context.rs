@@ -492,7 +492,9 @@ impl Drawn<'_> {
             .gap(4.0)
             .flex_wrap()
             .min_w(0.0);
-        asks.children(ASKS.iter().map(ask))
+        let (table, kind) = (table(self.hub), self.open.thing.kind());
+        let meant = |id: &&CommandId| table.find(**id).is_some_and(|c| c.kinds.contains(&kind));
+        asks.children(ASKS.iter().filter(meant).map(ask))
     }
 
     fn card(&self, groups: &[Vec<&'static Item>], at: [f32; 2], room: [f32; 2]) -> El {

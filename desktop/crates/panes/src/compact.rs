@@ -17,6 +17,7 @@ use yd_core::reduce::threads::Thread;
 use yd_core::row::Dot;
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{X, icon_of};
+use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::narrow::{self, From, One, Screen};
 use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
 use yd_ui::kit::icons::{DOWN, SEARCH, glyph};
@@ -25,10 +26,12 @@ use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
+use yd_ui::states::status::{Status, Words, body};
 use yd_ui::theme::look::{BODY, LABEL, META, TITLE, colour};
 use yd_ui::theme::scale::{LINE_BAR, MEDIUM, PRESS, RADIUS_CARD, SEMIBOLD, SOFT, soft_edges, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
 
+use crate::copy::empty::{SERVER, said};
 use crate::{has, thread_list};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
@@ -581,6 +584,12 @@ fn switcher(look: &Look<'_>) -> Option<El> {
 /// The line of a tile whose panel only the Mac app fills, while it does not.
 pub const MAC_APP: &str = "Open Yi on your Mac";
 
+/// Such a panel opened all the same: its own body would wait for ever for what nothing sends.
+const ELSEWHERE: Words = Words {
+    empty: said(MAC_APP, "The Mac app fills this panel.", None),
+    ..SERVER
+};
+
 /// A panel: its name, one live line, and a dot while it is news.
 fn tile(look: &Look<'_>, kind: PaneKind) -> El {
     let tokens = look.tokens;
@@ -663,6 +672,8 @@ fn all(look: &Look<'_>, note: Option<El>) -> El {
     // Panels with something in them first, then the empty ones, then the Mac app's.
     let far = look.hub.model.wire.served.is_some();
     let mut kinds = PaneKind::ALL.to_vec();
+    // A kind no command shows, Remote desktop, is no tile either.
+    kinds.retain(|kind| picker::show(*kind).is_some());
     kinds.sort_by_key(|kind| match has::shows(look.hub, look.window, *kind) {
         true => 0,
         false if has::lacks(look.hub, *kind).is_none() || !far => 1,
@@ -897,7 +908,18 @@ pub fn shell(
             .child(foot(&look, under, typing));
     }
     // Incident: the note pinned over All clipped the first tiles as the list scrolled under it.
-    let (body, note) = match (look.kept.screen, pane) {
+    let (filled, note) = match (look.kept.screen, pane) {
+        (Screen::Pane, Some((pane, kind)))
+            if has::lacks(hub, kind).is_some() && !has::shows(hub, win.window, kind) =>
+        {
+            let pane = PaneCx {
+                hub,
+                pane,
+                focused: true,
+                edits: None,
+            };
+            (body(&pane, kind, &Status::Empty, &ELSEWHERE), note)
+        }
         (Screen::Pane, Some((pane, kind))) => (bare(win, hub, cx, pane, kind), note),
         _ => (all(&look, note), None),
     };
@@ -930,6 +952,6 @@ pub fn shell(
     .child(top(&look).children(host))
     .children(switcher(&look))
     .children(note)
-    .child(col().w_full().grow(1.0).min_h(0.0).child(body))
+    .child(col().w_full().grow(1.0).min_h(0.0).child(filled))
     .child(foot(&look, under, typing))
 }

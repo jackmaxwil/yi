@@ -341,7 +341,7 @@ pub(super) mod tests {
 
     /// A host that opens any page but one behind its wall, and sends an address and a frame.
     #[derive(Clone)]
-    struct Peer(Sender<Value>);
+    pub struct Peer(pub Sender<Value>);
 
     impl Peer {
         fn serve(&self, stream: &UnixStream) -> Option<()> {
