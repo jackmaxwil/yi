@@ -178,11 +178,10 @@ fn fold(pane: &PaneCx<'_>, key: &str, state: &DebugState, left_out: usize, opene
     let id = pane.pane;
     let held = state.frames.len();
     let all = state.frames_total.and_then(|all| usize::try_from(all).ok());
-    let more = left_out.saturating_add(all.unwrap_or(held).saturating_sub(held));
-    let said = match (opened, more) {
-        (true, _) => "Show fewer frames".to_owned(),
-        (false, 1) => "… 1 more frame".to_owned(),
-        (false, more) => format!("… {more} more frames"),
+    let (few, all) = (held.saturating_sub(left_out), all.unwrap_or(held));
+    let said = match opened {
+        true => "Show fewer frames".to_owned(),
+        false => format!("{few} of {all} frames · show more"),
     };
     under(pane, format!("{key}.fold"), said, pane.tokens().dim).on_press(
         move |win: &mut Win, _: &mut Tx| {

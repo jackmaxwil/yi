@@ -1450,9 +1450,26 @@ fn no_line_is_claimed_in_a_file_newer_than_the_program() -> TestResult {
 fn a_program_a_person_stopped_was_stopped() -> TestResult {
     let (rig, _) = acting(C_LINE)?;
     rig.ask(DebugAsk::Stop)?;
-    let view = rig.until("its end", |_| !rig.debug.live())?;
+    let view = rig.until("its end", |view| !view.state.status.live())?;
     let state = (view.state.status, view.state.reason.as_str());
     assert_eq!(state, (DebugStatus::Stopped, ""));
+    Ok(())
+}
+
+/// Dies with the end cut off a name that another debugger gives as its source spells it.
+#[test]
+fn only_lldbs_frames_are_named_anew() -> TestResult {
+    let whole = "main::h0123456789abcdef";
+    for (id, says) in [("lldb-dap", "main"), ("gdb", whole)] {
+        let tools = leaked(&["python3", &fixture("adapter.py"), "act"]);
+        let natives = tools.natives.iter().map(|native| Native { id, ..*native });
+        let natives = natives.collect::<Vec<_>>().leak();
+        let rig = Rig::new(Tools { natives, ..tools })?;
+        rig.mark("probe.c", C_LINE)?;
+        rig.launch("probe", &[])?;
+        let view = rig.until("a whole stop", stands)?;
+        assert_eq!(view.state.frames[1].name, says, "{id}");
+    }
     Ok(())
 }
 
