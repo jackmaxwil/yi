@@ -110,6 +110,7 @@ pub struct App {
     launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
+    places: elsewhere::Places,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -168,6 +169,7 @@ impl App {
             launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
+            places: elsewhere::Places::default(),
         }
     }
 
@@ -261,6 +263,7 @@ impl App {
         }
         self.close_idle_notebooks(now);
         self.tick_notes(now);
+        self.tick_places(outbound);
         self.check_editors(now);
         self.poll_terminals();
         self.pump_watches(outbound);
@@ -482,6 +485,7 @@ impl App {
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
             | RequestKind::Watch(_)
+            | RequestKind::Folders(_)
             | RequestKind::Handoff => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
@@ -653,19 +657,19 @@ impl App {
     }
 
     pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
+        let params = self.new_session_params(&root);
+        self.new_session_with(outbound, pane_id, root, params);
+    }
+
+    fn new_session_with(&mut self, out: &Outbound, pane_id: PaneId, root: String, params: Value) {
         if !self.connected() {
             self.note("not connected");
             return;
         }
         self.state.focus_panes();
         yi_types::trace::opened();
-        let params = self.new_session_params(&root);
-        self.send_request(
-            outbound,
-            RequestKind::NewSession(pane_id, root),
-            "session/new",
-            params,
-        );
+        let kind = RequestKind::NewSession(pane_id, root);
+        self.send_request(out, kind, "session/new", params);
     }
 
     pub(super) fn apply_action(&mut self, outbound: &Outbound, action: Action) {
@@ -741,6 +745,7 @@ impl App {
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
             Action::Find => self.open_navigator("/"),
+            Action::NewElsewhere => self.open_navigator(elsewhere::IN),
             Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
@@ -961,6 +966,7 @@ mod child_pane;
 pub(crate) mod comment;
 mod diffs;
 mod editor;
+mod elsewhere;
 mod files;
 mod handoff;
 mod hello;

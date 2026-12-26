@@ -635,3 +635,69 @@ fn a_traced_console_leaves_frame_key_and_click_spans() -> TestResult {
     assert!(named("client.click_to_open") > 0, "{events:?}");
     Ok(())
 }
+
+/// Dies with a worktree the palette lists opened in a lane of its own instead of on its branch, or
+/// with a folder that holds no project not to be reached: git made the one, the disk the other.
+#[test]
+fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> TestResult {
+    let dir = Scratch::new("yi-elsewhere")?;
+    let home = dir.home()?;
+    let lanes = r#"{"lanes": {"enabled": true}, "kernel": {"prewarm": false}}"#;
+    std::fs::write(home.join(".yi/config.json"), lanes)?;
+    let root = dir.join("repo");
+    crate::repo::init_repo(&root)?;
+    let tide = dir.join("tide").display().to_string();
+    let loose = dir.join("loose").display().to_string();
+    for tree in [["-b", "tide-work", &tide].as_slice(), &["--detach", &loose]] {
+        let added = yi_tools::keyless_command("git")
+            .args(["-C", &root.display().to_string()])
+            .args(["worktree", "add", "-q"])
+            .args(tree)
+            .status()?;
+        assert!(added.success(), "{tree:?}");
+    }
+    std::fs::create_dir_all(dir.join("nötes/deep"))?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let frames = dir.join("frames");
+    let script = format!(
+        "wait-frame 8000 no sessions for this root\n\
+         key alt-shift-n\n\
+         wait-frame 8000 tide-work, in tide\n\
+         type tide-w\n\
+         key enter\n\
+         wait-frame 15000 ask below, or start with\n\
+         type hello tide\n\
+         key enter\n\
+         wait-frame 15000 faux:\n\
+         wait-idle 15000\n\
+         snap in-tide\n\
+         key alt-shift-n\n\
+         wait-frame 8000 , in repo\n\
+         wait-frame 8000 detached at \n\
+         paste {}/n\n\
+         wait-frame 8000 nötes/\n\
+         key enter\n\
+         wait-frame 8000 deep/\n\
+         key enter\n\
+         wait-frame 15000 ask below, or start with\n\
+         snap in-notes\n\
+         quit\n",
+        dir.display()
+    );
+    let size = [
+        "--size",
+        "160x40",
+        "--frames",
+        &frames.display().to_string(),
+    ];
+    run_console(&dir, &socket, &root, &script, &size)?;
+    for (snap, place) in [
+        ("snap-in-tide.txt", "› dir …/tide  › branch ⎇ tide-work"),
+        ("snap-in-notes.txt", "› dir …/nötes ─"),
+    ] {
+        let drawn = std::fs::read_to_string(frames.join(snap))?;
+        assert!(drawn.contains(place), "{place}\n{drawn}");
+    }
+    Ok(())
+}

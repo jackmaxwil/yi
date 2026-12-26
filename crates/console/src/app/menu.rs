@@ -305,6 +305,7 @@ impl App {
                     self.new_session_into(outbound, pane, root);
                 }
             }
+            (Target::NewSession(_), Verb::Act(action)) => self.apply_action(outbound, action),
             (Target::Session(index), Verb::Open) => {
                 self.state.selected = index;
                 self.state.cursor_moved = true;

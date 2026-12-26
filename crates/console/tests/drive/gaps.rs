@@ -96,3 +96,52 @@ fn a_comments_mark_deleted_from_the_draft_leaves_the_review() -> TestResult {
     assert!(!last.contains("lib.rs:1 #"), "{last}");
     Ok(())
 }
+
+fn folders(frame: &Value) -> Vec<Value> {
+    let result = match frame.pointer("/params/path").and_then(Value::as_str) {
+        None => json!({"path": "/Users/me", "folders": ["code", "Bücher"], "more": 7}),
+        Some("/Users/me/Bücher/") => json!({"path": "/Users/me/Bücher", "folders": []}),
+        Some(other) => json!({"path": other, "folders": ["asked for the wrong folder"]}),
+    };
+    vec![ok(frame, result)]
+}
+
+/// Refuses in words the screen shows when the session was not asked for in the folder picked.
+fn new_in_folder(frame: &Value) -> Vec<Value> {
+    if frame["params"]["cwd"] != "/Users/me/Bücher" {
+        let said = format!("started in {}", frame["params"]["cwd"]);
+        return vec![json!({"jsonrpc": "2.0", "id": id_of(frame), "error": {"message": said}})];
+    }
+    vec![session_result(frame, "s-elsewhere", None, json!({}))]
+}
+
+/// ⌥⇧N walks the host's folders and starts a chat in the one picked, and a folder list the host
+/// cut says so.
+#[test]
+fn a_chat_starts_in_a_folder_picked_in_the_palette() -> TestResult {
+    run(
+        "elsewhere-folder",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("_yi/folders", folders),
+            Step::Expect("_yi/folders", folders),
+            Step::Expect("session/new", new_in_folder),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key alt-shift-n\n\
+         wait-frame 3000 /tmp/demo-root\n\
+         type choose\n\
+         key enter\n\
+         wait-frame 3000 Start a chat in me\n\
+         wait-frame 3000 [… 2 of 9 folders: the host lists 2 at most; type the path]\n\
+         type büch\n\
+         wait-frame 3000 !code/\n\
+         key enter\n\
+         wait-frame 3000 Start a chat in Bücher\n\
+         key enter\n\
+         wait-frame 5000 ask below, or start with\n\
+         wait-frame 3000 Bücher 1 ▾\n\
+         quit\n",
+    )
+}

@@ -108,6 +108,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
+                act("New session in…", Action::NewElsewhere),
             ];
             review.into_iter().chain(pane).collect()
         }
@@ -115,6 +116,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
             .iter()
             .enumerate()
             .map(|(at, root)| item(crate::render::short_path(root), Verb::NewIn(at), ""))
+            .chain([act("A worktree or folder…", Action::NewElsewhere)])
             .collect(),
         Target::Session(_) => vec![
             item("Open", Verb::Open, "enter"),

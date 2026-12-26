@@ -20,6 +20,8 @@ pub enum Action {
     PrevTab,
     SelectTab(u8),
     NewSession,
+    /// A new session in a worktree, a project or a folder picked in the palette.
+    NewElsewhere,
     Navigator,
     ToggleZone,
     ScrollUp,
@@ -102,6 +104,7 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('t') => Some(Action::NewTab),
         KeyCode::Char(']') => Some(Action::NextTab),
         KeyCode::Char('[') => Some(Action::PrevTab),
+        KeyCode::Char('n' | 'N') if shifted => Some(Action::NewElsewhere),
         KeyCode::Char('n') => Some(Action::NewSession),
         KeyCode::Char('/') => Some(Action::Navigator),
         KeyCode::Char('k') => Some(Action::ScrollUp),
@@ -240,9 +243,16 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 31] = [
+pub const CHORDS: [Chord; 32] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
+    chord(
+        "new session in a worktree or folder",
+        "⌥⇧N",
+        "⌥⇧N",
+        "",
+        Some(Action::NewElsewhere),
+    ),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
     chord("split right", "⌥v", "⌘\\", "v", Some(Action::SplitRight)),
     chord("split down", "⌥s", "⌘⇧\\", "s", Some(Action::SplitDown)),

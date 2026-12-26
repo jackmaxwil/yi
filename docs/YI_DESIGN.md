@@ -1508,6 +1508,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   a blank row between workspaces and no headers. Sessions started in one directory share an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
+- ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
+  (in place, claiming no lane), a known project, or any folder of the daemon's machine, listed by
+  `_yi/folders`. A console joined to another host lists no checkouts and says so.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while
@@ -1519,7 +1522,9 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   session with no git base shows its own edits). Each file names the todo that was running when
   it changed, reads that changed nothing are counted, the header carries the claims and the
   landing, and `l` runs `/land` under the session's title. ↑/↓ selects a file and `w` asks the
-  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. A resumed
+  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. ↵, or a press on
+  a line's number, comments on a line: the comment is drawn under it and waits in the chat's draft
+  as one mark, which the next prompt replaces with the place, the words and the line. A resumed
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.

@@ -63,10 +63,12 @@ pub(crate) fn render_navigator(
         .title_top(Line::from(DISMISS).right_aligned());
     let inner = usize::from(width.saturating_sub(4));
     let amber = Style::default().fg(theme.warning);
+    let over = query.chars().count().saturating_sub(inner);
+    let typed: String = query.chars().skip(over).collect();
     let mut lines = vec![
         Line::from(vec![
             Span::styled(" › ", amber),
-            Span::styled(query.clone(), Style::default().fg(theme.text)),
+            Span::styled(typed, Style::default().fg(theme.text)),
             Span::styled("▌", amber),
         ]),
         Line::default(),
@@ -104,6 +106,13 @@ pub(crate) fn render_navigator(
                     ],
                 )
             }
+            crate::app::PaletteEntry::Place(place) => (
+                place.section,
+                vec![
+                    Span::styled(marker, row_style),
+                    Span::styled(place.label.clone(), row_style),
+                ],
+            ),
             crate::app::PaletteEntry::Session(id) => {
                 let row_status = app
                     .state
@@ -158,7 +167,7 @@ pub(crate) fn render_navigator(
     }
     if entries.is_empty() {
         lines.push(Line::styled(
-            "   nothing matches — `e path` opens a file, `md path`, `diff path`, `nb`",
+            "   nothing matches — `in path` starts a chat there, `e path` opens a file, `md path`, `diff path`, `nb`",
             theme.dim_style(),
         ));
     }

@@ -9,6 +9,7 @@ use super::App;
 pub enum PaletteEntry {
     Action { index: usize },
     Session(SessionId),
+    Place(super::elsewhere::Place),
 }
 
 impl App {
@@ -21,6 +22,9 @@ impl App {
     }
 
     pub fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        if let Some(typed) = query.strip_prefix(super::elsewhere::IN) {
+            return self.places(typed);
+        }
         let needle = query.trim().to_lowercase();
         let mut entries: Vec<PaletteEntry> = CHORDS
             .iter()
@@ -91,15 +95,16 @@ impl App {
                     self.dirty = true;
                     return;
                 }
-                let entries = self.palette_entries(&query);
-                match entries.get(index.min(entries.len().saturating_sub(1))) {
+                let mut entries = self.palette_entries(&query);
+                let last = entries.len().saturating_sub(1);
+                match (!entries.is_empty()).then(|| entries.swap_remove(index.min(last))) {
+                    Some(PaletteEntry::Place(place)) => self.go(outbound, place.go),
                     Some(PaletteEntry::Action { index }) => {
-                        if let Some(action) = CHORDS.get(*index).and_then(|chord| chord.action) {
+                        if let Some(action) = CHORDS.get(index).and_then(|chord| chord.action) {
                             self.apply_action(outbound, action);
                         }
                     }
                     Some(PaletteEntry::Session(session)) => {
-                        let session = session.clone();
                         if let Some(pane_id) = self.state.focused_pane_id() {
                             self.resume_into(outbound, pane_id, &session);
                             self.state.focus_panes();

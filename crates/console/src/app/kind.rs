@@ -35,4 +35,6 @@ pub enum RequestKind {
     Recap(SessionId),
     Watch(PaneId),
     Handoff,
+    /// `_yi/folders` for the folder the palette's query names, as typed.
+    Folders(String),
 }
