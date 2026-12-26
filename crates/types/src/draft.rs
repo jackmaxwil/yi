@@ -268,22 +268,34 @@ fn line_changes(old: &[&str], new: &[&str]) -> (bool, Vec<std::ops::Range<usize>
         }
     }
     let mut kept = vec![false; new_end.saturating_sub(head)];
-    let mut keep = |b: usize| match kept.get_mut(b.saturating_sub(head)) {
-        Some(kept) => !std::mem::replace(kept, true),
-        None => false,
+    let mut found = vec![false; old_end.saturating_sub(head)];
+    // Incident: a line put in beside one like it was joined to the same old line, and not marked.
+    let mut keep = |a: usize, b: usize| {
+        let (at, to) = (a.saturating_sub(head), b.saturating_sub(head));
+        match (found.get_mut(at), kept.get_mut(to)) {
+            (Some(found @ false), Some(kept @ false)) => {
+                (*found, *kept) = (true, true);
+                true
+            }
+            _ => false,
+        }
     };
     let mut next = piles.last().copied();
     while let Some(pin) = next {
         next = under.get(pin).copied().flatten();
         let Some(&(b, a)) = pins.get(pin) else { break };
-        keep(b);
+        keep(a, b);
         // Invariant: a line already kept ends a walk, whose own walk went on past it; without that
         // every pin walks the whole text.
         (1..)
-            .take_while(|n| a >= head + n && b >= head + n && same(a - n, b - n) && keep(b - n))
+            .take_while(|n| {
+                a >= head + n && b >= head + n && same(a - n, b - n) && keep(a - n, b - n)
+            })
             .for_each(drop);
         (1..)
-            .take_while(|n| a + n < old_end && b + n < new_end && same(a + n, b + n) && keep(b + n))
+            .take_while(|n| {
+                a + n < old_end && b + n < new_end && same(a + n, b + n) && keep(a + n, b + n)
+            })
             .for_each(drop);
     }
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();

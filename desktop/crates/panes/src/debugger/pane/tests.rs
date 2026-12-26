@@ -11,7 +11,8 @@ use yd_core::ids::{CommandId, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::{
-    AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugState, DebugStatus, stand_in,
+    AcpDebugChanged, Breakpoint, DebugAsk, DebugFrame, DebugLaunch, DebugState, DebugStatus,
+    stand_in,
 };
 use yd_core::reduce::drafts::DraftId;
 use yd_core::row::{Tone, Value};
@@ -602,6 +603,163 @@ fn a_narrow_pane_holds_every_part_in_one_column_that_scrolls() -> Check {
     );
     tap(&mut rt, &format!("{PANE}.control.step-in"))?;
     assert_eq!(asked(&sent), [DebugAsk::Into]);
+    Ok(())
+}
+
+/// Gives the scene's stop `n` more frames, as a test's harness puts under the test.
+fn deepen(rt: &mut Window, n: u64) {
+    tell(rt, |state| {
+        state.frames.extend((0..n).map(|line| DebugFrame {
+            name: "test::run_test".to_owned(),
+            line,
+            ..DebugFrame::default()
+        }));
+    });
+}
+
+/// Dies with a page a finger can only drag by its headings: each list took a drag for its own and
+/// had nothing to scroll.
+#[test]
+fn a_finger_on_any_row_scrolls_the_page() -> Check {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    let (mut rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let body = format!("{PANE}.body");
+    let at = |rt: &Window| rt.scroll_offset_f64(&body).map(|(_, y)| y).ok_or("no body");
+    for (n, row) in [
+        "variables.row.var:left",
+        "stack.row.frame:3",
+        "watch.row.watch:1",
+        "breakpoints.row.bp:src/routes/upload.rs:31",
+        "threads.row.thread:1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("{PANE}.{row}");
+        rt.update(|_, tx| tx.scroll_into_view(key.clone()));
+        settle(&mut rt, 90, 1.0 / 60.0);
+        let [x, y, w, h] = find(&rt, &key)?.rect;
+        let (x, y, from) = (x + w / 2.0, y + h / 2.0, at(&rt)?);
+        let start = 10.0 * f64::from(u8::try_from(n)?);
+        rt.touch(1, Started, x, y, start);
+        for step in 1..=10_u8 {
+            let time = start + 0.016 * f64::from(step);
+            rt.touch(1, Moved, x, y - 8.0 * f32::from(step), time);
+            rt.frame(1.0 / 60.0);
+        }
+        let moved = at(&rt)? - from;
+        rt.touch(1, Ended, x, y - 80.0, start + 1.0);
+        settle(&mut rt, 90, 1.0 / 60.0);
+        assert!(
+            moved > 40.0,
+            "{row}: the page moved {moved} for a drag of 80"
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the watches, the breakpoints and the console pages below the frames of a harness, or
+/// with the frame another app picked left out.
+#[test]
+fn a_page_shows_five_frames_and_a_press_the_rest() -> Check {
+    let (mut rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    let row = |n: u8| format!("{PANE}.stack.row.frame:{n}");
+    let fold = format!("{PANE}.stack.fold");
+    deepen(&mut rt, 1);
+    assert!(find(&rt, &fold).is_err(), "five frames are all of them");
+    deepen(&mut rt, 2);
+    assert_eq!(words(&rt, &fold)?, "5 of 6 frames · show more");
+    deepen(&mut rt, 20);
+    settle(&mut rt, 60, 1.0 / 60.0);
+    assert!(find(&rt, &row(4)).is_ok() && find(&rt, &row(5)).is_err());
+    assert_eq!(words(&rt, &fold)?, "5 of 24 frames · show more");
+    let watch = down(&rt, "watch.section")?;
+    rt.update(|_, tx| tx.scroll_into_view(fold.clone()));
+    settle(&mut rt, 90, 1.0 / 60.0);
+    tap(&mut rt, &fold)?;
+    settle(&mut rt, 90, 1.0 / 60.0);
+    assert!(find(&rt, &row(5)).is_ok(), "the press opened nothing");
+    assert!(down(&rt, "watch.section")? > watch);
+    assert_eq!(words(&rt, &fold)?, "Show fewer frames");
+
+    let (mut rt, _) = sized("debugger/mockup-phone", (402.0, 874.0))?;
+    tell(&mut rt, |state| {
+        let frame = |line| DebugFrame {
+            line,
+            ..DebugFrame::default()
+        };
+        state.frames.extend((0..96).map(frame));
+        (state.frame, state.frames_total) = (6, Some(250));
+    });
+    settle(&mut rt, 60, 1.0 / 60.0);
+    assert!(find(&rt, &row(6)).is_ok() && find(&rt, &row(7)).is_err());
+    assert_eq!(words(&rt, &fold)?, "7 of 250 frames · show more");
+    assert!(find(&rt, &format!("{PANE}.stack.cut.0")).is_err());
+    Ok(())
+}
+
+/// Dies with the number of a frame past the tenth cut to "#…".
+#[test]
+fn a_frames_number_has_room_for_three_digits() -> Check {
+    let (rt, _) = sized("debugger/mockup", (1_400.0, 1_400.0))?;
+    let row = find(&rt, &format!("{PANE}.stack.row.frame:3"))?.rect;
+    let within = |at: &[f32; 4]| at[1] >= row[1] && at[1] < row[1] + row[3];
+    let shown = rt.elements().into_iter();
+    let mut number = shown.filter(|e| e.text.as_deref() == Some("#3") && within(&e.rect));
+    let number = number.next_back().ok_or("no number")?;
+    let font = number.text_style.ok_or("no style")?;
+    let font = rune::TextStyle::new(font.size, font.weight);
+    let view = |font: &rune::TextStyle, _: &mut rune::Cx<rune::TextStyle>| {
+        rune::row().child(rune::text("#888").font(*font).key("three"))
+    };
+    let mut three = Runtime::new(font, view, (400.0, 40.0), Env::new(true, 1.0));
+    three.frame(1.0 / 60.0);
+    let mut drawn = three.elements().into_iter();
+    let three = drawn.find(|e| e.key.as_deref() == Some("three"));
+    let (room, wants) = (number.rect[2], three.ok_or("no words")?.rect[2]);
+    assert!(room >= wants, "{room} for the {wants} of #888");
+    Ok(())
+}
+
+/// Dies with a bar that ends in "pid 72229 · ", what the program is doing cut away.
+#[test]
+fn a_narrow_header_says_how_the_program_stands() -> Check {
+    let (mut rt, _) = sized("debugger/mockup-phone", (335.0, 700.0))?;
+    tell(&mut rt, |state| {
+        state.program = "shop-9e1c5dbb9c5a11aa".to_owned();
+    });
+    let header = format!("{PANE}.pane-header");
+    let said = words(&rt, &header)?;
+    assert!(!said.contains("pid"), "a number with no room: {said}");
+    let shown = rt.elements().into_iter();
+    let mut stands = shown.filter(|e| e.text.as_deref() == Some("paused at a breakpoint"));
+    let stands = stands.next_back().ok_or("no words")?.rect;
+    let [x, _, w, _] = find(&rt, &header)?.rect;
+    assert!(
+        stands[2] > 90.0 && stands[0] + stands[2] <= x + w,
+        "{stands:?}"
+    );
+    Ok(())
+}
+
+/// Dies with the words of a box a finger fills at the top of it, half a line over its prompt.
+#[test]
+fn typed_words_stand_in_the_middle_of_their_box() -> Check {
+    for (scene, field) in [
+        ("debugger/mockup-phone", "eval"),
+        ("debugger/mockup-phone", "watch"),
+        ("debugger/not-started-phone", "start"),
+    ] {
+        let (rt, _) = sized(scene, (402.0, 874.0))?;
+        let [_, _, _, h] = find(&rt, &format!("{PANE}.{field}.input"))?.rect;
+        let inset = find(&rt, &format!("{PANE}.{field}.input"))?.inset;
+        assert!(h >= 33.0, "{field}: {h} is small for a finger");
+        let line = h - inset[1] - inset[3];
+        assert!(
+            (inset[1] - inset[3]).abs() < 0.5 && line < 20.0,
+            "{field}: {inset:?} in {h}"
+        );
+    }
     Ok(())
 }
 

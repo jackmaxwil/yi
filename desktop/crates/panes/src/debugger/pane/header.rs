@@ -14,8 +14,10 @@ use yd_ui::theme::look::{LABEL, colour, tone};
 use yd_ui::theme::scale::{HIT, ON_OK, PRESS, RADIUS_CHIP, RADIUS_HINT, SEGMENT_ON};
 use yd_ui::win::Win;
 
-use super::session::{Control, asks, headline};
+use super::session::{Control, asks, stands};
 
+/// The most a narrow bar gives to where the program stands, over the program's name.
+const STANDS: f32 = 200.0;
 const GLYPH: TextStyle = TextStyle::new(9.5, 400.0);
 
 /// Glyph, words for the tooltip, the command, and the key part.
@@ -95,7 +97,6 @@ fn control(
 /// The header, one bar when `wide`; else the controls on a line of their own under it.
 pub fn view(pane: &PaneCx<'_>, key: &str, state: &DebugState, wide: bool) -> Vec<El> {
     let tokens = pane.tokens();
-    let (lead, stands) = headline(state);
     let ink = match state.status {
         DebugStatus::Paused => tone(tokens, Tone::Need),
         DebugStatus::Failed | DebugStatus::Missing => tone(tokens, Tone::Bad),
@@ -105,14 +106,18 @@ pub fn view(pane: &PaneCx<'_>, key: &str, state: &DebugState, wide: bool) -> Vec
     left.push(
         text(state.program.clone())
             .font(LEAD)
-            .color(colour(tokens.fg)),
+            .color(colour(tokens.fg))
+            .truncate(),
     );
-    let facts = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(text(lead).font(LABEL).color(colour(tokens.dim)))
-        .child(text(stands).font(LABEL).color(colour(ink)).truncate());
-    left.push(facts);
+    let said = |words: String, ink| text(words).font(LABEL).color(colour(ink));
+    // The number needs the room of a wide bar; what parts the two goes with the words after it.
+    left.push(match state.pid.filter(|_| wide) {
+        Some(pid) => row()
+            .min_w(0.0)
+            .child(said(format!("pid {pid}"), tokens.dim))
+            .child(said(format!(" · {}", stands(state)), ink).truncate()),
+        None => said(stands(state), ink).max_w(STANDS).truncate(),
+    });
     let controls = CONTROLS.map(|at| control(pane, key, state, at));
     if wide {
         let bar = header(tokens, left, controls.into());

@@ -161,7 +161,7 @@ class Act:
         if to["arguments"]["threadId"] == 3:
             return self.answer(to, "no such thread")
         line = self.lines[0] if self.lines else 9
-        at = [("take", line), ("main", 3)]
+        at = [("take", line), ("main::h0123456789abcdef", 3)]
         source = {"path": self.path}
         frames = [{"id": n, "name": name, "line": line, "source": source} for n, (name, line) in enumerate(at, 1)]
         self.answer(to, stackFrames=frames, totalFrames=2)
@@ -232,7 +232,8 @@ class Act:
         if "deaf" not in self.words:
             if self.program:
                 self.program.kill()
-                self.program.wait()
+                self.event("exited", exitCode=-self.program.wait())
+                self.event("terminated")
             self.answer(to)
             sys.exit()
 

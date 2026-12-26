@@ -9,7 +9,7 @@ use yi_tui::colors::Theme;
 use yi_tui::wrap::{fit, wrap_line};
 use yi_types::debug::{
     Breakpoint, DebugAsk, DebugField, DebugHeld, DebugRole, DebugState, DebugStatus, DebugView,
-    more,
+    FEW_FRAMES, more,
 };
 
 use crate::model::{PaneContent, SessionId};
@@ -30,6 +30,8 @@ fn label(field: &DebugField) -> &'static str {
 pub enum At {
     Thread(String),
     Frame(usize),
+    /// The rest of the frames that are here, to open or to put away.
+    RestOfFrames,
     MoreFrames,
     /// `open` is absent for a plain value, which has nothing under it.
     Variable {
@@ -39,6 +41,30 @@ pub enum At {
     MoreVariables(String),
     Watch(u64, String),
     Break(Breakpoint),
+}
+
+impl At {
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Variable { id, .. }, Self::Variable { id: other, .. }) => id == other,
+            (Self::Watch(n, _), Self::Watch(other, _)) => n == other,
+            (Self::Break(at), Self::Break(other)) => {
+                (&at.path, at.line) == (&other.path, other.line)
+            }
+            _ => self == other,
+        }
+    }
+
+    /// Which of the lists the row is in.
+    fn list(&self) -> u8 {
+        match self {
+            Self::Frame(_) | Self::RestOfFrames | Self::MoreFrames => 0,
+            Self::Variable { .. } | Self::MoreVariables(_) => 1,
+            Self::Watch(..) => 2,
+            Self::Break(_) => 3,
+            Self::Thread(_) => 4,
+        }
+    }
 }
 
 /// A control's key, or a row by its place among those that can be picked.
@@ -52,10 +78,18 @@ pub struct Debugger {
     pub session: SessionId,
     pub typing: Option<(DebugField, String)>,
     /// The picked row, counted over the lists and then the output lines.
-    pub at: usize,
+    at: usize,
+    /// What was picked, while no row shows it and so none is picked.
+    lost: Option<At>,
+    /// No program has paused yet, so there is no frame to lose and the first row is picked.
+    fresh: bool,
     /// The line the editor panel was last moved to; none while the program runs.
     pub shown: Option<(String, u64)>,
+    /// Every frame is listed, not only the first few.
+    deep: bool,
     picks: Vec<At>,
+    /// Lines of output under them.
+    wrote: usize,
     top: usize,
     out_top: usize,
     drawn: Vec<(Rect, Press)>,
@@ -151,7 +185,7 @@ impl Rows<'_> {
 }
 
 /// The lists as rows, one per thing the program has.
-fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
+fn lists<'a>(view: &DebugView, deep: bool, theme: &'a Theme) -> Vec<Row> {
     let state = &view.state;
     let text = Style::default().fg(theme.text);
     let (dim, muted) = (theme.dim_style(), theme.muted_style());
@@ -162,7 +196,9 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
     };
     if !state.frames.is_empty() {
         out.heading("call stack");
-        for (n, frame) in state.frames.iter().enumerate() {
+        let (few, held) = (state.few_frames(), state.frames.len());
+        let listed = if deep { held } else { few };
+        for (n, frame) in state.frames.iter().enumerate().take(listed) {
             let line = frame.place().map(|(_, line)| format!(":{line}"));
             let place = match &frame.path {
                 Some(path) => format!("  {}{}", short_path(path), line.unwrap_or_default()),
@@ -178,9 +214,19 @@ fn lists<'a>(view: &DebugView, theme: &'a Theme) -> Vec<Row> {
             spans.extend(why);
             out.row(At::Frame(n), spans);
         }
-        let next = "enter brings the next";
-        let cut = more(state.frames.len(), state.frames_total, "frames", next);
-        out.cut(At::MoreFrames, cut, 2);
+        if listed == held {
+            let next = "enter brings the next";
+            let cut = more(held, state.frames_total, "frames", next);
+            out.cut(At::MoreFrames, cut, 2);
+        }
+        let all = (state.frames_total).map_or_else(|| held.to_string(), |all| all.to_string());
+        let rest = match deep {
+            true => format!("enter shows the first {few} only"),
+            false => {
+                format!("[… {few} of {all} frames; enter shows more ({FEW_FRAMES} at first)]")
+            }
+        };
+        out.cut(At::RestOfFrames, (few < held).then_some(rest), 2);
     }
     if !state.variables.is_empty() {
         out.heading("variables");
@@ -383,8 +429,12 @@ impl Debugger {
             session,
             typing: None,
             at: 0,
+            lost: Some(At::Frame(0)),
+            fresh: true,
             shown: None,
+            deep: false,
             picks: Vec::new(),
+            wrote: 0,
             top: 0,
             out_top: 0,
             drawn: Vec::new(),
@@ -396,7 +446,62 @@ impl Debugger {
     }
 
     pub(crate) fn step(&mut self, delta: isize) {
-        self.at = self.at.saturating_add_signed(delta);
+        let at = match self.at {
+            usize::MAX if delta < 0 => self.picks.len().saturating_sub(1),
+            usize::MAX => 0,
+            at => at.saturating_add_signed(delta),
+        };
+        self.go(at);
+    }
+
+    /// Picks the row at `at`, or the last one, and says whether it was picked already.
+    pub(crate) fn go(&mut self, at: usize) -> bool {
+        self.lost = None;
+        let last = self.picks.len().saturating_add(self.wrote);
+        let at = at.min(last.saturating_sub(1));
+        std::mem::replace(&mut self.at, at) == at
+    }
+
+    /// Opens the rest of the frames from the row that says so, or puts them away. The frames are
+    /// the first rows, so the first one opened comes where that row was.
+    pub(crate) fn unfold(&mut self) {
+        self.deep = !self.deep;
+        if let Some(row) = self.picks.get_mut(self.at).filter(|_| self.deep) {
+            *row = At::Frame(self.at);
+        }
+    }
+
+    /// Takes the rows of a new draw. The pick stays on what it points at; when that is gone it goes
+    /// to the row now in its place in the same list, else to the frame shown, else to none.
+    fn take(&mut self, picks: Vec<At>, wrote: usize, shown: usize) {
+        let old = std::mem::replace(&mut self.picks, picks);
+        self.wrote = wrote;
+        self.fresh &= !self.picks.contains(&At::Frame(0));
+        let was = self.lost.take().or_else(|| old.get(self.at).cloned());
+        if let (None, Some(last)) = (&was, wrote.checked_sub(1)) {
+            let line = self.at.saturating_sub(old.len()).min(last);
+            self.at = self.picks.len().saturating_add(line);
+            return;
+        }
+        let was = was.unwrap_or(At::Frame(shown));
+        let find = |at: &At| self.picks.iter().position(|row| row.is(at));
+        // A frame's place in its list is all that names it, so one that is gone has no neighbour.
+        let beside = || {
+            let list = was.list();
+            let own = !matches!(was, At::Frame(_) | At::RestOfFrames);
+            let before = old.get(..self.at).filter(|_| own)?;
+            let n = before.iter().filter(|row| row.list() == list).count();
+            let mut now = (0..).zip(&self.picks).filter(|(_, row)| row.list() == list);
+            now.nth(n).map(|(at, _)| at)
+        };
+        let found = find(&was).or_else(beside);
+        match found.or_else(|| find(&At::Frame(shown))) {
+            Some(at) => self.at = at,
+            None => {
+                self.at = if self.fresh { 0 } else { usize::MAX };
+                self.lost = Some(was);
+            }
+        }
     }
 
     fn controls(
@@ -462,6 +567,8 @@ impl Debugger {
         let keys = match self.picked() {
             Some(At::Thread(_)) => "enter shows this thread",
             Some(At::Frame(_)) => "enter opens the line · w watch",
+            Some(At::RestOfFrames) if self.deep => "enter puts the rest away",
+            Some(At::RestOfFrames) => "enter shows more frames",
             Some(At::MoreFrames | At::MoreVariables(_)) => "enter brings the next",
             Some(At::Variable { open, .. }) => match open {
                 Some(true) => "enter closes it · w watch it",
@@ -490,11 +597,10 @@ impl Debugger {
         out.push(Line::default());
         let blank = DebugHeld::default();
         let view = &held.unwrap_or(&blank).view;
-        let rows = lists(view, theme);
-        self.picks = rows.iter().filter_map(|row| row.at.clone()).collect();
+        let rows = lists(view, self.deep, theme);
+        let picks = rows.iter().filter_map(|row| row.at.clone()).collect();
         let wrote = output(view, width, theme);
-        let last = self.picks.len().saturating_add(wrote.len());
-        self.at = self.at.min(last.saturating_sub(1));
+        self.take(picks, wrote.len(), view.state.frame);
         let foot = self.foot(width, theme);
         let room = height.saturating_sub(out.len()).saturating_sub(foot.len());
 
@@ -519,6 +625,7 @@ impl Debugger {
             out.push(Line::styled("output", theme.dim_style()));
             let left = left.saturating_sub(1);
             let line = self.at.checked_sub(self.picks.len());
+            let line = line.filter(|_| self.lost.is_none());
             self.out_top = match line {
                 Some(line) => keep(self.out_top, line, wrote.len(), left),
                 None => wrote.len().saturating_sub(left),

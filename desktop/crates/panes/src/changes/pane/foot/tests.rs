@@ -5,11 +5,12 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{Cx, El, Env, Ime, Key, Runtime, col};
+use yd_core::feed::SourceCmd;
 use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::model::Model;
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
-use yd_core::reduce::commits::{CommitAct, stand_in};
+use yd_core::reduce::commits::{CommitAct, Tick, stand_in};
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::view::{alone, narrow};
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
@@ -91,6 +92,20 @@ impl Desk {
 
     fn tap(&mut self, key: &str) -> Check {
         tap(&mut self.rt, &format!("changes-0.{key}"), |_| ())?;
+        self.pass();
+        Ok(())
+    }
+
+    /// Presses what says just `words`.
+    fn click(&mut self, words: &str) -> Check {
+        let all = self.rt.elements();
+        let mut live = all.iter().filter(|e| !e.exiting);
+        let hit = live.find(|e| e.text.as_deref() == Some(words));
+        let [x, y, w, h] = hit.ok_or(format!("no {words}"))?.rect;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
         self.pass();
         Ok(())
     }
@@ -407,13 +422,7 @@ fn a_picked_view_stays() -> Check {
         Ok(state.scope.clone())
     };
     assert_eq!(scope(&desk)?, Some((id.clone(), super::Scope::Uncommitted)));
-    let all = desk.rt.elements();
-    let turn = all.iter().find(|e| e.text.as_deref() == Some("This turn"));
-    let [x, y, w, h] = turn.ok_or("no This turn")?.rect;
-    desk.rt.pointer_move(x + w / 2.0, y + h / 2.0);
-    desk.rt.pointer_down(x + w / 2.0, y + h / 2.0);
-    desk.rt.pointer_up(x + w / 2.0, y + h / 2.0);
-    desk.pass();
+    desk.click("This turn")?;
     assert!(
         desk.words()
             .contains("Yi has changed no files in this turn.")
@@ -423,6 +432,61 @@ fn a_picked_view_stays() -> Check {
     let (_, asked) = desk.asked("_yi/changes")?;
     desk.answer(asked, r#"{"id": "2", "files": [{"path": "new.rs", "state": "new", "id": "n", "added": 1, "removed": 0, "patch": ""}]}"#)?;
     assert_eq!(scope(&desk)?, Some((id, super::Scope::Turn)));
+    Ok(())
+}
+
+/// Dies with the branch's files and commits as they were read before main moved, on a phone, whose
+/// feed reads only as it is asked to.
+#[test]
+fn the_branch_is_read_afresh_as_it_is_picked() -> Check {
+    let mut desk = Desk::phone()?;
+    let reads = |desk: &Desk| {
+        let refresh = Effect::Source(super::super::FEED, SourceCmd::Refresh);
+        desk.asks
+            .take()
+            .iter()
+            .filter(|one| **one == refresh)
+            .count()
+    };
+    desk.pass();
+    assert_eq!(reads(&desk), 0, "nobody picked it");
+    for (scope, read) in [("This turn", 0), ("Branch", 1), ("Uncommitted", 0)] {
+        desk.click(scope)?;
+        assert_eq!(reads(&desk), read, "{scope}");
+    }
+    Ok(())
+}
+
+/// Dies with a sum of nothing drawn as a dot with no words after it.
+#[test]
+fn nothing_ticked_is_said_with_no_sum() -> Check {
+    for phone in [false, true] {
+        let mut desk = if phone { Desk::phone()? } else { Desk::mac()? };
+        let id = desk.thread()?;
+        let ticked = |desk: &Desk| -> Result<_, Box<dyn Error>> {
+            let hub = desk.rt.state.hub.try_borrow()?;
+            let commit = hub.model.wire.commits.get(&id).ok_or("no work")?;
+            let on = commit
+                .files()
+                .iter()
+                .filter(|file| commit.picks.file(file) != Tick::Off);
+            Ok(on.map(|file| file.path.clone()).collect::<Vec<_>>())
+        };
+        for path in ticked(&desk)? {
+            let whole = CommitAct::Tick(path, None);
+            desk.model(|model| drop(step(model, Msg::Commit(id.clone(), whole))))?;
+        }
+        // One ticked in part is ticked whole first.
+        for path in ticked(&desk)? {
+            let whole = CommitAct::Tick(path, None);
+            desk.model(|model| drop(step(model, Msg::Commit(id.clone(), whole))))?;
+        }
+        let words = desk.words();
+        assert!(
+            words.lines().any(|line| line == "0 files"),
+            "{phone}: {words}"
+        );
+    }
     Ok(())
 }
 

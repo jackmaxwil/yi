@@ -12,6 +12,7 @@ use yd_core::msg::Msg;
 use yd_core::reduce::drafts::clashes::{BringAsk, BringFile, BringResult, STOP, clashing};
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
 use yd_core::tokens::Tokens;
+use yd_ui::grid_view::view::open_file;
 use yd_ui::kit::button::{Button, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::shown;
@@ -38,11 +39,11 @@ fn tell(win: &mut Win, thread: &ThreadId, ask: BringAsk) {
 }
 
 /// Opens a clashing file with its clashes up.
-fn settle(win: &mut Win, id: &DraftId) {
+fn settle(win: &mut Win, tx: &mut Tx, id: &DraftId) {
     let settle = DraftAct::Settle(SettleAct::Open);
     dispatch(win, Msg::Draft(DraftMsg::Act(id.clone(), settle)));
     if let Ok(file) = Address::new(Kind::File, &id.path) {
-        crate::code_view::pane::show(win, &file);
+        open_file(win, tx, file);
     }
 }
 
@@ -228,7 +229,7 @@ fn file_row(tokens: &Tokens, key: &str, file: &BringFile, id: DraftId) -> El {
         .child(name.truncate().min_w(0.0).shrink())
         .child(text(left).font(META).color(colour(ink)))
         .on_press(move |win: &mut Win, tx: &mut Tx| {
-            settle(win, &id);
+            settle(win, tx, &id);
             tx.wake_after(std::time::Duration::ZERO);
         })
 }

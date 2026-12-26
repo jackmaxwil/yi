@@ -282,6 +282,26 @@ mod tests {
         assert!(!pane.step(true));
     }
 
+    /// Dies with undo stuck once another app put back some of the lines of a deletion that had an
+    /// empty one among them.
+    #[test]
+    fn undo_goes_on_past_a_deletion_with_an_empty_line_in_it() {
+        let mut pane = Pane::new("één\ntwé\nüdrei\n\n日本\n");
+        for (from, to) in [((1, 0), (3, 0)), ((0, 0), (2, 2)), ((0, 0), (1, 0))] {
+            pane.at(from.0, from.1);
+            pane.0.start_selection();
+            pane.at(to.0, to.1);
+            pane.key(KeyCode::Backspace);
+        }
+        assert_eq!(pane.text(), "");
+        let theirs = "NEW\néén\n日本\n";
+        pane.theirs(theirs);
+        let undone = pane.all_undone();
+        assert!(undone.contains("twé\nüdrei\n"), "{undone:?}");
+        while pane.step(false) {}
+        assert_eq!(pane.text(), theirs);
+    }
+
     /// Dies with a letter of another app's moved, taken or left behind by this app's undo, or one
     /// typed here past it. Capitals are typed here; the rest is the other app's.
     #[test]
