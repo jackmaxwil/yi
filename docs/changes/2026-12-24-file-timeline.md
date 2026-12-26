@@ -7,7 +7,8 @@ raise: crate runtime +1999
 raise: crate tools +295
 raise: crate types +608
 raise: comments +224
-raise: tests +2997
+raise: tests +2975
+cut: none crates/acp/tests/acp_unit.rs
 cut: none crates/runtime/src/fetch/mod.rs
 cut: none crates/acp/src/daemon/blank.rs
 cut: none crates/acp/src/review.rs
