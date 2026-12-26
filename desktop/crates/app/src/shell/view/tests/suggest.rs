@@ -44,15 +44,15 @@ fn return_sends_the_offered_prompt_and_space_takes_it_to_edit() -> Check {
     strike(&mut runtime, Key::Enter, Mods::default());
     offer(&mut runtime, "Commit the change");
     strike(&mut runtime, Key::Enter, Mods::default());
-    // The scene's thread is mid-turn, so both wait as queued prompts, as typed words do.
+    // The scene's thread is mid-turn, so both join its turn, as typed words do.
     let shown: Vec<String> = runtime
         .elements()
         .iter()
         .filter_map(|e| e.text.clone())
         .collect();
     for words in [
-        "queued · Run the upload tests now",
-        "queued · Commit the change",
+        "joins this turn · Run the upload tests now",
+        "joins this turn · Commit the change",
     ] {
         assert!(
             shown.iter().any(|said| said == words),
