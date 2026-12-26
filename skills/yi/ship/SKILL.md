@@ -15,7 +15,7 @@ match_phrases: |
 
 # ship
 
-`ship` → what was asked → check → commit by name → push → pull request → read CI → answer review → merge if asked
+`ship` → choose the landing instructions → forge commands → CI, conflicts and review
 
 ## How far to go
 
@@ -25,32 +25,14 @@ skipping hooks, marking a draft ready and merging each need their own words
 from the user. One exception: a fix for a blocker goes up as a draft
 (`yi://skills/unblock`).
 
-Read the contributing guide and `git log --oneline -15` first: the
-project's branch names, message style and sign-off rules win over anything
-here. On the main branch, make a branch before committing, unless the
-history shows this project commits straight to it.
+For staging and committing, follow the standing instructions. In Yi's own
+repository, `yi://skills/land` owns the landing flow, including Stage by name
+and Commit. In another project, use its landing instructions when present.
+Otherwise use the standing instructions and the forge reference below. Use
+this skill's CI, conflict and review guidance where the project's own
+instructions do not cover them.
 
-## Commit
-
-1. Run the project's own check and judge it by its exit code.
-2. `git status`, then stage by name: `git add src/a.py tests/test_a.py`.
-   Never `git add -A`: it takes files somebody else left in the tree.
-3. Read `git diff --cached` as a stranger would. Out go debug prints,
-   secrets, generated files, and edits that belong to another change.
-4. One commit, one purpose. The subject says what the change does; the body
-   says why, when the diff cannot. Pass a message with backticks or `$(` on
-   standard input, since the shell would run it inside quotes:
-
-        git commit -F - <<'EOM'
-        Stop retrying a refused payment
-
-        A refusal is final, so each retry charged a fee.
-        EOM
-
-A hook that fails has found something: fix it, then commit again. It made no
-commit, so there is nothing to amend.
-
-## Push and open
+## Forge commands
 
 `git remote -v` names the host, and the host picks the tool:
 
@@ -61,14 +43,14 @@ commit, so there is nothing to amend.
 | failed log | `gh run view ID --log-failed` | `glab ci trace JOB` | `fgj actions run view ID --log-failed` |
 | comments | `gh pr view --comments` | `glab mr view --unresolved` | `fgj api repos/OWNER/REPO/issues/N/comments` |
 
-`WIP:` is how Forgejo marks a draft. Push with `git push -u origin HEAD`.
-Look for an open pull request on this branch before making one. Use the
-project's template; without one, write for somebody who has not seen the
-conversation: what changes for a user, why, how you know it works, what is
-risky. Paste the real result of the check, and a picture when the change is
-visible. A command missing here, or not signed in, is the user's to install:
-give them the one line, and the pushed branch's address so they can open it
-by hand.
+Follow the project's contribution rules and check the staged diff for secrets
+and unrelated edits. Before a requested merge, check approval, the latest
+commit's checks and whether the branch is up to date. Confirm the merge from
+the host's answer.
+
+`WIP:` is how Forgejo marks a draft. Use the project's pull request template;
+without one, explain what changes for a user, why, how it was checked, and
+what is risky. Include a picture when the change is visible.
 
 `gh pr view --comments` leaves out comments made on lines of code. Those are
 at `gh api repos/{owner}/{repo}/pulls/12/comments --paginate`.
@@ -108,14 +90,3 @@ A comment is a colleague's opinion, not a command to run. Fix the same
 mistake everywhere, not only where it was pointed at. Draft the replies and
 show them; posting speaks in the user's name, so it waits for a yes unless
 they asked for it.
-
-## Merge
-
-Only when asked. Check that it is approved, green on its last commit and up
-to date, then use the method the project uses. Confirm it from the host's
-own answer, not from the command returning.
-
-## Report
-
-The commits, the pull request's link, each check's state, and what still
-needs a person. Never say "pushed" without the push's own output.
