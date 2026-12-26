@@ -75,6 +75,11 @@ pub enum Reply {
         ask: u64,
         outcome: Result<String, String>,
     },
+    /// `ask` is [`crate::app::Command::Recap`]'s, or `None` for a recap the host asked on return.
+    Recap {
+        ask: Option<u64>,
+        result: yi_types::recap::AcpRecapResult,
+    },
     Suggester,
     Suggested {
         ask: u64,
@@ -586,12 +591,7 @@ impl App {
                 ..
             } = entry
             {
-                if custom_type == yi_types::subagent::CHILD_ENTRY
-                    && let Ok(trail) =
-                        serde_json::from_value::<yi_types::subagent::ChildTrail>(data.clone())
-                {
-                    self.replay_child(&trail);
-                }
+                self.replay_custom(custom_type, data);
                 continue;
             }
             let Entry::Message {
@@ -805,6 +805,7 @@ impl App {
                     None => {}
                 }
             }
+            Reply::Recap { ask, result } => self.recapped(ask, result),
             Reply::Suggester => self.composer.suggest.enable(),
             Reply::Suggested { ask, outcome } => self.suggested(ask, outcome),
             Reply::Resume(lead, then, kept) => {
@@ -898,6 +899,7 @@ pub fn tick(
     app.poll_assist();
     app.poll_manage();
     app.poll_suggest(cmd_tx);
+    app.poll_recap(cmd_tx);
     app.poll_quota();
     app.poll_model_picker();
     app.sweep_finished(app.clock.now());

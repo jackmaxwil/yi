@@ -465,6 +465,11 @@ pub const DEF: PaneDef = PaneDef {
             setup: scenes::suggested,
         },
         Scene {
+            name: "chat/recap",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::recapped,
+        },
+        Scene {
             name: "chat/rewrite",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::rewrite,

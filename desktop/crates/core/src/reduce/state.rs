@@ -169,8 +169,11 @@ pub enum Asked {
     Options(ThreadId),
     Pin(ThreadId),
     Seen(ThreadId),
-    /// The recap of what happened since the thread's last user message: `_yi/recap`.
-    Recap(ThreadId),
+    /// Where the work stands: `_yi/recap`; `auto` when nobody typed `/recap`.
+    Recap {
+        thread: ThreadId,
+        auto: bool,
+    },
     Fork(ThreadId),
     Rewind(ThreadId),
     /// Back to before a message, then this prompt there: a sent message written again.
@@ -298,7 +301,10 @@ impl Asked {
             (request::SET_OPTION, Some(thread)) => Self::Options(thread),
             (request::PIN, Some(thread)) => Self::Pin(thread),
             (request::SEEN, Some(thread)) => Self::Seen(thread),
-            (request::RECAP, Some(thread)) => Self::Recap(thread),
+            (request::RECAP, Some(thread)) => Self::Recap {
+                thread,
+                auto: params.get("auto") == Some(&Value::Bool(true)),
+            },
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
@@ -374,7 +380,7 @@ impl Wire {
             | Asked::Prompt { .. }
             | Asked::Options(_)
             | Asked::Pin(_)
-            | Asked::Recap(_)
+            | Asked::Recap { .. }
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Again { .. }

@@ -9,7 +9,7 @@ use crate::chat::pane::acts::{self, Foot};
 use crate::chat::pane::child::spawned;
 use crate::chat::pane::{View, chat_mut, toggle};
 use crate::chat::tools::Why;
-use crate::chat::{notices, pace, plan, tools, waits, work};
+use crate::chat::{notices, pace, plan, recap, tools, waits, work};
 use rune::{Cursor, Cycle, El, GrowthSpec, Tx, col, el, memo, row, text};
 use rune_kit::Markdown;
 use yd_core::address::uri::{Address, hidden};
@@ -412,6 +412,7 @@ impl Frame<'_> {
             .as_ref()
             .map(|(at, mime, body)| (*at, *mime, body));
         live.hash(&mut hasher);
+        self.thread.recap.hash(&mut hasher);
         for note in &self.thread.notes {
             (note.at.0, &note.text, note.asked).hash(&mut hasher);
         }
@@ -690,6 +691,8 @@ impl Frame<'_> {
                 ));
             }
         }
+        let recap = self.thread.recapped(since);
+        out.extend(recap.map(|recap| recap::view(self.tokens, self.key, recap, BODY)));
     }
 
     pub(super) fn notice(&self, words: &str) -> El {

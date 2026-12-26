@@ -112,6 +112,10 @@ impl yi_tools::Tool for AskUserTool {
         yi_tools::ToolKind::Read
     }
 
+    fn rests_on_earlier(&self) -> bool {
+        true
+    }
+
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {
         question_text(input)
             .map(|_| ())
