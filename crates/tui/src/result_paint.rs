@@ -6,26 +6,29 @@ use crate::highlight::{self, Lang};
 
 type CachedCommand = (String, String, u64, Style, Vec<Span<'static>>);
 
-/// What a painted card was made from: the palette, how many rows it holds, and whether it runs.
-type PaintedKey = (u64, usize, bool);
+/// What a painted card was made from: the palette, its row count, whether it runs, and is open.
+type PaintedKey = (u64, usize, bool, bool);
 
 #[derive(Default)]
 pub(crate) struct CommandCache {
     pub(crate) summary: Option<CachedCommand>,
     printed: Option<(String, Option<Lang>)>,
-    painted: Option<(PaintedKey, Vec<Line<'static>>)>,
+    painted: Vec<(PaintedKey, Vec<Line<'static>>)>,
 }
 
 impl CommandCache {
     /// The rows already painted for this key, cloned out so the frame reads them for the cost of a
     /// copy; the body cost of a card is a syntect parse of every row it holds.
     pub(crate) fn painted(&self, key: PaintedKey) -> Option<Vec<Line<'static>>> {
-        let (seen, rows) = self.painted.as_ref()?;
-        (*seen == key).then(|| rows.clone())
+        self.painted
+            .iter()
+            .find(|(seen, _)| *seen == key)
+            .map(|(_, rows)| rows.clone())
     }
 
     pub(crate) fn keep_painted(&mut self, key: PaintedKey, rows: Vec<Line<'static>>) {
-        self.painted = Some((key, rows));
+        self.painted.retain(|(seen, _)| seen.3 != key.3);
+        self.painted.push((key, rows));
     }
 }
 

@@ -255,6 +255,32 @@ async fn fix_lands_a_test_seen_red_then_the_change_in_a_fork_and_merges_nothing(
     Ok(())
 }
 
+/// Dies with a writer's copy folded from the commit under it: a finding on lines nobody committed,
+/// the usual thing to review, came back "not fixed: it conflicted" on the file it was about.
+#[tokio::test]
+#[ignore = "tier-2 journey: `just journeys`"]
+async fn answer_review_fixes_a_finding_on_an_uncommitted_line() -> TestResult {
+    let rig = rig("review")?;
+    rig.family.host.gate_with("true".to_owned(), None);
+    std::fs::write(rig.repo.join("flag.txt"), "fine\nbroken\n")?;
+    let verdict = serde_json::json!({"real": true, "reason": "line 2 is broken"});
+    let edit = serde_json::json!({"brief": "make line 2 say fixed", "read": ["flag.txt"], "proof": "grep -q fixed flag.txt", "findings": [0]});
+    let plan = serde_json::json!({"edits": [edit]});
+    for answer in [verdict, plan] {
+        rig.family
+            .queue(vec![support::priced_reply(&answer.to_string(), 0.0)])?;
+    }
+    let write = "printf 'fine\\nfixed\\n' > flag.txt";
+    rig.family.queue(writer(write))?;
+    rig.family.queue(writer(write))?;
+    let said = rig
+        .cell("import yi\nfork = await rlm.tree().fork('answer-review')\nr = await yi.recipes.answer_review([{'path': 'flag.txt', 'line': 2, 'text': 'line 2 is broken'}], fork)\nprint('replies', r.replies)")
+        .await?;
+    assert!(said.contains("'fixed': True"), "{said}");
+    rig.service.dispose().await;
+    Ok(())
+}
+
 /// Dies with a shard the host cannot resolve, or a quote checked against text the host did not
 /// serve: every real quote would be dropped and the answer would rest on nothing.
 #[tokio::test]

@@ -14,6 +14,7 @@ pub enum Tab {
     Changed,
     Plugins,
     Mcp,
+    Providers,
 }
 
 impl Tab {
@@ -22,9 +23,16 @@ impl Tab {
     }
 
     pub fn of(id: TabId) -> Option<Tab> {
-        [Tab::Group, Tab::All, Tab::Changed, Tab::Plugins, Tab::Mcp]
-            .into_iter()
-            .find(|tab| tab.id() == id)
+        [
+            Tab::Group,
+            Tab::All,
+            Tab::Changed,
+            Tab::Plugins,
+            Tab::Mcp,
+            Tab::Providers,
+        ]
+        .into_iter()
+        .find(|tab| tab.id() == id)
     }
 }
 
@@ -70,7 +78,7 @@ impl State {
             return browse::search(rows, &self.search);
         }
         match self.tab {
-            Tab::All | Tab::Plugins | Tab::Mcp => rows.iter().collect(),
+            Tab::All | Tab::Plugins | Tab::Mcp | Tab::Providers => rows.iter().collect(),
             Tab::Changed => rows.iter().filter(|row| row.changed()).collect(),
             Tab::Group => {
                 let group = self.group_in(rows);
