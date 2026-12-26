@@ -271,7 +271,7 @@ pub(crate) fn schema() -> Value {
         "properties": {
             "on": {"type": "string", "description": "What to wait on"},
             "until": {"type": "string", "description": "exec: `exit=0`, `exit!=0`, `regex:<re>`, `json:key=a|b`, or a substring of the output"},
-            "for": {"type": "string", "description": "exec, file: the longest to watch, like `30m`; 1h unset"},
+            "for": {"type": "string", "description": "exec, file: a limit, 1h unset; leave unset unless it must watch longer, since a met wait wakes you at once and a short limit wakes you with nothing"},
             "hold": {"type": "integer", "description": "Seconds, 5-300, to keep this turn open"},
         }
     })
