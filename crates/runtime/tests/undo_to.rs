@@ -153,6 +153,29 @@ fn restore_and_rewind(run: &Run, entry: &str) -> Result<Vec<yi_tools::Change>, B
     }
 }
 
+/// Dies with no summary after "Conversation and files": the restore stores its own checkpoint
+/// after the rewind, which was read as the conversation having moved on.
+#[tokio::test]
+async fn a_restore_of_files_too_still_leaves_the_summary_of_what_was_left()
+-> Result<(), Box<dyn Error>> {
+    let run = run(&["a.txt", "b.txt"]).await?;
+    let second = prompts(&run.store)?.pop().ok_or("no second turn")?;
+    let mut left = None;
+    let rewind = || {
+        left = yi_runtime::rewind_to(&run.session, &second)?.abandoned;
+        Ok(())
+    };
+    let undone = yi_runtime::undo_to(&run.store, &second, &run.project, &run.home, rewind);
+    assert!(matches!(undone, UndoOutcome::Restored { .. }));
+    let said = faux_assistant_message(vec![faux_text("b.txt was written.")], StopReason::Stop);
+    run.session.provider().queue_faux(vec![said]);
+    yi_runtime::summarize_branch(&run.session, left.ok_or("nothing was left")?).await;
+    let stored = lock_session(&run.store()).find_entries(&yi_session::EntryQuery::default())?;
+    let summed = |entry: &&Entry| matches!(entry, Entry::BranchSummary { .. });
+    assert_eq!(stored.iter().filter(summed).count(), 1);
+    Ok(())
+}
+
 /// Dies with a rewind that left the files where the later turns put them: the conversation
 /// went back two turns and the work it no longer knew about stayed on disk.
 #[tokio::test]
