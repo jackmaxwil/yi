@@ -62,18 +62,21 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
-        let code = match &target {
-            Target::Pane(pane) => self.tabs_of(*pane).and_then(|tabs| tabs.code.offers()),
+        let tabs = match &target {
+            Target::Pane(pane) => self.tabs_of(*pane),
             _ => None,
         };
+        let file = tabs.is_some();
+        let (code, owned) = tabs.map_or((None, false), |tabs| {
+            (tabs.code.offers(), tabs.draft.session.is_some())
+        });
         let tab = self.state.tab();
         let facts = Facts {
             cmd: self.cmd_hints,
             running,
             open: self.state.open_apps.clone(),
-            file: matches!(&target, Target::Pane(pane) if matches!(
-                self.state.panes.get(pane).map(|pane| &pane.content),
-                Some(PaneContent::Editor(_)))),
+            file,
+            owned,
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
@@ -580,6 +583,7 @@ mod tests {
             open: Vec::new(),
             last_pane: false,
             file: false,
+            owned: false,
             zoomed: false,
             pinned: false,
             code: None,

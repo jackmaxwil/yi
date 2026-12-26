@@ -1,7 +1,10 @@
 //! All on a phone: every panel the host serves is a tile to open, and the panels read only while
 //! they are looked at are read while All is, so their tiles carry the host's own numbers.
 
+use yd_core::address::uri::Address;
+use yd_core::kind::Kind;
 use yd_core::pane::PaneKind;
+use yd_ui::grid_view::view::open_here;
 
 use super::*;
 
@@ -143,8 +146,15 @@ fn an_empty_agents_panel_begins_the_ask_in_the_chat() -> Check {
     Ok(())
 }
 
-/// Dies with an empty Code panel that only says so: Pick a file opens Files, the host's tree,
-/// where a press opens one in Code.
+/// The kind of the panel the phone shows.
+fn filled(phone: &Phone) -> Result<Option<PaneKind>, Box<dyn Error>> {
+    let hub = phone.runtime.state.hub.try_borrow()?;
+    let grid = &hub.model.grid;
+    Ok(grid.fills(MAIN).and_then(|pane| grid.kind(pane)))
+}
+
+/// Dies with an empty Code panel that only says so, or with the Files it opens to pick one in
+/// having no way back.
 #[test]
 fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     let mut phone = opened(ALLOWED, THREAD)?;
@@ -153,12 +163,25 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     let pick = state_button(&phone, "code.pick-file")?;
     phone.press(&pick)?;
     phone.frame();
-    let filled = {
-        let hub = phone.runtime.state.hub.try_borrow()?;
-        let grid = &hub.model.grid;
-        grid.fills(MAIN).and_then(|pane| grid.kind(pane))
-    };
-    assert_eq!(filled, Some(PaneKind::Files));
+    assert_eq!(filled(&phone)?, Some(PaneKind::Files));
+    phone.press("narrow.back")?;
+    phone.frame();
+    let pick = state_button(&phone, "code.pick-file")?;
+
+    // Once a file is open the empty panel is no place to go back to.
+    phone.press(&pick)?;
+    phone.frame();
+    let file = Address::new(Kind::File, "src/é.rs")?;
+    phone
+        .runtime
+        .update(move |win, tx| open_here(win, tx, file));
+    phone.frame();
+    for kind in [PaneKind::Code, PaneKind::Files] {
+        assert_eq!(filled(&phone)?, Some(kind));
+        phone.press("narrow.back")?;
+        phone.frame();
+    }
+    phone.rect("narrow.all.code")?;
     Ok(())
 }
 

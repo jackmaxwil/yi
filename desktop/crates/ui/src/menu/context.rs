@@ -61,6 +61,8 @@ const REACH: f32 = 252.0;
 const CHROME: f32 = 138.0;
 const EDGE: f32 = 4.0;
 const ITEM: f32 = 22.0;
+/// What a line under a row's name adds to the row.
+const WHY: f32 = 12.0;
 /// The menu paints over every pane and the grid's own menus.
 const OVER_ALL: i16 = 8;
 
@@ -416,12 +418,19 @@ impl Drawn<'_> {
             true => (14.0, BODY),
             false => (11.0, LABEL),
         };
+        let why = self.why(&item);
+        let tall = item_high(tokens) + if why.is_some() { WHY } else { 0.0 };
+        let heard = why.map(|why| format!("{label}: {why}"));
+        let name = text(label).font(words).color(colour(tokens.fg));
+        let why = why.map(|why| text(why).font(META).color(colour(tokens.bad)));
+        let lines = [name].into_iter().chain(why);
+        let lines = lines.map(|line| line.truncate().min_w(0.0).max_w_full());
         row()
             .key(format!("{KEY}.row.{}", item.command.0))
             .role("button")
-            .label(label)
+            .label(heard.unwrap_or_else(|| label.to_owned()))
             .w_full()
-            .h(item_high(tokens))
+            .h(tall)
             .px(8.0)
             .gap(8.0)
             .center_y()
@@ -430,16 +439,16 @@ impl Drawn<'_> {
             .cursor(Cursor::Pointer)
             .press_scale(PRESS_SCALE)
             .child(glyph(icon(item.icon), drawn, tokens.dim))
-            .child(
-                text(label)
-                    .font(words)
-                    .color(colour(tokens.fg))
-                    .truncate()
-                    .min_w(0.0),
-            )
+            .child(col().min_w(0.0).shrink().children(lines))
             .child(spacer())
             .children(hint)
             .on_press(move |win: &mut Win, tx: &mut Tx| pick(win, tx, item.command, None))
+    }
+
+    fn why(&self, item: &Item) -> Option<&str> {
+        let address = &self.open.thing.address;
+        let file = (self.open.thing.kind() == Kind::File).then_some(address)?;
+        file::why(self.hub, item.command, file)
     }
 
     fn rule(&self) -> El {
@@ -460,7 +469,7 @@ impl Drawn<'_> {
             .truncate();
         // A file's row may cut its path in the middle, so its menu has all of it.
         let address = match thing.kind() {
-            Kind::File => text(thing.address.id()).wrap(),
+            Kind::File => text(thing.address.id()).wrap_anywhere(),
             _ => text(thing.address.to_string()).truncate(),
         };
         let address = address.font(META.family(CODE)).color(colour(tokens.faint));
@@ -549,7 +558,10 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     // a bar's seventeen ran 128 points off the bottom of the window.
     let groups = groups(win, hub, open);
     let rows = groups.iter().map(Vec::len).sum::<usize>();
-    let tall = CHROME + item_high(&hub.model.tokens) * rows as f32;
+    let drawn = Drawn { win, hub, open };
+    let whys = groups.iter().flatten();
+    let whys = whys.filter(|item| drawn.why(item).is_some()).count();
+    let tall = WHY * whys as f32 + CHROME + item_high(&hub.model.tokens) * rows as f32;
     let size = cx.layout_size(SCRIM);
     let room = |axis: usize| size.and_then(|size| size.get(axis).copied());
     let place = |at: f32, axis: usize, reach: f32| {
@@ -561,7 +573,6 @@ pub fn view(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> Vec<El> {
     let scrim = full_scrim(SCRIM, |win: &mut Win, _: &mut Tx| {
         close(win);
     });
-    let drawn = Drawn { win, hub, open };
     vec![scrim, drawn.card(&groups, at, room)]
 }
 

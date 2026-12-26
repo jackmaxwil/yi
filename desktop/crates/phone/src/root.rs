@@ -302,7 +302,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
 /// run what they do on the Mac.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     lock::open(win)
-        && (command_box::keys(win, event, tx) || yd_panes::code_view::pane::types(win, event, tx))
+        && (command_box::keys(win, event, tx) || yd_panes::code_view::begin::types(win, event, tx))
 }
 
 /// Steps what the client sent, opens on the wire the thread the window now shows, and tells

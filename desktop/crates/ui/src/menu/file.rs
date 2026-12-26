@@ -6,7 +6,7 @@ use yd_core::command::tools::lsp;
 use yd_core::feed::LSP;
 use yd_core::ids::{CommandId, WindowId};
 use yd_core::reduce::drafts::{Draft, DraftId};
-use yd_core::row::{Row, Rows};
+use yd_core::row::{Dot, Row, Rows, Value};
 
 use crate::code::doc::Lang;
 use crate::shown;
@@ -33,6 +33,19 @@ pub fn server<'a>(hub: &'a Hub, path: &str) -> Option<&'a Row> {
         .filter_map(|at| table.get(at))
         .filter(|row| row.id.as_str().starts_with("server:"))
         .find(|row| row.words("language") == Some(language))
+}
+
+/// Why the server that reads the file at `path` failed; none while it has not.
+pub fn failed<'a>(hub: &'a Hub, path: &str) -> Option<&'a str> {
+    let server = server(hub, path)?;
+    let failed = server.get("state") == Some(&Value::Dot(Dot::Fail));
+    failed.then(|| server.words("status").unwrap_or_default())
+}
+
+/// The line under the name of `command` in the menu on `file`: what is wrong that it mends.
+pub(super) fn why<'a>(hub: &'a Hub, command: CommandId, file: &Address) -> Option<&'a str> {
+    let said = failed(hub, file.id()).filter(|_| command == lsp::RESTART)?;
+    said.lines().next()
 }
 
 /// Whether the thread `window` shows works in a copy of its own, so there is another to show.

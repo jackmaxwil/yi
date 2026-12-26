@@ -5,16 +5,16 @@ use rune::{Ime, Key};
 use yd_core::address::uri::Address;
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
-use yd_core::feed::{FILES, FeedEvent};
+use yd_core::feed::{FILES, FeedEvent, LSP};
 use yd_core::ids::Millis;
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::event::WireEvent;
 use yd_ui::grid_view::view::open_here;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::{phone, wide, zoom};
-use yd_ui::win::Hub;
+use yd_ui::win::{Hub, dispatch};
 
 use super::super::super::edit::tests::Desk;
 use super::super::super::edit::{CARET, carry, undo};
@@ -301,25 +301,43 @@ fn the_reading_cards_fix_can_be_reached_and_pressed() -> Check {
     Ok(())
 }
 
-/// Dies with a phone where a server that hangs cannot be started again from the file it is for.
+/// Dies with a server's failure written over the file, where it pushed the lines down as it came.
 #[test]
-fn a_server_that_failed_is_restarted_from_the_file() -> Check {
+fn a_server_that_fails_marks_the_menu_and_moves_no_line() -> Check {
     let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
     for tokens in [phone(theme.clone(), 1.0), theme] {
         let k = zoom(&tokens);
         let mut desk = Desk::sized((375.0 / k, 700.0 / k), |hub, host| {
             hub.model.tokens = tokens;
             host.find("diagnostics", "[]");
-            let server =
-                r#"{"text":"rust-analyzer","detail":"Rust","kind":"failed","docs":"é it ended"}"#;
-            host.find("servers", &format!("[{server}]"));
         })?;
-        assert!(desk.says("rust-analyzer: ") && desk.says("é it ended"));
-        let key = "code-0.server.restart";
-        let [x, _, w, _] = desk.rect(key).ok_or("no button")?;
-        assert!(x + w <= 375.0 / k, "it is on the screen");
-        desk.tap(key)?;
-        assert_eq!(desk.asked("restart"), 1, "{:?}", desk.host.code_asks);
+        let named = |desk: &Desk| {
+            let shown = desk.rt.elements();
+            let menu = shown
+                .iter()
+                .find(|e| e.key.as_deref() == Some("code-0.menu"));
+            menu.and_then(|e| e.label.clone())
+        };
+        assert_eq!(named(&desk).as_deref(), Some("File menu"));
+        let text = desk.rect("code-0.edit").or(desk.rect("code-0.code"));
+        let server = Row::new("server:rust-analyzer")
+            .cell("state", Value::Dot(Dot::Fail))
+            .text("server", "rust-analyzer")
+            .text("language", "Rust")
+            .text(
+                "status",
+                "exited with code 1: é it ended\nhelp: another line",
+            );
+        let feed = Msg::Feed(LSP, FeedEvent::Upsert(server));
+        desk.rt.update(move |win, _| dispatch(win, feed));
+        for _ in 0..30 {
+            desk.pass(16)?;
+            let now = desk.rect("code-0.edit").or(desk.rect("code-0.code"));
+            assert_eq!(now, text, "the text stays");
+        }
+        assert!(!desk.says("it ended") && desk.rect("code-0.menu.failed").is_some());
+        let said = named(&desk);
+        assert_eq!(said.as_deref(), Some("File menu, language server failed"));
     }
     Ok(())
 }

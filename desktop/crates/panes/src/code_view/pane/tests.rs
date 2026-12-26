@@ -356,24 +356,3 @@ fn marks_and_a_panel_others_put_on_the_file_draw_on_its_lines() -> Check {
     );
     Ok(())
 }
-
-#[test]
-fn a_language_server_that_failed_says_why_under_the_path() -> Check {
-    let (mut rt, _) = scene("code/mockup")?;
-    let why = "error · exited with code 1: error: Unknown binary 'rust-analyzer' in official toolchain 'stable-aarch64-apple-darwin'.";
-    let server = Row::new("server:rust-analyzer")
-        .cell("state", Value::Dot(yd_core::row::Dot::Fail))
-        .text("server", "rust-analyzer")
-        .text("language", "Rust")
-        .text("status", why);
-    rt.update(move |win, _| {
-        if let Ok(mut hub) = win.hub.try_borrow_mut() {
-            let feed = Msg::Feed(yd_core::feed::LSP, FeedEvent::Upsert(server.clone()));
-            step(&mut hub.model, feed);
-        }
-    });
-    run(&mut rt, 0.2);
-    let said = format!("rust-analyzer: {why}");
-    assert_eq!(words(&rt, "code-0.server")?, [said.as_str(), "Restart"]);
-    Ok(())
-}

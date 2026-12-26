@@ -82,6 +82,10 @@ pub(super) fn left(win: &mut Win, to: &str) {
         return;
     };
     let tree = hub.model.grid.kind(from.pane) == Some(PaneKind::Files);
+    // A code panel that had no file has this one now, so it is no place to go back to.
+    let code = hub.model.grid.listed(win.window);
+    let code = code.iter().filter(|entry| entry.kind == PaneKind::Code);
+    let code: Vec<PaneId> = code.map(|entry| entry.pane).collect();
     edit(&mut hub, win.window, |one| {
         let opens = |step: &Step| step.file.as_deref() == Some(to);
         // The tree over a file is the way to the next one and no place of its own.
@@ -90,6 +94,8 @@ pub(super) fn left(win: &mut Win, to: &str) {
             one.trail.retain(|step| *step != from);
             one.trail.push(from);
         }
+        let empty = |step: &Step| step.file.is_none() && code.contains(&step.pane);
+        one.trail.retain(|step| !empty(step));
         if let Some(at) = one.trail.iter().position(opens) {
             one.trail.truncate(at);
         }

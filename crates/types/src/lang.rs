@@ -31,7 +31,7 @@ const PATIENT: u64 = 30_000;
 pub const MOVED: &str = "The text changed meanwhile. Ask again.";
 
 /// The one question about a folder, in every app's words.
-pub const MAY_IT_RUN: &str = "Run this folder's code, such as build scripts, for more help?";
+pub const MAY_IT_RUN: &str = "Run this folder's code for more help?";
 
 /// Under a change to several files, where a person looks for what a tick does.
 pub const LEAVES_OUT: &str = "space leaves one out";
@@ -239,7 +239,12 @@ impl Help {
 
     /// Why there is no help, or what it lacks, in words; nothing while it works in full.
     pub fn note(&self) -> Option<&str> {
-        self.refusal.as_deref().or(self.note.as_deref())
+        self.refusal().or(self.note.as_deref())
+    }
+
+    /// Why what was last asked for by hand brought nothing, until the next key or question.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// `ready`, or why there is no help, as the host names it; empty before its first answer.

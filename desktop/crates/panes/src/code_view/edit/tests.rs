@@ -32,6 +32,7 @@ use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
 use crate::test_support::{press, tap};
 
+mod begin;
 mod breakpoints;
 mod menu;
 mod past;
@@ -59,6 +60,8 @@ pub(in crate::code_view) struct Desk {
     debug: Vec<DebugAsk>,
     /// What was asked of the server but for the debugger, in order.
     did: Vec<String>,
+    /// The server is slow: what is asked waits until this is false again.
+    late: bool,
 }
 
 impl Desk {
@@ -90,6 +93,7 @@ impl Desk {
             now: 10_000,
             debug: Vec::new(),
             did: Vec::new(),
+            late: false,
         };
         desk.pass(300)?;
         Ok(desk)
@@ -103,9 +107,13 @@ impl Desk {
             self.rt.update(move |win, tx| {
                 yd_ui::code::state::tick(win, tx);
                 crate::lsp::marks::follow(win, tx);
+                super::super::refs::follow(win, tx);
                 follow(win, tx, now);
             });
             self.rt.frame(0.016);
+            if self.late {
+                continue;
+            }
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
             for ask in &asked {
                 if let Effect::Wire(request) = ask
@@ -701,7 +709,7 @@ fn a_letter_typed_over_a_file_begins_typing_in_the_lines_in_view() -> Check {
     let mut desk = Desk::sized((402.0, 240.0), |hub, _| {
         hub.model.tokens = wide(hub.model.tokens.clone(), 1.0);
     })?;
-    desk.rt.on_key = Some(super::super::pane::types);
+    desk.rt.on_key = Some(super::super::begin::types);
     desk.rt.wheel(200.0, 200.0, -100.0);
     desk.pass(500)?;
     let was = desk.rect("code-0.row.L8").ok_or("no line")?[1];
@@ -1064,5 +1072,36 @@ fn a_find_on_a_phone_shows_its_match_over_the_keyboard_and_closes_to_reading() -
     desk.tap("code-0.find.close")?;
     desk.pass(200)?;
     assert!(desk.rect("code-0.find").is_none() && desk.rect("code-0.edit").is_none());
+    Ok(())
+}
+
+/// Dies with Next, Close or Replace past the edge of a phone whose text is at its largest.
+#[test]
+fn find_has_every_press_on_the_screen_at_the_largest_text() -> Check {
+    for size in [1.0, 2.0] {
+        let theme = Hub::new(&[], Vec::new()).try_borrow()?.model.tokens.clone();
+        let tokens = phone(theme, size);
+        let wide = 375.0 / zoom(&tokens);
+        let mut desk = Desk::sized((wide, 2.0 * wide), |hub, _| hub.model.tokens = tokens)?;
+        desk.tap("code-0.finds")?;
+        desk.pass(200)?;
+        desk.tap("code-0.find.swap")?;
+        desk.pass(200)?;
+        let shown = desk.rt.elements();
+        let mut parts = 0;
+        for part in shown.iter().filter(|e| !e.exiting) {
+            let key = part.key.as_deref().unwrap_or_default();
+            if key.starts_with("code-0.find") {
+                let [x, _, w, _] = part.rect;
+                assert!(
+                    x >= 0.0 && x + w <= wide + 0.5,
+                    "{size}: {key} {:?}",
+                    part.rect
+                );
+                parts += 1;
+            }
+        }
+        assert!(parts > 10, "{parts}");
+    }
     Ok(())
 }

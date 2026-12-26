@@ -175,6 +175,8 @@ impl Code {
             return Vec::new();
         }
         let here = self.marks.iter().find(|mark| mark.row == row);
+        // What was just asked for by hand is answered, on a row with a problem too.
+        let here = here.filter(|_| help.refusal().is_none());
         let count = |of: &str| {
             let n = self.marks.iter().filter(|mark| mark.kind == of).count();
             let s = if n == 1 { "" } else { "s" };

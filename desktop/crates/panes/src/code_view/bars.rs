@@ -333,10 +333,9 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         label("All files", false),
     )
     .on_press(move |win: &mut Win, tx: &mut Tx| find::everywhere(win, id, tx));
-    let first = row()
-        .w_full()
-        .gap(4.0)
-        .center_y()
+    // Large text takes more lines, so that no press is past the edge of the screen.
+    let line = || row().w_full().min_w(0.0).gap(4.0).center_y().flex_wrap();
+    let first = line()
         .child(glyph(&SEARCH, 11.0, tokens.faint))
         .child(query)
         .child(
@@ -348,10 +347,7 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .child(turn("Previous match", "back", &BACK, true))
         .child(turn("Next match", "next", &NEXT, false))
         .child(shut);
-    let how = row()
-        .w_full()
-        .gap(4.0)
-        .center_y()
+    let how = line()
         .child(here)
         .child(everywhere)
         .child(spacer())
@@ -385,11 +381,9 @@ pub(super) fn find_bar(pane: &PaneCx<'_>, key: &str) -> Option<El> {
                 .preserve_focus_on_press(true)
                 .on_press(move |win: &mut Win, tx: &mut Tx| find::swap(win, id, every, tx))
         };
-        row()
-            .w_full()
+        line()
             .pl(15.0)
             .gap(6.0)
-            .center_y()
             .child(with_words)
             .child(does("one", "Replace", false))
             .child(does("all", "Replace all", true))

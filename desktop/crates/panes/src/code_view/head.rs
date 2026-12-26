@@ -1,17 +1,18 @@
-//! The row over a file: its whole path, find or Save, and the file's menu. What is wrong stands
-//! under it; a file with nothing wrong has the one row.
+//! The row over a file: its whole path, find or Save, and the file's menu. What is wrong with the
+//! person's words stands under it; a file with nothing wrong has the one row.
+
+use std::iter;
 
 use rune::{Cursor, Cx, El, Icon, LiveRegion, PointerEvent, Span, Tx, rich, row, spacer, text};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::REVEAL;
 use yd_core::command::table::{Run, Target};
-use yd_core::command::tools::lsp::RESTART;
 use yd_core::ids::PaneId;
 use yd_core::kind::Kind;
 use yd_core::reduce::drafts::{Draft, DraftAct};
 use yd_core::reduce::state::Link;
-use yd_core::row::{Dot, Value};
+use yd_core::row::Dot;
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::X;
 use yd_ui::kit::button::{Button, WORDS, button, finger};
@@ -20,15 +21,13 @@ use yd_ui::kit::status::dot;
 use yd_ui::line_icon;
 use yd_ui::menu::{command_box, context, file as menu};
 use yd_ui::pane::PaneCx;
-use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
+use yd_ui::theme::look::{CODE_LINE, META, colour, white};
 use yd_ui::theme::scale::{HIT, PRESS, touch};
-use yd_ui::win::{Hub, Win};
+use yd_ui::win::Win;
 
-use super::bars::bar;
 use super::edit::{Editor, act, draft_of, undo, with};
 use super::{find, help, past, settle};
 use crate::files::pane::menu::project;
-use crate::lsp::marks::ask;
 
 static MORE: Icon = line_icon!(
     "more",
@@ -215,8 +214,20 @@ fn more(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, path: &str) -> El {
     let at = cx.window_layout_with(&key, |[x, y, wide, high]| [x + wide, y + high]);
     let thing = Address::new(Kind::File, path).ok();
     let thing = thing.map(|address| Thing::at(pane.model(), address));
-    let finger = touch(pane.tokens());
-    sign(pane.tokens(), key, "File menu", &MORE).on_press(move |win: &mut Win, tx: &mut Tx| {
+    let (tokens, finger) = (pane.tokens(), touch(pane.tokens()));
+    // Why it failed is under Restart in the menu: words here would push the text down.
+    let failed = menu::failed(pane.hub, path).is_some();
+    let name = match failed {
+        true => "File menu, language server failed",
+        false => "File menu",
+    };
+    let mark = failed.then(|| {
+        let mark = dot(tokens, Dot::Fail).key(format!("{key}.failed"));
+        let [x, y] = if finger { [24.0, 9.0] } else { [13.0, 0.0] };
+        mark.absolute(x, y)
+    });
+    let shown = sign(tokens, key, name, &MORE).children(mark);
+    shown.on_press(move |win: &mut Win, tx: &mut Tx| {
         // The menu would lie under the keyboard.
         if finger {
             tx.blur();
@@ -238,29 +249,6 @@ fn wrong(draft: &Draft, up: bool) -> Option<String> {
         Some(why) => Some(format!("Not saved: {why}")),
         None => (!kept).then(|| "Not kept: no connection".to_owned()),
     }
-}
-
-/// A server that failed: why, and the press that starts it again.
-fn failed(hub: &Hub, key: &str, path: &str) -> Option<El> {
-    let server = menu::server(hub, path)?;
-    if server.get("state") != Some(&Value::Dot(Dot::Fail)) {
-        return None;
-    }
-    let tokens = &hub.model.tokens;
-    let words = |cell: &str| server.words(cell).unwrap_or_default();
-    let said = format!("{}: {}", words("server"), words("status"));
-    let said = text(said).font(LABEL).color(colour(tokens.fg));
-    let at = Address::new(Kind::LanguageServer, server.id.as_str()).ok()?;
-    let again = button(tokens, Button::Plain, "Restart", None)
-        .key(format!("{key}.server.restart"))
-        .label("Restart the language server")
-        .on_press(move |win: &mut Win, _: &mut Tx| ask(win, RESTART, at.clone()));
-    let bar = bar(tokens, format!("{key}.server"));
-    Some(
-        bar.child(dot(tokens, Dot::Fail))
-            .child(said.wrap().min_w(0.0).grow(1.0).flex_basis(0.0))
-            .child(again),
-    )
 }
 
 /// The row over the file at `file`, and under it a line for each thing that is wrong.
@@ -359,8 +347,7 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
             .pb(4.0);
         line.gap(8.0).flex_wrap().children(under).child(spacer())
     });
-    let server = failed(pane.hub, key, file);
-    [Some(head), under, server].into_iter().flatten().collect()
+    iter::once(head).chain(under).collect()
 }
 
 #[cfg(test)]

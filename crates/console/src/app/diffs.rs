@@ -421,7 +421,11 @@ impl App {
         if on_side {
             return self.apply_action(outbound, Action::ClosePane);
         }
-        let session = self.state.focused_session();
+        let file = match self.state.focused_pane().map(|pane| &pane.content) {
+            Some(PaneContent::Editor(tabs)) => tabs.draft.session.clone(),
+            _ => None,
+        };
+        let session = self.state.focused_session().or(file);
         if kind != SideKind::Notebook && session.is_none() {
             return self.note("no session in this pane");
         }

@@ -141,7 +141,7 @@ fn a_drag_selects_nothing_in_a_file_that_fits_the_screen() -> Check {
 fn letters_that_come_with_a_tap_go_in_where_it_lands() -> Check {
     for (found, early) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut desk = tall(780.0)?;
-        desk.rt.on_key = Some(super::super::super::pane::types);
+        desk.rt.on_key = Some(super::super::super::begin::types);
         if found {
             desk.tap("code-0.finds")?;
             desk.typed("Bucket");
@@ -172,7 +172,7 @@ fn letters_that_come_with_a_tap_go_in_where_it_lands() -> Check {
 #[test]
 fn letters_after_a_find_go_in_behind_the_match_it_showed() -> Check {
     let mut desk = tall(780.0)?;
-    desk.rt.on_key = Some(super::super::super::pane::types);
+    desk.rt.on_key = Some(super::super::super::begin::types);
     desk.tap("code-0.finds")?;
     desk.typed("LIMIT");
     desk.pass(100)?;

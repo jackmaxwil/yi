@@ -5,7 +5,7 @@ use super::*;
 use yd_ui::grid_view::view::narrow::{self, One};
 
 /// Every scene drawn the way a phone draws it.
-const PHONE: [&str; 10] = [
+const PHONE: [&str; 11] = [
     "shell/thread-list",
     "shell/narrow",
     "shell/narrow-approval",
@@ -16,6 +16,7 @@ const PHONE: [&str; 10] = [
     "shell/narrow-file-typed",
     "shell/narrow-file-long",
     "shell/narrow-file-menu",
+    "shell/narrow-file-failed",
 ];
 /// An iPhone's window, in points.
 const SIZE: (f32, f32) = (390.0, 844.0);

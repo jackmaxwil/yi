@@ -1,6 +1,7 @@
 //! Code viewer pane: an open file on the code surface.
 
 mod bars;
+pub mod begin;
 pub mod edit;
 mod find;
 mod head;

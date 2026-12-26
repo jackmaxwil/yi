@@ -4,9 +4,10 @@
 use rune::TouchPhase;
 use yd_core::address::uri::Address;
 use yd_core::feed::FeedEvent;
-use yd_core::ids::RowId;
+use yd_core::ids::{RowId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::reduce::drafts::{DraftAct, DraftMsg};
 use yd_core::reduce::threads::Run as State;
 use yd_core::row::Row;
 use yd_panes::code_view::edit::scenes::LONG;
@@ -80,6 +81,23 @@ fn the_chats_name_stands_in_the_middle_of_the_screen() -> Check {
         }
     }
     Ok(())
+}
+
+/// The scene of a file with `said` as its words, in a window that takes the host's keyboard.
+fn holding(said: String) -> Result<Runtime<Win>, Box<dyn Error>> {
+    let mut runtime = at("shell/narrow-file", 402.0)?;
+    runtime.update(move |win, _| {
+        let id = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
+            narrow::edit(&mut hub, root::MAIN, |one| one.insets = None);
+            let path = narrow::here(&hub, root::MAIN)?.file?;
+            yd_ui::menu::file::named(&hub, root::MAIN, &path)
+        });
+        if let Some(id) = id {
+            dispatch(win, Msg::Draft(DraftMsg::Act(id, DraftAct::Type(said))));
+        }
+    });
+    rest(&mut runtime);
+    Ok(runtime)
 }
 
 /// Dies with a file's folders cut from its path while there is a line to put them on.
@@ -319,31 +337,43 @@ fn all_files_asks_search_for_the_same_words_and_back_returns() -> Check {
     Ok(())
 }
 
+/// Where the text's first line is drawn, scrolled or not, and how tall a line is.
+fn text_at(runtime: &Runtime<Win>) -> Result<[f32; 2], Box<dyn Error>> {
+    if let Ok(edit) = part(runtime, ".edit") {
+        let line = code_line(&runtime.state.hub.try_borrow()?.model.tokens);
+        return Ok([rect(runtime, &edit)?[1], line.line_px()]);
+    }
+    let shown = runtime.elements();
+    let mut lines = shown.iter().filter(|e| !e.exiting).filter_map(|e| {
+        let n = e.key.as_deref()?.rsplit_once(".L")?.1.parse::<u8>().ok()?;
+        Some(e.rect[1] - f32::from(n.saturating_sub(1)) * e.rect[3]).zip(Some(e.rect[3]))
+    });
+    let (top, tall) = lines.next_back().ok_or("no line is drawn")?;
+    Ok([top, tall])
+}
+
+fn touch(runtime: &mut Runtime<Win>, x: f32, y: f32) {
+    let at = runtime.clock();
+    runtime.touch(1, TouchPhase::Started, x, y, at);
+    runtime.frame(1.0 / 60.0);
+    runtime.touch(1, TouchPhase::Ended, x, y, at + 0.02);
+    runtime.frame(1.0 / 60.0);
+}
+
+/// The line the caret is on in the file typed into, and its words.
+fn caret(runtime: &Runtime<Win>) -> Result<(usize, String), Box<dyn Error>> {
+    let edits = &runtime.state.edits;
+    let edit = edits.iter().find(|(field, _)| field.1 == "code");
+    let edit = edit.ok_or("nothing is typed into")?.1;
+    let before = edit.text.get(..edit.range().0).unwrap_or_default();
+    let line = before.matches('\n').count();
+    Ok((line, edit.text.lines().nth(line).unwrap_or_default().into()))
+}
+
 /// Incident: with a tap at once after Close the words went to another line than the one tapped:
 /// the text slid as the find bar left, and went along with the keyboard on its way down.
 #[test]
 fn a_tap_at_once_after_find_opens_or_closes_types_in_the_line_under_it() -> Check {
-    /// Where the text's first line is drawn, scrolled or not, and how tall a line is.
-    fn text_at(runtime: &Runtime<Win>) -> Result<[f32; 2], Box<dyn Error>> {
-        if let Ok(edit) = part(runtime, ".edit") {
-            let line = code_line(&runtime.state.hub.try_borrow()?.model.tokens);
-            return Ok([rect(runtime, &edit)?[1], line.line_px()]);
-        }
-        let shown = runtime.elements();
-        let mut lines = shown.iter().filter(|e| !e.exiting).filter_map(|e| {
-            let n = e.key.as_deref()?.rsplit_once(".L")?.1.parse::<u8>().ok()?;
-            Some(e.rect[1] - f32::from(n.saturating_sub(1)) * e.rect[3]).zip(Some(e.rect[3]))
-        });
-        let (top, tall) = lines.next_back().ok_or("no line is drawn")?;
-        Ok([top, tall])
-    }
-    fn touch(runtime: &mut Runtime<Win>, x: f32, y: f32) {
-        let at = runtime.clock();
-        runtime.touch(1, TouchPhase::Started, x, y, at);
-        runtime.frame(1.0 / 60.0);
-        runtime.touch(1, TouchPhase::Ended, x, y, at + 0.02);
-        runtime.frame(1.0 / 60.0);
-    }
     // The file fits the first window and is scrolled in the second.
     for (tall, keyboard) in [(640.0, 336.0), (340.0, 100.0)] {
         for (closes, next, wait) in [
@@ -416,5 +446,111 @@ fn a_tap_at_once_after_find_opens_or_closes_types_in_the_line_under_it() -> Chec
             }
         }
     }
+    Ok(())
+}
+
+/// Incident: with no key pressed yet, the keyboard a first tap brings rises over the line that
+/// was tapped, and the text goes up under a finger that taps again.
+#[test]
+fn taps_as_the_keyboard_rises_type_in_the_line_under_each() -> Check {
+    let letter = |runtime: &mut Runtime<Win>| {
+        runtime.key(KeyEvent {
+            key: Key::Text("é".to_owned()),
+            mods: Mods::default(),
+        });
+    };
+    for (lines, again) in [(37_u8, 1_u8), (37, 6), (37, 11), (90, 6)] {
+        let at = format!("{lines} lines, again after {again}");
+        let mut runtime = holding("let a = 1;\n".repeat(lines.into()))?;
+        let [top, line] = text_at(&runtime)?;
+        let low = 34.5_f32.mul_add(line, top);
+        touch(&mut runtime, 150.0, low);
+        letter(&mut runtime);
+        let mut up = 0_u8;
+        let mut rise = |runtime: &mut Runtime<Win>, to: u8| {
+            while up < to {
+                up += 1;
+                runtime.set_keyboard_inset(336.0 * f32::from(up) / 15.0);
+                runtime.frame(1.0 / 60.0);
+            }
+        };
+        rise(&mut runtime, again);
+        let (first, said) = caret(&runtime)?;
+        assert_eq!(first, 34, "{at}: the line tapped");
+        assert!(said.contains('é'), "{at}: {said}");
+        let [top, line] = text_at(&runtime)?;
+        let [_, over, _, high] = rect(&runtime, &part(&runtime, ".code")?)?;
+        // On the lowest line drawn whole.
+        let y = 1.5_f32
+            .mul_add(-line, over + high)
+            .min(35.5_f32.mul_add(line, top));
+        touch(&mut runtime, 150.0, y);
+        letter(&mut runtime);
+        rise(&mut runtime, 15);
+        rest(&mut runtime);
+        let (second, said) = caret(&runtime)?;
+        assert_eq!(
+            second as f32,
+            ((y - top) / line).floor(),
+            "{at}: tapped again"
+        );
+        assert!(said.contains('é'), "{at}: {said}");
+        let [top, line] = text_at(&runtime)?;
+        let [_, over, _, high] = rect(&runtime, &part(&runtime, ".code")?)?;
+        let caret = (second as f32).mul_add(line, top);
+        assert!(
+            caret >= over && caret + line <= over + high,
+            "{at}: the caret is at {caret}, seen from {over} to {}",
+            over + high
+        );
+    }
+    Ok(())
+}
+
+/// Dies with the row of code keys over a text that nobody types into: the tree took the
+/// keyboard away, and Back brought the file and not the keyboard.
+#[test]
+fn back_from_the_tree_brings_no_keys_without_the_keyboard() -> Check {
+    let mut runtime = holding("let a = 1;\n".repeat(37))?;
+    grown(&mut runtime, "src/middleware/rate_limit.rs");
+    let [top, line] = text_at(&runtime)?;
+    touch(&mut runtime, 150.0, 4.5_f32.mul_add(line, top));
+    runtime.set_keyboard_inset(336.0);
+    rest(&mut runtime);
+    assert!(part(&runtime, ".keys").is_ok(), "typing");
+    let sign = part(&runtime, ".tree")?;
+    tap(&mut runtime, &sign)?;
+    runtime.set_keyboard_inset(0.0);
+    rest(&mut runtime);
+    tap(&mut runtime, "narrow.back")?;
+    rest(&mut runtime);
+    assert!(part(&runtime, ".edit").is_ok(), "the file is back");
+    assert!(part(&runtime, ".keys").is_err(), "nothing takes their keys");
+    Ok(())
+}
+
+/// Dies with a Back that offers, in the chat just picked, the file another chat was left at.
+#[test]
+fn a_chat_picked_leaves_the_other_chats_way_back_behind() -> Check {
+    let mut runtime = at("shell/narrow-file", 402.0)?;
+    let other = Address::new(Kind::File, "é.rs")?;
+    runtime.update(move |win, tx| open_here(win, tx, other));
+    rest(&mut runtime);
+    assert!(live(&runtime, "narrow.back"));
+    runtime.update(|win, _| {
+        let id = ThreadId::new("another");
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let mut threads = hub.model.wire.threads.values().cloned();
+            if let Some(mut other) = threads.next() {
+                other.id = id.clone();
+                hub.model.wire.threads.insert(id.clone(), other);
+            }
+        }
+        yd_ui::shown::show(win, id);
+    });
+    rest(&mut runtime);
+    let hub = runtime.state.hub.try_borrow()?;
+    let one = narrow::of(&hub, root::MAIN).ok_or("no phone")?;
+    assert!(one.trail.is_empty(), "{:?}", one.trail);
     Ok(())
 }

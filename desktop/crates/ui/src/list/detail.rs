@@ -39,7 +39,7 @@ fn fact(frame: &Frame, hub: &Hub, key: &str, pair: Fact<'_>, alone: bool) -> El 
     let set = |said: &str| {
         let said = text(said).font(font).color(look.fg);
         let said = if alone { said.wrap() } else { said.truncate() };
-        said.grow(1.0).min_w(0.0)
+        said.grow(1.0).min_w(0.0).selectable(alone)
     };
     let key = [key, ".", label].concat();
     let label = text(label).font(META).color(look.faint).truncate().w(wide);

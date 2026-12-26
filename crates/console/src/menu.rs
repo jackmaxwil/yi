@@ -109,6 +109,8 @@ pub struct Facts {
     pub last_pane: bool,
     /// The pane is a file's.
     pub file: bool,
+    /// The file is read through a session, whose changes there are to show.
+    pub owned: bool,
     pub zoomed: bool,
     pub pinned: bool,
     /// A language server helps with the file in the pane, and whether the folder is asked about.
@@ -184,10 +186,11 @@ fn file_items(facts: &Facts) -> Vec<Item> {
         ("Format", Action::Code(Code::Format)),
     ];
     let helped = |_: &&(&str, Action)| facts.code.is_some();
+    let owned = |row: &&(&str, Action)| facts.owned || row.1 != Action::ToggleDiff;
     // A folder's question comes first: its line says ⌥c answers it.
     let trust = trust.iter().filter(|_| facts.code == Some(true));
     let own = trust
-        .chain(&file)
+        .chain(file.iter().filter(owned))
         .chain(help.iter().filter(helped))
         .map(act);
     let copy = item("Copy path", Verb::CopyPath, "");
@@ -449,6 +452,7 @@ mod tests {
             open: Vec::new(),
             last_pane: false,
             file: false,
+            owned: true,
             zoomed: false,
             pinned: false,
             code: None,
@@ -492,6 +496,13 @@ mod tests {
             rows(false, None).first().map(String::as_str),
             Some("Close pane")
         );
+        let lone = Facts {
+            file: true,
+            owned: false,
+            ..facts()
+        };
+        let lone = items(&Target::Pane(pane), &lone);
+        assert!(lone.iter().all(|item| item.label != "Changes"));
     }
 
     /// Dies with the cursor on a row nobody sees, rows cut with no word of them, or a press that

@@ -3,7 +3,7 @@
 use rune::{Cx, El};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
-use yd_core::feed::{FeedEvent, FeedStatus};
+use yd_core::feed::{FeedEvent, FeedStatus, LSP};
 use yd_core::grid::layout::Point;
 use yd_core::grid::step::GridMsg;
 use yd_core::ids::{Millis, PaneId, ThreadId};
@@ -11,7 +11,7 @@ use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::debug::DebugAsk;
-use yd_core::row::Row;
+use yd_core::row::{Dot, Row, Value};
 use yd_core::wire::replay::play;
 use yd_panes::code_view::edit::scenes as code;
 use yd_ui::grid_view::carried::{Carried, Hands};
@@ -259,6 +259,11 @@ pub const SCENES: &[Scene] = &[
         name: "shell/narrow-file-menu",
         stage: Stage::View(phone_menu),
         setup: phone_file_menu,
+    },
+    Scene {
+        name: "shell/narrow-file-failed",
+        stage: Stage::View(phone_menu),
+        setup: phone_file_failed,
     },
     Scene {
         name: "shell/narrow-switch",
@@ -516,6 +521,18 @@ fn phone_file_menu(hub: &mut Hub) {
         let thing = Thing::at(&hub.model, file);
         context::open_in(hub, MAIN, [300.0, 118.0], thing);
     }
+}
+
+/// [`phone_file_menu`] with the file's language server ended.
+fn phone_file_failed(hub: &mut Hub) {
+    phone_file_menu(hub);
+    let why = "rust-analyzer exited with code 1: help: run 'rustup default stable' to download the latest stable release of Rust and set it as your default toolchain.";
+    let server = Row::new("server:rust-analyzer")
+        .cell("state", Value::Dot(Dot::Fail))
+        .text("server", "rust-analyzer")
+        .text("language", "Rust")
+        .text("status", why);
+    step(&mut hub.model, Msg::Feed(LSP, FeedEvent::Upsert(server)));
 }
 
 fn phone_menu(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {

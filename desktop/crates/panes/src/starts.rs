@@ -30,7 +30,7 @@ pub fn carry(
     show: fn(&mut Win, &mut Tx, PaneKind),
 ) -> bool {
     match command {
-        PICK_FILE => show(win, tx, PaneKind::Files),
+        PICK_FILE => crate::compact::over(win, tx, |win, tx| show(win, tx, PaneKind::Files)),
         START_AGENT => {
             show(win, tx, PaneKind::Chat);
             if let Some(chat) = chat(win) {

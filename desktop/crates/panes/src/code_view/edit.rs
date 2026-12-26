@@ -2,7 +2,6 @@
 //! shows over the text (the bars, the find field) is in [`super::bars`].
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,11 +31,11 @@ use yd_ui::theme::scale::{code_line, touch};
 use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
+use super::begin::{Owed, after, owed};
 use super::find::{self, Find, Found};
 use super::help;
-use super::pane::{Owed, owed};
 use super::past;
-use super::place;
+use super::place::{self, Place, Tops};
 use super::settle::{self, Settling};
 use crate::debugger::{fields, source};
 use crate::testing::signs::{self, Signs, Text};
@@ -114,9 +113,11 @@ pub struct Editor {
     /// F9 was pressed over a text that is covered: why it set nothing shows.
     pub(super) unmarked: bool,
     /// How far down each file it showed was read.
-    pub(super) tops: Rc<RefCell<BTreeMap<String, f32>>>,
+    pub(super) tops: Rc<RefCell<Tops>>,
     /// The file it was seen to show last, [`place::follow`]'s.
-    pub(super) shown: Option<String>,
+    pub(super) shown: Option<Place>,
+    /// The middle of its text in the window, where what stands over the file would be.
+    pub(super) middle: Cell<[f32; 2]>,
     /// How tall that viewport is, and how tall it was when a match was last brought into it.
     pub(super) tall: Rc<Cell<f32>>,
     pub(super) shown_in: f32,
@@ -194,7 +195,7 @@ pub(super) fn act(win: &mut Win, pane: PaneId, act: DraftAct, tx: &mut Tx) {
 
 /// The byte `col` of 0-based `line` in `text`, at a character's start and no further than the
 /// line's end.
-fn byte_at(text: &str, line: LineNo, col: usize) -> usize {
+pub(super) fn byte_at(text: &str, line: LineNo, col: usize) -> usize {
     let starts =
         std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at.saturating_add(1)));
     let start = starts
@@ -359,6 +360,13 @@ pub(super) fn left(win: &Win, pane: PaneId) -> bool {
     })
 }
 
+/// Where the caret of the file `id` was when `pane` left it.
+pub(super) fn caret_left(win: &Win, pane: PaneId, id: &DraftId) -> Option<usize> {
+    let left = win.local.get::<Left>(Some(pane))?;
+    let (_, edit) = left.0.iter().find(|(of, _)| of == id)?;
+    Some(edit.focus)
+}
+
 /// The editor's text changed. Invariant: the editor may hold a file the pane no longer shows
 /// until the next poll, and its text is never told as another file's.
 pub(super) fn typed(win: &mut Win, pane: PaneId, tx: &mut Tx) {
@@ -421,6 +429,9 @@ pub(super) fn insert(win: &mut Win, pane: PaneId, words: &str, tx: &mut Tx) {
 
 /// The keys the editor gives up before it takes the rest: Esc leaves the find bar, then the file.
 fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if after(win, pane, event, tx) {
+        return true;
+    }
     help::hand(win, pane, tx);
     // A key goes over the words the draft has now, never over ones another window or app changed.
     if behind(win, pane) {
@@ -513,14 +524,18 @@ pub(super) fn held(hub: &Hub, pane: PaneId) -> Option<&On> {
     (same && shown_path(&hub.model, pane) == Some(&on.path)).then_some(on)
 }
 
-/// Takes the server's words into the editors, sends what is due and counts the seconds a word stays. Called
-/// from the window's `poll` after its drain; the view runs again when it returns true.
+/// Takes the server's words into the editors, sends what is due and counts the seconds a word
+/// stays. A window's `poll` calls it after its drain; the view runs again when it returns true.
 pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
     let mut changed = false;
     let mut shows = false;
     for (nth, pane) in panes(win).into_iter().enumerate() {
         // What is worked out once for a text is kept in the pane's state, so there is one.
         with(win, pane, |_| ());
+        // A text that was off the screen as it lost the keyboard has not heard of it.
+        if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
+            edit.focused &= has_keys(pane, tx);
+        }
         let open = win.hub.try_borrow().map(|hub| covering(&hub, pane));
         if open.is_ok_and(|over| over.is_none()) {
             let said = with(win, pane, |editor| std::mem::take(&mut editor.unmarked));
@@ -609,6 +624,11 @@ fn changed(editor: &Editor, draft: &Draft) -> Rc<Vec<Range<usize>>> {
     }
 }
 
+/// Whether the keyboard is the text's of `pane`.
+pub(super) fn has_keys(pane: PaneId, tx: &Tx) -> bool {
+    tx.focus_within(&format!("{}.edit", key_of(pane)))
+}
+
 /// Whether the pane types into the file it shows, and has the keyboard for it.
 pub(super) fn typing(pane: &PaneCx<'_>) -> bool {
     let edit = pane.edits.and_then(|edits| edits.get(&text_of(pane.pane)));
@@ -666,7 +686,7 @@ pub(super) fn surface(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option
     };
     let lang = Lang::for_path(path);
     let drawn = editor(pane.tokens(), key, text_of(id), edit, lang, over, hears);
-    Some(place::followed(drawn, editor_state, path))
+    Some(place::followed(drawn, pane.hub, id, editor_state, path))
 }
 
 /// The tests in the words as they are typed, by their 0-based lines.
