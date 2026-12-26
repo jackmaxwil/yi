@@ -21,6 +21,7 @@ use yd_core::reduce::state::Link;
 use yd_core::row::{Row, Rows};
 use yd_ui::grid_view::view::alone;
 use yd_ui::menu::command_box;
+use yd_ui::overlay::boxes;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
 use yd_ui::theme::scale::{code_line, phone, wide, zoom};
 use yd_ui::win::{Hub, Win};
@@ -46,7 +47,8 @@ fn root(win: &Win, cx: &mut Cx<Win>) -> El {
     let Ok(hub) = win.hub.try_borrow() else {
         return col();
     };
-    let base = alone(win, &hub, cx, PaneKind::Code);
+    // Both apps lay their boxes over the panes.
+    let base = boxes::over(alone(win, &hub, cx, PaneKind::Code), &hub, cx);
     rune_kit::root(base, command_box::layer(win, &hub, cx))
 }
 
@@ -539,13 +541,20 @@ fn undo_leaves_exactly_the_other_apps_text() {
 #[test]
 fn a_file_that_only_shows_says_why() -> Check {
     let why = "it is not text";
-    let mut desk = Desk::open(|hub, host| {
-        host.read_only = Some(why.to_owned());
-        host.yi_writes(&mut hub.model, "changed\n");
-    })?;
-    desk.press_line(1)?;
-    assert!(desk.says(&format!("This file only shows here: {why}")));
-    assert_eq!(desk.text(), "", "no editor began");
+    for under in [false, true] {
+        let mut desk = Desk::open(|hub, host| {
+            host.read_only = Some(why.to_owned());
+            host.yi_writes(&mut hub.model, "changed\n");
+        })?;
+        if under {
+            let [x, y, _, h] = desk.rect("code-0.code").ok_or("no text")?;
+            desk.press_at(x + 90.0, y + h - 6.0)?;
+        } else {
+            desk.press_line(1)?;
+        }
+        assert!(desk.says(&format!("This file only shows here: {why}")));
+        assert_eq!(desk.text(), "", "no editor began");
+    }
     Ok(())
 }
 

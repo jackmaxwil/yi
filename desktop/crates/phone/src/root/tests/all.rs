@@ -1,9 +1,16 @@
 //! All on a phone: every panel the host serves is a tile to open, and the panels read only while
 //! they are looked at are read while All is, so their tiles carry the host's own numbers.
 
+use rune::{Mods, TouchPhase};
 use yd_core::address::uri::Address;
+use yd_core::feed::{FILES, FeedEvent, FeedStatus};
+use yd_core::ids::Millis;
 use yd_core::kind::Kind;
+use yd_core::msg::step;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::stand_in::Host;
+use yd_core::reduce::drafts::{DraftAct, DraftMsg};
+use yd_core::row::Row;
 use yd_ui::grid_view::view::open_here;
 
 use super::*;
@@ -199,5 +206,79 @@ fn the_phone_carries_every_language_command() -> Check {
         }
     });
     assert!(missed.borrow().is_empty(), "{:?}", missed.borrow());
+    Ok(())
+}
+
+/// Dies with a letter from an iPad's keyboard lost to what the app lays over its panes, or one
+/// that waits for a finger and does not go where it lands.
+#[test]
+fn a_letter_typed_over_a_file_that_is_read_goes_into_it() -> Check {
+    let said = "fn main() {}\nlet é = 1;\nlet b = 2;\n";
+    for finger in [false, true] {
+        let mut phone = opened(ALLOWED, THREAD)?;
+        let file = Address::new(Kind::File, "src/é.rs")?;
+        let runtime = &mut phone.runtime;
+        // The recording names its folder with a word in place of a path.
+        for thread in (runtime.state.hub.try_borrow_mut()?.model.wire.threads).values_mut() {
+            thread.cwd = "/work".to_owned();
+        }
+        runtime.update(move |win, tx| open_here(win, tx, file));
+        phone.frame();
+        // The session's folder is told first, which drops what was read in another.
+        phone.frame();
+        phone.runtime.update(move |win, _| {
+            let read = Row::new("file:src/é.rs").text("path", "src/é.rs");
+            let read = FeedEvent::Upsert(read.text("text", said));
+            for heard in [read, FeedEvent::Status(FeedStatus::Live)] {
+                dispatch(win, Msg::Feed(FILES, heard));
+            }
+        });
+        phone.frame();
+        let pane = {
+            let hub = phone.runtime.state.hub.try_borrow()?;
+            hub.model.grid.fills(phone.runtime.state.window)
+        };
+        let pane = pane.ok_or("nothing fills the screen")?;
+        let id = {
+            let hub = phone.runtime.state.hub.try_borrow()?;
+            yd_panes::code_view::edit::id_of(&hub, pane).ok_or("no file")?
+        };
+        {
+            let model = &mut phone.runtime.state.hub.try_borrow_mut()?.model;
+            model.wire.drafts = Default::default();
+            let asks = step(model, Msg::Draft(DraftMsg::Act(id.clone(), DraftAct::Open)));
+            let mut host = Host::on(&id, "src/é.rs", said);
+            host.answer(model, asks);
+            let later = Millis(model.now.0 + 1_000);
+            let asks = step(model, Msg::Draft(DraftMsg::Now(later)));
+            host.answer(model, asks);
+        }
+        phone.frame();
+        let line = format!("code-{}.L2", pane.0);
+        let [x, y, _, tall] = phone.rect(&line)?;
+        let (x, y) = (x + 200.0, y + tall / 2.0);
+        let at = phone.runtime.clock();
+        if finger {
+            phone.runtime.touch(1, TouchPhase::Started, x, y, at);
+            phone.runtime.frame(1.0 / 60.0);
+        }
+        let (key, mods) = (Key::Text("ñ".to_owned()), Mods::default());
+        phone.runtime.key(KeyEvent { key, mods });
+        phone.runtime.frame(1.0 / 60.0);
+        if finger {
+            phone.runtime.touch(1, TouchPhase::Ended, x, y, at + 0.03);
+            phone.runtime.frame(1.0 / 60.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        phone.frame();
+        phone.frame();
+        let hub = phone.runtime.state.hub.try_borrow()?;
+        let now = &hub.model.wire.drafts.get(&id).ok_or("no draft")?.text;
+        let want = match finger {
+            true => said.replace("1;", "1;ñ"),
+            false => format!("ñ{said}"),
+        };
+        assert_eq!(*now, want, "finger: {finger}");
+    }
     Ok(())
 }

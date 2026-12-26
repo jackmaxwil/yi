@@ -17,7 +17,7 @@ use yd_core::tokens::{Rgba, Tokens};
 
 use super::doc::{Lang, LineNo};
 use super::marks::{Beside, GutterMark, PROBLEM, rank};
-use super::view::{INSET, Look, narrow};
+use super::view::{INSET, Look, narrow, room};
 use crate::kit::signs::Sign;
 use crate::theme::look::{CODE_LINE, NONE, colour, kit};
 use crate::theme::scale::{code_line, touch};
@@ -293,6 +293,13 @@ pub fn editor(
             (hears.point)(win, pane, None, tx);
         }
     };
+    let own = key.to_owned();
+    let below = move |win: &mut Win, tx: &mut Tx| {
+        if let Some(edit) = win.edits.get_mut(&field) {
+            edit.set_caret(edit.text.len());
+            focus(tx, &own);
+        }
+    };
     col()
         .key(format!("{key}.code"))
         .w_full()
@@ -305,6 +312,7 @@ pub fn editor(
         .on_pointer_move_local(over)
         .on_hover_change(gone)
         .child(text)
+        .child(room(key, below))
 }
 
 /// Brings the match shown into the middle of the viewport of the editor keyed `key`.

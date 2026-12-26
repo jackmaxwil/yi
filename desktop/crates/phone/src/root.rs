@@ -286,7 +286,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .on_secondary_press_local(yd_ui::menu::context::press)
-        .on_paste(yd_ui::term::view::paste)
+        .on_paste(yd_panes::code_view::begin::pasted)
         .on_window_focus(yd_ui::theme::wash::sky::front)
         .child(backdrop(&hub, cx, "phone.backdrop", [inside.child(body)]))
         .children(lock::covered(win).then(|| {

@@ -132,7 +132,7 @@ pub fn dressed(win: &Win, hub: &Hub, cx: &mut Cx<Win>, key: &'static str, body: 
         .h_full()
         .fill(colour(hub.model.tokens.window))
         .preserve_focus_on_press(true)
-        .on_paste(yd_ui::term::view::paste)
+        .on_paste(yd_panes::code_view::begin::pasted)
         .on_drop_files(dropped)
         .accepts_files(Path::is_dir)
         .on_secondary_press_local(context::press)

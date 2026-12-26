@@ -426,6 +426,7 @@ impl CodeView {
             // A finger's drag that scrolls nothing would select the lines it goes over.
             .always_bounce_y(view.small)
             .child(col().w_full().child(list))
+            .children(below(&view))
     }
 
     fn row_at(&self, i: usize) -> Option<Row> {
@@ -779,6 +780,24 @@ impl std::fmt::Debug for CodeView {
             .field("slots", &self.after)
             .finish_non_exhaustive()
     }
+}
+
+/// The room under a short file's last line: a press there is one at the end of the text.
+fn below(view: &Rc<CodeView>) -> Option<El> {
+    let (place, doc) = (view.place.clone()?, view.doc.clone());
+    let pressed = move |win: &mut Win, tx: &mut Tx| {
+        let last = LineNo::from_index(doc.lines().saturating_sub(1));
+        if !tx.mods().cmd {
+            place(win, last, doc.line(last).map_or(0, str::len), tx);
+        }
+    };
+    Some(room(&view.key, pressed))
+}
+
+/// What fills the viewport of the surface keyed `key` under a text shorter than it.
+pub(super) fn room(key: &str, pressed: impl Fn(&mut Win, &mut Tx) + 'static) -> El {
+    let room = el().key(format!("{key}.code.below")).w_full();
+    room.grow(1.0).on_background_press(pressed)
 }
 
 /// Brings `line` of the surface keyed `key` to the top of its view, built or not.

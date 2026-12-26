@@ -192,3 +192,53 @@ fn a_file_read_again_shows_the_lines_it_was_left_at() -> Check {
     assert!((now - was).abs() < 1.0, "left at {was}, back at {now}");
     Ok(())
 }
+
+/// Dies with a press in the empty room under a short file that does nothing, before typing has
+/// begun in it or after.
+#[test]
+fn a_press_under_the_last_line_types_at_the_end_of_the_file() -> Check {
+    for finger in [false, true] {
+        let mut desk = read(finger)?;
+        let was = desk.host.disk.clone();
+        for typing in [false, true] {
+            if typing {
+                key(&mut desk, Key::Up)?;
+            }
+            let [x, y, w, h] = desk.rect("code-0.code").ok_or("no text")?;
+            desk.press_at(x + w / 2.0, y + h - 6.0)?;
+            desk.pass(300)?;
+            desk.typed("é");
+            desk.pass(500)?;
+            let put = if typing { "éé" } else { "é" };
+            assert_eq!(desk.text(), format!("{was}{put}"), "{finger}, {typing}");
+        }
+    }
+    Ok(())
+}
+
+/// Dies with the find field left in the middle of a word, for a file that was pressed before its
+/// host answered.
+#[test]
+fn a_late_answer_takes_nobody_out_of_the_find_field() -> Check {
+    let mut desk = read(false)?;
+    desk.late = true;
+    let id = other(&mut desk, 9)?;
+    desk.pass(100)?;
+    let [x, y, _, tall] = desk.rect("code-0.L3").ok_or("no line")?;
+    desk.press_at(x + 150.0, y + tall / 2.0)?;
+    desk.pass(100)?;
+    desk.rt
+        .update(|win, tx| _ = super::super::carry(win, tx, FIND, &Target::App));
+    desk.pass(100)?;
+    desk.typed("hé");
+    desk.host = Host::on(&id, OTHER, &"let ñ = 1;\n".repeat(9));
+    desk.late = false;
+    desk.pass(500)?;
+    desk.typed("llo");
+    desk.pass(100)?;
+    let edits = &desk.rt.state.edits;
+    let query = edits.get(&query_of(SCENE_PANE)).ok_or("no find")?;
+    assert_eq!(query.text, "héllo");
+    assert_eq!(desk.host.text, desk.host.disk);
+    Ok(())
+}

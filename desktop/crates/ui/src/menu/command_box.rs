@@ -223,7 +223,7 @@ pub fn run(win: &mut Win, tx: &mut Tx, run: Run) -> Ran {
 /// The window root's keys: Esc closes an open menu, then the shortcut map runs its command.
 /// A focused list or text box hears its keys first, so it keeps arrows, Return and Esc.
 pub fn keys(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.key == Key::Escape && (close(win) || context::close(win) || peek::close(win)) {
+    if event.key == Key::Escape && (close(win) || super::shut(win) || peek::close(win)) {
         return true;
     }
     let map = match win.hub.try_borrow() {

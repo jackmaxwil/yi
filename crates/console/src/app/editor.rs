@@ -260,6 +260,8 @@ impl App {
         }
         let row = line.map(|line| line.saturating_sub(1));
         let home = self.state.focused_pane_id();
+        // Read before the editor takes the keys: two chats in one folder both hold the file.
+        let from = self.session_here();
         let group = if quiet {
             self.editor_panel()
         } else {
@@ -284,7 +286,7 @@ impl App {
             None if gone || kept(path) => Editor::new(path, "", workdir),
             None => load(path, workdir)?,
         };
-        self.home_draft(&mut file);
+        self.home_draft(&mut file, from);
         if let Some(row) = row {
             file.jump(row, 0);
         }
@@ -582,6 +584,66 @@ mod tests {
             Some("sentinel"),
             "a frame after an edit kept the rows drawn from the text before it"
         );
+        Ok(())
+    }
+
+    /// Dies with the second file opened from a chat asked about through another chat whose folder
+    /// holds it too, so its Changes and its edits are that chat's.
+    #[test]
+    fn a_file_is_asked_about_through_the_chat_it_was_opened_from()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::model::{SessionId, SessionRow, SessionStatus};
+        let named = |id: &str| SessionId(id.to_owned());
+        for lane in ["", "lané"] {
+            let tag = format!("yi-console-asks-{lane}-{}", std::process::id());
+            let dir = std::env::temp_dir().join(tag);
+            std::fs::create_dir_all(dir.join(lane))?;
+            let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
+            let mut app = App::new(dir.display().to_string(), theme);
+            app.state.link = crate::model::Link::Connected;
+            for (id, root) in [("s-a", dir.clone()), ("s-b", dir.join(lane))] {
+                app.state.upsert_row(SessionRow {
+                    id: named(id),
+                    root: root.display().to_string(),
+                    status: SessionStatus::Idle,
+                    attached: false,
+                    name: None,
+                    created_ms: 0,
+                    last_ms: 0,
+                    pinned: None,
+                });
+            }
+            app.state
+                .split_focused(ratatui::layout::Direction::Horizontal);
+            let panes: Vec<PaneId> = app.state.panes.keys().copied().collect();
+            for (pane, id) in panes.iter().zip(["s-a", "s-b"]) {
+                let pane = app.state.panes.get_mut(pane).ok_or("a pane")?;
+                pane.content = PaneContent::Session {
+                    session: Some(named(id)),
+                    chat: None,
+                };
+            }
+            let chat = *panes.get(1).ok_or("a second pane")?;
+            let (outbound, sent) = Outbound::capture();
+            // The last is opened from the file before it and not from the chat.
+            for (file, from_chat) in [("a.rs", true), ("é.rs", true), ("c.rs", false)] {
+                let path = dir.join(lane).join(file);
+                std::fs::write(&path, "let é = 1;\n")?;
+                if from_chat {
+                    app.focus_pane(chat);
+                }
+                app.open_editor(&path.display().to_string(), String::new());
+                app.send_drafts(&outbound, Instant::now());
+            }
+            std::fs::remove_dir_all(&dir)?;
+            let asks: Vec<serde_json::Value> = sent
+                .try_iter()
+                .filter_map(|line| serde_json::from_str(&line).ok())
+                .collect();
+            let through = asks.iter().map(|ask| &ask["params"]["sessionId"]);
+            let through: Vec<_> = through.filter_map(|id| id.as_str()).collect();
+            assert_eq!(through, ["s-b"; 3], "lane: {lane:?}");
+        }
         Ok(())
     }
 }

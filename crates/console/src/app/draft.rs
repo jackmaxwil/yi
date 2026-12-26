@@ -64,13 +64,18 @@ impl App {
         Some(Path::new(&folder).canonicalize().unwrap_or(folder.into()))
     }
 
-    /// The session a file's asks go to: the pane's own, else one on screen, else any whose folder
-    /// holds the file.
-    pub(super) fn draft_session(&self, path: &str, tried: &[SessionId]) -> Option<SessionId> {
+    /// The session a file's asks go to: `from`, the one it was opened from, else the pane's own,
+    /// else one on screen, else any. Its folder holds the file.
+    pub(super) fn draft_session(
+        &self,
+        path: &str,
+        tried: &[SessionId],
+        from: Option<SessionId>,
+    ) -> Option<SessionId> {
         let file = Path::new(path);
         let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
         let shown = self.state.panes.values().filter_map(|pane| pane.session());
-        let focused = self.state.focused_session();
+        let focused = from.or_else(|| self.state.focused_session());
         let mut known = focused.iter().chain(shown).chain(&self.state.order);
         known
             .find(|id| {
@@ -81,7 +86,7 @@ impl App {
     }
 
     /// Finds `editor` a session to ask through, or says why it is only shown.
-    pub(super) fn home_draft(&mut self, editor: &mut Editor) {
+    pub(super) fn home_draft(&mut self, editor: &mut Editor, from: Option<SessionId>) {
         if editor.draft.id == 0 {
             self.drafts.last_id = self.drafts.last_id.saturating_add(1);
             editor.draft.id = self.drafts.last_id;
@@ -91,7 +96,7 @@ impl App {
             editor.draft.stopped = Some(why);
             return;
         }
-        let session = self.draft_session(&editor.path, &editor.draft.tried);
+        let session = self.draft_session(&editor.path, &editor.draft.tried, from);
         match &session {
             Some(_) => {
                 editor.draft.stopped = None;
@@ -120,7 +125,7 @@ impl App {
             };
             let mut taken = std::mem::replace(editor, Editor::new("", "", String::new()));
             taken.draft.tried.clear();
-            self.home_draft(&mut taken);
+            self.home_draft(&mut taken, None);
             if let Some(slot) = self.draft_editor(0) {
                 *slot = taken;
             }
@@ -191,7 +196,7 @@ impl App {
             let (path, session) = (editor.path.clone(), editor.draft.session.clone());
             editor.draft.tried.extend(session);
             let tried = editor.draft.tried.clone();
-            if let Some(next) = self.draft_session(&path, &tried)
+            if let Some(next) = self.draft_session(&path, &tried, None)
                 && let Some(editor) = self.draft_editor(id)
             {
                 (editor.draft.session, editor.draft.stopped) = (Some(next), None);
@@ -202,7 +207,7 @@ impl App {
             let (path, session) = (editor.path.clone(), editor.draft.session.clone());
             editor.draft.tried.extend(session);
             let tried = editor.draft.tried.clone();
-            let next = self.draft_session(&path, &tried);
+            let next = self.draft_session(&path, &tried, None);
             if let Some(editor) = self.draft_editor(id) {
                 match next.filter(|_| tried.len() < TRIES) {
                     Some(next) => editor.draft.session = Some(next),

@@ -3,13 +3,15 @@
 
 use std::time::Duration;
 
-use rune::{Key, KeyEvent, Picked, Tx};
+use rune::{Key, KeyEvent, Mods, Picked, Tx};
 use yd_core::command::run::shown_path;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg};
 use yd_ui::code::doc::LineNo;
 use yd_ui::grid_view::view::focused;
+use yd_ui::menu;
+use yd_ui::overlay::boxes::LAYER_BOXES;
 use yd_ui::pane::SCENE_PANE;
 use yd_ui::theme::scale::touch;
 use yd_ui::win::{Win, dispatch};
@@ -66,7 +68,8 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
             None => SCENE_PANE,
             Some(_) => focused(&hub, window)?,
         };
-        let here = tx.focused().is_none() || tx.focus_within(&key_of(pane));
+        // A button keeps the keyboard once it is pressed, and has no use for a letter.
+        let here = !tx.text_focused() || tx.focus_within(&key_of(pane));
         let read = here && edit::covering(&hub, pane).is_none();
         let middle = hub.panes.get::<Editor>(Some(pane))?.middle.get();
         read.then_some((pane, middle))
@@ -84,16 +87,35 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
         took(win, pane, event, tx);
         return true;
     }
-    // Whatever stands over the text, a menu say, is what the person looks at and not the text.
+    if menu::open(win) {
+        return true;
+    }
+    // Whatever stands over the text is what the person looks at. Invariant: a window's boxes lie
+    // over all of it and take no input, so they are looked through.
     let event = event.clone();
-    let free = move |win: &mut Win, over: Option<Picked>, tx: &mut Tx| {
+    let free = move |win: &mut Win, over: Vec<Picked>, tx: &mut Tx| {
         let text = format!("{}.code", key_of(pane));
-        if over.is_some_and(|over| over.path().split('/').any(|part| part == text)) {
+        let within = |over: &Picked, key: &str| over.path().split('/').any(|part| part == key);
+        let mut over = over.iter().filter(|over| !within(over, LAYER_BOXES));
+        if over.next().is_some_and(|over| within(over, &text)) {
+            tx.blur();
             took(win, pane, &event, tx);
         }
     };
-    tx.element_at(x, y, free);
+    tx.elements_at(x, y, free);
     true
+}
+
+/// A paste no field took is a terminal's, or comes right behind a file's first letters and goes in
+/// behind them. It is a window's paste hook.
+pub fn pasted(win: &mut Win, words: &str, tx: &mut Tx) {
+    yd_ui::term::view::paste(win, words, tx);
+    let pane = edit::panes(win).first().copied();
+    let waits = |pane: &PaneId| edit::with(win, *pane, |editor| editor.owed.waits()) == Some(true);
+    if let Some(pane) = pane.filter(waits) {
+        let (key, mods) = (Key::Text(words.to_owned()), Mods::default());
+        took(win, pane, &KeyEvent { key, mods }, tx);
+    }
 }
 
 /// Takes a key for the text of `pane`: a letter waits for a tap where a finger may still come to
@@ -166,6 +188,8 @@ fn begin(win: &mut Win, pane: PaneId, tx: &mut Tx) {
         return;
     }
     if !answered(win, pane) {
+        // A field that kept the keyboard would look as if the person had gone back to it.
+        tx.blur();
         edit::with(win, pane, |editor| {
             editor.owed = Owed { asks: true, ..owed }
         });
@@ -173,8 +197,14 @@ fn begin(win: &mut Win, pane: PaneId, tx: &mut Tx) {
 }
 
 /// The text of `pane` has the keyboard, and `event` came to it: what waits goes in first. True
-/// when the key comes to it again, behind the ones it was behind.
+/// when the key comes to it again, behind the ones it was behind, or is an open menu's.
 pub(super) fn after(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if menu::open(win) && !event.mods.cmd && !event.mods.ctrl {
+        if event.key == Key::Escape {
+            menu::shut(win);
+        }
+        return true;
+    }
     let owed = edit::with(win, pane, |editor| std::mem::take(&mut editor.owed));
     let owed = owed.unwrap_or_default();
     if !owed.words.is_empty() {
@@ -193,8 +223,13 @@ pub(super) fn owed(win: &mut Win, pane: PaneId, tx: &mut Tx, now: Millis) -> boo
     left_behind(win, pane);
     let answered = answered(win, pane);
     let typing = edit::has_keys(pane, tx);
+    let elsewhere = !typing && tx.focused().is_some();
     let next = edit::with(win, pane, |editor| {
         let owed = &mut editor.owed;
+        // The person went to type in another field, and the answer must not take them out of it.
+        if owed.asks && elsewhere {
+            *owed = Owed::default();
+        }
         if !owed.waits() || (owed.asks && !answered) {
             return None;
         }
