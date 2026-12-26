@@ -131,6 +131,9 @@ pub(super) fn key(win: &mut Win, tx: &Tx, pane: PaneId, event: &KeyEvent) -> boo
         return with(win, pane, begin).is_some();
     }
     let plain = event.mods == Mods::default();
+    if plain && event.key == Key::Up && typed.is_empty() && super::recalled(win, pane) {
+        return true;
+    }
     let up = match event.key {
         Key::Up if plain => true,
         Key::Down if plain => false,

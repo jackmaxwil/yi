@@ -46,6 +46,13 @@ fn rect(tree: &[ElementInfo], key: &str) -> Result<[f32; 4], Box<dyn Error>> {
     Ok(found.ok_or_else(|| format!("no element keyed {key}"))?.rect)
 }
 
+/// The key of the newest question's block.
+fn asked(rt: &Runtime<Win>) -> Result<String, Box<dyn Error>> {
+    let mut keys = rt.elements().into_iter().filter_map(|e| e.key);
+    let ask = |key: &String| key.starts_with("chat-0.block.ask.") && !key.ends_with(".copy");
+    Ok(keys.rfind(ask).ok_or("no question is drawn")?)
+}
+
 /// Rests the pointer at the middle of `key` for `secs`.
 fn rest(rt: &mut Runtime<Win>, key: &str, secs: f32) -> Check {
     let [x, y, w, h] = rect(&rt.elements(), key)?;
@@ -89,7 +96,8 @@ fn the_document_reads_the_turn_it_is_on_with_its_details_out_of_sight() -> Check
 fn resting_on_the_ask_shows_its_facts_and_actions_and_moves_nothing() -> Check {
     let mut rt = draw(scene::thread)?;
     let before = rect(&rt.elements(), "chat-0.block.steps")?;
-    rest(&mut rt, "chat-0.block.ask", 0.6)?;
+    let ask = asked(&rt)?;
+    rest(&mut rt, &ask, 0.6)?;
     let tree = rt.elements();
     for words in [
         "17:57:58",
@@ -111,7 +119,8 @@ fn resting_on_the_ask_shows_its_facts_and_actions_and_moves_nothing() -> Check {
 #[test]
 fn a_pass_quicker_than_the_intent_delay_shows_nothing() -> Check {
     let mut rt = draw(scene::thread)?;
-    rest(&mut rt, "chat-0.block.ask", 0.2)?;
+    let ask = asked(&rt)?;
+    rest(&mut rt, &ask, 0.2)?;
     assert!(
         !has(&rt.elements(), "3 files in context"),
         "shown before the delay"
@@ -213,8 +222,8 @@ fn words_typed_into_the_document_composer_show_and_send_as_a_prompt() -> Check {
     let prompt = lines
         .iter()
         .any(|line| line.contains("session/prompt") && line.contains("ship it"));
-    // A thread that is busy keeps the prompt until its turn ends, and says so.
-    let queued = has(&rt.elements(), "queued · ship it");
+    // A thread that is busy gives the words to its turn, and says so.
+    let queued = has(&rt.elements(), "joins this turn · ship it");
     assert!(prompt || queued, "{lines:?}");
     Ok(())
 }
@@ -303,5 +312,47 @@ fn a_thought_reads_as_one_line_that_a_press_opens_in_place() -> Check {
 fn the_document_shows_the_question_a_turn_ended_on() -> Check {
     let rt = draw(crate::chat::pane::scenes::asked)?;
     assert!(has(&rt.elements(), "Keep the reader's cache, or drop it?"));
+    Ok(())
+}
+
+/// Dies with the strip's Copy taking the words it drew: an answer's first section, and a question
+/// cut at the cap.
+#[test]
+fn copy_takes_the_whole_message_and_says_so() -> Check {
+    use crate::chat::pane::scenes::{asks, said, says};
+    const ANSWERED: &str = "Erst dies.\n\n## Dann das\n\nUnd `mehr`.";
+    fn asked() -> String {
+        "größer und wärmer 🙂 ".repeat(2_000).trim().to_owned()
+    }
+    for (setup, key, whole) in [
+        (
+            (|hub| said(hub, &[asks("Kurz?"), says(ANSWERED)])) as fn(&mut Hub),
+            "chat-0.block.answer.1",
+            ANSWERED.to_owned(),
+        ),
+        (
+            |hub| said(hub, &[asks(&asked()), says("Gut.")]),
+            "chat-0.block.ask.0",
+            asked(),
+        ),
+    ] {
+        let mut rt = draw(setup)?;
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.wheel_xy(600.0, 300.0, 0.0, 90_000.0);
+        rt.frame(0.5);
+        let [x, y, w, _] = rect(&rt.elements(), key)?;
+        rt.pointer_move(x + w / 2.0, y + 8.0);
+        for _ in 0..12 {
+            rt.frame(0.05);
+        }
+        let [x, y, w, h] = rect(&rt.elements(), &format!("{key}.copy"))?;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.016);
+        let held = clipboard.text().ok_or("nothing copied")?;
+        assert_eq!(held.to_string(), whole);
+        assert!(has(&rt.elements(), "Copied"), "{key} says so");
+    }
     Ok(())
 }
