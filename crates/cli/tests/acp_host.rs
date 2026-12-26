@@ -3964,7 +3964,8 @@ fn unparsed_readers(id: &str, plan: &str, prefix: &str, count: usize) -> Value {
     append
 }
 
-/// Waits until `plan` has started `count` children and none is running; the view text then.
+/// Waits until `plan` has started `count` children, none is running and the engine has put each
+/// that failed back to pending, as it does after the end is told; the view text then.
 fn settled_at(
     client: &mut AcpClient,
     session: &str,
@@ -3981,7 +3982,8 @@ fn settled_at(
             ("view", Some(plan), json!({"full": true})),
         )?;
         text = view["text"].as_str().unwrap_or_default().to_owned();
-        if !text.contains("- running") && started(dir, plan)? >= count {
+        let moving = text.contains("- running") || text.contains("- failed");
+        if !moving && started(dir, plan)? >= count {
             break;
         }
         std::thread::sleep(Duration::from_millis(500));
