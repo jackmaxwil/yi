@@ -21,6 +21,11 @@ cut: none desktop/crates/panes/src/chat_doc/view.rs
 cut: none desktop/crates/panes/src/compact.rs
 cut: none desktop/crates/panes/src/trace/pane.rs
 cut: none desktop/crates/phone/tests/journey.rs
+shares: #3244 it draws a recap row in the same chat; two small conflicts, in commands.rs and turns.rs, are for whichever lands second
+shares: #3237 it reads the recap in the reducer; the two branches merge without a conflict
+shares: #3218 it keeps an answer that is edited later; the two branches merge without a conflict
+shares: #3199 it saves files typed in the apps; two small conflicts, in step.rs and the phone journeys, are for whichever lands second
+shares: #3141 it imports outside language work over many files, which the languages stage of #3210 replaces
 ledger+: desktop app | a sent message is edited in the box and sent again from before it, on every app that shows the session, with nothing lost when it is refused (`chat::pane::tests::again::an_edit_goes_back_first_and_sends_the_new_words_once_the_server_has`, T0)
 decision: an edited message goes back to before it only once Send is pressed, and the server is asked to go back first and given the words after it answers | the terminal goes back first and leaves the words in the box, so a person who changes their mind has already lost the later turns from view; here a cancel changes nothing, and a refusal finds the words still in the box | send `_yi/rewind` as the edit begins and let its unsent words fill the box
 ledger+: desktop app | go back to before an answer, with the files or without, by its menu or the session tree, and fork from any stored message into the same pane (`chat::pane::tests::back::going_back_offers_the_terminals_two_choices_and_goes_to_before_the_prompt`, T0)
