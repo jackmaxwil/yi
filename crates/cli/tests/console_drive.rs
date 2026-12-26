@@ -649,10 +649,12 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
     let tide = dir.join("tide").display().to_string();
     let loose = dir.join("loose").display().to_string();
     let held = dir.join("held").display().to_string();
+    let free = home.join(".yi/lanes/6b85/free").display().to_string();
     for tree in [
         ["-b", "tide-work", &tide].as_slice(),
         &["--detach", &loose],
         &["-b", "yi/another-chat", &held],
+        &["--detach", &free],
     ] {
         let added = yi_tools::keyless_command("git")
             .args(["-C", &root.display().to_string()])
@@ -708,7 +710,9 @@ fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> T
         assert!(drawn.contains(place), "{place}\n{drawn}");
     }
     let places = std::fs::read_to_string(frames.join("snap-places.txt"))?;
-    assert!(!places.contains("another-chat"), "{places}");
+    for lane in ["another-chat", "in free"] {
+        assert!(!places.contains(lane), "{lane}\n{places}");
+    }
     Ok(())
 }
 

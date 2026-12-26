@@ -1516,8 +1516,8 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
 - ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
-  (as it stands, claiming no lane; the project folder itself is named, a chat's own `yi/` lane is
-  left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
+  (as it stands, claiming no lane; the project folder itself is named, a chat's own lane, held or
+  free, is left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
   A console joined to another host lists no checkouts and says so.
 - ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
   as one mark; the prompt carries its title and its `history://` address, never its words. A draft

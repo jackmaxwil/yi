@@ -52,8 +52,10 @@ struct Tree {
     main: bool,
 }
 
-/// What a chat's own lane is on: another chat holds that checkout, so it is not one to start in.
+/// A chat's own lane, by its branch and by the pool it is taken from: another chat holds it, or is
+/// handed it next, so it is not one to start in.
 const LANE: &str = "yi/";
+const POOL: &str = "/.yi/lanes/";
 
 /// A repository's checkouts, the main one first, read from git's own files: the console never
 /// starts a program.
@@ -99,7 +101,7 @@ fn trees(root: &Path) -> Vec<Tree> {
             let git = admin.join(read(admin.join("gitdir")).trim());
             tree(git.parent()?, &admin, false)
         })
-        .filter(|tree| !tree.branch.starts_with(LANE))
+        .filter(|tree| !tree.branch.starts_with(LANE) && !tree.path.contains(POOL))
         .collect();
     linked.sort_by(|one, other| one.path.cmp(&other.path));
     main.flatten().into_iter().chain(linked).collect()
