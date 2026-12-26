@@ -185,3 +185,13 @@ fn a_finished_turn_chimes_for_words_sent_here_on_a_phone() -> Check {
 fn yi_is_updated_after_one_question_on_a_phone() -> Check {
     gaps::yi_is_updated_after_one_question(&APP, 43.9)
 }
+
+#[test]
+fn a_question_never_moves_to_another_change() -> Check {
+    does::a_question_never_moves_to_another_change(&APP)
+}
+
+#[test]
+fn a_menus_question_goes_with_its_agent() -> Check {
+    does::a_menus_question_goes_with_its_agent(&APP)
+}

@@ -160,17 +160,27 @@ fn panel(runtime: &mut Runtime<Win>, kind: PaneKind) -> Check {
     Ok(())
 }
 
-/// Presses what reads `words`.
-fn press_words(runtime: &mut Runtime<Win>, words: &str) -> Check {
+/// The middle of the one of the elements reading `words` that is `nth` from the top.
+fn reading(runtime: &Runtime<Win>, words: &str, nth: usize) -> Result<(f32, f32), Fault> {
     let all = runtime.elements();
-    let mut live = all.iter().filter(|element| !element.exiting);
-    let found = live.find(|e| e.text.as_deref() == Some(words));
+    let live = all.iter().filter(|element| !element.exiting);
+    let mut found = live.filter(|e| e.text.as_deref() == Some(words));
+    let found = found.nth(nth);
     let [x, y, w, h] = found.ok_or_else(|| format!("nothing reads {words}"))?.rect;
-    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    Ok((x + w / 2.0, y + h / 2.0))
+}
+
+fn press_at(runtime: &mut Runtime<Win>, (x, y): (f32, f32)) {
     runtime.pointer_move(x, y);
     runtime.pointer_down(x, y);
     runtime.pointer_up(x, y);
     settle(runtime);
+}
+
+/// Presses what reads `words`.
+fn press_words(runtime: &mut Runtime<Win>, words: &str) -> Check {
+    let at = reading(runtime, words, 0)?;
+    press_at(runtime, at);
     Ok(())
 }
 
@@ -299,6 +309,26 @@ pub fn every_stop_of_a_child_asks_once(app: &App) -> Check {
     asks(&mut runtime, &stop, before)
 }
 
+/// Dies with an open menu still asking to stop an agent that ended by itself meanwhile.
+pub fn a_menus_question_goes_with_its_agent(app: &App) -> Check {
+    let (mut runtime, _) = playing(app, CHILD, RUNS)?;
+    let child = {
+        let hub = runtime.state.hub.try_borrow()?;
+        let thread = hub.model.wire.threads.values().next().ok_or("no session")?;
+        child_address(&thread.id, &thread.agents.first().ok_or("no child")?.id)?
+    };
+    menu(&mut runtime, &child);
+    tap(&mut runtime, &row(AGENT_STOP))?;
+    assert!(says(&runtime, context::LOST), "it asks");
+    let rest: Vec<&str> = CHILD.lines().skip(RUNS).collect();
+    let rest = rest.join("\n");
+    play(&mut runtime.state.hub.try_borrow_mut()?.model, &rest)?;
+    settle(&mut runtime);
+    assert!(ending(&runtime, &row(AGENT_STOP))?.disabled, "it ended");
+    assert!(!says(&runtime, context::LOST), "it asks on");
+    Ok(())
+}
+
 /// With no turn running, Stop is off and says so; a press on it does nothing.
 pub fn stop_says_when_nothing_is_running(app: &App) -> Check {
     let (mut runtime, sent) = playing(app, EDITS, usize::MAX)?;
@@ -372,14 +402,6 @@ pub fn the_rows_that_name_a_turn_open_it(app: &App) -> Check {
     let lines = Address::new(Kind::Lines, "größe.txt")?.part("L1");
     menu(&mut runtime, &lines);
     tap(&mut runtime, &row(WHICH_TURN))?;
-    let all = runtime.elements();
-    eprintln!(
-        "TRACE {:?}",
-        all.iter()
-            .filter(|e| !e.exiting)
-            .filter_map(|e| e.text.as_deref())
-            .collect::<Vec<_>>()
-    );
     assert!(
         ending(&runtime, ".pane-header")?
             .key
@@ -422,6 +444,79 @@ const SHIFTED: &str = "--- a/notes.txt\n+++ b/notes.txt\n\
     @@ -9,16 +9,6 @@\n 9\n 10\n 11\n-12\n-13\n-14\n-15\n-16\n-17\n-18\n-19\n-20\n-21\n 22\n 23\n 24\n\
     @@ -27,6 +17,7 @@\n 27\n 28\n 29\n+neu ✓\n 30\n 31\n 32\n";
 
+/// Lists `notes.txt` as changed by `patch`, as the source says it, with no frame drawn.
+fn feed_change(runtime: &mut Runtime<Win>, patch: &str) {
+    let change = Row::new("change:notes.txt").text("status", "M");
+    let change = change.text("patch", patch.to_owned());
+    let change = change.text("added", "1").text("removed", "10");
+    let reset = Msg::Feed(CHANGES, FeedEvent::Reset(vec![change]));
+    runtime.update(move |win, _| dispatch(win, reset.clone()));
+}
+
+/// Three uncommitted changes of one file, by their added words.
+const THREE: [&str; 3] = ["oben", "Mitte ✓", "unten"];
+
+/// The patch of those of [`THREE`] still there.
+fn patch_of(left: &[usize]) -> String {
+    let hunk = |(before, n): (usize, &usize)| {
+        let old = n * 10 + 1;
+        let new = old + before;
+        let words = THREE.get(*n).copied().unwrap_or_default();
+        format!("@@ -{old},2 +{new},3 @@\n {old}\n+{words}\n {}\n", old + 1)
+    };
+    let hunks: String = left.iter().enumerate().map(hunk).collect();
+    format!("--- a/notes.txt\n+++ b/notes.txt\n{hunks}")
+}
+
+/// Dies with a question about one change becoming a question about its neighbour, once a change
+/// of the same file is put back elsewhere: by the row of the menu, and by the change's Revert.
+pub fn a_question_never_moves_to_another_change(app: &App) -> Check {
+    const ASKS: &str = "Put these lines back as they were?";
+    let (mut runtime, _) = playing(app, EDITS, usize::MAX)?;
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let heard = Rc::clone(&sent);
+    runtime.state.hub.try_borrow_mut()?.set_sink(move |effect| {
+        if let Effect::Source(_, SourceCmd::Revert { hunk, .. }) = effect {
+            heard.borrow_mut().push(hunk);
+        }
+    });
+    panel(&mut runtime, PaneKind::Changes)?;
+    let ask = |runtime: &mut Runtime<Win>, by_menu: bool| -> Check {
+        feed_change(runtime, &patch_of(&[0, 1, 2]));
+        settle(runtime);
+        if by_menu {
+            hold(app, runtime, ".row.notes.txt:1:1.L13")?;
+            tap(runtime, &row(PUT_BACK))?;
+        } else {
+            let at = reading(runtime, "Revert", 1)?;
+            press_at(runtime, at);
+        }
+        ending(runtime, ".ask.notes.txt:1").map(drop)
+    };
+    for by_menu in [true, false] {
+        for left in [&[1, 2][..], &[0, 2]] {
+            ask(&mut runtime, by_menu)?;
+            feed_change(&mut runtime, &patch_of(left));
+            settle(&mut runtime);
+            assert!(!says(&runtime, ASKS), "{left:?} left: it asks on");
+            // The list changes between the drawing and the press.
+            ask(&mut runtime, by_menu)?;
+            let yes = reading(&runtime, "Put back", 0)?;
+            feed_change(&mut runtime, &patch_of(left));
+            press_at(&mut runtime, yes);
+            assert_eq!(*sent.borrow(), Vec::<String>::new(), "{left:?} left");
+        }
+        // The list read again with the change still in its place: the question stands.
+        ask(&mut runtime, by_menu)?;
+        feed_change(&mut runtime, &patch_of(&[0, 1]));
+        settle(&mut runtime);
+        press_words(&mut runtime, "Put back")?;
+        let one = sent.borrow_mut().pop().ok_or("nothing was put back")?;
+        assert_eq!(one, " 11\n+Mitte ✓\n 12");
+    }
+    Ok(())
+}
+
 /// The change put back is the one the pressed line is in, though another holds its number; a line
 /// that did not change, or is of an edit since written over, puts none back.
 pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
@@ -433,17 +528,7 @@ pub fn the_change_put_back_is_the_one_pressed(app: &App) -> Check {
             heard.borrow_mut().push(hunk);
         }
     });
-    let change = Row::new("change:notes.txt")
-        .text("status", "M")
-        .text("patch", SHIFTED);
-    let (added, removed) = ("1", "10");
-    let change = change.text("added", added).text("removed", removed);
-    runtime.update(move |win, _| {
-        dispatch(
-            win,
-            Msg::Feed(CHANGES, FeedEvent::Reset(vec![change.clone()])),
-        );
-    });
+    feed_change(&mut runtime, SHIFTED);
     let put = row(PUT_BACK);
     let at = |line: u32| Address::new(Kind::Lines, "notes.txt").map(|a| a.part(format!("L{line}")));
     for (pressed, hunk) in [

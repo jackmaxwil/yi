@@ -1895,7 +1895,10 @@ fn background_session_recaps_when_returned_to() -> TestResult {
             Step::Expect("session/resume", resume_alpha),
             Step::Expect("_yi/seen", |frame| vec![ok(frame, json!({}))]),
             Step::Expect("_yi/recap", |frame| {
-                vec![ok(frame, json!({"text": "Finished the sidebar work."}))]
+                vec![ok(
+                    frame,
+                    json!({"text": "Finished the sidebar work.", "next": "Run it on Linux."}),
+                )]
             }),
         ],
         "wait-frame 5000 1 SA\n\
@@ -1911,6 +1914,7 @@ fn background_session_recaps_when_returned_to() -> TestResult {
          key up\n\
          key enter\n\
          wait-frame 5000 Finished the sidebar work.\n\
+         wait-frame 5000 Next: Run it on Linux.\n\
          quit\n",
         false,
         SidebarMode::Rail,
@@ -5357,7 +5361,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 12\nmouse up 110 12\nwait-frame 3000 100▌\n\
+         mouse down 110 13\nmouse up 110 13\nwait-frame 3000 100▌\n\
          key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\

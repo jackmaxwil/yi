@@ -17,8 +17,8 @@ use crate::settings::pane::act;
 use crate::settings::pane::state::Tab;
 
 /// The verbs the menu offers, in the terminal's order and words. Yi answers each over
-/// `_yi/slash` but the eleven [`run`] opens here; Yi refuses any other word in its own words.
-pub(crate) const COMMANDS: [(&str, &str); 28] = [
+/// `_yi/slash` but those [`run`] opens here; Yi refuses any other word in its own words.
+pub(crate) const COMMANDS: [(&str, &str); 29] = [
     ("new", "start a session"),
     ("undo", "restore the last turn's files"),
     ("tree", "open the entry tree"),
@@ -49,6 +49,7 @@ pub(crate) const COMMANDS: [(&str, &str); 28] = [
         "keep a secret for this chat, as /secret github.token",
     ),
     ("quota", "show subscription quota and when it resets"),
+    ("recap", "say where the work stands and what comes next"),
     (
         "local",
         "install, start, stop or remove a local inference engine",

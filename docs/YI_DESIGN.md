@@ -170,8 +170,10 @@ The file is Pi's v4 session JSONL format, a byte-level contract: a header, then 
   Steering is taken after each turn; follow-ups only when the loop would end.
 - A maximal run of `Parallel` calls executes concurrently; the first `Sequential` call closes it.
   The first failed write or command (`AgentTool::gates_message`, judged by `shown_failed`, so a
-  non-zero exit counts) ends the message: every later call is answered `not_run`, naming it, unless
-  an interrupt answers it `aborted` first. A failed read or ledger call ends nothing.
+  non-zero exit counts) ends the message's work: every later call is answered `not_run`, naming
+  it, except a read or a search (`AgentTool::runs_after_failure`), unless an interrupt answers it
+  `aborted` first. A failed read or ledger call ends nothing. A message of more than
+  `MESSAGE_CALLS` (64) calls runs none of them.
   `StopReason::Length` fails every tool call in the message unrun.
 - An unknown tool name is repaired only by a unique normalized match (case, separators,
   namespace prefix, `tool` affix). Text opening `<tool_call>` with no call is `UNPARSED_MARKUP`.
@@ -659,8 +661,8 @@ execution or refusal at the broker.
 - Three consecutive policy refusals in one turn trip the refusal circuit-breaker. Tool, proxy and
   outbox refusals count; an allowed call or a new turn resets the count. The third refusal marks the
   last word due, the loop's ordinary-answer path honors it as well as its tool-call path, and the
-  turn ends with the outstanding remedy. A batch still stops at its first failed call, so siblings
-  after the tripping call do not execute.
+  turn ends with the outstanding remedy. A batch still stops at its first failed call, so only a
+  read or a search after the tripping call executes.
 - `git_dirs` reads `.git`, `gitdir:` and `commondir` with bounded reads, trusting a pointer only
   to a `HEAD`; catastrophic matching covers every spelling and reads through wrappers.
 - `yi ask --scope GLOB` (repeatable, relative to the working directory; `yi acp` takes it for every session it opens) keeps a command rule per glob,

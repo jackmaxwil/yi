@@ -153,3 +153,13 @@ fn a_finished_turn_chimes_for_words_sent_here_on_a_mac() -> Check {
 fn yi_is_updated_after_one_question_on_a_mac() -> Check {
     gaps::yi_is_updated_after_one_question(&APP, 0.0)
 }
+
+#[test]
+fn a_question_never_moves_to_another_change() -> Check {
+    does::a_question_never_moves_to_another_change(&APP)
+}
+
+#[test]
+fn a_menus_question_goes_with_its_agent() -> Check {
+    does::a_menus_question_goes_with_its_agent(&APP)
+}

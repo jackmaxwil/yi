@@ -190,9 +190,18 @@ impl SubagentHost {
 
     /// Where `name` was cut: a free tree's base, a child's from its branch, the session's `HEAD`.
     fn tree_base(&self, name: &str, path: &Path) -> Result<Sha, String> {
+        self.base_by(name, path, ChildTree::base)
+    }
+
+    fn base_by(
+        &self,
+        name: &str,
+        path: &Path,
+        base: impl Fn(&ChildTree) -> &Sha,
+    ) -> Result<Sha, String> {
         let trees = free().lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(tree) = self.free_tree(&trees, name, false) {
-            return Ok(tree.base().clone());
+            return Ok(base(tree).clone());
         }
         drop(trees);
         let children = self
@@ -204,7 +213,7 @@ impl SubagentHost {
             .and_then(|key| children.get(&key));
         let cut = child
             .and_then(|child| child.worktree.as_ref())
-            .map(|tree| tree.base().clone());
+            .map(|tree| base(tree).clone());
         drop(children);
         cut.map_or_else(|| base_of(path), Ok)
     }
@@ -534,12 +543,13 @@ impl SubagentHost {
 
     fn tree_merge(&self, payload: &Map<String, Value>, strict: Strict) -> Reply {
         let ours = self.tree_path(text(payload, "tree")?, strict.is_some())?;
+        let into = ops::top(&ours);
         let others = strings(payload, "others")?;
         let (mut merged, mut conflicts, mut folded) = (Vec::new(), Vec::new(), Vec::new());
         let mut judged = Vec::new();
         for other in &others {
             let path = self.tree_path(other, strict.is_some())?;
-            let base = self.tree_base(other, &path)?;
+            let base = self.base_by(other, &path, |tree| tree.fold_base(&into))?;
             let now = warm::snapshot(&path, None).map_err(|error| error.to_string())?;
             if let Some(wall) = strict {
                 let names = ops::changed(&path, base.as_str(), now.as_str(), &[]);

@@ -90,7 +90,10 @@ struct Ending(Option<Child>);
 
 /// The child that a second press on its Stop ends; [`LOST`] is said beside each Stop of it.
 pub(crate) fn ending(hub: &Hub) -> Option<&Child> {
-    hub.panes.get::<Ending>(None)?.0.as_ref()
+    let child = hub.panes.get::<Ending>(None)?.0.as_ref()?;
+    let agent = agent(hub.model.wire.threads.get(&child.thread)?, child)?;
+    // Incident: an agent that ended by itself was still said to lose its work at a second press.
+    agent.ended().is_none().then_some(child)
 }
 
 /// A Stop of `child` was pressed: the first press asks, as the row of its menu does.

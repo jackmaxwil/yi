@@ -430,6 +430,13 @@ impl AgentTool for ToolAdapter {
         }
     }
 
+    fn runs_after_failure(&self, args: &Map<String, Value>) -> bool {
+        let read = yi_tools::ToolKind::Read;
+        (self.tool.kind() == read && self.tool.kind_for(args) == read)
+            && !self.tool.rests_on_earlier()
+            && !self.tool.user_program()
+    }
+
     fn gates_message(&self, args: &Map<String, Value>) -> bool {
         match self.tool.kind_for(args) {
             yi_tools::ToolKind::Write | yi_tools::ToolKind::Exec => true,

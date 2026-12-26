@@ -54,7 +54,7 @@ pub const LIMITS_ASK: CommandId = CommandId("thread.limits");
 pub const LIMITS_CLOSE: CommandId = CommandId("thread.limits-close");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
-/// Takes the next prompt Yi offered away: shown, taken or typed over.
+/// The person is writing: takes the next prompt Yi offered away, and calls a due recap off.
 pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
 /// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
 pub const REWRITE: CommandId = CommandId("thread.rewrite");
@@ -380,7 +380,8 @@ impl Wire {
                 return;
             }
             (SUGGEST_DROP, _) => {
-                self.thread(thread).suggestion = Suggestion::Quiet;
+                let thread = self.thread(thread);
+                (thread.suggestion, thread.recap_due) = (Suggestion::Quiet, None);
                 return;
             }
             (REWRITE, Some(text)) => match rewrite::rewrite_params(thread, text) {
@@ -418,6 +419,7 @@ impl Wire {
                 }
                 return;
             }
+            (SLASH, Some("recap")) => return self.ask_recap(thread, false, at, out),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SECRET_ASK, Some(name)) => return self.secret_ask(thread, name, at),
             (LIMITS_ASK, Some(of)) => {
@@ -530,7 +532,7 @@ impl Wire {
         }
         if unseen && up {
             self.call(request::SEEN, request::of_thread(id), at, out);
-            self.call(request::RECAP, request::of_thread(id), at, out);
+            self.ask_recap(id, true, at, out);
         }
     }
 
