@@ -43,7 +43,7 @@ fn rows(desk: &mut Desk) -> Result<Vec<String>, Box<dyn Error>> {
 #[test]
 fn the_files_menu_lists_what_works_on_it_now() -> Check {
     let mut desk = over(None)?;
-    let none = ["Attach to chat", "History", "Changes", "Copy path"];
+    let none = ["Attach", "History", "Changes", "Copy path"];
     assert_eq!(rows(&mut desk)?, none);
 
     let mut desk = over(Some("ready"))?;
@@ -51,7 +51,7 @@ fn the_files_menu_lists_what_works_on_it_now() -> Check {
         !desk.says("rust-analyzer"),
         "a server that is well says nothing"
     );
-    let read = ["Attach to chat", "History", "Changes"];
+    let read = ["Attach", "History", "Changes"];
     let helps = [
         "Outline",
         "Problems",

@@ -175,6 +175,11 @@ pub const SCENES: &[Scene] = &[
         setup: |hub| worked(hub, "chat/again"),
     },
     Scene {
+        name: "shell/narrow-menu",
+        stage: Stage::View(phone_menu),
+        setup: phone_lines_menu,
+    },
+    Scene {
         name: "shell/narrow-page",
         stage: Stage::View(yd_panes::compact::view),
         setup: |hub| worked(hub, "chat/page"),
@@ -394,6 +399,21 @@ fn recorded_on_phone(hub: &mut Hub, recording: &str) {
     narrowed(hub, thread);
 }
 
+/// A phone's chat with the menu of a changed line open over it.
+fn phone_lines_menu(hub: &mut Hub) {
+    worked(hub, "chat/page");
+    hub.model.wire.served = Some(vec![PaneKind::Changes]);
+    if let Ok(line) = Address::new(Kind::Lines, "src/middleware/rate_limit.rs") {
+        let thing = Thing::at(&hub.model, line.part("L18"));
+        context::open_in(hub, MAIN, [40.0, 220.0], thing);
+    }
+}
+
+fn phone_menu(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    let page = yd_panes::compact::view(win, hub, cx);
+    rune_kit::root(page, context::view(win, hub, cx))
+}
+
 fn phone_tools(hub: &mut Hub) {
     recorded_on_phone(hub, TOOLS);
 }
@@ -538,11 +558,6 @@ fn phone_file_failed(hub: &mut Hub) {
         .text("language", "Rust")
         .text("status", why);
     step(&mut hub.model, Msg::Feed(LSP, FeedEvent::Upsert(server)));
-}
-
-fn phone_menu(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
-    let page = yd_panes::compact::view(win, hub, cx);
-    rune_kit::root(page, context::view(win, hub, cx))
 }
 
 /// [`phone_changes`] with its commit sheet up.

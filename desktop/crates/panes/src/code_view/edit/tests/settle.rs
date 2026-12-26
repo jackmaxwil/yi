@@ -50,6 +50,11 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
     assert!(desk.says("0 of 2 settled") && desk.says("Yi’s") && desk.says("just now"));
     assert!(desk.says("was") && desk.says("const LIMIT: u32 = 20;"));
     assert!(desk.says("pick a side above") && desk.says("not settled yet"));
+    let off = |desk: &Desk| -> Result<_, Box<dyn Error>> {
+        let win = &desk.rt.state;
+        Ok(why(&*win.hub.try_borrow()?, win.window, SAVE))
+    };
+    assert_eq!(off(&desk)?, Some("Settle every clash first"));
     desk.rt.update(|win, tx| {
         _ = carry(win, tx, SAVE, &Target::App);
     });
@@ -59,6 +64,7 @@ fn each_clash_is_settled_beside_the_result_and_then_saved() -> Check {
     assert!(desk.says("1 of 2 settled") && desk.says("yours kept"));
     desk.tap("code-0.settle.theirs-1.use")?;
     assert!(desk.says("all settled") && desk.says("Nothing left to settle"));
+    assert_eq!(off(&desk)?, None);
     // Going back over one that is settled takes the other side of it.
     desk.tap("code-0.settle.theirs-0.use")?;
     desk.tap("code-0.settle.yours-0.use")?;

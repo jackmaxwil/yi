@@ -44,6 +44,10 @@ pub mod scenes;
 mod steps;
 #[cfg(test)]
 pub(super) mod tests;
+mod why;
+
+pub(super) use why::{NO_CARET, types_in};
+pub(crate) use why::{no_caret, why};
 
 pub const SAVE: CommandId = CommandId("code.save");
 pub const CARET: CommandId = CommandId("code.caret-below");
@@ -451,19 +455,21 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The code panes of this window, the one the person is in first.
 pub fn panes(win: &Win) -> Vec<PaneId> {
-    let Ok(hub) = win.hub.try_borrow() else {
-        return Vec::new();
-    };
+    let hub = win.hub.try_borrow().ok();
+    hub.map_or_else(Vec::new, |hub| panes_in(&hub, win.window))
+}
+
+pub(crate) fn panes_in(hub: &Hub, window: WindowId) -> Vec<PaneId> {
     let grid = &hub.model.grid;
-    let Some(window) = grid.window(win.window) else {
+    let Some(shown) = grid.window(window) else {
         // A pane drawn alone, as a scene's is.
         return vec![SCENE_PANE];
     };
-    let docked = window.layout.docked().map(|(pane, _)| pane);
+    let docked = shown.layout.docked().map(|(pane, _)| pane);
     let mut panes: Vec<_> = docked
         .filter(|pane| grid.kind(*pane) == Some(PaneKind::Code))
         .collect();
-    let front = focused(&hub, win.window);
+    let front = focused(hub, window);
     panes.sort_by_key(|pane| Some(*pane) != front);
     panes
 }
@@ -480,13 +486,14 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
     match pane {
         Some(pane) if command == SAVE => act(win, pane, DraftAct::Save, tx),
         Some(pane) if command == CARET => {
-            if let Some(edit) = win.edits.get_mut(&text_of(pane)) {
-                edit.add_caret_below(None);
-            }
+            let Some(edit) = win.edits.get_mut(&text_of(pane)) else {
+                return false;
+            };
+            edit.add_caret_below(None);
             help::look(win, pane, tx);
         }
         Some(pane) => find::open(win, pane, tx),
-        None => {}
+        None => return false,
     }
     true
 }

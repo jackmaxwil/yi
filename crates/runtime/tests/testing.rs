@@ -1135,6 +1135,11 @@ fn a_test_nextest_only_began_was_ignored() -> TestResult {
     }
     desk.play
         .replay("cargo-nextest", "nextest-ignored.txt", "", 100)?;
+    // Incident: the machine's own nextest ran here in place of the recording, on the profile of the
+    // run around it.
+    let bin = desk.play.bin.display();
+    // SAFETY: nextest runs each test in its own process, and nothing has read PATH in it yet.
+    unsafe { std::env::set_var("PATH", format!("{bin}:/usr/bin:/bin")) };
     for path in ["rs/crates/c/src/lib.rs", "rs/crates/d/src/lib.rs"] {
         desk.run(file(path))?;
         let of = match path.contains("/c/") {
@@ -1143,6 +1148,8 @@ fn a_test_nextest_only_began_was_ignored() -> TestResult {
         };
         assert_eq!(desk.states(path), stated(&[of, ("tests::waits", Skipped)]));
     }
+    let ran = desk.play.ran();
+    assert_eq!(ran.matches("cargo-nextest run").count(), 2, "{ran}");
     Ok(())
 }
 

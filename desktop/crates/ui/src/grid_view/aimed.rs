@@ -19,6 +19,7 @@ use crate::chrome::tabs;
 use crate::grid_view::beside;
 use crate::grid_view::drag::GLIDE;
 use crate::grid_view::view::{Act, act, hears_tabs, kind_of, tabs_of};
+use crate::menu::command_box;
 use crate::pane::PaneCx;
 use crate::win::{Hub, Win, dispatch};
 
@@ -46,11 +47,16 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
 /// Whether the menu offers `command` for what `address` names. A row that is not a bar's,
 /// or a thing that is no pane, is always offered.
 pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
-    if hub.model.wire.far.is_some() && tools::acts_on_machine(command) {
+    // Containers and services are the host's: a client whose host fills its panes has none.
+    let wire = &hub.model.wire;
+    let away = wire.far.is_some() || wire.served.is_some();
+    let grid = &hub.model.grid;
+    let named = pane_named(address);
+    let window = named.and_then(|pane| grid.window_of(pane).or_else(|| grid.home_of(pane)));
+    if !command_box::has(hub, window, command) || (away && tools::acts_on_machine(command)) {
         return false;
     }
-    let grid = &hub.model.grid;
-    let Some(pane) = pane_named(address) else {
+    let Some(pane) = named else {
         return true;
     };
     let chat = grid.kind(pane) == Some(PaneKind::Chat) && grid.thing(pane).is_none();

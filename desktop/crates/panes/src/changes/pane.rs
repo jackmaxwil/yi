@@ -1,5 +1,6 @@
 //! Changes pane: the thread's uncommitted diff file by file, comments on lines, revert by hunk.
 
+mod back;
 mod bring;
 mod edits;
 pub mod foot;
@@ -28,7 +29,6 @@ use yd_core::pane::PaneKind;
 use yd_core::row::{Row, Rows};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::segmented::{segmented, segmented_wide};
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef};
@@ -36,6 +36,8 @@ use yd_ui::theme::look::{CODE_LINE, LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::{code_line, line_hit};
 use yd_ui::win::{Hub, Win, dispatch};
 
+use back::{Asked, row_at};
+pub(crate) use back::{hunk_at, of_file, offer};
 use lines::Draw;
 use yd_ui::states::status::{Status, body as state_body};
 
@@ -43,29 +45,14 @@ use super::states::WORDS;
 
 pub const FEED: FeedId = yd_core::feed::CHANGES;
 
-/// What a row stands for: a diff line (`<pane key>.row.<path>:<hunk>:<index>.L<n>`) is that
-/// line of its file, a file's header (`.row.<path>`) the file.
+/// What a row stands for: a diff line is that line of its file, a header the file.
 fn thing_at(hub: &Hub, _: PaneId, key: &str) -> Option<Thing> {
-    let (_, row) = key.split_once(".row.")?;
-    // An unkeyed part inside a row, `<row>/#n`, is no thing: the row one key up is.
-    if row.contains("/#") {
-        return None;
-    }
-    let commit = ["commit:", "tree:"]
-        .into_iter()
-        .find_map(|section| row.strip_prefix(section))
-        .and_then(|row| Some(row.split_once(':')?.1));
-    let row = commit.or_else(|| row.strip_prefix("edit:")).unwrap_or(row);
-    let line = row.rsplit_once(".L").and_then(|(at, n)| {
-        let number = n.parse::<u32>().ok().filter(|n| *n > 0)?;
-        let mut parts = at.rsplitn(3, ':');
-        let counted = |part: Option<&str>| part.is_some_and(|part| part.parse::<u32>().is_ok());
-        let placed = counted(parts.next()) && counted(parts.next());
-        parts.next().filter(|_| placed).map(|path| (path, number))
-    });
-    let address = match line {
-        Some((path, n)) => Address::new(Kind::Lines, path).ok()?.part(format!("L{n}")),
-        None => Address::new(Kind::File, row).ok()?,
+    let row = row_at(key)?;
+    let address = match row.line {
+        Some((n, ..)) => Address::new(Kind::Lines, row.path)
+            .ok()?
+            .part(format!("L{n}")),
+        None => Address::new(Kind::File, row.path).ok()?,
     };
     Some(Thing::at(&hub.model, address))
 }
@@ -114,8 +101,8 @@ pub struct State {
     /// `body`: there is no store for them yet, so they live with the pane.
     pub comments: Vec<Row>,
     pub draft: Option<Draft>,
-    /// The hunk whose revert waits for a yes: its file and number.
-    pub confirm: Option<(String, usize)>,
+    /// The hunk whose revert waits for a yes.
+    pub confirm: Option<Asked>,
     /// The merge of a Yi checkout into the project, once its button is pressed, and the
     /// thread it was pressed for: another thread's Changes does not show it.
     pub merge: Option<ThreadId>,
@@ -152,12 +139,7 @@ const SCOPES: [Scope; 3] = [Scope::Uncommitted, Scope::Turn, Scope::Branch];
 /// host too old for it never does.
 fn picked<'a>(pane: &PaneCx<'a>) -> Option<(&'a Uncommitted, Scope)> {
     let id = &pane.thread()?.id;
-    let commit = pane.model().wire.commits.get(id)?;
-    commit.shown.as_ref()?;
-    // The host tells of the folder the session works in, never of the project's behind it.
-    if yd_ui::shown::in_project(pane.hub, id) {
-        return None;
-    }
+    let commit = told(pane.hub, id)?;
     let state = pane.state::<State>().and_then(|s| s.scope.as_ref());
     let own = state.filter(|(of, _)| of == id).map(|(_, scope)| *scope);
     let first = match commit.leads() {
@@ -165,6 +147,14 @@ fn picked<'a>(pane: &PaneCx<'a>) -> Option<(&'a Uncommitted, Scope)> {
         false => Scope::Branch,
     };
     Some((commit, own.unwrap_or(first)))
+}
+
+/// What the host told is uncommitted where `thread` works.
+fn told<'a>(hub: &'a Hub, thread: &ThreadId) -> Option<&'a Uncommitted> {
+    let commit = hub.model.wire.commits.get(thread)?;
+    // The host tells of the folder the session works in, never of the project's behind it.
+    let own = commit.shown.is_some() && !yd_ui::shown::in_project(hub, thread);
+    own.then_some(commit)
 }
 
 /// How many files the scope on show holds, and their sums as [`meta`] says them.
@@ -338,9 +328,6 @@ fn summed(files: &Files) -> String {
     )
 }
 
-/// A bar narrower than this has no room for its controls and says what it compares with.
-const CONTROLS_FROM: f32 = 420.0;
-
 /// A cell of the `repo` row that is there and not empty.
 fn repo<'a>(table: Option<&'a Table>, cell: &str) -> Option<&'a str> {
     let repo = table?.find(&yd_core::ids::RowId::new("repo"))?;
@@ -362,15 +349,16 @@ fn lane(table: Option<&Table>) -> Option<&str> {
     repo(table, "branch").filter(|branch| branch.starts_with("yi/"))
 }
 
+/// A narrower pane has a phone's scopes, and shows less of a long piece.
+const NARROW: f32 = 420.0;
+
 fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Changes);
     // Invariant: the read is made on every run, whatever the body turns out to be.
-    let narrow = cx
-        .layout_size(&key)
-        .is_some_and(|size| size[0] < CONTROLS_FROM);
+    let narrow = cx.layout_size(&key).is_some_and(|size| size[0] < NARROW);
     let body = match picked(pane) {
         Some((commit, scope)) => scoped(pane, &key, (commit, scope, narrow)),
-        None => diffs(pane, narrow, false),
+        None => diffs(pane, false),
     };
     let wire = &pane.model().wire;
     let older = pane.thread().and_then(|t| wire.commits.get(&t.id));
@@ -411,7 +399,6 @@ fn scoped(
         true => segmented_wide(tokens, &scopes, &words, on, picks),
         false => segmented(tokens, &scopes, &words, on, picks),
     };
-    let mode = |key: &str| segmented(tokens, key, &["Unified", "Split"], 0, |_: &mut Win, _| {});
     let bar = row()
         .key(format!("{key}.bar"))
         .w_full()
@@ -420,9 +407,7 @@ fn scoped(
         .py(4.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], colour(white(tokens.lines)))
-        .child(scopes)
-        .children((!narrow).then(spacer))
-        .children((!narrow).then(|| mode(&format!("{key}.mode"))));
+        .child(scopes);
     let blank = State::default();
     let state = pane.state::<State>().unwrap_or(&blank);
     let empty = |words: &str| {
@@ -431,13 +416,13 @@ fn scoped(
         held.child(words.wrap().shrink().min_w(0.0))
     };
     let body = match scope {
-        Scope::Branch => diffs(pane, narrow, true).grow(1.0).min_h(0.0),
+        Scope::Branch => diffs(pane, true).grow(1.0).min_h(0.0),
         Scope::Turn => {
             let files = pane.thread().map(edits::turn).unwrap_or_default();
             let items = lines::bare(&files, state);
             match files.is_empty() {
                 true => empty("Yi has changed no files in this turn."),
-                false => listing(pane, key, items, Shown::of(files.to_vec(), state)),
+                false => listing(pane, key, items, Shown::made(files.to_vec(), state)),
             }
         }
         Scope::Uncommitted => {
@@ -494,9 +479,9 @@ fn merging(pane: &PaneCx<'_>, key: &str, state: &State) -> Vec<El> {
     [made, base].into_iter().flatten().collect()
 }
 
-/// The pane's own body before scopes, and the Branch scope's: `scoped` drops the key, the ground
-/// and the controls the scopes' own bar has.
-fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
+/// The pane's own body before scopes, and the Branch scope's: `scoped` drops the key and the
+/// ground.
+fn diffs(pane: &PaneCx<'_>, scoped: bool) -> El {
     let key = pane.key(PaneKind::Changes);
     let tokens = pane.tokens();
     let empty = State::default();
@@ -568,28 +553,12 @@ fn diffs(pane: &PaneCx<'_>, narrow: bool, scoped: bool) -> El {
     let held = row().key(format!("{key}.files")).gap(5.0).shrink();
     let held = held.min_w(0.0).scroll_x();
     let bar = bar.child(held.children(chips)).child(spacer());
-    // The mockup's rule: the narrow bar drops its controls for what the diff is against.
-    let bar = if narrow || lane(table).is_some() {
-        let base = against(table).unwrap_or_default();
-        let base = text(base).font(META).color(colour(tokens.faint));
-        bar.child(base.truncate().shrink().min_w(0.0)).children(
-            lane(table)
-                .and(repo(table, "base"))
-                .map(|base| merge::button_of(tokens, &key, pane.pane, base)),
-        )
-    } else if scoped {
-        bar
-    } else {
-        let mode = format!("{key}.mode");
-        bar.child(chip(tokens, Chip::Plain, "This turn", None, true))
-            .child(segmented(
-                tokens,
-                &mode,
-                &["Unified", "Split"],
-                0,
-                |_: &mut Win, _| {},
-            ))
-    };
+    let base = against(table).unwrap_or_default();
+    let base = text(base).font(META).color(colour(tokens.faint));
+    let to = lane(table).and(repo(table, "base"));
+    let bar = bar
+        .child(base.truncate().shrink().min_w(0.0))
+        .children(to.map(|to| merge::button_of(tokens, &key, pane.pane, to)));
     let items = lines::items(&files, state, &parts);
     let shown = Shown {
         fixed: parts.fixed(),
@@ -689,6 +658,14 @@ struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// The chat's own edits: one path edited in two trees is two files, told apart by their tree.
+    fn made(files: Vec<Rc<File>>, state: &State) -> Shown<'_> {
+        Shown {
+            ours: files.len(),
+            ..Shown::of(files, state)
+        }
+    }
+
     /// Files that are only read, under no heading.
     fn of(files: Vec<Rc<File>>, state: &State) -> Shown<'_> {
         Shown {

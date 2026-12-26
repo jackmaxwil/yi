@@ -1,5 +1,6 @@
 //! The breakpoints beside a file's lines, as it is read and as it is typed into.
 
+use yd_core::command::by_kind::BREAK_HERE;
 use yd_core::command::tools::debug::BREAK;
 use yd_core::reduce::debug::Breakpoint;
 use yd_core::reduce::threads::Workdir;
@@ -220,10 +221,21 @@ fn the_projects_copy_has_no_breakpoints_of_the_checkouts() -> Check {
     };
     let here = Target::Thing(line(&desk).ok_or("no line")?.address);
     assert_eq!(desk.marks(), MARKS, "its own copy");
+    let off = |desk: &Desk, command, at: &Target| -> Result<_, Box<dyn Error>> {
+        let win = &desk.rt.state;
+        let hub = win.hub.try_borrow()?;
+        Ok(pane::why(&hub, win.window, command, at))
+    };
+    assert_eq!(off(&desk, BREAK_HERE, &here)?, None);
+    let nowhere = Some("Put the caret in a line first");
+    assert_eq!(off(&desk, BREAK, &Target::App)?, nowhere);
     assert_eq!(f9(&mut desk, here.clone())?, [set(16)]);
     desk.rt.update(|win, _| yd_ui::shown::flip_project(win));
     desk.pass(100)?;
     assert_eq!(desk.marks(), Vec::<String>::new());
+    for (command, at) in [(BREAK_HERE, &here), (BREAK, &Target::App)] {
+        assert_eq!(off(&desk, command, at)?, Some(pane::ANOTHER_COPY));
+    }
     assert_eq!(f9(&mut desk, here)?, []);
     let [x, y, _, h] = desk.rect("code-0.L16").ok_or("no line")?;
     desk.press_at(x + 10.0, y + h / 2.0)?;

@@ -101,13 +101,15 @@ pub fn shows(hub: &Hub, window: WindowId, kind: PaneKind) -> bool {
         PaneKind::Logs => fed(crate::logs::pane::FEED),
         PaneKind::Containers => fed(crate::containers::pane::FEED),
         PaneKind::Daemons => fed(crate::daemons::pane::FEED),
-        PaneKind::Vms => fed(crate::vms::pane::FEED),
-        PaneKind::Assets => fed(crate::assets::pane::FEED),
         PaneKind::Design => fed(crate::design::pane::FEED),
         PaneKind::LanguageServers => fed(crate::lsp::pane::FEED),
         PaneKind::Plugins => fed(crate::script_pane::pane::library::FEED),
         PaneKind::Hosts => fed(crate::hosts::pane::FEED),
-        PaneKind::Debugger | PaneKind::PluginKit | PaneKind::Script => false,
+        PaneKind::Debugger => {
+            let held = thread.and_then(|thread| hub.model.wire.debugs.get(&thread.id));
+            held.is_some_and(|held| held.view.state.status.live())
+        }
+        PaneKind::PluginKit | PaneKind::Script => false,
         _ => true,
     };
     fed && one(hub, window, kind)

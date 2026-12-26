@@ -10,6 +10,7 @@ use yd_core::reduce::past::PastAct;
 use yd_ui::theme::scale::{phone, zoom};
 
 use super::*;
+use crate::acts::{carry, why};
 use crate::code_view::pane::scenes::FILE;
 use crate::code_view::past::{WHO, carry as past};
 
@@ -145,8 +146,17 @@ fn a_deleted_file_is_brought_back_unsaved() -> Check {
 fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     let mut desk = at((900.0, 460.0), false)?;
     let lines = Address::new(Kind::Lines, FILE)?.part("L2");
+    let off = |desk: &Desk, command, target: &Target| -> Result<_, Box<dyn Error>> {
+        let win = &desk.rt.state;
+        Ok(why(&*win.hub.try_borrow()?, win.window, command, target))
+    };
+    // No turn of this chat wrote the file, but something wrote the line.
+    let on = Target::Thing(lines);
+    assert_eq!(off(&desk, WHICH_TURN, &on)?, None);
+    let nowhere = Some("Put the caret in a line first");
+    assert_eq!(off(&desk, WHO, &Target::App)?, nowhere);
     desk.rt
-        .update(move |win, tx| _ = past(win, tx, WHICH_TURN, &Target::Thing(lines)));
+        .update(move |win, tx| _ = carry(win, tx, WHICH_TURN, &on, |_, _, _| {}));
     desk.pass(100)?;
     assert!(desk.says("Line 2"));
     assert!(desk.says("write src/limit.rs"), "the step that wrote it");
@@ -164,6 +174,7 @@ fn a_line_names_what_wrote_it_and_leads_to_the_change() -> Check {
     desk.press_line(2)?;
     desk.typed("x");
     desk.pass(100)?;
+    assert_eq!(off(&desk, WHO, &Target::App)?, None);
     desk.rt
         .update(|win, tx| _ = past(win, tx, WHO, &Target::App));
     desk.pass(100)?;

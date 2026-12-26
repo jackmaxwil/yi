@@ -3,19 +3,21 @@
 
 use rune::{Cursor, El, col, el, row, spacer, text};
 use yd_core::command::table::{Run, Target};
+use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
 use yd_core::row::{Row, Value};
 use yd_core::tokens::{Rgba, Tokens};
-use yd_ui::kit::button::{Button, button};
+use yd_ui::kit::button::{Button, button, off, reasons};
 use yd_ui::kit::label::section;
 use yd_ui::kit::status::{badge, pill, tag};
+use yd_ui::menu::command_box;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour};
 use yd_ui::theme::scale::{DETAIL, FIX, LINE_CARD};
 use yd_ui::win::Win;
 
 use super::press;
-use crate::findings::desc::{SEND_TO_TRACKER, buttons, mark_of};
+use crate::findings::desc::{buttons, mark_of};
 use crate::findings::pane::Item;
 use yd_core::command::by_kind::FINDING_DISMISS;
 use yd_core::findings::state::Mark;
@@ -182,30 +184,32 @@ fn history(tokens: &Tokens, said: &[String]) -> El {
     col().w_full().gap(1.0).children(said.chunks(2).map(pair))
 }
 
-/// The action bar: the row's buttons, the first filled, Dismiss quiet, the tracker last.
+/// The action bar: the row's buttons, the first filled, Dismiss quiet.
 fn actions(pane: &PaneCx<'_>, key: &str, item: &Item, said: Option<&str>) -> El {
     let tokens = pane.tokens();
     let aim = item.finding.address().map_or(Target::App, Target::Thing);
-    let mut left = Vec::new();
-    let mut right = Vec::new();
-    for (at, (command, words, keyed)) in buttons(&item.row).into_iter().enumerate() {
+    let barred = |command| {
+        let run = Run::new(command).on(aim.clone());
+        command_box::barred(pane.hub, pane.pane, &run)
+    };
+    let acts = buttons(&item.row);
+    let whys = reasons(acts.iter().filter_map(|(command, ..)| barred(*command)));
+    let made = |(at, (command, words, keyed)): (usize, (CommandId, String, bool))| {
         let kind = match (at, command) {
             (0, _) => Button::Primary,
-            (_, FINDING_DISMISS | SEND_TO_TRACKER) => Button::Ghost,
+            (_, FINDING_DISMISS) => Button::Ghost,
             _ => Button::Plain,
         };
         let hint = keyed.then_some("↵");
         let run = Run::new(command).on(aim.clone());
-        let face = button(tokens, kind, &words, hint)
-            .key(format!("{key}.{}", command.0))
-            .on_press(press(pane.pane, run, words.clone()));
-        if command == SEND_TO_TRACKER {
-            right.push(face);
-        } else {
-            left.push(face);
+        let face = button(tokens, kind, &words, hint).key(format!("{key}.{}", command.0));
+        if let Some(why) = barred(command) {
+            return off(face, &words, why);
         }
-    }
-    let note = said.map(|said| text(said).font(META).color(colour(tokens.faint)));
+        face.on_press(press(pane.pane, run, words))
+    };
+    let note = said.map(str::to_owned).into_iter().chain(whys);
+    let note = note.map(|said| text(said).font(META).color(colour(tokens.faint)));
     row()
         .w_full()
         .h(30.0)
@@ -213,10 +217,8 @@ fn actions(pane: &PaneCx<'_>, key: &str, item: &Item, said: Option<&str>) -> El 
         .gap(6.0)
         .center_y()
         .border_sides([1.0, 0.0, 0.0, 0.0], colour(LINE_CARD.of(tokens)))
-        .children(left)
+        .children(acts.into_iter().enumerate().map(made))
         .children(note)
-        .child(spacer())
-        .children(right)
 }
 
 /// The opened finding under its row.

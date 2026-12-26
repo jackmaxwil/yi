@@ -1,5 +1,6 @@
 //! Code viewer pane: tabs for the open files, the breadcrumb and one file on the code surface.
 
+use crate::copy::plural;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -276,7 +277,7 @@ impl<'a> Shown<'a> {
         facts.extend(self.loaded.as_ref().map(|loaded| {
             // The empty line past the last line end is drawn and not counted.
             let past = usize::from(loaded.doc.text().ends_with('\n'));
-            format!("{} lines", loaded.doc.lines().saturating_sub(past))
+            plural(loaded.doc.lines().saturating_sub(past), "line", "lines")
         }));
         facts.extend(self.is_new().then(|| "new".to_owned()));
         facts.extend(marks::counted(&hub.model, self.path));

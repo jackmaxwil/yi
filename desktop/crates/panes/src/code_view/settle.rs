@@ -177,7 +177,10 @@ fn save(tokens: &Tokens, key: &str, id: PaneId, ready: bool) -> El {
     let save = head::save(tokens, key, ready);
     match ready {
         true => head::saves(save, id),
-        false => save.opacity(0.4).cursor(Cursor::Default),
+        false => save
+            .opacity(0.4)
+            .cursor(Cursor::Default)
+            .help("Settle every clash first"),
     }
 }
 

@@ -1,11 +1,13 @@
 //! What a person would notice of language help while they type, had it broken.
 
 use rune::{Key, Mods, PhysicalInput};
+use yd_core::address::uri::Address;
 use yd_core::command::run::shown_path;
 use yd_core::command::table::Target;
 use yd_core::command::tools::lsp;
 use yd_core::feed::{FILES, FeedEvent};
 use yd_core::ids::CommandId;
+use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::row::Row;
 use yd_ui::code::edit::TEXT;
@@ -544,9 +546,41 @@ fn two_carets_are_offered_no_completion() -> Check {
     assert!(desk.rect("code-0.offer").is_none());
     desk.runs(lsp::COMPLETE)?;
     assert!(desk.rect("code-0.offer").is_none(), "nor by hand");
+    let many = Some("There is more than one caret");
+    assert_eq!(desk.why(lsp::COMPLETE, &Target::App)?, many);
     assert_eq!(desk.text().lines().count(), was.lines().count());
     assert!(desk.line(3).ends_with(" é.t"), "{}", desk.line(3));
     assert!(desk.line(9).starts_with('t'), "{}", desk.line(9));
+    Ok(())
+}
+
+/// Dies with a row of language help that can be picked and does nothing.
+#[test]
+fn a_question_that_cannot_be_asked_now_says_why() -> Check {
+    let mut desk = Desk::open(|_, host| host.find("diagnostics", "[]"))?;
+    let of = |path: &str| -> Result<Target, Box<dyn std::error::Error>> {
+        let line = Address::new(Kind::Lines, path)?.part("L3");
+        Ok(Target::Thing(line))
+    };
+    for (command, target, says) in [
+        (
+            lsp::EXPLAIN,
+            Target::App,
+            Some("Put the caret in a line first"),
+        ),
+        (lsp::OUTLINE, Target::App, None),
+        (lsp::EXPLAIN, of(FILE)?, Some("No name was pressed")),
+        (lsp::OUTLINE, of(FILE)?, None),
+        (
+            lsp::OUTLINE,
+            of("src/other.rs")?,
+            Some("Open the file first"),
+        ),
+    ] {
+        assert_eq!(desk.why(command, &target)?, says, "{command:?} {target:?}");
+    }
+    desk.press_line(3)?;
+    assert_eq!(desk.why(lsp::EXPLAIN, &Target::App)?, None);
     Ok(())
 }
 

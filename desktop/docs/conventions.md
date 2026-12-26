@@ -172,7 +172,7 @@ Every colour a view draws is a theme value; `just colours` fails on a colour lit
 - `kinds` lists what the command can be aimed at; empty means the app. The right-click menu and a row's detail buttons are built from it.
 - A key is shown through `yd_core::command::table::keycap`, the one keycap function, in the mockup's order: `cmd+shift+c` is `⌘⇧C`.
 - Run a command with `yd_ui::menu::command_box::run`; do not pick its route by hand unless the view owns it.
-- A row never says a button is unavailable: the list says so when the press comes to nothing. A pane's button that needs more than the model is carried by the pane's `carry`, which finds what it acts on from the target's address (an agent's id, a step's id, a line's id) in the thread the window shows.
+- No row or button says it is for later: what nothing carries out is not drawn. One that cannot run just now is off, with its reason in the row (`yd_panes::acts::why`). A finger's menu says each row in a word or two (`by_kind::short`) at a finger's height. A pane's button that needs more than the model is carried by the pane's `carry`, which finds what it acts on from the target's address (an agent's id, a step's id, a line's id) in the thread the window shows.
 - A feed or a command id that two crates name is a constant in `yd-core`, imported by both. What a pane asks of a source with arguments is a typed `SourceCmd` in `Msg::Source`, never a text the source parses.
 
 ## Commits and reports

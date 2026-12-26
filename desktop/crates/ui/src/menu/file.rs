@@ -43,7 +43,7 @@ pub fn failed<'a>(hub: &'a Hub, path: &str) -> Option<&'a str> {
 }
 
 /// The line under the name of `command` in the menu on `file`: what is wrong that it mends.
-pub(super) fn why<'a>(hub: &'a Hub, command: CommandId, file: &Address) -> Option<&'a str> {
+pub(super) fn mends<'a>(hub: &'a Hub, command: CommandId, file: &Address) -> Option<&'a str> {
     let said = failed(hub, file.id()).filter(|_| command == lsp::RESTART)?;
     said.lines().next()
 }

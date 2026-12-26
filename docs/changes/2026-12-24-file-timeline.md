@@ -1,9 +1,9 @@
 ---
 issue: Closes #3207
-growth: +3918 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
+growth: +3921 one reader of what is already recorded (which session's step, turn, save or commit changed this file, each credited once), one state the terminal and the desktop app share (`yi_types::past::Past`), the terminal's list beside a diff, and the wire; weighed for deletion: a store of history of its own (refused: a second copy with its own sweep), a watcher of outside edits (refused: comparing with the file now shows them), and a second write path for restore (refused: it is a draft like any other)
 raise: crate acp +165
 raise: crate console +818
-raise: crate runtime +1996
+raise: crate runtime +1999
 raise: crate tools +295
 raise: crate types +608
 raise: comments +223
@@ -26,7 +26,8 @@ Restore puts the version into the editor as unsaved words: it can be read, undon
 and it never overwrites a file that changed meanwhile. A deleted file comes back the same way.
 Asking who wrote a line now also answers for lines that are not committed yet, naming the step,
 the save or the turn, and for a file git does not hold at all; when the look back stops at a
-limit it says so and names the limit. A row names a chat only when that chat's record names the
+limit it says so and names the limit. In the desktop apps "Which turn wrote this" on a line of an
+open file says it there; anywhere else it still opens the turn that last wrote the file. A row names a chat only when that chat's record names the
 file: otherwise it says a turn in this folder changed it. A command that ran while another chat
 was at work in the folder says so. Yi keeps old content 30 days, as it does for undo; past that,
 past the eighth rename, and wherever steps were not recorded, the list says what is missing. An

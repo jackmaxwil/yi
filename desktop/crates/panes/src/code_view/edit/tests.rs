@@ -30,7 +30,8 @@ use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
 use super::super::pane::scenes::FILE;
 use super::scenes::{opened, shown_file};
-use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
+use super::{Editor, FIND, SAVE, carry, follow, text_of, undo, why};
+use crate::dice::Dice;
 use crate::test_support::{press, tap};
 
 mod begin;
@@ -225,8 +226,15 @@ impl Desk {
 fn a_press_begins_typing_there_and_save_writes_the_file() -> Check {
     let mut desk = Desk::open(|_, _| {})?;
     let disk = desk.host.disk.clone();
+    let off = |desk: &Desk, command| -> Result<_, Box<dyn Error>> {
+        let win = &desk.rt.state;
+        Ok(why(&*win.hub.try_borrow()?, win.window, command))
+    };
+    assert_eq!(off(&desk, FIND)?, None);
+    assert_eq!(off(&desk, SAVE)?, Some("Nothing here is unsaved"));
     desk.press_line(3)?;
     desk.typed(" // 日本");
+    assert_eq!(off(&desk, SAVE)?, None);
     let typed = disk.replacen("u32 = 20;", "u32 = 20; // 日本", 1);
     assert_eq!(desk.text(), typed);
     desk.pass(500)?;
@@ -509,12 +517,8 @@ fn taking_the_files_text_can_be_undone() -> Check {
 /// rounds of both. Capitals are typed here; the rest is the other app's.
 #[test]
 fn undo_leaves_exactly_the_other_apps_text() {
-    let mut dice = 20_261_225_u64;
-    let mut roll = move |sides: usize| {
-        dice = dice.wrapping_mul(6_364_136_223_846_793_005);
-        dice = dice.wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from(dice >> 33).unwrap_or(0) % sides.max(1)
-    };
+    let mut dice = Dice(20_261_225);
+    let mut roll = |sides| dice.roll(sides);
     let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
     for round in 0..300 {
         let mut edit = TextEdit::new("一 one\r\ntwo\nthree 🦀\n");

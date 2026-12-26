@@ -4,7 +4,7 @@ use std::error::Error;
 
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, PointerEvent, Runtime, col, el};
 use yd_core::address::attach::Attached;
-use yd_core::command::by_kind::{COPY_ADDRESS, PUT_BACK};
+use yd_core::command::by_kind::{COPY_ADDRESS, PUT_BACK, whole};
 
 use super::*;
 use crate::menu::command_box::keys;
@@ -149,14 +149,11 @@ fn the_menu_reads_in_the_records_order_with_the_kinds_items_in_the_middle() -> C
     let want = [
         "thing.attach",
         "thing.ask",
-        "thing.hand-off",
         "lines.references",
         "lines.which-turn",
         "lines.put-back",
         "lines.break",
         "thing.finding",
-        "thing.watch",
-        "thing.open-pane",
         "thing.copy-address",
     ];
     assert_eq!(rows, want);
@@ -166,8 +163,38 @@ fn the_menu_reads_in_the_records_order_with_the_kinds_items_in_the_middle() -> C
     Ok(())
 }
 
-/// Frame 14's strings less the address (plan default 15 writes `yi://<kind>/<id>`), the
-/// Ctrl-click hint intended.json drops, and "turn 2", which needs the scene's thread.
+/// Dies with "Is it safe?" asked of what cannot be unsafe, a trace step or a theme, or no longer
+/// asked of a line, a call or an ask. A file's menu has rows of its own and asks nothing.
+#[test]
+fn is_it_safe_is_asked_only_of_a_change_or_a_command() -> Check {
+    let mut asked = Vec::new();
+    for kind in Kind::ALL {
+        let mut window = window();
+        let address = Address::new(*kind, "größe")?;
+        let label = "größe".to_owned();
+        let (excerpt, image) = (None, None);
+        let thing = Thing {
+            label,
+            address,
+            excerpt,
+            image,
+        };
+        open_on(&mut window, [100.0, 100.0], thing)?;
+        let shown = window.elements();
+        let chip = |id: &str| found(&shown, &format!("{KEY}.ask.{id}")).is_some();
+        let asks = whole(*kind).is_none();
+        for id in ["thing.explain", "thing.why-here"] {
+            assert_eq!(chip(id), asks, "{kind:?}");
+        }
+        asked.extend(chip("thing.is-it-safe").then_some(*kind));
+    }
+    use Kind::{Approval, Command, Lines, Step};
+    assert_eq!(asked, [Lines, Step, Command, Approval]);
+    Ok(())
+}
+
+/// Frame 14's strings less the address (plan default 15 writes `yi://<kind>/<id>`), the rows
+/// and the hint intended.json drops, and "turn 2", which needs the scene's thread.
 #[test]
 fn every_string_frame_14_draws_in_the_menu_is_drawn() -> Check {
     let mut window = window();
@@ -180,7 +207,15 @@ fn every_string_frame_14_draws_in_the_menu_is_drawn() -> Check {
     let strings = strings.filter_map(|line| line.trim().trim_end_matches(',').strip_prefix('"'));
     let strings: Vec<&str> = strings.filter_map(|line| line.strip_suffix('"')).collect();
     assert_eq!(strings.len(), 23, "the fixture's strings");
-    let left_out = |s: &&&str| s.starts_with("yi://") || **s == "⌃ click" || **s == "turn 2";
+    let dropped = [
+        "⌃ click",
+        "turn 2",
+        "Hand it to another agent",
+        "Watch for this",
+        "Open in a new pane",
+        "›",
+    ];
+    let left_out = |s: &&&str| s.starts_with("yi://") || dropped.contains(s);
     let missing: Vec<&str> = strings
         .iter()
         .filter(|s| !left_out(s))
@@ -218,7 +253,7 @@ fn the_menu_opens_inside_the_window_near_an_edge() -> Check {
     let card = found(&window.elements(), KEY).ok_or("no menu")?;
     assert_eq!(
         (card.rect[0], card.rect[1]),
-        (SIZE.0 - 252.0, SIZE.1 - 380.0)
+        (SIZE.0 - 248.0, SIZE.1 - 314.0)
     );
     open_on(&mut window, [-20.0, 1.0], line_18()?)?;
     let card = found(&window.elements(), KEY).ok_or("no menu")?;
@@ -286,7 +321,7 @@ fn an_item_nothing_carries_out_says_so_and_keeps_the_menu() -> Check {
     assert!(is_open(&window)?, "the menu stays to say why");
     assert_eq!(
         words_in(&window.elements(), &format!("{KEY}.said")),
-        ["Put These Lines Back is not available yet"]
+        ["Put These Lines Back cannot run on this now"]
     );
     Ok(())
 }

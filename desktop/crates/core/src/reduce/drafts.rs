@@ -307,7 +307,7 @@ impl Wire {
             }
         };
         let waits = self.threads.get(&id.thread);
-        let waits = waits.is_some_and(|thread| thread.prefill.is_some());
+        let waits = waits.is_some_and(|thread| thread.prefill.is_some() || thread.unsent.is_some());
         let act = match act {
             DraftAct::Settle(SettleAct::Ask { full }) => DraftAct::Settle(SettleAct::Ask {
                 full: full || waits,

@@ -132,7 +132,7 @@ impl Langs {
     }
 
     /// The file of the shown folder a row or an address names.
-    fn id_of(&self, path: &str) -> Option<DraftId> {
+    pub fn id_of(&self, path: &str) -> Option<DraftId> {
         let (thread, root) = self.root.as_ref()?;
         let path = match path.starts_with('/') {
             true => path.to_owned(),

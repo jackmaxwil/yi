@@ -3,19 +3,16 @@
 use rune::{Cursor, El, Key, KeyEvent, Tx, col, row, spacer, text};
 use yd_core::command::by_kind::{FINDING_ASSIGN, FINDING_DISMISS};
 use yd_core::command::table::{Run, Target};
-use yd_core::feed::Table;
 use yd_core::findings::state::Stage;
 use yd_core::findings::view::{counts, ready};
 use yd_core::ids::{CommandId, PaneId, RowId};
-use yd_core::row::{Rows, Tone, Value};
+use yd_core::row::{Tone, Value};
 use yd_core::tokens::Tokens;
 use yd_ui::kit::bars::{footer, header, lead};
 use yd_ui::kit::button::{Button, button};
 use yd_ui::kit::chip::{Chip, chip};
-use yd_ui::kit::icons::SEARCH;
 use yd_ui::kit::sparkline::sparkline;
-use yd_ui::kit::status::{badge, dot, pill};
-use yd_ui::kit::toggle::toggle;
+use yd_ui::kit::status::{badge, pill};
 use yd_ui::list::state::Lists;
 use yd_ui::menu::command_box::{self, Ran};
 use yd_ui::pane::PaneCx;
@@ -23,8 +20,8 @@ use yd_ui::theme::look::{LABEL, META, NONE, colour, white};
 use yd_ui::theme::scale::LINE_PICKED;
 use yd_ui::win::Win;
 
-use crate::findings::desc::{ACCEPT, ACCEPT_ALL, MERGE, NOT_A_PROBLEM};
-use crate::findings::pane::{CHECKS, Form, Item, View, chips, open_count, scope_chip, show};
+use crate::findings::desc::{ACCEPT, ACCEPT_ALL, MERGE, NOT_A_PROBLEM, buttons};
+use crate::findings::pane::{Form, Item, View, open_count, scope_chip, severity_counts, show};
 use crate::findings::{places, ready as gate};
 
 pub mod detail;
@@ -49,7 +46,7 @@ pub fn press(pane: PaneId, run: Run, title: String) -> impl Fn(&mut Win, &mut Tx
     move |win: &mut Win, tx: &mut Tx| {
         let said = match command_box::run(win, tx, run.clone()) {
             Ran::Done => None,
-            Ran::NotBuilt(_) | Ran::Unknown => Some(format!("{title} is not available yet")),
+            Ran::Refused(_) | Ran::Unknown => Some(command_box::refused(&title)),
         };
         if let Ok(mut hub) = win.hub.try_borrow_mut()
             && let Some(view) = hub.panes.get_mut::<View>(Some(pane))
@@ -77,7 +74,7 @@ fn target(item: &Item) -> Target {
     item.finding.address().map_or(Target::App, Target::Thing)
 }
 
-/// Accept, Not a problem and Merge: the three answers to a suggestion.
+/// The answers a suggestion has: Accept, Not a problem, and Merge with another at its place.
 fn answers(pane: &PaneCx<'_>, key: &str, item: &Item) -> Vec<El> {
     let tokens = pane.tokens();
     let id = item.row.id.as_str();
@@ -87,11 +84,17 @@ fn answers(pane: &PaneCx<'_>, key: &str, item: &Item) -> Vec<El> {
             .key(format!("{key}.triage.{id}.{}", command.0))
             .on_press(press(pane.pane, run, words.to_owned()))
     };
-    vec![
-        made(ACCEPT, "Accept", Button::Primary),
-        made(NOT_A_PROBLEM, "Not a problem", Button::Plain),
-        made(MERGE, "Merge", Button::Ghost),
-    ]
+    let answers = [
+        (ACCEPT, Button::Primary),
+        (NOT_A_PROBLEM, Button::Plain),
+        (MERGE, Button::Ghost),
+    ];
+    let has = buttons(&item.row);
+    let of = |(id, face)| {
+        let (_, words, _) = has.iter().find(|(has, ..)| *has == id)?;
+        Some(made(id, words, face))
+    };
+    answers.into_iter().filter_map(of).collect()
 }
 
 /// The second line: place, who raised it, who has it, sightings, and the blocking mark.
@@ -347,9 +350,8 @@ fn list(pane: &PaneCx<'_>, key: &str, shown: &[&Item]) -> El {
         .collect();
     let left = [lead(tokens, &format!("{} open", open_count(shown)))]
         .into_iter()
-        .chain(chips(tokens, shown))
+        .chain(severity_counts(tokens, shown))
         .collect();
-    let find = chip(tokens, Chip::Plain, "Find", Some(&SEARCH), false);
     let at = pane.pane;
     let back = chip(tokens, Chip::Plain, "List", None, false)
         .key(format!("{key}.back"))
@@ -374,7 +376,7 @@ fn list(pane: &PaneCx<'_>, key: &str, shown: &[&Item]) -> El {
         .focusable(true)
         .on_key(keys(pane.pane, order))
         .child(
-            header(tokens, left, vec![back, scope_chip(pane, key), find])
+            header(tokens, left, vec![back, scope_chip(pane, key)])
                 .key(format!("{key}.pane-header")),
         )
         .child(
@@ -409,94 +411,8 @@ pub fn title(tokens: &Tokens, key: &str, words: &str, meta: &str) -> El {
         .child(text(meta).font(META).color(colour(tokens.faint)))
 }
 
-/// Standing checks: the rules that file findings on their own (record 6.6.5).
-fn standing(pane: &PaneCx<'_>, key: &str) -> El {
-    let tokens = pane.tokens();
-    let empty = Table::default();
-    let table = pane.model().tables.get(CHECKS).unwrap_or(&empty);
-    let rules: Vec<_> = (0..table.len()).filter_map(|at| table.get(at)).collect();
-    let on = |rule: &&&yd_core::row::Row| matches!(rule.get("on"), Some(Value::Flag(true)));
-    let lit = rules.iter().filter(on).count();
-    let line = |rule: &&yd_core::row::Row| {
-        let live = on(&rule);
-        let state = if live {
-            yd_core::row::Dot::Run
-        } else {
-            yd_core::row::Dot::Idle
-        };
-        let id = rule.id.as_str();
-        col()
-            .key(format!("{key}.rule.{id}"))
-            .h(36.0)
-            .px(8.0)
-            .py(4.0)
-            .gap(2.0)
-            .opacity(if live { 1.0 } else { 0.5 })
-            .child(
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(dot(tokens, state))
-                    .child(
-                        text(rule.words("text").unwrap_or_default())
-                            .font(TITLE)
-                            .color(colour(tokens.fg))
-                            .truncate()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .child(toggle(tokens, &format!("{key}.rule.{id}.switch"), live)),
-            )
-            .child(
-                text(rule.words("note").unwrap_or_default())
-                    .font(META)
-                    .color(colour(tokens.faint))
-                    .pl(19.0),
-            )
-    };
-    let count = format!("{} checks", rules.len());
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(title(
-            tokens,
-            &format!("{key}.checks-title"),
-            "Standing checks",
-            &format!("{lit} on"),
-        ))
-        .child(
-            header(
-                tokens,
-                vec![
-                    lead(tokens, &count),
-                    text("they file findings on their own")
-                        .font(LABEL)
-                        .color(colour(tokens.dim)),
-                ],
-                Vec::new(),
-            )
-            .key(format!("{key}.checks.pane-header")),
-        )
-        .children(rules.iter().map(line))
-        .child(rune::spacer())
-        .child(
-            // The right-click row "Watch for this" is how: the line says the list can grow.
-            footer(
-                tokens,
-                vec![
-                    text("Any finding can be turned into a check: \"watch for this\"")
-                        .font(META)
-                        .color(colour(tokens.faint)),
-                ],
-                Vec::new(),
-            )
-            .key(format!("{key}.checks.footer")),
-        )
-}
-
-/// The page of record 6.6: the list on the left, opened in place, and the gate, the places and
-/// the standing checks on the right.
+/// The page of record 6.6: the list on the left, opened in place, and the gate and the places on
+/// the right.
 pub fn view(
     pane: &PaneCx<'_>,
     _cx: &mut rune::Cx<Win>,
@@ -512,8 +428,7 @@ pub fn view(
         .h_full()
         .border_sides([0.0, 0.0, 0.0, 1.0], colour(white(tokens.inner_lines)))
         .child(gate::view(tokens, key, &ready(&all)))
-        .child(places::view(pane, key, &counts(&all).places, picked))
-        .child(standing(pane, key));
+        .child(places::view(pane, key, &counts(&all).places, picked));
     row()
         .key(key.to_owned())
         .w_full()

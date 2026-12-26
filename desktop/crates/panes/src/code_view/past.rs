@@ -2,11 +2,13 @@
 //! change did. Beside each other where the pane has room, else the list and then the change.
 
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, el, row, spacer, text};
+use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{TIMELINE, WHICH_TURN};
 use yd_core::command::table::{Command, Route, Target};
-use yd_core::ids::{CommandId, Millis, PaneId};
+use yd_core::ids::{CommandId, Millis, PaneId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
 use yd_core::reduce::past::{Against, HistoryKind, HistoryRow, PastAct, Timeline};
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
@@ -16,6 +18,7 @@ use yd_ui::kit::button::{Button, WORDS, button, finger};
 use yd_ui::kit::icons::glyph;
 use yd_ui::kit::segmented::segmented;
 use yd_ui::line_icon;
+use yd_ui::menu::context::{pressed, pressed_in};
 use yd_ui::menu::file;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{CODE, LABEL, META, NONE, colour, white};
@@ -75,14 +78,33 @@ pub(crate) fn leave(win: &mut Win, pane: PaneId) {
     }
 }
 
+/// The code pane of `window` that shows the file of a line asked about.
+fn pane_of(hub: &Hub, window: WindowId, path: &str) -> Option<PaneId> {
+    let id = file::named(hub, window, path)?;
+    let mut panes = edit::panes_in(hub, window).into_iter();
+    panes.find(|pane| id_of(hub, *pane).as_ref() == Some(&id))
+}
+
+/// Whether `lines` stand in a file open here, so that their own writer is told and not the file's.
+/// A row of a patch may name the number of a line that is gone.
+pub(crate) fn tells(hub: &Hub, window: WindowId, lines: &Address) -> bool {
+    let here = pressed(hub, window).is_none() || pressed_in(hub, window, PaneKind::Code);
+    here && pane_of(hub, window, lines.id()).is_some()
+}
+
+/// Why no timeline opens for a file of `window`.
+pub(crate) fn why(hub: &Hub, window: WindowId, file: &Address) -> Option<&'static str> {
+    let named = file::named(hub, window, file.id());
+    named.is_none().then_some("No chat here knows its folder")
+}
+
 /// A file's timeline from its menu, and who wrote a line from the line's.
 pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) -> bool {
     if command == WHO {
         let line = edit::caret_line(win);
-        if let Some((pane, line)) = line {
-            act(win, pane, PastAct::Who(line));
-        }
-        return true;
+        return line
+            .map(|(pane, line)| act(win, pane, PastAct::Who(line)))
+            .is_some();
     }
     if command != TIMELINE && command != WHICH_TURN {
         return false;
@@ -96,7 +118,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         return false;
     };
     if command == TIMELINE {
-        let Ok(file) = yd_core::address::uri::Address::new(Kind::File, thing.id()) else {
+        let Ok(file) = Address::new(Kind::File, thing.id()) else {
             return false;
         };
         open_file(win, tx, file);
@@ -109,6 +131,10 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
         let act = if open { PastAct::Close } else { PastAct::Open };
         dispatch(win, Msg::Past(id, act));
         return true;
+    }
+    let shown = win.hub.try_borrow();
+    if !shown.is_ok_and(|hub| tells(&hub, win.window, thing)) {
+        return false;
     }
     let part = thing.part_text().unwrap_or_default();
     let first = part

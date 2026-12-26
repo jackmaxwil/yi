@@ -2,10 +2,11 @@
 
 use rune::{Cx, El, Tx, col, row, text};
 use yd_core::address::thing::Thing;
+use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{BREAK_HERE, VARIABLE_WATCH};
 use yd_core::command::table::{Command, Route, Target};
 use yd_core::command::tools::debug;
-use yd_core::ids::{CommandId, PaneId, RowId, TabId};
+use yd_core::ids::{CommandId, PaneId, RowId, TabId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -47,6 +48,9 @@ const fn command(id: CommandId, title: &'static str, key: Option<&'static str>) 
     }
 }
 
+/// Why a line of the project's copy takes no breakpoint while the chat works in a checkout.
+pub(crate) const ANOTHER_COPY: &str = "What runs is another copy of this file";
+
 const VARIABLES: &[Kind] = &[Kind::Variable];
 const BREAKPOINTS: &[Kind] = &[Kind::Breakpoint];
 
@@ -85,6 +89,8 @@ pub const DEF: PaneDef = PaneDef {
 enum Does {
     Ask(DebugAsk),
     Type(&'static str, Option<String>),
+    /// The code pane says why its lines take no breakpoint, if anything can be said.
+    Said,
     /// The thing it was aimed at has gone, or cannot do it now.
     Nothing,
 }
@@ -137,6 +143,84 @@ fn on_row(win: &Win, pane: PaneId, view: &DebugView, command: CommandId, id: &st
     Some(Does::Ask(ask))
 }
 
+/// The line a frame of `window`'s program stands on, or the thread whose frames show, when one is
+/// known.
+pub(crate) fn line_of(hub: &Hub, window: WindowId, frame: &Address) -> Option<Address> {
+    let view = &hub
+        .model
+        .wire
+        .debugs
+        .get(&shown::thread(hub, window)?.id)?
+        .view;
+    let state = &view.state;
+    let thread = frame.id().strip_prefix(THREAD);
+    let at: usize = match thread.filter(|id| state.thread.as_deref() == Some(id)) {
+        Some(_) => 0,
+        None => number(frame.id(), FRAME)?,
+    };
+    let (path, line) = state.frames.get(at)?.place()?;
+    let file = Address::new(Kind::Lines, path).ok()?;
+    Some(file.part(format!("L{line}")))
+}
+
+/// Which of the header's controls `command` presses.
+fn control_of(command: CommandId) -> Option<Control> {
+    Some(match command {
+        debug::CONTINUE | debug::PAUSE => Control::Go,
+        debug::STEP_OVER => Control::StepOver,
+        debug::STEP_IN => Control::StepIn,
+        debug::STEP_OUT => Control::StepOut,
+        debug::RESTART => Control::Restart,
+        debug::STOP => Control::Stop,
+        _ => return None,
+    })
+}
+
+/// What `command`, a press of `control`, asks of a program that stands so.
+fn pressed(control: Control, command: CommandId, status: &DebugStatus) -> Option<DebugAsk> {
+    let ask = session::asks(control, status);
+    ask.filter(|ask| (*ask == DebugAsk::Pause) == (command == debug::PAUSE))
+}
+
+/// Why a command of the debugger has nothing to do in `window`. With no chat, or a host with no
+/// debugger, a press opens the pane, which says so.
+pub(crate) fn why(
+    hub: &Hub,
+    window: WindowId,
+    command: CommandId,
+    target: &Target,
+) -> Option<&'static str> {
+    let thread = shown::thread(hub, window)?;
+    let held = hub.model.wire.debugs.get(&thread.id);
+    if held.is_some_and(|held| held.older) {
+        return None;
+    }
+    if let (BREAK_HERE, Target::Thing(_)) = (command, target) {
+        let code = crate::code_view::edit::panes_in(hub, window);
+        let other = code
+            .first()
+            .is_some_and(|code| fields::beside(hub, *code).is_none());
+        return other.then_some(ANOTHER_COPY);
+    }
+    if command == debug::BREAK {
+        return crate::code_view::edit::no_caret(hub, window);
+    }
+    let control = control_of(command)?;
+    let status = held
+        .map(|held| held.view.state.status.clone())
+        .unwrap_or_default();
+    if pressed(control, command, &status).is_some() {
+        return None;
+    }
+    match command {
+        debug::CONTINUE if !status.live() => None,
+        debug::CONTINUE => Some("It is not paused"),
+        debug::PAUSE => Some("Nothing is running"),
+        debug::RESTART | debug::STOP => Some("Nothing is being debugged"),
+        _ => Some("Nothing is paused"),
+    }
+}
+
 /// What `command` does while the debugger stands as `view`; none when it is not the debugger's.
 fn does(
     win: &Win,
@@ -146,19 +230,8 @@ fn does(
     at: &Target,
 ) -> Option<Does> {
     let state = &view.state;
-    let control = match command {
-        debug::CONTINUE | debug::PAUSE => Some(Control::Go),
-        debug::STEP_OVER => Some(Control::StepOver),
-        debug::STEP_IN => Some(Control::StepIn),
-        debug::STEP_OUT => Some(Control::StepOut),
-        debug::RESTART => Some(Control::Restart),
-        debug::STOP => Some(Control::Stop),
-        _ => None,
-    };
-    if let Some(control) = control {
-        let ask = session::asks(control, &state.status);
-        let ask = ask.filter(|ask| (*ask == DebugAsk::Pause) == (command == debug::PAUSE));
-        return Some(match ask {
+    if let Some(control) = control_of(command) {
+        return Some(match pressed(control, command, &state.status) {
             Some(ask) => Does::Ask(ask),
             // As in every debugger, the key that lets a program go starts one when none runs.
             None if command == debug::CONTINUE && !state.status.live() => Does::Type(START, None),
@@ -173,7 +246,7 @@ fn does(
         BREAK_HERE | debug::BREAK => {
             let Target::Thing(line) = at else {
                 let line = crate::code_view::edit::caret(win);
-                return Some(line.map_or(Does::Nothing, |(path, line)| {
+                return Some(line.map_or(Does::Said, |(path, line)| {
                     Does::Ask(turned(view, &path, line))
                 }));
             };
@@ -251,7 +324,7 @@ pub fn carry(
         does(win, pane.unwrap_or(blank), &view, command, target),
         thread,
     ) {
-        (None, _) => return false,
+        (None, _) | (Some(Does::Nothing), Some(_)) => return false,
         (Some(Does::Ask(ask)), Some(thread)) => dispatch(win, Msg::Debug(thread, ask)),
         (Some(Does::Type(field, words)), Some(_)) => {
             show(win, tx, PaneKind::Debugger);
@@ -266,7 +339,7 @@ pub fn carry(
         }
         // The pane says why there is no debugger here.
         (Some(_), None) => show(win, tx, PaneKind::Debugger),
-        (Some(Does::Nothing), Some(_)) => {}
+        (Some(Does::Said), Some(_)) => {}
     }
     true
 }

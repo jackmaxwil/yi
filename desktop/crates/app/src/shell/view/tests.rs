@@ -53,6 +53,7 @@ mod pointed;
 mod project;
 mod replay;
 mod rewrite;
+mod rows;
 mod search;
 mod sidebar;
 mod slash;
