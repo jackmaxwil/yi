@@ -27,6 +27,7 @@ use yd_panes::chat::pane::child::OPEN;
 use yd_panes::findings::desc::OPEN_AGENT;
 use yd_panes::trace::desc::OPEN_THREAD;
 use yd_ui::grid_view::picker;
+use yd_ui::grid_view::view::focused;
 use yd_ui::menu::command_box::{self, Ran};
 use yd_ui::menu::context;
 use yd_ui::shown;
@@ -678,4 +679,108 @@ pub fn a_full_box_says_so_in_the_rows_that_fill_it(app: &App) -> Check {
     assert!(ending(&runtime, &chip)?.disabled, "words with no thing");
     assert!(says(&runtime, "The chat holds all it can"));
     Ok(())
+}
+
+/// A window's size and what its bars take of it: top, right, bottom, left, in glass points.
+pub type Room = ((f32, f32), [f32; 4]);
+
+/// Dies with a menu that runs off the window or under a phone's bars, wherever it is opened and
+/// with a question under its rows; one too tall for the room has to scroll to its last row.
+pub fn a_menu_stays_in_its_room(app: &App, rooms: &[Room]) -> Check {
+    let (mut off, mut scrolled) = (0, 0);
+    for (size, bars) in rooms {
+        let (mut runtime, _) = playing(
+            &App {
+                size: *size,
+                ..*app
+            },
+            EDITS,
+            usize::MAX,
+        )?;
+        runtime.set_safe_area(*bars);
+        settle(&mut runtime);
+        let k = runtime.zoom();
+        let [top, right, bottom, left] = *bars;
+        let room = [left, top, size.0 - right, size.1 - bottom].map(|edge| edge / k);
+        let [x0, y0, x1, y1] = room;
+        let places = [
+            [(x0 + x1) / 2.0, y1 - 40.0],
+            [x0, y0],
+            [x1, y0],
+            [x0, y1],
+            [x1, y1],
+        ];
+        for kind in Kind::ALL {
+            let address = match kind {
+                Kind::Lines => Address::new(*kind, "src/größe/Maß.rs")?.part("L3"),
+                Kind::Pane => {
+                    let hub = runtime.state.hub.try_borrow()?;
+                    let pane = focused(&hub, runtime.state.window).ok_or("no pane")?;
+                    Address::new(*kind, pane.0.to_string())?
+                }
+                _ => Address::new(*kind, "größe")?,
+            };
+            // A menu that closes fades out, and one opened meanwhile grows out of it.
+            context::close(&mut runtime.state);
+            frames(&mut runtime, 20);
+            for at in places {
+                let place = format!("{kind:?} at {at:?} in {size:?}");
+                let first = open_at(&mut runtime, &address, at)?;
+                off += usize::from(runtime.elements().iter().any(|e| {
+                    let row = |key: &str| key.starts_with(context::KEY) && key.contains(".row.");
+                    e.disabled && e.key.as_deref().is_some_and(row)
+                }));
+                frames(&mut runtime, 1);
+                let [x, y, w, h] = ending(&runtime, context::KEY)?.rect;
+                assert_eq!(first, [x, y, w, h], "{place}: it jumped");
+                let inside = x >= x0 + 3.0 && y >= y0 + 3.0 && x + w <= x1 - 3.0;
+                assert!(
+                    inside && y + h <= y1 - 3.0,
+                    "{place}: {first:?} is out of {room:?}"
+                );
+                assert!((w - 244.0).abs() < 0.1, "{place}: {w} wide");
+                let under = |runtime: &Runtime<Win>| -> Result<bool, Fault> {
+                    let [_, top, _, tall] =
+                        ending(runtime, &format!("{}.said", context::KEY))?.rect;
+                    Ok(top + tall > y + h + 0.5)
+                };
+                if under(&runtime)? {
+                    scrolled += 1;
+                    let at = (x + w / 2.0, y + h / 2.0);
+                    runtime.pointer_move(at.0, at.1);
+                    runtime.wheel_event(rune::WheelEvent::new(0.0, -2000.0).at(at.0, at.1));
+                    frames(&mut runtime, 3);
+                    assert!(!under(&runtime)?, "{place}: its last row is out of reach");
+                }
+            }
+        }
+    }
+    assert!(off > 0 && scrolled > 0, "{off} off, {scrolled} scrolled");
+    Ok(())
+}
+
+/// A few frames of a window that never rests.
+fn frames(runtime: &mut Runtime<Win>, count: usize) {
+    runtime.update(|_, _| {});
+    for _ in 0..count {
+        runtime.frame(1.0 / 60.0);
+    }
+}
+
+/// Where the menu stands in the first frame it is drawn at `at`, asking a question.
+fn open_at(runtime: &mut Runtime<Win>, address: &Address, at: [f32; 2]) -> Result<[f32; 4], Fault> {
+    let address = address.clone();
+    runtime.update(move |win, _| {
+        let window = win.window;
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            let thing = Thing::at(&hub.model, address.clone());
+            context::open_in(&mut hub, window, at, thing);
+            let menus = hub.panes.get_mut::<context::Menus>(None);
+            if let Some(open) = menus.and_then(|menus| menus.0.get_mut(&window)) {
+                open.said = Some(context::LOST.to_owned());
+            }
+        }
+    });
+    runtime.frame(1.0 / 60.0);
+    Ok(ending(runtime, context::KEY)?.rect)
 }

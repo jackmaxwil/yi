@@ -64,7 +64,10 @@ pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
     if wire.served.is_some() && FROM_THE_MAC.contains(&command) {
         return false;
     }
-    if !command_box::has(hub, command) || (away && tools::acts_on_machine(command)) {
+    let grid = &hub.model.grid;
+    let named = pane_named(address);
+    let window = named.and_then(|pane| grid.window_of(pane).or_else(|| grid.home_of(pane)));
+    if !command_box::has(hub, window, command) || (away && tools::acts_on_machine(command)) {
         return false;
     }
     // A host or a box is a place too, but not one the list of sessions has a heading for.
@@ -72,8 +75,7 @@ pub fn offered(hub: &Hub, command: CommandId, address: &Address) -> bool {
         let mut threads = wire.threads.values();
         return threads.any(|thread| thread.cwd == address.id());
     }
-    let grid = &hub.model.grid;
-    let Some(pane) = pane_named(address) else {
+    let Some(pane) = named else {
         return true;
     };
     let chat = grid.kind(pane) == Some(PaneKind::Chat) && grid.thing(pane).is_none();

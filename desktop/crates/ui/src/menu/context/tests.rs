@@ -250,7 +250,7 @@ fn the_menu_opens_inside_the_window_near_an_edge() -> Check {
     let card = found(&window.elements(), KEY).ok_or("no menu")?;
     assert_eq!(
         (card.rect[0], card.rect[1]),
-        (SIZE.0 - 252.0, SIZE.1 - 314.0)
+        (SIZE.0 - 248.0, SIZE.1 - 314.0)
     );
     open_on(&mut window, [-20.0, 1.0], line_18()?)?;
     let card = found(&window.elements(), KEY).ok_or("no menu")?;

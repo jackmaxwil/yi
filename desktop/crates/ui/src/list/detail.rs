@@ -139,10 +139,11 @@ fn buttons(frame: &Rc<Frame>, hub: &Hub, item: &Row, key: &str, detail: &Detail)
         let aim = detail.aims.iter().find(|(command, _)| command == id);
         aim.map_or_else(|| own.clone(), |(_, thing)| Target::Thing(thing.clone()))
     };
+    let window = hub.model.grid.window_of(frame.pane);
     let known = detail.commands.iter().filter(|id| {
         let here = match on(id) {
             Target::Thing(thing) => aimed::offered(hub, **id, &thing),
-            Target::App | Target::Pane(_) => command_box::has(hub, **id),
+            Target::App | Target::Pane(_) => command_box::has(hub, window, **id),
         };
         here && table.find(**id).is_some()
     });
