@@ -1,13 +1,13 @@
 ---
 issue: Closes #3205
-growth: +3392 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
+growth: +3532 the walk of a folder with unsaved words in it, the edit set and its undo, the client the three apps share, the two requests and the terminal's pane; weighed for deletion: `grep/hits.rs` (deleted, one matcher now), a notice after each replace (deleted, the watch on open files already sends it), a second matcher for the apps (refused, the model's `grep` runs the same one), and a delete-the-words replace (not built, an empty field means only find)
 raise: crate acp +208
-raise: crate console +1338
+raise: crate console +1474
 raise: crate runtime +913
 raise: crate tools +61
-raise: crate types +872
-raise: comments +126
-raise: tests +2293
+raise: crate types +876
+raise: comments +128
+raise: tests +2413
 cut: none crates/acp/src/daemon.rs
 cut: none crates/console/src/app/chat.rs
 cut: none crates/console/src/keys.rs
