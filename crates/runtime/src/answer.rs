@@ -119,6 +119,10 @@ impl Tool for AnswerTool {
         ToolKind::Read
     }
 
+    fn rests_on_earlier(&self) -> bool {
+        true
+    }
+
     fn execute(&self, input: Map<String, Value>, context: &ToolContext) -> ToolOutput {
         let summary = input.get("summary").and_then(Value::as_str);
         let line = summary.unwrap_or_default().trim();

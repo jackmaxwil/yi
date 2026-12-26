@@ -69,6 +69,20 @@ impl Parts {
     }
 }
 
+/// A file's header row under the pane's `.row.`: its path, after the section it is listed in. One
+/// path the chat edited in two trees is two files, so an edit in another tree has that too.
+pub fn row_of(files: &[Rc<File>], f: usize, (ours, fixed, open): (usize, usize, &str)) -> String {
+    let file = files.get(f);
+    let path = file.map_or("", |file| file.path.as_str());
+    let tree = file.and_then(|file| file.folder.as_deref());
+    match (f, tree) {
+        (f, Some(tree)) if f < ours => format!("tree:{}:{path}", tree.replace(':', " ")),
+        (f, None) if f < ours => format!("edit:{path}"),
+        (f, _) if f < fixed => format!("commit:{open}:{path}"),
+        _ => path.to_owned(),
+    }
+}
+
 /// The rows in order, by section: each file's header, its lines, and after a line its comments;
 /// a commit's row, and under it its files when it is open.
 pub fn items(files: &[Rc<File>], state: &State, parts: &Parts) -> Vec<Item> {
@@ -165,18 +179,16 @@ pub struct Draw {
     pub heading: String,
     /// The open commit's hash, which its files' keys carry.
     pub open: String,
+    /// The row of the file whose chip was pressed: a short file near the end cannot come to the
+    /// top, so its header is marked too.
+    pub on: Option<String>,
     pub now: Millis,
 }
 
 impl Draw {
     pub fn key_at(&self, at: usize) -> String {
         let key = &self.key;
-        let commit = format!("commit:{}:", self.open);
-        let tag = |f: usize| match f {
-            f if f < self.ours => "edit:",
-            f if f < self.fixed => commit.as_str(),
-            _ => "",
-        };
+        let row = |f| row_of(&self.files, f, (self.ours, self.fixed, &self.open));
         match self.items.get(at) {
             Some(Item::Section(n)) => format!("{key}.section.{n}"),
             Some(Item::Commit(c)) => {
@@ -184,17 +196,12 @@ impl Draw {
                 format!("{key}.commit.{sha}")
             }
             Some(Item::More) => format!("{key}.commits.more"),
-            Some(Item::Header(f)) => format!("{key}.row.{}{}", tag(*f), self.path(*f)),
+            Some(Item::Header(f)) => format!("{key}.row.{}", row(*f)),
             Some(Item::Line { file, hunk, line }) => {
                 let n = self
                     .line(*file, *hunk, *line)
                     .and_then(|l| number(l.kind, l.old, l.new));
-                format!(
-                    "{key}.row.{}{}:{hunk}:{line}.L{}",
-                    tag(*file),
-                    self.path(*file),
-                    n.unwrap_or(0)
-                )
+                format!("{key}.row.{}:{hunk}:{line}.L{}", row(*file), n.unwrap_or(0))
             }
             Some(Item::Asked { file, hunk }) => format!("{key}.ask.{}:{hunk}", self.path(*file)),
             Some(Item::Comment(c)) => format!("{key}.comment.{c}"),
@@ -312,6 +319,11 @@ impl Draw {
             return col();
         };
         let fresh = file.status == "A";
+        let named = row_of(&self.files, f, (self.ours, self.fixed, &self.open));
+        let fill = match self.on.as_ref() == Some(&named) {
+            true => tokens.selected,
+            false => FILE_HEAD.of(tokens),
+        };
         let (path, name) = (file.path.clone(), format!("{key}.path"));
         let counts = match (file.added.as_str(), file.removed.as_str()) {
             (added, "0") => format!("+{added}"),
@@ -324,7 +336,7 @@ impl Draw {
             .px(8.0)
             .gap(8.0)
             .center_y()
-            .fill(colour(FILE_HEAD.of(tokens)))
+            .fill(colour(fill))
             .child(
                 text(file.path.as_str())
                     .key(name)

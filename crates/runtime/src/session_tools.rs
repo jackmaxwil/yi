@@ -414,6 +414,10 @@ impl Tool for Offer {
         ToolKind::Read
     }
 
+    fn rests_on_earlier(&self) -> bool {
+        true
+    }
+
     fn validate(&self, input: &Map<String, Value>) -> Result<(), String> {
         offered_tasks(input).map(|_| ())
     }

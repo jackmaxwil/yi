@@ -473,7 +473,6 @@ impl App {
             }
             RequestKind::BranchDiff(session) => self.absorb_branch(&session, &result),
             RequestKind::Why(session) => self.absorb_why(&session, &result),
-            RequestKind::Recap(session) => self.absorb_recap(&session, value),
             RequestKind::SetConfig(_)
             | RequestKind::Settings(..)
             | RequestKind::Manage(_)
@@ -483,6 +482,7 @@ impl App {
             | RequestKind::Sidebar
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
+            | RequestKind::Recap(..)
             | RequestKind::Watch(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
@@ -629,7 +629,7 @@ impl App {
             json!({"sessionId": session.0}),
         );
         if unseen {
-            self.ask_recap(outbound, session);
+            self.ask_recap(outbound, session, None, true);
         }
     }
 

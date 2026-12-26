@@ -176,6 +176,28 @@ fn verbose_mode_still_lists_every_call_of_the_run() -> TestResult {
     Ok(())
 }
 
+/// Dies on a run of reads that ignored a press, and on a list cut at thirty-two calls.
+#[test]
+fn a_pressed_run_of_reads_lists_every_call() {
+    let mut app = app();
+    for at in 0..33 {
+        let (id, path) = (format!("r{at}"), format!("src/file{at}.rs"));
+        started(&mut app, &id, "read", &path);
+        ended(&mut app, &id, "read", "1:one");
+    }
+    started(&mut app, "b0", "bash", "true");
+    ended(&mut app, "b0", "bash", "done");
+    let listed = |app: &App| {
+        let rows = flat(&app.reflowed(80));
+        rows.iter().filter(|row| row.contains("Read ")).count()
+    };
+    assert_eq!(listed(&app), 0);
+    app.toggle_open(0);
+    assert_eq!(listed(&app), 33);
+    app.toggle_open(0);
+    assert_eq!(listed(&app), 0);
+}
+
 fn source(tool: &str, arg: &str) -> ToolCell {
     ToolCell {
         name: tool.to_owned(),

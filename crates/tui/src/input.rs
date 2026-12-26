@@ -22,6 +22,9 @@ pub fn handle_terminal_event(
     ct_event: CtEvent,
 ) {
     app.bind_reply();
+    if matches!(ct_event, CtEvent::Key(_) | CtEvent::Paste(_)) {
+        app.recap.touch(app.clock.now());
+    }
     match ct_event {
         CtEvent::Paste(text) => {
             if let Some(tree) = app.tree.as_mut() {
@@ -624,6 +627,7 @@ pub(crate) fn handle_slash(
         "mcp" | "plugins" => app.pending_slash = Some(line.trim().to_owned()),
         other if other.contains(':') => app.pending_slash = Some(line.trim().to_owned()),
         "quota" => app.open_quota(args),
+        "recap" => app.ask_recap(cmd_tx),
         "model" => app.open_model_picker(),
         "theme" => app.open_theme_list(),
         "secret" if args.is_empty() => app.commit_cell(&Cell::Notice {
