@@ -399,3 +399,61 @@ pub fn usage_limits_open_as_a_card(app: &App, least: f32) -> Check {
     assert!(ending(&runtime, ".composer.limits").is_err());
     Ok(())
 }
+
+/// What a real server listed for a project with a skill of its own: request, then reply.
+const SKILLS: &str =
+    include_str!("../../../../../crates/types/tests/fixtures/acp/methods/skills-v1.jsonl");
+
+/// `$` lists the skills of the chat's folder as the terminal's box does: more letters narrow the
+/// list, a press or Return writes the name, and it goes to Yi in the message.
+pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
+    let listed = SKILLS.lines().nth(1).ok_or("no reply")?;
+    let listed: Value = serde_json::from_str(listed)?;
+    let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "Vérifie, das kostet $");
+    let ask = asked(&sent, "_yi/skills")?;
+    // The recording's own word for the folder its chat runs in.
+    assert_eq!(ask["params"]["cwd"], "$PROJECT");
+    answer(&mut runtime, &ask, "result", &listed["result"])?;
+    assert!(says(&runtime, "Relire un texte avant de l'envoyer."));
+    let rows = heights(&runtime, ".composer.picks.");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().all(|(_, tall)| *tall >= least), "{rows:?}");
+    write(&mut runtime, "dep");
+    assert!(says(&runtime, "$deploy") && says(&runtime, "$pre-deploy-check"));
+    assert!(!says(&runtime, "$réviser"));
+    let again = asked(&sent, "_yi/skills");
+    assert!(again.is_err(), "a letter asks the server nothing");
+    tap(&mut runtime, ".composer.picks.0")?;
+    assert!(ending(&runtime, ".composer.picks").is_err());
+    write(&mut runtime, "et $r");
+    press(&mut runtime, Key::Enter);
+    tap(&mut runtime, ".composer.send")?;
+    let prompt = asked(&sent, "session/prompt")?.to_string();
+    let words = "Vérifie, das kostet $deploy et $réviser";
+    assert!(prompt.contains(words), "{prompt}");
+
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "$");
+    let ask = asked(&sent, "_yi/skills")?;
+    let old = json!({"code": -32601, "message": "unknown method: _yi/skills"});
+    answer(&mut runtime, &ask, "error", &old)?;
+    assert!(says(&runtime, "this Yi is too old to list its skills"));
+
+    press(&mut runtime, Key::Backspace);
+    write(&mut runtime, "/");
+    let commands = heights(&runtime, ".composer.commands.");
+    assert!(commands.len() > 20, "{commands:?}");
+    assert!(
+        commands.iter().all(|(_, tall)| *tall >= least),
+        "{commands:?}"
+    );
+    let list = ending(&runtime, ".composer.commands")?;
+    let glass = list.rect[3] * runtime.zoom();
+    assert!(
+        glass <= app.size.1 * 0.6,
+        "the list hides the chat: {glass}"
+    );
+    Ok(())
+}

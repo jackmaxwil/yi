@@ -117,3 +117,8 @@ fn a_secret_is_shown_nowhere_on_a_mac() -> Check {
 fn usage_limits_open_as_a_card_on_a_mac() -> Check {
     gaps::usage_limits_open_as_a_card(&APP, 0.0)
 }
+
+#[test]
+fn a_skill_is_picked_by_its_name_on_a_mac() -> Check {
+    gaps::a_skill_is_picked_by_its_name(&APP, 0.0)
+}

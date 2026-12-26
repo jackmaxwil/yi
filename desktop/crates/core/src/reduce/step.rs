@@ -17,7 +17,7 @@ use crate::reduce::agents;
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
 use crate::reduce::state::{
-    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Wire,
+    Asked, Back, Failure, Given, Held, Later, Link, MAX_FAILURES, Pending, Read, Skills, Wire,
 };
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
 use crate::reduce::turns::words_of;
@@ -499,6 +499,7 @@ impl Wire {
                 let kept = result.pointer("/ok") == Some(&Value::Bool(true));
                 self.secret_told(&thread, kept, said, at);
             }
+            Asked::Skills(cwd) => self.skilled(Skills::of(cwd, result)),
             Asked::Limits(thread, of) => self.limited(&thread, &of, Read::of(result)),
             Asked::Plan(read) => {
                 self.thread(&read).ledger = Some(match serde_json::from_value(result) {
@@ -536,6 +537,13 @@ impl Wire {
         let agents = &mut self.thread(thread).agents;
         if let Some(agent) = crate::reduce::agents::agent(agents, child, at) {
             agent.gone = gone;
+        }
+    }
+
+    /// The skills of the folder still written in; those of one left since are let go.
+    fn skilled(&mut self, read: Skills) {
+        if self.skills.as_ref().is_some_and(|now| now.cwd == read.cwd) {
+            self.skills = Some(read);
         }
     }
 
@@ -639,6 +647,14 @@ impl Wire {
             (Asked::Secret(thread), other) => {
                 self.secret_told(thread, false, other.to_string(), at);
             }
+            (Asked::Skills(cwd), Refusal::Server { code: UNKNOWN, .. }) => {
+                let old = "this Yi is too old to list its skills".to_owned();
+                self.skilled(Skills::none(cwd, old));
+            }
+            (Asked::Skills(cwd), Refusal::Server { message, .. }) => {
+                self.skilled(Skills::none(cwd, message.clone()));
+            }
+            (Asked::Skills(cwd), other) => self.skilled(Skills::none(cwd, other.to_string())),
             (Asked::Limits(thread, of), Refusal::Server { message, .. }) => {
                 self.limited(thread, of, Read::Refused(message.clone()));
             }

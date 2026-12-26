@@ -194,3 +194,37 @@ fn an_app_reads_what_a_subscription_has_left() -> TestResult {
     assert!(why.contains("yi login anthropic"), "{refused}");
     Ok(())
 }
+
+/// Dies with an app unable to list what `$` may name before a chat exists, with the project's own
+/// skill missing or the owner's drawn over it, or with a folder outside the asker's reach guessed.
+#[test]
+fn an_app_lists_the_skills_a_folder_may_use() -> TestResult {
+    let skill = |what: &str| format!("---\nname: réviser\ndescription: {what}\n---\nRead it.\n");
+    let (dir, _daemon, mut client, _) = served(
+        json!({}),
+        &[
+            (".yi/skills/réviser/SKILL.md", &skill("the owner's own")),
+            (
+                "../repo/.yi/skills/réviser/SKILL.md",
+                &skill("the project's"),
+            ),
+        ],
+    )?;
+    let mut of = |id: &str, cwd: &str| -> Result<Vec<String>, Box<dyn Error>> {
+        let listed = client.request(id, "_yi/skills", json!({"cwd": cwd}))?;
+        let skills = listed["result"]["skills"].as_array().ok_or("no list")?;
+        let mine = skills.iter().filter(|skill| skill["name"] == "réviser");
+        Ok(mine.map(|skill| skill["description"].to_string()).collect())
+    };
+    let (repo, home) = (dir.join("repo"), dir.join("home"));
+    let repo = of("r", &repo.display().to_string())?;
+    assert_eq!(repo, ["\"the project's\""]);
+    assert_eq!(
+        of("h", &home.display().to_string())?,
+        ["\"the owner's own\""]
+    );
+    let refused = client.request("x", "_yi/skills", json!({"cwd": "repo"}))?;
+    let why = &refused["error"]["message"];
+    assert_eq!(*why, "repo: a folder is named by its absolute path");
+    Ok(())
+}

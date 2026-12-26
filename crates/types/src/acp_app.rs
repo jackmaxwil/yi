@@ -90,3 +90,33 @@ pub struct AcpQuotaWindow {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+
+/// `_yi/skills`: the skills a session of `cwd` may use, asked before any session exists too.
+pub const SKILLS_METHOD: &str = "_yi/skills";
+
+/// `_yi/skills` params: `cwd` is a folder's absolute path on the host.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpSkillsParams {
+    #[serde(default, deserialize_with = "crate::acp_method::text")]
+    pub cwd: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `_yi/skills`: by name, the order the terminal lists them in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpSkillsResult {
+    #[serde(default)]
+    pub skills: Vec<AcpSkill>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One skill: the word after `$` and what it is for.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AcpSkill {
+    pub name: String,
+    pub description: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}

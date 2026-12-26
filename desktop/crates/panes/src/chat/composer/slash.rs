@@ -1,6 +1,6 @@
 //! Slash lines typed in the composer, read as the terminal reads them, and the `/` menu.
 
-use rune::{Cursor, El, Tx, col, row, text};
+use rune::{Cursor, El, Tx, row, text};
 use yd_core::command::table::Route;
 use yd_core::ids::PaneId;
 use yd_core::msg::Msg;
@@ -11,6 +11,7 @@ use yd_ui::grid_view::view::show_pane;
 use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
+use super::lists::{high, over};
 use crate::chat::messages::line;
 use crate::settings::pane::act;
 use crate::settings::pane::state::Tab;
@@ -153,21 +154,20 @@ pub(super) fn menu(tokens: &Tokens, key: &str, pane: PaneId, draft: &str) -> Opt
     let found = matching(draft)?;
     let composer = key.to_owned();
     let key = format!("{key}.composer.commands");
-    let list = col().key(key.clone()).w_full().py(3.0).radius(6.0);
-    let list = list.fill(colour(tokens.raised));
     if found.is_empty() {
         let none = format!("No command starts with {}", line(draft, 60));
         let said = text(none).font(META).color(colour(tokens.faint));
-        return Some(list.px(8.0).child(said));
+        return Some(over(tokens, &key, std::iter::once(said)).px(8.0));
     }
-    let rows = found.into_iter().map(|(name, what)| {
+    let list = key.clone();
+    let rows = found.into_iter().map(move |(name, what)| {
         let composer = composer.clone();
         let name_cell = text(format!("/{name}")).font(META).color(colour(tokens.fg));
         let what_cell = text(what).font(META).color(colour(tokens.dim)).truncate();
         row()
             .key(format!("{key}.{name}"))
             .w_full()
-            .h(18.0)
+            .h(high(tokens))
             .px(8.0)
             .gap(10.0)
             .center_y()
@@ -180,7 +180,7 @@ pub(super) fn menu(tokens: &Tokens, key: &str, pane: PaneId, draft: &str) -> Opt
                 run(win, tx, pane, &composer, name);
             })
     });
-    Some(list.children(rows))
+    Some(over(tokens, &list, rows))
 }
 
 #[cfg(test)]

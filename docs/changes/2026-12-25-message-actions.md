@@ -1,6 +1,6 @@
 ---
 issue: Closes #3222
-raise: tests +228, crate runtime +10, crate acp +43
+raise: tests +228, crate runtime +24, crate acp +43
 ledger+: desktop app | a message copies as it was written, whole, from a button under it that a finger always sees and a pointer brings up (`chat::pane::tests::acts::a_message_is_copied_whole_as_it_was_written_and_says_so_for_a_moment`, T0)
 cut: none crates/runtime/src/rewind.rs
 cut: none crates/runtime/tests/rewind_branch.rs

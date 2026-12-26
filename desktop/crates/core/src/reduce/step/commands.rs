@@ -9,7 +9,9 @@ use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
-use crate::reduce::state::{Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Wire};
+use crate::reduce::state::{
+    Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Skills, Wire,
+};
 use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
 use crate::reduce::step::suggest::Suggestion;
@@ -44,6 +46,8 @@ pub const SECRET_ASK: CommandId = CommandId("thread.secret-ask");
 /// The text is the value of the secret asked for: it goes to Yi's keychain and is kept nowhere here.
 pub const SECRET_KEEP: CommandId = CommandId("thread.secret-keep");
 pub const SECRET_DROP: CommandId = CommandId("thread.secret-drop");
+/// Reads the skills of the folder it is aimed at.
+pub const SKILLS_READ: CommandId = CommandId("skills.read");
 /// Shows the usage limits of the provider the text names: none for the thread's own, `all` for
 /// every one with a login.
 pub const LIMITS_ASK: CommandId = CommandId("thread.limits");
@@ -213,6 +217,15 @@ impl Wire {
                 if let Some(project) = aimed(&run.target, Kind::Place) {
                     let picked = text.map(|path| (project.to_owned(), path.to_owned()));
                     self.checkout = picked;
+                }
+            }
+            SKILLS_READ => {
+                if let Some(cwd) = aimed(&run.target, Kind::Place) {
+                    if self.skills.as_ref().is_none_or(|read| read.cwd != cwd) {
+                        let (cwd, list) = (cwd.to_owned(), Ok(Vec::new()));
+                        self.skills = Some(Skills { cwd, list });
+                    }
+                    self.call(request::SKILLS, request::skills(cwd), at, out);
                 }
             }
             RECONNECT => {

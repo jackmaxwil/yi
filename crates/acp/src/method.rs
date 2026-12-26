@@ -1,5 +1,5 @@
 use serde_json::{Map, Value};
-use yi_types::acp_app::{AcpQuota, AcpQuotaResult, AcpSecretResult};
+use yi_types::acp_app::{AcpQuota, AcpQuotaResult, AcpSecretResult, AcpSkill, AcpSkillsResult};
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
@@ -48,6 +48,19 @@ pub fn secret(kept: Result<String, String>) -> Value {
 pub fn quota(sections: Vec<AcpQuota>) -> Value {
     reply!(&AcpQuotaResult {
         sections,
+        extra: Map::new(),
+    })
+}
+
+pub fn skills(found: impl Iterator<Item = (String, String)>) -> Value {
+    reply!(&AcpSkillsResult {
+        skills: found
+            .map(|(name, description)| AcpSkill {
+                name,
+                description,
+                extra: Map::new(),
+            })
+            .collect(),
         extra: Map::new(),
     })
 }

@@ -149,3 +149,8 @@ fn a_secret_is_shown_nowhere_on_a_phone() -> Check {
 fn usage_limits_open_as_a_card_on_a_phone() -> Check {
     gaps::usage_limits_open_as_a_card(&APP, 43.9)
 }
+
+#[test]
+fn a_skill_is_picked_by_its_name_on_a_phone() -> Check {
+    gaps::a_skill_is_picked_by_its_name(&APP, 43.9)
+}

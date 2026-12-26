@@ -62,6 +62,8 @@ pub struct Wire {
     pub settings_refused: Option<String>,
     /// The one secret being asked for, by `/secret`.
     pub secret: Option<Secret>,
+    /// The skills last read, for the `$` list.
+    pub skills: Option<Skills>,
     /// The usage limits being shown, by `/quota`.
     pub limits: Option<Limits>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
@@ -199,6 +201,8 @@ pub enum Asked {
     Slash(ThreadId),
     /// A secret given to a thread; its value is not told again.
     Secret(ThreadId),
+    /// The skills of a folder.
+    Skills(String),
     /// A thread's usage limits, and of which provider.
     Limits(ThreadId, String),
     /// The thread's plan ledger, for `/plantree`.
@@ -275,6 +279,30 @@ pub enum Given {
     Sent,
     /// Yi did not keep it, and why.
     Refused(String),
+}
+
+/// What a `$` may name in `cwd`, or why the server did not say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skills {
+    pub cwd: String,
+    pub list: Result<Vec<yi_types::acp_app::AcpSkill>, String>,
+}
+
+impl Skills {
+    /// The server's answer, or what about it this build cannot read.
+    pub fn of(cwd: String, mut result: Value) -> Self {
+        let list = result
+            .get_mut("skills")
+            .map(Value::take)
+            .unwrap_or_default();
+        let list = serde_json::from_value(list).map_err(|error| error.to_string());
+        Self { cwd, list }
+    }
+
+    pub fn none(cwd: &str, why: String) -> Self {
+        let (cwd, list) = (cwd.to_owned(), Err(why));
+        Self { cwd, list }
+    }
 }
 
 /// The usage limits `thread` shows, of the provider `of`: empty for its own, `all` for every login.
@@ -356,6 +384,7 @@ impl Asked {
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
             (request::SLASH, Some(thread)) => Self::Slash(thread),
             (request::SECRET, Some(thread)) => Self::Secret(thread),
+            (request::SKILLS, _) => Self::Skills(text("/cwd").unwrap_or_default().to_owned()),
             (request::QUOTA, Some(thread)) => {
                 Self::Limits(thread, text("/provider").unwrap_or_default().to_owned())
             }
@@ -438,6 +467,7 @@ impl Wire {
             | Asked::Unsteer { .. }
             | Asked::Slash(_)
             | Asked::Secret(_)
+            | Asked::Skills(..)
             | Asked::Limits(..)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }

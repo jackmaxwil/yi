@@ -518,7 +518,7 @@ impl Supervisor {
             verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
-            yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),
+            verb if settings::LISTS.contains(&verb) => self.lists(client, id, &method, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),

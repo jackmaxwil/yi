@@ -31,7 +31,7 @@ use yd_ui::theme::look::{BODY, LABEL, READ_GREETING, TITLE, colour, kit};
 use yd_ui::theme::scale::{HIT, LINE_SOFT, SOFT, zoom};
 use yd_ui::win::{Hub, Win, dispatch};
 
-use crate::chat::composer::{Composer, Form, Send, drawn, refused};
+use crate::chat::composer::{Composer, Form, Send, drawn, lists, refused};
 use crate::chat::messages::line;
 use crate::chat_doc::view::{SIDE, WIDTH, top};
 
@@ -741,6 +741,7 @@ fn composer(win: &Win, hub: &Hub, cx: &mut Cx<Win>, folder: &str) -> El {
         unattached: None,
         again: None,
         back: None,
+        skills: lists::known(&hub.model.wire, folder),
         limits: None,
         secret: None,
         form,

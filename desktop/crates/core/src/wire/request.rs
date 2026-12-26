@@ -79,6 +79,8 @@ pub const STEER: &str = "_yi/steer";
 pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const SECRET: &str = "_yi/secret";
+/// The skills a `$` may name in a folder.
+pub use yi_types::acp_app::{AcpSkill, SKILLS_METHOD as SKILLS};
 /// What a subscription has left.
 pub const QUOTA: &str = "_yi/quota";
 pub const PIN: &str = "_yi/pin";
@@ -211,6 +213,10 @@ pub fn slash(thread: &ThreadId, line: &str) -> Value {
 
 pub fn secret(thread: &ThreadId, name: &str, value: &str) -> Value {
     json!({"sessionId": thread, "name": name, "value": value})
+}
+
+pub fn skills(cwd: &str) -> Value {
+    json!({"cwd": cwd})
 }
 
 pub fn quota(thread: &ThreadId, provider: &str) -> Value {

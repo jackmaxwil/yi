@@ -47,7 +47,7 @@ pub(crate) mod history;
 mod image;
 pub(crate) mod limits;
 mod list;
-mod lists;
+pub(crate) mod lists;
 mod options;
 mod paste;
 pub(crate) mod rewrite;
@@ -996,6 +996,8 @@ pub struct Composer<'a> {
     /// Going back to an earlier point is offered, and whether it asks about the files:
     /// [`back::standing`].
     pub back: Option<bool>,
+    /// The skills a `$` lists: [`lists::known`].
+    pub skills: Option<&'a yd_core::reduce::state::Skills>,
     /// The usage limits a `/quota` shows: [`limits::standing`].
     pub limits: Option<&'a yd_core::reduce::state::Limits>,
     /// The value a `/secret` asks for: [`secret::standing`].
@@ -1022,7 +1024,7 @@ impl Composer<'_> {
             Form::Pane => (BODY.lh(17.0), 6),
             Form::Reading { .. } => (READ_PROSE.lh(19.0), 8),
         };
-        let (to, keyed) = (self.send.clone(), self.send.clone());
+        let (to, keyed, typed) = (self.send.clone(), self.send.clone(), self.send.clone());
         let (key, sent) = (self.key.to_owned(), self.key.to_owned());
         let field = text_input(draft, style)
             .key(format!("{}.composer.input", self.key))
@@ -1042,7 +1044,8 @@ impl Composer<'_> {
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
                 lists::swap(win, pane);
-                sync(win, pane)
+                sync(win, pane);
+                lists::ask(win, pane, &typed)
             })
             .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
                 image::take(win, pasted.image()) || paste::take(win, pane, pasted)
@@ -1120,7 +1123,13 @@ impl Composer<'_> {
             .children((self.secret.as_ref()).map(|card| secret::card(tokens, self.key, pane, card)))
             .children(self.finder(&draft.text))
             .children(self.commands(&draft.text))
-            .children(lists::menu(tokens, self.key, pane, &draft.text))
+            .children(lists::menu(
+                tokens,
+                self.key,
+                pane,
+                &draft.text,
+                self.skills,
+            ))
             .children(suggest::held(self.key, self.thread, &draft.text))
             .children(self.handed(&draft.text))
             .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
@@ -1144,21 +1153,18 @@ impl Composer<'_> {
             .map(|files| found(files, draft))
             .unwrap_or_default();
         let key = format!("{}.composer.files", self.key);
-        let mut list = col().key(key.clone()).w_full().py(3.0).radius(6.0);
-        list = list.fill(colour(tokens.raised));
         if found.is_empty() {
             let none = format!("No file of the project matches @{}", line(word, 60));
-            return Some(
-                list.px(8.0)
-                    .child(text(none).font(META).color(colour(tokens.faint))),
-            );
+            let none = text(none).font(META).color(colour(tokens.faint));
+            let list = lists::over(tokens, &key, std::iter::once(none));
+            return Some(list.px(8.0));
         }
         let pane = self.pane;
         let rows = found.into_iter().enumerate().map(|(n, path)| {
             row()
                 .key(format!("{key}.{n}"))
                 .w_full()
-                .h(18.0)
+                .h(lists::high(tokens))
                 .px(8.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -1171,7 +1177,7 @@ impl Composer<'_> {
                 )
                 .on_press(move |win: &mut Win| pick(win, pane, &path))
         });
-        Some(list.children(rows))
+        Some(lists::over(tokens, &key, rows))
     }
 
     /// The `/` menu, in a thread's own composer.
