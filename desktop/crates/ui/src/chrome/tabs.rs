@@ -183,6 +183,11 @@ pub fn closes(own: bool, tab: &Tab) -> bool {
 }
 
 /// What names a tab in its key: its number, or `pane-<n>` for another pane of the stack.
+/// The key of `id`'s tab in the bar of the pane keyed `bar`.
+pub fn key_in(bar: &str, id: TabId) -> String {
+    format!("{bar}.tab-{}.pane-tab", part(id))
+}
+
 fn part(tab: TabId) -> String {
     pane_of(tab).map_or_else(|| tab.0.to_string(), |pane| format!("pane-{}", pane.0))
 }
@@ -382,7 +387,7 @@ fn tab(tokens: &Tokens, bar: &Bar<'_>, tab: &Tab, active: bool) -> El {
             .color(colour(tokens.faint))
     });
     let body = row()
-        .key(format!("{}.tab-{}.pane-tab", bar.key, part(tab.id)))
+        .key(key_in(bar.key, tab.id))
         .role("tab")
         .focusable(true)
         .focus_selected(active)

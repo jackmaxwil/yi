@@ -312,3 +312,42 @@ fn a_letter_for_a_list_stays_out_of_the_file() -> Check {
     assert!(wrong.is_empty(), "the letter left {wrong:?}");
     Ok(())
 }
+
+/// Dies with a letter lost after a press on the tab of the file that shows: the tab keeps the
+/// keyboard. The tab of a file that only waits keeps its letter.
+#[test]
+fn a_letter_after_a_press_on_the_files_tab_goes_into_it() -> Check {
+    let mut read = Read::mac()?;
+    read.answered()?;
+    read.looked_at();
+    let shown = read.runtime.elements();
+    let own = shown.iter().filter(|e| !e.exiting);
+    let own = own.filter_map(|e| e.key.clone());
+    let bar = read.part("tab-");
+    let own: Vec<_> = own
+        .filter(|key| key.starts_with(&bar) && key.ends_with(".pane-tab"))
+        .collect();
+    let mut took = Vec::new();
+    for tab in own {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        read.looked_at();
+        let at = tab.clone();
+        read.runtime.update(move |_, tx| tx.focus(at, true));
+        settle(&mut read.runtime);
+        read.typed("ñ");
+        read.waits();
+        took.push(read.said()?.contains('ñ'));
+        if took.last() == Some(&true) {
+            let mut read = Read::mac()?;
+            read.answered()?;
+            read.press(&tab)?;
+            read.typed("ñ");
+            read.waits();
+            assert!(read.said()?.contains('ñ'), "{tab} pressed");
+        }
+    }
+    let took: Vec<_> = took.iter().filter(|took| **took).collect();
+    assert_eq!(took.len(), 1, "one tab is the file's on show");
+    Ok(())
+}

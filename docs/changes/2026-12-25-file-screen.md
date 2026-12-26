@@ -50,8 +50,9 @@ in view of a file nobody typed into. A key that is no letter comes after the let
 tap before the host has read the file types once it has, unless the person has gone to another field
 by then, and letters never go into another file. A press in the empty room under the last line types
 at the end of the file. While a file's menu or a phone's list of chats is open, letters go nowhere
-until it is closed; a tap on the file closes it and types. On the Mac a list that has the keyboard
-keeps a letter for itself.
+until it is closed; a tap on the file closes it and types. On the Mac and a wide iPad a list that
+has the keyboard keeps a letter for itself: a press on a file's row in Files leaves the keyboard in
+the list, so the arrows go on there, until the text or its tab is pressed.
 
 The terminal's menu of a file calls the rows it shares with the apps by the same words: Find,
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach to chat

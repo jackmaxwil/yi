@@ -8,6 +8,7 @@ use yd_core::command::run::shown_path;
 use yd_core::ids::{Millis, PaneId};
 use yd_core::msg::Msg;
 use yd_core::reduce::drafts::{Draft, DraftAct, DraftId, DraftMsg};
+use yd_ui::chrome::tabs;
 use yd_ui::code::doc::LineNo;
 use yd_ui::grid_view::view::focused;
 use yd_ui::menu;
@@ -18,7 +19,7 @@ use yd_ui::win::{Win, dispatch};
 
 use super::bars::key_of;
 use super::edit::{self, Editor, draft_of, id_of};
-use super::pane::first;
+use super::pane::{self, first};
 use super::place;
 use crate::compact;
 
@@ -69,8 +70,12 @@ pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
             None => SCENE_PANE,
             Some(_) => focused(&hub, window)?,
         };
-        let own = tx.focus_within(&key_of(pane)) || compact::pressed(tx);
-        let here = own || tx.focused().is_none();
+        let here = tx.focused().is_none_or(|holds| {
+            let key = key_of(pane);
+            // The tab of the file on show, not one that only waits beside it.
+            let tab = || pane::front_tab(&hub, pane).map(|tab| tabs::key_in(&key, tab));
+            tx.focus_within(&key) || compact::pressed(tx) || tab().is_some_and(|tab| tab == holds)
+        });
         let read = here && edit::covering(&hub, pane).is_none();
         let middle = hub.panes.get::<Editor>(Some(pane))?.middle.get();
         read.then_some((pane, middle))

@@ -25,6 +25,7 @@ use yd_ui::code::marks::{Marks, Tint};
 use yd_ui::code::pointer::CodeEvent;
 use yd_ui::code::rows::{InView, Lines, line_of, thing};
 use yd_ui::code::view::{CodeView, Gutter};
+use yd_ui::grid_view::view::tabs_of;
 use yd_ui::kit::signs::Sign;
 use yd_ui::overlay::pick::Finder;
 use yd_ui::pane::{PaneCx, PaneDef, TabAsk};
@@ -183,6 +184,18 @@ fn file_tabs(pane: &PaneCx<'_>) -> Tabs {
         adds: false,
         tool: None,
     }
+}
+
+/// The tab of the file `pane` shows.
+pub(super) fn front_tab(hub: &Hub, pane: PaneId) -> Option<TabId> {
+    let (focused, edits) = (true, None);
+    let context = PaneCx {
+        hub,
+        pane,
+        focused,
+        edits,
+    };
+    tabs_of(&context, PaneKind::Code).active
 }
 
 /// What the bar asks: a file in front, or its tab closed. Its text stays with the files
