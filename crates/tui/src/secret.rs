@@ -234,6 +234,11 @@ impl BottomView for SecretView {
     }
 
     fn paste(&mut self, text: &str) {
+        let lines = text.trim().lines().count();
+        if lines > 1 {
+            let why = format!("nothing pasted: a secret is one line, and this has {lines}");
+            return self.phase = Phase::Failed(why);
+        }
         for c in crate::popup::one_line(text).chars() {
             self.value.push(c);
         }
@@ -357,6 +362,20 @@ mod tests {
         let text = drawn(&card, &theme);
         assert!(text.contains("box custody"), "{text}");
         assert!(text.contains("never to a model"), "{text}");
+    }
+
+    /// Dies with a key of several lines joined by spaces, which the keychain then keeps broken.
+    #[test]
+    fn a_pasted_value_of_several_lines_is_refused() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let (mut card, mut rx) = view("github.token");
+        card.paste("-----BEGIN KEY-----\r\nabc\r\n-----END KEY-----\n");
+        assert!(drawn(&card, &theme).contains("nothing pasted: a secret is one line"));
+        card.handle_key(&key(KeyCodeValue::Enter));
+        assert!(rx.try_recv().is_err(), "a broken key was kept");
+        card.paste("ghp_1\n");
+        card.handle_key(&key(KeyCodeValue::Enter));
+        assert!(rx.try_recv().is_ok(), "one line and its break is one line");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::reaped::Reaped;
 use crate::scratch::Scratch;
 use crate::serve_daemon::{DaemonClient, new_session};
+use crate::serve_signals::alive;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -75,6 +76,129 @@ fn an_mcp_servers_prompt_runs_from_any_client() -> TestResult {
         missing.contains("nosuch"),
         "the server's own refusal: {missing}"
     );
+    Ok(())
+}
+
+fn until<T>(what: &str, ready: impl Fn() -> Option<T>) -> Result<T, Box<dyn Error>> {
+    let begun = std::time::Instant::now();
+    loop {
+        if let Some(found) = ready() {
+            return Ok(found);
+        }
+        if begun.elapsed() > std::time::Duration::from_secs(30) {
+            return Err(format!("waited 30 s for {what}").into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The process `path` names, once a server wrote it there; `not` is one read before.
+fn started(path: &Path, not: &str) -> Result<String, Box<dyn Error>> {
+    until("the server to start", || {
+        let pid = std::fs::read_to_string(path).unwrap_or_default();
+        (!pid.trim().is_empty() && pid != not).then_some(pid)
+    })
+}
+
+fn gone(pid: &str) -> TestResult {
+    until("the server to end", || (!alive(pid.trim())).then_some(()))
+}
+
+/// Dies with a prompt's server that never answers holding every other request, or running on
+/// after its session was reloaded or its host stopped.
+#[test]
+fn a_prompts_server_that_never_answers_holds_nothing_and_is_ended() -> TestResult {
+    let hang = "echo $$ > \"$HOME/slow\"; exec sleep 600";
+    let servers = json!({"mcpServers": {"slow": {"command": "sh", "args": ["-c", hang]}}});
+    let (dir, mut daemon, mut client, session) = served(
+        json!({"mcp": {"enabled": true}}),
+        &[(".yi/mcp.json", &servers.to_string())],
+    )?;
+    let line = |text: &str| json!({"sessionId": session, "line": text});
+    let slow = dir.join("home/slow");
+    client.send("p", "_yi/slash", line("slow:hi"))?;
+    let first = started(&slow, "")?;
+    let meanwhile = client.request("m", "_yi/slash", line("queue"))?;
+    assert!(meanwhile["result"]["text"].is_string(), "{meanwhile}");
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}});
+    client.send_line(&cancel.to_string())?;
+    let answered = client.read_until(|frame| frame["id"] == "p")?;
+    let answered = answered.last().ok_or("no answer")?;
+    let said = answered["result"]["text"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("/slow:hi: ") && said.contains("was stopped"),
+        "{said}"
+    );
+    gone(&first)?;
+    client.send("q", "_yi/slash", line("slow:hi"))?;
+    let second = started(&slow, &first)?;
+    let reload = client.request("r", "_yi/slash", line("reload project"))?;
+    let reload = reload["result"]["text"].as_str().unwrap_or_default();
+    assert!(!reload.contains("refused"), "{reload}");
+    gone(&second)?;
+    client.send("l", "_yi/slash", line("slow:hi"))?;
+    let third = started(&slow, &second)?;
+    client.send("s", "_yi/shutdown", json!({}))?;
+    daemon.0.wait()?;
+    gone(&third)
+}
+
+/// Dies with a line that names a server nobody can reach, or a mistyped one, answered with nothing
+/// and sent to the model as the person's words.
+#[test]
+fn a_prompt_of_a_server_out_of_reach_says_why_and_asks_no_model() -> TestResult {
+    let servers = json!({"mcpServers": {"broken": {"command": "false"}}});
+    let (_dir, _daemon, mut client, session) = served(
+        json!({"mcp": {"enabled": true}}),
+        &[(".yi/mcp.json", &servers.to_string())],
+    )?;
+    for (id, name) in [("b", "broken:hi"), ("t", "brokn:hi")] {
+        let line = format!("{name} größer");
+        client.send(id, "_yi/slash", json!({"sessionId": session, "line": line}))?;
+        let frames = client.read_until(|frame| frame["id"] == id)?;
+        let answer = frames.last().ok_or("no answer")?;
+        let said = answer["result"]["text"].as_str().unwrap_or_default();
+        let why = said.strip_prefix(&format!("/{name}: ")).unwrap_or_default();
+        assert!(!why.is_empty(), "{answer}");
+        let asked = frames.iter().any(|frame| {
+            frame["method"] == "session/update" && frame.to_string().contains("größer")
+        });
+        assert!(!asked, "the line went to the model: {frames:?}");
+    }
+    Ok(())
+}
+
+/// Dies with a list one client changed written over by another from its older copy: a rule taken
+/// out of `permissions.allow` came back.
+#[test]
+fn a_list_changed_by_one_client_is_not_put_back_by_another() -> TestResult {
+    let id = "permissions.allow";
+    let allow = json!({"permissions": {"allow": ["bash rm *", "bash größer*"]}});
+    let (dir, _daemon, mut phone, _session) = served(allow, &[])?;
+    let mut mac = DaemonClient::connect(&dir.join("yi.sock"))?;
+    mac.request("i", "initialize", json!({"protocolVersion": 2}))?;
+    let held = |answer: &Value| {
+        let mut rows = answer["result"]["rows"].as_array().into_iter().flatten();
+        let row = rows.find(|row| row["id"] == id);
+        row.map(|row| row["value"].clone()).unwrap_or_default()
+    };
+    let read = held(&phone.request("a", "_yi/settings", json!({}))?);
+    assert_eq!(read, json!(["bash rm *", "bash größer*"]));
+    let over = |value: Value, was: &Value| json!({"id": id, "value": value, "was": was});
+    let taken = json!(["bash größer*"]);
+    let said = mac.request("b", "_yi/set_default", over(taken.clone(), &read))?;
+    assert_eq!(held(&said), taken, "{said}");
+    let grown = json!(["bash rm *", "bash größer*", "bash just *"]);
+    let said = phone.request("c", "_yi/set_default", over(grown, &read))?;
+    let why = "permissions.allow was changed elsewhere, so this change was not saved";
+    assert_eq!(said["error"]["message"], why, "{said}");
+    assert_eq!(held(&phone.request("d", "_yi/settings", json!({}))?), taken);
+    // Two changes sent before either answer each name the value the one before leaves.
+    let (first, second) = (json!(["bash a"]), json!(["bash a", "bash b"]));
+    phone.send("e", "_yi/set_default", over(first.clone(), &taken))?;
+    let said = phone.request("f", "_yi/set_default", over(second.clone(), &first))?;
+    assert_eq!(held(&said), second, "{said}");
     Ok(())
 }
 

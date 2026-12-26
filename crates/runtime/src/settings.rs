@@ -36,13 +36,18 @@ pub fn current(home: &Path) -> Result<Vec<SettingRow>, String> {
     Ok(rows()
         .into_iter()
         .map(|mut row| {
-            row.value = shown(&row, lookup(&config, &row.id));
-            if row.value.is_null() {
-                row.value = inherited(&config, &row.id).unwrap_or(Value::Null);
-            }
+            row.value = held(&row, &config);
             row
         })
         .collect())
+}
+
+/// What a client is told `row` holds.
+fn held(row: &SettingRow, config: &Value) -> Value {
+    match shown(row, lookup(config, &row.id)) {
+        Value::Null => inherited(config, &row.id).unwrap_or(Value::Null),
+        value => value,
+    }
 }
 
 /// The model an unset role row runs on: the primary role, then `model`.
@@ -72,6 +77,17 @@ fn shown(row: &SettingRow, value: &Value) -> Value {
 
 /// One setting saved, `null` unsetting it; refused whole by its row's rule or the strict parse.
 pub fn save(home: &Path, id: &str, value: Value) -> Result<Vec<SettingRow>, String> {
+    save_over(home, id, value, None)
+}
+
+/// [`save`], refused once the row holds another value than `was`. Incident: a list is written
+/// whole, so an app with an older copy put back a rule another had taken out.
+pub fn save_over(
+    home: &Path,
+    id: &str,
+    value: Value,
+    was: Option<Value>,
+) -> Result<Vec<SettingRow>, String> {
     let row = rows()
         .into_iter()
         .find(|row| row.id == id)
@@ -79,8 +95,32 @@ pub fn save(home: &Path, id: &str, value: Value) -> Result<Vec<SettingRow>, Stri
     if let Some(why) = refusal(&row, &value) {
         return Err(why);
     }
-    write(home, &[(id.split('.').collect(), value)])?;
+    let stale = |config: &Value| {
+        let now = held(&row, config);
+        was.as_ref()
+            .is_some_and(|was| *was != now && !(bare(was) && bare(&now)))
+    };
+    landed(
+        home,
+        &[(id.split('.').collect(), value)],
+        |config| match stale(config) {
+            true => Err(format!(
+                "{id} was changed elsewhere, so this change was not saved"
+            )),
+            false => Ok(()),
+        },
+    )?;
     current(home)
+}
+
+/// Whether `value` holds nothing: a list nobody wrote and an empty one are the same to a reader.
+fn bare(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
 }
 
 /// The command an Open in app runs on `text`, saved first as markdown under `~/.yi/exports`:
@@ -158,11 +198,21 @@ static STAGED: AtomicU64 = AtomicU64::new(0);
 /// Invariant: a write is read, edited and renamed under one lock, so two edits to different keys
 /// both land; its staging name is its own, so `yi setup` running beside the daemon never shares it.
 pub fn write(home: &Path, edits: &[(Vec<&str>, Value)]) -> Result<PathBuf, String> {
+    landed(home, edits, |_| Ok(()))
+}
+
+/// [`write`], once `check` lets the config as it stands under the lock be changed.
+fn landed(
+    home: &Path,
+    edits: &[(Vec<&str>, Value)],
+    check: impl FnOnce(&Value) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let _held = WRITES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = config_path(home);
     let mut root = read(&path)?;
+    check(&root)?;
     for (keys, value) in edits {
         set(&mut root, keys, value.clone())?;
     }
@@ -263,6 +313,24 @@ mod tests {
 
     fn row<'a>(rows: &'a [SettingRow], id: &str) -> Result<&'a SettingRow, &'static str> {
         rows.iter().find(|row| row.id == id).ok_or("no row")
+    }
+
+    /// Dies with a list changed from an older copy written over the newer one.
+    #[test]
+    fn a_save_over_a_value_that_is_gone_is_refused_by_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let id = "permissions.allow";
+        let before = "{\"permissions\": {\"allow\": [\"bash größer*\"]}}\n";
+        let home = with_config("yi-settings-stale", before)?;
+        let over = |value: Value, was: Value| save_over(&home, id, value, Some(was));
+        let refused = over(json!(["bash größer*", "bash b"]), json!(["bash rm*"]));
+        let why = "permissions.allow was changed elsewhere, so this change was not saved";
+        assert_eq!(refused.err().as_deref(), Some(why));
+        assert_eq!(std::fs::read_to_string(config_path(&home))?, before);
+        over(Value::Null, json!(["bash größer*"]))?;
+        let again = over(json!(["bash b"]), json!([]))?;
+        assert_eq!(row(&again, id)?.value, json!(["bash b"]));
+        Ok(())
     }
 
     #[test]

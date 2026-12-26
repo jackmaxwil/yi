@@ -29,7 +29,7 @@ impl Supervisor {
         let home = self.options.home.clone();
         let save = method == "_yi/set_default";
         let asked: AcpSetDefaultParams = crate::method::parse(crate::method::params_of(frame));
-        let (setting, value) = (asked.id, asked.value);
+        let (setting, value, was) = (asked.id, asked.value, asked.was);
         let input = self.input.clone();
         // Incident: saves ran side by side, so a press could overwrite the newer one it raced.
         let before = self.settings_tail.take();
@@ -41,7 +41,7 @@ impl Supervisor {
                 let answer = match (save, setting, value) {
                     (false, _, _) => yi_runtime::settings::current(&home),
                     (true, Some(setting), Some(value)) => {
-                        yi_runtime::settings::save(&home, &setting, value)
+                        yi_runtime::settings::save_over(&home, &setting, value, was)
                     }
                     (true, _, _) => Err("a save names an id and a value; null unsets".to_owned()),
                 };

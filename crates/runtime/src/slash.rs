@@ -495,17 +495,16 @@ pub fn prompt_named(command: &str) -> Option<(&str, &str)> {
 /// `/<server>:<prompt>` fetches through the one-shot CLI and attaches the
 /// fenced, untrusted prompt to this turn's request tail.
 pub fn mcp_prompt(
-    session: &AgentSession,
+    session: &std::sync::Arc<AgentSession>,
     host: &crate::subagent::SubagentHost,
     command: &str,
     args: &str,
 ) -> Option<String> {
     let (server, name) = prompt_named(command)?;
-    let tokens: Vec<String> = args
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    Some(run_prompt(session, host, server, name, tokens))
+    Some(
+        run_prompt(session, host, server, name, args)
+            .unwrap_or_else(|why| format!("/{server}:{name}: {why}")),
+    )
 }
 
 fn entry_ok(name: &str) -> bool {
@@ -516,69 +515,43 @@ fn entry_ok(name: &str) -> bool {
 }
 
 fn run_prompt(
-    session: &AgentSession,
+    session: &std::sync::Arc<AgentSession>,
     host: &crate::subagent::SubagentHost,
     server: &str,
     name: &str,
-    tokens: Vec<String>,
-) -> String {
-    let mut argv = vec![
-        "--json".to_owned(),
-        format!("@{}", yi_types::mcp::default_session_name(server)),
-        "prompt".to_owned(),
-        name.to_owned(),
-    ];
-    argv.extend(tokens.iter().cloned());
-    let fetched = match host.mcp_invoke(&argv) {
-        Ok(text) => text,
+    args: &str,
+) -> Result<String, String> {
+    // A Stop, a reload, a close and the host's own end each abort the session, and the fetch.
+    let (asked, begun) = (std::sync::Arc::clone(session), session.abort_epoch());
+    let stop: yi_tools::CancelFlag = std::sync::Arc::new(move || asked.abort_epoch() > begun);
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    let at = format!("@{}", yi_types::mcp::default_session_name(server));
+    let mut argv = vec!["--json", at.as_str(), "prompt", name];
+    argv.extend(&tokens);
+    // Incident: a server that could not be reached sent the typed line to the model as words.
+    let fetched = match host.mcp_invoke(&argv, &stop) {
         Err(error) if error.contains("unknown session") => {
-            if host
-                .mcp_invoke(&["connect".to_owned(), server.to_owned()])
-                .is_err()
-            {
-                let line = if tokens.is_empty() {
-                    format!("/{server}:{name}")
-                } else {
-                    format!("/{server}:{name} {}", tokens.join(" "))
-                };
-                return match session.prompt(&line) {
-                    Ok(()) => String::new(),
-                    Err(error) => format!("prompt: {error}"),
-                };
-            }
-            match host.mcp_invoke(&argv) {
-                Ok(text) => text,
-                Err(error) => return error,
-            }
+            host.mcp_invoke(&["connect", server], &stop)?;
+            host.mcp_invoke(&argv, &stop)?
         }
-        Err(error) => return error,
+        fetched => fetched?,
     };
-    let value: serde_json::Value = match serde_json::from_str(&fetched) {
-        Ok(value) => value,
-        Err(error) => return format!("prompt reply: {error}"),
-    };
+    let value: serde_json::Value =
+        serde_json::from_str(&fetched).map_err(|error| format!("prompt reply: {error}"))?;
     let (body, skipped) = yi_types::mcp::prompt_text(&value);
-    let slash = if tokens.is_empty() {
-        format!("/{server}:{name}")
-    } else {
-        format!("/{server}:{name} {}", tokens.join(" "))
-    };
+    let skipped = (!skipped.is_empty()).then(|| format!("skipped: {}", skipped.join(", ")));
     if body.is_empty() {
-        return if skipped.is_empty() {
-            "prompt returned no text".to_owned()
-        } else {
-            format!("skipped: {}", skipped.join(", "))
-        };
+        return Err(skipped.unwrap_or_else(|| "the prompt returned no text".to_owned()));
     }
-    let note = if skipped.is_empty() {
-        String::new()
-    } else {
-        format!("\nskipped: {}", skipped.join(", "))
-    };
-    match session.prompt_mcp(&slash, &format!("mcp:{server}"), &body) {
-        Ok(()) => format!("{slash}{note}"),
-        Err(error) => format!("/{server}:{name}: {error}"),
-    }
+    let slash = format!("/{server}:{name} {}", tokens.join(" "));
+    let slash = slash.trim_end().to_owned();
+    session
+        .prompt_mcp(&slash, &format!("mcp:{server}"), &body)
+        .map_err(|error| error.to_string())?;
+    Ok(std::iter::once(slash)
+        .chain(skipped)
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 #[cfg(test)]
@@ -765,6 +738,22 @@ mod tests {
 
     /// Dies with `/sessions` burying a pinned session among the rest unmarked, which is where
     /// the solo terminal reads pins the console and Desktop made.
+    /// Dies with a path or a sentence read as a server's prompt, and refused for one it never named.
+    #[test]
+    fn only_a_server_and_a_prompt_by_name_are_a_prompt() {
+        assert_eq!(super::prompt_named("docs:review"), Some(("docs", "review")));
+        for words in [
+            "tmp/x:y",
+            "https://x",
+            "Größe:hoch",
+            "docs:",
+            ":review",
+            "docs",
+        ] {
+            assert_eq!(super::prompt_named(words), None, "{words}");
+        }
+    }
+
     #[test]
     fn a_pinned_session_heads_the_listing_with_its_mark() -> Result<(), Box<dyn std::error::Error>>
     {

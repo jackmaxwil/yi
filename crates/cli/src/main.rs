@@ -15,7 +15,6 @@ mod host;
 mod kill;
 mod lanes;
 mod local;
-mod mcp_child;
 mod memory;
 mod models;
 mod plan;
@@ -37,8 +36,8 @@ mod watch;
 mod why;
 mod worker;
 
-use mcp_child::{run_yi_mcp, run_yi_mcp_child};
 use std::sync::Arc;
+use yi_runtime::mcp_page;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
 use args::{Args, Resume, parse_args};
@@ -440,7 +439,8 @@ struct McpOneShot;
 
 impl yi_runtime::fetch::McpResourceRead for McpOneShot {
     fn read(&self, server: &str, resource: &str) -> Result<String, String> {
-        run_yi_mcp(&[&format!("@{server}"), "resources-read", resource])
+        let session = format!("@{server}");
+        mcp_page::call(&["--json", &session, "resources-read", resource], None)
     }
 
     /// The kernel's connect: the entry is read from `config` by the `<file>:<entry>` form, so
@@ -452,11 +452,12 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         session: &str,
     ) -> Result<String, String> {
         let reference = format!("{}:{entry}", config.display());
-        run_yi_mcp(&["connect", &reference, &format!("@{session}")])
+        let session = format!("@{session}");
+        mcp_page::call(&["--json", "connect", &reference, &session], None)
     }
 
-    fn invoke(&self, args: &[String]) -> Result<String, String> {
-        run_yi_mcp_child(false, args)
+    fn invoke(&self, args: &[&str], stop: &yi_runtime::CancelFlag) -> Result<String, String> {
+        mcp_page::call(args, Some(stop))
     }
 }
 

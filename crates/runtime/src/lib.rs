@@ -208,6 +208,7 @@ pub use yi_permission::{
     Class, ConfigRule, ConfigRuleAction, Decision, Grant, PermissionMode, Verdict, mode_fragment,
 };
 pub use yi_session as session_store;
+pub use yi_tools::CancelFlag;
 pub use yi_tools::ignore::Ignore;
 pub use yi_tools::spell;
 pub use yi_tools::{
