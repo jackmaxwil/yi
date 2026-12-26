@@ -108,6 +108,9 @@ pub struct AcpSkillsParams {
 pub struct AcpSkillsResult {
     #[serde(default)]
     pub skills: Vec<AcpSkill>,
+    /// How many more there are than `skills` lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<u64>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

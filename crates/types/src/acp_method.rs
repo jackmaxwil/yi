@@ -687,7 +687,8 @@ pub struct AcpPinResult {
     pub extra: Map<String, Value>,
 }
 
-/// `_yi/set_default` params: `value` `null` unsets the row; an absent one is refused.
+/// `_yi/set_default` params: `value` `null` unsets the row; an absent one is refused. `was` is
+/// the value the change was made from, refused once the row holds another; absent, none is asked.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcpSetDefaultParams {
     #[serde(
@@ -702,6 +703,12 @@ pub struct AcpSetDefaultParams {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub was: Option<Value>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
