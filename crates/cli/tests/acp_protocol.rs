@@ -2612,6 +2612,15 @@ fn a_committed_answer_forks_into_a_session_that_ends_at_it() -> TestResult {
         .and_then(|frame| frame["result"]["sessionId"].as_str())
         .ok_or("no fork")?;
     assert_ne!(forked, session_id);
+    let listed = client.request("5b", "session/list", json!({}))?;
+    let listed = listed.last().ok_or("no list")?;
+    let rows = listed["result"]["sessions"].as_array().ok_or("no rows")?;
+    let row = rows.iter().find(|row| row["sessionId"] == forked);
+    assert_eq!(
+        row.map(|row| &row["title"]),
+        Some(&json!("Fork of first turn")),
+        "every client's list tells the fork from its source"
+    );
     let fork = client.request(
         "6",
         "session/resume",

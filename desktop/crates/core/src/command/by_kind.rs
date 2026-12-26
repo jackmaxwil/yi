@@ -102,7 +102,7 @@ ids! {
     VM_RESTART "vm.restart", SERVICE_LOGS "service.logs", SERVICE_RESTART "service.restart",
     SERVICE_STOP "service.stop", APPROVAL_EXPLAIN "approval.explain",
     ANSWER_TRACE "answer.trace", ANSWER_REWIND "answer.rewind", ANSWER_COPY "answer.copy",
-    MESSAGE_EDIT "message.edit", TAB_SPLIT_RIGHT "tab.split-right",
+    MESSAGE_FORK "message.fork", MESSAGE_EDIT "message.edit", MESSAGE_COPY "message.copy", TAB_SPLIT_RIGHT "tab.split-right",
     TAB_SPLIT_DOWN "tab.split-down", TAB_PULL_OUT "tab.pull-out", FRAME_OPEN "stack-frame.open",
     FRAME_EXPLAIN "stack-frame.explain", VARIABLE_WATCH "variable.watch",
     VARIABLE_SET "variable.where-set", ELEMENT_DESIGN "element.design",
@@ -356,6 +356,7 @@ pub fn items(kind: Kind) -> &'static [Item] {
                     plain(ANSWER_TRACE, "Show the trace of this answer", Icon::Sliders),
                     plain(ANSWER_REWIND, "Go back to before this answer", Icon::Reload),
                     plain(ANSWER_COPY, "Copy as text", Icon::File),
+                    plain(MESSAGE_FORK, "Fork from here", Icon::Branch),
                 ]
             }
         }
@@ -363,7 +364,8 @@ pub fn items(kind: Kind) -> &'static [Item] {
             const {
                 &[
                     plain(MESSAGE_EDIT, "Edit and send again", Icon::Edit),
-                    plain(wire::FORK, "Fork from here", Icon::Branch),
+                    plain(MESSAGE_COPY, "Copy as text", Icon::File),
+                    plain(MESSAGE_FORK, "Fork from here", Icon::Branch),
                 ]
             }
         }
@@ -565,7 +567,13 @@ pub const COMMANDS: &[Command] = &[
         &[Kind::Answer],
     ),
     aimed(ANSWER_COPY, "Copy Answer as Text", &[Kind::Answer]),
+    aimed(
+        MESSAGE_FORK,
+        "Fork from This Message",
+        &[Kind::Message, Kind::Answer],
+    ),
     aimed(MESSAGE_EDIT, "Edit and Send Again", &[Kind::Message]),
+    aimed(MESSAGE_COPY, "Copy Message as Text", &[Kind::Message]),
     aimed(SETTING_COPY, "Copy Setting Key", &[Kind::Setting]),
     aimed(SETTING_RESET, "Reset Setting", &[Kind::Setting]),
     aimed(TAB_SPLIT_RIGHT, "Split Right", &[Kind::Pane, Kind::Tab]),

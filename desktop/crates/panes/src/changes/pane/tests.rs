@@ -617,6 +617,34 @@ fn changes_lead_with_what_the_chat_itself_edited() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// Dies with the list of changed files empty after going back with the conversation alone: the
+/// files are as the calls left them, whichever branch made those.
+#[test]
+fn going_back_past_an_edit_keeps_its_file_among_the_changed() -> Result<(), Box<dyn Error>> {
+    let mut model = yd_core::model::Model::default();
+    yd_core::wire::replay::play(&mut model, EDITS)?;
+    let shown = |model: &yd_core::model::Model| -> Result<_, Box<dyn Error>> {
+        let thread = model.wire.threads.values().next().ok_or("no thread")?;
+        let files = super::edits::edits(thread);
+        let paths: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
+        Ok((thread.transcript.messages.len(), paths))
+    };
+    let written = vec!["notes.txt".to_owned()];
+    assert_eq!(shown(&model)?.1, written);
+    let at = yd_core::ids::Millis(1);
+    let why = yd_core::wire::event::Down::Closed("the phone slept".to_owned());
+    let down = yd_core::wire::event::WireEvent::Down { at, why };
+    yd_core::msg::step(&mut model, yd_core::msg::Msg::Wire(down));
+    // What a returning app is sent once another went back to the prompt: a leaf, nothing new.
+    let line = r#"{"dir": "recv", "frame": {"jsonrpc": "2.0", "method": "session/update", "params":
+        {"sessionId": "01a272f4-38ed-71d6-912c-681ee919cc7d", "update": {"sessionUpdate":
+        "_yi/replay", "from": 99, "entries": [], "leafId": "01a272f4-395c-7da9-8065-0ec65123cba1",
+        "stats": {}}}}}"#;
+    yd_core::wire::replay::play_line(&mut model, line)?;
+    assert_eq!(shown(&model)?, (1, written));
+    Ok(())
+}
+
 /// The scene's pane on [`EDITS`]'s chat with the feed's rows `rows`, and its effects.
 fn edited_with(rows: Vec<yd_core::row::Row>) -> Result<(Runtime<Win>, Sent, u64), Box<dyn Error>> {
     let shared = Hub::new(&[], Vec::new());
