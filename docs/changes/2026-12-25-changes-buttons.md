@@ -1,4 +1,5 @@
 ---
+version: 0.1600.0
 issue: Closes #3221
 shares: #3141 its lines in the Changes panel are ones main has since; this fix is in how a row and its button are named, which that draft leaves alone
 cut: none desktop/crates/panes/src/changes/pane.rs
