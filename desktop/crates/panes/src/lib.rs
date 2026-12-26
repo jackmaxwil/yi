@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::string_slice)]
 #[cfg(test)]
+#[path = "../../../../crates/types/tests/support/dice.rs"]
+mod dice;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub mod agents;

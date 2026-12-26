@@ -23,6 +23,7 @@ use super::super::find::{MOST, query_of, search, swap_of};
 use super::super::pane::DEF;
 use super::scenes::{opened, shown_file};
 use super::{Editor, FIND, SAVE, carry, follow, text_of, undo};
+use crate::dice::Dice;
 use crate::test_support::{press, tap};
 
 type Check = Result<(), Box<dyn Error>>;
@@ -415,12 +416,8 @@ fn taking_the_files_text_can_be_undone() -> Check {
 /// rounds of both. Capitals are typed here; the rest is the other app's.
 #[test]
 fn undo_leaves_exactly_the_other_apps_text() {
-    let mut dice = 20_261_225_u64;
-    let mut roll = move |sides: usize| {
-        dice = dice.wrapping_mul(6_364_136_223_846_793_005);
-        dice = dice.wrapping_add(1_442_695_040_888_963_407);
-        usize::try_from(dice >> 33).unwrap_or(0) % sides.max(1)
-    };
+    let mut dice = Dice(20_261_225);
+    let mut roll = |sides| dice.roll(sides);
     let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
     for round in 0..300 {
         let mut edit = TextEdit::new("一 one\r\ntwo\nthree 🦀\n");

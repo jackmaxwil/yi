@@ -188,6 +188,7 @@ mod tests {
     use yi_tui::composer::edit_key;
 
     use super::*;
+    use crate::dice::Dice;
 
     struct Pane(TextArea<'static>, Steps);
 
@@ -286,12 +287,8 @@ mod tests {
     /// typed here past it. Capitals are typed here; the rest is the other app's.
     #[test]
     fn undo_leaves_exactly_the_other_apps_text() {
-        let mut dice = 20_261_225_u64;
-        let mut roll = move |sides: usize| {
-            dice = dice.wrapping_mul(6_364_136_223_846_793_005);
-            dice = dice.wrapping_add(1_442_695_040_888_963_407);
-            usize::try_from(dice >> 33).unwrap_or(0) % sides.max(1)
-        };
+        let mut dice = Dice(20_261_225);
+        let mut roll = |sides| dice.roll(sides);
         let others = ["é", "日本", "z\n", "\n", "🦀", "q\r\n"];
         for round in 0..300 {
             let mut pane = Pane::new("一 one\r\ntwo\nthree 🦀\n");
