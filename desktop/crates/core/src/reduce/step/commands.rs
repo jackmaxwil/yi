@@ -40,7 +40,7 @@ pub const STEER: CommandId = CommandId("thread.steer");
 pub const SLASH: CommandId = CommandId("thread.slash");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
-/// Takes the next prompt Yi offered away: shown, taken or typed over.
+/// The person is writing: takes the next prompt Yi offered away, and calls a due recap off.
 pub const SUGGEST_DROP: CommandId = CommandId("thread.suggest-drop");
 /// The text is [`rewrite::rewrite_text`]: a length word, a space, then the draft to rewrite.
 pub const REWRITE: CommandId = CommandId("thread.rewrite");
@@ -333,7 +333,8 @@ impl Wire {
                 return;
             }
             (SUGGEST_DROP, _) => {
-                self.thread(thread).suggestion = Suggestion::Quiet;
+                let thread = self.thread(thread);
+                (thread.suggestion, thread.recap_due) = (Suggestion::Quiet, None);
                 return;
             }
             (REWRITE, Some(text)) => match rewrite::rewrite_params(thread, text) {
@@ -348,6 +349,7 @@ impl Wire {
                 None => return,
             },
             (STEER, Some(text)) => (request::STEER, request::steer(thread, text)),
+            (SLASH, Some("recap")) => return self.ask_recap(thread, false, at, out),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
             (SET_OPTION, Some(text)) => match text.split_once('=') {
                 Some((option, value)) => {
@@ -385,7 +387,7 @@ impl Wire {
         }
         if unseen && up {
             self.call(request::SEEN, request::of_thread(id), at, out);
-            self.call(request::RECAP, request::of_thread(id), at, out);
+            self.ask_recap(id, true, at, out);
         }
     }
 

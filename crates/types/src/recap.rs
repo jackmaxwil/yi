@@ -33,12 +33,17 @@ pub struct AcpRecapResult {
 }
 
 impl AcpRecapResult {
-    /// The recap as a plain note: the summary, then the next step on its own line.
-    pub fn note(self) -> Option<String> {
-        let text = self.text?;
-        Some(match self.next {
-            Some(next) => format!("{text}\nNext: {next}"),
-            None => text,
-        })
+    pub fn of(answer: Result<Option<RecapRecord>, String>) -> Self {
+        let (recap, reason) = match answer {
+            Ok(recap) => (recap, None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let (text, next) = recap.map_or((None, None), |recap| (Some(recap.summary), recap.next));
+        Self {
+            text,
+            next,
+            reason,
+            extra: Map::new(),
+        }
     }
 }

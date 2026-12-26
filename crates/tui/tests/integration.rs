@@ -38,6 +38,7 @@ mod plantree;
 mod pycell;
 mod question_card;
 mod quota;
+mod recap;
 mod result_paint;
 mod resume;
 mod reveal;

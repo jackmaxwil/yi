@@ -512,6 +512,13 @@ impl History {
         }
     }
 
+    /// Whether a recap saying `summary` is drawn already: a replay and a later ask bring one twice.
+    pub(crate) fn recapped(&self, summary: &str) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| matches!(cell, Cell::Recap { summary: drawn, .. } if drawn == summary))
+    }
+
     pub fn source(&self, index: usize) -> Option<&str> {
         match self.cells.get(index)? {
             Cell::User { text } => Some(text),

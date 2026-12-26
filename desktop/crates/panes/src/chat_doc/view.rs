@@ -661,6 +661,8 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         said.key(format!("{key}.answer-note.{n}"))
             .color(colour(tokens.dim))
     }));
+    let recap = thread.recapped(since);
+    blocks.extend(recap.map(|recap| crate::chat::recap::view(tokens, &key, recap, READ_SMALL)));
     let pick = pane.state::<Chat>().map_or(0, |chat| chat.pick);
     let (waiting, pick) = queue(&model.wire.asks, thread, pick);
     let card = Card {

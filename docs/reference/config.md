@@ -109,6 +109,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `console.sidebar` | the state the sidebar starts in: rail, full, or hidden; ⌥b cycles it and writes the state it lands on. One of `rail`, `full`, `hidden`. | console restart |
 | `console.projectOrder` | project directories in the order the sidebar lists them; dragging a project header or ⌥⇧↑↓ writes it. | console restart |
 | `browser.path` | a Chrome, Chromium or Moli to run instead of the engine's own; unset, the engine's is found. | console restart |
+| `recap.auto` | say where finished work stands after five quiet minutes, and on return to a session that finished unseen; /recap works either way. | next session |
 | `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
 | `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
 | `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |

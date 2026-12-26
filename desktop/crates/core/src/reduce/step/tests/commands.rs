@@ -203,13 +203,16 @@ fn a_thread_opened_with_unseen_work_shows_its_recap_and_next_step() -> Check {
     let (mut model, _) = played(&head("lists.jsonl", 27)?)?;
     let frames = sent(&run(&mut model, OPEN, address(Kind::Thread, LIVE)?, None))?;
     let asked = frames.iter().find(|frame| frame["method"] == "_yi/recap");
+    assert_eq!(asked.ok_or("no recap asked")?["params"]["auto"], true);
     let result = json!({"text": "Fixed the count.", "next": "Run it on Linux."});
     let id = &asked.ok_or("no recap asked")?["id"];
     let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
     step(&mut model, Msg::Wire(WireEvent::Line(reply.to_string())));
-    let note = thread(&model, LIVE)?.notes.last().ok_or("no note")?;
-    assert_eq!(note.text, "Fixed the count.\nNext: Run it on Linux.");
-    assert!(note.asked, "a quiet note is never drawn in the chat");
+    let recap = thread(&model, LIVE)?
+        .recapped(Millis(0))
+        .ok_or("no recap")?;
+    assert_eq!(recap.summary, "Fixed the count.");
+    assert_eq!(recap.next.as_deref(), Some("Run it on Linux."));
     Ok(())
 }
 
