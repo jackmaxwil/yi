@@ -20,7 +20,7 @@ use crate::model::{
     ConsoleState, Link, Mode, PaneContent, RequestId, SessionId, SessionRow, SessionStatus, Zone,
     now_ms,
 };
-use crate::notify::{NoteQueue, OscFlavor, escape};
+use crate::notify::{NoteQueue, OscFlavor};
 use port::EventSeq;
 
 pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -72,6 +72,7 @@ pub struct App {
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
+    news: notices::News,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
     pub chime: chat::Chime,
@@ -111,6 +112,7 @@ pub struct App {
     launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
+    places: elsewhere::Places,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -143,6 +145,7 @@ impl App {
             pending_close: None,
             animate: false,
             notes: NoteQueue::default(),
+            news: notices::News::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
             chime: chat::Chime::default(),
@@ -169,6 +172,7 @@ impl App {
             launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
+            places: elsewhere::Places::default(),
         }
     }
 
@@ -261,7 +265,9 @@ impl App {
             self.dirty = true;
         }
         self.close_idle_notebooks(now);
-        self.tick_notes(now);
+        self.tick_notes(shown);
+        self.tick_places(outbound);
+        self.tick_records(outbound, now);
         self.pump_drafts(outbound, now);
         self.pump_searches(outbound, now);
         self.poll_terminals();
@@ -307,40 +313,6 @@ impl App {
                 self.animations.remove(index);
             } else {
                 index = index.saturating_add(1);
-            }
-        }
-    }
-
-    /// Delay then re-validate: a note fires only when the session still
-    /// holds the armed status and is not the pane the user is looking at.
-    fn tick_notes(&mut self, now: Instant) {
-        if self.notes.is_empty() {
-            return;
-        }
-        let focused = self.state.focused_session();
-        for note in self.notes.due(now) {
-            if focused.as_ref() == Some(&note.session) {
-                continue;
-            }
-            let still = self
-                .state
-                .sessions
-                .get(&note.session)
-                .is_some_and(|row| row.status == note.status);
-            if !still {
-                continue;
-            }
-            let SessionStatus::Blocked = note.status else {
-                continue;
-            };
-            let short = self.state.sessions.get(&note.session).map_or_else(
-                || note.session.0.chars().take(12).collect(),
-                SessionRow::label,
-            );
-            let body = "needs your approval";
-            self.note(&format!("{short} {body}"));
-            if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
-                self.osc_out.push(seq);
             }
         }
     }
@@ -422,7 +394,7 @@ impl App {
                         self.state
                             .set_session_status(&session, SessionStatus::Blocked);
                         self.notes
-                            .arm(&session, SessionStatus::Blocked, Instant::now());
+                            .arm(&session, SessionStatus::Blocked, self.clock.now());
                         self.offer_ask(request_id, params);
                     }
                     _ => {
@@ -484,6 +456,8 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Recap(..)
             | RequestKind::Watch(_)
+            | RequestKind::Folders(_)
+            | RequestKind::Log(_)
             | RequestKind::Handoff
             | RequestKind::Draft(_)
             | RequestKind::History(_)
@@ -597,7 +571,7 @@ impl App {
             }
             match status {
                 SessionStatus::Blocked => {
-                    self.notes.arm(&id, status, Instant::now());
+                    self.notes.arm(&id, status, self.clock.now());
                 }
                 _ => self.notes.disarm(&id),
             }
@@ -633,12 +607,6 @@ impl App {
         }
     }
 
-    fn on_notebook(&self) -> bool {
-        self.state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
-    }
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -664,22 +632,6 @@ impl App {
         if !bound {
             self.new_session(outbound, (0, 0));
         }
-    }
-
-    pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
-        if !self.connected() {
-            self.note("not connected");
-            return;
-        }
-        self.state.focus_panes();
-        yi_types::trace::opened();
-        let params = self.new_session_params(&root);
-        self.send_request(
-            outbound,
-            RequestKind::NewSession(pane_id, root),
-            "session/new",
-            params,
-        );
     }
 
     pub(super) fn apply_action(&mut self, outbound: &Outbound, action: Action) {
@@ -757,6 +709,10 @@ impl App {
             Action::Find => self.open_navigator("/"),
             Action::Timeline => self.toggle_timeline(),
             Action::WhoWrote => self.ask_who_wrote(outbound),
+            Action::NewElsewhere => self.open_navigator(elsewhere::IN),
+            Action::Records => self.toggle_records(outbound),
+            Action::AttachChat => self.open_navigator(attach::ATTACH),
+            Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -816,6 +772,8 @@ impl App {
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
         match event {
+            CtEvent::FocusGained => self.news.away = false,
+            CtEvent::FocusLost => self.news.away = true,
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
                 yi_types::trace::key();
@@ -846,7 +804,6 @@ impl App {
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
             CtEvent::Paste(text) => self.paste(text),
-            _ => {}
         }
     }
 
@@ -939,6 +896,7 @@ impl App {
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
             Zone::Panes if self.on_search() => self.found_key(outbound, key),
+            Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -960,12 +918,15 @@ impl App {
 }
 
 mod asks;
+mod attach;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+pub(crate) mod comment;
 mod diffs;
 pub(crate) mod draft;
 mod editor;
+mod elsewhere;
 mod files;
 mod handoff;
 mod hello;
@@ -974,11 +935,13 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod notices;
 mod past;
 pub mod port;
 mod recap;
+mod records;
 mod remote;
-mod review;
+pub(crate) mod review;
 mod rewrite;
 mod rows;
 mod search;

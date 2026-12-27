@@ -10,12 +10,45 @@ use crate::panes::ReviewPick;
 
 use super::App;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReviewScope {
+    #[default]
+    Branch,
+    Turn,
+    Session,
+}
+
+impl ReviewScope {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Branch => Self::Turn,
+            Self::Turn => Self::Session,
+            Self::Session => Self::Branch,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Branch => "branch",
+            Self::Turn => "turn",
+            Self::Session => "session",
+        }
+    }
+}
+
 impl App {
     pub(super) fn on_review(&self) -> Option<SessionId> {
         match &self.state.focused_pane()?.content {
             PaneContent::SessionDiff { session, .. } => Some(session.clone()),
             _ => None,
         }
+    }
+
+    pub(super) fn on_notebook(&self) -> bool {
+        self.state
+            .focused_pane_id()
+            .and_then(|id| self.state.panes.get(&id))
+            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
     }
 
     /// A click on a scope chip switches the scope; on a file row it selects that file and the body
@@ -44,6 +77,7 @@ impl App {
                 ui.jump = Some(index);
                 self.diff_mut(&session).selected = index;
             }
+            ReviewPick::Line(file, line) => return self.comment_press(pane, file, line),
         }
         self.dirty = true;
     }
@@ -54,6 +88,10 @@ impl App {
         };
         if key.code != KeyCode::Char('B') {
             self.diff_mut(&session).bring.armed = false;
+        }
+        let armed = self.diff_mut(&session).land_armed.take();
+        if self.comment_key(&session, key) {
+            return;
         }
         if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
             return;
@@ -68,7 +106,6 @@ impl App {
         }
         let scope = *scope;
         let diff = self.diff_mut(&session);
-        let armed = diff.land_armed.take();
         // Invariant: the list the selection indexes can shrink under it (a scope switch, a
         // refresh), so every use clamps, as the view that draws the `▸` does.
         let files = crate::render::review_files(diff, scope);
