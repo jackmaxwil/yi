@@ -167,6 +167,15 @@ def check(expect, tree, folder):
     return problems
 
 
+def waited(steps, chat):
+    """The steps, each press waiting for what it presses: on a busy Mac the server answers late."""
+    steps = list(steps)
+    if chat:
+        # What is opened before the window shows its chat is New chat's, and goes when the chat comes.
+        steps.insert(0, {"t": steps[0]["t"], "type": "move", "key": "shell.status.mode"})
+    return [{"wait_s": PRESS_WAIT, **step} if "key" in step else step for step in steps]
+
+
 def launch(work, home, sock, run, n, chat=False):
     out = work / f"out/run{n}"
     out.mkdir(parents=True)
@@ -174,13 +183,7 @@ def launch(work, home, sock, run, n, chat=False):
     # A headless realtime snap keeps the last drawn pixels, and a wake alone draws none.
     end = max(step["t"] for step in run["steps"])
     nudge = {"t": max(end - 0.3, 0.0), "type": "move", "x": 5, "y": 745}
-    # A press waits for what it presses: on a busy Mac the server's answer comes late.
-    asked = list(run["steps"])
-    if chat:
-        # What is opened before the window shows its chat is New chat's, and goes when the chat comes.
-        asked.insert(0, {"t": asked[0]["t"], "type": "move", "key": "shell.status.mode"})
-    waits = [{"wait_s": PRESS_WAIT, **step} if "key" in step else step for step in asked]
-    steps.write_text(json.dumps(sorted(waits + [nudge], key=lambda step: step["t"])))
+    steps.write_text(json.dumps(sorted(waited(run["steps"], chat) + [nudge], key=lambda step: step["t"])))
     log = open(work / f"app{n}.log", "w")
     app = subprocess.Popen(
         [str(harness.BIN), "--realtime", "--script", str(steps), "--snap", str(out / "end.png"),

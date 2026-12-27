@@ -1,5 +1,5 @@
 {
- "about": "Review is picked in a session with no changes: the chat and the folder's files are drawn and Changes waits, with no pane saying nothing is uncommitted. Picked again in a second run, a prompt then has the agent run a command that writes a file: Changes takes its Review place with the file's diff.",
+ "about": "Review is picked in a session with no changes: the chat and the folder's files are drawn and Changes waits, with no pane saying nothing is uncommitted. Picked again in a second run, a prompt then has the agent run a command that writes a file: Changes stays closed until it is asked for, then takes its Review place with the file's diff.",
  "serve": [
   "--yolo"
  ],
@@ -56,6 +56,22 @@
     },
     {
      "t": 5.8,
+     "type": "key",
+     "name": "Enter"
+    },
+    {
+     "t": 9.0,
+     "type": "key",
+     "name": "k",
+     "cmd": true
+    },
+    {
+     "t": 9.3,
+     "type": "type",
+     "text": "Show Changes"
+    },
+    {
+     "t": 9.8,
      "type": "key",
      "name": "Enter"
     },

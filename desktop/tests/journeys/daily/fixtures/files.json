@@ -1,5 +1,5 @@
 {
-  "about": "A prompt typed into the composer has the agent run a command that writes a file: it appears in Files and its diff in Changes.",
+  "about": "A prompt typed into the composer has the agent run a command that writes a file: opened afterwards, Files lists it and Changes shows its diff.",
   "serve": [
     "--yolo"
   ],
@@ -20,6 +20,38 @@
         },
         {
           "t": 3.8,
+          "type": "key",
+          "name": "Enter"
+        },
+        {
+          "t": 7.0,
+          "type": "key",
+          "name": "k",
+          "cmd": true
+        },
+        {
+          "t": 7.3,
+          "type": "type",
+          "text": "Show Files"
+        },
+        {
+          "t": 7.8,
+          "type": "key",
+          "name": "Enter"
+        },
+        {
+          "t": 8.2,
+          "type": "key",
+          "name": "k",
+          "cmd": true
+        },
+        {
+          "t": 8.5,
+          "type": "type",
+          "text": "Show Changes"
+        },
+        {
+          "t": 9.0,
           "type": "key",
           "name": "Enter"
         },
