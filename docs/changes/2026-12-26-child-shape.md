@@ -1,4 +1,6 @@
 ---
+version: 0.1626.0
+decisions: D952
 issue: Closes #3255
 raise: tests +129, comments +4, crate runtime +57, crate types +16
 cut: none crates/runtime/src/subagent.rs
