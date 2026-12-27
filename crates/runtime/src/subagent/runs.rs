@@ -230,6 +230,11 @@ impl SubagentHost {
         exit: ChildExit,
         error: Option<String>,
     ) {
+        // Incident: a deleted child's last run ended after a follow-up had built the child again,
+        // and its old answer was reported as the new run's.
+        if !self.runs_in(child_id, session) {
+            return;
+        }
         let messages = session.messages();
         let (exit, error) = self.lease_ending(child_id, &messages, exit, error);
         let (exit, error) = self.deadline_ending(child_id, exit, error);
@@ -244,6 +249,7 @@ impl SubagentHost {
         let mut ended = None;
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(child_id)
+            && std::ptr::eq(Arc::as_ptr(&record.session), session)
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;

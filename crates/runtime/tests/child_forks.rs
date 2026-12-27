@@ -132,6 +132,42 @@ fn a_child_cut_again_finds_its_work_on_the_parents_current_tree() -> TestResult 
     std::fs::write(rig.root.join("mine"), [0, 159, 1, 7])?;
     let mine = rig.root.join("mine").display().to_string();
     assert_eq!(kept, git(&rig.repo, &["hash-object", &mine])?);
+
+    // Its container failed to start, so nobody told the child: the next cut says it again.
+    drop(tree);
+    let (tree, _) = rig.fork("c1")?;
+    let clash = tree.clash.as_deref().unwrap_or_default();
+    assert!(clash.contains("src/deep/a.txt"), "{clash:?}");
+    let torn = std::fs::read_to_string(tree.path().join("src/deep/a.txt"))?;
+    assert_eq!(torn.matches("<<<<<<<").count(), 1, "{torn}");
+
+    yi_runtime::lane::fork::recut_done(&rig.pool()?, "c1")?;
+    let quiet = yi_runtime::lane::settle::Quiescence {
+        at: 0,
+        running: Vec::new(),
+    };
+    let settled = tree.settle(&quiet, None).map_err(|(_, error)| error)?;
+    settled.discard()?;
+    let left = git(&rig.repo, &["for-each-ref", "refs/yi"])?;
+    assert_eq!(left, "", "discarded work leaves nothing in the repository");
+    Ok(())
+}
+
+/// Dies with a checkout a crash left half made taken for the child's work: every file not copied
+/// into it yet was committed as deleted, and laid over the next one.
+#[test]
+fn a_half_made_checkout_deletes_nothing() -> TestResult {
+    let rig = Rig::new("halfmade")?;
+    let (tree, _) = rig.fork("c1")?;
+    let at = tree.path().to_path_buf();
+    drop(tree);
+    git(&rig.repo, &["update-ref", "refs/yi/recut/c1", "HEAD"])?;
+    std::fs::remove_file(at.join("README.md"))?;
+    std::fs::remove_dir_all(at.join("src"))?;
+
+    let (tree, _) = rig.fork("c1")?;
+    assert_eq!(git(tree.path(), &["status", "--porcelain"])?, "");
+    assert!(tree.path().join("src/deep/a.txt").is_file());
     Ok(())
 }
 
@@ -155,6 +191,18 @@ fn a_recut_that_stopped_half_way_still_has_the_work() -> TestResult {
     assert_eq!(
         std::fs::read_to_string(tree.path().join("pane.txt"))?,
         "ported\n"
+    );
+    let at = tree.path().to_path_buf();
+    std::fs::write(at.join("pane.txt"), "ported and fixed\n")?;
+    drop(tree);
+    assert!(yi_runtime::lane::fork::reclaim(&rig.home, &at));
+    // An earlier cut that could not start left its mark, and the branch has gone on since.
+    let older = format!("{}~1", branch.as_str());
+    git(&rig.repo, &["update-ref", "refs/yi/recut/c1", &older])?;
+    let (tree, _) = rig.fork("c1")?;
+    assert_eq!(
+        std::fs::read_to_string(tree.path().join("pane.txt"))?,
+        "ported and fixed\n"
     );
     let left = git(&rig.repo, &["for-each-ref", "refs/yi/recut"])?;
     assert_eq!(
