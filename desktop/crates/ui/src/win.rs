@@ -50,6 +50,13 @@ impl Local {
             .downcast_mut()
     }
 
+    /// Every value of type `T`, with the pane it is kept for.
+    pub fn all<T: 'static>(&self) -> impl Iterator<Item = (Option<PaneId>, &T)> {
+        let of = TypeId::of::<T>();
+        let kept = self.0.iter().filter(move |((_, kept), _)| *kept == of);
+        kept.filter_map(|((pane, _), value)| Some((*pane, value.downcast_ref()?)))
+    }
+
     /// Hands everything kept for pane `from` to pane `to`: how state built for a pane drawn
     /// alone follows that pane into a grid.
     pub fn adopt(&mut self, from: PaneId, to: PaneId) {
