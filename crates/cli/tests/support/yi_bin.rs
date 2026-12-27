@@ -23,10 +23,35 @@ pub fn bin() -> &'static Path {
     })
 }
 
+/// macOS's `security` as strict as the real one, for a test that gives it something to keep.
+#[allow(dead_code)]
+pub const FAKE_SECURITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/fake_security.sh"
+);
+
 pub fn secret_broker(
     home: &Path,
 ) -> Result<yi_runtime::secret::SecretBroker, Box<dyn std::error::Error>> {
-    Ok(yi_runtime::secret::SecretBroker::spawn_with(bin(), home)?)
+    secret_broker_with(home, "/nonexistent/security")
+}
+
+/// A chat's broker whose keychain tool is `security`: started by a script, since it takes only a path.
+pub fn secret_broker_with(
+    home: &Path,
+    security: &str,
+) -> Result<yi_runtime::secret::SecretBroker, Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let starts = home.join("yi-with-security");
+    if !starts.exists() {
+        let line = format!(
+            "#!/bin/sh\nYI_SECURITY_CLI='{security}' exec '{}' \"$@\"\n",
+            bin().display()
+        );
+        std::fs::write(&starts, line)?;
+        std::fs::set_permissions(&starts, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(yi_runtime::secret::SecretBroker::spawn_with(&starts, home)?)
 }
 
 pub fn yi_command(home: &Path) -> Command {
@@ -44,6 +69,8 @@ pub fn yi_command_at(program: &Path, home: &Path) -> Command {
     // Incident: a busy machine refused a test's session by its live load; only admission's own
     // test sets another reading.
     command.env(yi_types::HOST_SAMPLE_VAR, ROOMY_HOST);
+    // Incident: a suite asked the owner's own keychain, which prompts on screen. A test names a fake.
+    command.env("YI_SECURITY_CLI", "/nonexistent/security");
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
         command.env_remove(key);
     }

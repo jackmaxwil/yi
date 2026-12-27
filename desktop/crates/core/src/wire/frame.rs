@@ -99,6 +99,23 @@ pub enum Refusal {
     TimedOut,
 }
 
+impl Refusal {
+    /// Whether Yi refused a save because the setting no longer held what the save was made from.
+    pub fn elsewhere(&self) -> bool {
+        matches!(self, Self::Server { message, .. } if message.contains("changed elsewhere"))
+    }
+
+    /// Whether the work may have been done all the same: no answer came, or the server's worker
+    /// ended before it gave one.
+    pub fn unknown(&self) -> bool {
+        match self {
+            Self::Lost | Self::TimedOut => true,
+            Self::Server { message, .. } => yi_types::acp_update::left_open(message),
+            Self::Unsent => false,
+        }
+    }
+}
+
 /// One frame from the server, decoded as far as this build reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {

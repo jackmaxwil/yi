@@ -40,6 +40,8 @@ const TOOLS: &str = include_str!("../../../../../fixtures/wire/tools-turn.jsonl"
 const KERNEL: &str = include_str!("../../../../../fixtures/wire/kernel-cells.jsonl");
 /// A real server's turn whose child, `sleeper`, was stopped from the app.
 const STOPPED: &str = include_str!("../../../../../fixtures/wire/child-turn.jsonl");
+/// A real server's three projects in a saved order, a session in each.
+const PROJECTS: &str = include_str!("../../../../../fixtures/wire/projects.jsonl");
 /// The mockup's clock, the moment its ages are read at: 14 November, 17:58:44.
 pub const NOW: Millis = Millis(1_794_679_124_000);
 /// The thread the recording shows first.
@@ -132,6 +134,16 @@ pub const SCENES: &[Scene] = &[
         name: "shell/thread-list",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone_threads,
+    },
+    Scene {
+        name: "shell/projects",
+        stage: Stage::App,
+        setup: |hub| projects(hub, false),
+    },
+    Scene {
+        name: "shell/narrow-projects",
+        stage: Stage::View(phone_menu),
+        setup: |hub| projects(hub, true),
     },
     Scene {
         name: "shell/narrow",
@@ -254,6 +266,51 @@ pub const SCENES: &[Scene] = &[
         setup: phone_threads,
     },
     Scene {
+        name: "shell/narrow-list-setting",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/list"),
+    },
+    Scene {
+        name: "shell/narrow-asked",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/asked"),
+    },
+    Scene {
+        name: "shell/narrow-skills",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/skills"),
+    },
+    Scene {
+        name: "shell/narrow-limits",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/limits"),
+    },
+    Scene {
+        name: "shell/narrow-watching",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/watching"),
+    },
+    Scene {
+        name: "shell/narrow-secret",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Chat, "chat/secret"),
+    },
+    Scene {
+        name: "shell/narrow-servers",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/servers"),
+    },
+    Scene {
+        name: "shell/narrow-update",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/update"),
+    },
+    Scene {
+        name: "shell/narrow-settings",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| panel_on_phone(hub, PaneKind::Settings, "settings/groups"),
+    },
+    Scene {
         name: "shell/ipad-narrow",
         stage: Stage::View(yd_panes::compact::view),
         setup: phone,
@@ -262,6 +319,16 @@ pub const SCENES: &[Scene] = &[
         name: "shell/ipad-wide",
         stage: Stage::View(ipad),
         setup: ipad_wide,
+    },
+    Scene {
+        name: "shell/ipad-list-setting",
+        stage: Stage::View(ipad),
+        setup: |hub| ipad_settings(hub, "settings/list"),
+    },
+    Scene {
+        name: "shell/ipad-update",
+        stage: Stage::View(ipad),
+        setup: |hub| ipad_settings(hub, "settings/update"),
     },
     Scene {
         name: "shell/new-chat",
@@ -367,6 +434,20 @@ fn recorded_on_phone(hub: &mut Hub, recording: &str) {
     narrowed(hub, thread);
 }
 
+/// The projects in the order Yi keeps, the middle one's menu open over them.
+fn projects(hub: &mut Hub, narrow: bool) {
+    if narrow {
+        recorded_on_phone(hub, PROJECTS);
+        narrow::edit(hub, MAIN, |one| one.screen = Screen::Threads);
+    } else {
+        let _ = play(&mut hub.model, PROJECTS);
+    }
+    if let Ok(place) = Address::new(Kind::Place, "/Users/me/work/atlas-api") {
+        let at = if narrow { [40.0, 220.0] } else { [60.0, 180.0] };
+        context::open_in(hub, MAIN, at, Thing::at(&hub.model, place));
+    }
+}
+
 /// A phone's chat with the menu of a changed line open over it.
 fn phone_lines_menu(hub: &mut Hub) {
     worked(hub, "chat/page");
@@ -427,6 +508,13 @@ fn phone(hub: &mut Hub) {
 fn ipad_wide(hub: &mut Hub) {
     mockup(hub);
     hub.model.tokens = yd_ui::theme::scale::wide(hub.model.tokens.clone(), 1.0);
+}
+
+/// Settings beside the chat on an iPad, as the settings scene `of` leaves them.
+fn ipad_settings(hub: &mut Hub, of: &'static str) {
+    panel_on_phone(hub, PaneKind::Settings, of);
+    narrow::set(hub, MAIN, false);
+    hub.model.tokens = yd_ui::theme::scale::wide(yd_core::tokens::Tokens::default(), 1.0);
 }
 
 fn ipad(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
@@ -507,13 +595,28 @@ fn phone_switch(hub: &mut Hub) {
 
 /// The IPython panel fills the phone's window.
 fn on_book(hub: &mut Hub) {
-    used(hub, &[PaneKind::IPython]);
-    let book = hub
-        .model
-        .grid
-        .panes
-        .iter()
-        .find(|pane| pane.kind == PaneKind::IPython);
+    fill(hub, PaneKind::IPython);
+}
+
+/// The scene `of` of a panel, as a phone draws it: the panel fills the window.
+fn panel_on_phone(hub: &mut Hub, kind: PaneKind, of: &'static str) {
+    crate::root::blank(hub, MAIN);
+    hub.model.wire.host = Some("studio-mac".to_owned());
+    let mut scenes = yd_panes::registry::scenes();
+    if let Some(scene) = scenes.find(|scene| scene.name == of) {
+        (scene.setup)(hub);
+    }
+    let thread = hub.model.wire.threads.keys().next().cloned();
+    narrowed(hub, thread);
+    if let Some(pane) = fill(hub, kind) {
+        hub.panes.adopt(SCENE_PANE, pane);
+    }
+}
+
+/// `kind` fills the phone's window.
+fn fill(hub: &mut Hub, kind: PaneKind) -> Option<yd_core::ids::PaneId> {
+    used(hub, &[kind]);
+    let book = hub.model.grid.panes.iter().find(|pane| pane.kind == kind);
     let book = book.map(|pane| pane.id);
     if let Some(grips) = hub.panes.get_mut::<yd_ui::grid_view::view::Grips>(None) {
         let mut grip = grips.of(MAIN);
@@ -522,6 +625,7 @@ fn on_book(hub: &mut Hub) {
     }
     narrow::set(hub, MAIN, true);
     narrow::edit(hub, MAIN, |one| one.screen = Screen::Pane);
+    book
 }
 
 /// All with every pane of Everything fed, as a host that sends each kind would leave it.

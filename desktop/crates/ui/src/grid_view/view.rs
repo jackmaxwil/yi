@@ -646,7 +646,11 @@ pub(super) fn plain(win: &Win, kind: PaneKind) -> Option<PaneId> {
 pub fn show_pane(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
     let window = win.window;
     let pane = match plain(win, kind) {
-        Some(pane) => pane,
+        // Out from behind a pane that fills the window.
+        Some(pane) => {
+            dispatch(win, Msg::Grid(GridMsg::Front(pane)));
+            pane
+        }
         None => {
             tx.motion_curve(GLIDE);
             dispatch(win, Msg::Grid(GridMsg::Open { window, kind }));

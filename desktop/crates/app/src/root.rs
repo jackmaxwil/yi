@@ -227,6 +227,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
+    yd_panes::settings::pane::bind::read(win);
     let now = yd_sources::server::clock()();
     let typed = yd_panes::code_view::edit::follow(win, tx, now);
     let typed = yd_panes::search::pane::follow(win, tx, now) || typed;

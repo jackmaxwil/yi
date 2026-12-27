@@ -18,8 +18,11 @@ fn the_broker_masks_a_stored_value_and_writes_no_value_to_disk()
         "echo {{secret:github.token}}"
     );
     assert_eq!(broker.names()?.len(), 1);
-    let registry = std::fs::read_to_string(home.join(".yi/secrets.broker.json"))?;
-    assert!(!registry.contains("ghp-secret-value-12345"));
+    let named = home.join(".yi/secrets.broker.json");
+    assert!(
+        !named.exists(),
+        "a value that dies with the chat is named on disk"
+    );
     assert!(broker.grant("missing", Custody::Wire, None, None).is_err());
     drop(broker);
     let _ = std::fs::remove_dir_all(&home);

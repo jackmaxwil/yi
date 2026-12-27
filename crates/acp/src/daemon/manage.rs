@@ -21,6 +21,13 @@ impl Supervisor {
         let act = method == "_yi/ext_act";
         let login = method == "_yi/login";
         let params = frame.pointer("/params").cloned().unwrap_or(Value::Null);
+        let refused = match params["action"] == "openFile" {
+            true => self.refuse_peer(client, method, "opens a file on this host's own screen"),
+            false => None,
+        };
+        if let Some(refused) = refused {
+            return self.send_client(client, error_frame(id, -32002, &refused));
+        }
         let input = self.input.clone();
         tokio::task::spawn_blocking(move || {
             let answer = if login {

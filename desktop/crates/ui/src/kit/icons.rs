@@ -23,6 +23,9 @@ macro_rules! line_icon {
 }
 
 pub static DOWN: Icon = line_icon!("down", r#"<path d="M6 9l6 6 6-6"/>"#);
+/// Puts a thing before the one above it, or after the one below.
+pub static RAISE: Icon = line_icon!("raise", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
+pub static LOWER: Icon = line_icon!("lower", r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#);
 pub static SEARCH: Icon = line_icon!(
     "search",
     r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#

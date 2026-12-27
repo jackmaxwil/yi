@@ -217,9 +217,14 @@ fn back(win: &Win, hub: &Hub) -> El {
         .children(hosts::wanted(win, hub).then(|| hosts::chip(win, hub)))
 }
 
-/// Whether a narrow window is on its pane, not the list or All: where a fresh one is New chat.
-fn on_pane(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
-    narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane)
+/// Whether a narrow window draws New chat: fresh, and on its pane, not the list or All.
+/// Incident: with no chat on the host yet, Settings pressed in All opened New chat.
+fn on_new_chat(hub: &Hub, window: yd_core::ids::WindowId) -> bool {
+    let pane = narrow::of(hub, window).is_none_or(|one| one.screen == Screen::Pane);
+    let grid = &hub.model.grid;
+    let front = grid.fills(window).and_then(|pane| grid.kind(pane));
+    let own = front.is_some_and(yd_core::pane::PaneKind::wide) && !shown::asked(hub, window);
+    shown::fresh(hub, window) && pane && !own
 }
 
 pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
@@ -245,7 +250,7 @@ pub fn view(win: &Win, cx: &mut Cx<Win>) -> El {
     } else if hosts::showing(win) {
         cx.zoom(1.0);
         (hosts::view(win, &hub), [top, right, under, left], 1.0)
-    } else if narrow && shown::fresh(&hub, win.window) && on_pane(&hub, win.window) {
+    } else if narrow && on_new_chat(&hub, win.window) {
         // Drawn at the narrow view's zoom, so its words are a phone's size, not the Mac's.
         let k = scale::zoom(&hub.model.tokens);
         cx.zoom(k);
@@ -327,6 +332,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     yd_ui::theme::wash::sky::tick(tx);
     // The theme a press in the gallery picked is kept in the settings file, as Desktop keeps it.
     let bound = yd_panes::settings::pane::bind::follow(win);
+    yd_panes::settings::pane::bind::read(win);
     let now = yd_sources::server::clock()();
     let typed = yd_panes::code_view::edit::follow(win, tx, now);
     let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
@@ -357,10 +363,12 @@ pub fn app(native: bool) -> App<Win> {
         .on_focus(lock::active)
         .on_open_url(|win, url, _| hosts::open_link(win, url));
     let handle = app.handle();
-    // A tapped alert's user info is the gateway's payload: its link, when it set one.
+    // A tapped alert's user info is the gateway's payload, its link, or this app's own notice.
     rune_notify::on_click(move |click| {
         if let Some(link) = click.get(push::LINK_KEY).map(str::to_owned) {
             handle.update(move |win, _| push::open(win, &link));
+        } else if let Some(thread) = click.get(push::THREAD_KEY).map(str::to_owned) {
+            handle.update(move |win, _| push::opened(win, &thread));
         }
     });
     let app = app.on_remote_notification_token(|win, result, _| push::token(win, result));

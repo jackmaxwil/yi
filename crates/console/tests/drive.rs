@@ -2983,6 +2983,112 @@ fn project_order_saved(frame: &Value) -> Vec<Value> {
     vec![ok(frame, json!({"rows": []}))]
 }
 
+/// Another client saved an order since this console read it.
+fn project_order_refused(frame: &Value) -> Vec<Value> {
+    if frame["params"]["was"] != json!(["/tmp/demo-root", "/tmp/other-root"]) {
+        return vec![];
+    }
+    let why = "console.projectOrder was changed elsewhere, so this change was not saved";
+    let error = json!({"code": -32602, "message": why});
+    vec![json!({"jsonrpc": "2.0", "id": frame["id"], "error": error})]
+}
+
+fn order_read_again(frame: &Value) -> Vec<Value> {
+    let now = json!(["/tmp/third-root", "/tmp/demo-root", "/tmp/other-root"]);
+    vec![ok(
+        frame,
+        json!({"rows": [{"id": "console.projectOrder", "value": now}]}),
+    )]
+}
+
+fn project_order_over_the_new_one(frame: &Value) -> Vec<Value> {
+    let was = json!(["/tmp/third-root", "/tmp/demo-root", "/tmp/other-root"]);
+    let moved = json!(["/tmp/third-root", "/tmp/other-root", "/tmp/demo-root"]);
+    if frame["params"]["was"] != was || frame["params"]["value"] != moved {
+        return vec![];
+    }
+    vec![ok(frame, json!({"rows": []}))]
+}
+
+/// Dies with a move written over an order another client saved, or refused without a word.
+#[test]
+fn a_move_over_an_order_changed_elsewhere_is_refused_and_the_new_one_shown() -> TestResult {
+    let frame = run_frames_ordered(
+        "project-order-stale",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", other_root_ledger),
+            Step::Expect("_yi/set_default", project_order_refused),
+            Step::Expect("_yi/settings", order_read_again),
+            Step::Expect("_yi/set_default", project_order_over_the_new_one),
+        ],
+        "wait-frame 5000 s-beta\n\
+         wait-frame 3000 demo-root 2 ▾\n\
+         key alt-shift-down\n\
+         wait-frame 3000 was changed elsewhere\n\
+         wait-idle 3000\n\
+         key alt-shift-down\n\
+         wait-idle 3000\n\
+         quit\n",
+        vec!["/tmp/demo-root".to_owned(), "/tmp/other-root".to_owned()],
+    )?;
+    let at = sidebar_order(&frame, &["other-root 1 ▾", "demo-root 2 ▾"])?;
+    assert!(at.is_sorted(), "{at:?}\n{frame}");
+    Ok(())
+}
+
+/// The file could not be written, so it holds what this console started with.
+fn project_order_unwritten(frame: &Value) -> Vec<Value> {
+    let error = json!({"code": -32602, "message": "config.json: Permission denied"});
+    vec![json!({"jsonrpc": "2.0", "id": frame["id"], "error": error})]
+}
+
+fn first_order_read_again(frame: &Value) -> Vec<Value> {
+    let now = json!(["/tmp/demo-root", "/tmp/other-root"]);
+    vec![ok(
+        frame,
+        json!({"rows": [{"id": "console.projectOrder", "value": now}]}),
+    )]
+}
+
+fn project_order_over_the_first(frame: &Value) -> Vec<Value> {
+    let was = json!(["/tmp/demo-root", "/tmp/other-root"]);
+    let moved = json!(["/tmp/other-root", "/tmp/demo-root"]);
+    if frame["params"]["was"] != was || frame["params"]["value"] != moved {
+        return vec![];
+    }
+    vec![ok(frame, json!({"rows": []}))]
+}
+
+/// Dies with a move judged against an order that was never saved, after one Yi could not write.
+#[test]
+fn a_move_after_one_that_was_not_saved_is_made_over_what_the_file_holds() -> TestResult {
+    let frame = run_frames_ordered(
+        "project-order-unwritten",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", other_root_ledger),
+            Step::Expect("_yi/set_default", project_order_unwritten),
+            Step::Expect("_yi/settings", first_order_read_again),
+            Step::Expect("_yi/set_default", project_order_over_the_first),
+        ],
+        "wait-frame 5000 s-beta\n\
+         wait-frame 3000 demo-root 2 ▾\n\
+         key alt-shift-down\n\
+         wait-frame 3000 Permission denied\n\
+         wait-idle 3000\n\
+         key alt-shift-down\n\
+         wait-idle 3000\n\
+         quit\n",
+        vec!["/tmp/demo-root".to_owned(), "/tmp/other-root".to_owned()],
+    )?;
+    let at = sidebar_order(&frame, &["other-root 1 ▾", "demo-root 2 ▾"])?;
+    assert!(at.is_sorted(), "{at:?}\n{frame}");
+    Ok(())
+}
+
 fn filtered_project_order_saved(frame: &Value) -> Vec<Value> {
     let moved = json!(["/tmp/other-root", "/tmp/demo-root", "/tmp/hidden-root"]);
     if frame["params"]["id"] != "console.projectOrder" || frame["params"]["value"] != moved {

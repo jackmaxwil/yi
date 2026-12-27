@@ -33,13 +33,15 @@ use yd_ui::chrome::tabs::{Tab, Tabs};
 use yd_ui::grid_view::view::alone;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::overlay::pick::Finder;
-use yd_ui::pane::{PaneCx, PaneDef, Scene, Stage};
+use yd_ui::pane::{PaneCx, PaneDef, SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{colour, stamp};
 use yd_ui::theme::scale::{POPOVER, RING_MENU};
 use yd_ui::win::{Hub, Win};
 
 use crate::chat::approval::{Card, queue};
-use crate::chat::composer::{Composer, Form, Send, again, back, drawn, refused};
+use crate::chat::composer::{
+    Composer, Form, Send, again, back, drawn, limits, lists, refused, secret, watching,
+};
 use crate::chat::messages::{Budget, Frame, count};
 use crate::chat_doc::view::WIDTH;
 use yd_ui::states::status::{Status, bar, view as state};
@@ -57,6 +59,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target) ->
 /// Steps what the pane shows for a moment only: the word a copy is answered with, and an edited
 /// message on its way.
 pub fn tick(win: &mut Win, tx: &mut Tx) -> bool {
+    crate::chat::composer::secret::forget(win);
     acts::tick(win, tx) | again::tick(win) | back::tick(win)
 }
 
@@ -97,10 +100,14 @@ pub struct Chat {
     pub esc: Option<std::time::Instant>,
     /// Answers picked on the question card, by the `ask_user` call they answer, until the last.
     pub answers: Vec<(CallId, String)>,
+    /// The answers gone back over, shown on their question until it is answered again.
+    pub earlier: Vec<(CallId, String)>,
     /// The bytes of drawn words this pane keeps before it draws the tail and says so.
     pub budget: Budget,
     /// The reader lifted the pane's byte budget: every message of the thread is drawn here.
     pub every: bool,
+    /// What has been on screen of the ask and the question over the box.
+    pub seen: crate::chat::read::All,
 }
 
 /// How much of a turn is drawn, as the terminal's transcript modes: collapsed is a line a run of
@@ -460,6 +467,26 @@ pub const DEF: PaneDef = PaneDef {
             setup: back::scene,
         },
         Scene {
+            name: "chat/skills",
+            stage: Stage::View(framed),
+            setup: lists::scene,
+        },
+        Scene {
+            name: "chat/limits",
+            stage: Stage::View(framed),
+            setup: limits::scene,
+        },
+        Scene {
+            name: "chat/watching",
+            stage: Stage::View(framed),
+            setup: watching::scene,
+        },
+        Scene {
+            name: "chat/secret",
+            stage: Stage::View(framed),
+            setup: secret::scene,
+        },
+        Scene {
             name: "chat/queued",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::composer::queued,
@@ -535,6 +562,13 @@ pub const DEF: PaneDef = PaneDef {
 /// The thread pane `pane` shows: the one its window shows.
 pub(crate) fn shown(hub: &Hub, pane: PaneId) -> Option<&Thread> {
     yd_ui::shown::of_pane(hub, pane)
+}
+
+/// The session a draft in `pane` is for. Incident: New chat's was taken for the newest session's,
+/// so words typed before the host answered were gone once it named another.
+pub(crate) fn writes_to(hub: &Hub, pane: PaneId) -> Option<ThreadId> {
+    let of = shown(hub, pane).filter(|_| pane != SCENE_PANE);
+    of.map(|thread| thread.id.clone())
 }
 
 /// The pane's one tab, with the shown thread's turn, context and cost as its meta; a child's
@@ -824,11 +858,9 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     // The thread's own plan, above its composer; a child agent's pane shows the child alone.
     let pinned = thread.filter(|_| bound.is_none());
     let goal = pinned.and_then(|thread| crate::chat::plan::goal(tokens, &key, thread));
-    let answered = chat.map(|chat| chat.answers.as_slice()).unwrap_or_default();
-    let question = pinned.filter(|_| !offline).and_then(|thread| {
-        let asked = crate::chat::question::waiting(thread);
-        crate::chat::question::card(tokens, &key, id, asked, answered)
-    });
+    let question = pinned.filter(|_| !offline);
+    let question =
+        question.and_then(|thread| crate::chat::question::card(tokens, &key, id, thread, chat));
     let resting = pinned.map(|thread| crate::chat::plan::resting(pane, &key, thread));
     let opened = chat
         .and_then(|chat| chat.tree.as_ref())
@@ -836,10 +868,16 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let tree = thread
         .zip(opened)
         .map(|(thread, open)| tree::view(tokens, &key, id, thread, open));
-    let foot = match (bound, offline) {
-        (_, true) => None,
-        (Some(bound), false) => Some(child::foot(pane, &key, bound, agent)),
-        (None, false) => Some(composer(pane, &key, thread)),
+    let (over, foot) = match (bound, offline) {
+        (_, true) => (Default::default(), None),
+        (Some(bound), false) => (
+            Default::default(),
+            Some(child::foot(pane, &key, bound, agent)),
+        ),
+        (None, false) => {
+            let composer = composer(pane, &key, thread);
+            ((composer.over(), composer.list()), Some(composer.under()))
+        }
     };
     let own = thread.filter(|_| bound.is_none());
     let orb = own.and_then(|thread| crate::chat::orb::pinned(pane.hub, &key, (id, thread), cx));
@@ -848,6 +886,14 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     } else {
         tokens.glass_pane
     };
+    let lost = thread.and(down(pane));
+    let lost = lost.map(|down| bar(pane, &key, &down, &SERVER));
+    let tray = bound.is_none().then(|| crate::chat::tray::view(pane));
+    let made = own.and_then(|thread| made::view(pane, &key, thread));
+    let above = [lost, tray.flatten(), goal].into_iter().flatten();
+    let above = above.chain(resting.into_iter().flatten());
+    let above = above.chain([tree, made].into_iter().flatten()).collect();
+    let asks = [card, question].into_iter().flatten().collect();
     let body = col()
         .grow(1.0)
         .min_w(0.0)
@@ -859,24 +905,13 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             reading(col())
                 .pb(6.0)
                 .gap(8.0)
+                // Invariant: what stands above the box shrinks and scrolls; the box never leaves.
+                .shrink()
+                .min_h(0.0)
                 .children(orb)
-                .children(
-                    thread
-                        .and(down(pane))
-                        .map(|down| bar(pane, &key, &down, &SERVER)),
-                )
-                .children(
-                    bound
-                        .is_none()
-                        .then(|| crate::chat::tray::view(pane))
-                        .flatten(),
-                )
-                .children(card)
-                .children(question)
-                .children(goal)
-                .children(resting.into_iter().flatten())
-                .children(tree)
-                .children(own.and_then(|thread| made::view(pane, &key, thread)))
+                .children(crate::chat::composer::lists::above(
+                    tokens, above, over, asks,
+                ))
                 .children(foot),
         );
     let fill = colour(tokens.pane_tint.alpha(tint));
@@ -884,7 +919,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
 }
 
 /// The thread's composer: prompts, with what is attached.
-fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
+fn composer<'a>(pane: &PaneCx<'a>, key: &'a str, thread: Option<&'a Thread>) -> Composer<'a> {
     let model = pane.model();
     Composer {
         key,
@@ -920,11 +955,14 @@ fn composer(pane: &PaneCx<'_>, key: &str, thread: Option<&Thread>) -> El {
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, thread),
         back: back::standing(pane.hub, pane.pane, thread),
+        skills: thread.and_then(|thread| lists::known(&pane.hub.model.wire, &thread.cwd)),
+        limits: limits::standing(pane, thread),
+        watching: watching::standing(pane, thread),
+        secret: secret::standing(pane, thread),
         form: Form::Pane,
         room: 0.0,
         send: Send::Prompt,
     }
-    .view()
 }
 
 /// The reading column: as wide as Just chat's and in the pane's middle once the pane is wider.

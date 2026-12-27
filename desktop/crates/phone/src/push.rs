@@ -6,8 +6,10 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use rune::Tx;
+use rune_notify::Notification;
 use serde_json::json;
 use yd_core::ids::{Millis, ThreadId};
+use yd_core::msg::Notice;
 use yd_core::reduce::state::Link;
 use yd_core::wire::client::Answer;
 use yd_core::wire::frame::Refusal;
@@ -27,6 +29,8 @@ pub const GATEWAY: Option<&str> = None;
 /// The user-info key a tapped alert carries its link under: the gateway sets it, as a top-level
 /// string, because the notification delegate keeps no nested value.
 pub const LINK_KEY: &str = "link";
+/// The user-info key of this app's own finished-turn notice: the session it is about.
+pub const THREAD_KEY: &str = "thread";
 const SCHEME: &str = "yi://session/";
 /// How long a registration waits for the host's answer.
 const ANSWER: Duration = Duration::from_secs(10);
@@ -116,12 +120,16 @@ struct Wanted {
 #[derive(Default)]
 pub struct State {
     asked: bool,
+    /// The system was asked for leave to sound the finished-turn notice.
+    sounded: bool,
     token: Option<String>,
     /// A test's gateway in place of [`GATEWAY`], which names none until #2846.
     #[cfg(test)]
     gateway: Option<String>,
     /// A tapped alert's link, until the app is open to it.
     tapped: Option<String>,
+    /// The session of a tapped finished-turn notice, until then too.
+    finished: Option<ThreadId>,
     wanted: Option<Wanted>,
     /// The token each host last said yes to, by its key: a host that is joined next is given the
     /// token it has not had.
@@ -216,13 +224,74 @@ pub fn poll(win: &mut Win, tx: &mut Tx) -> bool {
         tx.register_remote_notifications();
         rune_notify::request_permission(|_| {});
     }
+    sound(win);
     if !ready(win) {
         return false;
     }
     let tapped = edit(win, |state| state.tapped.take()).flatten();
     let tapped = tapped.is_some_and(|link| want(win, &link));
     let followed = follow(win);
-    register(win) || tapped || followed
+    let opened = back(win);
+    register(win) || tapped || followed || opened
+}
+
+/// Asks the system once for a notice with a sound, when the person has sent words whose end is to
+/// chime: a phone plays one only with a notice.
+fn sound(win: &mut Win) {
+    let due = win
+        .hub
+        .try_borrow()
+        .is_ok_and(|hub| hub.model.wire.chimes());
+    if due && edit(win, |state| !std::mem::replace(&mut state.sounded, true)) == Some(true) {
+        let with = rune_notify::PermissionOptions::new().sound(true);
+        rune_notify::request_permission_with_options(with, |_| {});
+    }
+}
+
+/// The notice, with the system's sound, that a turn sent from here is over. One stands at a time.
+fn told(notice: &Notice) -> Notification {
+    let note = Notification::new("yi-finished", &notice.title).body(&notice.body);
+    let note = note.sound(true);
+    match &notice.thread {
+        Some(thread) => note.info(THREAD_KEY, thread.as_str()),
+        None => note,
+    }
+}
+
+/// Posts it where the person let this app: posting would ask them again.
+pub fn finished(notice: &Notice) {
+    let note = told(notice);
+    rune_notify::permission(move |permission| {
+        if permission.is_allowed() {
+            let _ = rune_notify::post(&note);
+        }
+    });
+}
+
+/// Records a tap on that notice, which [`poll`] acts on as it does a push's.
+pub fn opened(win: &mut Win, thread: &str) {
+    edit(win, |state| state.finished = Some(ThreadId::new(thread)));
+}
+
+/// Shows the tapped notice's session, where the joined host still has it: known at the latest
+/// once it has listed its sessions.
+fn back(win: &mut Win) -> bool {
+    let Some(thread) = edit(win, |state| state.finished.clone()).flatten() else {
+        return false;
+    };
+    let hub = win.hub.try_borrow();
+    let (known, listed) = hub.map_or((false, false), |hub| {
+        let wire = &hub.model.wire;
+        (wire.threads.contains_key(&thread), wire.listed)
+    });
+    if known || listed {
+        edit(win, |state| state.finished = None);
+    }
+    if known {
+        hosts::show(win, hosts::Screen::Off);
+        shown::show(win, thread);
+    }
+    known
 }
 
 /// Takes a tapped link as the session to open, or says why it cannot be.

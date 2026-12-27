@@ -102,7 +102,10 @@ impl Worker {
         Self::spawn(dir, &["--model", "faux/faux-1", "--faux", &faux])
     }
 
-    fn cassette(dir: &std::path::Path, turns: &[Value]) -> Result<String, Box<dyn Error>> {
+    pub(crate) fn cassette(
+        dir: &std::path::Path,
+        turns: &[Value],
+    ) -> Result<String, Box<dyn Error>> {
         let cassette = dir.join("cassette.jsonl");
         let lines: Vec<String> = turns.iter().map(Value::to_string).collect();
         std::fs::write(&cassette, lines.join("\n"))?;
@@ -110,8 +113,16 @@ impl Worker {
     }
 
     pub(crate) fn spawn(dir: &std::path::Path, model: &[&str]) -> Result<Self, Box<dyn Error>> {
+        Self::spawn_from(yi_command(&dir.join("home")), dir, model)
+    }
+
+    pub(crate) fn spawn_from(
+        mut command: std::process::Command,
+        dir: &std::path::Path,
+        model: &[&str],
+    ) -> Result<Self, Box<dyn Error>> {
         let repo = dir.join("repo");
-        let mut child = yi_command(&dir.join("home"))
+        let mut child = command
             .arg("acp")
             .args(model)
             .args(["--session-dir", &dir.join("sessions").display().to_string()])

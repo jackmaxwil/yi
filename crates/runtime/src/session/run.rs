@@ -165,6 +165,7 @@ impl super::AgentSession {
             super::start_ext(&self.shared, &super::prompt::prompt_text(&prompt));
         }
         let intake = if alone { Intake::Alone } else { Intake::Prompt };
+        crate::secret::heard(&prompt);
         let queued = Queued {
             intake,
             tag,
@@ -187,11 +188,13 @@ impl super::AgentSession {
 
     /// Taken after a running turn's answer, or it starts an idle session's turn.
     pub fn follow_up_message(&self, message: AgentMessage) -> bool {
+        crate::secret::heard(&message);
         follow(&self.parts(), message, None)
     }
 
     /// Presented in arrival order at the next boundary; `wakes` starts an idle session's turn.
     pub fn deliver(&self, message: AgentMessage, wakes: bool) -> yi_types::mail::Delivery {
+        crate::secret::heard(&message);
         enqueue(&self.parts(), Queued::new(message, wakes, None))
     }
 
@@ -1270,6 +1273,7 @@ mod tests {
             "/fixture:review path=src/app.ts",
             "mcp:fixture",
             "Review src/app.ts",
+            session.abort_epoch(),
         )?;
         let mut config = LoopConfig::new(faux_model());
         wire::wire_environment(&mut config, &shared);

@@ -37,7 +37,7 @@ fn add(name: Option<&str>) -> i32 {
     if let Err(err) = yi_runtime::secret::keychain_keep(name, &value) {
         return fail(&err.to_string());
     }
-    let (host, header) = yi_runtime::secret::host_header(name);
+    let (host, header) = yi_types::secret::host_header(name);
     if let Err(err) = yi_runtime::secret::remember(&home, name, host.clone(), header) {
         return fail(&format!(
             "the keychain holds it, the registry does not: {err}"

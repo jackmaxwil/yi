@@ -251,7 +251,7 @@ fn a_server_off_the_install_path_keeps_serving_when_its_file_is_replaced() -> Te
 
 /// A new install that passes `--version` and can neither serve nor run a worker: the old server
 /// keeps the socket, its sessions load again on its own build, its ledger is written again, the
-/// request names the failure, and the next connect does not retry it.
+/// request names the failure, one it left open is answered, and the next connect does not retry.
 #[test]
 fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let dir = Scratch::new("yi-handover-fail")?;
@@ -259,12 +259,11 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let installed = install(&home, &shipped(&home))?;
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
-    let (daemon, socket) = spawn_daemon_from(
-        yi_command_at(&installed, &home),
-        &dir,
-        &home,
-        &["--model", "faux/faux-1"],
-    )?;
+    // A keychain that is still asking its person when the server hands over.
+    std::fs::write(home.join("asks"), "")?;
+    let mut command = yi_command_at(&installed, &home);
+    command.env("YI_SECURITY_CLI", crate::yi_bin::FAKE_SECURITY);
+    let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
     let mut client = DaemonClient::connect(&socket)?;
@@ -281,7 +280,18 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
 
     install_script(&home, &dir, "--never")?;
 
-    let refused = client.request("w", "_yi/worker_replace", json!({}))?;
+    let give = json!({"sessionId": session, "name": "db.pass", "value": "größe-1"});
+    client.send("k", "_yi/secret", give)?;
+    client.send("w", "_yi/worker_replace", json!({}))?;
+    let frames = client.read_until(|frame| frame["id"] == "w")?;
+    let secret = frames.iter().find(|frame| frame["id"] == "k");
+    let secret = secret.ok_or("the secret was never answered")?;
+    assert_eq!(
+        secret["error"]["message"],
+        yi_types::acp_update::LEFT_OPEN,
+        "{secret}"
+    );
+    let refused = frames.last().ok_or("no answer")?;
     let why = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(
         why.contains("did not take over") && why.contains("exit status: 3"),
@@ -962,8 +972,8 @@ fn slash_update_in_the_console_shows_the_update_and_moves_the_server() -> TestRe
     Ok(())
 }
 
-/// While `/update`'s child runs a second `/update` is refused by name and `/reload` is held,
-/// since a handover then would wait on the child; once it is done the move it asks for runs.
+/// While `/update`'s child runs a second is refused by name and `/reload` is held; once it is done
+/// the move it asks for runs. An app's button asks from no session and still gets its lines.
 #[test]
 fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestResult {
     let dir = Scratch::new("yi-update-once")?;
@@ -998,8 +1008,16 @@ fn a_running_update_refuses_a_second_and_holds_every_other_handover() -> TestRes
     )?;
     put(&bin, &dir.join("new-yi"))?;
     let line = |text: &str| json!({"sessionId": session, "line": text});
-    client.send("u1", "_yi/slash", line("update"))?;
-    client.read_until(|frame| frame["params"]["update"]["text"] == "started")?;
+    client.send(
+        "u1",
+        "_yi/slash",
+        json!({"sessionId": "", "line": "update"}),
+    )?;
+    let started = client.read_until(|frame| frame["params"]["update"]["text"] == "started")?;
+    assert_eq!(
+        started.last().map(|f| &f["params"]["sessionId"]),
+        Some(&json!(""))
+    );
     let answer = |frame: Value| frame["result"]["text"].as_str().map(str::to_owned);
     let second = answer(client.request("u2", "_yi/slash", line("update"))?);
     assert_eq!(

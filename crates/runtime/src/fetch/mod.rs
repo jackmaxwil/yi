@@ -64,10 +64,10 @@ pub trait McpResourceRead: Send + Sync {
         Err("mcp connect is unavailable in this session".to_owned())
     }
 
-    /// Runs one `yi mcp --json <args>` and returns its stdout. The host owns the
-    /// child; this trait only carries the request across the crate boundary.
-    fn invoke(&self, args: &[String]) -> Result<String, String> {
-        let _ = args;
+    /// Runs one `yi mcp <args>` and returns its stdout. The host owns the child, which it ends
+    /// once `stop` says so; this trait only carries the request across the crate boundary.
+    fn invoke(&self, args: &[&str], stop: &yi_tools::CancelFlag) -> Result<String, String> {
+        let _ = (args, stop);
         Err("mcp is unavailable in this session".to_owned())
     }
 }
@@ -800,15 +800,8 @@ impl Resolver {
         }
     }
 
-    pub(super) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
+    pub(crate) fn mcp_read(&self) -> Option<&Arc<dyn McpResourceRead>> {
         self.mcp_read.as_ref()
-    }
-
-    pub(crate) fn mcp_invoke(&self, args: &[String]) -> Result<String, String> {
-        match &self.mcp_read {
-            Some(reader) => reader.invoke(args),
-            None => Err("mcp is unavailable in this session".to_owned()),
-        }
     }
 
     pub(super) fn kernel_variables(&self) -> Option<&Arc<dyn KernelVariables>> {

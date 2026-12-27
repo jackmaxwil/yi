@@ -34,6 +34,9 @@ use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
 use yi_phone::root::{init, poll, view};
 
+#[path = "journey/gaps.rs"]
+mod gaps;
+
 type Check = Result<(), Box<dyn Error>>;
 
 const SIZE: (f32, f32) = (390.0, 844.0);
@@ -71,6 +74,10 @@ fn started(program: &Path, home: &Path) -> Command {
     command.env("HOME", home);
     // A busy machine refuses a session by its live load; the journey is not about admission.
     command.env(yi_types::HOST_SAMPLE_VAR, "cpus=8 load=200");
+    // Never the machine's own keychain: a secret goes to a script's file.
+    let fake = "../../../crates/cli/tests/fixtures/fake_security.sh";
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join(fake);
+    command.env("YI_SECURITY_CLI", fake);
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
         command.env_remove(key);
     }
@@ -183,11 +190,17 @@ impl Host {
     /// Swaps the project's worker for one whose every turn makes a bash call and so waits on
     /// its ask: `yi serve` takes no cassette itself, so the worker is `yi acp` handed one.
     fn hold_turns(&self, turns: usize) -> Check {
+        let turn: Vec<&str> = CASSETTE.lines().take(2).collect();
+        self.replies(&format!("{}\n", turn.join("\n")).repeat(turns))
+    }
+
+    /// Swaps the project's worker for one whose model says `cassette`, a line a reply.
+    fn replies(&self, cassette: &str) -> Check {
         let dir = self.home.with_file_name("worker");
         std::fs::create_dir_all(&dir)?;
-        let turn: Vec<&str> = CASSETTE.lines().take(2).collect();
-        let cassette = dir.join("cassette.jsonl");
-        std::fs::write(&cassette, format!("{}\n", turn.join("\n")).repeat(turns))?;
+        let held = dir.join("cassette.jsonl");
+        std::fs::write(&held, cassette)?;
+        let cassette = held;
         let script = format!(
             "#!/bin/sh\nexec '{}' \"$@\" --faux '{}'\n",
             yi().display(),

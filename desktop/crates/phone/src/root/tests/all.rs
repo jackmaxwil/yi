@@ -188,3 +188,25 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
     assert_eq!(filled, Some(PaneKind::Files));
     Ok(())
 }
+
+/// Dies with Settings out of reach on a phone whose host has no chat yet: All's tile opened New
+/// chat again. New chat, once asked for, still fills the window over it.
+#[test]
+fn settings_open_on_a_host_with_no_chat_yet() -> Check {
+    let mut phone = Phone::start(include_str!(
+        "../../../../../fixtures/wire/empty-list.jsonl"
+    ))?;
+    phone.until("the list came", |model| model.wire.listed)?;
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.settings")?;
+    let shown = |phone: &Phone, end: &str| {
+        let all = phone.runtime.elements();
+        let mut live = all.iter().filter(|e| !e.exiting);
+        live.any(|e| e.key.as_deref().is_some_and(|key| key.ends_with(end)))
+    };
+    assert!(shown(&phone, ".groups"), "no settings");
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.new")?;
+    assert!(shown(&phone, "new-chat.composer.input"), "no New chat");
+    Ok(())
+}

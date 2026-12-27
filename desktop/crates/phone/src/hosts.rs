@@ -241,7 +241,7 @@ fn join(win: &mut Win, host: &Host) {
         return;
     };
     if start::running(win) {
-        win.hub = root::init().hub;
+        empty(win, joined(win).as_ref() == Some(&host.name));
     }
     let link = NoiseLink::new(host.relay.clone(), host.name.clone(), host.key, keys);
     let refused = link.refusal();
@@ -257,6 +257,13 @@ fn join(win: &mut Win, host: &Host) {
         state.said = None;
         state.refused = Some(refused);
     });
+}
+
+/// Gives the window a hub of no host. Incident: words typed for one host stood in New chat of the
+/// next, so what was typed in the panes goes too, unless it is the `same` host again.
+fn empty(win: &mut Win, same: bool) {
+    win.hub = root::init().hub;
+    win.edits.retain(|(pane, _), _| same || pane.is_none());
 }
 
 /// The hosts this device is paired with.
@@ -428,7 +435,7 @@ pub(crate) fn forget(win: &mut Win, name: &str) {
         cache::forget(&dir, name);
     }
     if was_joined {
-        win.hub = root::init().hub;
+        empty(win, false);
     }
 }
 
