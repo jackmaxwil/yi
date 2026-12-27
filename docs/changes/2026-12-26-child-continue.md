@@ -1,7 +1,7 @@
 ---
 issue: Closes #3256
-growth: +446 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
-raise: tests +336, comments +26, crate runtime +446
+growth: +650 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
+raise: tests +431, comments +39, crate runtime +579
 cut: none python/yi_runtime/src/rlm/__init__.py
 ledger~: kernel + ipython + rlm() subagents | any of them with an answer `schema` checked once and repaired once | any of them with an answer `schema` checked once and repaired once, and every one continued by a follow-up however it ended
 ---
@@ -19,4 +19,7 @@ line a parent reads when a child runs out names the call.
 
 A child with its own worktree gets it back, cut from the repository as it is now. Work the
 repository does not have yet is in it as uncommitted changes, and where that work conflicts the
-files carry git's conflict markers and the child is told which.
+files carry git's conflict markers and the child is told which. Its earlier work is also kept
+whole on a ref, so a conflict in a binary file or a crash half way loses none of it.
+
+A message to a name no child has now also lists the children that ended and can be continued.

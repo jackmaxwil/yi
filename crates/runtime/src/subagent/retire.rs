@@ -137,6 +137,10 @@ impl SubagentHost {
 
     pub fn delete(&self, target: &str) -> Result<Map<String, Value>, String> {
         let (key, record, settled) = self.retire(target)?;
+        // Its stopped run may still be saving, so a follow-up writes through the same store.
+        if let Some(store) = record.session.store() {
+            self.reaped.keep(record.session_name.clone(), store);
+        }
         let mut reply = Map::new();
         reply.insert("subagent".to_owned(), child_entry(&key, &record));
         if let Some((choice, candidate)) = settled {

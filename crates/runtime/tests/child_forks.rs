@@ -101,25 +101,65 @@ fn a_child_cut_again_finds_its_work_on_the_parents_current_tree() -> TestResult 
     git(&rig.repo, &["add", "-A"])?;
     git(&rig.repo, &["commit", "-q", "-m", "later"])?;
 
-    let (tree, rows) = rig.fork("c1")?;
+    // The person's own config refuses a squash.
+    git(&rig.repo, &["config", "merge.ff", "only"])?;
+    let (tree, _) = rig.fork("c1")?;
     let read = |file: &str| std::fs::read_to_string(tree.path().join(file));
     assert_eq!(read("src/deep/a.txt")?, "the child's\n");
     assert_eq!(read("pane.txt")?, "ported\n");
     assert_eq!(read("later.txt")?, "the parent's\n");
-    assert!(!rows.iter().any(|row| row.contains("conflict")), "{rows:?}");
+    assert_eq!(tree.clash, None);
+    std::fs::write(tree.path().join("icon.bin"), [0, 159, 1, 7])?;
     drop(tree);
 
     std::fs::write(rig.repo.join("src/deep/a.txt"), "the parent's\n")?;
-    git(&rig.repo, &["commit", "-qam", "clash"])?;
-    let (tree, rows) = rig.fork("c1")?;
+    std::fs::write(rig.repo.join("icon.bin"), [0, 159, 2, 9])?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-qm", "clash"])?;
+    let (tree, _) = rig.fork("c1")?;
     let torn = std::fs::read_to_string(tree.path().join("src/deep/a.txt"))?;
     assert!(
         torn.contains("<<<<<<<") && torn.contains("the child's"),
         "{torn}"
     );
+    let clash = tree.clash.as_deref().unwrap_or_default();
     assert!(
-        rows.iter().any(|row| row.contains("src/deep/a.txt")),
-        "{rows:?}"
+        clash.contains("src/deep/a.txt") && clash.contains("icon.bin"),
+        "{clash}"
+    );
+    // A binary file takes no markers, so the child's own stands only where the row says.
+    let kept = git(&rig.repo, &["rev-parse", "refs/yi/before/c1:icon.bin"])?;
+    std::fs::write(rig.root.join("mine"), [0, 159, 1, 7])?;
+    let mine = rig.root.join("mine").display().to_string();
+    assert_eq!(kept, git(&rig.repo, &["hash-object", &mine])?);
+    Ok(())
+}
+
+/// Dies with a crash between moving a child's branch and laying its work back over it: the branch
+/// reads as empty then, and the child was told its work was there.
+#[test]
+fn a_recut_that_stopped_half_way_still_has_the_work() -> TestResult {
+    let rig = Rig::new("half")?;
+    let (tree, _) = rig.fork("c1")?;
+    let (at, branch) = (tree.path().to_path_buf(), tree.branch().clone());
+    std::fs::write(at.join("pane.txt"), "ported\n")?;
+    drop(tree);
+    assert!(yi_runtime::lane::fork::reclaim(&rig.home, &at));
+    git(
+        &rig.repo,
+        &["update-ref", "refs/yi/recut/c1", branch.as_str()],
+    )?;
+    git(&rig.repo, &["branch", "-q", "-f", branch.as_str(), "main"])?;
+
+    let (tree, _) = rig.fork("c1")?;
+    assert_eq!(
+        std::fs::read_to_string(tree.path().join("pane.txt"))?,
+        "ported\n"
+    );
+    let left = git(&rig.repo, &["for-each-ref", "refs/yi/recut"])?;
+    assert_eq!(
+        left, "",
+        "a finished recut leaves no mark to undo the next one's work"
     );
     Ok(())
 }

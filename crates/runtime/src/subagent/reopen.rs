@@ -25,13 +25,21 @@ fn ask_of(contract: &ChildContract, limits: &Map<String, Value>) -> Result<Ask, 
     Ask::from_kwargs(&kwargs)
 }
 
+/// The refusal of a run on limits that ended, which only its parent's own number renews.
+fn unnamed(name: &str, limit: &str) -> String {
+    format!(
+        "child \"{name}\" ended on a limit, and only a new one runs it again: rlm.send('{name}', '…', followup=True, {limit}=…)"
+    )
+}
+
 /// What a rebuilt child is told before the message that woke it.
-fn waking(tree: Option<&(crate::lane::fork::ChildTree, Vec<String>)>) -> String {
-    let checkout = tree.map_or_else(String::new, |(tree, rows)| {
-        let rows: String = rows.iter().map(|row| format!("\n- {row}")).collect();
+fn waking(tree: Option<&crate::lane::fork::ChildTree>) -> String {
+    let checkout = tree.map_or_else(String::new, |tree| {
+        let clash = tree.clash.iter().map(|clash| format!(" But {clash}."));
         format!(
-            " Your checkout is a new one at {}, cut from the repository as it is now. Your earlier work there is in it, uncommitted, unless it was merged already or your parent discarded it.{rows}",
-            tree.path().display()
+            " Your checkout is a new one at {}, cut from the repository as it is now. Your earlier work there is in it, uncommitted, unless it was merged already or your parent discarded it.{}",
+            tree.path().display(),
+            clash.collect::<String>()
         )
     });
     format!(
@@ -107,7 +115,13 @@ impl SubagentHost {
                     ));
                 }
             }
-            let fixed = record.remote || matches!(record.standing, Standing::Service(_));
+            let service = matches!(record.standing, Standing::Service(_));
+            if service && !limits.is_empty() {
+                return Err(format!(
+                    "\"{name}\" is a service, which takes new limits only as a new one: rlm.service(...)"
+                ));
+            }
+            let fixed = record.remote || service;
             let isolated = isolation_of(self, &record.contract)? != Isolation::None;
             let treeless = isolated && record.worktree.is_none();
             let class = FailClass::Unsaved;
@@ -117,7 +131,20 @@ impl SubagentHost {
             if record.exit.is_none() || fixed || !(renew || stuck) {
                 return Ok(());
             }
-            (record.contract.clone(), renew, treeless)
+            let mut contract = record.contract.clone();
+            // What is left of its tokens moves to the new lease; only a named number adds to it.
+            if let Some(cap) = record
+                .lease
+                .tokens
+                .filter(|_| !limits.contains_key("tokens"))
+            {
+                let left = cap.saturating_sub(record.token_count());
+                if renew && (left == 0 || record.spent.crossed) {
+                    return Err(unnamed(name, "tokens"));
+                }
+                contract.kwargs.insert("tokens".to_owned(), left.into());
+            }
+            (contract, renew, treeless)
         };
         let lease = match renew {
             true => Some(self.renew(key, &ask_of(&contract, limits)?)?),
@@ -127,10 +154,10 @@ impl SubagentHost {
         if treeless {
             let mut cast = self.cast_again(&contract)?;
             let in_image = matches!(isolation_of(self, &contract)?, Isolation::Container(_));
-            tree = Some(self.fork_child_tree(key, &contract.kwargs, in_image, &mut cast)?);
+            tree = Some(self.recut(key, &contract, in_image, &mut cast)?);
         }
         let note = waking(tree.as_ref());
-        if let Some((tree, _)) = tree {
+        if let Some(tree) = tree {
             let container = self.contain(&isolation_of(self, &contract)?, Some(tree.path()))?;
             let mut children = self
                 .children
@@ -145,10 +172,6 @@ impl SubagentHost {
             && let Some(record) = children.get_mut(key)
         {
             (record.concluding, record.concluded_runs) = (false, 0);
-            if lease.is_some() {
-                record.deadline_hit = false;
-                record.spent = record::Billing::default();
-            }
         }
         self.schedule_deadline(lease.and_then(|lease| lease.deadline_ms));
         self.watch(key.to_owned(), &session);
@@ -156,7 +179,25 @@ impl SubagentHost {
         Ok(())
     }
 
+    /// The child's checkout, cut again; what its parent should hear of it is queued, not woken for.
+    fn recut(
+        &self,
+        id: &str,
+        contract: &ChildContract,
+        in_image: bool,
+        cast: &mut build::Cast,
+    ) -> Result<crate::lane::fork::ChildTree, String> {
+        let (tree, rows) = self.fork_child_tree(id, &contract.kwargs, in_image, cast)?;
+        if !rows.is_empty() {
+            let source = yi_types::message::HostSource::Lifecycle;
+            let rows = format!("[the new checkout of {id}: {}]", rows.join("; "));
+            (self.options.report)(crate::session::host_text(source, &rows), false);
+        }
+        Ok(tree)
+    }
+
     /// Settles what the last lease left and draws the next one on the same record.
+    /// Invariant: a refused draw leaves the record spent, for its old cap is handed back already.
     pub(super) fn renew(&self, key: &str, ask: &Ask) -> Result<Lease, String> {
         let (drawn, settled) = {
             let mut children = self
@@ -171,8 +212,15 @@ impl SubagentHost {
             record.billed_from = record.session.messages().len();
             let name = record.session_name.clone();
             let drawn = self.draw(&children, &name, ask);
-            if let (Ok(lease), Some(record)) = (&drawn, children.get_mut(key)) {
-                record.lease = lease.clone();
+            if let Some(record) = children.get_mut(key) {
+                record.spent = record::Billing::default();
+                match &drawn {
+                    Ok(lease) => {
+                        record.lease = lease.clone();
+                        record.deadline_hit = false;
+                    }
+                    Err(_) => record.spent.crossed = true,
+                }
             }
             (drawn, settled)
         };
@@ -287,6 +335,29 @@ impl SubagentHost {
             )
         };
         let contract = self.continuable(&line).map_err(|why| refused(&why))?;
+        // A forked session copies the lines of children that are the other session's to run.
+        if !path.starts_with(self.children_dir()) {
+            return Err(refused(
+                "it is a child of the session this one was forked from",
+            ));
+        }
+        let last = (self.options.store)()
+            .map(|store| super::trail::endings(&yi_session::lock_session(&store), &line.id))
+            .and_then(|ended| ended.into_iter().next());
+        let named = |key: &str| limits.contains_key(key);
+        let (spent, late) = (FailClass::LeaseSpent, FailClass::Deadline);
+        match last.map(|last| last.exit) {
+            Some(ChildExit::Failed { class: why }) if why == spent && !named("tokens") => {
+                return Err(unnamed(name, "tokens"));
+            }
+            Some(ChildExit::Failed { class: why }) if why == late && !named("deadline_s") => {
+                return Err(unnamed(name, "deadline_s"));
+            }
+            Some(ChildExit::Repossessed) if limits.is_empty() => {
+                return Err(unnamed(name, "deadline_s"));
+            }
+            _ => {}
+        }
         let kept = self.reaped.get(name).filter(|store| {
             let store = yi_session::lock_session(store);
             store.file_path() == Some(&path) && store.refusal().is_none()
@@ -310,11 +381,10 @@ impl SubagentHost {
             Isolation::None => None,
             _ => {
                 let in_image = matches!(isolation, Isolation::Container(_));
-                Some(self.fork_child_tree(id, &contract.kwargs, in_image, &mut cast)?)
+                Some(self.recut(id, &contract, in_image, &mut cast)?)
             }
         };
         let note = waking(tree.as_ref());
-        let tree = tree.map(|(tree, _)| tree);
         let cwd = tree.as_ref().map(|tree| tree.path());
         let container = self.contain(&isolation, cwd)?;
         cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);

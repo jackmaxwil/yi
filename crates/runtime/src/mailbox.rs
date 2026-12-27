@@ -155,6 +155,11 @@ pub fn register_child_messaging(
                 return sender.send_mail(&target, &draft);
             }
             crate::lease::off_executor("agent_message.send", move || {
+                // A sibling at work outranks a child of the same name this session once had.
+                let family = sender.host.upgrade();
+                if !own.holds(&target) && family.is_some_and(|host| host.holds(&target)) {
+                    return sender.send_mail(&target, &draft);
+                }
                 own.revive(&target, &draft)?;
                 let sent = own.route_mail(PARENT_NAME, &target, &draft);
                 sent.or_else(|refused| match draft.limits.is_empty() {
@@ -427,13 +432,13 @@ impl SubagentHost {
                 .values()
                 .map(|record| record.session_name.as_str())
                 .collect();
+            let ended = self.ended_names(&known);
+            let known = match known.is_empty() {
+                true => "(none)".to_owned(),
+                false => known.join(", "),
+            };
             return Err(format!(
-                "no agent named \"{target}\"; known children: {}",
-                if known.is_empty() {
-                    "(none)".to_owned()
-                } else {
-                    known.join(", ")
-                }
+                "no agent named \"{target}\"; known children: {known}{ended}"
             ));
         };
         let incarnation_of = |name: &str| {
