@@ -3,7 +3,7 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::command;
 
@@ -18,11 +18,13 @@ pub(super) fn kill_tree(child: &mut Child) -> Result<(), String> {
     // ponytail: one orphaned before that or between two looks escapes; a cgroup needs libc (§18.3).
     #[cfg(unix)]
     let tree = {
-        let mut tree = look(child.id(), &[]).unwrap_or_default();
+        let mut tree = Tree::new(child.id());
+        // What cannot be read now is read again in the grace, and at its end that is an error.
+        let _read_again = process_table().map(|table| tree.look(&table));
         if stopped(child, &mut tree) {
             Ok(())
         } else {
-            end_tree(child.id(), tree)
+            end_tree(tree, process_table)
         }
     };
     let shell = child
@@ -49,37 +51,38 @@ fn keeper() -> std::io::Result<Child> {
     shell.stderr(Stdio::null()).spawn()
 }
 
-/// Kills the group `root`, the programs of `tree` that still run and all below them, held still
-/// first: a runner deaf to the stop begins its next test beside any look at what there is.
+/// Kills what still runs of `tree`, held still first: a runner deaf to the stop begins its next
+/// test beside any look at what there is. All that is held is killed though a `read` fails.
 #[cfg(unix)]
-fn end_tree(root: u32, mut tree: Vec<Row>) -> Result<(), String> {
+fn end_tree(
+    mut tree: Tree,
+    mut read: impl FnMut() -> Result<Vec<Row>, String>,
+) -> Result<(), String> {
     let failed = |error: std::io::Error| format!("/bin/sh: {error}");
     let mut keeper = keeper().map_err(failed)?;
     let (Some(mut say), Some(said)) = (keeper.stdin.take(), keeper.stdout.take()) else {
         return Err("/bin/sh: no pipes".to_owned());
     };
     let mut said = std::io::BufReader::new(said);
-    // While the group has anyone its number is given to no other program.
-    let mut fresh = (group_signal("0", root).is_ok()).then(|| format!("-{root}"));
     let mut held: Vec<Row> = Vec::new();
     let mut looked = Ok(());
     while looked.is_ok() {
-        match look(root, &tree) {
-            Ok(now) => tree = now,
-            Err(error) => looked = Err(error),
-        }
+        looked = read().map(|table| tree.look(&table));
         let new = tree
+            .rows
             .iter()
             .filter(|row| !held.iter().any(|one| one.is(row)));
-        let names: Vec<String> = (fresh.take().into_iter())
-            .chain(new.map(|row| row.pid.to_string()))
-            .collect();
+        let mut names: Vec<String> = new.map(|row| row.pid.to_string()).collect();
+        // Nothing names its members now. While it has one its number is given to no other program.
+        if looked.is_err() && group_signal("0", tree.root).is_ok() {
+            names.push(format!("-{}", tree.root));
+        }
         if names.is_empty() {
             break;
         }
         writeln!(say, "{}", names.join(" ")).map_err(failed)?;
         said.read_line(&mut String::new()).map_err(failed)?;
-        held.clone_from(&tree);
+        held.clone_from(&tree.rows);
     }
     writeln!(say).map_err(failed)?;
     let status = keeper.wait().map_err(failed)?;
@@ -142,41 +145,61 @@ impl Program {
     }
 }
 
-/// True when the group and each program of `tree` are gone: they were asked to stop and given the
-/// grace. What they begin in it joins `tree`, since one that then ends leaves no way to find it.
+/// True when all of `tree` is gone: it was asked to stop and given the grace. What it begins in
+/// that joins `tree`, since one whose parent then ends cannot be found any more.
 #[cfg(unix)]
-fn stopped(child: &mut Child, tree: &mut Vec<Row>) -> bool {
-    let root = child.id();
-    if group_signal("TERM", root).is_err() {
+fn stopped(child: &mut Child, tree: &mut Tree) -> bool {
+    if group_signal("TERM", tree.root).is_err() {
         return false;
     }
-    let walked = tree.iter().map(|row| row.pid).filter(|pid| *pid != root);
-    let _asked = pid_signal("TERM", &walked.collect::<Vec<_>>());
-    let until = std::time::Instant::now().checked_add(STOP_GRACE);
+    let walked = tree.rows.iter().map(|row| row.pid);
+    let _asked = pid_signal(
+        "TERM",
+        &walked.filter(|pid| *pid != tree.root).collect::<Vec<_>>(),
+    );
+    let until = Instant::now().checked_add(STOP_GRACE);
     loop {
         // Reaped here: an exited shell left unreaped keeps its group signalable on Linux.
         let _reaped = child.try_wait();
-        match look(root, tree) {
-            Ok(now) if now.is_empty() => return true,
-            Ok(now) => *tree = now,
-            Err(_) => {}
+        let looked = process_table().map(|table| tree.look(&table));
+        if looked.is_ok() && tree.rows.is_empty() {
+            return true;
         }
-        if until.is_none_or(|until| std::time::Instant::now() >= until) {
+        if until.is_none_or(|until| Instant::now() >= until) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// What still runs of the programs `known`, of the group `root` and of all below them; from
-/// `root` alone while nothing is known. A group none of them is in any more is another's.
+/// The programs a stop is for, as far as a look has found them.
 #[cfg(unix)]
-fn look(root: u32, known: &[Row]) -> Result<Vec<Row>, String> {
-    let table = process_table()?;
-    let ours = |row: &Row| known.iter().any(|one| one.is(row));
-    let group = known.is_empty() || table.iter().any(|row| row.group == root && ours(row));
-    let tree = grown(&table, |row| ours(row) || group && row.group == root);
-    Ok(tree)
+struct Tree {
+    root: u32,
+    /// Whether the group `root` is the command's still: while it has a member its number is given
+    /// to no other. Incident: a job begun and orphaned between two looks was taken for a stranger.
+    group: bool,
+    rows: Vec<Row>,
+}
+
+#[cfg(unix)]
+impl Tree {
+    /// `root` leads a group of its own, as every command that is run here does.
+    fn new(root: u32) -> Self {
+        Self {
+            root,
+            group: true,
+            rows: Vec::new(),
+        }
+    }
+
+    /// Keeps what `table` still has of it, its group and all below them.
+    fn look(&mut self, table: &[Row]) {
+        self.group &= table.iter().any(|row| row.group == self.root);
+        self.rows = grown(table, |row| {
+            (self.group && row.group == self.root) || self.rows.iter().any(|one| one.is(row))
+        });
+    }
 }
 
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
@@ -193,7 +216,8 @@ struct Row {
     pid: u32,
     parent: u32,
     group: u32,
-    began: String,
+    /// A number that is higher the later it began, in whole seconds on macOS.
+    began: u64,
 }
 
 #[cfg(unix)]
@@ -204,14 +228,16 @@ impl Row {
     }
 }
 
-/// The rows that are `roots`, and every one below any of them.
-/// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
+/// The rows that are `roots`, and every one below any of them but those older than their parent:
+/// a debugger is the parent of what it attached to. One begun in the same second as it is taken.
 #[cfg(unix)]
 fn grown(table: &[Row], roots: impl Fn(&Row) -> bool) -> Vec<Row> {
+    // ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
     let mut tree: Vec<Row> = table.iter().filter(|row| roots(row)).cloned().collect();
     let mut next = 0;
-    while let Some(parent) = tree.get(next).map(|row| row.pid) {
-        for row in table.iter().filter(|row| row.parent == parent) {
+    while let Some((parent, began)) = tree.get(next).map(|row| (row.pid, row.began)) {
+        let below = |row: &&Row| row.parent == parent && row.began >= began;
+        for row in table.iter().filter(below) {
             if !tree.iter().any(|one| one.pid == row.pid) {
                 tree.push(row.clone());
             }
@@ -236,7 +262,7 @@ fn process_table() -> Result<Vec<Row>, String> {
             let mut fields = rest.split_whitespace();
             let _runs = fields.next().filter(|state| *state != "Z")?;
             let (parent, group) = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
-            let began = fields.nth(16)?.to_owned();
+            let began = fields.nth(16)?.parse().ok()?;
             Some(Row {
                 pid,
                 parent,
@@ -251,23 +277,20 @@ fn process_table() -> Result<Vec<Row>, String> {
 /// ps are the benchmark target, and those read `/proc` above.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_table() -> Result<Vec<Row>, String> {
-    let output = command("/bin/ps")
-        .args(["-eo", "pid=,ppid=,pgid=,stat=,lstart="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("/bin/ps: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("/bin/ps -eo: {}", output.status));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
+    // The slowest answer seen took 0.44 s.
+    const LIMIT: Duration = Duration::from_secs(5);
+    let mut ask = command("/bin/ps");
+    ask.args(["-eo", "pid=,ppid=,pgid=,stat=,lstart="]);
+    // One clock and one spelling, so that the later is the higher number.
+    ask.env("LC_ALL", "C").env("TZ", "UTC0");
+    let said = listed(ask, LIMIT).map_err(|error| format!("/bin/ps: {error}"))?;
+    let table: Vec<Row> = (said.lines())
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let mut number = || fields.next()?.parse().ok();
             let (pid, parent, group) = (number()?, number()?, number()?);
             let _runs = fields.next().filter(|state| !state.starts_with('Z'))?;
-            let began = fields.collect();
+            let began = second(fields.collect::<Vec<_>>().as_slice())?;
             Some(Row {
                 pid,
                 parent,
@@ -275,7 +298,51 @@ fn process_table() -> Result<Vec<Row>, String> {
                 began,
             })
         })
-        .collect())
+        .collect();
+    // Nobody at all is no answer: it would read as everything being gone.
+    (!table.is_empty())
+        .then_some(table)
+        .ok_or_else(|| "/bin/ps: no process listed".to_owned())
+}
+
+/// `Sun Dec 27 14:46:37 2026` as a number that is higher the later it is.
+#[cfg(any(test, not(target_os = "linux")))]
+fn second(lstart: &[&str]) -> Option<u64> {
+    let [_, month, day, clock, year] = lstart else {
+        return None;
+    };
+    let month = "JanFebMarAprMayJunJulAugSepOctNovDec".find(month)? / 3;
+    let days = [
+        year.parse().ok()?,
+        u64::try_from(month).ok()?,
+        day.parse().ok()?,
+    ];
+    let clock = clock.split(':').map(|part| part.parse::<u64>().ok());
+    (days.into_iter().map(Some).chain(clock))
+        .try_fold(0_u64, |all, part| all.checked_mul(100)?.checked_add(part?))
+}
+
+/// What `ask` prints, or an error when its pipe is not at an end in `limit`.
+#[cfg(any(test, not(target_os = "linux")))]
+fn listed(mut ask: std::process::Command, limit: Duration) -> Result<String, String> {
+    ask.stdin(Stdio::null()).stdout(Stdio::piped());
+    let mut child = (ask.stderr(Stdio::null()).spawn()).map_err(|error| error.to_string())?;
+    let mut pipe = child.stdout.take().ok_or("no pipe")?;
+    let (say, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let read = std::io::Read::read_to_string(&mut pipe, &mut text);
+        let _nobody_waits_now = say.send(read.map(|_| text));
+    });
+    let Ok(text) = said.recv_timeout(limit) else {
+        let _asked = child.kill();
+        // One the system does not let go of is not waited for here.
+        std::thread::spawn(move || child.wait());
+        return Err(format!("no answer in {limit:?}"));
+    };
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let text = text.map_err(|error| error.to_string())?;
+    status.success().then_some(text).ok_or(status.to_string())
 }
 
 /// Every running process named `name`, each with its working folder where that can be read.
@@ -436,5 +503,119 @@ mod tests {
         let own = std::process::id();
         assert!(table?.iter().any(|row| row.pid == own));
         Ok(())
+    }
+
+    fn row(pid: u32, parent: u32, group: u32, began: u64) -> Row {
+        Row {
+            pid,
+            parent,
+            group,
+            began,
+        }
+    }
+
+    fn seen(tree: &Tree) -> Vec<u32> {
+        let mut pids: Vec<u32> = tree.rows.iter().map(|row| row.pid).collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    /// Dies with a person's own program ended because the command ran a debugger that attached to
+    /// it, or with a child spared that began in the same second as the command.
+    #[test]
+    fn what_a_debugger_attached_to_is_not_the_commands() {
+        let mut tree = Tree::new(100);
+        let table = [
+            row(1, 0, 1, 0),
+            row(100, 50, 100, 7000),
+            row(101, 100, 101, 7000),
+            // The debugger, what it started, and what it attached to with a child of that: begun
+            // before the command, and after it but before the debugger.
+            row(102, 100, 102, 7060),
+            row(103, 102, 103, 7061),
+            row(40, 102, 40, 6000),
+            row(41, 40, 40, 7090),
+            row(98, 102, 98, 7030),
+            row(99, 98, 98, 7095),
+        ];
+        tree.look(&table);
+        assert_eq!(seen(&tree), [100, 101, 102, 103]);
+        tree.look(&table);
+        assert_eq!(seen(&tree), [100, 101, 102, 103]);
+    }
+
+    /// Dies with the group let go while it has a member nobody saw start, or with a stranger taken
+    /// that was given the number of a group or of a program that is gone.
+    #[test]
+    fn a_group_is_the_commands_until_it_is_empty() {
+        let mut tree = Tree::new(100);
+        tree.look(&[row(100, 50, 100, 7000), row(101, 100, 101, 7001)]);
+        // Its shell and the parent of 110 are over, and no look saw 110 begin.
+        tree.look(&[row(101, 1, 101, 7001), row(110, 1, 100, 7002)]);
+        assert_eq!(seen(&tree), [101, 110]);
+        tree.look(&[row(101, 1, 101, 7001)]);
+        tree.look(&[row(101, 1, 101, 7001), row(100, 1, 100, 7003)]);
+        assert_eq!(seen(&tree), [101]);
+        tree.look(&[row(101, 1, 101, 7009)]);
+        assert_eq!(seen(&tree), [0_u32; 0]);
+    }
+
+    /// Dies with a program left running, or held still for good, when the system does not say what
+    /// runs: from the first look on, or from the second.
+    #[test]
+    fn all_is_ended_though_a_look_fails() -> Fallible {
+        use std::os::unix::process::CommandExt as _;
+        for answers in [0, 1] {
+            let mut child = command("sleep").arg("5").process_group(0).spawn()?;
+            let own = row(child.id(), std::process::id(), child.id(), 1);
+            let mut looks = 0;
+            let ended = end_tree(Tree::new(child.id()), || {
+                looks += 1;
+                (looks <= answers)
+                    .then(|| vec![own.clone()])
+                    .ok_or_else(|| "no answer".to_owned())
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            let gone = child.try_wait()?;
+            let _none_is_left_by_this_test = child.kill();
+            child.wait()?;
+            assert_eq!(ended, Err("no answer".to_owned()));
+            assert!(gone.is_some(), "after {answers} answers it is there still");
+        }
+        Ok(())
+    }
+
+    /// Dies when a stop waits for a `ps` that never answers.
+    #[test]
+    fn a_list_that_never_ends_is_not_waited_for() {
+        let ask = |script: &str| {
+            let mut shell = command("/bin/sh");
+            shell.args(["-c", script]);
+            listed(shell, Duration::from_secs(1))
+        };
+        assert_eq!(ask("echo 1"), Ok("1\n".to_owned()));
+        let begun = Instant::now();
+        assert_eq!(
+            ask("echo 1; exec sleep 5"),
+            Err("no answer in 1s".to_owned())
+        );
+        assert!(begun.elapsed() < Duration::from_secs(4));
+    }
+
+    /// Dies with a later start that reads as an earlier one, over the end of a month and a year.
+    #[test]
+    fn a_later_start_is_a_higher_number() {
+        let starts = [
+            "Mon Nov 30 23:59:59 2026",
+            "Tue Dec  1 00:00:00 2026",
+            "Thu Dec 31 09:10:11 2026",
+            "Fri Jan  1 00:00:00 2027",
+        ];
+        let read = starts.map(|start| second(&start.split_whitespace().collect::<Vec<_>>()));
+        assert!(
+            read.iter().all(Option::is_some) && read.is_sorted(),
+            "{read:?}"
+        );
+        assert_eq!(second(&["nobody"]), None);
     }
 }

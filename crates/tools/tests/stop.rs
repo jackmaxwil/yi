@@ -157,6 +157,35 @@ fn a_stop_neither_waits_for_nor_ends_a_stranger_on_its_pipes() -> Fallible {
     Ok(())
 }
 
+/// How many of the programs that wrote their number to `late` still run, and how many wrote it.
+fn left(dir: &Scratch) -> (usize, usize) {
+    // The system may take a moment to be done with one that was killed.
+    std::thread::sleep(Duration::from_millis(100));
+    let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
+    let pids = late.lines().filter_map(|pid| pid.parse().ok());
+    let programs = pids.filter_map(yi_tools::Program::of);
+    let count = programs.filter(yi_tools::Program::runs).count();
+    (count, late.lines().count())
+}
+
+/// Dies when the job a stop's handler starts is taken for a stranger's once the shell that began it
+/// is over: the stop came back in 40 ms with nothing said, and the job ran on.
+#[test]
+fn a_job_that_the_handler_of_a_stop_starts_is_ended_too() -> Fallible {
+    for (name, deaf) in [("job", ""), ("deaf-job", "trap \"\" TERM; ")] {
+        let holder = format!(
+            "trap 'sh -c \"$JOB\" >/dev/null 2>&1 & exit' TERM
+            JOB='{deaf}echo $$ >> late; exec sleep 5'; export JOB; : > index.lock; sleep 5 & wait"
+        );
+        let (dir, capture) = cancelled_holder(name, &holder)?;
+        assert!(capture.cancelled, "{}", capture.stderr);
+        assert_eq!(capture.kill_error, None, "{name}");
+        let (count, all) = left(&dir);
+        assert_eq!((count, all), (0, 1), "{name}: {count} of {all} still run");
+    }
+    Ok(())
+}
+
 /// Dies with a program left that a runner deaf to the stop began during it: in the command's group,
 /// or, as under `timeout`, in one of its own that outlives the shell that obeyed.
 #[test]
@@ -176,17 +205,8 @@ fn what_a_deaf_runner_starts_during_the_stop_is_ended_too() -> Fallible {
         let (dir, capture) = cancelled_holder(name, script)?;
         assert!(capture.cancelled, "{}", capture.stderr);
         assert_eq!(capture.kill_error, None, "{name}");
-        let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
-        assert!(!late.is_empty(), "{name}: nothing was started");
-        let left = || {
-            let pids = late.lines().filter_map(|pid| pid.parse().ok());
-            let programs = pids.filter_map(yi_tools::Program::of);
-            programs.filter(yi_tools::Program::runs).count()
-        };
-        // The system may take a moment to be done with one that was killed.
-        std::thread::sleep(Duration::from_millis(100));
-        let count = left();
-        let all = late.lines().count();
+        let (count, all) = left(&dir);
+        assert!(all > 0, "{name}: nothing was started");
         assert_eq!(count, 0, "{name}: {count} of {all} still run");
     }
     Ok(())
