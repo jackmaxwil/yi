@@ -68,6 +68,10 @@ pub(super) fn admits(
             "carry copies files into a checkout on this machine",
         ),
         ("check", "a check runs against a checkout on this machine"),
+        (
+            "schema",
+            "an answer is checked and repaired on this machine",
+        ),
     ];
     let given = |key: &str| kwargs.get(key).is_some_and(|value| !value.is_null());
     match local

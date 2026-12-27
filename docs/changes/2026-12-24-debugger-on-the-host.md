@@ -1,4 +1,6 @@
 ---
+version: 0.1625.0
+decisions: D950, D951
 issue: Closes #3208
 shares: #3272 each adds its own entry to the same lists of messages, slots, scenes and tests; it lands after this one and takes it in
 shares: #3141 it changes how a call is walled, and this adds a debugger that a session keeps

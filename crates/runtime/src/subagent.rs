@@ -48,6 +48,7 @@ pub(crate) struct ChildRecord {
     pub(crate) family: Option<std::sync::Weak<SubagentHost>>,
     pub(crate) session_name: String,
     session_dir: PathBuf,
+    pub(crate) contract: yi_types::subagent::ChildContract,
     pub(crate) trail: Option<PathBuf>,
     spawned_by: Option<String>,
     pub(crate) worktree: Option<crate::lane::fork::ChildTree>,
@@ -446,17 +447,15 @@ impl SubagentHost {
         }
         let reader = reader::parse(&kwargs)?;
         let role = reader.as_ref().map(|reader| reader.role);
-        let mut standing = match (role, standing) {
+        let standing = match (role, standing) {
             (Some(reader::Role::Reader), Standing::Worker) => Standing::Reader,
             (_, standing) => standing,
         };
         if role == Some(reader::Role::Reader) {
             reader::walls_writes(&mut kwargs);
         }
-        if let Standing::Service(service) = &mut standing {
-            service.kwargs.clone_from(&kwargs);
-        }
         let requested_name = optional_string(&kwargs, "name")?;
+        let description = optional_string(&kwargs, "description")?;
         let fork = parse_fork(&kwargs)?;
         let dest = remote::admits(&kwargs, role, fork != Fork::None)?;
         let isolation = build::under_image(parse_isolation(&kwargs)?, self.held_wall().image);
@@ -501,9 +500,12 @@ impl SubagentHost {
         let mut cast = self.cast(&kwargs, &isolation)?;
         let (seed, prompt) = reader::brief(self, &kwargs, prompt, &mut cast)?;
         let model = cast.0.clone();
+        let contract = self.contract(&kwargs, &cast);
         let (mut spawn_dir, child_id) = build::create_child_dir(&self.children_dir())?;
-        let session_name =
-            requested_name.unwrap_or_else(|| build::default_session_name(&prompt, &child_id));
+        let session_name = requested_name.unwrap_or_else(|| {
+            let said = description.as_deref().unwrap_or(&prompt);
+            build::default_session_name(said, &child_id)
+        });
         let (reserved, lease) = self.reserve(&session_name, &ask, &standing)?;
         let deadline_ms = lease.deadline_ms;
         let placement = remote::place(self, dest, &kwargs, &session_name, &lease, &cast.2)?;
@@ -531,8 +533,13 @@ impl SubagentHost {
         cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
         let (child, family) =
             self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
-        let (trail, rows) =
-            self.trail_admission(&session_name, &child_id, &child, &prompt, role, &standing);
+        reader::shape_root(&child, &kwargs);
+        let (trail, rows) = self.trail_admission(
+            (&session_name, &child_id, &child),
+            (&prompt, description.as_deref()),
+            (role, &standing),
+            &contract,
+        );
 
         let forked = reader::seed_for_fork(&*self.options.parent_messages, fork, &model);
         reader::seed(&child, forked, seed);
@@ -555,6 +562,7 @@ impl SubagentHost {
                 ChildRecord {
                     session_name: session_name.clone(),
                     session_dir: spawn_dir.path().to_path_buf(),
+                    contract,
                     trail,
                     spawned_by: self.spawning_cell(),
                     worktree,
