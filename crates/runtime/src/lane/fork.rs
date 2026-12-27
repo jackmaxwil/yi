@@ -153,6 +153,8 @@ pub struct ChildTree {
     dirt: bool,
     /// The top it was copied from and its files as handed over, when it carries dirt.
     carried: Option<(PathBuf, Sha)>,
+    /// What a child cut again must hear: where its earlier work conflicts with its new base.
+    pub clash: Option<String>,
     _held: File,
 }
 
@@ -224,7 +226,11 @@ impl ChildTree {
         let branch = BranchName::for_session(child_id)?;
         let path = forks_dir(pool.home()).join(child_id);
         let base = plan.at.clone().unwrap_or(base);
-        let earlier = earlier_work(pool, &path, &branch, &base)?;
+        let earlier = earlier_work(pool, &path, (&branch, child_id), &base)?;
+        let recut = format!("refs/yi/recut/{child_id}");
+        if let Some(tip) = &earlier {
+            git(pool.repo(), &["update-ref", &recut, tip.as_str()])?;
+        }
         let until = Instant::now().checked_add(LIST_BUDGET);
         let args = ["status", "--porcelain", "-z", "--ignored"];
         let status = git_capped(parent, &args, until, PLUMBING_CAP);
@@ -257,7 +263,7 @@ impl ChildTree {
         let mut args: Vec<&str> = add.to_vec();
         args.extend([branch.as_str(), &text, base.as_str()]);
         git(pool.repo(), &args)?;
-        let tree = Self {
+        let mut tree = Self {
             path,
             branch,
             base,
@@ -265,6 +271,7 @@ impl ChildTree {
             session: child_id.to_owned(),
             dirt: plan.dirt,
             carried: None,
+            clash: None,
             _held: held,
         };
         let mut rows = Vec::new();
@@ -297,7 +304,8 @@ impl ChildTree {
             }
         }
         if let Some(tip) = &earlier {
-            rows.extend(lay_over(tree.path(), tip)?);
+            tree.clash = lay_over(tree.path(), (tip, child_id))?;
+            git(pool.repo(), &["update-ref", "-d", &recut])?;
         }
         let ignored = state
             .as_ref()
@@ -339,7 +347,6 @@ impl ChildTree {
                 tree.base.short()
             ));
         }
-        let mut tree = tree;
         // Read off the copy, not the parent: a denied file it was never given is no deletion.
         if plan.dirt {
             let files = super::warm::snapshot(tree.path(), None).ok();
@@ -400,12 +407,12 @@ impl ChildTree {
     }
 }
 
-/// The tip of the branch a child of this id worked on, unless `base` holds that work already. A
-/// tree a dead Yi left is committed there first.
+/// The tip this id's earlier work ends at, a dead Yi's tree committed first; none when `base`
+/// holds it. A recut that never finished left that tip on its own ref, which outranks the branch.
 fn earlier_work(
     pool: &Pool,
     path: &Path,
-    branch: &BranchName,
+    (branch, child_id): (&BranchName, &str),
     base: &Sha,
 ) -> Result<Option<Sha>, LaneError> {
     if path.exists() && (is_held(path) || !reclaim(pool.home(), path)) {
@@ -416,6 +423,10 @@ fn earlier_work(
     }
     // A reclaim ran inside the tree it moved away, so git still lists the branch as checked out.
     git(pool.repo(), &["worktree", "prune", "--expire=now"])?;
+    let recut = format!("refs/yi/recut/{child_id}");
+    if let Ok(tip) = git(pool.repo(), &["rev-parse", "-q", "--verify", &recut]) {
+        return Ok(Sha::parse(tip.trim()));
+    }
     if !pool.branch_exists(branch)? {
         return Ok(None);
     }
@@ -426,21 +437,22 @@ fn earlier_work(
         .flatten())
 }
 
-/// The work up to `tip` as uncommitted changes of a clean tree; a row names the files where it
-/// conflicts, which carry git's own markers.
-fn lay_over(tree: &Path, tip: &Sha) -> Result<Option<String>, LaneError> {
-    let merged = git(
-        tree,
-        &["merge", "-q", "--squash", "--no-commit", tip.as_str()],
-    );
+/// The work up to `tip` as uncommitted changes of a clean tree; the answer names the files where
+/// it conflicts, and a ref that keeps the work whole.
+fn lay_over(tree: &Path, (tip, child_id): (&Sha, &str)) -> Result<Option<String>, LaneError> {
+    // A person's `merge.ff=false` or `only` refuses every squash.
+    let squash = ["-c", "merge.ff=true", "merge", "-q", "--squash"];
+    let merged = git(tree, &[&squash[..], &[tip.as_str()]].concat());
     let torn = git(tree, &["diff", "--name-only", "--diff-filter=U"])?;
     if torn.trim().is_empty() {
         return merged.map(|_| None);
     }
+    let whole = format!("refs/yi/before/{child_id}");
+    git(tree, &["update-ref", &whole, tip.as_str()])?;
     git(tree, &["add", "-A"])?;
     let files = torn.trim().lines().collect::<Vec<_>>().join(", ");
     Ok(Some(format!(
-        "earlier work conflicts with the repository it is now cut from, and git's conflict markers show where in: {files}"
+        "it conflicts with the repository as it is now in: {files}. Text files there carry git's conflict markers; a binary one is the repository's. `git show {whole}:<path>` prints a file as you had it"
     )))
 }
 

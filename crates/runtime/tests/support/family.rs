@@ -70,6 +70,8 @@ pub struct Built {
 }
 
 pub struct Family {
+    /// The host the next child built gets as its own, as a supervisor has.
+    pub nested: Arc<Mutex<Option<Arc<SubagentHost>>>>,
     pub host: Arc<SubagentHost>,
     pub built: Arc<Mutex<Vec<Built>>>,
     pub notices: Arc<Mutex<Vec<String>>>,
@@ -197,6 +199,8 @@ fn family_build(
     let built: Arc<Mutex<Vec<Built>>> = Arc::default();
     let scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>> = Arc::default();
     let queued = Arc::clone(&scripts);
+    let nested: Arc<Mutex<Option<Arc<SubagentHost>>>> = Arc::default();
+    let rows = Arc::clone(&nested);
     let hold_stream = Arc::new(yi_runtime::provider::FauxHold::default());
     let hold_child = Arc::clone(&hold_stream);
     let notices: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -229,6 +233,9 @@ fn family_build(
                     tokens: build.tokens,
                     read_timeout_secs: build.model.read_timeout_secs,
                 });
+            }
+            if let Some(rows) = rows.lock().ok().and_then(|mut rows| rows.take()) {
+                build.family.get_or_init(|| Arc::downgrade(&rows));
             }
             let mut provider = ProviderStream::new(None);
             provider.faux_hold = Arc::clone(&hold_child);
@@ -282,6 +289,7 @@ fn family_build(
         family_live: yi_runtime::fetch::KernelServiceMap::new(),
     }));
     Family {
+        nested,
         scripts,
         hold: hold_stream,
         billed,

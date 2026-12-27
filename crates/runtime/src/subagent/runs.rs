@@ -75,7 +75,7 @@ fn has_tool_blocks(messages: &[AgentMessage]) -> bool {
 }
 
 /// Invariant: a supervisor's rows wake it as they end, so its run is over only once its own
-/// family holds nothing and no such wake is still running. Ended any other way, it closes them.
+/// family holds nothing and no such wake is still running.
 async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
     let gone = || session.is_retired() || exit_of(session).0 != ChildExit::Completed;
     loop {
@@ -86,12 +86,7 @@ async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
         if !gone() {
             family.quiet(&|| session.is_retired()).await;
         }
-        if gone() {
-            // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
-            drop(family.close());
-            return;
-        }
-        if session.status() == crate::session::Status::Idle {
+        if gone() || session.status() == crate::session::Status::Idle {
             return;
         }
     }
@@ -132,8 +127,9 @@ async fn complete(
     if cold {
         session.seed_messages(Vec::new());
     }
-    session.set_turn_cap(1);
+    // Invariant: no cap on a full child, whose parent's next message may join this very run.
     if !full {
+        session.set_turn_cap(1);
         session.set_tools(Vec::new());
     }
     let mut repaired = session
@@ -146,8 +142,8 @@ async fn complete(
     }
     if !full {
         session.set_tools(tools);
+        session.restore_turn_cap(turn_cap);
     }
-    session.restore_turn_cap(turn_cap);
     if cold {
         let repair_messages = session.messages();
         session.seed_messages(messages.into_iter().chain(repair_messages).collect());
@@ -228,11 +224,12 @@ impl SubagentHost {
         mut ended: Option<(ChildExit, Option<String>)>,
         start: usize,
     ) -> (ChildExit, Option<String>) {
-        loop {
+        let family = self.family_of(key);
+        let ending = loop {
             let requested = session.abort_epoch();
-            let ending = complete(session, ended.take(), start, self.family_of(key)).await;
+            let ending = complete(session, ended.take(), start, family.clone()).await;
             let Some(notice) = self.carries_on(key, &ending) else {
-                return ending;
+                break ending;
             };
             let word = "[The connection to your model dropped and your last reply was lost. Carry on from where you were.]";
             // Invariant: a stop asked for since the run began holds, so the next run ends at once.
@@ -240,12 +237,19 @@ impl SubagentHost {
                 .prompt_requested(crate::session::task(word), Some(requested))
                 .is_err()
             {
-                return ending;
+                break ending;
             }
             // Queued, not woken: the parent has nothing to do, so the line is not worth a turn.
             let source = yi_types::message::HostSource::Lifecycle;
             (self.options.report)(crate::session::host_text(source, &notice), false);
+        };
+        // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
+        if let Some(family) = family
+            && (session.is_retired() || ending.0 != ChildExit::Completed)
+        {
+            drop(family.close());
         }
+        ending
     }
 
     /// The line the parent reads when a run goes on by itself: only a dropped or timed-out
@@ -266,7 +270,7 @@ impl SubagentHost {
         super::service::spend_restart(&mut record.carried_on, 1, now).ok()?;
         let (name, calls) = (&record.session_name, record.tool_use_count);
         Some(format!(
-            "[subagent {name} carried on by itself: its connection dropped after {calls} tool calls ({cause}). Nothing to do; a second drop within 10 minutes ends it.]"
+            "[subagent {name} carried on by itself: its connection dropped after it had worked ({cause}); tool calls made: {calls}. Nothing to do; a second drop within 10 minutes ends it.]"
         ))
     }
 
@@ -314,7 +318,7 @@ impl SubagentHost {
         let Some((replied, service, epoch, trail, last, ending, next)) = ended else {
             return;
         };
-        let said = ending.answer_preview.clone();
+        let (said, cause) = (ending.answer_preview.clone(), ending.error.clone());
         let briefed = ending.report.as_ref();
         let briefed = briefed.map(|report| super::report::render(report, session_name));
         let briefed = briefed.map_or_else(String::new, |lines| format!("{lines}\n"));
@@ -341,8 +345,9 @@ impl SubagentHost {
         if taken {
             return;
         }
-        let verb = crate::family::read_exit(Some(exit)).verb;
-        let notice = match exit {
+        // The record's ending, which holds a verdict the child sent before its run stopped.
+        let verb = crate::family::read_exit(Some(last)).verb;
+        let notice = match last {
             // An idle service has not ended: it waits on its inbox and there is nothing to reap.
             ChildExit::Completed if service => return,
             ChildExit::Completed => {
@@ -364,7 +369,7 @@ impl SubagentHost {
                 )
             }
             _ => {
-                let cause = error.filter(|_| matches!(exit, ChildExit::Failed { .. }));
+                let cause = cause.filter(|cause| cause != super::INTERRUPTED);
                 let said = said.map(|said| format!("Last text: {said}"));
                 let head = format!("[subagent {session_name} ({child_id}) {verb}]");
                 let rows = [Some(head), cause, said, Some(briefed), next];

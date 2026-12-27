@@ -134,25 +134,46 @@ async fn a_refused_request_is_not_told_to_carry_on() -> TestResult {
 }
 
 /// Dies with a stopped child that stays stopped: the follow-up its parent is told to send was
-/// taken, and the run it woke ended at once as cancelled again.
+/// taken, and the run it woke ended at once as cancelled again. A child that said it failed and
+/// then stopped cleanly was handed back as finished.
 #[tokio::test]
 async fn an_interrupted_child_runs_on_from_its_correction() -> TestResult {
-    for kind in ["interrupt", "cancel"] {
+    for kind in ["interrupt", "cancel", "failure"] {
         let (_root, family) = rig(&format!("yi-ending-{kind}"))?;
-        let script = vec![call("sleep 2"), support::priced_reply("corrected", 0.25)];
+        let mut script = vec![call("sleep 2"), support::priced_reply("corrected", 0.25)];
+        if kind == "failure" {
+            script.insert(1, support::priced_reply("I stopped", 0.25));
+        }
         spawn(&family, script, &[])?;
         let host = Arc::clone(&family.host);
         let busy = move || host.status()["members"][0]["tools"].as_u64() > Some(0);
         assert!(support::wait_until(12_000, busy).await, "{kind}");
-        if kind == "interrupt" {
-            family.host.interrupt("porter")?;
-        } else {
-            let payload = json!({"target": "porter", "message": "stop", "kind": "cancel"});
+        let mail = |from: &str, to: &str, words: &str, kind: &str| {
+            let payload = json!({"target": to, "message": words, "kind": kind});
             let payload = payload.as_object().cloned().unwrap_or_default();
-            family.host.send("parent", &payload)?;
+            family.host.send(from, &payload)
+        };
+        match kind {
+            "interrupt" => drop(family.host.interrupt("porter")?),
+            "cancel" => drop(mail("parent", "porter", "stop", kind)?),
+            _ => drop(mail("porter", "parent", "the fixture is missing", kind)?),
         }
         assert!(family.reaches("porter", "failed").await, "{kind}");
+        // A child that sends its failure reads failed before its run has stopped.
+        assert!(support::wait_until(12_000, || notice(&family).is_ok()).await);
         let told = notice(&family)?;
+        if kind == "cancel" {
+            let asked = mail("parent", "porter", "how far?", "request")?;
+            let when = asked["receipts"][0]["presented"].as_str();
+            assert!(
+                when.is_some_and(|when| when.contains("told to stop")),
+                "{asked:?}"
+            );
+        }
+        if kind == "failure" {
+            assert!(told.contains("the fixture is missing"), "{told}");
+            assert!(!told.contains("finished"), "{told}");
+        }
         let line = next_line(&told)?;
         assert!(line.contains("<your correction>"), "{kind}: {told}");
         assert_eq!(make(&family, line)?["state"], "woken", "{kind}");
