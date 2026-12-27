@@ -106,6 +106,8 @@ pub(crate) fn context_block(kwargs: &Map<String, Value>) -> Result<Option<String
 
 const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message";
 
+const STOPPED: &str = "not now: it was told to stop, and only its parent's followup=True starts it again; its inbox keeps the message";
+
 fn presented_when(state: Delivery) -> &'static str {
     match state {
         Delivery::Queued => {
@@ -465,15 +467,12 @@ impl SubagentHost {
                     _ => {}
                 }
                 let state = record.session.deliver(message, wakes);
-                let unwoken = wakes && state == Delivery::Inboxed;
-                (
-                    state,
-                    if unwoken {
-                        UNWOKEN
-                    } else {
-                        presented_when(state)
-                    },
-                )
+                let when = match state {
+                    Delivery::Inboxed if wakes && record.session.cancelled() => STOPPED,
+                    Delivery::Inboxed if wakes => UNWOKEN,
+                    _ => presented_when(state),
+                };
+                (state, when)
             }
             None => (
                 Delivery::Inboxed,
