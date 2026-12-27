@@ -593,6 +593,9 @@ pub fn words_in_new_chat_outlast_the_host(app: &App) -> Check {
             "danach\nfrag zuerst, größer!?",
             "no session was made of them"
         );
+        write(&mut runtime, "!");
+        let typed = reads(&runtime, NEW)?;
+        assert_eq!(typed, "danach\nfrag zuerst, größer!?!", "typed on");
     }
     Ok(())
 }
@@ -636,5 +639,63 @@ pub fn words_in_a_chat_outlast_the_link(app: &App) -> Check {
         };
         assert_eq!(reads(&runtime, ".composer.input")?, words, "{away}");
     }
+    Ok(())
+}
+
+/// Dies with New chat's first words gone when the host refuses them, or the link drops, once
+/// another session is open, or with why unsaid; or with another session put in front by them.
+pub fn words_sent_come_back_behind_another_session(app: &App) -> Check {
+    for how in ["refused", "dropped", "made"] {
+        let (mut runtime, sent) = waiting(app, false)?;
+        answers(&mut runtime, 1)?;
+        tap(&mut runtime, NEW)?;
+        write(&mut runtime, "Maß nehmen");
+        press(&mut runtime, Key::Enter);
+        let new = asked(&sent, "session/new")?;
+        assert_eq!(reads(&runtime, NEW).unwrap_or_default(), "", "sent");
+        let other = {
+            let hub = runtime.state.hub.try_borrow()?;
+            let listed = hub.model.wire.listed();
+            listed.last().ok_or("no session")?.id.clone()
+        };
+        let open = other.clone();
+        runtime.update(move |win, _| yd_ui::shown::show(win, open));
+        settle(&mut runtime);
+        match how {
+            "refused" => {
+                let why = json!({"code": -32000, "message": "no model for größe"});
+                answer(&mut runtime, &new, "error", &why)?;
+            }
+            "dropped" => drops(&mut runtime)?,
+            _ => answer(&mut runtime, &new, "result", &json!({"sessionId": "neu"}))?,
+        }
+        let front = {
+            let hub = runtime.state.hub.try_borrow()?;
+            yd_ui::shown::thread(&hub, runtime.state.window).map(|thread| thread.id.clone())
+        };
+        assert_eq!(front.as_ref(), Some(&other), "{how}: what was open stays");
+        runtime.update(|win, _| yd_ui::shown::start(win));
+        settle(&mut runtime);
+        let words = if how == "made" { "" } else { "Maß nehmen" };
+        assert_eq!(reads(&runtime, NEW)?, words, "{how}");
+        let said = says(&runtime, "no model for größe");
+        assert_eq!(said, how == "refused", "{how}");
+    }
+    Ok(())
+}
+
+/// Dies with words sent by the button not drawn once refused, the box without the keyboard.
+pub fn words_sent_by_the_button_come_back(app: &App) -> Check {
+    let (mut runtime, sent) = waiting(app, false)?;
+    answers(&mut runtime, 1)?;
+    tap(&mut runtime, NEW)?;
+    write(&mut runtime, "Maß nehmen");
+    tap(&mut runtime, "new-chat.composer.send")?;
+    runtime.update(|_, tx| tx.blur());
+    settle(&mut runtime);
+    let new = asked(&sent, "session/new")?;
+    let why = json!({"code": -32000, "message": "no model"});
+    answer(&mut runtime, &new, "error", &why)?;
+    assert_eq!(reads(&runtime, NEW)?, "Maß nehmen");
     Ok(())
 }

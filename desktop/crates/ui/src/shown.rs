@@ -42,18 +42,14 @@ struct Open {
     folder: String,
 }
 
-/// A window showing New chat in place of a thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Fresh {
-    /// Nothing is sent yet.
-    Open,
-    /// Its first words went to the server as the request `ticket`; the thread born of that
-    /// request shows, and a refusal puts `words` back in `pane`'s field.
-    Sent {
-        ticket: RequestId,
-        pane: PaneId,
-        words: String,
-    },
+/// The first words of a New chat on their way to the server as the request `ticket`: a refusal
+/// puts them back in `pane`'s field, also once the window shows something else.
+#[derive(Debug)]
+struct Sent {
+    window: WindowId,
+    ticket: RequestId,
+    pane: PaneId,
+    words: String,
 }
 
 /// Why New chat did not start a thread.
@@ -73,7 +69,10 @@ pub enum Refused {
 pub struct Shown {
     picked: BTreeMap<WindowId, ThreadId>,
     open: BTreeMap<WindowId, Open>,
-    fresh: BTreeMap<WindowId, Fresh>,
+    /// The windows that show New chat in place of a thread, each with the request that carries
+    /// its first words once they are sent: the thread born of that one shows.
+    fresh: BTreeMap<WindowId, Option<RequestId>>,
+    sent: Vec<Sent>,
     /// The folder each window's New chat was pointed at, while it shows.
     chosen: BTreeMap<WindowId, String>,
     /// Why New chat did not start a thread, until New chat changes.
@@ -104,34 +103,39 @@ pub fn asked(hub: &Hub, window: WindowId) -> bool {
     shown.is_some_and(|shown| shown.fresh.contains_key(&window))
 }
 
-fn set_fresh(win: &mut Win, to: impl FnOnce(&Wire) -> Option<Fresh>) -> bool {
+/// Shows New chat in this window, waiting for `to` if that is given, or leaves it; whether it
+/// showed before.
+fn set_fresh(win: &mut Win, to: Option<Option<RequestId>>) -> bool {
     let window = win.window;
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
         return false;
     };
-    let to = to(&hub.model.wire);
     let Some(shown) = hub.panes.get_mut::<Shown>(None) else {
         return false;
     };
-    shown.refused.remove(&window);
-    match to {
+    let was = match to {
         Some(fresh) => shown.fresh.insert(window, fresh).is_some(),
         None => {
             shown.chosen.remove(&window);
             shown.fresh.remove(&window).is_some()
         }
+    };
+    // Words refused while something else showed are told of once New chat shows again.
+    if was {
+        shown.refused.remove(&window);
     }
+    was
 }
 
 /// Shows New chat in this window: what `thread.new` with no words does.
 pub fn start(win: &mut Win) {
-    set_fresh(win, |_| Some(Fresh::Open));
+    set_fresh(win, Some(None));
 }
 
 /// Shows New chat in `window` before any window runs, as a scene sets it.
 pub fn start_in(hub: &mut Hub, window: WindowId) {
     if let Some(shown) = hub.panes.get_mut::<Shown>(None) {
-        shown.fresh.insert(window, Fresh::Open);
+        shown.fresh.insert(window, None);
     }
 }
 
@@ -182,23 +186,28 @@ pub fn chosen(hub: &Hub, window: WindowId) -> Option<&str> {
 /// New chat's first words are on their way: the thread they make shows once it exists.
 /// Call it just before the run that sends `session/new`, so the ticket is that request's.
 pub fn sent(win: &mut Win, pane: PaneId, words: String) {
-    set_fresh(win, |wire| {
-        let ticket = wire.ticket();
-        Some(Fresh::Sent {
+    let ticket = win.hub.try_borrow().map(|hub| hub.model.wire.ticket());
+    let Ok(ticket) = ticket else { return };
+    set_fresh(win, Some(Some(ticket.clone())));
+    if let Ok(mut hub) = win.hub.try_borrow_mut()
+        && let Some(shown) = hub.panes.get_mut::<Shown>(None)
+    {
+        shown.sent.push(Sent {
+            window: win.window,
             ticket,
             pane,
             words,
-        })
-    });
+        });
+    }
 }
 
 /// Leaves New chat with nothing sent; false when it was not showing.
 pub fn leave(win: &mut Win) -> bool {
-    set_fresh(win, |_| None)
+    set_fresh(win, None)
 }
 
-/// The thread New chat's words made, once the server has: it is picked, New chat goes and the
-/// window keeps its layout. Refused, New chat stays with the words back in its field.
+/// The thread New chat's words made is picked once the server has it, unless the window shows
+/// something else by now. Refused, the words are back in New chat's field, with why.
 fn made(win: &mut Win) {
     let window = win.window;
     let Ok(mut hub) = win.hub.try_borrow_mut() else {
@@ -208,19 +217,36 @@ fn made(win: &mut Win) {
     let Some(shown) = panes.get_mut::<Shown>(None) else {
         return;
     };
-    let Some(Fresh::Sent { ticket, .. }) = shown.fresh.get(&window) else {
+    let wire = &model.wire;
+    let came = |sent: &Sent| {
+        let ticket = &sent.ticket;
+        sent.window == window && (wire.born(ticket).is_some() || wire.failed(ticket).is_some())
+    };
+    let Some(at) = shown.sent.iter().position(came) else {
         return;
     };
-    if let Some(born) = model.wire.born(ticket) {
+    let Sent {
+        ticket,
+        pane,
+        words,
+        ..
+    } = shown.sent.remove(at);
+    let waits = shown.fresh.get_mut(&window);
+    let waits = waits.filter(|fresh| fresh.as_ref() == Some(&ticket));
+    if let Some(born) = model.wire.born(&ticket) {
+        if waits.is_none() {
+            return;
+        }
         let thread = born.id.clone();
         shown.picked.insert(window, thread.clone());
         shown.fresh.remove(&window);
         shown.chosen.remove(&window);
         // The panes opened beside New chat are this session's; the next New chat has none.
         step(&mut model.grid, GridMsg::Born { window, thread });
-    } else if let Some(failure) = model.wire.failed(ticket)
-        && let Some(Fresh::Sent { pane, words, .. }) = shown.fresh.insert(window, Fresh::Open)
-    {
+    } else if let Some(failure) = model.wire.failed(&ticket) {
+        if let Some(fresh) = waits {
+            *fresh = None;
+        }
         let said = match &failure.why {
             Refusal::Server { message, .. } => message.clone(),
             other => other.to_string(),
@@ -970,7 +996,7 @@ mod tests {
             .map(|s| s.fresh.get(&WINDOW).cloned());
         assert_eq!(
             shown,
-            Some(Some(Fresh::Open)),
+            Some(Some(None)),
             "a second send is not waited on as the first"
         );
         let hub = win.hub.try_borrow()?;

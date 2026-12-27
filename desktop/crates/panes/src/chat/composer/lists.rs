@@ -418,7 +418,12 @@ const EMOJI: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{AcpSkill, rows, shortcode};
+    use std::error::Error;
+
+    use rune::{Env, Runtime, col, el};
+    use yd_core::tokens::Tokens;
+
+    use super::{ABOVE, AcpSkill, above, rows, shortcode};
 
     fn labels(draft: &str) -> Vec<String> {
         rows(draft, &[]).map_or_else(Vec::new, |(_, rows)| {
@@ -501,5 +506,41 @@ mod tests {
         assert_eq!(at("```\n:tada:"), None, "inside a fence");
         assert_eq!(at(":nosuch:"), None);
         assert_eq!(shortcode(":tada:x", 6), None, "half a word");
+    }
+
+    /// Dies with what stands over the box not open on its end once a card or an ask waits
+    /// there, or pulled to it with nothing open, or from under a list being read.
+    #[test]
+    fn only_a_card_or_an_ask_is_opened_at_its_end() -> Result<(), Box<dyn Error>> {
+        for (open, ends) in ["none", "card", "ask", "list, ask"].into_iter().zip([
+            [true, false],
+            [false, true],
+            [false, true],
+            [true, false],
+        ]) {
+            let view = |open: &&str, _: &mut rune::Cx<&str>| {
+                let part = |key: &str| el().key(key).w_full().h(300.0);
+                let only = |key: &str| open.contains(key).then(|| part(key));
+                let cards = only("card").into_iter().collect();
+                let asks = only("ask").into_iter().collect();
+                let tokens = &Tokens::default();
+                let over = above(tokens, vec![part("rest")], (cards, only("list")), asks);
+                col().w(200.0).h(100.0).children(over)
+            };
+            let mut runtime = Runtime::new(open, view, (200.0, 100.0), Env::new(true, 1.0));
+            runtime.frame(0.0);
+            runtime.frame(1.0 / 60.0);
+            let all = runtime.elements();
+            let find = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+            let over = find(ABOVE).ok_or("no scroller")?;
+            let parts = all.iter().filter(|e| e.rect[3] == 300.0);
+            let parts: Vec<_> = parts.collect();
+            let (first, last) = (parts.first(), parts.last());
+            let (first, last) = (first.ok_or("none")?, last.ok_or("none")?);
+            let end = over.rect[1] + over.rect[3];
+            let at = [first.rect[1] >= over.rect[1], last.rect[1] + 300.0 <= end];
+            assert_eq!(at, ends, "{open}");
+        }
+        Ok(())
     }
 }

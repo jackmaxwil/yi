@@ -34,7 +34,7 @@ const MAX_LINE: usize = 300;
 const MAX_COMMAND: usize = 2_000;
 /// Lines of a call the card's well stands, as an open step's do; past them it scrolls.
 const COMMAND_LINES: usize = 12;
-/// The command's well never squeezes below this: buttons that leave it less wrap under it.
+/// Buttons that leave the command's well less than this wrap under it.
 const COMMAND_MIN: f32 = 150.0;
 
 /// The card's sizes, which the record measures twice (3.5.3).
@@ -171,6 +171,25 @@ pub(crate) fn showing(win: &Win, pane: PaneId) -> Option<ApprovalId> {
     waiting.get(pick).map(|ask| ask.id.clone())
 }
 
+/// [`read::may_answer`] by the button `command` presses, or by the first where none does: an ask
+/// that offers no rule or no refusal is still answered by those keys.
+fn may(
+    win: &mut Win,
+    tx: &mut Tx,
+    pane: PaneId,
+    id: &ApprovalId,
+    command: CommandId,
+) -> Option<bool> {
+    let button = win.hub.try_borrow().ok().and_then(|hub| {
+        let ask = hub.model.wire.asks.iter().find(|ask| ask.id == *id)?;
+        let parts: Vec<String> = ask.offers().map(|offer| drawn(&offer).3).collect();
+        let own = parts.iter().any(|part| part == command.0);
+        parts.into_iter().next().filter(|_| !own)
+    });
+    let button = button.as_deref().unwrap_or(command.0);
+    read::may_answer(win, tx, pane, id.as_str(), button)
+}
+
 /// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10). One
 /// that was not read yet is brought into view instead: [`read::may_answer`].
 pub fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, event: &KeyEvent) -> bool {
@@ -183,7 +202,7 @@ pub fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, event: &KeyEvent) -> bool {
     let Some(ask) = showing(win, pane) else {
         return false;
     };
-    if read::may_answer(win, tx, pane, ask.as_str()) == Some(true) {
+    if may(win, tx, pane, &ask, command) == Some(true) {
         answer(win, &ask, command);
     }
     true
@@ -212,7 +231,7 @@ pub(crate) fn carry(
     let Some(ask) = showing(win, pane) else {
         return true;
     };
-    match read::may_answer(win, tx, pane, ask.as_str()) {
+    match may(win, tx, pane, &ask, command) {
         Some(true) => answer(win, &ask, command),
         Some(false) => {}
         None => show(win, tx, PaneKind::Chat),
@@ -411,36 +430,43 @@ impl Card<'_> {
                 _ => line(offer.name, 40),
             };
             let (id, option) = (ask.id.clone(), offer.id.0.to_owned());
-            wrapping(tokens, look, &word, hint)
+            let button = wrapping(tokens, look, &word, hint)
                 .key(format!("{card}.{part}"))
-                .on_press(move |win: &mut Win| answer_with(win, &id, &option))
+                .on_press(move |win: &mut Win| answer_with(win, &id, &option));
+            read::button(button, self.pane, ask.id.as_str(), &part)
         });
         let sizes = self.sizes();
+        let most = sizes.command.line_height * COMMAND_LINES as f32;
+        let (id, high) = (ask.id.as_str(), (sizes.command.line_height, most));
         let well = row()
             .key(format!("{card}.command"))
             .grow(1.0)
-            .min_w(COMMAND_MIN)
+            .flex_basis(COMMAND_MIN)
+            .min_w(0.0)
             .min_h(sizes.well.0)
             .px(sizes.well.1)
             .py((sizes.well.0 - sizes.command.line_height) / 2.0)
             .center_y()
             .radius(RADIUS_CHIP.of(tokens))
             .fill(colour(WELL.of(tokens)))
-            .child(read::first(self.pane, card, sizes.well.0))
+            .child(read::first(self.pane, card, id, high))
             .child(
                 col()
                     .grow(1.0)
                     .min_w(0.0)
-                    .max_h(sizes.command.line_height * COMMAND_LINES as f32)
+                    .max_h(most)
                     .scroll(ScrollSpec {
                         stick_bottom: false,
                     })
-                    .child(
+                    .child(read::words(
                         rich(words, spans)
                             .font(sizes.command)
                             .color(colour(tokens.fg))
                             .wrap_anywhere(),
-                    ),
+                        self.pane,
+                        card,
+                        id,
+                    )),
             );
         // The mockup's rule: the buttons sit beside the command while both fit, else under it.
         let answer = row()
@@ -450,7 +476,7 @@ impl Card<'_> {
             .gaps(4.0, 6.0)
             .center_y()
             .child(well)
-            .child(read::answers(
+            .child(
                 row()
                     .shrink()
                     .min_w(0.0)
@@ -458,9 +484,7 @@ impl Card<'_> {
                     .gaps(4.0, 4.0)
                     .center_y()
                     .children(buttons),
-                self.pane,
-                card,
-            ));
+            );
         col().w_full().gap(2.0).child(answer).children(below)
     }
 

@@ -553,3 +553,51 @@ fn words_in_a_chat_outlast_the_link_on_a_phone() -> Check {
 fn words_sent_with_the_host_away_stay_on_a_phone() -> Check {
     kept::words_sent_with_the_host_away_stay(&APP)
 }
+
+#[test]
+fn a_long_ask_is_read_to_its_end_on_a_phone() -> Check {
+    arrive::a_long_ask_is_read_to_its_end(&APP, &[phones(1.0), phones(1.6)].concat())
+}
+
+#[test]
+fn a_held_key_answers_one_ask_on_a_phone() -> Check {
+    arrive::a_held_key_answers_one_ask(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn an_ask_not_drawn_is_shown_first_on_a_phone() -> Check {
+    arrive::an_ask_not_drawn_is_shown_first(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn a_suggested_prompt_answers_nothing_unseen_on_a_phone() -> Check {
+    arrive::a_suggested_prompt_answers_nothing_unseen(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn words_sent_come_back_behind_another_session_on_a_phone() -> Check {
+    kept::words_sent_come_back_behind_another_session(&APP)
+}
+
+#[test]
+fn words_sent_by_the_button_come_back_on_a_phone() -> Check {
+    kept::words_sent_by_the_button_come_back(&APP)
+}
+
+#[test]
+fn an_ask_that_wraps_anew_is_read_anew_on_a_phone() -> Check {
+    // With no keyboard up, then with one and the largest text.
+    let narrow = phones(1.6)[1];
+    let wide = gaps::Room {
+        bars: (59.0, 34.0),
+        text: 1.0,
+        ..narrow
+    };
+    let more = " und noch viel mehr dazu";
+    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, [wide, narrow], more)
+}
+
+#[test]
+fn a_key_with_no_button_still_answers_on_a_phone() -> Check {
+    arrive::a_key_with_no_button_still_answers(&APP, phones(1.0)[0])
+}
