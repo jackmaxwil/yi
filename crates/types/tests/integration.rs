@@ -32,6 +32,7 @@ mod session_output;
 mod settings;
 mod settle;
 mod settle_screen;
+mod spec_row;
 mod steps;
 mod stream_apply;
 mod task;

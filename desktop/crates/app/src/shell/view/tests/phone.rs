@@ -436,13 +436,15 @@ fn a_phones_tool_row_starts_at_its_icon_and_says_the_verb_only_in_its_label() ->
         let verb = ending(&shown, &format!(".step.{step}.verb"));
         assert!(verb.is_none(), "{step} draws {:?}", verb.map(|v| &v.text));
     }
-    let runtime = phone_in(recording("child-turn")?, usize::MAX, PRO)?;
+    // A `todo` call is drawn as the TODO table, so the tool with no icon is a made-up one.
+    let unknown = recording("child-turn")?.replace(r#""todo""#, r#""lookup""#);
+    let runtime = phone_in(&unknown, usize::MAX, PRO)?;
     let shown = runtime.elements();
     let mut verbs = shown.iter().filter(|e| {
         let key = e.key.as_deref().unwrap_or_default();
         key.contains(".step.") && key.ends_with(".verb")
     });
-    assert!(verbs.any(|e| e.text.as_deref() == Some("todo")));
+    assert!(verbs.any(|e| e.text.as_deref() == Some("lookup")));
     Ok(())
 }
 

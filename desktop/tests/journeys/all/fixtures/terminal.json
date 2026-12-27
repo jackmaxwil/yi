@@ -9,12 +9,21 @@
     {
      "t": 4,
      "type": "key",
-     "name": "4",
-     "cmd": true,
-     "alt": true
+     "name": "k",
+     "cmd": true
     },
     {
-     "t": 5,
+     "t": 4.3,
+     "type": "type",
+     "text": "Show Terminal"
+    },
+    {
+     "t": 4.8,
+     "type": "key",
+     "name": "Enter"
+    },
+    {
+     "t": 5.5,
      "type": "tap",
      "key": "terminal-3.pane-tab-new"
     },
