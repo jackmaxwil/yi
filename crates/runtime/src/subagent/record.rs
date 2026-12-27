@@ -255,6 +255,10 @@ impl ChildRecord {
         }
     }
 
+    pub(super) fn runs(&self, session: *const AgentSession) -> bool {
+        std::ptr::eq(std::sync::Arc::as_ptr(&self.session), session)
+    }
+
     /// Invariant: the one writer of a record's lifecycle fields. `false` means nothing a
     /// client can see moved; an exit is refused while a repossession owns the ending.
     pub(crate) fn step(&mut self, step: Step<'_>) -> bool {

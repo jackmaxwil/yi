@@ -249,7 +249,7 @@ impl SubagentHost {
         let mut ended = None;
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(child_id)
-            && std::ptr::eq(Arc::as_ptr(&record.session), session)
+            && record.runs(session)
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;

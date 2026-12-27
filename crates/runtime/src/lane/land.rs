@@ -510,8 +510,7 @@ impl LaneHandle {
                         lane.path().display()
                     )));
                 }
-                let listed =
-                    git(lane.path(), &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+                let listed = super::settle::unmerged(lane.path(), None).unwrap_or_default();
                 let total = listed.lines().filter(|line| !line.trim().is_empty()).count();
                 let mut files: Vec<String> = listed
                     .lines()
