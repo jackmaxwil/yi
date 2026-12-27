@@ -78,7 +78,8 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
             FailClass::Provider => provider(error),
             FailClass::KernelDeath => graph::CHILD_KERNEL,
             FailClass::OutputLimit => graph::CHILD_CUT,
-            FailClass::Unsaved | FailClass::RefusedSpawn => graph::CHILD_CLOSED,
+            FailClass::Unsaved => graph::CHILD_OPEN,
+            FailClass::RefusedSpawn => graph::CHILD_CLOSED,
             FailClass::Deadline | FailClass::LeaseSpent => graph::CHILD_SPENT,
             // A child's own verdict on its work, or its check's: it needs an answer, not a nudge.
             FailClass::RedCheck | FailClass::Other => graph::CHILD_STEER,
@@ -87,6 +88,19 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
             return None;
         }
     })
+}
+
+/// Whether the wire or the provider's server failed, rather than the request, its route or a
+/// limit on it: asking again is then the whole remedy.
+pub(super) fn dropped(error: &str) -> bool {
+    let class = ErrorClass::from_provider_text(error);
+    class.is_transport() && !matches!(class, ErrorClass::TransportHttp(409 | 429))
+}
+
+/// Whether the same transcript would only be refused again.
+pub(super) fn refuses(exit: ChildExit, error: Option<&str>) -> bool {
+    let fact = fact(exit, error.unwrap_or_default());
+    matches!(fact, Some(graph::CHILD_REFUSED | graph::CHILD_CLOSED))
 }
 
 impl ChildRecord {

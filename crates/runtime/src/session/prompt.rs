@@ -8,7 +8,14 @@ use crate::ext::Host;
 impl AgentSession {
     /// Starts a turn whose visible prompt is the slash line; the fetched MCP
     /// prompt rides only the request tail and is never persisted as user text.
-    pub fn prompt_mcp(&self, slash: &str, source: &str, body: &str) -> Result<(), SessionError> {
+    /// `asked` is [`Self::abort_epoch`] as the prompt was asked for: a stop since ends its turn.
+    pub fn prompt_mcp(
+        &self,
+        slash: &str,
+        source: &str,
+        body: &str,
+        asked: u64,
+    ) -> Result<(), SessionError> {
         let Ok(mut tail) = self.shared.mcp_tail.lock() else {
             return Err(SessionError::Busy);
         };
@@ -16,7 +23,7 @@ impl AgentSession {
             return Err(SessionError::Busy);
         }
         *tail = Some(fenced_prompt(source, body));
-        match self.prompt_message(task(slash)) {
+        match self.prompt_requested(task(slash), Some(asked)) {
             Ok(()) => Ok(()),
             Err(error) => {
                 *tail = None;

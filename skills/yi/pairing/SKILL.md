@@ -4,7 +4,32 @@ description: >
   Pair a phone or laptop with a host by a square code or a typed code, then reach its daemon
   through the relay: `yi daemon pair` on the host, the phone's Camera or `yi host pair` on the
   laptop. No SSH and no Tailscale needed.
+match_phrases: |
+  ask: pair my phone | pair iphone | pair laptop | pair device | pairing code
+  ask: scan qr code | qr code to connect | connect my phone
+  ask: connect iphone to yi | daemon pair | host pair
+  ask: reach daemon through relay | use yi from phone | phone not connecting
+  ask: add my phone | relay not reachable | unpair phone
+near_miss: |
+  Pair program with me on this parser.
+  Test this function on a pair of inputs.
+  My phone number changed, update the profile.
+  Write code that generates a square image.
 ---
+
+A new host with no SSH: `yi host file --for <target>` on the laptop writes `./yi-host` (the
+release executable for that target triple, e.g. `x86_64-unknown-linux-musl`, checked against its
+digest and the release key; an unknown target lists the ones the release has). Run `./yi-host` on
+the new machine: it installs to `~/.local/bin/yi` (keeping a newer yi already there), stops a
+daemon already running there (while a turn runs it changes nothing and names the session), starts
+`yi serve --relay` as the user service `yi daemon send` writes (detached, with a notice, when that
+does not work), and prints the relay row and a pairing code. For another code later run
+`yi daemon pair code`: running yi-host again restarts the daemon. It needs a relay both machines
+reach, and the built-in one answers only on the home network: elsewhere set `relay.url` in its
+`~/.yi/config.json` before running it. The public release carries no yi-host. Getting the
+file there: email services often refuse executables (zip it, or use AirDrop, USB or a download); a
+copy that lost its executable bit needs `chmod +x yi-host`; macOS checks a downloaded or
+AirDropped copy with Apple on its first run, so that run needs the internet.
 
 Usage on the host: `yi serve --relay` (yi-host starts it so; once a device is paired, a plain start
 waits at the relay too); `yi daemon pair` prints the link

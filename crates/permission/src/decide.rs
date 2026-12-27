@@ -5,8 +5,9 @@ use yi_types::permission::{RuleDecision, RuleKind};
 
 use crate::catastrophic::{
     CatastrophicContext, PROTECTED_CREDENTIAL_SUBPATHS, absolute, command_destroys_home,
-    command_reads_alias, command_reads_credentials, command_targets_catastrophic, folded,
-    lexical_normalize, read_is_catastrophic, resolve, stores, write_is_catastrophic,
+    command_reads_alias, command_reads_credentials, command_reads_kept,
+    command_targets_catastrophic, folded, lexical_normalize, read_is_catastrophic, resolve, stores,
+    write_is_catastrophic,
 };
 use crate::rules::{ConfigRule, ConfigRuleAction, SessionRules};
 
@@ -202,6 +203,16 @@ pub fn home_denial(hit: &str) -> Decision {
     )
 }
 
+/// The refusal of a call that would read a value Yi keeps, whichever tool carries it.
+#[must_use]
+pub fn keychain_denial() -> Decision {
+    denial(
+        "it would have macOS's keychain tool give up a value Yi keeps",
+        RecoverableBy::Agent,
+        "Name the secret instead: write {{secret:NAME}} in the command, or call the host it is for, and Yi puts the value in.",
+    )
+}
+
 pub fn decide(
     call: &ToolCall<'_>,
     mode: PermissionMode,
@@ -251,6 +262,9 @@ pub fn decide(
                 RecoverableBy::Agent,
                 "Use an unprotected path inside the working tree.",
             );
+        }
+        if call.command.is_some_and(command_reads_kept) {
+            return keychain_denial();
         }
         if let Some(command) = call.command
             && let Some(hit) = command_reads_credentials(command, catastrophic_context)

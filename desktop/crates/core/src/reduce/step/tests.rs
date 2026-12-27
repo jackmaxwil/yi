@@ -144,7 +144,9 @@ pub(crate) fn sent(effects: &[Effect]) -> Result<Vec<Value>, Box<dyn Error>> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::Wire(request) => Some(serde_json::from_str(&request.line)),
-            Effect::Source(..) | Effect::Window(_) | Effect::Notify(_) => None,
+            Effect::Source(..) | Effect::Window(_) | Effect::Notify(_) | Effect::Finished(_) => {
+                None
+            }
         })
         .map(|frame| frame.map_err(Into::into))
         .collect()

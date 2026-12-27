@@ -92,6 +92,7 @@ pub struct UserConfig {
     pub providers: Option<Providers>,
     pub rewrite: Option<RewriteConfig>,
     pub recap: Option<RecapConfig>,
+    pub health: Option<HealthConfig>,
     /// `local`: the inference engines `yi local` serves, each its own plugin and provider.
     pub local: Option<LocalConfig>,
     /// `yi`: where Yi's own code is on this machine.
@@ -170,6 +171,14 @@ pub struct RewriteConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecapConfig {
     pub auto: Option<bool>,
+}
+
+/// `health.notice`: one line at the start of a session when an earlier one hit the same Yi failure
+/// over and over; unset is on, and `yi stats --by failures` works either way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HealthConfig {
+    pub notice: Option<bool>,
 }
 
 /// How much a rewrite may add to the draft and how long it may run.

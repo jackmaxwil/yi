@@ -498,6 +498,42 @@ fn every_address_in_a_capped_reminder_counts_and_can_be_followed() -> TestResult
     Ok(())
 }
 
+/// Dies when a phrase nobody acted on looks as good as one that was: `weird error` is ignored
+/// twice, `cold review` read, and a pointer past the cap, whose phrase no one saw, has no row.
+#[test]
+fn a_phrase_reports_how_often_its_pointer_was_followed() -> TestResult {
+    let pointed = |text: &str| {
+        message(json!({
+            "role": "custom", "customType": "reminder", "display": true, "timestamp": 0,
+            "content": format!("Relevant: {text}"),
+        }))
+    };
+    let mut uptake = SkillUptake::default();
+    uptake.observe(&pointed("yi://skills/debug (matched \"weird error\")")?);
+    uptake.observe(&pointed(
+        "yi://skills/review (matched \"cold review\") [+1 past the cap of 2: yi://skills/gate]",
+    )?);
+    uptake.observe(&fetched("yi://skills/review")?);
+    for _ in 0..4 {
+        uptake.observe(&turn(&[])?);
+    }
+    uptake.observe(&message(json!({
+        "role": "custom", "customType": "reminder", "display": true, "timestamp": 1,
+        "content": "Relevant: yi://skills/debug (matched \"weird error\")",
+    }))?);
+    let rows: Vec<_> = (uptake.phrases().iter())
+        .map(|row| (row.skill, row.phrase, row.pointers, row.followed))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("debug", "weird error", 2, 0),
+            ("review", "cold review", 1, 1),
+        ]
+    );
+    Ok(())
+}
+
 /// Dies when an attempted filesystem read counts before its local fetch record proves it served.
 #[test]
 fn a_filesystem_skill_read_counts_only_when_its_local_fetch_arrives() -> TestResult {

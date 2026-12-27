@@ -741,7 +741,7 @@ pub fn attach_runtime(session: &mut AgentSession, mut wiring: RuntimeWiring) -> 
     tools.push(ipython);
     let annotate = crate::annotate::AnnotateTool::new(session.store_handle(), session.reclaimed());
     tools.push(Arc::new(annotate));
-    tools.push(crate::answer::tool(session.answer_handle(), &tools));
+    tools.push(crate::answer::tool(session.answer_handle()));
     tools.extend(session.shower().map(crate::show::tool));
     crate::reload::wire(&wiring, &mut tools);
     crate::ask_user::wire(&wiring, &mut tools);

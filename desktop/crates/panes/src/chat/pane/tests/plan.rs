@@ -6,7 +6,7 @@ use std::error::Error;
 use std::rc::Rc;
 
 use rune::{ElementInfo, Runtime};
-use yd_core::wire::replay::play;
+use yd_core::wire::replay::{play, play_line};
 use yd_ui::win::{Hub, Win};
 
 use super::super::View;
@@ -120,6 +120,64 @@ fn a_fold_keeps_both_tables_and_a_step_its_place_in_the_whole_list() -> Check {
         said.contains("7 of 10 · Hand back the four items"),
         "{said}"
     );
+    Ok(())
+}
+
+/// The recorded turn with its `todo set` sent again after the second step's first call.
+fn relisted(hub: &mut Hub) {
+    const PLAN: &str = include_str!("../../../../../../fixtures/wire/plan-steps.jsonl");
+    let ended = r#""type":"tool_execution_end","toolCallId":"p3""#;
+    let again = PLAN.lines().filter(|line| {
+        line.contains(r#""toolCallId":"p1""#) && line.contains(r#""type":"tool_execution_"#)
+    });
+    let again: Vec<String> = again
+        .map(|line| {
+            line.replace(r#""toolCallId":"p1""#, r#""toolCallId":"p9""#)
+                .replace(
+                    r"- [>] t1 Write the note\n- [ ] t2",
+                    r"- [x] t1 Write the note\n- [>] t2",
+                )
+        })
+        .collect();
+    // The stream refuses a gap, so the sent-again events take the next numbers.
+    let (mut shift, mut last) = (0_u64, 0_u64);
+    for line in PLAN.lines() {
+        let held = line.contains(ended).then_some(&again);
+        let sent = std::iter::once(line).chain(held.into_iter().flatten().map(String::as_str));
+        for (nth, line) in sent.enumerate() {
+            // The turn draws the calls its messages name.
+            let line = match line.contains(r#""type":"message_end""#) {
+                true if line.contains(r#""toolCall","id":"p3""#) => line.replacen(
+                    r#"}}],"api""#,
+                    r#"}},{"type":"toolCall","id":"p9","name":"todo","arguments":{}}],"api""#,
+                    1,
+                ),
+                _ => line.to_owned(),
+            };
+            let event = line.rsplit_once(r#""seq":"#);
+            let line = match event.filter(|_| line.contains(r#""_yi/event""#)) {
+                Some((head, tail)) => {
+                    let rest = tail.trim_start_matches(|c: char| c.is_ascii_digit());
+                    let number: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                    let number: u64 = number.parse().unwrap_or(0);
+                    if nth > 0 {
+                        (shift, last) = (shift + 1, last + 1);
+                    } else {
+                        last = number + shift;
+                    }
+                    format!(r#"{head}"seq":{last}{rest}"#)
+                }
+                None => line,
+            };
+            let _ = play_line(&mut hub.model, &line);
+        }
+    }
+}
+
+#[test]
+fn a_list_set_during_a_step_stays_when_the_step_folds() -> Check {
+    let tree = draw(relisted, READING)?.elements();
+    assert!(shows(&tree, "chat-0.todo"), "{}", texts(&tree));
     Ok(())
 }
 

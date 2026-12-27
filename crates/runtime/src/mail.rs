@@ -35,6 +35,8 @@ pub(crate) struct Draft {
     /// Minted by [`SubagentHost::request`] so its waiter stands before the envelope exists.
     id: Option<MailId>,
     pub(crate) answered_by: Option<&'static str>,
+    /// A follow-up's `tokens` and `deadline_s`: the lease its child is given to run on.
+    pub(crate) limits: Map<String, Value>,
 }
 
 impl Draft {
@@ -77,6 +79,18 @@ impl Draft {
         let reference = text_of("ref")
             .map(|raw| raw.parse().map_err(|error| format!("ref {raw}: {error}")))
             .transpose()?;
+        let limits: Map<String, Value> = (["tokens", "deadline_s"].iter())
+            .filter_map(|key| Some(((*key).to_owned(), payload.get(*key)?.clone())))
+            .filter(|(_, limit)| !limit.is_null())
+            .collect();
+        let one_child = !matches!(target.as_str(), "parent" | "all") && !target.contains("://");
+        let renews = one_child && payload.bool_of("followup") == Some(true);
+        if !renews && !limits.is_empty() {
+            return Err(
+                "tokens and deadline_s renew one child's limits, and only with followup=True"
+                    .to_owned(),
+            );
+        }
         let draft = Self {
             text: text.to_owned(),
             followup: payload.bool_of("followup") == Some(true),
@@ -87,6 +101,7 @@ impl Draft {
             reference,
             id: None,
             answered_by: None,
+            limits,
         };
         Ok((target, draft))
     }

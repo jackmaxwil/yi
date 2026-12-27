@@ -78,9 +78,10 @@ impl Transcripts for SessionTranscripts {
         // Invariant: another session's trail is data, so a child's path stays below its parent's.
         for name in rest.split('/').filter(|name| !name.is_empty()) {
             let base = file.parent().ok_or_else(Vec::new)?;
-            let Some(child) = crate::subagent::trail::spawned_path(&store, base, name) else {
+            let Some(line) = crate::subagent::trail::spawned(&store, name) else {
                 break;
             };
+            let child = base.join(line.path);
             let inside = (child.strip_prefix(base)).is_ok_and(|below| {
                 (below.components()).all(|part| matches!(part, std::path::Component::Normal(_)))
             });

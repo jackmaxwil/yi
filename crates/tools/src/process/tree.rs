@@ -17,22 +17,41 @@ pub(super) fn kill_tree(child: &mut Child) -> Result<(), String> {
     // Walked before any signal, while a re-grouped child (GNU timeout's) still has its parent.
     // ponytail: one orphaned before that or between two looks escapes; a cgroup needs libc (§18.3).
     #[cfg(unix)]
-    let tree = {
-        let mut tree = Tree::new(child.id());
-        // What cannot be read now is read again in the grace, and at its end that is an error.
-        let _read_again = tree.look(process_table);
-        if stopped(child, &mut tree) {
-            Ok(())
-        } else {
-            end_tree(tree, process_table)
-        }
-    };
+    let tree = stop(child.id(), || drop(child.try_wait()));
     let shell = child
         .kill()
         .map_err(|error| format!("kill {}: {error}", child.id()));
     #[cfg(unix)]
     tree?;
     shell
+}
+
+/// Ends the group `root` and all below it; `reap` buries what the caller itself has started.
+#[cfg(unix)]
+fn stop(root: u32, reap: impl FnMut()) -> Result<(), String> {
+    let mut tree = Tree::new(root);
+    // What cannot be read now is read again in the grace, and at its end that is an error.
+    let _read_again = tree.look(process_table);
+    if stopped(&mut tree, reap) {
+        Ok(())
+    } else {
+        end_tree(tree, process_table)
+    }
+}
+
+/// Waits until nothing of the group `root` runs, and stops what does after `grace`. Its leader
+/// may be over; a program that has a group of its own by then is not waited for.
+#[cfg(unix)]
+pub fn end_group(root: u32, grace: Duration) -> Result<(), String> {
+    let mut tree = Tree::new(root);
+    let until = Instant::now().checked_add(grace);
+    while tree.look(process_table).is_err() || tree.group {
+        if until.is_none_or(|until| Instant::now() >= until) {
+            return stop(root, || ());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
 }
 
 /// Holds still each line of programs it is given, and kills them all at an empty line or when its
@@ -152,7 +171,7 @@ impl Program {
 /// True when all of `tree` is gone: it was asked to stop and given the grace. What it begins in
 /// that joins `tree`, since one whose parent then ends cannot be found any more.
 #[cfg(unix)]
-fn stopped(child: &mut Child, tree: &mut Tree) -> bool {
+fn stopped(tree: &mut Tree, mut reap: impl FnMut()) -> bool {
     if group_signal("TERM", tree.root).is_err() {
         return false;
     }
@@ -164,7 +183,7 @@ fn stopped(child: &mut Child, tree: &mut Tree) -> bool {
     let until = Instant::now().checked_add(STOP_GRACE);
     loop {
         // Reaped here: an exited shell left unreaped keeps its group signalable on Linux.
-        let _reaped = child.try_wait();
+        reap();
         let looked = tree.look(process_table);
         if looked.is_ok() && tree.rows.is_empty() {
             return true;

@@ -8,7 +8,12 @@ use crate::cell::{Cell, ToolStatus};
 
 impl App {
     pub fn commit_cell(&mut self, cell: &Cell) {
-        if self.answer.reconciling() && !matches!(cell, Cell::Assistant { .. }) {
+        // A wake shows none of its work; what the app or a provider tells the user still draws.
+        let work = matches!(
+            cell,
+            Cell::Tool(_) | Cell::Explored(_) | Cell::Thought { .. } | Cell::Section(_)
+        );
+        if work && self.answer.reconciling() {
             return;
         }
         if !matches!(cell, Cell::Section(mark) if mark.leads()) {
@@ -95,13 +100,13 @@ impl App {
         self.scheduler.request();
     }
 
-    pub(crate) fn apply_projection(&mut self, outcome: &str) {
+    pub(crate) fn apply_projection(&mut self, outcome: &str, edited: bool) {
         if outcome == "candidate" {
-            self.answer.projection(outcome);
+            self.answer.projection(outcome, edited);
             self.begin_answer_hold();
             return;
         }
-        let Some((canonical, candidate, revised)) = self.answer.projection(outcome) else {
+        let Some((canonical, candidate, revised)) = self.answer.projection(outcome, edited) else {
             return;
         };
         if revised {
@@ -127,7 +132,7 @@ impl App {
         self.answer_start = Some(start);
     }
 
-    fn refresh_answer_commit(&mut self) {
+    pub(super) fn refresh_answer_commit(&mut self) {
         let Some(start) = self.answer_start else {
             return;
         };

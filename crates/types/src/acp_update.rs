@@ -379,6 +379,14 @@ pub struct AcpCustomUpdate {
     pub extra: Map<String, Value>,
 }
 
+/// The error a request gets when its worker ended first: the work may or may not have been done.
+pub const LEFT_OPEN: &str = "Yi stopped before it answered, so this may or may not have been done.";
+
+/// Whether an error is [`LEFT_OPEN`], or the words an older Yi has for it.
+pub fn left_open(why: &str) -> bool {
+    why == LEFT_OPEN || why == "worker exited"
+}
+
 /// The notification that withdraws a permission ask no answer will reach.
 pub const PERMISSION_CLOSED_METHOD: &str = "_yi/permission_closed";
 

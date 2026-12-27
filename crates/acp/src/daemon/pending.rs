@@ -116,7 +116,7 @@ impl Supervisor {
     pub(crate) fn answer_open(&mut self, root: &str) {
         let open = (self.requests).extract_if(|_, request| request.root == root);
         for request in open.map(|(_, request)| request).collect::<Vec<_>>() {
-            let why = "Yi stopped before it answered, so this may or may not have been done.";
+            let why = yi_types::acp_update::LEFT_OPEN;
             let frame = super::error_frame(request.original, crate::INTERNAL_ERROR, why);
             self.send_client(request.client, frame);
         }

@@ -582,3 +582,57 @@ fn a_kept_file_waits_for_no_capture() -> TestResult {
         Ok(())
     })
 }
+
+/// Dies when a copy of git's index gets the time it was made: a file changed in the second of the
+/// commit then reads as unchanged. The copy lands on an old one, as macOS keeps the time of a new.
+#[test]
+fn a_copied_index_still_shows_a_change_made_in_the_second_of_the_commit() -> TestResult {
+    let root = Scratch::new("yi-index-copy")?;
+    let git =
+        |index: &std::path::Path, args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+            let mut git = yi_tools::host_command("git", &root)?;
+            let named = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+            git.current_dir(&*root).args(named).args(args);
+            let out = git.env("GIT_INDEX_FILE", index).output()?;
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            Ok(String::from_utf8(out.stdout)?)
+        };
+    let (own, copy) = (root.join(".git/index"), root.join("copy"));
+    let second = || {
+        std::time::SystemTime::UNIX_EPOCH
+            .elapsed()
+            .map(|t| t.as_secs())
+    };
+    git(&own, &["init", "-q"])?;
+    let mut same = false;
+    for turn in 0..20 {
+        fs::write(root.join("日本.txt"), format!("{turn:02}\n"))?;
+        git(&own, &["add", "日本.txt"])?;
+        let staged = second()?;
+        fs::write(root.join("日本.txt"), "xx\n")?;
+        let at = |path: &std::path::Path| fs::metadata(path)?.modified();
+        same = second()? == staged && at(&own)? <= at(&root.join("日本.txt"))?;
+        if same {
+            break;
+        }
+    }
+    assert!(same, "no stage and change fell into one second");
+    fs::write(&copy, "an older copy")?;
+    let next = second()?;
+    while second()? < next + 1 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    yi_tools::copy_index(&own, &copy)?;
+    let shown = git(
+        &copy,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--name-only",
+            "日本.txt",
+        ],
+    )?;
+    assert_eq!(shown, "日本.txt\n");
+    Ok(())
+}

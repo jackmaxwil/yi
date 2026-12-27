@@ -6,6 +6,19 @@ description: >
   session. Writes memory and ~/.yi/refine/queue.jsonl only;
   never a prompt, rule or skill. A refine round in Yi's own
   repository judges the queue later.
+match_phrases: |
+  ask: run /learn | learn from the mistakes | remember this next session
+  ask: remember for next time | save this to memory | write a memory
+  ask: take away from session | lessons from session
+  ask: what you learned this session | turn session into memories
+  ask: keep in mind next time | note for future sessions
+  ask: write this down for next time | add to your memory file
+near_miss: |
+  I want to learn how Rust lifetimes work.
+  How much memory does the daemon use?
+  Which machine learning model is this?
+  What time is the next train?
+  Add a memory limit to the container.
 ---
 
 # Learn from this session

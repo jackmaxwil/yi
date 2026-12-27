@@ -402,6 +402,8 @@ impl Wire {
                 return draft.lost(again);
             }
             Err(Refusal::Lost | Refusal::Unsent) => return draft.lost(None),
+            // A project that restarts ends its worker with the ask still out.
+            Err(why) if why.unknown() => return draft.lost(again),
             Err(Refusal::Server { code: INVALID, .. }) if draft.peeks => {
                 draft.peeks = false;
                 return draft.lost(Some(at));

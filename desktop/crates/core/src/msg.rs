@@ -72,6 +72,8 @@ pub enum Effect {
     /// Open, close or move a real window.
     Window(WindowOp),
     Notify(Notice),
+    /// A turn sent from this app is over, and the sound for it is on.
+    Finished(Notice),
 }
 
 /// Applies `msg` to `model`. Pure: the same model and message give the same result.

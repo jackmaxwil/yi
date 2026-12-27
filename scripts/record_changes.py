@@ -9,17 +9,18 @@
 
 Per file, in the order main's first-parent history added them (name order within one commit): the
 minor version in docs/ARCHITECTURE.md goes up by one, its CHANGELOG row goes on top, each `decision:`
-becomes the next D-row with its ADR and index line, and the file is stamped `version:` and
+becomes the next D-row with its ADR and index line, each `fixes:` id is listed at that version in
+docs/known-fixes.json, which `yi stats --by failures` reads, and the file is stamped `version:` and
 `decisions:`, which check_changes.py refuses a branch to write. A stamped file is never recorded again.
 A changelog past the blob cap sends its oldest rows to a new docs/archive/changelog-<lo>-to-<hi>.md.
 """
-import datetime, os, pathlib, re, shutil, subprocess, sys, tempfile
+import datetime, json, os, pathlib, re, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/guardrails")]
 import adr
 from _common import BLOB_ALLOW as ALLOW, BLOB_CAP as CAP, may_skip, row_key, table_rows
-from check_changes import DECISIONS, DIR, VERSION, apply_ledger, changelog_rows, parse, table
+from check_changes import DECISIONS, DIR, FIXES, VERSION, apply_ledger, changelog_rows, parse, table
 
 ARCH, LOG, INDEX = "docs/ARCHITECTURE.md", "docs/CHANGELOG.md", "docs/solutions/README.md"
 LOG_HEADER = "| ver | date | change |"
@@ -56,7 +57,8 @@ def state(root, rev=None):
     else:
         read = lambda path: git(root, "show", f"{rev}:{path}")
         names = sorted(git(root, "ls-tree", "--name-only", f"{rev}:{DIR}").split())
-    return {p: read(p) for p in (ARCH, LOG, INDEX)}, [(n, read(f"{DIR}/{n}")) for n in names]
+    listed = (root / FIXES).is_file() if rev is None else git(root, "ls-tree", "--name-only", rev, "--", FIXES).strip()
+    return {p: read(p) for p in (ARCH, LOG, INDEX, *([FIXES] if listed else []))}, [(n, read(f"{DIR}/{n}")) for n in names]
 
 
 def pending(root, rev, changes):
@@ -164,6 +166,7 @@ def record(views, todo):
     """(views, writes, plan, {number: who gets it}) after recording `todo` in order. Pure."""
     arch, log, index = views[ARCH], views[LOG], views[INDEX]
     writes, plan, given = {}, [], {}
+    fixes = json.loads(views.get(FIXES, "{}"))
     for name, text, date in todo:
         fields = parse(text)[0]
         major, minor, _ = VERSION.search(arch).group(1).split(".")
@@ -184,6 +187,8 @@ def record(views, todo):
                 kept = {"ledger~": cells[-1], "ledger=": cells[-1]}.get(op)
                 arch = apply_ledger(arch, [("ledger+", [cells[0], kept])])[0] if kept else arch
                 plan.append(f"record: {name}: ledger line not applied: {errs[0]}")
+        # A failure that came back is fixed at the later version; an older build that has it is still behind.
+        fixes |= dict.fromkeys(fields["fixes"], version)
         cited = [", ".join(numbers)] if numbers else []
         cited += [fields["issue"]] if fields.get("issue") and fields["issue"] not in fields["body"] else []
         prose = re.sub(r"(?<!\\)\|", r"\\|", fields["body"]) + (f" ({'; '.join(cited)})" if cited else "")
@@ -192,6 +197,8 @@ def record(views, todo):
         plan.append(f"{name} -> {version}, {len(numbers)} decision(s){': ' + ', '.join(numbers) if numbers else ''}")
     log, archived = shrink(log)
     writes.update(archived)
+    if fixes != json.loads(views.get(FIXES, "{}")):
+        writes[FIXES] = json.dumps(fixes, indent=1, sort_keys=True) + "\n"
     return {ARCH: arch, LOG: log, INDEX: index}, writes, plan, given
 
 
@@ -372,6 +379,16 @@ def ledger_selfcheck(tmp, sh, run, gate, bad):
         bad.append(f"three lines on one row exited {done.returncode}, read {now[-90:]!r}: {done.stdout[-200:]!r}")
     sh("checkout", "-q", "-f", "main")
     sh("clean", "-fdq", DIR)
+    (tmp / DIR / "2026-10-13-fix.md").write_text("---\nfixes: held/a4b7ba5fb562\n---\nProse.\n")
+    sh("add", "-A")
+    sh("commit", "-q", "-m", "fix", date="2026-10-13")
+    run("scripts/record_changes.py")
+    listed, version = (tmp / FIXES).read_text() if (tmp / FIXES).is_file() else "", VERSION.search((tmp / ARCH).read_text()).group(1)
+    if f'"held/a4b7ba5fb562": "{version}"' not in listed:
+        bad.append(f"a fixes: line landed at {version} and the list reads {listed!r}")
+    sh("checkout", "-q", "-f", "main")
+    sh("clean", "-fdq", DIR, FIXES)
+    sh("reset", "-q", "--hard", "HEAD^")
     keys = [row_key(row) for row in rows]
     (tmp / "docs/ledger-journeys.txt").write_text("".join(f"{k} | `t::t`\n" for k in keys))
     (tmp / DIR / "2026-10-14-new.md").write_text("---\nledger=: fresh | 1 | core | H | L | n\n---\nProse.\n")

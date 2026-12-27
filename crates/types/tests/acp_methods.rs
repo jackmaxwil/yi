@@ -3,6 +3,7 @@
 use std::error::Error;
 
 use serde_json::Value;
+use yi_types::acp_app::{AcpQuotaResult, AcpSecretResult, AcpSkillsResult};
 use yi_types::acp_method::{
     AcpDaemonSessionList, AcpEmptyResult, AcpPinResult, AcpPlanResult, AcpReadParams,
     AcpReadResult, AcpRewindResult, AcpRewriteResult, AcpSessionList, AcpSettingsResult,
@@ -36,7 +37,7 @@ fn through<T: serde::de::DeserializeOwned + serde::Serialize>(
 #[test]
 fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn Error>> {
     let dir = crate::workspace_root()?.join("crates/types/tests/fixtures/acp/methods");
-    let typed: [(&str, Through); 17] = [
+    let typed: [(&str, Through); 20] = [
         ("debug-v1.jsonl", through::<AcpDebugChanged>),
         ("draft-v1.jsonl", through::<DraftResult>),
         ("settle-v1.jsonl", through::<SettleResult>),
@@ -54,9 +55,12 @@ fn every_recorded_result_keeps_its_body_and_a_newer_key() -> Result<(), Box<dyn 
         ("why-v1.jsonl", through::<AcpWhyResult>),
         ("rewrite-v1.jsonl", through::<AcpRewriteResult>),
         ("session-list-v1.jsonl", through::<AcpSessionList>),
+        ("../apps/secret-v1.jsonl", through::<AcpSecretResult>),
+        ("../apps/quota-v1.jsonl", through::<AcpQuotaResult>),
+        ("../apps/skills-v1.jsonl", through::<AcpSkillsResult>),
     ];
     let plan = [("plan-v1.jsonl", through::<AcpPlanResult> as _)];
-    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 75);
+    assert_eq!(checked(&dir, typed.into_iter().chain(plan))?, 83);
     Ok(())
 }
 
@@ -407,6 +411,7 @@ fn every_recorded_host_reply_keeps_its_body_and_a_newer_key() -> Result<(), Box<
     assert_eq!(host_replies("host-v10.jsonl")?, 61);
     assert_eq!(host_replies("host-v11.jsonl")?, 67);
     assert_eq!(host_replies("host-v12.jsonl")?, 67);
+    assert_eq!(host_replies("watch-v1.jsonl")?, 7);
     Ok(())
 }
 

@@ -73,7 +73,7 @@ pub(super) fn key(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &K
     match &event.key {
         Key::Enter if bare => {
             super::put(win, pane, text);
-            super::send(win, tx, pane, key, &Send::Prompt);
+            super::submit(win, tx, pane, key, &Send::Prompt);
             true
         }
         Key::Text(typed) if bare && typed == " " => {

@@ -488,7 +488,7 @@ impl AgentTool for ToolAdapter {
         _signal: &'a InterruptSignal,
     ) -> ToolFuture<'a> {
         let ran = self.run(tool_call_id, args, false);
-        Box::pin(async move { self.mask_outcome(ran.await.0) })
+        Box::pin(async move { self.mask_outcome(ran.await.0).await })
     }
 
     fn execute_program<'a>(
@@ -500,7 +500,7 @@ impl AgentTool for ToolAdapter {
         let ran = self.run(tool_call_id, args, true);
         Box::pin(async move {
             let (outcome, value) = ran.await;
-            (self.mask_outcome(outcome), value)
+            (self.mask_outcome(outcome).await, value)
         })
     }
 }
@@ -791,7 +791,9 @@ impl ToolAdapter {
                 ));
             }
             if tool.name() == "bash"
-                && let Some(result) = self.handle_secret_bash(&mut args, &command, &context.cwd)
+                && let Some(result) = self
+                    .handle_secret_bash(&mut args, &command, &context.cwd)
+                    .await
             {
                 return result;
             }

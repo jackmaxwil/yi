@@ -186,6 +186,34 @@ fn a_job_that_the_handler_of_a_stop_starts_is_ended_too() -> Fallible {
     Ok(())
 }
 
+/// Dies when what a leader that is over left in its group is ended before its time, as a hook that
+/// still puts files back, or not at all once the time is over.
+#[test]
+fn a_group_without_its_leader_has_its_time_and_no_more() -> Fallible {
+    use std::os::unix::process::CommandExt as _;
+    for (name, grace, done) in [("in-time", 5000, true), ("too-long", 200, false)] {
+        let dir = Scratch::new(&format!("yi-stop-{name}"))?;
+        let time = if done { 3 } else { 5 };
+        let job = format!("trap \"\" INT TERM; echo $$ >> late; sleep {time}; : > done");
+        let mut leader = command("/bin/sh")
+            .args([
+                "-c",
+                "sh -c \"$JOB\" & for n in $(seq 40); do [ -s late ] && exit; sleep 0.1; done",
+            ])
+            .env("JOB", job)
+            .current_dir(&dir)
+            .process_group(0)
+            .spawn()?;
+        leader.wait()?;
+        let ended = yi_tools::end_group(leader.id(), Duration::from_millis(grace));
+        assert_eq!(ended, Ok(()), "{name}");
+        let (count, all) = left(&dir);
+        assert_eq!((count, all), (0, 1), "{name}: {count} of {all} still run");
+        assert_eq!(dir.join("done").exists(), done, "{name}");
+    }
+    Ok(())
+}
+
 /// Dies with a program left that a runner deaf to the stop began during it: in the command's group,
 /// or, as under `timeout`, in one of its own that outlives the shell that obeyed.
 #[test]

@@ -8,8 +8,10 @@ use yd_core::command::table::{FLIP_CHAT, Route, Run};
 use yd_core::grid::layout::ChatSide;
 use yd_core::grid::saved::SAVED;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{SettingKey, ThemeId, WindowId};
+use yd_core::ids::{Millis, SettingKey, ThemeId, WindowId};
 use yd_core::msg::{Msg, step};
+use yd_core::reduce::state::Link;
+use yd_core::reduce::step::commands::SETTINGS_READ;
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue};
 use yd_core::settings::store::SettingsMsg;
 use yd_ui::grid_view::picker::{CHAT_SIDE_KEY, LAYOUT_KEY};
@@ -126,6 +128,25 @@ pub fn follow(win: &mut Win) -> bool {
         changed = true;
     }
     changed
+}
+
+/// The connection Yi's settings were last read on, by when it came up.
+#[derive(Default)]
+struct Read(Option<Millis>);
+
+/// Reads Yi's settings once on each connection: the order of the projects and the sound of a
+/// finished turn are Yi's, wanted before Settings is ever opened. The poll calls it.
+pub fn read(win: &mut Win) {
+    let up = win.hub.try_borrow_mut().ok().and_then(|mut hub| {
+        let Link::Up { since, .. } = hub.model.wire.link else {
+            return None;
+        };
+        let read = hub.panes.get_mut::<Read>(None)?;
+        (read.0.replace(since) != Some(since)).then_some(())
+    });
+    if up.is_some() {
+        dispatch(win, Msg::Command(Route::Wire, Run::new(SETTINGS_READ)));
+    }
 }
 
 /// Puts the theme the settings name in use, if the library has it: what start-up does once

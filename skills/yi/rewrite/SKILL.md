@@ -5,6 +5,19 @@ description: >
   it is sent, at a length they pick on the composer. Use when a message ends
   in "My words, verbatim:", or when asked to turn prompt improvement on, off,
   shorter or longer, or to change the model or skill behind it.
+match_phrases: |
+  ask: prompt rewriter | prompt improvement | turn off prompt improvement
+  ask: turn on prompt improvement | disable prompt rewriting
+  ask: enable prompt rewriting | stop rewriting my prompts
+  ask: stop rewriting my message | improve my prompt | improve setting longer
+  ask: change rewriter model | switch model rewriter | rewriter model
+  ask: rewrite prompts shorter | rewrite prompts longer | improve not sticky
+  ask: rewriter skill
+near_miss: |
+  Rewrite this function without the loop.
+  Rewrite the README intro in plain words.
+  Improve the performance of the parser.
+  Write a prompt for the next session.
 ---
 
 # rewrite

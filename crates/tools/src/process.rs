@@ -14,7 +14,7 @@ use crate::tool::CancelFlag;
 mod tree;
 
 use tree::kill_tree;
-pub use tree::{BEGAN, Program, cwds_of, descendants, group_signal};
+pub use tree::{BEGAN, Program, cwds_of, descendants, end_group, group_signal};
 
 pub const OUTPUT_CAP: usize = 30_000;
 
@@ -154,10 +154,11 @@ fn host_program_on(
 
 /// Config the host's git takes from nobody: most of these run code, and a contained process can
 /// reach a tree's hooks path and its config. Env, so a git's own argv reads the same.
-const HOST_GIT_CONFIG: [(&str, &str); 7] = [
+const HOST_GIT_CONFIG: [(&str, &str); 8] = [
     ("core.fsmonitor", "false"),
-    // A planted gitlink's `.git` would send `status` into a git with that repository's config.
+    // Either would send git into a planted gitlink, where that repository's config names programs.
     ("diff.ignoreSubmodules", "dirty"),
+    ("submodule.recurse", "false"),
     ("core.hooksPath", "/dev/null"),
     ("commit.gpgsign", "false"),
     ("tag.gpgsign", "false"),
@@ -168,7 +169,7 @@ const HOST_GIT_CONFIG: [(&str, &str); 7] = [
 ];
 
 /// How many of [`HOST_GIT_CONFIG`] hold for [`person_git`] too.
-const PERSON_GIT_CONFIG: usize = 2;
+const PERSON_GIT_CONFIG: usize = 3;
 
 /// A caller's repository context never redirects the host's git; identity and transport stay.
 fn host_git_config(process: &mut Command) {
@@ -392,11 +393,11 @@ pub fn run_captured(
 /// How long what a program printed is still read once the program is over.
 const DRAIN: Duration = Duration::from_millis(500);
 
-/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled` stopped it.
+/// Runs `command`, its words to `live`: its exit code, and if `cancelled`, given its process id, ended it.
 /// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
 pub fn run_told(
     command: Command,
-    cancelled: &CancelFlag,
+    cancelled: &dyn Fn(u32) -> bool,
     live: &Arc<LiveOutput>,
 ) -> Result<(Option<i32>, bool), String> {
     let (mut child, _) = spawn_captured(command, Stdio::null())?;
@@ -422,7 +423,7 @@ pub fn run_told(
         if let Some(status) = over.map_err(|error| format!("wait failed: {error}"))? {
             break status.code();
         }
-        if !stopped && cancelled() {
+        if !stopped && cancelled(child.id()) {
             stopped = true;
             let _the_next_wait_tells = kill_tree(&mut child);
         } else {

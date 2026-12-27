@@ -1,7 +1,9 @@
 //! The one way the host changes the settings every worktree of a repository shares. Incident: gits
 //! that wrote them told no other Yi, and the two put each other's back without end.
 
+use std::ffi::OsStr;
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use super::{LaneError, PLUMBING_CAP, captured, git, whole};
@@ -18,20 +20,40 @@ fn words(args: &[&str], output: String) -> LaneError {
     }
 }
 
+/// Where the verb of `args` is, git's own options passed by.
+fn verb_at(args: &[&str]) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        at += match *args.get(at)? {
+            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => 2,
+            word if word.starts_with('-') => 1,
+            _verb => return Some(at),
+        };
+    }
+}
+
+/// Runs `args` told to stay out of a repository inside this one, whose settings an agent writes.
+/// Incident: a `.gitmodules` beat the setting that says so, and a look ran a filter of that one.
+pub(crate) fn give(command: &mut Command, args: &[impl AsRef<OsStr>]) {
+    const LOOK_IN: [&str; 4] = ["diff", "status", "diff-index", "diff-files"];
+    // Past the verb a word may be a name that is not text.
+    let words: Vec<&str> = (args.iter())
+        .map(|word| word.as_ref().to_str().unwrap_or_default())
+        .collect();
+    let verb = verb_at(&words).filter(|at| words.get(*at).is_some_and(|v| LOOK_IN.contains(v)));
+    let (before, after) = args.split_at(verb.map_or(0, |at| at.saturating_add(1)));
+    command.args(before);
+    if verb.is_some() {
+        command.arg("--ignore-submodules=dirty");
+    }
+    command.args(after);
+}
+
 /// Whether git itself writes the shared settings for `args`: its config, or origin's `HEAD`.
 fn writes(args: &[&str]) -> bool {
-    let mut rest = args.iter().copied();
-    let verb = loop {
-        match rest.next() {
-            None => return false,
-            Some("-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env") => {
-                let _its_value = rest.next();
-            }
-            Some(word) if word.starts_with('-') => {}
-            Some(verb) => break verb,
-        }
+    let Some([verb, rest @ ..]) = verb_at(args).and_then(|at| args.get(at..)) else {
+        return false;
     };
-    let rest: Vec<&str> = rest.collect();
     let is_flag = |word: &&&str| word.starts_with('-');
     let has = |any: &[&str]| {
         let mut flags = rest.iter().filter(is_flag);
@@ -39,7 +61,7 @@ fn writes(args: &[&str]) -> bool {
     };
     let named: Vec<&str> = rest.iter().filter(|word| !is_flag(word)).copied().collect();
     let first = named.first().copied();
-    match verb {
+    match *verb {
         "config" => {
             let reads = [
                 "--get",
@@ -79,7 +101,7 @@ fn writes(args: &[&str]) -> bool {
             let after = made.and_then(|at| rest.get(at + 1..)).unwrap_or_default();
             let mut after = after.iter().filter(|word| !is_flag(word));
             // Past the new branch, and for a worktree its folder.
-            let start = after.nth(if verb == "worktree" { 2 } else { 1 });
+            let start = after.nth(if *verb == "worktree" { 2 } else { 1 });
             has(&["-t", "--track"]) || !has(&["--no-track"]) && start.is_some_and(followed)
         }
         _ => false,

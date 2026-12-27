@@ -4,6 +4,7 @@
 use yi_ai::auth::AuthKind;
 use yi_ai::quota::{Ctx, Quota, providers, supports};
 use yi_ai::request::ProxyConfig;
+use yi_types::acp_app::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 
 pub type Section = (String, Result<Quota, String>);
 
@@ -114,6 +115,39 @@ pub fn text(sections: &[Section], now_ms: u64) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// The same sections as data, for a host that draws them itself.
+pub fn rows(sections: Vec<Section>, now_ms: u64) -> Vec<AcpQuota> {
+    let window = |window: yi_ai::quota::Window| AcpQuotaWindow {
+        percent: yi_ai::quota::percent(window.used),
+        used: serde_json::Number::from_f64(window.used).unwrap_or(0.into()),
+        label: window.label,
+        resets: (window.reset).map(|iso| crate::schedule::reset_label(&iso, now_ms)),
+        extra: Default::default(),
+    };
+    let group = |group: yi_ai::quota::Group| AcpQuotaGroup {
+        name: group.name,
+        models: group.models,
+        windows: group.windows.into_iter().map(window).collect(),
+        extra: Default::default(),
+    };
+    let section = |(provider, read): Section| match read {
+        Ok(quota) => AcpQuota {
+            provider,
+            plan: quota.plan,
+            project: quota.project,
+            groups: quota.groups.into_iter().map(group).collect(),
+            note: quota.note,
+            ..AcpQuota::default()
+        },
+        Err(error) => AcpQuota {
+            provider,
+            error: Some(error),
+            ..AcpQuota::default()
+        },
+    };
+    sections.into_iter().map(section).collect()
 }
 
 pub fn verb(session: &crate::AgentSession, args: &str) -> String {

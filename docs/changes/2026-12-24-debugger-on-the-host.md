@@ -1,5 +1,8 @@
 ---
+version: 0.1625.0
+decisions: D950, D951
 issue: Closes #3208
+shares: #3272 each adds its own entry to the same lists of messages, slots, scenes and tests; it lands after this one and takes it in
 shares: #3141 it changes how a call is walled, and this adds a debugger that a session keeps
 shares: #3218 it edits the console's drive tests, which this holds only through #3247, and that lands first
 shares: #2823 both add a test module to the one list of them

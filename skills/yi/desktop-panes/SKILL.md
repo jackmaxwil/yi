@@ -4,6 +4,17 @@ description: >
   Yi Desktop plugin pane: a live dashboard written as pane.js. Two files the Mac app loads on
   save. Use when the user asks for a pane, dashboard or status view in Yi Desktop (a queue, a
   job, a service, a list of their threads), or to fix a pane that shows an error.
+match_phrases: |
+  ask: pane in yi desktop | desktop pane | add desktop pane
+  ask: build pane for desktop | make a pane showing | dashboard in yi desktop
+  ask: dashboard pane | status pane | live dashboard pane | queue pane
+  ask: pane js | pane shows error | pane not loading | fix my pane
+  ask: pane listing threads | custom pane | monitor pane
+near_miss: |
+  Close the left pane.
+  The highlight around a pane is the wrong colour.
+  Install Yi Desktop on this Mac.
+  Design a dashboard page for our web app.
 ---
 
 # Plugin panes in Yi Desktop

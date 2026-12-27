@@ -78,6 +78,11 @@ pub const STEER: &str = "_yi/steer";
 /// Takes a steer back before the run reads it.
 pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
+pub const SECRET: &str = "_yi/secret";
+/// The skills a `$` may name in a folder.
+pub use yi_types::acp_app::{AcpSkill, SKILLS_METHOD as SKILLS};
+/// What a subscription has left.
+pub const QUOTA: &str = "_yi/quota";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
 /// The recap of the span since the thread's last user message: `_yi/recap`.
@@ -139,7 +144,12 @@ pub fn feed_put(feed: FeedId, table: &impl Rows) -> Value {
 }
 /// A session folder's commits a page at a time, or one's patch.
 pub const COMMITS: &str = yi_types::lane::COMMITS_METHOD;
+/// One host verb and its payload, sent as data: here only the watchers' own.
+pub const HOST: &str = "_yi/host";
+pub use yi_types::acp_app::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 pub use yi_types::lane::CommitsResult;
+pub use yi_types::schedule::{Job, JobStatus, WatcherTrigger};
+pub use yi_types::secret::{KEYCHAIN_ASKS, SecretName, host_header};
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
 pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;
@@ -209,6 +219,24 @@ pub fn slash(thread: &ThreadId, line: &str) -> Value {
     json!({"sessionId": thread, "line": line})
 }
 
+pub fn secret(thread: &ThreadId, name: &str, value: &str) -> Value {
+    json!({"sessionId": thread, "name": name, "value": value})
+}
+
+pub fn skills(cwd: &str) -> Value {
+    json!({"cwd": cwd})
+}
+
+/// Lists the thread's watchers, or with an id checks or cancels one.
+pub fn watch(thread: &ThreadId, verb: &str, id: Option<&str>) -> Value {
+    let payload = id.map_or_else(|| json!({}), |id| json!({"id": id}));
+    json!({"sessionId": thread, "verb": format!("rlm_watch.{verb}"), "payload": payload})
+}
+
+pub fn quota(thread: &ThreadId, provider: &str) -> Value {
+    json!({"sessionId": thread, "provider": provider})
+}
+
 pub fn set_option(thread: &ThreadId, option: &str, value: &str) -> Value {
     json!({"sessionId": thread, "configId": option, "type": "id", "value": value})
 }
@@ -253,8 +281,12 @@ pub fn login_text(id: &str, key: &str) -> String {
     json!({"id": id, "key": key}).to_string()
 }
 
-pub fn set_default(setting: &str, value: Value) -> Value {
-    json!({"id": setting, "value": value})
+/// `was` is what a list or a table held when it was changed: Yi refuses to write over another.
+pub fn set_default(setting: &str, value: Value, was: Option<Value>) -> Value {
+    match was {
+        Some(was) => json!({"id": setting, "value": value, "was": was}),
+        None => json!({"id": setting, "value": value}),
+    }
 }
 
 /// The body of an answer to a permission ask: one option picked, or none.

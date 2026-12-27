@@ -39,10 +39,10 @@ struct Anim {
 
 mod kind;
 pub(crate) use editor::MAX_EDITOR_LINES;
-pub use kind::RequestKind;
+pub use kind::{Ask, RequestKind};
 
 pub(crate) struct Pending {
-    kind: RequestKind,
+    pub(crate) kind: RequestKind,
     deadline: Option<Instant>,
     sent_us: u64,
 }
@@ -252,7 +252,7 @@ impl App {
             .collect();
         for id in expired {
             if let Some(pending) = self.pending.remove(&id) {
-                self.expired(&pending.kind);
+                self.expired(outbound, &pending.kind);
             }
         }
         if self.connected() && now >= self.next_list_poll {
@@ -462,7 +462,7 @@ impl App {
             | RequestKind::Fork(_)
             | RequestKind::Steer(..)
             | RequestKind::Shutdown
-            | RequestKind::Sidebar
+            | RequestKind::Sidebar(_)
             | RequestKind::Rewrite(..)
             | RequestKind::Suggest(..)
             | RequestKind::Recap(..)
@@ -710,7 +710,7 @@ impl App {
             Action::ToggleSidebar => {
                 self.state.cycle_sidebar();
                 let value = json!({"id": "console.sidebar", "value": self.state.sidebar.key()});
-                self.send_request(outbound, RequestKind::Sidebar, "_yi/set_default", value);
+                self.save_side(outbound, value);
             }
             Action::Menu => self.open_menu_for_focus(),
             Action::Pin => self.pin_focus(outbound),

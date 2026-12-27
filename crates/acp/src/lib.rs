@@ -51,7 +51,7 @@ use yi_runtime::{AgentSession, Asker, Shower, SubagentHost, select_model};
 use yi_types::acp::AcpMeta;
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpHeartbeatParams, AcpRewindParams, AcpSessionParams,
-    AcpSlashParams, AcpTrackedParams,
+    AcpSlashParams, AcpTrackedParams, REWRITE_LENGTH_METHOD,
 };
 use yi_types::subagent::ChildId;
 
@@ -683,22 +683,6 @@ impl AcpState {
                 }
                 Ok(method::text(reply))
             }
-            "_yi/secret" => {
-                let (session, _) = found?;
-                let name = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let value = params
-                    .get("value")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let (ok, text) = match session.keep_secret(name, value) {
-                    Ok(note) => (true, note),
-                    Err(reason) => (false, reason),
-                };
-                Ok(json!({ "ok": ok, "text": text }))
-            }
             "_yi/heartbeat" => {
                 let (session, session_id) = found?;
                 let service = session
@@ -913,9 +897,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                         }
                         "_yi/restore" => Some(Ok(state.restore(&params))),
                         "_yi/rewrite" => state.rewrite(id.clone(), &params),
-                        yi_types::acp_method::REWRITE_LENGTH_METHOD => {
-                            state.set_rewrite_length(&params)
-                        }
+                        REWRITE_LENGTH_METHOD => state.set_rewrite_length(&params),
                         "_yi/suggest" => state.suggest(id.clone(), &params),
                         "_yi/recap" => state.recap(id.clone(), &params),
                         yi_types::acp_method::READ_METHOD => state.read(id.clone(), &params),
@@ -941,6 +923,7 @@ pub fn run_acp(options: AcpOptions, runtime: tokio::runtime::Runtime) -> i32 {
                             state.commit_verb(id.clone(), &method, &params)
                         }
                         "_yi/slash" => state.slash(id.clone(), &params).await,
+                        "_yi/secret" | "_yi/quota" => state.aside(id.clone(), &method, &params),
                         "_yi/host" => state.host(id.clone(), &params),
                         "_yi/goal" | "_yi/plan" => state.asked(id.clone(), &method, &params),
                         "session/resume" => Some(state.resume_for(&id, &params)),

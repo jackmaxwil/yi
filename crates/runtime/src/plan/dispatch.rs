@@ -185,7 +185,8 @@ impl Delegate for SessionDelegate {
         let agent = child_name(at)?;
         let cwd = &self.host.options.cwd;
         let reader = super::spawn::reads_only(delegation, cwd);
-        let kwargs = kwargs_of(&agent, delegation, reader)?;
+        let mut kwargs = kwargs_of(&agent, delegation, reader)?;
+        kwargs.insert("description".to_owned(), at.todo.as_str().into());
         // Plan section 7.6: a brief whose own wall denies its context is refused here, with
         // the denial as evidence, not one fetch later inside a child that cannot do its job.
         let wall = self.host.wall_for(&kwargs)?;
@@ -196,7 +197,10 @@ impl Delegate for SessionDelegate {
         {
             return Err(format!("the brief names context its wall denies. {denied}"));
         }
-        self.host.spawn(brief(at, delegation, reader), kwargs)?;
+        let brief = brief(at, delegation, reader);
+        if !(self.host).try_again(agent.as_str(), &kwargs, &brief) {
+            self.host.spawn(brief, kwargs)?;
+        }
         // Its worktree goes through `submit` or a journaled disposition: the kernel's merge
         // and discard are refused for a child the engine dispatched.
         self.host.mark_managed(agent.as_str())?;

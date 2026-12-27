@@ -40,6 +40,8 @@ pub enum Icon {
     Out,
     X,
     Pin,
+    Up,
+    Down,
 }
 
 /// What an item shows at its right.
@@ -109,6 +111,7 @@ ids! {
     VARIABLE_SET "variable.where-set", ELEMENT_DESIGN "element.design",
     ELEMENT_SOURCE "element.source", SCREEN_SHOT "screen.screenshot", SCREEN_MARK "screen.mark-up",
     SETTING_COPY "setting.copy-key", SETTING_RESET "setting.reset",
+    PROJECT_UP "project.up", PROJECT_DOWN "project.down",
     PANE_ALWAYS "pane.always-here",
     TAB_KEEP "tab.keep", TAB_KEEP_ACROSS "tab.keep-across", TAB_CLOSE_OTHERS "tab.close-others",
     PANE_TO_WORK "pane.to-work", PANE_TO_SIDE "pane.to-side", PANE_TO_SHELF "pane.to-shelf",
@@ -440,7 +443,15 @@ pub fn items(kind: Kind) -> &'static [Item] {
                 ]
             }
         }
-        Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
+        Kind::Place => {
+            const {
+                &[
+                    plain(wire::NEW, "New chat here", Icon::Plus),
+                    plain(PROJECT_UP, "Move up", Icon::Up),
+                    plain(PROJECT_DOWN, "Move down", Icon::Down),
+                ]
+            }
+        }
         Kind::File => const { &[plain(TIMELINE, "Timeline", Icon::Branch)] },
         // A command and an approval are answered on their card.
         Kind::Command
@@ -533,6 +544,8 @@ pub const COMMANDS: &[Command] = &[
     aimed(TIMELINE, "Timeline", &[Kind::File]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
     aimed(FILE_CHANGES, "What This Thread Changed", &[Kind::File]),
+    aimed(PROJECT_UP, "Move Project Up", &[Kind::Place]),
+    aimed(PROJECT_DOWN, "Move Project Down", &[Kind::Place]),
     aimed(THREAD_FORK, "Fork Thread", &[Kind::Thread]),
     aimed(THREAD_STOP, "Stop Thread", &[Kind::Thread]),
     aimed(THREAD_TRACE, "Show Thread Trace", &[Kind::Thread]),

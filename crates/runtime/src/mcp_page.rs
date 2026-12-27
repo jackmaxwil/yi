@@ -2,12 +2,60 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
-use yi_tools::{keyless_command, run_captured_until};
+use yi_tools::{CancelFlag, CommandCapture, keyless_command, run_captured_until};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const OUTPUT_CAP: usize = 1 << 20;
+/// Invariant: longer than a server takes to start and shorter than a person waits in doubt.
+const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// A reply cut short would not parse, so one past this is refused whole.
+const CALL_CAP: usize = 16 << 20;
+
+/// `yi mcp <args>` for a session, with the environment its servers are configured from. Its
+/// whole tree is ended at [`CALL_TIMEOUT`], or once `stop` says so. Incident: a server that
+/// never answered was waited on for ever, and outlived the host.
+pub fn call(args: &[&str], stop: Option<&CancelFlag>) -> Result<String, String> {
+    let mut command = yi_tools::command(own_exe()?);
+    command.arg("mcp").args(args);
+    let capture = run_captured_until(command, None, stop, CALL_TIMEOUT, CALL_CAP)?;
+    answer(capture, &args.join(" "), stop)
+}
+
+fn answer(
+    capture: CommandCapture,
+    what: &str,
+    stop: Option<&CancelFlag>,
+) -> Result<String, String> {
+    if capture.cancelled {
+        return Err(match stop.is_some_and(|stop| stop()) {
+            true => format!("yi mcp {what} was stopped, and its server with it"),
+            false => format!(
+                "yi mcp {what} gave no answer in {} s (CALL_TIMEOUT), so it and its server were ended",
+                CALL_TIMEOUT.as_secs()
+            ),
+        });
+    }
+    if capture.stdout_cut {
+        return Err(format!(
+            "yi mcp {what} said more than {CALL_CAP} bytes (CALL_CAP)"
+        ));
+    }
+    said(capture, what).map(|out| out.trim_end().to_owned())
+}
+
+fn said(capture: CommandCapture, what: &str) -> Result<String, String> {
+    if capture.exit_code == Some(0) {
+        return Ok(capture.stdout);
+    }
+    let why = capture.stderr.trim();
+    let why = why.strip_prefix("error: ").unwrap_or(why);
+    Err(match why.is_empty() {
+        true => format!("yi mcp {what} failed"),
+        false => why.to_owned(),
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpRow {
@@ -93,15 +141,7 @@ fn run(
     if capture.cancelled {
         return Err(format!("yi mcp {} timed out", args.join(" ")));
     }
-    if capture.exit_code == Some(0) {
-        return Ok(capture.stdout);
-    }
-    let why = capture.stderr.trim();
-    Err(if why.is_empty() {
-        format!("yi mcp {} failed", args.join(" "))
-    } else {
-        why.to_owned()
-    })
+    said(capture, &args.join(" "))
 }
 
 pub fn command(args: &[&str]) -> Result<String, String> {
@@ -200,6 +240,21 @@ mod tests {
         assert!(!rows[1].enabled);
         assert_eq!(rows[1].auth(), "login needed");
         assert_eq!(rows[1].tools, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_call_nobody_answers_is_ended_with_what_it_started_and_says_so() -> Result<(), String> {
+        let mut command = yi_tools::command("sh");
+        command.args(["-c", "sleep 600 & echo $! >&2; wait"]);
+        let begun = std::time::Instant::now();
+        let soon = Duration::from_millis(300);
+        let ran = run_captured_until(command, None, None, soon, CALL_CAP)?;
+        let why = answer(ran, "connect slow", None)
+            .err()
+            .ok_or("it answered")?;
+        assert!(begun.elapsed() < Duration::from_secs(30), "waited on");
+        assert!(why.starts_with("yi mcp connect slow gave no answer in 90 s (CALL_TIMEOUT)"));
         Ok(())
     }
 

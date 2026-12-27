@@ -31,13 +31,15 @@ use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::pane::PaneCx;
 use yd_ui::shown::DRAFT;
+pub use yd_ui::shown::Draft;
 use yd_ui::theme::look::{BODY, LABEL, META, READ_PROSE, colour};
 use yd_ui::theme::scale::{HIT, PRESS, RADIUS_BUTTON, line_hit};
 use yd_ui::win::{Hub, Win, dispatch, field};
 
 use crate::chat::approval;
 use crate::chat::messages::{line, short};
-use crate::chat::pane::{View, shown};
+use crate::chat::pane::{View, shown, writes_to};
+use crate::chat::question;
 
 pub(crate) mod again;
 pub(crate) mod back;
@@ -45,13 +47,16 @@ mod boxed;
 pub mod editor;
 pub(crate) mod history;
 mod image;
+pub(crate) mod limits;
 mod list;
-mod lists;
+pub(crate) mod lists;
 mod options;
 mod paste;
 pub(crate) mod rewrite;
+pub(crate) mod secret;
 mod slash;
 mod suggest;
+pub(crate) mod watching;
 
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 5v14M5 12h14"/>"#);
 static HIDE: Icon = line_icon!(
@@ -64,11 +69,6 @@ static SEND: Icon = line_icon!("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#);
 const CHIP: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
 /// The options the model chip picks: its effort, then the model.
 const MODEL: &[&str] = &["thought_level", "model"];
-
-/// The words being written in one pane, as last changed: kept in the hub so they travel
-/// with the pane. The window that edits them holds the field itself (`Win.edits`).
-#[derive(Clone, Default)]
-pub struct Draft(pub TextEdit);
 
 /// The turn, by its number, an Esc in the composer was pressed in while it ran: a second Esc
 /// in the same turn stops it, and any other key forgets it.
@@ -122,7 +122,7 @@ struct Parked {
 /// The session the pane shows now, when its draft is another's.
 fn elsewhere(hub: &Hub, pane: PaneId) -> Option<Option<ThreadId>> {
     let parked = hub.panes.get::<Parked>(Some(pane))?;
-    let now = shown(hub, pane).map(|thread| thread.id.clone());
+    let now = writes_to(hub, pane);
     (parked.thread.is_some() && parked.thread != now).then_some(now)
 }
 
@@ -133,7 +133,7 @@ fn follow(win: &mut Win, pane: PaneId) {
     let Ok(mut hub) = hub.try_borrow_mut() else {
         return;
     };
-    let now = shown(&hub, pane).map(|thread| thread.id.clone());
+    let now = writes_to(&hub, pane);
     let Some(next) = elsewhere(&hub, pane) else {
         if let Some(parked) = hub.panes.get_mut::<Parked>(Some(pane)) {
             parked.thread = parked.thread.take().or(now);
@@ -189,7 +189,7 @@ fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {
 }
 
 /// The field Rune edits: this window's own, seeded from the hub's draft.
-fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
+pub(crate) fn edit(win: &mut Win, pane: PaneId) -> &mut TextEdit {
     follow(win, pane);
     let Win { hub, edits, .. } = win;
     let hub = hub.try_borrow().ok();
@@ -269,7 +269,7 @@ fn clear(win: &mut Win, pane: PaneId) {
 
 /// Return and the Send button: the draft is sent, once Yi rewrote it where it does.
 fn submit(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
-    if *to == Send::Prompt && again::submitted(win, pane) {
+    if *to == Send::Prompt && (again::submitted(win, pane) || question::unread(win, tx, pane)) {
         return;
     }
     if *to != Send::Prompt || !rewrite::submitted(win, pane) {
@@ -297,6 +297,9 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         (Send::Prompt, slash::Typed::Words(said)) => said.to_owned(),
         (Send::New(_) | Send::Answer(_), _) => words,
     };
+    if *to == Send::Prompt && question::typed(win, pane, &paste::expand(win, pane, &words)) {
+        return clear(win, pane);
+    }
     let attached = win.hub.try_borrow().ok();
     let attached = attached.is_some_and(|hub| !hub.model.attached.things.is_empty());
     let command = match to {
@@ -305,8 +308,8 @@ fn send(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, to: &Send) {
         Send::New(_) => NEW,
         Send::Answer(_) => CHILD_ANSWER,
     };
-    if matches!(to, Send::New(folder) if folder.is_empty()) {
-        return crate::new_chat::view::need_folder(win);
+    if matches!(to, Send::New(folder) if yd_ui::shown::stuck(win, folder)) {
+        return;
     }
     let words = paste::expand(win, pane, &words);
     let Some(run) = aimed(win, pane, to, command, Some(words)) else {
@@ -448,6 +451,7 @@ pub(crate) fn add(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, words: &s
 pub(crate) fn reply(win: &mut Win, pane: PaneId, words: &str) {
     if let Some(run) = thread_run(win, pane, says(win, pane), Some(words.to_owned())) {
         dispatch(win, Msg::Command(Route::Wire, run));
+        dispatch(win, Msg::Attach(AttachMsg::Clear));
     }
 }
 
@@ -545,7 +549,7 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             slash::run(win, tx, pane, key, verb);
             return true;
         }
-        if !event.mods.shift && lists::enter(win, pane) {
+        if !event.mods.shift && lists::enter(win, pane, to) {
             return true;
         }
         let hub = win.hub.try_borrow().ok();
@@ -566,6 +570,9 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
     if event.key == rune::Key::Escape && list::refuse(win, pane) {
         return true;
     }
+    if event.key == rune::Key::Escape && *to == Send::Prompt && lists::close(win, pane) {
+        return true;
+    }
     let left = |win: &mut Win| back::cancel(win, pane) || again::cancel(win, pane);
     if event.key == rune::Key::Escape && *to == Send::Prompt && left(win) {
         return true;
@@ -575,7 +582,7 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
         return true;
     }
     // New chat shows no ask's card, so its keys answer none.
-    if !page && empty && approval::key(win, pane, event) {
+    if !page && empty && approval::key(win, tx, pane, event) {
         return true;
     }
     let empty = |win: &mut Win| edit(win, pane).text.is_empty();
@@ -664,8 +671,17 @@ fn pick(win: &mut Win, pane: PaneId, path: &str) {
     dispatch(win, Msg::Attach(AttachMsg::Toggle(thing)));
 }
 
+/// The box gives up the keyboard for a field that comes over it.
+pub(crate) fn let_go(win: &mut Win, pane: PaneId) {
+    // Incident: a slash line's Return clears the draft, and a field changed in the same step
+    // with its model still focused keeps the keyboard over any focus asked for.
+    if let Some(draft) = win.edits.get_mut(&field(pane, DRAFT)) {
+        draft.focused = false;
+    }
+}
+
 /// Sets the draft to `text`, the caret at its end.
-fn put(win: &mut Win, pane: PaneId, text: String) {
+pub(crate) fn put(win: &mut Win, pane: PaneId, text: String) {
     follow(win, pane);
     // The hub's copy first: a field that lost the keyboard is seeded again from it.
     if let Ok(mut hub) = win.hub.try_borrow_mut()
@@ -1010,6 +1026,14 @@ pub struct Composer<'a> {
     /// Going back to an earlier point is offered, and whether it asks about the files:
     /// [`back::standing`].
     pub back: Option<bool>,
+    /// The skills a `$` lists: [`lists::known`].
+    pub skills: Option<&'a yd_core::reduce::state::Skills>,
+    /// The usage limits a `/quota` shows: [`limits::standing`].
+    pub limits: Option<&'a yd_core::reduce::state::Limits>,
+    /// The watchers a `/watch` shows, and the time they are read against: [`watching::standing`].
+    pub watching: Option<(&'a yd_core::reduce::state::Watching, yd_core::ids::Millis)>,
+    /// The value a `/secret` asks for: [`secret::standing`].
+    pub secret: Option<secret::Card<'a>>,
     pub form: Form,
     /// The window's height above the keyboard, in the view's points: a phone's box grows to two
     /// fifths of it before it scrolls. 0 keeps a pane's six lines.
@@ -1019,6 +1043,33 @@ pub struct Composer<'a> {
 
 impl Composer<'_> {
     pub fn view(&self) -> El {
+        let whole = col().key(format!("{}.composer.whole", self.key));
+        let whole = whole.w_full().shrink().min_h(0.0).gap(4.0);
+        let list = self.list().map(|list| lists::alone(self.tokens, list));
+        whole.children(list).child(self.under())
+    }
+
+    /// The open card, for [`lists::above`].
+    pub fn over(&self) -> Vec<El> {
+        let (tokens, key, pane) = (self.tokens, self.key, self.pane);
+        let limits = self.limits.map(|of| limits::card(tokens, key, pane, of));
+        let watching = self.watching;
+        let watching = watching.map(|(of, now)| watching::card(tokens, key, pane, of, now));
+        let secret = self.secret.as_ref();
+        let secret = secret.map(|of| secret::card(tokens, key, pane, of));
+        let cards = [limits, watching, secret].into_iter().flatten();
+        cards.collect()
+    }
+
+    /// The list the draft's last word opens.
+    pub(crate) fn list(&self) -> Option<El> {
+        let draft = self.draft.map_or("", |draft| draft.text.as_str());
+        let picks = || lists::menu(self.tokens, self.key, self.pane, draft, self.skills);
+        (self.finder(draft).or_else(|| self.commands(draft))).or_else(picks)
+    }
+
+    /// The box, and the lines that belong to it.
+    pub fn under(&self) -> El {
         let tokens = self.tokens;
         let pane = self.pane;
         let blank = TextEdit::new("");
@@ -1032,7 +1083,7 @@ impl Composer<'_> {
             Form::Pane => (BODY.lh(17.0), 6),
             Form::Reading { .. } => (READ_PROSE.lh(19.0), 8),
         };
-        let (to, keyed) = (self.send.clone(), self.send.clone());
+        let (to, keyed, typed) = (self.send.clone(), self.send.clone(), self.send.clone());
         let (key, sent) = (self.key.to_owned(), self.key.to_owned());
         let field = text_input(draft, style)
             .key(format!("{}.composer.input", self.key))
@@ -1052,7 +1103,8 @@ impl Composer<'_> {
             .on_edit(move |win: &mut Win| edit(win, pane))
             .on_input_change(move |win: &mut Win, _tx: &mut Tx| {
                 lists::swap(win, pane);
-                sync(win, pane)
+                sync(win, pane);
+                lists::ask(win, pane, &typed)
             })
             .on_input_paste(move |win: &mut Win, pasted, _: &mut Tx| {
                 image::take(win, pasted.image()) || paste::take(win, pane, pasted)
@@ -1116,7 +1168,7 @@ impl Composer<'_> {
         // Incident: with no key of their own the box and its lines were taken for whatever came or
         // went over them, and flew in from its place.
         col()
-            .key(format!("{}.composer.whole", self.key))
+            .key(format!("{}.composer.under", self.key))
             .w_full()
             .gap(4.0)
             .children(queued)
@@ -1126,9 +1178,6 @@ impl Composer<'_> {
             .children((self.again.as_ref()).map(|edit| again::line(tokens, self.key, pane, edit)))
             .children((self.back).map(|files| back::line(tokens, self.key, pane, files)))
             .children(unattached)
-            .children(self.finder(&draft.text))
-            .children(self.commands(&draft.text))
-            .children(lists::menu(tokens, self.key, pane, &draft.text))
             .children(suggest::held(self.key, self.thread, &draft.text))
             .children(self.handed(&draft.text))
             .children(rewrite::arrived(self.key, pane, self.rewrite, self.thread))
@@ -1152,21 +1201,18 @@ impl Composer<'_> {
             .map(|files| found(files, draft))
             .unwrap_or_default();
         let key = format!("{}.composer.files", self.key);
-        let mut list = col().key(key.clone()).w_full().py(3.0).radius(6.0);
-        list = list.fill(colour(tokens.raised));
         if found.is_empty() {
             let none = format!("No file of the project matches @{}", line(word, 60));
-            return Some(
-                list.px(8.0)
-                    .child(text(none).font(META).color(colour(tokens.faint))),
-            );
+            let none = text(none).font(META).color(colour(tokens.faint));
+            let list = lists::over(tokens, &key, std::iter::once(none));
+            return Some(list.px(8.0));
         }
         let pane = self.pane;
         let rows = found.into_iter().enumerate().map(|(n, path)| {
             row()
                 .key(format!("{key}.{n}"))
                 .w_full()
-                .h(18.0)
+                .h(lists::high(tokens))
                 .px(8.0)
                 .center_y()
                 .cursor(Cursor::Pointer)
@@ -1179,7 +1225,7 @@ impl Composer<'_> {
                 )
                 .on_press(move |win: &mut Win| pick(win, pane, &path))
         });
-        Some(list.children(rows))
+        Some(lists::over(tokens, &key, rows))
     }
 
     /// The `/` menu, in a thread's own composer.

@@ -146,6 +146,43 @@ fn a_later_check_prints_only_what_it_found() {
 }
 
 #[test]
+fn a_later_check_keeps_each_metrics_number_and_the_note() {
+    let rows = [
+        json!({"id": "R1", "text": "out.txt exists", "status": "green"}),
+        json!({"id": "R2", "text": "size", "check": "bytes 4096", "metric": true}),
+    ];
+    let note = "2 lines of the check name no request";
+    let found = json!({"spec": {"rows": rows, "note": note}});
+    let printed = ran(&mut app(100), "s6", found.clone());
+    assert_eq!(
+        printed,
+        [
+            "  Spec  1/1",
+            "  ✓ R1",
+            "  · R2  size                              bytes 4096",
+            "    2 lines of the check name no request",
+        ]
+    );
+    let failing = details([Some("red"); 4], json!({}));
+    let resting = pinned(&failing, 40);
+    assert_eq!(resting.len(), 1, "one line rests: {resting:#?}");
+    assert!(
+        resting.first().is_some_and(|row| row.ends_with('…')),
+        "{resting:#?}"
+    );
+}
+
+#[test]
+fn the_resting_beads_are_the_rows_the_count_counts() {
+    let rows = [
+        json!({"id": "R1", "text": "out.txt exists", "status": "red"}),
+        json!({"id": "R2", "text": "size", "metric": true}),
+    ];
+    let line = pinned(&json!({"spec": {"rows": rows}}), 100);
+    assert_eq!(line, [" Spec  0/1  ●  ✕ out.txt exists"]);
+}
+
+#[test]
 fn a_refused_spec_says_why_and_leaves_the_pinned_one_alone() {
     let mut app = app(100);
     let why = json!({"spec": {"trouble": ["report.md is outside the project folder"]}});

@@ -165,12 +165,7 @@ impl App {
         }
     }
 
-    /// Invariant: written past [`App::commit_cell`], which drops every cell but an answer while a
-    /// late job's words are reconciled, and that state outlives the turn.
     fn draw_recap(&mut self, summary: String, next: Option<String>) {
-        self.release_thought();
-        self.flush_explored();
-        self.write_cell(&Cell::Recap { summary, next });
-        self.scheduler.request();
+        self.commit_cell(&Cell::Recap { summary, next });
     }
 }
