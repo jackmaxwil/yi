@@ -125,6 +125,11 @@ impl Uncommitted {
         self.drafted.as_ref() == Some(&self.message)
     }
 
+    /// Whether a draft can go into the message: it is empty, or Yi's own as drafted.
+    pub fn draftable(&self) -> bool {
+        self.drafted() || self.message.trim().is_empty()
+    }
+
     /// Whether its view opens in place of the branch's: there is work, or an end to tell of.
     pub fn leads(&self) -> bool {
         self.shown.is_some()
@@ -196,6 +201,8 @@ impl Uncommitted {
             return None;
         }
         self.began(Doing::Commit);
+        // The message a draft on its way was for goes with this commit.
+        self.before = None;
         (self.push, self.sent) = (push, self.message.clone());
         Some((
             COMMIT_METHOD,
@@ -276,6 +283,10 @@ impl Wire {
                 None
             }
             CommitAct::Draft if commit.drafting() => None,
+            CommitAct::Draft if !commit.draftable() => {
+                commit.fail("The message is yours: clear it, and Yi drafts one.");
+                None
+            }
             CommitAct::Draft => commit.pieces().map(|pieces| {
                 (commit.before, commit.said) = (Some(commit.message.clone()), None);
                 (COMMIT_MESSAGE_METHOD, json!({ "pieces": pieces }))
@@ -422,12 +433,22 @@ impl Uncommitted {
             if shown.files.is_empty() && shown.refused.is_none() {
                 self.picks = Picks::default();
             }
+            let goes = |shown: Option<&ChangesResult>| Some(shown?.push.as_ref()?.name());
+            let moved = goes(self.shown.as_ref()) != goes(Some(&shown));
             self.shown = Some(shown);
+            // The host may have asked by a branch the last look had not shown yet.
+            let named = self.owed && self.to().map(|to| &to.branch) == self.confirm.as_ref();
+            if moved && !named && self.confirm.take().is_some() {
+                self.owed = false;
+                self.fail("A push goes somewhere else now, so nothing was pushed.");
+            }
         }
     }
 
     fn draft(&mut self, answer: Result<Value, String>) {
-        let before = self.before.take();
+        let Some(before) = self.before.take() else {
+            return;
+        };
         let text = |field: &str| {
             let answer = answer.as_ref().ok()?;
             let text = answer.get(field)?.as_str()?.trim();
@@ -435,7 +456,7 @@ impl Uncommitted {
         };
         let why = answer.as_ref().err().cloned().or_else(|| text("reason"));
         match (text("text"), why) {
-            (Some(_), _) if before.as_ref() != Some(&self.message) => {
+            (Some(_), _) if before != self.message => {
                 self.fail("You typed while Yi drafted, so your words were kept.");
             }
             (Some(text), _) => {
