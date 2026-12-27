@@ -1717,6 +1717,9 @@ fn phrase_faults(fields: &std::collections::BTreeMap<String, String>) -> Vec<Str
             .is_empty()
     };
     for (at, one) in own.iter().enumerate() {
+        if !hears(one, one) {
+            faults.push(format!("`{one}` never fires"));
+        }
         for other in own.iter().skip(at + 1) {
             if hears(one, other) && hears(other, one) {
                 faults.push(format!("`{one}` and `{other}` are one phrase"));
@@ -1791,7 +1794,7 @@ fn a_skill_with_too_few_phrases_or_a_firing_near_miss_is_named() {
         ),
         ["near miss shares no word with a phrase: unrelated"]
     );
-    let twice = "ask: file issue | file an issue | open ticket";
+    let twice = "ask: file issue | file an issue | open ticket | why";
     let twice = phrase_faults(&std::collections::BTreeMap::from([
         ("match_phrases".to_owned(), twice.to_owned()),
         (
@@ -1802,8 +1805,9 @@ fn a_skill_with_too_few_phrases_or_a_firing_near_miss_is_named() {
     assert_eq!(
         twice,
         [
-            "3 phrases, not 12 to 24",
-            "`file issue` and `file an issue` are one phrase"
+            "4 phrases, not 12 to 24",
+            "`file issue` and `file an issue` are one phrase",
+            "`why` never fires"
         ]
     );
 }
