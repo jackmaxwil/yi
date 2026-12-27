@@ -184,7 +184,8 @@ fn top_part(over: &[Picked], is: impl Fn(&str) -> bool) -> bool {
 /// tells which pane it was in; a menu is of what it was opened from, and a line is of no pane.
 fn pressed(_: &mut Win, _: PointerButton, at: PointerEvent, tx: &mut Tx) {
     let goes = |win: &mut Win, over: Vec<Picked>, _: &mut Tx| {
-        if on_top(&over, context::KEY) || top_part(&over, |part| part.starts_with(resize::LINE)) {
+        let line = |part: &str| part.starts_with(resize::LINE) || part == resize::SIDE;
+        if on_top(&over, context::KEY) || top_part(&over, line) {
             return;
         }
         let pane = win.hub.try_borrow().ok().and_then(|hub| {

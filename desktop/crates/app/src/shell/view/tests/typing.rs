@@ -508,13 +508,14 @@ fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
     read.press(&finds)?;
     assert!(holds(&mut read, &finds), "its find bar");
 
-    // The line beside it, dragged to make it wider.
+    // A line beside it, or the edge of the list of chats, dragged to make room.
     let mut read = typing()?;
     let shown = read.runtime.elements();
     let line = |key: &&str| key.starts_with("grid.line.right-");
     let lines = shown.iter().filter_map(|e| e.key.as_deref()).filter(line);
-    let lines: Vec<_> = lines.map(str::to_owned).collect();
+    let mut lines: Vec<_> = lines.map(str::to_owned).collect();
     assert!(!lines.is_empty(), "no line between two panes");
+    lines.push("shell.sidebar.edge".to_owned());
     for line in lines {
         let (x, y) = centre(&read.runtime, &line)?;
         read.runtime.pointer_move(x, y);
@@ -594,7 +595,9 @@ fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
     read.waits();
     let was = read.said()?;
     assert_ne!(was, SAID);
-    let (x, y) = centre(&read.runtime, "chat-8.timeline")?;
+    let (x, y) = centre(&read.runtime, "chat-8.conversation")?;
+    let answer = "chat-8.message.5.answer";
+    let (_, before) = centre(&read.runtime, answer)?;
     let at = read.runtime.clock();
     read.runtime.touch(1, TouchPhase::Started, x, y, at);
     read.runtime.frame(1.0 / 60.0);
@@ -606,6 +609,8 @@ fn a_finger_that_scrolls_the_chat_leaves_the_keyboard_in_the_file() -> Check {
     read.runtime
         .touch(1, TouchPhase::Ended, x, y + 72.0, at + 0.2);
     settle(&mut read.runtime);
+    let (_, after) = centre(&read.runtime, answer)?;
+    assert!(after > before + 30.0, "no scroll: {before}, {after}");
     read.typed("ñ");
     read.waits();
     assert_eq!(read.said()?.replacen('ñ', "", 1), was);

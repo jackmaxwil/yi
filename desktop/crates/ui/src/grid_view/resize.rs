@@ -13,6 +13,8 @@ use crate::win::Win;
 pub const OVER_PANES: i16 = 2;
 /// What the key of every handle begins with.
 pub const LINE: &str = "grid.line.";
+/// The key of the edge that makes the list of chats wider.
+pub const SIDE: &str = "shell.sidebar.edge";
 
 /// One handle along an edge of `rect`: the right edge for columns, the bottom for rows.
 fn handle(

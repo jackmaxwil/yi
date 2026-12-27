@@ -70,8 +70,9 @@ has the keyboard keeps a letter for itself: a press on a file's row in Files lea
 the list, so the arrows go on there, until the text or its tab is pressed.
 A letter goes into a file only when the file is what was pressed or stepped to last: a press on
 anything else, or the keyboard going anywhere else, ends that until the file is pressed again. A
-file that was being typed into gives the keyboard up at that press on the Mac, though not when the
-line between two panes is dragged. On an iPad it keeps it, since a finger there may only scroll.
+file that was being typed into gives the keyboard up at that press on the Mac, though not when a
+line between two panes or the edge of the list of chats is dragged. On an iPad it keeps it, since a
+finger there may only scroll.
 
 The terminal's menu of a file calls the rows it shares with the apps by the same words: Find,
 History, Changes, Outline, Problems, Go to symbol, Restart and Copy path. It has no Attach

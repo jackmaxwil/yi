@@ -7,6 +7,7 @@ use yd_core::ids::CommandId;
 use yd_core::kind::Kind;
 use yd_core::reduce::step::commands::NEW;
 use yd_panes::thread_list::{self, PLUS};
+use yd_ui::grid_view::resize::SIDE;
 use yd_ui::kit::icons::glyph;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
@@ -69,7 +70,7 @@ fn resize(win: &mut Win, drag: &mut Drag, from: f32, across: f32) {
 
 /// A strip along the inside of the sidebar's right edge that takes a drag.
 fn edge(from: f32, across: f32) -> El {
-    el().key("shell.sidebar.edge")
+    el().key(SIDE)
         .pin(None, Some(0.0), Some(0.0), Some(0.0))
         .w(REACH)
         .cursor(Cursor::ResizeColumn)
