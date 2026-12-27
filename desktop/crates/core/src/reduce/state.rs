@@ -13,6 +13,7 @@ use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
 use crate::reduce::chime::Typed;
+use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
 use crate::reduce::jobs::watch::{Watch, Watched};
 use crate::reduce::past::{Pasts, WHY};
@@ -97,6 +98,8 @@ pub struct Wire {
     pub improve: Option<Option<RewriteLength>>,
     /// Files being edited, their unsaved text with them.
     pub drafts: Drafts,
+    /// Each thread's debugger, as the server last told it.
+    pub debugs: Debugs,
     /// Each checkout's merge of the branch it began from.
     pub brings: Brings,
     /// Each checkout's merge into its project folder.
@@ -265,6 +268,11 @@ pub enum Asked {
     Job(Watched),
     /// How an edited file stands: `_yi/draft`.
     Draft(DraftId),
+    /// Something asked of a thread's debugger: `_yi/debug`.
+    Debug {
+        thread: ThreadId,
+        look: bool,
+    },
     Settle(DraftId),
     Bring(ThreadId, BringAsk),
     Merge(ThreadId, MergeAsk),
@@ -476,6 +484,10 @@ impl Asked {
             (WHY, Some(thread)) => Self::Wrote(file(thread)),
             (yi_types::search::SEARCH_METHOD, Some(thread)) => Self::Search { thread, ask: 0 },
             (yi_types::edits::EDITS_METHOD, Some(thread)) => Self::Edits(thread),
+            (yi_types::debug::DEBUG_METHOD, Some(thread)) => Self::Debug {
+                thread,
+                look: text("/do") == Some("look"),
+            },
             (request::NEW, _) => Self::New {
                 cwd: text("/cwd").unwrap_or_default().to_owned(),
                 first: Vec::new(),
@@ -588,6 +600,7 @@ impl Wire {
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
+            | Asked::Debug { .. }
             | Asked::Settle(_)
             | Asked::Bring(..)
             | Asked::Merge(..)

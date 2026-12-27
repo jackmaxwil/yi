@@ -26,13 +26,13 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
-/// None for what writes a folder: it ends when it is done, whether or not anybody waits, and only
-/// its answer says what it did.
+/// None for what writes a folder or starts a program: it ends when it is done, whether or not
+/// anybody waits, and only its answer says what it did.
 pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
     Some(match kind {
-        RequestKind::Edits(_) | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => {
-            return None;
-        }
+        RequestKind::Edits(_)
+        | RequestKind::Debug(..)
+        | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => return None,
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Slash(_) | RequestKind::Secret(_) => LONG_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,

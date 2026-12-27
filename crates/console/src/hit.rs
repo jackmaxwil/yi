@@ -36,11 +36,15 @@ pub enum Hit {
     Review(PaneId, crate::panes::ReviewPick),
     /// A change listed in an open timeline.
     Past(PaneId, usize),
+    /// A list's name or a row in a lists pane.
+    Record(PaneId, crate::records::Pick),
     EditorClose(PaneId, usize),
     /// A search pane's field, switch, tick or line.
     Finder(PaneId, crate::search_view::Spot),
     /// A notebook row that says the view was cut: the pane whose press shows every row.
     Cut(PaneId),
+    /// A debugger's control or row.
+    Debug(PaneId, crate::debugger::Press),
     /// A chat pane's completion row. A press inserts that row.
     Assist(PaneId, usize),
 }

@@ -11,8 +11,9 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{Millis, WindowId};
 use yd_core::msg::Effect;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{DebugAsk, stand_in as debugs};
 use yd_core::reduce::drafts::stand_in::Host;
-use yd_core::reduce::past::stand_in;
+use yd_core::reduce::past::stand_in::{self, answers};
 use yd_core::reduce::state::Link;
 use yd_core::row::Rows;
 use yd_ui::grid_view::view::alone;
@@ -27,6 +28,7 @@ use super::{Editor, FIND, SAVE, carry, follow, text_of, undo, why};
 use crate::dice::Dice;
 use crate::test_support::{press, tap};
 
+mod breakpoints;
 mod past;
 mod settle;
 
@@ -47,7 +49,9 @@ struct Desk {
     host: Host,
     asks: Rc<RefCell<Vec<Effect>>>,
     now: u64,
-    /// What was asked of the server, in order.
+    /// What the debugger was asked, but for how it stands.
+    debug: Vec<DebugAsk>,
+    /// What was asked of the server but for the debugger, in order.
     did: Vec<String>,
 }
 
@@ -78,6 +82,7 @@ impl Desk {
             host,
             asks,
             now: 10_000,
+            debug: Vec::new(),
             did: Vec::new(),
         };
         desk.pass(300)?;
@@ -93,16 +98,21 @@ impl Desk {
             self.rt.frame(0.016);
             let asked = std::mem::take(&mut *self.asks.borrow_mut());
             for ask in &asked {
-                if let Effect::Wire(request) = ask {
+                if let Effect::Wire(request) = ask
+                    && !request.line.contains("_yi/debug")
+                {
                     let did = request.line.split_once(r#""do":""#);
                     let did = did.and_then(|(_, did)| did.split_once('"'));
                     self.did.extend(did.map(|(did, _)| did.to_owned()));
                 }
             }
+            let debug = debugs::asks(&asked).into_iter();
+            self.debug
+                .extend(debug.filter(|ask| *ask != DebugAsk::Look));
             if !asked.is_empty() {
                 let hub = self.rt.state.hub.clone();
                 let model = &mut hub.try_borrow_mut()?.model;
-                let asked = stand_in::answers(model, asked);
+                let asked = answers(model, asked);
                 self.host.answer(model, asked);
             }
         }

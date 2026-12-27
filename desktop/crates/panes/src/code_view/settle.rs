@@ -14,7 +14,7 @@ use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{META, colour};
 use yd_ui::theme::scale::touch;
-use yd_ui::win::Win;
+use yd_ui::win::{Hub, Win};
 
 mod draw;
 
@@ -134,9 +134,13 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Whether the clashes stand where the text does.
 pub(super) fn shows(pane: &PaneCx<'_>) -> bool {
-    let writing = pane.state::<super::edit::Editor>();
+    over(pane.hub, pane.pane)
+}
+
+pub(super) fn over(hub: &Hub, pane: PaneId) -> bool {
+    let writing = hub.panes.get::<super::edit::Editor>(Some(pane));
     let writing = writing.is_some_and(|editor| editor.settle.writing);
-    let draft = draft_of(pane.hub, pane.pane);
+    let draft = draft_of(hub, pane);
     !writing && draft.is_some_and(|draft| draft.settling().is_some())
 }
 

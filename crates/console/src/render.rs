@@ -252,6 +252,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     let panes_zone = app.state.zone == Zone::Panes;
     let mut panes = Vec::new();
     let mut editor_cursor = None;
+    app.settle_comments();
     let notes = session_notes(app);
     for pane_rect in pane_rects {
         let content = app.state.panes.get(&pane_rect.id);
@@ -267,6 +268,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                     sessions,
                     notes: &notes,
                     options: &app.state.session_options,
+                    debugs: &app.debugs,
                     cmd: app.cmd_hints,
                     kitty: app.kitty,
                     settings: crate::app::settings_title(app.state.remote.as_ref()),
@@ -281,11 +283,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
                 PaneContent::Session { chat: Some(_), .. } | PaneContent::Child { .. }
             )
         });
-        let aside = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
-            Some(PaneContent::Editor(editor)) => editor.draft.said.clone(),
-            Some(PaneContent::Search(search)) => crate::search_view::aside(search),
-            _ => String::new(),
-        };
+        let aside = aside_of(app.state.panes.get(&pane_rect.id));
         if pane_rect.focused && panes_zone {
             editor_cursor = match app.state.panes.get(&pane_rect.id).map(|pane| &pane.content) {
                 Some(PaneContent::Editor(editor)) => crate::editor_view::cursor_cell(editor, inner),
@@ -336,10 +334,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         header_buttons: header_buttons(header, taken),
         ..Hits::default()
     });
-    crate::editor_view::offer_tabs(app);
-    crate::panes::offer_review(app);
-    crate::past_view::offer(app);
-    crate::search_view::offer(app);
+    offer_panes(app);
 
     ViewState {
         sidebar,
@@ -351,6 +346,24 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         framed,
         rail_edge,
     }
+}
+
+fn aside_of(pane: Option<&Pane>) -> String {
+    match pane.map(|pane| &pane.content) {
+        Some(PaneContent::Editor(editor)) => editor.draft.said.clone(),
+        Some(PaneContent::Search(search)) => crate::search_view::aside(search),
+        _ => String::new(),
+    }
+}
+
+/// What a press inside each kind of pane reaches.
+fn offer_panes(app: &mut App) {
+    crate::editor_view::offer_tabs(app);
+    crate::debugger::offer(app);
+    crate::panes::offer_review(app);
+    crate::past_view::offer(app);
+    crate::search_view::offer(app);
+    crate::records::offer(app);
 }
 
 fn session_notes(app: &App) -> std::collections::BTreeMap<SessionId, String> {
@@ -457,6 +470,7 @@ struct PaneData<'a> {
     sessions: &'a std::collections::BTreeMap<SessionId, SessionRow>,
     notes: &'a std::collections::BTreeMap<SessionId, String>,
     options: &'a crate::model::SessionOptions,
+    debugs: &'a std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     cmd: bool,
     kitty: bool,
     settings: String,
@@ -528,7 +542,15 @@ fn pane_view_content(
             let (lines, scroll) = windowed(all, &mut pane.scroll_from_bottom, visible);
             (format!("Δ {}", short_path(path)), lines, scroll)
         }
-        PaneContent::Editor(editor) => crate::editor_view::view(editor, inner, theme, view.cmd),
+        PaneContent::Editor(editor) => {
+            let session = editor.draft.session.as_ref();
+            let held = session.and_then(|session| view.debugs.get(session));
+            let marks = crate::app::FileMarks::of(held, editor);
+            if marks != editor.debug {
+                (editor.debug, editor.drawn) = (marks, None);
+            }
+            crate::editor_view::view(editor, inner, theme, view.cmd)
+        }
         PaneContent::Search(search) => crate::search_view::view(search, inner, theme, view.cmd),
         PaneContent::Browser(browser) => {
             let (title, lines) = browser.view(inner, view.kitty, theme);
@@ -542,6 +564,16 @@ fn pane_view_content(
             let options = options.map_or(&[][..], Vec::as_slice);
             let lines = crate::settings::view(settings, options, view.cmd, width, visible, theme);
             (view.settings.clone(), lines, None)
+        }
+        PaneContent::Debugger(debugger) => {
+            pane.scroll_from_bottom = 0;
+            let held = view.debugs.get(&debugger.session);
+            let (title, lines) = debugger.view(held, inner, theme);
+            (title, lines, None)
+        }
+        PaneContent::Records(records) => {
+            let label = label_of(sessions, &records.session, width);
+            crate::records::draw(records, &label, inner, &mut pane.scroll_from_bottom, theme)
         }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);
@@ -565,8 +597,13 @@ fn pane_view_content(
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
             let rows = visible.saturating_sub(review.head.len());
+            if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
+                pane.scroll_from_bottom =
+                    crate::panes::TOP.saturating_sub(row.saturating_sub(rows / 2));
+            }
             let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
-            ui.hits = crate::panes::review_hits(review, inner);
+            let top = scroll.map_or(0, |(_, top)| top);
+            ui.hits = crate::app::comment::review_hits(review, inner, top);
             let mut lines = review.head.clone();
             lines.extend(body);
             (review.title.clone(), lines, scroll)

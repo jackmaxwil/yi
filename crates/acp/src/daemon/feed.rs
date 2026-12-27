@@ -160,9 +160,7 @@ mod tests {
         );
         assert!(phone_seen.try_recv().is_err(), "a refused put was heard");
 
-        supervisor
-            .handle_client_line(8, put(4, "debugger", 1))
-            .await;
+        supervisor.handle_client_line(8, put(4, "lsp", 1)).await;
         let refused = line(&mut phone_seen)?["error"]["message"].clone();
         let named = "refused for phone, a paired device";
         assert!(

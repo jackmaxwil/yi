@@ -72,3 +72,16 @@ fn cells_with_no_picture_give_ipython_nothing_to_show() -> Result<(), Box<dyn Er
     assert!(!kinds(&hub, MAIN).contains(&PaneKind::IPython));
     Ok(())
 }
+
+/// Dies with a paused program's debugger listed on All among the panels with nothing in them.
+#[test]
+fn a_debugger_has_something_to_show_while_a_program_runs() -> Result<(), Box<dyn Error>> {
+    for (name, want) in [("debugger/not-started", false), ("debugger/mockup", true)] {
+        let hub = Hub::new(PANES, scenes().collect());
+        let mut hub = hub.try_borrow_mut()?;
+        let scene = scenes().find(|scene| scene.name == name);
+        (scene.ok_or(name)?.setup)(&mut hub);
+        assert_eq!(super::shows(&hub, MAIN, PaneKind::Debugger), want, "{name}");
+    }
+    Ok(())
+}

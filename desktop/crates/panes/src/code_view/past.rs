@@ -57,7 +57,7 @@ pub const WHO_COMMAND: Command = Command {
 };
 
 /// The timeline over the file `pane` shows, when one is open.
-fn open_in(hub: &Hub, pane: PaneId) -> Option<&Timeline> {
+pub(super) fn open_in(hub: &Hub, pane: PaneId) -> Option<&Timeline> {
     hub.model.wire.pasts.get(&id_of(hub, pane)?)
 }
 

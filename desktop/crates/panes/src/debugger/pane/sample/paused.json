@@ -1,0 +1,155 @@
+{
+ "state": {
+  "began": 1798000000000,
+  "rev": 9,
+  "root": "/work/atlas-api",
+  "status": "paused",
+  "adapter": "LLDB",
+  "program": "api",
+  "pid": 48213,
+  "reason": "breakpoint",
+  "threads": [
+   {
+    "id": "1",
+    "name": "tokio worker",
+    "paused": true
+   },
+   {
+    "id": "2",
+    "name": "thread 2",
+    "paused": true
+   },
+   {
+    "id": "3",
+    "name": "thread 3",
+    "paused": true
+   },
+   {
+    "id": "4",
+    "name": "thread 4",
+    "paused": true
+   },
+   {
+    "id": "5",
+    "name": "thread 5",
+    "paused": true
+   }
+  ],
+  "thread": "1",
+  "frames": [
+   {
+    "name": "Bucket::take",
+    "path": "/work/atlas-api/src/middleware/rate_limit.rs",
+    "line": 18
+   },
+   {
+    "name": "RateLimit::call",
+    "path": "/work/atlas-api/src/middleware/rate_limit.rs",
+    "line": 52
+   },
+   {
+    "name": "upload",
+    "path": "/work/atlas-api/src/routes/upload.rs",
+    "line": 31
+   },
+   {
+    "name": "axum::serve",
+    "line": 0
+   }
+  ],
+  "frame": 0,
+  "variables": [
+   {
+    "id": "self",
+    "name": "self",
+    "value": "",
+    "type": "&mut Bucket",
+    "expandable": true
+   },
+   {
+    "id": "self.tokens",
+    "parent": "self",
+    "name": "tokens",
+    "value": "0",
+    "type": "u32",
+    "was": "1"
+   },
+   {
+    "id": "self.refill_at",
+    "parent": "self",
+    "name": "refill_at",
+    "value": "1772.62s",
+    "type": "Instant",
+    "expandable": true
+   },
+   {
+    "id": "now",
+    "name": "now",
+    "value": "1731.42s",
+    "type": "Instant",
+    "expandable": true
+   },
+   {
+    "id": "left",
+    "name": "left",
+    "value": "",
+    "type": "not set yet"
+   }
+  ],
+  "watches": [
+   {
+    "n": 1,
+    "expression": "self.refill_at - now",
+    "value": "41.2s",
+    "type": "Duration",
+    "was": "42.2s"
+   },
+   {
+    "n": 2,
+    "expression": "LIMIT",
+    "value": "20",
+    "type": "u32"
+   }
+  ],
+  "breakpoints": [
+   {
+    "path": "/work/atlas-api/src/middleware/rate_limit.rs",
+    "line": 14,
+    "hits": 20
+   },
+   {
+    "path": "/work/atlas-api/src/middleware/rate_limit.rs",
+    "line": 18,
+    "condition": "self.tokens == 0",
+    "hits": 1
+   },
+   {
+    "path": "/work/atlas-api/src/routes/upload.rs",
+    "line": 31,
+    "off": true
+   }
+  ]
+ },
+ "lines": [
+  {
+   "n": 1,
+   "role": "input",
+   "text": "breakpoint set -f rate_limit.rs -l 18 -c 'self.tokens == 0'"
+  },
+  {
+   "n": 2,
+   "role": "output",
+   "text": "Breakpoint 2: where = api`Bucket::take + 96 at rate_limit.rs:18"
+  },
+  {
+   "n": 3,
+   "role": "input",
+   "text": "p self.refill_at - now"
+  },
+  {
+   "n": 4,
+   "role": "output",
+   "text": "(core::time::Duration) 41.2s"
+  }
+ ]
+}

@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rune::credentials::Credentials;
-use rune::{Env, Key, KeyEvent, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Runtime, TextEdit, TouchPhase, Tx};
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::MESSAGE_FORK;
 use yd_core::command::table::{Route, Run as Ran, Target};
 use yd_core::kind::Kind;
 use yd_core::model::Model;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{DebugState, DebugStatus};
 use yd_core::reduce::drafts::{Draft, DraftId};
 use yd_core::reduce::past::Past;
 use yd_core::reduce::searches::Finder;
@@ -26,7 +28,7 @@ use yd_core::reduce::step::commands::{ALLOW, NEW, STEER, message_address};
 use yd_core::reduce::threads::Run;
 use yd_core::settings::schema::SettingValue;
 use yd_core::wire::event::Down;
-use yd_panes::thread_list;
+use yd_panes::{compact, thread_list};
 use yd_ui::grid_view::view::open_file;
 use yd_ui::win::{Win, dispatch};
 use yi_phone::hosts::{self, Screen, State};
@@ -39,7 +41,9 @@ type Check = Result<(), Box<dyn Error>>;
 
 const SIZE: (f32, f32) = (390.0, 844.0);
 const INSETS: [f32; 4] = [59.0, 0.0, 34.0, 0.0];
-const PATIENCE: Duration = Duration::from_secs(30);
+/// Incident: at the 30 s the app itself then waited for one answer, a slow host failed a journey
+/// whose next ask would have passed.
+const PATIENCE: Duration = Duration::from_secs(120);
 const PROMPT: &str = "run the command";
 /// Replies for a worker fed a cassette: a bash call, which asks first under `--confirm`, then
 /// the turn's last words.
@@ -314,6 +318,20 @@ fn past(model: &Model) -> Option<&Past> {
     Some(&model.wire.pasts.get(&id(model)?)?.past)
 }
 
+/// Where the program of the one session stands, once every part of that is read.
+fn debugged(model: &Model) -> Option<&DebugState> {
+    let thread = model.wire.threads.values().next()?;
+    let state = &model.wire.debugs.get(&thread.id)?.view.state;
+    (!state.loading).then_some(state)
+}
+
+fn paused(model: &Model, line: u64) -> bool {
+    debugged(model).is_some_and(|state| {
+        let first = state.frames.first();
+        state.status == DebugStatus::Paused && first.is_some_and(|frame| frame.line == line)
+    })
+}
+
 struct Phone {
     runtime: Runtime<Win>,
 }
@@ -381,8 +399,16 @@ impl Phone {
             }
             if began.elapsed() > PATIENCE {
                 let said = self.hosts().ok().and_then(|state| state.said.clone());
-                let link = format!("{:?}", self.runtime.state.hub.try_borrow()?.model.wire.link);
-                return Err(format!("never: {what} (said {said:?}, link {link})").into());
+                let model = &self.runtime.state.hub.try_borrow()?.model;
+                let link = &model.wire.link;
+                let debug = debugged(model).map(|state| (&state.status, &state.reason));
+                let mut threads = model.wire.threads.keys();
+                let refused = threads.find_map(|id| model.wire.debugs.get(id)?.refused.clone());
+                return Err(format!(
+                    "never: {what} (said {said:?}, link {link:?}, debugger {debug:?}, refused \
+                     {refused:?})"
+                )
+                .into());
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -411,6 +437,57 @@ impl Phone {
             self.frame();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Holds a finger on it as long as a person does for its menu.
+    fn held(&mut self, end: &str) -> Check {
+        let [x, y, w, h] = self.rect(end)?;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.runtime.touch(1, TouchPhase::Started, x, y, 0.0);
+        for _ in 0..48 {
+            self.frame();
+        }
+        self.runtime.touch(1, TouchPhase::Ended, x, y, 0.8);
+        self.frame();
+        Ok(())
+    }
+
+    /// The debugger brought to the front, and the frames its parts take to come to rest.
+    fn debugger(&mut self) -> Check {
+        let show = |win: &mut Win, tx: &mut Tx| compact::show(win, tx, PaneKind::Debugger);
+        self.runtime.update(show);
+        self.until("the server says how the debugger stands", |_, model| {
+            debugged(model).is_some_and(|state| state.began > 0)
+        })?;
+        for _ in 0..60 {
+            self.frame();
+        }
+        Ok(())
+    }
+
+    /// Presses a part of the debugger, dragged up to first by a finger on the lists.
+    fn reached(&mut self, end: &str) -> Check {
+        for _ in 0..40 {
+            let ([_, y, _, h], [_, top, wide, tall]) = (self.rect(end)?, self.rect(".body")?);
+            if y >= top && y + h <= top + tall {
+                return self.press(end);
+            }
+            let (x, by) = (wide / 2.0, if y < top { 13.0 } else { -13.0 });
+            let from = top + tall * if y < top { 0.2 } else { 0.8 };
+            self.runtime.touch(1, TouchPhase::Started, x, from, 0.0);
+            for moved in 1..=20u8 {
+                let at = from + by * f32::from(moved);
+                self.runtime
+                    .touch(1, TouchPhase::Moved, x, at, f64::from(moved) / 60.0);
+                self.frame();
+            }
+            let at = from + by * 20.0;
+            self.runtime.touch(1, TouchPhase::Ended, x, at, 1.0);
+            for _ in 0..12 {
+                self.frame();
+            }
+        }
+        Err(format!("no finger brings …{end} into sight").into())
     }
 
     fn typed(&mut self, field: &str, words: &str) -> Check {
@@ -996,6 +1073,105 @@ fn words_typed_on_a_phone_that_dies_wait_on_the_next_and_never_overwrite() -> Ch
     })?;
     assert_eq!(std::fs::read_to_string(&file)?, typed);
     Ok(())
+}
+
+/// Dies with a phone that cannot set a breakpoint, start a program or step it, or whose own death
+/// ends the program or hides it from the next one.
+#[test]
+#[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
+fn a_program_paused_from_a_phone_that_dies_is_stepped_and_stopped_from_the_next() -> Check {
+    let host = Host::start()?;
+    let root = PathBuf::from(host.project());
+    // The debugger is the recording of a real `debugpy`, as the project's own Python starts it.
+    let dap = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/runtime/tests/fixtures");
+    let dap = dap.join("dap").canonicalize()?;
+    std::fs::copy(dap.join("take.py"), root.join("take.py"))?;
+    std::fs::create_dir_all(root.join(".venv/bin"))?;
+    let python = root.join(".venv/bin/python");
+    // Less the two asks for a long value, which this phone never opens.
+    let tape = std::fs::read_to_string(dap.join("debugpy-take.jsonl"))?;
+    let kept = tape.lines().filter(|line| {
+        let step: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+        let (sent, msg) = (step["dir"] == "send", &step["msg"]);
+        let asked = if sent {
+            &msg["seq"]
+        } else {
+            &msg["request_seq"]
+        };
+        !(asked == 11 || asked == 12)
+    });
+    let kept: Vec<&str> = kept.collect();
+    let tape = root.with_file_name("take.jsonl");
+    std::fs::write(&tape, kept.join("\n"))?;
+    let adapter = dap.join("adapter.py");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = -m ] || exit 0\nexec python3 '{}' replay '{}'\n",
+        adapter.display(),
+        tape.display()
+    );
+    std::fs::write(&python, script)?;
+    std::fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+
+    let mut phone = Phone::first_run(&host.home.with_file_name("phone"));
+    phone.pair(&host.relay, &host.code()?)?;
+    phone.joined()?;
+    phone.prompted_once(&host.project())?;
+    let file = "yi://file/take.py".parse()?;
+    let open = move |win: &mut Win, tx: &mut Tx| open_file(win, tx, file);
+    phone.runtime.update(open);
+    phone.until("the file may be typed into", |_, model| {
+        let mut drafts = model.wire.threads.values().filter_map(|thread| {
+            let path = format!("{}/take.py", thread.cwd);
+            let thread = thread.id.clone();
+            model.wire.drafts.get(&DraftId { thread, path })
+        });
+        drafts.any(Draft::writable)
+    })?;
+    phone.held(".L6")?;
+    phone.press(".row.lines.break")?;
+    phone.until("the breakpoint is kept", |_, model| {
+        debugged(model).is_some_and(|state| state.breakpoints.len() == 1)
+    })?;
+    phone.debugger()?;
+    phone.typed(".watch.input", "now")?;
+    phone.runtime.key(KeyEvent::from(Key::Enter));
+    phone.until("the watch is kept", |_, model| {
+        debugged(model).is_some_and(|state| state.watches.len() == 1)
+    })?;
+    // The line begins with the file that is open.
+    phone.typed(".start.input", " --é")?;
+    // Typed and left, and the phone is turned and back, before Start is pressed.
+    phone.reached(".breakpoints.heading")?;
+    for size in [(SIZE.1, SIZE.0), SIZE] {
+        phone.runtime.set_viewport(size, 3.0);
+        for _ in 0..30 {
+            phone.frame();
+        }
+    }
+    phone.reached(".source.state.start")?;
+    phone.until("the program stops there", |_, model| paused(model, 6))?;
+    drop(phone);
+
+    let mut next = Phone::first_run(&host.home.with_file_name("next"));
+    next.pair(&host.relay, &host.code()?)?;
+    next.joined()?;
+    next.until("the session is listed", |_, model| {
+        !model.wire.threads.is_empty()
+    })?;
+    next.listed()?;
+    next.debugger()?;
+    next.until("the program still stands", |_, model| paused(model, 6))?;
+    next.reached(".variables.row.var:bucket")?;
+    next.until("what the value holds is shown", |_, model| {
+        debugged(model).is_some_and(|state| state.variables.iter().any(|v| v.id == "bucket.'é'"))
+    })?;
+    next.press(".control.step-over")?;
+    next.until("the program steps", |_, model| paused(model, 7))?;
+    next.press(".control.stop")?;
+    next.until("the program is stopped", |_, model| {
+        let stopped = |state: &DebugState| state.status == DebugStatus::Stopped;
+        debugged(model).is_some_and(stopped)
+    })
 }
 
 /// Dies with a clash a phone cannot settle, the change nobody clashed over lost, or the settled

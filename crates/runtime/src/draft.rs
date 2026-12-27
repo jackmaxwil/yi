@@ -43,6 +43,12 @@ pub fn stamps(home: &Path, file: &Path) -> Stamps {
     Stamps([file.to_path_buf(), draft_file(home, file)].map(|at| Stamp::of(&at, None)))
 }
 
+/// The unsaved edits kept for the file at `file`, a whole path with its links followed.
+pub(crate) fn kept(home: &Path, file: &Path) -> Option<StoredDraft> {
+    let bytes = std::fs::read(draft_file(home, file)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// What the model is told after it writes a file the person has unsaved edits to.
 pub(crate) fn unsaved_row(file: &Path) -> Option<String> {
     let home = PathBuf::from(std::env::var_os("HOME")?);

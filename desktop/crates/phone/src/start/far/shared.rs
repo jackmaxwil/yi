@@ -1,4 +1,4 @@
-//! Desktop's language servers, debugger and plugins as Desktop on the host puts them on its
+//! Desktop's language servers as Desktop on the host puts them on its
 //! daemon: the newest set when the panel opens, then each set the daemon passes on.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -125,47 +125,24 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with a phone that greys Language servers or Debugger though Desktop on the host
-    /// serves it, or lists one Desktop never put: the panels are the host's to say.
+    /// Dies with a phone that greys Language servers though Desktop on the host serves it, or
+    /// lists one Desktop never put: the panels are the host's to say.
     #[test]
     fn a_phone_lists_only_the_panels_desktop_on_the_host_has_put() -> Check {
-        use yd_core::pane::PaneKind::{Debugger, LanguageServers};
+        use yd_core::pane::PaneKind::LanguageServers;
         let (host, _said, _client) = peer()?;
         let (found, heard) = std::sync::mpsc::channel();
         let asker = host.asker.clone();
         std::thread::spawn(move || offered(&asker, &found, &|| {}));
         let mut said = Vec::new();
-        until("Desktop's later debugger put is heard", || {
+        until("Desktop's later put is heard", || {
             said.extend(heard.try_iter());
-            said.contains(&Debugger)
+            said.len() > 1
         })?;
         std::thread::sleep(std::time::Duration::from_millis(400));
         said.extend(heard.try_iter());
         // Each put names its panel again; the phone's list keeps one of each.
-        assert_eq!(said, [LanguageServers, LanguageServers, Debugger]);
+        assert_eq!(said, [LanguageServers, LanguageServers]);
         Ok(())
-    }
-
-    /// Dies with a Debugger panel that waits for ever though Desktop serves it: with no run its
-    /// set is empty, which is the answer, and nothing but the open panel asks for it.
-    #[test]
-    fn an_open_debugger_reads_the_empty_set_desktop_put() -> Check {
-        use yd_core::feed::DEBUGGER;
-        use yd_core::pane::PaneKind::Debugger;
-        let mut phone = crate::root::tests::Phone::bare()?;
-        let (said, _heard) = std::sync::mpsc::channel();
-        let link = Box::new(super::super::page::tests::Peer(said));
-        crate::start::connect(&mut phone.runtime.state, link, std::sync::Arc::new(|| {}));
-        phone.until("Desktop serves Debugger", |model| {
-            let served = model.wire.served.as_ref();
-            served.is_some_and(|served| served.contains(&Debugger))
-        })?;
-        phone.runtime.update(|win, tx| {
-            yd_panes::compact::show(win, tx, Debugger);
-        });
-        phone.until("the panel's set is read", |model| {
-            let table = model.tables.get(DEBUGGER);
-            table.is_some_and(|table| *table.status() != FeedStatus::Loading)
-        })
     }
 }

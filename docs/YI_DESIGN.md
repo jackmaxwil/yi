@@ -27,7 +27,7 @@ A top-level feature enters only when one leaves, and this list changes in the sa
 documents carry, cut at `HEAD` and merged by commit (§14) ·
 A resident MCP client or MCP as a registered tool · ACP v1 · unattended skill creation or
 self-modification (a `just refine` variant lands only as a PR the owner merges) · embeddings and
-semantic search · resident LSP or DAP servers · a JavaScript runtime or Node sidecar · embedding
+semantic search · resident LSP servers (a debug adapter runs only while a person debugs, §17) · a JavaScript runtime or Node sidecar · embedding
 `yi-runtime` through N-API or WASM · document converters compiled into the binary · Windows · dynamically loaded plugins (extensions are
 in-process Rust, §6; a `yi plugin` is a pinned external program whose reader is compiled in,
 §17.1) · a GUI that is not `desktop/`, the Mac client of `yi serve` (§17.5) · a model tool for the console's browser pane, which shows the user a page and gives
@@ -1407,6 +1407,7 @@ and stops redialing, both with one sentence naming both versions and where to ru
 | `_yi/history{sessionId, path, do: list \| compare \| text}` | client → worker | One file's timeline, newest first, 50 rows a page (`after` the last row's id for the next): each agent step, turn, undo, save and commit that changed the file's content, over every chat of the project and its subagents, one in its own checkout marked `elsewhere`. A row names a chat and a step only where the record does: a step whose tool names other files gives its turn alone, and a change two chats may have made is "A turn in this folder". A row is `HistoryRow{id, kind, at, title, was, now, chat, turn, by, added, removed}`, where `was` and `now` are the two versions as addresses `_yi/read` answers. `compare{was, now}` is the patch between two versions and `text{version}` one version's text as an editor holds it; a client puts that text into the file's draft (`_yi/draft`), so no version ever writes a file; while the file has a clash to settle or a merge holds its draft, the client says to settle that first. Renames are git's own finding, never a guess of ours: a commit's (`diff-tree -M`, one row "renamed from …" even where no line changed), the working folder's against `HEAD`, and one between two snapshots. Of files with one text the one whose path ends most alike is followed, and where two do, or the file was copied, or its old name went on to another file, the look back stops: fewer rows, never another file's. What a row cannot show is a `[…]` note: a file that is new under its name with no rename known, content past 30 days, steps switched off in a slow project, chats, commits and renames past the read limits, a command that ran while another chat's turn was open, a file git ignores, a version over 2 MiB. |
 | `_yi/search{sessionId, app, query, include?, exclude?, case?, word?, regex?, replace?, after?}` | client → worker | Every line of the session's folder holding `query`, walked in the order the `grep` tool walks it and with its ignore rules; a file with unsaved words is searched as they stand and marked `unsaved`. The answer is `SearchResult{files, next?, ms, stopped, cut}`, a file `{path, hash, unsaved, hits}` and a hit `{line, at, text, ranges}`; offsets are bytes of the text `hash` names, which is what an editor shows, and with `replace` each range carries what it would become (`$1` a capture of a `regex`). A page ends after 500 matches, or once it has read for 150 ms and for as long as its walk took, and `next` is the `after` of the one following; one search lists 5,000 matches, 5 MiB of matches and what they become, and a line's first 400 characters, each cut said in `cut` as a `[…]` row, as are the files left out for being over 2 MiB or not text and the lines over 10,000 bytes, which a `regex` is not matched on. A `replace` over 1,000 bytes is refused. A search with an `app` stops the one that app asked before it, which answers `stopped` |
 | `_yi/edits{sessionId, files, do: preview \| apply, keep?}` | client → worker | A proposed change to one or more files, a search's replacements being the first kind: each file is `{path, hash, edits}` and each edit `{id, at, cut, put}` in bytes of the text `hash` names. `preview` answers a diff a file. `apply` makes the edits whose ids `keep` holds, after every file still hashes to what it was proposed on: one that moved, or cannot be written, stops the whole and nothing is written. One set holds 5,000 files, each named once. A file with an open draft is changed in the draft and not on disk, any other through the guarded write the edit tool uses. An edit in a clash still to settle is left out and named in the reason of its file, since only the person answers one. It holds the folder's lock as a merge does, waits up to 3 s for whatever has it, and is then refused with the name of that. Each file written is one of the person's saves in its timeline: the answer goes first, the saves are recorded once the lock is let go, and a timeline asked for meanwhile waits for them. `EditsResult{files, undo}` says of each file `ready`, `made`, `moved`, `refused`, `failed` or `untouched` with the reason, and `undo` is another proposal held to the same checks. An app with a changed file open hears of it through `_yi/draft_changed`, as of any change to that file. A worker making one is not replaced until it is done |
+| `_yi/debug{sessionId, do: look \| launch \| attach \| continue \| pause \| over \| into \| out \| restart \| stop \| thread \| frame \| frames \| break \| unbreak \| watch \| unwatch \| eval \| expand \| fold}` | client → worker | A person's debugger, one a session, run by the worker (`yi_runtime::debug`) and shown alike by every app: the answer is the whole state (`DebugState`), as `_yi/debug_changed` sends it, and the client that asked hears the notices from then on. `launch{program, args, cwd, env}` chooses the adapter by the file: `lldb-dap`, else `gdb`, for a built program or for the one `cargo` or the compiler makes of a Rust, C or C++ source, whose errors are output lines; `debugpy` of the project's own Python for `.py`; `js-debug` for JavaScript and TypeScript, whose requests to start another session are carried out. A missing adapter is answered with the command that installs it, and nothing installs itself. Breakpoints are the project's, with a condition, a log text and an off switch, kept in `~/.yi/breakpoints/<sha256 of the folder>.json`; its line is found again by its text, in the draft or the file each checkout has, however it was edited, and it is sent on the line the launched text had it. A file written since the program was built, or since a run or an attached program began, names no line: its breakpoints are not sent, and they and its frames say why (`unbound`). Frames and a variable's children come 100 at a time and output is the last 500 lines, each cut naming the ask that brings more. An end asks the adapter first, then ends the program it named, in whatever process group, if the adapter started it; one it did not is left running and said so, and one attached to is let go. Adapter and program end with the session or the worker, and no timer ends a run. A debugged program has the person's own rights, outside the session's sandbox, as the terminal pane's shell does, and any paired app may start, evaluate and attach. The model reads at `debug://` what a person's app already fetched, secrets hidden, and has no way to move the program or to fetch more |
 | `_yi/show{sessionId, address, cwd, strength}` | worker → client | Sent only to a session opened with `_meta.yi.shows`; `address` is a path, `path:LINE` or a `yi://` address as the model wrote it and `cwd` what a relative path is under. The client answers `{outcome, note?}`, `outcome` one of `peek`, `tab`, `front`, `refused`: the console opens the file in its editor panel, in front with the keys only for `front` after ten seconds with no key or mouse, else as a tab that waits. The daemon never parks one, answers it at once when no client is attached, and drops a client's error so another client's answer can win; the worker waits five seconds |
 
 `session/update` carries the standard kinds (`agent_message_chunk`, `agent_thought_chunk`,
@@ -1418,7 +1419,8 @@ last frame carries the ledger's `stats`, which the client sets its spend and cac
 the newest ordered active-main ancestry suffix since the prior commit cursor, bounded by the replay limits;
 a cut names kept/total and `session/resume` with `replayFrom: 0` as the full-branch call), `_yi/config`,
 `_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}` (as it changes, and to
-each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`, `_yi/landing`,
+each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`,
+`_yi/debug_changed{state, lines}`, `_yi/landing`,
 `_yi/subagent_update`, `_yi/heartbeat_changed`, `_yi/compaction` (replay only), `_yi/<custom_type>`.
 
 `yi serve` is a supervisor on `~/.yi/daemon.sock` (mode 0600): one `yi acp --cwd <root>` worker
@@ -1529,13 +1531,21 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   JSON, Quote, Inspect; on a prompt Re-ask from here and Rewind to here, the conversation or it and
   its files; on an answer Fork here, a side session beside the chat; Open in ▸ each app `open` in config.json
   names, run by the daemon on the message saved as markdown),
-  a pane (close, zoom, split) or a sidebar session (open, open beside, pin or unpin); ⌥c opens it for the
+  a pane (close, zoom, split) or a sidebar session (open, open beside, attach, pin); ⌥c opens it for the
   focused pane or session. A verb that never applies is absent, one blocked now is greyed with
   its reason, and a row with a key names it. With more than one pane in a tab, the focused pane's
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s: an approval in a chat
+  that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
+  and while its window is not in front it also says an approval in the focused chat, a question (the
+  chat's own or a child's), a failed turn and a finished one, each with its first line of
+  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second: approvals,
+  then questions, failures and finishes, and a question answered before its turn is not said. A key
+  or the window's return drops those still to come. A finish is said for the turns the chime plays
+  for, once the work rests, and `console.sound: false` silences both. None of these is written into
+  a chat, and a terminal that reports no focus gets only the first. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
   unless `console.sound` is false or the run is headless. Desktop and the phone do the same for
   the turns sent from them, the phone with the system's sound and a notice.
@@ -1550,6 +1560,15 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   a blank row between workspaces and no headers. Sessions started in one directory share an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
+- ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
+  (as it stands, claiming no lane; the project folder itself is named, a chat's own lane, held or
+  free, is left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
+  A console joined to another host lists no checkouts and says so.
+- ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
+  as one mark; the prompt carries its title and its `history://` address, never its words. A draft
+  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt; a review
+  comment over that is refused in its box. A mark is whole or gone: an insert inside one goes after
+  it, and a delete that touches one takes all of it, the paste's and the picture's too.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while
@@ -1561,7 +1580,11 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   session with no git base shows its own edits). Each file names the todo that was running when
   it changed, reads that changed nothing are counted, the header carries the claims and the
   landing, and `l` runs `/land` under the session's title. ↑/↓ selects a file and `w` asks the
-  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. A resumed
+  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. ↵, or a press on
+  a line's number, comments on a line: the comment is drawn under it and waits in the chat's draft
+  as one mark, which the next prompt replaces with the place, the words and the line. The comment
+  keeps the line's text from when it was opened: after an edit it is drawn under the nearest line
+  within 50 with that text, else above the file's lines with its old number. A resumed
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.
@@ -1569,6 +1592,15 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   (`_yi/history`): the changes on the left, on the right what the picked one did or, with `c`,
   how it differs from the file now. ↵ puts that version in the editor and `b` the one before it,
   unsaved and undone in one step. ⌥l names the change that wrote the caret's line (`_yi/why`).
+- ⌥⇧F opens the lists pane beside a chat, one list at a time (`s` cycles): the findings, read from
+  the todos, the goal's discoveries and the claims no todo carries; the last turn's steps, timed from
+  the entries the session stored; the last 40 tool calls with 20 lines of output each, then the tail
+  of the worker's log, read from the daemon's machine by `_yi/read log://worker` on opening and on
+  `r`, never polled. ↵ opens a row in place and `a` puts it in the chat's draft. Filing, dismissing
+  and merging a finding stay the desktop's: that triage lives in the app, on no wire. A list is
+  built when its chat's entries, goal, todos or claims changed and never while the chat rests; the
+  trace keeps its rows and reads only the new entries, and a draw lays out only the rows on
+  screen.
 - ⌘Y (⌥y) opens a terminal pane beside the focused one, running `$SHELL` in the focused
   session's working directory (its lane worktree once `_yi/workdir` names one), else the
   console's root. The PTY is the console's own: no daemon state, nothing on the socket. The
@@ -1594,7 +1626,12 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   main-frame navigation. Clicks, drags, the wheel and keys map to `Input.dispatch*`, the cell
   centre in CSS pixels at the terminal's cell size; ⌘, ⌥, ctrl+b and ctrl+c stay the console's.
   No Chrome, or a terminal without kitty graphics, is a `[…]` row in the pane naming the fix.
-- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser}`,
+- ⌥d opens the session's debugger beside the focused pane, and closes it: the controls, the line
+  the program stands on, variables, watches, frames, threads, breakpoints, output and a prompt.
+  F5 starts or continues, ⇧F5 stops, F10, F11 and ⇧F11 step over, in and out, from an editor
+  panel too, where F9 or a press in the gutter sets a breakpoint. ↑/↓ and the wheel pick a row,
+  enter opens it. The pane never opens by itself; a stop moves only an editor panel already open.
+- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser, Debugger}`,
   `SessionStatus{Blocked, Working, DoneUnseen, Idle, Unknown}`, `SidebarMode{Rail, Full}`,
   `Link{Connecting, Connected, Disconnected}`, `Mode{Normal, Prefix, Navigator, Menu}`
 - Owner: [`lib.rs`](../crates/console/src/lib.rs), [`model.rs`](../crates/console/src/model.rs)

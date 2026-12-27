@@ -125,7 +125,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown. | console restart |
 | `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
-| `console.sound` | play a short chime when a turn you sent from here ends: here is this console or one app, and on a phone it is the system's sound with a notice. | console restart |
+| `console.sound` | play a short chime when a turn you sent from here ends: here is this console or one app, and on a phone it is the system's sound with a notice; while the console's window is in the background the terminal's own notice says it finished too. | console restart |
 
 ## Local
 

@@ -6,13 +6,12 @@ use yd_core::address::attach::{ATTACH, AttachMsg};
 use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::command::by_kind::{
-    self, AGENT_STOP, AGENT_TRACE, FRAME_OPEN, PUT_BACK, REFERENCES, THREAD_FORK, THREAD_STOP,
-    THREAD_TRACE, TIMELINE, WHICH_TURN,
+    self, AGENT_STOP, AGENT_TRACE, BREAK_HERE, FRAME_OPEN, PUT_BACK, REFERENCES, THREAD_FORK,
+    THREAD_STOP, THREAD_TRACE, TIMELINE, WHICH_TURN,
 };
 use yd_core::command::table::{Route, Run, Target};
 use yd_core::command::tools::design::HAND;
-use yd_core::feed::DEBUGGER;
-use yd_core::ids::{CommandId, PaneId, RowId, ThreadId, WindowId};
+use yd_core::ids::{CommandId, PaneId, ThreadId, WindowId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
@@ -53,7 +52,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || findings::pane::carry(win, tx, command, target)
         || search::pane::carry(win, tx, command, show)
         || code_view::refs::carry(win, tx, command, target)
-        || debugger::pane::carry(win, tx, command, target)
+        || debugger::pane::carry(win, tx, command, target, show)
         || lsp::pane::carry(win, tx, command, target)
         || plugins::pane::carry(win, tx, command, target)
         || plugin_kit::pane::carry(win, tx, command, target)
@@ -163,12 +162,11 @@ fn across(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, show:
             .is_some()
         }
         (FRAME_OPEN, Kind::StackFrame) => {
-            let line = win.hub.try_borrow().ok().and_then(|hub| {
-                let row = hub.model.tables.get(DEBUGGER)?;
-                let row = row.find(&RowId::new(address.id()))?;
-                let file = Address::new(Kind::Lines, row.words("path")?).ok()?;
-                Some(file.part(format!("L{}", row.words("line")?)))
-            });
+            let line = win
+                .hub
+                .try_borrow()
+                .ok()
+                .and_then(|hub| debugger::pane::line_of(&hub, win.window, address));
             line.map(|line| open_file(win, tx, line)).is_some()
         }
         _ => false,
@@ -196,7 +194,7 @@ fn whole(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'static str
             code_view::edit::why(hub, window, command)
         }
         findings::desc::ACCEPT_ALL => findings::pane::why_all(hub, window),
-        _ => None,
+        _ => debugger::pane::why(hub, window, command, &Target::App),
     }
 }
 
@@ -227,6 +225,14 @@ fn thing(
         (WHICH_TURN, Kind::Lines) => {
             let turn = shown::thread(hub, window).and_then(|t| by_kind::turn_of(t, address.id()));
             turn.is_none().then_some("No turn here wrote it")
+        }
+        (FRAME_OPEN, Kind::StackFrame) => {
+            let line = debugger::pane::line_of(hub, window, address);
+            line.is_none().then_some("No line is known for it")
+        }
+        (BREAK_HERE, Kind::Lines) => {
+            let on = Target::Thing(address.clone());
+            debugger::pane::why(hub, window, command, &on)
         }
         (PUT_BACK, Kind::Lines) => changes::pane::hunk_at(hub, window, address).err(),
         (REFERENCES, Kind::Lines) => code_view::refs::why(hub, window, address),

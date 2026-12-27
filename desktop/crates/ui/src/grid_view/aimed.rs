@@ -44,13 +44,11 @@ fn own_others(hub: &Hub, pane: PaneId, address: &Address) -> Vec<TabId> {
     closing.map(|tab| tab.id).collect()
 }
 
-/// What a language server or the debugger does, both of them programs on a Mac: a client whose
-/// host fills its panels reads those two and can ask nothing of them.
-const FROM_THE_MAC: [CommandId; 6] = [
+/// What a language server does, a program on a Mac: a client whose host fills its panels reads
+/// what it says and can ask nothing of it.
+const FROM_THE_MAC: [CommandId; 4] = [
     by_kind::REFERENCES,
     by_kind::PROBLEM_FIX,
-    by_kind::BREAK_HERE,
-    by_kind::VARIABLE_WATCH,
     lsp::RESTART,
     lsp::FIXES,
 ];

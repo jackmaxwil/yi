@@ -28,9 +28,10 @@ pub fn detect_flavor(term_program: Option<&str>, kitty_id: Option<&str>) -> OscF
     }
 }
 
-/// Control bytes never reach the escape payload.
+/// Controls and characters that hide or turn round other text never reach the escape payload.
 fn sanitize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(200).collect()
+    let shown = |c: &char| !c.is_control() && !yi_types::encoding::invisible(*c);
+    text.chars().filter(shown).take(200).collect()
 }
 
 /// The escape string for one notification, or None when the terminal has no
@@ -77,22 +78,15 @@ impl NoteQueue {
         self.pending.retain(|note| note.session != *session);
     }
 
-    /// Notes whose delay elapsed; the caller re-validates against live state
+    /// A note whose delay elapsed; the caller re-validates against live state
     /// before emitting anything.
-    pub fn due(&mut self, now: Instant) -> Vec<PendingNote> {
-        let mut fired = Vec::new();
-        let mut index = 0;
-        while index < self.pending.len() {
-            if self.pending.get(index).is_some_and(|note| note.due <= now) {
-                fired.push(self.pending.remove(index));
-            } else {
-                index = index.saturating_add(1);
-            }
-        }
-        fired
+    pub fn next_due(&mut self, now: Instant) -> Option<PendingNote> {
+        let at = self.pending.iter().position(|note| note.due <= now)?;
+        Some(self.pending.remove(at))
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
 }
@@ -109,13 +103,8 @@ mod tests {
         queue.arm(&session, SessionStatus::DoneUnseen, start);
         assert!(queue.is_empty());
         queue.arm(&session, SessionStatus::Blocked, start);
-        let fired = queue.due(start + NOTIFY_DELAY);
-        assert_eq!(fired.len(), 1);
-        assert!(
-            fired
-                .iter()
-                .all(|note| note.status == SessionStatus::Blocked)
-        );
+        let fired = queue.next_due(start + NOTIFY_DELAY);
+        assert!(fired.is_some_and(|note| note.status == SessionStatus::Blocked));
         assert!(queue.is_empty());
     }
 
@@ -131,7 +120,11 @@ mod tests {
 
     #[test]
     fn escapes_are_sanitized() {
-        let escaped = escape(OscFlavor::Osc9, "ti\u{7}tle", "bo\u{1b}dy");
+        let escaped = escape(
+            OscFlavor::Osc9,
+            "ti\u{7}t\u{202e}le",
+            "b\u{200b}o\u{1b}d\u{2066}y",
+        );
         assert_eq!(escaped.as_deref(), Some("\u{1b}]9;title: body\u{7}"));
         assert!(escape(OscFlavor::None, "t", "b").is_none());
     }
