@@ -73,9 +73,10 @@ fn aimed(call: &ToolCall) -> Option<(&'static str, String)> {
         found.map(|v| (name, v.to_owned()))
     };
     // A hashline patch names its file in its first line: `[src/main.rs#1D52]` or `[README.md]`.
-    let patched = arg("patch").and_then(|(name, p)| {
+    // It is said as its path, so that an ask still shows the patch itself.
+    let patched = arg("patch").and_then(|(_, p)| {
         let path = p.strip_prefix('[')?.split(['#', ']']).next()?;
-        Some((name, path.to_owned()))
+        Some(("path", path.to_owned()))
     });
     arg("path")
         .or_else(|| arg("file_path"))
@@ -634,7 +635,7 @@ mod tests {
 
     use yd_core::reduce::turns::ToolCall;
 
-    use super::{target, verb, waited};
+    use super::{target, verb, waited, whole};
     use yd_core::ids::Millis;
 
     #[test]
@@ -647,6 +648,20 @@ mod tests {
         assert_eq!(verb("grep").1, "Searched");
         assert_eq!(verb("edit").1, "Edited");
         assert_eq!(waited(Millis(1_000), Millis(43_000)), "0:42");
+        Ok(())
+    }
+
+    /// Dies with an ask about a patch that shows the file it names and not what it does there.
+    #[test]
+    fn an_ask_shows_a_patch_whole() -> Result<(), Box<dyn Error>> {
+        let call = ToolCall {
+            name: "edit".to_owned(),
+            args: r#"{"patch":"[src/größe.rs#1D52]\nCUT 1.=40\n"}"#.parse()?,
+            ..ToolCall::default()
+        };
+        let (aim, _, others) = whole(&call, "/repo").ok_or("nothing to show")?;
+        assert_eq!(aim, "src/größe.rs");
+        assert!(others.is_some_and(|others| others.contains("CUT 1.=40")));
         Ok(())
     }
 }

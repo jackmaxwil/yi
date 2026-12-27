@@ -1,4 +1,4 @@
-//! The Update Yi tab: which Yi this app is joined to, on which machine, and a button that puts
+//! The Update tab: which Yi this app is joined to, on which machine, and a button that puts
 //! the newest release in its place. The first press says what will happen, the second does it.
 
 use rune::{El, ScrollSpec, TextStyle, col, row, text};

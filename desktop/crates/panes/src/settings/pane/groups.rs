@@ -121,11 +121,11 @@ fn icon_of(group: &str) -> &'static rune::Icon {
         "Terminal" => &icons::TERM,
         "Machines" | "Local" => &icons::MONITOR,
         "Daemons" => &icons::PLAY,
-        "Plugins" | "Yi plugins" => &icons::PLUS,
-        "MCP servers" => &icons::GLOBE,
-        "Model providers" => &icons::TARGET,
+        "Plugins" | "Extensions" => &icons::PLUS,
+        "MCP" => &icons::GLOBE,
+        "Providers" => &icons::TARGET,
         "Projects" => &icons::FOLDER,
-        "Update Yi" => &LOWER,
+        "Update" => &LOWER,
         "Models" => &icons::TARGET,
         "Permissions" => &icons::SHIELD,
         "Security" => &LOCK,
@@ -161,10 +161,10 @@ const WAYS: [Tab; 4] = [Tab::Plugins, Tab::Mcp, Tab::Providers, Tab::Update];
 /// Whether `words` name the page `tab`, by its title or by what is done on it.
 fn names(tab: Tab, words: &str) -> bool {
     let also = match tab {
-        Tab::Plugins => "install extension",
-        Tab::Mcp => "tools log in",
-        Tab::Providers => "api key log in models",
-        Tab::Update => "version release upgrade",
+        Tab::Plugins => "yi plugins install",
+        Tab::Mcp => "servers tools log in",
+        Tab::Providers => "model api key log in models",
+        Tab::Update => "yi version release upgrade",
         Tab::Group | Tab::All | Tab::Changed => "",
     };
     let text = format!("{} {also}", tab.title()).to_lowercase();

@@ -28,10 +28,10 @@ impl Tab {
     pub const fn title(self) -> &'static str {
         match self {
             // The app has a group of settings named Plugins, for its own.
-            Tab::Plugins => "Yi plugins",
-            Tab::Mcp => "MCP servers",
-            Tab::Providers => "Model providers",
-            Tab::Update => "Update Yi",
+            Tab::Plugins => "Extensions",
+            Tab::Mcp => "MCP",
+            Tab::Providers => "Providers",
+            Tab::Update => "Update",
             Tab::Group | Tab::All | Tab::Changed => "",
         }
     }

@@ -86,12 +86,13 @@ pub fn press(runtime: &mut Runtime<Win>, key: Key) {
     chord(runtime, key, false);
 }
 
-/// Strikes `key`, with the system's own main key held when `cmd`: ⌘ on a Mac, Ctrl elsewhere.
+/// Strikes `key`, with ⌘ held when `cmd`. Off a Mac a text box takes Ctrl for it, and the
+/// shortcut map does not: it reads ⌘ on every host, and Ctrl beside it as another chord.
 pub fn chord(runtime: &mut Runtime<Win>, key: Key, cmd: bool) {
     let mods = Mods {
         cmd,
         logo: cmd && cfg!(target_os = "macos"),
-        ctrl: cmd && !cfg!(target_os = "macos"),
+        ctrl: cmd && !cfg!(target_os = "macos") && matches!(key, Key::Text(_)),
         ..Mods::default()
     };
     runtime.key(KeyEvent { key, mods });
@@ -268,11 +269,16 @@ pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
             "summary": "Größe und Maß eines Dokuments lesen, ändern und drucken", "source": "file"})
     };
     let rows = json!({"rows": [
-        row("mcp", "docs", "unauthorized", &["login", "probe", "disable", "restart", "remove"]),
+        row("mcp", "docs", "unauthorized", &["login", "probe", "openFile", "restart", "remove"]),
         row("plugin", "ripwire", "missing", &["install"]),
     ]});
     answer(&mut runtime, &read, "result", &rows)?;
     assert!(says(&runtime, "login needed"));
+    let file = ending(&runtime, ".docs.OpenFile").is_ok();
+    assert_eq!(
+        file, !app.touch,
+        "a paired host opens no file on its screen"
+    );
     assert!(!says(&runtime, "ripwire"), "a plugin is on its own tab");
     let small: Vec<_> = heights(&runtime, ".docs.")
         .into_iter()
@@ -293,6 +299,10 @@ pub fn plugins_and_servers_open_from_the_box(app: &App, least: f32) -> Check {
     if app.touch {
         tap(&mut runtime, "narrow.back")?;
         ending(&runtime, ".way.4")?;
+        for title in ["Extensions", "MCP", "Providers", "Update"] {
+            assert!(says(&runtime, title), "{title}");
+        }
+        assert!(!says(&runtime, "MCP servers") && !says(&runtime, "Yi plugins"));
         tap(&mut runtime, ".way.3")?;
     } else {
         tap(&mut runtime, ".tab-3.pane-tab")?;
@@ -353,7 +363,12 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
         Ok(())
     };
     say(&mut runtime, "/secret github.token")?;
-    assert!(says(&runtime, "Only api.github.com receives it"));
+    let goes = "Commands to api.github.com get github.token from Yi, and the model never sees it.";
+    assert!(says(&runtime, goes));
+    assert!(
+        !says(&runtime, "you are asked"),
+        "a kept value asks nothing later"
+    );
     // No press on the field: the keys must already be its own.
     write(&mut runtime, VALUE);
     hidden(&runtime)?;
@@ -414,7 +429,7 @@ pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
     let second = give(&mut runtime, "db.pass")?;
     answer(&mut runtime, &first, "result", &kept)?;
     assert!(says(&runtime, "saved github.token"));
-    assert!(says(&runtime, "Add a secret · db.pass") && says(&runtime, "Keeping it"));
+    assert!(says(&runtime, "db.pass is kept in the keychain") && says(&runtime, "Keeping it"));
     tap(&mut runtime, ".composer.secret.cancel")?;
     let third = give(&mut runtime, "db.pass")?;
     answer(&mut runtime, &second, "result", &locked)?;
@@ -816,10 +831,28 @@ pub fn a_skill_is_picked_by_its_name(app: &App, least: f32) -> Check {
     let some = json!({"skills": [named("mp5"), named("größe")], "more": 7});
     answer(&mut runtime, &ask, "result", &some)?;
     assert!(says(&runtime, "[… 2 of 9 skills"), "the cut is said");
+    write(&mut runtime, "q");
+    assert!(
+        says(&runtime, "[… 2 of 9 skills"),
+        "a name left out matches no row"
+    );
+    press(&mut runtime, Key::Backspace);
     write(&mut runtime, "5");
     press(&mut runtime, Key::Enter);
+    let prompt = asked(&sent, "session/prompt")?;
+    assert!(prompt.to_string().contains("\"$5\""), "{prompt}");
+    answer(&mut runtime, &prompt, "result", &json!({}))?;
+
+    // The skills of another folder, read since for a box over it, are not picked from here.
+    tap(&mut runtime, ".composer.input")?;
+    write(&mut runtime, "$gr");
+    if let Some(read) = &mut runtime.state.hub.try_borrow_mut()?.model.wire.skills {
+        read.cwd = "/anders".to_owned();
+    }
+    press(&mut runtime, Key::Enter);
     let prompt = asked(&sent, "session/prompt")?["params"]["prompt"].to_string();
-    assert!(prompt.contains("\"$5\""), "{prompt}");
+    assert!(prompt.contains("\"$gr\""), "{prompt}");
+    while asked(&sent, "_yi/skills").is_ok() {}
 
     tap(&mut runtime, ".composer.input")?;
     write(&mut runtime, "$");
@@ -1072,7 +1105,7 @@ pub fn a_finished_turn_chimes_for_words_sent_here(app: &App) -> Check {
     Ok(())
 }
 
-/// `/update` opens Update Yi, which names the Yi and the machine it is on, and sends nothing until
+/// `/update` opens Update, which names the Yi and the machine it is on, and sends nothing until
 /// the second press. Its lines and its answer show there, however long it takes.
 pub fn yi_is_updated_after_one_question(app: &App, least: f32) -> Check {
     let (mut runtime, sent) = playing(app, CHAT, usize::MAX)?;

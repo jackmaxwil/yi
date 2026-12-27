@@ -413,10 +413,12 @@ pub(super) fn give_back(win: &mut Win, pane: PaneId) {
     with_state(win, pane, |state| {
         busy = state.editing.as_ref().is_some_and(|key| *key != first.key);
     });
-    if busy || unsaved(win, pane).is_some() {
-        with_state(win, pane, |state| state.kept.push(first));
-    } else if let Some(row) = now(win, &first.key) {
-        with_state(win, pane, |state| state.kept.push(first));
+    let busy = busy || unsaved(win, pane).is_some();
+    let row = now(win, &first.key).filter(|_| !busy);
+    // The last kept is the one a row opens with.
+    let words = sent.into_iter().rev().map(|(_, words)| words);
+    with_state(win, pane, |state| state.kept.extend(words));
+    if let Some(row) = row {
         begin(win, pane, &row);
     }
     say(win, pane, why);

@@ -549,7 +549,7 @@ fn keys(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, event: &KeyEvent, t
             slash::run(win, tx, pane, key, verb);
             return true;
         }
-        if !event.mods.shift && lists::enter(win, pane) {
+        if !event.mods.shift && lists::enter(win, pane, to) {
             return true;
         }
         let hub = win.hub.try_borrow().ok();

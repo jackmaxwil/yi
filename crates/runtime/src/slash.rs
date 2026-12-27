@@ -810,8 +810,6 @@ mod tests {
         Ok(())
     }
 
-    /// Dies with `/sessions` burying a pinned session among the rest unmarked, which is where
-    /// the solo terminal reads pins the console and Desktop made.
     /// Dies with a path or a sentence read as a server's prompt, and refused for one it never named.
     #[test]
     fn only_a_server_and_a_prompt_by_name_are_a_prompt() {
@@ -828,6 +826,8 @@ mod tests {
         }
     }
 
+    /// Dies with `/sessions` burying a pinned session among the rest unmarked, which is where
+    /// the solo terminal reads pins the console and Desktop made.
     #[test]
     fn a_pinned_session_heads_the_listing_with_its_mark() -> Result<(), Box<dyn std::error::Error>>
     {

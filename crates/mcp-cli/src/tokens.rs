@@ -27,7 +27,7 @@ fn security(args: &[&str]) -> Result<std::process::Output, String> {
         clippy::disallowed_methods,
         reason = "the darwin keychain is only reachable through the security(1) subprocess"
     )]
-    std::process::Command::new("security")
+    std::process::Command::new(std::env::var_os("YI_SECURITY_CLI").unwrap_or("security".into()))
         .args(args)
         .output()
         .map_err(|error| format!("security: {error}"))

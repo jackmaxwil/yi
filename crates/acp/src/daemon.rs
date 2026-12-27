@@ -1264,8 +1264,8 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// Dies when a paired device can start an app on the host's screen: a phone in another city
-    /// asking `_yi/open` is told why, while a client of the host's own socket is not refused.
+    /// Dies when a paired device can start an app, or open a server's file, on the host's screen: it
+    /// is told why, while a client of the host's own socket is not refused.
     #[tokio::test]
     async fn a_peers_open_is_refused_by_name_and_a_local_clients_is_not() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
@@ -1275,15 +1275,19 @@ pub(crate) mod tests {
             .origins
             .insert(7, Origin::Peer("phone".to_owned()));
         supervisor.origins.insert(8, Origin::Local);
-        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "nope", "text": ""}});
-        supervisor.handle_client_line(7, open.clone()).await;
-        supervisor.handle_client_line(8, open).await;
-        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
-        assert!(
-            refused.contains("refused for phone, a paired device"),
-            "{refused}"
-        );
-        assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        let app = json!({"name": "nope", "text": ""});
+        let file = json!({"kind": "mcp", "id": "größe", "action": "openFile"});
+        for (method, params) in [("_yi/open", app), ("_yi/ext_act", file)] {
+            let open = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            supervisor.handle_client_line(7, open.clone()).await;
+            supervisor.handle_client_line(8, open).await;
+            let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
+            assert!(
+                refused.contains("refused for phone, a paired device"),
+                "{refused}"
+            );
+            assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        }
         Ok(())
     }
 

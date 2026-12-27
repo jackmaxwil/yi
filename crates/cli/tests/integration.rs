@@ -84,7 +84,6 @@ mod search_wire;
 mod second_machine;
 mod secret_box;
 mod secret_broker;
-mod secret_keep;
 mod secret_verbs;
 mod secret_wire;
 mod self_repair;

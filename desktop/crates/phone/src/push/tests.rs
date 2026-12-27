@@ -407,6 +407,40 @@ fn a_tap_on_a_finished_turns_notice_waits_for_the_lock_and_shows_its_session() -
     Ok(())
 }
 
+/// Dies with a tap lost when it comes before the host has listed its sessions, as when the notice
+/// starts the app; or kept for a session the host does not have.
+#[test]
+fn a_tap_before_the_sessions_are_listed_waits_for_them() -> Check {
+    let (mut phone, _) = joined("early")?;
+    let wire = |phone: &mut Phone, set: &dyn Fn(&mut yd_core::reduce::state::Wire)| -> Check {
+        set(&mut phone.runtime.state.hub.try_borrow_mut()?.model.wire);
+        Ok(())
+    };
+    list_the_session(&mut phone)?;
+    let mut held = Default::default();
+    {
+        let mut hub = phone.runtime.state.hub.try_borrow_mut()?;
+        std::mem::swap(&mut held, &mut hub.model.wire.threads);
+        hub.model.wire.listed = false;
+    }
+    opened(&mut phone.runtime.state, SESSION);
+    phone.frame();
+    assert!(
+        phone.rect("narrow.back").is_err(),
+        "no session is known yet"
+    );
+    wire(&mut phone, &|wire| {
+        (wire.threads, wire.listed) = (held.clone(), true);
+    })?;
+    phone.frame();
+    phone.rect("narrow.back")?;
+    opened(&mut phone.runtime.state, "gone");
+    phone.frame();
+    let left = edit(&mut phone.runtime.state, |state| state.finished.clone());
+    assert_eq!(left, Some(None), "a session the host does not have");
+    Ok(())
+}
+
 #[test]
 fn the_system_is_asked_for_a_sound_once_words_are_sent() -> Check {
     let (mut phone, _) = joined("sound")?;

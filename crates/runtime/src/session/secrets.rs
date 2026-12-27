@@ -88,6 +88,8 @@ impl AgentSession {
         if value.is_empty() {
             return Err("a secret needs a value".to_owned());
         }
+        // Kept before it is live: a refused value is neither spendable nor in place of an older one.
+        crate::secret::keychain_keep(name, value).map_err(|err| err.to_string())?;
         let broker = self.secret_broker().map_err(|err| err.to_string())?;
         broker.put(name, value).map_err(|err| err.to_string())?;
         let (host, header) = yi_types::secret::host_header(name);
@@ -103,7 +105,6 @@ impl AgentSession {
         broker
             .grant(name, custody, host, header)
             .map_err(|err| err.to_string())?;
-        broker.keep(name).map_err(|err| err.to_string())?;
         Ok(format!(
             "saved {name} ({} chars) · {face} · keychain",
             value.chars().count()

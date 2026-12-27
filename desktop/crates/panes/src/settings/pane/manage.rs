@@ -14,7 +14,7 @@ use yd_ui::a11y;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::kit::status::tag;
 use yd_ui::theme::look::{BODY, LABEL, META, colour};
-use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD};
+use yd_ui::theme::scale::{HIT, LINE_DIVIDER, SEMIBOLD, touch};
 use yd_ui::win::{Win, dispatch};
 
 use crate::far;
@@ -245,6 +245,8 @@ fn one(look: &Look<'_>, item: &ManageRow, first: bool) -> El {
     let buttons: Vec<El> = item
         .actions
         .iter()
+        // A phone is a paired device, and its host opens no file on its own screen for one.
+        .filter(|action| **action != Act::OpenFile || !touch(tokens))
         .map(|action| {
             let asked = token(item, action);
             let confirming = look.confirm == Some(asked.as_str());

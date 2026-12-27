@@ -273,13 +273,20 @@ pub fn opened(win: &mut Win, thread: &str) {
     edit(win, |state| state.finished = Some(ThreadId::new(thread)));
 }
 
-/// Shows the tapped notice's session, where the joined host still has it.
+/// Shows the tapped notice's session, where the joined host still has it: known at the latest
+/// once it has listed its sessions.
 fn back(win: &mut Win) -> bool {
-    let Some(thread) = edit(win, |state| state.finished.take()).flatten() else {
+    let Some(thread) = edit(win, |state| state.finished.clone()).flatten() else {
         return false;
     };
     let hub = win.hub.try_borrow();
-    let known = hub.is_ok_and(|hub| hub.model.wire.threads.contains_key(&thread));
+    let (known, listed) = hub.map_or((false, false), |hub| {
+        let wire = &hub.model.wire;
+        (wire.threads.contains_key(&thread), wire.listed)
+    });
+    if known || listed {
+        edit(win, |state| state.finished = None);
+    }
     if known {
         hosts::show(win, hosts::Screen::Off);
         shown::show(win, thread);

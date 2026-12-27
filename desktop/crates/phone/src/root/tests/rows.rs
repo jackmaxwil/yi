@@ -382,6 +382,16 @@ fn a_refused_table_is_put_right_and_saved_on_a_phone() -> Check {
 }
 
 #[test]
+fn each_refused_entry_is_given_back_on_a_phone() -> Check {
+    kept::each_refused_entry_is_given_back(&APP)
+}
+
+#[test]
+fn words_answer_no_question_that_is_not_shown_on_a_phone() -> Check {
+    kept::words_answer_no_question_that_is_not_shown(&APP)
+}
+
+#[test]
 fn an_answer_given_elsewhere_keeps_the_words_typed_here_on_a_phone() -> Check {
     kept::an_answer_given_elsewhere_keeps_the_words_typed_here(&APP)
 }

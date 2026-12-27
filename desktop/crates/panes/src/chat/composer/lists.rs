@@ -108,17 +108,23 @@ fn take(win: &mut Win, pane: PaneId, start: usize, insert: &str) {
     super::put(win, pane, text);
 }
 
+/// The folder the words of `pane`'s box go to; none for an answer to a child.
+fn folder(hub: &Hub, pane: PaneId, to: &Send) -> Option<String> {
+    match to {
+        Send::Prompt => Some(shown(hub, pane)?.cwd.clone()),
+        Send::New(folder) => Some(folder.clone()),
+        Send::Answer(_) => None,
+    }
+}
+
 /// Return with a list open takes its first row, as the `@` and `/` lists do.
-pub(super) fn enter(win: &mut Win, pane: PaneId) -> bool {
+pub(super) fn enter(win: &mut Win, pane: PaneId, to: &Send) -> bool {
     let draft = super::edit(win, pane).text.clone();
-    let skills = match &win
-        .hub
-        .try_borrow()
-        .map(|hub| hub.model.wire.skills.clone())
-    {
-        Ok(Some(Skills { list: Ok(list), .. })) => list.clone(),
-        _ => Vec::new(),
-    };
+    let skills = win.hub.try_borrow().ok().and_then(|hub| {
+        let read = known(&hub.model.wire, &folder(&hub, pane, to)?)?;
+        read.list.as_ref().ok().cloned()
+    });
+    let skills = skills.unwrap_or_default();
     let Some((start, rows)) = rows(&draft, &skills) else {
         return false;
     };
@@ -179,11 +185,7 @@ pub(super) fn ask(win: &mut Win, pane: PaneId, to: &Send) {
     let draft = super::edit(win, pane).text.clone();
     let Some(query) = naming(&draft) else { return };
     let cwd = win.hub.try_borrow().ok().and_then(|hub| {
-        let cwd = match to {
-            Send::Prompt => shown(&hub, pane)?.cwd.clone(),
-            Send::New(folder) => folder.clone(),
-            Send::Answer(_) => return None,
-        };
+        let cwd = folder(&hub, pane, to)?;
         let known = known(&hub.model.wire, &cwd).is_some();
         (query.is_empty() || !known).then_some(cwd)
     });
@@ -321,7 +323,22 @@ pub(super) fn menu(
         }
         _ => &[],
     };
-    let (start, found) = rows(draft, list)?;
+    let cut = skills.filter(|read| read.more > 0 && naming(draft).is_some());
+    let cut = cut.map(|read| {
+        let kept = list.len();
+        let total = u64::try_from(kept)
+            .unwrap_or(u64::MAX)
+            .saturating_add(read.more);
+        let told = format!(
+            "[… {kept} of {total} skills: Yi lists so many at most; type the whole name of another]"
+        );
+        let told = text(told).font(META).color(colour(tokens.faint));
+        told.key(format!("{key}.cut")).px(8.0).wrap()
+    });
+    let Some((start, found)) = rows(draft, list) else {
+        // The name typed may be one of those left out, so the cut is said over no row too.
+        return cut.map(|cut| over(tokens, &key, std::iter::once(cut)));
+    };
     let rows = (found.into_iter().enumerate()).map(|(n, found)| {
         let Row {
             label,
@@ -347,18 +364,6 @@ pub(super) fn menu(
             .child(named)
             .children(what)
             .on_press(move |win: &mut Win| take(win, pane, start, &insert))
-    });
-    let cut = skills.filter(|read| read.more > 0 && naming(draft).is_some());
-    let cut = cut.map(|read| {
-        let kept = list.len();
-        let total = u64::try_from(kept)
-            .unwrap_or(u64::MAX)
-            .saturating_add(read.more);
-        let told = format!(
-            "[… {kept} of {total} skills: Yi lists so many at most; type the whole name of another]"
-        );
-        let told = text(told).font(META).color(colour(tokens.faint));
-        told.key(format!("{key}.cut")).px(8.0).wrap()
     });
     Some(over(tokens, &key, cut.into_iter().chain(rows)))
 }

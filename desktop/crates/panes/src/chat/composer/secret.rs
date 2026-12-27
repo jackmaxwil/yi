@@ -86,10 +86,10 @@ fn goes(secret: &Secret, place: &str) -> String {
     let name = secret.name.as_str();
     match host_header(name).0 {
         Some(to) => format!(
-            "Only {to} receives it. It is kept in the keychain of {place}. The model writes {{{{secret:{name}}}}} and never sees the value; you are asked before its first use."
+            "Commands to {to} get {name} from Yi, and the model never sees it. It is kept in the keychain of {place}."
         ),
         None => format!(
-            "It is kept in the keychain of {place} and passed to a contained command that needs it, never to a model."
+            "{name} is kept in the keychain of {place} and passed to a contained command that needs it, never to a model."
         ),
     }
 }
@@ -175,7 +175,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, card: &Card<'_>) ->
     let buttons = row().gap(16.0).center_y().children(keeps);
     let goes = text(goes(secret, place)).key(format!("{key}.goes"));
     let goes = goes.font(META).color(colour(tokens.dim)).wrap();
-    lists::card(tokens, &key, format!("Add a secret · {name}"))
+    lists::card(tokens, &key, "Secret".to_owned())
         .child(lists::comes(&key, "cancel", pane, stage))
         .child(goes)
         .child(field)

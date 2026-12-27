@@ -254,7 +254,7 @@ fn servers(hub: &mut Hub) {
     }
 }
 
-/// Update Yi on a paired machine, asked once.
+/// The Update tab on a paired machine, asked once.
 fn update(hub: &mut Hub) {
     mockup(hub);
     hub.model.wire.far = Some("studio-mac".to_owned());

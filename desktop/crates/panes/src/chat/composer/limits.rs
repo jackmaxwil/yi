@@ -124,7 +124,7 @@ pub(super) fn card(tokens: &Tokens, key: &str, pane: PaneId, limits: &Limits) ->
         .child(again)
         .children(all)
         .child(act("close", "Close", LIMITS_CLOSE, String::new()));
-    lists::card(tokens, &key, "Usage limits".to_owned())
+    lists::card(tokens, &key, "Usage".to_owned())
         .child(lists::comes(
             &key,
             "close",

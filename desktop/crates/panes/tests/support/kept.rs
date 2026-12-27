@@ -131,6 +131,37 @@ pub fn a_list_changed_elsewhere_is_not_written_over(app: &App) -> Check {
     Ok(())
 }
 
+/// Dies with every refused entry but the first lost: two sent one after the other come back, the
+/// first in the field and the second when the row is opened again.
+pub fn each_refused_entry_is_given_back(app: &App) -> Check {
+    let was = json!(["Größe AG"]);
+    let (mut runtime, sent) = open(app, "routing.order", &was)?;
+    let mut sets = Vec::new();
+    for entry in ["eins", "zwei"] {
+        write(&mut runtime, entry);
+        press(&mut runtime, Key::Enter);
+        sets.push(asked(&sent, "_yi/set_default")?);
+    }
+    let why = json!({"code": -32602, "message": "routing.order: the file is locked"});
+    for set in &sets {
+        answer(&mut runtime, set, "error", &why)?;
+    }
+    let now = rows_with(&[("routing.order", was)])?;
+    while let Ok(read) = asked(&sent, "_yi/settings") {
+        answer(&mut runtime, &read, "result", &now)?;
+    }
+    assert!(says(&runtime, "Not saved: eins, zwei"));
+    assert_eq!(typed(&runtime, "routing.order")?, "eins");
+    press(&mut runtime, Key::Enter);
+    let set = asked(&sent, "_yi/set_default")?;
+    let one = rows_with(&[("routing.order", json!(["Größe AG", "eins"]))])?;
+    answer(&mut runtime, &set, "result", &one)?;
+    tap(&mut runtime, &format!("{ORDER}.done"))?;
+    tap(&mut runtime, ORDER)?;
+    assert_eq!(typed(&runtime, "routing.order")?, "zwei");
+    Ok(())
+}
+
 /// Dies with a save whose answer never came called unsaved, though the list read again holds it;
 /// or with the words lost when it does not.
 pub fn a_save_with_no_answer_says_only_what_is_known(app: &App) -> Check {
@@ -383,6 +414,57 @@ fn answered_elsewhere(app: &App, back: bool) -> Check {
     let held = ending(&runtime, ".composer.input")?.text;
     assert_eq!(held.as_deref(), Some("halb\nGröße behalten"));
     assert!(asked(&sent, "session/prompt").is_err(), "nothing was sent");
+    Ok(())
+}
+
+/// Dies with words sent under answers that were not sent taken as the answer to a question that
+/// came after them and is not on screen.
+pub fn words_answer_no_question_that_is_not_shown(app: &App) -> Check {
+    let (mut runtime, sent) = asking(app)?;
+    say(&mut runtime, "Größe behalten")?;
+    let lines: Vec<&str> = ASK.lines().collect();
+    let prompts = lines.iter().enumerate();
+    let prompts = prompts.filter(|(_, line)| line.contains("\"method\": \"session/prompt\""));
+    let [(first, _), (second, _)] = prompts.collect::<Vec<_>>()[..] else {
+        return Err("two prompts are recorded".into());
+    };
+    // Another client's prompt and its turn, then the recording's first turn over again under
+    // new names: the same two questions, asked anew.
+    let goal = |line: &&str| line.contains("_yi/goal");
+    let goal = lines.iter().position(goal).ok_or("no goal")?;
+    let mut heard = lines.get(second..goal).ok_or("no turn")?.join("\n");
+    let ends = |line: &&&str| line.contains("\"agent_end\"");
+    let end = lines.iter().take(goal).rfind(ends).ok_or("no end")?;
+    let end: Value = serde_json::from_str(end)?;
+    let end = end["frame"]["params"]["update"]["seq"].as_u64();
+    let end = end.ok_or("no number")?;
+    for line in lines.get(first..second).ok_or("no turn")? {
+        let mut line: Value = serde_json::from_str(line)?;
+        let update = &mut line["frame"]["params"]["update"];
+        if let Some(seq) = update["seq"].as_u64() {
+            update["seq"] = json!(end + 1 + seq);
+        }
+        let line = line.to_string().replace("01a25472-17", "01a25473-17");
+        let line = (1..=5).fold(line.replace("\"msg_", "\"msg_n"), |line, n| {
+            line.replace(&format!("\"c{n}\""), &format!("\"d{n}\""))
+        });
+        heard.push('\n');
+        heard.push_str(&line);
+    }
+    let heard: Vec<&str> = heard.lines().filter(|line| line.contains("recv")).collect();
+    super::gaps::plays(&mut runtime, &heard.join("\n"))?;
+    assert!(says(&runtime, "perhaps from another device"));
+    let new = |runtime: &Runtime<Win>| -> Result<usize, Fault> {
+        let hub = runtime.state.hub.try_borrow()?;
+        let mut threads = hub.model.wire.threads.values();
+        let thread = threads.next().ok_or("no thread")?;
+        Ok(yd_panes::chat::question::waiting(thread).len())
+    };
+    assert_eq!(new(&runtime)?, 2, "two new questions wait");
+    say(&mut runtime, "ganz neu")?;
+    let prompt = asked(&sent, "session/prompt")?["params"]["prompt"].to_string();
+    assert!(prompt.contains("\"ganz neu\""), "{prompt}");
+    tap(&mut runtime, ".question.missed.drop")?;
     Ok(())
 }
 

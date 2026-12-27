@@ -1,7 +1,6 @@
 //! What the terminal does in its own process and an app asks the server for, over `yi serve`.
 
 use std::error::Error;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -30,17 +29,8 @@ fn served(
         std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
         std::fs::write(path, holds)?;
     }
-    // Never the machine's own keychain: what it is given goes to a file, or is refused.
-    let fake = dir.join("fake-security");
-    let body = "if [ \"$1\" != add-generic-password ]; then exit 1; fi\n\
-        if [ -e \"$HOME/locked\" ]; then echo 'the keychain is locked' >&2; exit 1; fi\n\
-        if [ -e \"$HOME/asks\" ]; then : > \"$HOME/asked\"; fi\n\
-        while [ -e \"$HOME/asks\" ]; do sleep 0.05; done\n\
-        cat > \"$HOME/kept\"";
-    std::fs::write(&fake, format!("#!/bin/sh\n{body}\n"))?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))?;
     let mut command = crate::yi_bin::yi_command(&home);
-    command.env("YI_SECURITY_CLI", &fake);
+    command.env("YI_SECURITY_CLI", crate::yi_bin::FAKE_SECURITY);
     let model = ["--model", "faux/faux-1"];
     let (daemon, socket) = crate::daemon::spawn_daemon_from(command, &dir, &home, &model)?;
     let daemon = Reaped(daemon);
@@ -221,14 +211,18 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     let home = dir.join("home");
     assert_eq!(std::fs::read_to_string(home.join("kept"))?, VALUE);
     std::fs::write(home.join("asks"), "")?;
-    client.send("w", "_yi/secret", give("github.token"))?;
+    client.send("w", "_yi/secret", give("aws.key"))?;
     let other = json!({"sessionId": session, "line": "queue"});
     let meanwhile = client.request("o", "_yi/slash", other)?;
     assert!(meanwhile["result"]["text"].is_string(), "{meanwhile}");
     std::fs::remove_file(home.join("asks"))?;
     let waited = client.read_until(|frame| frame["id"] == "w")?;
     let waited = waited.last().ok_or("no answer")?;
-    assert_eq!(waited["result"]["ok"], true, "{waited}");
+    let there = waited["result"]["text"].as_str().unwrap_or_default();
+    assert_eq!(
+        there,
+        "secret broker refused: The specified item already exists in the keychain."
+    );
     let refused = client.request("b", "_yi/secret", give("../oops"))?;
     assert_eq!(refused["result"]["ok"], false, "{refused}");
     std::fs::write(home.join("locked"), "")?;
@@ -236,6 +230,13 @@ fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
     assert_eq!(locked["result"]["ok"], false, "{locked}");
     let why = locked["result"]["text"].as_str().unwrap_or_default();
     assert_eq!(why, "secret broker refused: the keychain is locked");
+    // What the keychain refused is neither spendable now nor named for a later start to read.
+    let named = std::fs::read_to_string(home.join(".yi/secrets.broker.json"))?;
+    assert!(named.contains("github.token"), "{named}");
+    assert!(
+        !named.contains("db.pass") && !named.contains("aws.key"),
+        "{named}"
+    );
     let answers = format!("{kept}{refused}{locked}");
     assert!(!answers.contains("0123456789"), "{answers}");
     assert_eq!(holding(&dir, VALUE)?, [home.join("kept")]);

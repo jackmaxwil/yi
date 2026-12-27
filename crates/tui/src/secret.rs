@@ -93,8 +93,7 @@ impl SecretView {
     fn destination(&self) -> String {
         match (&self.host, &self.header) {
             (Some(host), Some(header)) => format!(
-                "Only {host} receives this, in the {header} header. Kept in the keychain. The model writes {{{{secret:{}}}}}; a consent row asks before the first use.",
-                self.name.as_str()
+                "Commands to {host} get it from Yi, in the {header} header; the model never sees it. Kept in the keychain."
             ),
             _ => "Box custody: the value is passed to a contained command, never to a model. Keep it only if the command needs it.".to_owned(),
         }
@@ -351,7 +350,11 @@ mod tests {
         let text = drawn(&card, &theme);
         assert!(text.contains("api.github.com"), "{text}");
         assert!(text.contains("Authorization: token {}"), "{text}");
-        assert!(text.contains("{{secret:github.token}}"), "{text}");
+        assert!(text.contains("get it from Yi"), "{text}");
+        assert!(
+            !text.contains("before the first use"),
+            "nothing asks then: {text}"
+        );
         assert!(text.contains("› Keep"), "{text}");
     }
 

@@ -218,28 +218,6 @@ impl SecretBroker {
         Ok(rewritten)
     }
 
-    pub fn keep(&self, name: &str) -> Result<(), SecretError> {
-        match self.request(&BrokerRequest::Keep {
-            name: SecretName(name.to_owned()),
-        })? {
-            BrokerResponse::Stored => Ok(()),
-            other => Err(SecretError::Refused(format!(
-                "unexpected broker reply: {other:?}"
-            ))),
-        }
-    }
-
-    pub fn set_security_cli(&self, path: &Path) -> Result<(), SecretError> {
-        match self.request(&BrokerRequest::SetSecurityCli {
-            path: path.to_owned(),
-        })? {
-            BrokerResponse::Stored => Ok(()),
-            other => Err(SecretError::Refused(format!(
-                "unexpected broker reply: {other:?}"
-            ))),
-        }
-    }
-
     pub fn spawn_command(&self, command: &str, cwd: &Path) -> Result<SpawnOutput, SecretError> {
         let response = self.request(&BrokerRequest::Spawn {
             command: command.to_owned(),
@@ -301,7 +279,6 @@ struct BrokerState {
     registry: SecretRegistry,
     path: PathBuf,
     home: PathBuf,
-    security_cli: PathBuf,
 }
 
 impl BrokerState {
@@ -309,9 +286,6 @@ impl BrokerState {
         let path = home.join(".yi/secrets.broker.json");
         let mut state = Self {
             values: BTreeMap::new(),
-            security_cli: std::env::var_os("YI_SECURITY_CLI")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/usr/bin/security")),
             registry: SecretRegistry {
                 version: 1,
                 entries: BTreeMap::new(),
@@ -329,7 +303,6 @@ impl BrokerState {
         if state.registry.version != 1 || state.registry.digest != digest(&state.registry.entries) {
             return Err(SecretError::Registry(state.path.display().to_string()));
         }
-        state.load_kept()?;
         Ok(state)
     }
 
@@ -347,9 +320,10 @@ impl BrokerState {
         Ok(())
     }
 
-    fn load_kept(&mut self) -> Result<(), SecretError> {
+    /// Only the broker spends the values: a keychain may ask its person for each one read.
+    fn load_kept(&mut self) {
         if !cfg!(target_os = "macos") {
-            return Ok(());
+            return;
         }
         let names: Vec<String> = self
             .registry
@@ -359,7 +333,7 @@ impl BrokerState {
             .map(|(name, _)| name.0.clone())
             .collect();
         for name in names {
-            let Ok(output) = yi_tools::command(&self.security_cli)
+            let Ok(output) = yi_tools::command(security_path())
                 .arg("find-generic-password")
                 .arg("-s")
                 .arg(keychain_service(&name))
@@ -378,7 +352,6 @@ impl BrokerState {
                 self.values.insert(SecretName(name), SecretValue(value));
             }
         }
-        Ok(())
     }
 
     fn mask_text(&self, text: &str) -> String {
@@ -434,57 +407,8 @@ impl BrokerState {
             BrokerRequest::Routes => Ok(BrokerResponse::Routes {
                 entries: self.registry.entries.clone(),
             }),
-            BrokerRequest::Keep { name } => self.keep_secret(&name),
-            BrokerRequest::SetSecurityCli { path } => {
-                self.security_cli = path;
-                Ok(BrokerResponse::Stored)
-            }
             BrokerRequest::Spawn { command, cwd } => self.spawn_command(&command, cwd),
         }
-    }
-
-    fn keep_secret(&self, name: &SecretName) -> Result<BrokerResponse, SecretError> {
-        let Some(value) = self.values.get(name) else {
-            return Err(SecretError::Refused(format!("no secret named {}", name.0)));
-        };
-        if self
-            .registry
-            .entries
-            .get(name)
-            .is_none_or(|entry| entry.custody == Custody::Never)
-        {
-            return Err(SecretError::Refused(format!("{} is not granted", name.0)));
-        }
-        if !self.security_cli.exists() {
-            return Err(SecretError::Refused(
-                "persistence uses the OS keychain and is available on macOS only".to_owned(),
-            ));
-        }
-        let exe = std::env::current_exe()?;
-        let mut child = yi_tools::command(&self.security_cli)
-            .arg("add-generic-password")
-            .arg("-s")
-            .arg(format!("yi.secret.{}", name.0))
-            .arg("-T")
-            .arg(&exe)
-            .arg("-w")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| SecretError::Refused("security stdin is closed".to_owned()))?
-            .write_all(value.expose().as_bytes())?;
-        let output = child.wait_with_output()?;
-        if !output.status.success() {
-            return Err(SecretError::Refused(
-                String::from_utf8_lossy(&output.stderr).to_string(),
-            ));
-        }
-        let _ = self.audit("keep", &name.0, 0);
-        Ok(BrokerResponse::Stored)
     }
 
     fn spawn_command(&self, command: &str, cwd: PathBuf) -> Result<BrokerResponse, SecretError> {
@@ -705,13 +629,14 @@ pub fn broker_main() -> i32 {
         eprintln!("yi __broker: HOME is not set");
         return 1;
     };
-    let state = match BrokerState::load(Path::new(&home)) {
+    let mut state = match BrokerState::load(Path::new(&home)) {
         Ok(state) => state,
         Err(error) => {
             eprintln!("yi __broker: {error}");
             return 1;
         }
     };
+    state.load_kept();
     let listener = match TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => listener,
         Err(error) => {
@@ -844,16 +769,32 @@ pub fn security_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/usr/bin/security"))
 }
 
-/// Writes one value to the OS keychain on stdin, never argv, so a process list shows no secret.
+/// The longest value kept. The tool's command line holds 4,095 bytes, and this one takes two hex
+/// digits a byte and the path of `yi`; past its end the tool prints what it was given.
+const VALUE_MAX: usize = 1024;
+
+/// Keeps one value in the OS keychain, the whole command on the tool's stdin, so no process list
+/// shows it. Incident: asked by `-w`, the tool reads the terminal when there is one, not its stdin.
 pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
+    let size = value.len();
+    if size > VALUE_MAX {
+        return Err(SecretError::Refused(format!(
+            "a secret is at most {VALUE_MAX} bytes, and this one is {size}"
+        )));
+    }
+    if !security_path().exists() {
+        return Err(SecretError::Refused(
+            "persistence uses the OS keychain and is available on macOS only".to_owned(),
+        ));
+    }
     let exe = std::env::current_exe()?;
+    let exe = exe.display().to_string().replace('\\', r"\\");
+    let exe = exe.replace('"', "\\\"");
+    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let service = keychain_service(name);
+    let line = format!("add-generic-password -a yi -s {service} -T \"{exe}\" -X {hex}\n");
     let mut child = yi_tools::command(security_path())
-        .arg("add-generic-password")
-        .arg("-s")
-        .arg(keychain_service(name))
-        .arg("-T")
-        .arg(&exe)
-        .arg("-w")
+        .arg("-i")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -862,14 +803,16 @@ pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
         .stdin
         .take()
         .ok_or_else(|| SecretError::Refused("security stdin is closed".to_owned()))?
-        .write_all(value.as_bytes())?;
+        .write_all(line.as_bytes())?;
     let output = child.wait_with_output()?;
     if output.status.success() {
         return Ok(());
     }
-    Err(SecretError::Refused(
-        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    ))
+    let said = String::from_utf8_lossy(&output.stderr);
+    let why = said.lines().next().unwrap_or("the keychain gave no reason");
+    let why = why.rsplit("): ").next().unwrap_or(why);
+    let why = why.trim_start_matches("security: ");
+    Err(SecretError::Refused(why.to_owned()))
 }
 
 pub fn keychain_forget(name: &str) -> Result<bool, SecretError> {

@@ -173,11 +173,13 @@ fn frame(tokens: &Tokens, key: String) -> El {
 }
 
 /// Takes the words sent from the box as the answer to the question on the card, while several wait;
-/// false when one or none does, and the words are the reply themselves.
+/// false when they are the reply themselves, or while the card shows unsent answers over it.
 pub(super) fn typed(win: &mut Win, pane: PaneId, words: &str) -> bool {
     let asked = win.hub.try_borrow().ok().and_then(|hub| {
         let thread = crate::chat::pane::shown(&hub, pane)?;
-        Some(waiting(thread))
+        let chat = hub.panes.get::<Chat>(Some(pane));
+        let missed = chat.is_some_and(|chat| unsent(thread, chat).is_some());
+        (!missed).then(|| waiting(thread))
     });
     let Some(asked) = asked.filter(|asked| asked.len() > 1) else {
         return false;

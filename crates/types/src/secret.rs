@@ -150,12 +150,6 @@ pub enum BrokerRequest {
         #[serde(default)]
         path_prefix: Option<String>,
     },
-    Keep {
-        name: SecretName,
-    },
-    SetSecurityCli {
-        path: std::path::PathBuf,
-    },
     Mask {
         text: String,
     },

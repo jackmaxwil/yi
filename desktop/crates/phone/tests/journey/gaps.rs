@@ -100,10 +100,6 @@ fn holding(dir: &Path, bytes: &[u8]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 fn a_secret_typed_on_the_phone_is_in_the_hosts_keychain_alone() -> Check {
     const VALUE: &str = "ghp-größe-0123456789";
     let host = Host::start()?;
-    let script = host.home.join("security.sh");
-    let body = "#!/bin/sh\n[ \"$1\" = add-generic-password ] && cat > \"$HOME/keychain\"\n";
-    std::fs::write(&script, body)?;
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
     let folder = host.home.with_file_name("phone");
     let mut phone = Phone::first_run(&folder);
     phone.pair(&host.relay, &host.code()?)?;
@@ -117,7 +113,7 @@ fn a_secret_typed_on_the_phone_is_in_the_hosts_keychain_alone() -> Check {
     phone.typed(".composer.secret.input", VALUE)?;
     phone.press(".composer.secret.keep")?;
     phone.until("the host kept it", |_, model| model.wire.secret.is_none())?;
-    let keychain = host.home.join("keychain");
+    let keychain = host.home.join("kept");
     assert_eq!(std::fs::read_to_string(&keychain)?, VALUE);
     let all = host.home.parent().ok_or("no folder")?;
     assert_eq!(holding(all, VALUE.as_bytes())?, [keychain]);

@@ -70,8 +70,10 @@ fn started(program: &Path, home: &Path) -> Command {
     command.env("HOME", home);
     // A busy machine refuses a session by its live load; the journey is not about admission.
     command.env(yi_types::HOST_SAMPLE_VAR, "cpus=8 load=200");
-    // Never the machine's own keychain: a secret goes to a script's file, or nowhere.
-    command.env("YI_SECURITY_CLI", home.join("security.sh"));
+    // Never the machine's own keychain: a secret goes to a script's file.
+    let fake = "../../../crates/cli/tests/fixtures/fake_security.sh";
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join(fake);
+    command.env("YI_SECURITY_CLI", fake);
     for (_, key) in yi_types::PROVIDER_KEY_VARS {
         command.env_remove(key);
     }

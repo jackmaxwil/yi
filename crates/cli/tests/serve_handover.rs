@@ -260,14 +260,9 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let root = dir.join("repo");
     std::fs::create_dir_all(&root)?;
     // A keychain that is still asking its person when the server hands over.
-    let asks = dir.join("asks");
-    std::fs::write(
-        &asks,
-        "#!/bin/sh\n[ \"$1\" = add-generic-password ] || exit 1\nexec sleep 20\n",
-    )?;
-    std::fs::set_permissions(&asks, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    std::fs::write(home.join("asks"), "")?;
     let mut command = yi_command_at(&installed, &home);
-    command.env("YI_SECURITY_CLI", &asks);
+    command.env("YI_SECURITY_CLI", crate::yi_bin::FAKE_SECURITY);
     let (daemon, socket) = spawn_daemon_from(command, &dir, &home, &["--model", "faux/faux-1"])?;
     let mut old = Reaped(daemon);
     let _stopped = Stopped(socket.clone());
