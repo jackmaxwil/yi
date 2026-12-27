@@ -968,6 +968,15 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
+daemon (ACP-router supervisor + worker/root) | `host_file::the_host_file_installs_itself_starts_the_daemon_and_shows_a_pairing_code`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_that_cannot_reach_the_relay_says_so_and_shows_no_code`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_over_an_older_daemon_leaves_one_service_that_waits_at_the_relay`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_run_again_during_a_turn_changes_nothing_until_the_turn_is_done`
+daemon (ACP-router supervisor + worker/root) | `host_file::an_older_host_file_keeps_the_newer_yi_and_pairs_with_it`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_with_nowhere_to_install_says_why_and_leaves_nothing`
+daemon (ACP-router supervisor + worker/root) | `update::host_file::tests::a_host_file_swapped_with_its_digest_is_refused_by_the_release_key`
+daemon (ACP-router supervisor + worker/root) | `install_script::the_host_file_is_the_archives_own_executable_with_its_digest_and_signature`
+daemon (ACP-router supervisor + worker/root) | `install_script::a_target_that_fails_its_check_leaves_no_host_file_to_publish`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
 daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`

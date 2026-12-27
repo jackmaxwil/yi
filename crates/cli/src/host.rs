@@ -17,12 +17,13 @@ d="$HOME/.local/bin"; mkdir -p "$d"; t="$d/.yi.new.$$"
 cat > "$t"; chmod 755 "$t"; mv -f "$t" "$d/yi"
 "$d/yi" --version"#;
 
+/// `$1` is a word more for `yi serve`: `--relay` from yi-host, nothing from `send`.
 const SERVICE: &str = r#"set -e
 case "$(uname -s)" in
 Linux)
   u="$HOME/.config/systemd/user"; mkdir -p "$u"
   printf '%s\n' '[Unit]' 'Description=Yi session daemon' '[Service]' \
-    'ExecStart=%h/.local/bin/yi serve' 'Restart=on-failure' '[Install]' 'WantedBy=default.target' \
+    'ExecStart=%h/.local/bin/yi serve'"${1:+ $1}" 'Restart=on-failure' '[Install]' 'WantedBy=default.target' \
     > "$u/yi.service"
   systemctl --user daemon-reload
   systemctl --user enable --now yi.service
@@ -32,9 +33,18 @@ Darwin)
   a="$HOME/Library/LaunchAgents"; mkdir -p "$a"; p="$a/yi.daemon.plist"
   printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
     '<key>Label</key><string>yi.daemon</string><key>ProgramArguments</key><array>' \
-    "<string>$HOME/.local/bin/yi</string>" '<string>serve</string></array>' \
+    "<string>$HOME/.local/bin/yi</string>" "<string>serve</string>${1:+<string>$1</string>}</array>" \
     '<key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>' > "$p"
   launchctl bootstrap "gui/$(id -u)" "$p" 2>/dev/null || launchctl bootstrap "user/$(id -u)" "$p" ;;
+esac"#;
+
+/// The service first, so nothing starts the old daemon again under its old words; launchd refuses
+/// a bootstrap over a service that is still ending, so this waits until it is gone.
+const STOP: &str = r#"case "$(uname -s)" in
+Linux) systemctl --user stop yi.service >/dev/null 2>&1 || true ;;
+Darwin) u="$(id -u)"
+  launchctl bootout "gui/$u/yi.daemon" 2>/dev/null || launchctl bootout "user/$u/yi.daemon" 2>/dev/null || true
+  n=0; while launchctl list yi.daemon >/dev/null 2>&1 && [ "$n" -lt 50 ]; do sleep 0.5; n=$((n+1)); done ;;
 esac"#;
 
 const PROBE: &str = r#"echo "os=$(uname -s)"; echo "arch=$(uname -m)"; echo "user=$(id -un)"
@@ -141,6 +151,38 @@ fn run(words: &[String]) -> Result<i32, String> {
             Ok(2)
         }
     }
+}
+
+/// yi-host's half: `send`'s own service, on this machine and with `--relay`. The daemon already
+/// here is stopped first, since a second one exits beside it and it may dial no relay.
+pub(crate) fn restart_here(socket: &Path) -> Result<String, String> {
+    here(STOP, "")?;
+    if crate::ps::reachable(socket) && crate::kill::stop_daemon(socket, false) != 0 {
+        return Err("the daemon already running here did not stop".to_owned());
+    }
+    here(SERVICE, "--relay")?;
+    let probe = read_probe("this machine", &here(PROBE, "")?, String::new())?;
+    if !probe.service {
+        return Err("the user service is not running".to_owned());
+    }
+    Ok(service_line(&probe))
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "yi-host runs send's own service scripts, as the user, on this machine"
+)]
+fn here(script: &str, word: &str) -> Result<String, String> {
+    let output = Command::new("sh")
+        .args(["-c", script, "yi-host", word])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("sh: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(said.trim().lines().last().unwrap_or("failed").to_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 struct Probe {
@@ -511,6 +553,10 @@ fn hosts(home: &Path) -> Result<std::collections::BTreeMap<String, HostConfig>, 
 
 fn probe(dest: &str) -> Result<Probe, String> {
     let (said, key) = ssh_keyed(dest, PROBE)?;
+    read_probe(dest, &said, key)
+}
+
+fn read_probe(dest: &str, said: &str, key: String) -> Result<Probe, String> {
     let field = |name: &str| {
         said.lines()
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
