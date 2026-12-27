@@ -1063,3 +1063,6 @@ cross-session stats, observed prices and plan-op counters | `health_cli::stats_b
 cross-session stats, observed prices and plan-op counters | `health_cli::a_report_holds_no_error_words_unless_asked_and_never_a_key` (T2)
 cross-session stats, observed prices and plan-op counters | `health_cli::a_flood_opens_the_next_session_with_one_line` (T2)
 cross-session stats, observed prices and plan-op counters | `health_cli::a_turn_stamps_its_session_with_the_build_once` (T2)
+kernel + ipython + rlm() subagents | `child_ending::the_call_a_bad_ending_prints_runs_the_child_again`
+kernel + ipython + rlm() subagents | `child_ending::a_woken_run_that_cannot_save_reports_its_own_cause`
+kernel + ipython + rlm() subagents | `child_ending::a_failed_childs_replies_are_billed_once`

@@ -2,9 +2,8 @@
 //! make from it, each answered from a blocking task.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use yi_runtime::draft::edits::answer_saving;
@@ -12,6 +11,7 @@ use yi_runtime::timeline::record_saves;
 use yi_types::edits::EditsParams;
 use yi_types::search::{SearchParams, SearchResult};
 
+use crate::settle::json;
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
 /// The search each app has running, by the name it gave, with the flag that stops it.
@@ -39,39 +39,15 @@ fn end(app: &str, stop: &Arc<AtomicBool>) {
     }
 }
 
-/// Changes being made. A worker replaced under one leaves nobody to say what it did.
-static CHANGING: AtomicUsize = AtomicUsize::new(0);
-
-pub(crate) fn changing() -> bool {
-    CHANGING.load(Ordering::Relaxed) > 0
-}
-
-/// Held by each change whose saves are being recorded after its answer went out.
-static RECORDING: RwLock<()> = RwLock::new(());
-
-/// Waits for the saves of every change answered so far to be on their files' timelines.
-pub(crate) fn recorded() {
-    drop(RECORDING.write().unwrap_or_else(PoisonError::into_inner));
-}
-
 type Refused = (i64, String);
 
 impl AcpState {
-    /// The folder the session named in `params` works in.
-    fn folder_of(&mut self, params: &Value) -> Result<PathBuf, Refused> {
-        if let Ok(id) = Self::session_id(params) {
-            self.ensure_loaded(&id);
-        }
-        let (handle, _) = self.session(params)?;
-        Ok(crate::review::root(&handle.session, &self.cwd))
-    }
-
     pub(crate) fn search(
         &mut self,
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let root = match self.folder_of(params) {
+        let root = match self.folder(params) {
             Ok(root) => root,
             Err(refused) => return Some(Err(refused)),
         };
@@ -109,7 +85,7 @@ impl AcpState {
         request: Value,
         params: &Value,
     ) -> Option<Result<Value, Refused>> {
-        let found = (self.folder_of(params))
+        let found = (self.folder(params))
             .and_then(|root| Ok((root, self.session(params)?.0.session.store())));
         let (root, store) = match found {
             Ok(found) => found,
@@ -119,32 +95,18 @@ impl AcpState {
             Ok(asked) => asked,
             Err(error) => return Some(Err((INVALID_PARAMS, error.to_string()))),
         };
-        let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
-        CHANGING.fetch_add(1, Ordering::Relaxed);
-        tokio::spawn(async move {
-            let (told, id) = (Arc::clone(&sink), request.clone());
-            let done = tokio::task::spawn_blocking(move || {
-                let (files, ask) = (&asked.files, &asked.ask);
-                let done = answer_saving(&home, &root, files, ask, &mut |_| ());
-                // Invariant: held before the answer goes, so a timeline asked for after it waits.
-                let _recording = RECORDING.read().unwrap_or_else(PoisonError::into_inner);
-                let (result, saves) = match done {
-                    Ok(done) => done,
-                    Err(why) => return crate::respond(&told, id, Err((INVALID_PARAMS, why))),
-                };
-                let result = serde_json::to_value(result).unwrap_or(Value::Null);
-                // The answer carries the undo, so it waits for no record.
-                crate::respond(&told, id, Ok(result));
-                if let Some(store) = &store {
-                    record_saves(&home, &root, store, &saves);
-                }
-            })
-            .await;
-            if let Err(error) = done {
-                let why = format!("the edits task failed: {error}");
-                crate::respond(&sink, request, Err((INTERNAL_ERROR, why)));
+        let home = self.home.clone();
+        let (at, from) = (home.clone(), root.clone());
+        let work = move || {
+            let (files, ask) = (&asked.files, &asked.ask);
+            let (result, saves) = answer_saving(&at, &from, files, ask, &mut |_| ())?;
+            Ok((json(serde_json::to_value(result)), saves))
+        };
+        // The answer carries the undo, so it waits for no record.
+        self.away(request, Some(&self.changing), work, move |saves| {
+            if let (Some(store), Some(saves)) = (&store, saves) {
+                record_saves(&home, &root, store, &saves);
             }
-            CHANGING.fetch_sub(1, Ordering::Relaxed);
         });
         None
     }

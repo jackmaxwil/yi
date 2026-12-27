@@ -21,6 +21,7 @@ mod check_probe;
 #[path = "support/checker.rs"]
 mod checker;
 mod checkpoint_turns;
+mod child_ending;
 mod child_forks;
 mod child_trail;
 mod child_transcript;
@@ -130,6 +131,10 @@ mod secret_capture;
 mod session_faux;
 mod session_mail;
 mod session_tools;
+mod settle;
+mod settle_edges;
+mod settle_replace;
+mod settle_writes;
 mod skills_e2e;
 mod snapshot_e2e;
 mod spec_e2e;

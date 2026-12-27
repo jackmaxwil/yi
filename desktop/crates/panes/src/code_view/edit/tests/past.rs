@@ -24,7 +24,7 @@ fn at(size: (f32, f32), small: bool) -> Result<Desk, Box<dyn Error>> {
     })
 }
 
-fn row(desk: &Desk, title: &str) -> Result<String, Box<dyn Error>> {
+pub(super) fn row(desk: &Desk, title: &str) -> Result<String, Box<dyn Error>> {
     let all = desk.rt.elements();
     let row = all.iter().find(|e| {
         !e.exiting

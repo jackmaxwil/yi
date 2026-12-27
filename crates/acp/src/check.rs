@@ -226,7 +226,7 @@ pub(crate) fn unsteer(
         return Ok(crate::method::empty());
     }
     Err((
-        crate::swap::BUSY,
+        yi_types::search::BUSY,
         format!("{} already reached the model", asked.text),
     ))
 }
