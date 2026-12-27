@@ -714,7 +714,8 @@ async fn run_once(parts: &RunParts, prompt: AgentMessage, admitted_epoch: u64) -
     config.side_work = Some(Box::new(move || Box::pin(settled(Arc::clone(&gate)))));
     wire_last_word(&mut config, &shared, parts.permission.clone());
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut emit = emit_event(&shared, &failed);
+    let folder = tool_cwd.clone().unwrap_or_else(|| ".".into());
+    let mut emit = emit_event(&shared, &failed, folder);
     #[cfg(debug_assertions)]
     if let Some(errored) = first_system_prompt_broken(&shared, &context.system_prompt, &model) {
         failed_turn(&shared, prompt, errored, &mut emit);
@@ -758,6 +759,7 @@ fn end_turn_extensions(shared: &Arc<Shared>) {
 fn emit_event(
     shared: &Arc<Shared>,
     failed: &Arc<std::sync::atomic::AtomicBool>,
+    folder: std::path::PathBuf,
 ) -> impl FnMut(AgentEvent) {
     let shared = Arc::clone(shared);
     let failed = Arc::clone(failed);
@@ -815,6 +817,7 @@ fn emit_event(
             }
         }
         crate::environment::GitSummary::note_event(&shared.tree_generation, &event);
+        crate::lsp_service::note_event(&folder, &event);
         if let Some(spec) = shared.spec.lock().ok().and_then(|slot| slot.clone()) {
             crate::spec::note_event(&spec, &event);
         }

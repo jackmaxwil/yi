@@ -586,6 +586,56 @@ fn a_server_hears_of_every_change_yi_makes_to_its_folder() -> TestResult {
     told_of(&lane, "src/ours.rs", 2)
 }
 
+/// Dies with a file still clean on screen after the agent broke it from another one: nothing told
+/// the servers of the agent's own writes, and nothing told the apps to ask again.
+#[test]
+fn what_the_agent_writes_reaches_the_server_and_the_apps() -> TestResult {
+    let dir = Scratch::new("yi-lsp-agent")?;
+    let script = json!({
+        "initialize": [{"result": {"capabilities": {"hoverProvider": true}}}],
+        "textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}],
+    });
+    let root = folder(&dir, script, "convenient")?;
+    let write = |path: &str| json!({"path": path, "content": "fn é() {}\n"});
+    let turns = [
+        json!({"id": "c1", "tool": "write", "args": write("src/née.rs")}),
+        json!({"id": "c2", "tool": "bash", "args": {"command": "echo '//' > src/shell.rs"}}),
+        json!({"text": "written"}),
+    ];
+    let turns = crate::acp_protocol::faux_script(&dir, &turns)?;
+    let mut command = crate::yi_bin::yi_command(&dir.join("home"));
+    command.env(yi_types::HOST_SAMPLE_VAR, crate::yi_bin::ROOMY_HOST);
+    let model = ["--model", "faux/faux-1", "--yolo", "--faux", &turns];
+    let mut client = crate::acp_protocol::AcpClient::spawn_in(command, &root, &model)?;
+    client.request("hello", "initialize", json!({"protocolVersion": 2}))?;
+    let new = client.request("new", "session/new", json!({"cwd": root}))?;
+    let session = new.last().ok_or("no answer")?["result"]["sessionId"].clone();
+    let session = session.as_str().ok_or("no session")?;
+    let hover = json!({"sessionId": session, "path": FILE, "operation": "hover",
+        "line": 2, "col": 9});
+    loop {
+        let said = client.request("lang", "_yi/lsp", hover.clone())?;
+        if said.last().ok_or("no answer")?["result"]["state"] == "ready" {
+            break;
+        }
+    }
+    let kind = |frame: &Value| frame["params"]["update"]["sessionUpdate"].clone();
+    let mut heard = crate::acp_protocol::prompt_until_idle(&mut client, "go", session, "write")?;
+    assert!(root.join("src/shell.rs").exists(), "{heard:?}");
+    // The last look at the files may come a second after the last write.
+    told_of(&root, "n%C3%A9e.rs", 1)?;
+    told_of(&root, "src/shell.rs", 1)?;
+    if !heard.iter().any(|frame| kind(frame) == "_yi/lsp_changed") {
+        heard = client.read_until(|frame| kind(frame) == "_yi/lsp_changed")?;
+    }
+    assert_eq!(
+        heard.last().map(|frame| &frame["params"]["sessionId"]),
+        Some(&json!(session))
+    );
+    client.finish()
+}
+
 /// Dies with a file a chat was started without shown by the chat's language server. The wall is
 /// named by a link from outside the project, whose folder the server's box spares.
 #[test]

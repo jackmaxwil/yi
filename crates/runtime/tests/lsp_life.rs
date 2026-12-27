@@ -605,6 +605,55 @@ fn a_server_ends_with_what_it_started_in_another_group() -> Done {
     until("its check ends with it", || !alive(helper))
 }
 
+/// Dies with what a server said left on screen as if current: it died while nobody was asking.
+#[test]
+fn a_server_that_dies_between_questions_is_told_of() -> Done {
+    let folder = Folder::new("quiet")?;
+    let service = folder.service(json!({"textDocument/hover": [{"echo": true}],
+        "textDocument/didSave": [{"exit": 3}]}))?;
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    let (told, news) = std::sync::mpsc::channel();
+    service.listen(move |moved| _ = told.send(moved.clone()));
+    service.saved(&folder.root.join("src/lib.rs"));
+    let moved = news.recv_timeout(Duration::from_secs(20))?;
+    assert_eq!((moved.root, moved.path), (folder.root.clone(), None));
+    let why = service.ask(&folder.query(Operation::Hover)).err();
+    assert_eq!(why.map(|why| why.state()), Some("failed"));
+    Ok(())
+}
+
+/// Dies with only the first of the agent's writes told, or with what an idle server said before it
+/// ended kept on screen over files the agent changed since.
+#[test]
+fn every_write_of_the_agent_is_told_of_and_an_ended_server_is_asked_again() -> Done {
+    let folder = Folder::new("writes")?;
+    let script = json!({"textDocument/hover": [{"echo": true}],
+        "workspace/didChangeWatchedFiles": [{"record": true}]});
+    let service = folder.service(script.clone())?;
+    service.wrote(&folder.root);
+    assert!(service.process_id().is_none(), "a write starts no server");
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    for name in ["one.rs", "two.rs"] {
+        std::fs::write(folder.root.join("src").join(name), "fn é() {}\n")?;
+        service.wrote(&folder.root);
+        until("the server hears of it", || {
+            format!("{:?}", folder.heard(".fake.requests")).contains(name)
+        })?;
+    }
+    let service = folder.service(script)?;
+    let service = service.limited(Admission::local(1), Duration::from_millis(300), false);
+    let (told, news) = std::sync::mpsc::channel();
+    service.listen(move |moved| _ = told.send(moved.clone()));
+    (service.ask(&folder.query(Operation::Hover))).map_err(|why| why.to_string())?;
+    let pid = service.process_id().ok_or("no server")?;
+    until("it ends unused", || !alive(pid))?;
+    while news.recv_timeout(Duration::from_millis(100)).is_ok() {}
+    until("the apps are told", || {
+        service.wrote(&folder.root);
+        news.try_recv().is_ok()
+    })
+}
+
 #[test]
 fn one_folder_past_the_limit_is_told_the_limit_while_every_server_works() -> Done {
     let (one, two) = (Folder::new("limit-one")?, Folder::new("limit-two")?);

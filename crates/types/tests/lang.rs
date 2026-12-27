@@ -658,6 +658,30 @@ fn the_problems_make_a_list_of_the_places_they_are_at_now() -> Result<(), Box<dy
     Ok(())
 }
 
+/// Dies with the marks of a server that crashed left on the lines as if they still held.
+#[test]
+fn the_problems_of_a_server_that_is_gone_go_with_it() -> Result<(), Box<dyn Error>> {
+    let mut help = Help::new("a.rs", "app");
+    help.look("né\n", 0);
+    help.ask(Ask::Hints, 0, 0);
+    for (operation, text) in [("diagnostics", "bad"), ("hints", ": é")] {
+        let one = asked(&help.next("s", 0), operation)?;
+        let said = ready(&one, vec![item(text, span(1, 1, 3))]);
+        help.answered(ticket(&one), said, 0);
+    }
+    assert_eq!((help.problems().len(), help.hints().len()), (1, 1));
+    help.told(None, 0);
+    let one = asked(&help.next("s", 0), "diagnostics")?;
+    let gone = AcpLspResult {
+        state: "failed".to_owned(),
+        note: Some("fake was stopped by signal 9".to_owned()),
+        ..ready(&one, Vec::new())
+    };
+    help.answered(ticket(&one), gone, 0);
+    assert_eq!((help.problems().len(), help.hints().len()), (0, 0));
+    Ok(())
+}
+
 /// Dies with "No problems" said of a file no server has read: one that starts, failed, is not
 /// installed or never answered, or one whose last words it was not asked about yet.
 #[test]

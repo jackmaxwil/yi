@@ -650,6 +650,11 @@ impl Help {
                 if out.ask == Ask::Problems || !self.ready() {
                     state.clone_into(&mut self.state);
                 }
+                // Nobody stands for what a server that is gone said of the text.
+                if out.ask == Ask::Problems {
+                    (self.problems, self.all_problems) = (Vec::new(), None);
+                    (self.hints, self.checked) = (Vec::new(), None);
+                }
                 // The next problems of one that still works would take the reason away.
                 match out.ask.by_hand() && self.ready() {
                     true => self.refusal = result.note,

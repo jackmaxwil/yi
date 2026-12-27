@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -25,6 +25,7 @@ pub use launch::{Confined, install_hint};
 pub use operation::{Operation, apps_enabled, resolve_provider, tool_enabled, trust_profile};
 pub use query::Query;
 pub use trust::Trust;
+pub(crate) use writes::note_event;
 
 mod actor;
 mod admission;
@@ -37,6 +38,7 @@ mod preview;
 mod problems;
 mod query;
 mod trust;
+mod writes;
 
 /// Messages of one server waiting to be read; its thread reads them as they come.
 const EVENTS: usize = 32;
@@ -165,6 +167,8 @@ struct Handle {
     confined: Confined,
     barred: Arc<[PathBuf]>,
     project: Arc<Mutex<Project>>,
+    /// What the agent wrote is about to be looked for.
+    soon: Arc<AtomicBool>,
 }
 
 /// The project's files as the server was last told of them.
@@ -427,9 +431,13 @@ impl LspService {
             !ends
         });
         stop_all(old.into_iter());
+        self.tell(&Moved::ready(&root));
+    }
+
+    fn tell(&self, moved: &Moved) {
         let tell = locked(&self.shared.tell).clone();
         if let Some(tell) = tell {
-            tell(&Moved::ready(&root));
+            tell(moved);
         }
     }
 
@@ -637,9 +645,8 @@ impl LspService {
             };
             tell_changes(&mut locked(&handle.project), &handle.to, &root, language);
         }
-        let tell = locked(&self.shared.tell).clone();
-        if let Some(tell) = tell.filter(|_| !slots.is_empty()) {
-            tell(&Moved::ready(&root));
+        if !slots.is_empty() {
+            self.tell(&Moved::ready(&root));
         }
     }
 
@@ -829,6 +836,7 @@ impl LspService {
                 looked: Instant::now(),
                 seen,
             })),
+            soon: Arc::default(),
         })
     }
 

@@ -458,6 +458,7 @@ impl Actor {
             "workspace/didChangeWatchedFiles",
             json!({"changes": changes}),
         );
+        (self.tell)(&Moved::ready(&self.root));
     }
 
     fn message(&mut self, message: Value) -> Result<(), String> {
@@ -619,6 +620,10 @@ impl Actor {
         }
         for waiting in std::mem::take(&mut self.waiting) {
             answer_to(waiting, Err(Refusal::Failed(said.clone())));
+        }
+        // Incident: its problems stayed on screen as if current when nothing was being asked.
+        if failed.is_some() {
+            (self.tell)(&Moved::ready(&self.root));
         }
         let checks = checks(&mut self.server.child);
         match failed {
