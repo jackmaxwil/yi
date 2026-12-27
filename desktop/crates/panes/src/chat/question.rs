@@ -150,9 +150,13 @@ fn missed(tokens: &Tokens, key_root: &str, pane: PaneId, said: &[&str]) -> El {
         .on_press(move |win: &mut Win| shut(win, pane));
     let told = text(told).font(BODY).color(colour(tokens.fg));
     let told = told.wrap_anywhere();
-    frame(tokens, key)
-        .child(told)
-        .child(row().w_full().gap(8.0).child(keep).child(drop))
+    frame(tokens, key).child(told).child(
+        row()
+            .w_full()
+            .flex_wrap()
+            .gaps(4.0, 8.0)
+            .children([keep, drop]),
+    )
 }
 
 fn frame(tokens: &Tokens, key: String) -> El {
@@ -322,15 +326,18 @@ pub fn card(
             .key(format!("{card}.keep"))
             .on_press(move |win: &mut Win| answer(win, pane, &all, again.clone()));
         let words = words.wrap_anywhere().grow(1.0).min_w(0.0);
-        row().w_full().gap(8.0).center_y().child(words).child(keep)
+        let was = row().w_full().flex_wrap().gaps(4.0, 8.0).center_y();
+        was.child(words.flex_basis(ABOUT_MIN)).child(keep)
     });
     let (prompt, total) = clean(&open.prompt, MAX_PROMPT);
     let cut = (total > MAX_PROMPT).then(|| read::notice(tokens, &card, (MAX_PROMPT, total)));
-    let foot = row().w_full().gap(8.0).center_y();
+    // Wrapped, as in a narrow pane a button beside the words is left no width at all.
+    let foot = row().w_full().flex_wrap().gaps(4.0, 8.0).center_y();
     let foot = foot.children(before).child(skip).child(
         text("or type your own answer below")
             .font(META)
-            .color(colour(tokens.faint)),
+            .color(colour(tokens.faint))
+            .wrap_anywhere(),
     );
     let keyed = (asked, open.clone());
     Some(

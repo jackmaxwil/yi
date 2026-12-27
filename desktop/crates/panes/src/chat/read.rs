@@ -101,8 +101,11 @@ pub(crate) fn words(
         let bit = 1_u128.wrapping_shl(nth);
         let strip = el().w_full().grow(1.0);
         watched(strip, pane, id, move |seen, on| {
-            seen.now = if on { seen.now | bit } else { seen.now & !bit };
-            seen.read |= seen.now;
+            // One that leaves marks itself alone: the others may stand elsewhere by now.
+            match on {
+                true => (seen.now, seen.read) = (seen.now | bit, seen.read | bit),
+                false => seen.now &= !bit,
+            }
         })
     });
     let of = id.to_owned();

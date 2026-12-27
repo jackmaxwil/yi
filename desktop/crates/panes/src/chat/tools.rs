@@ -88,9 +88,12 @@ fn aimed(call: &ToolCall) -> Option<(&'static str, String)> {
         .or_else(|| arg("address"))
 }
 
+/// What an ask is about, how that reads, and what more there is to say.
+pub(crate) type Whole = (String, Read, Option<String>);
+
 /// The whole call as an ask shows it: its aim (else its arguments as JSON), how that reads,
 /// and every other argument, a `cwd` only when it is not `folder`.
-pub(crate) fn whole(call: &ToolCall, folder: &str) -> Option<(String, Read, Option<String>)> {
+pub(crate) fn whole(call: &ToolCall, folder: &str) -> Option<Whole> {
     let Some((name, _)) = aimed(call) else {
         return shown_aim(call).map(|(text, read)| (text, read, None));
     };

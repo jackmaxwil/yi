@@ -493,10 +493,28 @@ fn a_secret_being_typed_outlasts_an_ask_on_a_phone() -> Check {
     arrive::a_secret_being_typed_outlasts_an_ask(&APP, phones(1.0)[0])
 }
 
+/// Drags a finger up by `by` from `x`, `y`, and holds it before it lifts, so that nothing glides.
+fn drags(
+    runtime: &mut rune::Runtime<yd_ui::win::Win>,
+    (x, y, by): (f32, f32, f32),
+    time: &mut f64,
+) {
+    use rune::TouchPhase::{Ended, Moved, Started};
+    runtime.touch(1, Started, x, y, *time);
+    for step in 1..=10_u8 {
+        *time += 0.016;
+        runtime.touch(1, Moved, x, y - by * f32::from(step) / 10.0, *time);
+        runtime.frame(1.0 / 60.0);
+    }
+    *time += 0.5;
+    runtime.touch(1, Ended, x, y - by, *time);
+    runtime.frame(1.0 / 60.0);
+    *time += 0.5;
+}
+
 /// Dies with an open list that takes every drag, so that an ask under it is never reached.
 #[test]
 fn a_drag_goes_past_an_open_list_to_the_ask_under_it() -> Check {
-    use rune::TouchPhase::{Ended, Moved, Started};
     for room in [phones(1.0), phones(1.6)].concat() {
         let (mut runtime, _) = arrive::open(&APP, room, 0, "/")?;
         arrive::comes(&mut runtime, 0)?;
@@ -506,17 +524,7 @@ fn a_drag_goes_past_an_open_list_to_the_ask_under_it() -> Check {
         let (x, y) = (x + w / 2.0, y + 60.0);
         let mut time = 10.0;
         for _ in 0..80 {
-            runtime.touch(1, Started, x, y, time);
-            for step in 1..=10_u8 {
-                time += 0.016;
-                runtime.touch(1, Moved, x, y - 10.0 * f32::from(step), time);
-                runtime.frame(1.0 / 60.0);
-            }
-            // Held before it lifts, so that nothing glides on.
-            time += 0.5;
-            runtime.touch(1, Ended, x, y - 100.0, time);
-            runtime.frame(1.0 / 60.0);
-            time += 0.5;
+            drags(&mut runtime, (x, y, 100.0), &mut time);
         }
         let past = arrive::off(&runtime, room, 0)?;
         assert!(past <= 1.0, "it stays under the list by {past} in {room:?}");
@@ -600,8 +608,49 @@ fn an_ask_that_wraps_anew_is_read_anew_on_a_phone() -> Check {
         text: 1.0,
         ..narrow
     };
-    let more = " und noch viel mehr dazu";
-    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, [wide, narrow], more)
+    let words = (45, " und noch viel mehr dazu");
+    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, [wide, narrow], words)
+}
+
+#[test]
+fn a_button_takes_its_own_keys_on_a_phone() -> Check {
+    arrive::a_button_takes_its_own_keys(&APP, phones(1.0)[0])
+}
+
+/// Dies with a finger on the words of an ask that never brings its buttons on screen.
+#[test]
+fn a_drag_on_an_ask_reaches_its_buttons() -> Check {
+    let rooms = [phones(1.0), phones(1.6)].concat();
+    let words = (1..=20).map(|n| format!("echo Größe {n}"));
+    let words = words.collect::<Vec<_>>().join("\\n");
+    let buttons: [&[&str]; 2] = [
+        &[".approval.allow", ".approval.always", ".approval.deny"],
+        &[".question.option.1", ".question.option.2", ".question.skip"],
+    ];
+    for (room, nth) in rooms.iter().flat_map(|room| [(room, 0), (room, 1)]) {
+        let (mut runtime, _) = arrive::asking(
+            &APP,
+            *room,
+            nth,
+            [[arrive::COMMAND, arrive::QUESTION][nth], &words],
+        )?;
+        let [x, y, w, h] = does::ending(&runtime, [".command", ".question.prompt"][nth])?.visible;
+        let (at, mut time) = ((x + w / 2.0, y + h - 4.0, 30.0), 10.0);
+        let mut left = buttons[nth].to_vec();
+        for _ in 0..120 {
+            let mut still = Vec::new();
+            for button in left {
+                let key = does::ending(&runtime, button)?.key.ok_or("no key")?;
+                if gaps::hidden(&runtime, *room, &key)? > 1.0 {
+                    still.push(button);
+                }
+            }
+            left = still;
+            drags(&mut runtime, at, &mut time);
+        }
+        assert_eq!(left, Vec::<&str>::new(), "ask {nth} in {room:?}");
+    }
+    Ok(())
 }
 
 #[test]

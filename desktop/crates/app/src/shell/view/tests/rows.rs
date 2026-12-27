@@ -436,8 +436,13 @@ fn words_sent_by_the_button_come_back_on_a_mac() -> Check {
 
 #[test]
 fn an_ask_that_wraps_anew_is_read_anew_on_a_mac() -> Check {
-    let rooms = [1200.0, 1000.0].map(|wide| window((wide, 700.0), 1.0));
-    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, rooms, " und mehr dazu")
+    let rooms = [(1400.0, 900.0), (720.0, 480.0)].map(|size| window(size, 1.0));
+    arrive::an_ask_that_wraps_anew_is_read_anew(&APP, rooms, (45, " und noch viel mehr dazu"))
+}
+
+#[test]
+fn a_button_takes_its_own_keys_on_a_mac() -> Check {
+    arrive::a_button_takes_its_own_keys(&APP, window((720.0, 480.0), 1.0))
 }
 
 #[test]

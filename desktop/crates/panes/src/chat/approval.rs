@@ -19,7 +19,7 @@ use yd_ui::code::paint::{Read, paint};
 use yd_ui::kit::button::{Button, wrapping};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::theme::look::{META, colour};
-use yd_ui::theme::scale::{RADIUS_CARD, RADIUS_CHIP, SEMIBOLD, SOFT, WELL};
+use yd_ui::theme::scale::{RADIUS_CARD, RADIUS_CHIP, SEMIBOLD, SOFT, WELL, touch};
 use yd_ui::win::{Win, dispatch};
 
 use crate::acts::Show;
@@ -27,7 +27,7 @@ use crate::chat::messages::{clean, line};
 use crate::chat::pane::acts::chat;
 use crate::chat::pane::{Chat, shown};
 use crate::chat::read;
-use crate::chat::tools::{waited, whole};
+use crate::chat::tools::{Whole, waited, whole};
 
 const MAX_LINE: usize = 300;
 /// Characters of a command the card draws, wrapped; the rest is named where it is cut.
@@ -273,6 +273,8 @@ impl Card<'_> {
         let command = label == "Run a command";
         let card = format!("{}.asks.row.{}", self.key, ask.id.as_str());
         let sizes = self.sizes();
+        let shown = self.shown(ask, call, command);
+        let told = shown.is_none();
         Some(
             col()
                 .key(card.clone())
@@ -286,13 +288,18 @@ impl Card<'_> {
                 .border_sides([0.0, 0.0, 0.0, 3.0], colour(tokens.need))
                 .focusable(true)
                 .on_key({
-                    let pane = self.pane;
-                    move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| key(win, tx, pane, event)
+                    let (pane, card) = (self.pane, card.clone());
+                    move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
+                        // A button of the card that has the focus takes Return itself.
+                        let own = tx.focused() != Some(card.as_str());
+                        let own = own && event.key == Key::Enter && !event.mods.cmd;
+                        !own && key(win, tx, pane, event)
+                    }
                 })
                 .child(self.who(&card, ask, call, &label, waiting.len(), pick))
-                .child(self.what(&card, ask, call, command))
+                .child(self.what(&card, ask, shown, command))
                 .child(
-                    text(self.scope(ask, call.is_none() && ask.changes().is_empty()))
+                    text(self.scope(ask, told))
                         .font(sizes.meta)
                         .color(colour(tokens.faint))
                         .wrap_anywhere(),
@@ -373,21 +380,25 @@ impl Card<'_> {
             }))
     }
 
-    fn what(&self, card: &str, ask: &Ask, call: Option<&ToolCall>, command: bool) -> El {
-        let tokens = self.tokens;
+    /// The files or the call an ask is about; none when neither can be shown.
+    fn shown(&self, ask: &Ask, call: Option<&ToolCall>, command: bool) -> Option<Whole> {
         let changes = ask.changes();
         let workdir = self.thread.workdir.as_ref().map(|w| w.cwd.as_str());
         let folder = workdir.unwrap_or(self.thread.cwd.as_str());
+        match call {
+            Some(call) if command || changes.is_empty() => whole(call, folder),
+            _ if changes.is_empty() => None,
+            _ => Some((self.files(&changes), Read::Code(Lang::PLAIN), None)),
+        }
+    }
+
+    fn what(&self, card: &str, ask: &Ask, shown: Option<Whole>, command: bool) -> El {
+        let tokens = self.tokens;
         // With no call to show, the server's words are all there is to say what it is.
-        let why = ask.description.clone().filter(|_| call.is_none());
-        let title = || (ask.title.clone(), Read::Code(Lang::PLAIN), why.clone());
-        let (said, read, others) = match call {
-            Some(call) if command || changes.is_empty() => {
-                whole(call, folder).unwrap_or_else(title)
-            }
-            _ if !changes.is_empty() => (self.files(&changes), Read::Code(Lang::PLAIN), None),
-            _ => title(),
-        };
+        let (said, read, others) = shown.unwrap_or_else(|| {
+            let why = ask.description.clone();
+            (ask.title.clone(), Read::Code(Lang::PLAIN), why)
+        });
         let others = others.unwrap_or_default();
         let (shown, total) = clean(&said, MAX_COMMAND);
         let (more, also) = clean(&others, MAX_COMMAND);
@@ -407,8 +418,10 @@ impl Card<'_> {
         let lines = lines.saturating_add(more.lines().count());
         let kept = total.min(MAX_COMMAND).saturating_add(also.min(MAX_COMMAND));
         let kept = (kept, total.saturating_add(also));
+        // A finger that starts on a scroller moves that one alone, so the card has none for it.
+        let fingers = touch(tokens);
         let notices = [
-            (lines > COMMAND_LINES)
+            (lines > COMMAND_LINES && !fingers)
                 .then(|| format!("[…] {COMMAND_LINES} of {lines} lines in view; the rest scrolls")),
             painted.notice(),
         ];
@@ -442,8 +455,32 @@ impl Card<'_> {
             read::button(button, self.pane, ask.id.as_str(), &part)
         });
         let sizes = self.sizes();
-        let most = sizes.command.line_height * COMMAND_LINES as f32;
+        let most = match fingers {
+            true => f32::MAX,
+            false => sizes.command.line_height * COMMAND_LINES as f32,
+        };
         let (id, high) = (ask.id.as_str(), (sizes.command.line_height, most));
+        let words = col().grow(1.0).min_w(0.0).child(read::words(
+            col()
+                .w_full()
+                .child(
+                    rich(words, spans)
+                        .font(sizes.command)
+                        .color(colour(tokens.fg))
+                        .wrap_anywhere(),
+                )
+                .children(more),
+            self.pane,
+            card,
+            id,
+            ((said, others), cut),
+        ));
+        let words = match fingers {
+            true => words,
+            false => words.max_h(most).scroll(ScrollSpec {
+                stick_bottom: false,
+            }),
+        };
         let well = row()
             .key(format!("{card}.command"))
             .w_full()
@@ -454,30 +491,7 @@ impl Card<'_> {
             .radius(RADIUS_CHIP.of(tokens))
             .fill(colour(WELL.of(tokens)))
             .child(read::first(self.pane, card, id, high))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .max_h(most)
-                    .scroll(ScrollSpec {
-                        stick_bottom: false,
-                    })
-                    .child(read::words(
-                        col()
-                            .w_full()
-                            .child(
-                                rich(words, spans)
-                                    .font(sizes.command)
-                                    .color(colour(tokens.fg))
-                                    .wrap_anywhere(),
-                            )
-                            .children(more),
-                        self.pane,
-                        card,
-                        id,
-                        ((said, others), cut),
-                    )),
-            );
+            .child(words);
         // What is cut is said over the buttons, which a person who presses one passes.
         let asked = col()
             .grow(1.0)
