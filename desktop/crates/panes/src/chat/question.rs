@@ -12,12 +12,16 @@ use yd_ui::theme::scale::{RADIUS_CARD, SEMIBOLD, SOFT};
 use yd_ui::win::Win;
 
 use crate::chat::composer;
-use crate::chat::messages::line;
+use crate::chat::messages::{clean, line};
 use crate::chat::pane::{Chat, chat_mut};
 use crate::chat::read;
 
 /// The terminal's words for a skip, so the model reads the same thing from either.
 const SKIPPED: &str = "Skip: go with your recommendation and say which.";
+/// Characters of a question the card draws, as many as of a command.
+const MAX_PROMPT: usize = 2_000;
+/// The room what an answer means takes beside its button; with less it stands under it.
+const ABOUT_MIN: f32 = 150.0;
 const KIND: TextStyle = TextStyle::new(9.5, SEMIBOLD).lh(14.0).tracking(0.57);
 
 /// One question the model asked, and the options it offered with what each costs or buys.
@@ -144,7 +148,8 @@ fn missed(tokens: &Tokens, key_root: &str, pane: PaneId, said: &[&str]) -> El {
     let drop = wrapping(tokens, Button::Ghost, "Dismiss", None)
         .key(format!("{key}.drop"))
         .on_press(move |win: &mut Win| shut(win, pane));
-    let told = text(told).font(BODY).color(colour(tokens.fg)).wrap();
+    let told = text(told).font(BODY).color(colour(tokens.fg));
+    let told = told.wrap_anywhere();
     frame(tokens, key)
         .child(told)
         .child(row().w_full().gap(8.0).child(keep).child(drop))
@@ -200,7 +205,9 @@ pub(super) fn unread(win: &mut Win, tx: &mut Tx, pane: PaneId) -> bool {
     });
     let open = open.filter(|_| !words.starts_with('/') || words.starts_with("//"));
     open.is_some_and(|(call, first)| {
-        read::may_answer(win, tx, pane, call.as_str(), first) == Some(false)
+        // The Send button is a button: words it sends answer a question that is cut.
+        let pressed = !tx.by_keys();
+        read::may_answer(win, tx, pane, call.as_str(), first, pressed) == Some(false)
     })
 }
 
@@ -229,7 +236,8 @@ fn key(
             }
         }
     };
-    if read::may_answer(win, tx, pane, open.call.as_str(), &button) == Some(true) {
+    let no = button == "skip";
+    if read::may_answer(win, tx, pane, open.call.as_str(), &button, no) == Some(true) {
         answer(win, pane, asked, picked);
     }
     true
@@ -276,13 +284,15 @@ pub fn card(
                 text(line(about, 200))
                     .font(META)
                     .color(colour(tokens.dim))
-                    .wrap()
+                    .wrap_anywhere()
                     .grow(1.0)
+                    .flex_basis(ABOUT_MIN)
                     .min_w(0.0)
             });
             row()
                 .w_full()
-                .gap(8.0)
+                .flex_wrap()
+                .gaps(2.0, 8.0)
                 .center_y()
                 .child(button)
                 .children(about)
@@ -311,9 +321,11 @@ pub fn card(
         let keep = wrapping(tokens, Button::Plain, "Keep it", None)
             .key(format!("{card}.keep"))
             .on_press(move |win: &mut Win| answer(win, pane, &all, again.clone()));
-        let words = words.wrap().grow(1.0).min_w(0.0);
+        let words = words.wrap_anywhere().grow(1.0).min_w(0.0);
         row().w_full().gap(8.0).center_y().child(words).child(keep)
     });
+    let (prompt, total) = clean(&open.prompt, MAX_PROMPT);
+    let cut = (total > MAX_PROMPT).then(|| read::notice(tokens, &card, (MAX_PROMPT, total)));
     let foot = row().w_full().gap(8.0).center_y();
     let foot = foot.children(before).child(skip).child(
         text("or type your own answer below")
@@ -333,16 +345,18 @@ pub fn card(
                     .w_full()
                     .child(read::first(pane, &card, id, (BODY.line_height, f32::MAX)))
                     .child(read::words(
-                        text(crate::chat::messages::clean(&open.prompt, 2_000).0)
+                        text(prompt)
                             .key(format!("{card}.prompt"))
                             .font(BODY)
                             .color(colour(tokens.fg))
-                            .wrap(),
+                            .wrap_anywhere(),
                         pane,
                         &card,
                         id,
+                        (&open.prompt, cut.is_some()),
                     )),
             )
+            .children(cut)
             .children(was)
             .child(
                 // The next question's buttons are new ones, seen from the start.

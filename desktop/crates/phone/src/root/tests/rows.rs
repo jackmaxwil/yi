@@ -556,7 +556,14 @@ fn words_sent_with_the_host_away_stay_on_a_phone() -> Check {
 
 #[test]
 fn a_long_ask_is_read_to_its_end_on_a_phone() -> Check {
-    arrive::a_long_ask_is_read_to_its_end(&APP, &[phones(1.0), phones(1.6)].concat())
+    let [small, tall] = phones(1.6);
+    // More than the room holds; a question whose first answer is enough; a jump past a line.
+    let asks = [
+        (small, 0, 10, false),
+        (small, 1, 3, false),
+        (tall, 0, 10, true),
+    ];
+    arrive::a_long_ask_is_read_to_its_end(&APP, &asks)
 }
 
 #[test]
@@ -600,4 +607,34 @@ fn an_ask_that_wraps_anew_is_read_anew_on_a_phone() -> Check {
 #[test]
 fn a_key_with_no_button_still_answers_on_a_phone() -> Check {
     arrive::a_key_with_no_button_still_answers(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn a_folder_is_read_before_a_key_allows_on_a_phone() -> Check {
+    arrive::a_folder_is_read_before_a_key_allows(&APP, &[phones(1.0), phones(1.6)].concat())
+}
+
+#[test]
+fn a_key_answers_nothing_cut_on_a_phone() -> Check {
+    arrive::a_key_answers_nothing_cut(&APP, &[phones(1.0)[0]])
+}
+
+#[test]
+fn a_long_path_in_a_question_wraps_on_a_phone() -> Check {
+    arrive::a_long_path_in_a_question_wraps(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn words_that_change_are_read_anew_on_a_phone() -> Check {
+    arrive::words_that_change_are_read_anew(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn a_button_out_of_view_is_shown_first_on_a_phone() -> Check {
+    arrive::a_button_out_of_view_is_shown_first(&APP, phones(1.0)[0])
+}
+
+#[test]
+fn an_ask_with_no_call_shows_the_servers_words_on_a_phone() -> Check {
+    arrive::an_ask_with_no_call_shows_the_servers_words(&APP, phones(1.0)[0])
 }

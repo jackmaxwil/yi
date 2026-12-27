@@ -1,10 +1,14 @@
-//! An ask or a question is answered by a key only once it was read. The rule: all the words of
-//! what is asked have been on screen since it came, and the button the key stands for is now.
+//! A key answers an ask or a question only once all its words were on screen since it came and
+//! the key's button is now. To one whose words are cut no key says yes.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 
-use rune::{El, IntersectionEntry, IntersectionSpec, Tx, col, el};
+use rune::{El, IntersectionEntry, IntersectionSpec, Tx, col, el, text};
 use yd_core::ids::PaneId;
+use yd_core::tokens::Tokens;
+use yd_ui::theme::look::{META, colour};
 use yd_ui::win::Win;
 
 use crate::chat::pane::chat_mut;
@@ -32,6 +36,8 @@ pub struct Seen {
     line: f32,
     /// It came after the card that is open.
     late: bool,
+    /// None of its words is cut.
+    whole: bool,
 }
 
 fn watched(part: El, pane: PaneId, id: &str, mark: impl Fn(&mut Seen, bool) + 'static) -> El {
@@ -58,14 +64,11 @@ pub(crate) fn first(pane: PaneId, card: &str, id: &str, (line, most): (f32, f32)
     let first = el().key(key).absolute(0.0, 0.0).w_full().h(line);
     first
         .on_mount(move |win: &mut Win, tx: &mut Tx| {
-            let new = Seen {
-                card: card.clone(),
-                most,
-                line,
-                late: true,
-                ..Seen::default()
-            };
-            chat_mut(win, pane, |chat| _ = chat.seen.insert(came.clone(), new));
+            chat_mut(win, pane, |chat| {
+                let seen = chat.seen.entry(came.clone()).or_default();
+                (seen.card, seen.late) = (card.clone(), true);
+                (seen.most, seen.line) = (most, line);
+            });
             tx.scroll_key_to(top.clone(), 0.0);
         })
         .on_unmount(move |win: &mut Win, _: &mut Tx| {
@@ -73,9 +76,27 @@ pub(crate) fn first(pane: PaneId, card: &str, id: &str, (line, most): (f32, f32)
         })
 }
 
-/// `words` as what ask `id` on the card keyed `card` asks, watched a strip at a time.
+/// `words` as what ask `id` on `card` asks, watched in strips: `said`, or its start when `cut`.
 /// ponytail: words over 128 rooms tall never count as read; their buttons still answer.
-pub(crate) fn words(words: El, pane: PaneId, card: &str, id: &str) -> El {
+pub(crate) fn words(
+    words: El,
+    pane: PaneId,
+    card: &str,
+    id: &str,
+    (said, cut): (impl Hash, bool),
+) -> El {
+    let mut hasher = DefaultHasher::new();
+    said.hash(&mut hasher);
+    // Another element for other words, which are read anew even where they stand as tall.
+    let these = format!("{card}.{id}.{:x}", hasher.finish());
+    let of = id.to_owned();
+    let these = el().key(these).absolute(0.0, 0.0);
+    let these = these.on_mount(move |win: &mut Win, _: &mut Tx| {
+        chat_mut(win, pane, |chat| {
+            let seen = chat.seen.entry(of.clone()).or_default();
+            (seen.read, seen.whole) = (0, !cut);
+        });
+    });
     let strips = (0..u128::BITS).map(|nth| {
         let bit = 1_u128.wrapping_shl(nth);
         let strip = el().w_full().grow(1.0);
@@ -101,7 +122,18 @@ pub(crate) fn words(words: El, pane: PaneId, card: &str, id: &str) -> El {
             });
             tx.live_only();
         });
-    col().w_full().child(words).child(over.children(strips))
+    let over = over.children(strips);
+    col().w_full().child(words).child(over).child(these)
+}
+
+/// Says under the words on the card keyed `card` that they are cut: `shown` of `total`.
+pub(crate) fn notice(tokens: &Tokens, card: &str, (shown, total): (usize, usize)) -> El {
+    let said = "characters shown; only a button says yes";
+    text(format!("[…] {shown} of {total} {said}"))
+        .key(format!("{card}.cut"))
+        .font(META)
+        .color(colour(tokens.faint))
+        .wrap_anywhere()
 }
 
 /// `button` as the one of ask `id` whose key ends in `name`.
@@ -131,14 +163,15 @@ pub(crate) fn gives_way(win: &mut Win, tx: &mut Tx, pane: PaneId, stage: u8) -> 
     late
 }
 
-/// Whether a key that stands for `button` may answer ask `id`: none when it is not drawn. One
-/// drawn and not read yet moves on by what the scroller has room for instead.
+/// Whether a key that stands for `button` may answer ask `id`: none when it is not drawn. One not
+/// read yet moves on by a roomful, at last to the button; one that is cut takes only a `no`.
 pub(crate) fn may_answer(
     win: &mut Win,
     tx: &mut Tx,
     pane: PaneId,
     id: &str,
     button: &str,
+    no: bool,
 ) -> Option<bool> {
     // Incident: one Return held down answered every ask that waited.
     if tx.key_repeat() {
@@ -168,5 +201,5 @@ pub(crate) fn may_answer(
     if !shown {
         tx.scroll_into_view(format!("{card}.{button}"));
     }
-    Some(shown)
+    Some(shown && (seen.whole || no))
 }

@@ -187,7 +187,7 @@ fn may(
         parts.into_iter().next().filter(|_| !own)
     });
     let button = button.as_deref().unwrap_or(command.0);
-    read::may_answer(win, tx, pane, id.as_str(), button)
+    read::may_answer(win, tx, pane, id.as_str(), button, command == DENY)
 }
 
 /// Return runs the shown ask, cmd+Return always allows it, Esc denies it (plan default 10). One
@@ -292,7 +292,7 @@ impl Card<'_> {
                 .child(self.who(&card, ask, call, &label, waiting.len(), pick))
                 .child(self.what(&card, ask, call, command))
                 .child(
-                    text(self.scope(ask))
+                    text(self.scope(ask, call.is_none() && ask.changes().is_empty()))
                         .font(sizes.meta)
                         .color(colour(tokens.faint))
                         .wrap_anywhere(),
@@ -378,7 +378,9 @@ impl Card<'_> {
         let changes = ask.changes();
         let workdir = self.thread.workdir.as_ref().map(|w| w.cwd.as_str());
         let folder = workdir.unwrap_or(self.thread.cwd.as_str());
-        let title = || (line(&ask.title, MAX_LINE), Read::Code(Lang::PLAIN), None);
+        // With no call to show, the server's words are all there is to say what it is.
+        let why = ask.description.clone().filter(|_| call.is_none());
+        let title = || (ask.title.clone(), Read::Code(Lang::PLAIN), why.clone());
         let (said, read, others) = match call {
             Some(call) if command || changes.is_empty() => {
                 whole(call, folder).unwrap_or_else(title)
@@ -386,7 +388,10 @@ impl Card<'_> {
             _ if !changes.is_empty() => (self.files(&changes), Read::Code(Lang::PLAIN), None),
             _ => title(),
         };
+        let others = others.unwrap_or_default();
         let (shown, total) = clean(&said, MAX_COMMAND);
+        let (more, also) = clean(&others, MAX_COMMAND);
+        let cut = total.max(also) > MAX_COMMAND;
         let painted = paint(&shown, read);
         let prompt = if command { "$ " } else { "" };
         let words = format!("{prompt}{}", painted.text());
@@ -399,21 +404,22 @@ impl Card<'_> {
         let mut spans = vec![Span::new(0, prompt.len()).color(colour(tokens.faint))];
         spans.extend(coloured);
         let lines = painted.text().trim_end().lines().count();
+        let lines = lines.saturating_add(more.lines().count());
+        let kept = total.min(MAX_COMMAND).saturating_add(also.min(MAX_COMMAND));
+        let kept = (kept, total.saturating_add(also));
         let notices = [
-            (total > MAX_COMMAND).then(|| format!("[…] {MAX_COMMAND} of {total} characters shown")),
             (lines > COMMAND_LINES)
                 .then(|| format!("[…] {COMMAND_LINES} of {lines} lines in view; the rest scrolls")),
             painted.notice(),
         ];
-        let below = others
-            .into_iter()
-            .chain(notices.into_iter().flatten())
-            .map(|words| {
-                text(words)
-                    .font(META)
-                    .color(colour(tokens.faint))
-                    .wrap_anywhere()
-            });
+        let faint = |words: String| {
+            text(words)
+                .font(META)
+                .color(colour(tokens.faint))
+                .wrap_anywhere()
+        };
+        let notices = notices.into_iter().flatten().map(faint);
+        let more = (!more.is_empty()).then(|| faint(more).color(colour(tokens.dim)));
         let marked = ask.always();
         let buttons = ask.offers().map(|offer| {
             let (look, fixed, mut hint, mut part) = drawn(&offer);
@@ -440,9 +446,7 @@ impl Card<'_> {
         let (id, high) = (ask.id.as_str(), (sizes.command.line_height, most));
         let well = row()
             .key(format!("{card}.command"))
-            .grow(1.0)
-            .flex_basis(COMMAND_MIN)
-            .min_w(0.0)
+            .w_full()
             .min_h(sizes.well.0)
             .px(sizes.well.1)
             .py((sizes.well.0 - sizes.command.line_height) / 2.0)
@@ -459,23 +463,38 @@ impl Card<'_> {
                         stick_bottom: false,
                     })
                     .child(read::words(
-                        rich(words, spans)
-                            .font(sizes.command)
-                            .color(colour(tokens.fg))
-                            .wrap_anywhere(),
+                        col()
+                            .w_full()
+                            .child(
+                                rich(words, spans)
+                                    .font(sizes.command)
+                                    .color(colour(tokens.fg))
+                                    .wrap_anywhere(),
+                            )
+                            .children(more),
                         self.pane,
                         card,
                         id,
+                        ((said, others), cut),
                     )),
             );
+        // What is cut is said over the buttons, which a person who presses one passes.
+        let asked = col()
+            .grow(1.0)
+            .flex_basis(COMMAND_MIN)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(well)
+            .children(cut.then(|| read::notice(tokens, card, kept)))
+            .children(notices);
         // The mockup's rule: the buttons sit beside the command while both fit, else under it.
-        let answer = row()
+        row()
             .w_full()
             .min_w(0.0)
             .flex_wrap()
             .gaps(4.0, 6.0)
             .center_y()
-            .child(well)
+            .child(asked)
             .child(
                 row()
                     .shrink()
@@ -484,8 +503,7 @@ impl Card<'_> {
                     .gaps(4.0, 4.0)
                     .center_y()
                     .children(buttons),
-            );
-        col().w_full().gap(2.0).child(answer).children(below)
+            )
     }
 
     /// The files an edit would change, each under the folder the thread works in.
@@ -502,7 +520,7 @@ impl Card<'_> {
                     Some(rest.split_once('/')?.1)
                 });
             let inside = lane.unwrap_or_else(|| yd_core::address::in_folder(path, folder));
-            let mut words = line(inside, MAX_LINE);
+            let mut words = inside.to_owned();
             words.push_str(&format!(" +{}", change.added));
             if change.removed > 0 {
                 words.push_str(&format!(" −{}", change.removed));
@@ -512,8 +530,8 @@ impl Card<'_> {
         each.collect::<Vec<_>>().join(", ")
     }
 
-    /// Where it runs and what the server says it may touch.
-    fn scope(&self, ask: &Ask) -> String {
+    /// Where it runs and what the server says it may touch, unless that is `told` in the well.
+    fn scope(&self, ask: &Ask, told: bool) -> String {
         let workdir = self.thread.workdir.as_ref().map(|w| w.cwd.as_str());
         let cwd = workdir.unwrap_or(self.thread.cwd.as_str());
         let mut words = if cwd.is_empty() {
@@ -521,7 +539,7 @@ impl Card<'_> {
         } else {
             format!("in {}", line(cwd, 120))
         };
-        if let Some(said) = ask.description.as_deref() {
+        if let Some(said) = ask.description.as_deref().filter(|_| !told) {
             if !words.is_empty() {
                 words.push_str(" · ");
             }

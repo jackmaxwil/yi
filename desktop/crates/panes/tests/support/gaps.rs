@@ -551,7 +551,7 @@ pub fn hidden(runtime: &Runtime<Win>, room: Room, key: &str) -> Result<f32, Faul
     let (zoom, all) = (runtime.zoom(), runtime.elements());
     let at = all
         .iter()
-        .position(|e| !e.exiting && e.key.as_deref() == Some(key));
+        .position(|e| !e.exiting && [&e.key, &e.text].map(|s| s.as_deref()).contains(&Some(key)));
     let one = at.and_then(|at| all.get(at)).ok_or("gone")?;
     let mut within = f32::MAX;
     let mut parent = one.parent.and_then(|at| all.get(at));
