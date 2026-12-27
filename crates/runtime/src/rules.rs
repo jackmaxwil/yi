@@ -419,6 +419,7 @@ pub struct RuleEngine {
     fetch: Mutex<Option<Arc<FetchLog>>>,
     repeats: Mutex<Option<BTreeMap<String, u32>>>,
     router: Mutex<Option<SkillRouter>>,
+    claimed: Mutex<BTreeSet<PathBuf>>,
 }
 
 fn matches(rule: &RuleDoc, haystack: &str) -> bool {
@@ -527,6 +528,7 @@ impl RuleEngine {
             fetch: Mutex::new(None),
             repeats: Mutex::new(None),
             router: Mutex::new(None),
+            claimed: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -581,6 +583,12 @@ impl RuleEngine {
             rules.retain(|existing| existing.name != rule.name);
             rules.push(rule);
         }
+    }
+
+    pub fn claim(&self, key: &Path) -> bool {
+        self.claimed
+            .lock()
+            .is_ok_and(|mut set| set.insert(key.to_path_buf()))
     }
 
     pub fn set_deliver(&self, deliver: DeliverFn) {

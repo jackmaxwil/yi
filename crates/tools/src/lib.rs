@@ -47,7 +47,7 @@ pub use ipython::{CellCalls, CellSpill, IpythonTool, KernelBridge, KernelCellOut
 pub use ipython::{cell_output, shell_cell};
 pub use jobs::{JobId, JobReport, MAX_TIMEOUT_SECS, Run, run_or_background};
 pub use objects::{Object, repo_objects};
-pub use orient::{GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
+pub use orient::{GATES, GUIDE as GET_CONTEXT_GUIDE, GetContextTool, schema as get_context_schema};
 pub use process::{
     CommandCapture, HostRefused, OUTPUT_CAP, command, cwds_of, edit_file, git_root, group_signal,
     host_command, keyless_command, quoted, run_captured, run_captured_until, run_locked,
