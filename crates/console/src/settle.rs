@@ -234,7 +234,7 @@ pub(crate) fn view(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Ro
     if settling.armed {
         let room = (width, usize::from(inner.height));
         let (asked, whole) = crate::commit::question(OVER, room, theme);
-        settling.seen |= whole;
+        settling.seen = whole;
         rows.resize(height.saturating_sub(asked.len()), Line::default());
         rows.extend(asked);
     }

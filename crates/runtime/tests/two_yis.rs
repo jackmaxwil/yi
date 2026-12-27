@@ -14,7 +14,7 @@ use yi_types::lane::MergeParams;
 
 use crate::commit::{AGAIN, again_with_git, wait};
 use crate::git_lane::git;
-use crate::settle::{Repo, TestResult};
+use crate::settle::{Repo, TestResult, brings};
 use crate::settle_edges::{TEN, put};
 use crate::settle_writes::merge;
 
@@ -322,6 +322,10 @@ fn an_ignored_file_made_as_a_merge_begins_is_not_written_over() -> TestResult {
             },
             |at| put(at, "n", "n"),
         )?;
+        // An older git merges in the folder itself, and there nothing stops it.
+        if !brings(&repo)? {
+            return Ok(());
+        }
         let first = format!(
             "case \" $* \" in *\" merge --ff-only \"*) echo \"the person's\" > '{}/project/ö.env';; esac",
             here(&repo)?.display()
