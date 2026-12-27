@@ -1,6 +1,7 @@
 //! The shell's scenes, built by playing the mockup's threads through the wire reducer.
 
 use rune::{Cx, El};
+use yd_core::address::thing::Thing;
 use yd_core::address::uri::Address;
 use yd_core::feed::{FeedEvent, FeedStatus};
 use yd_core::grid::layout::Point;
@@ -9,11 +10,13 @@ use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::DebugAsk;
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::carried::{Carried, Hands};
 use yd_ui::grid_view::view::narrow::{self, Screen};
 use yd_ui::grid_view::view::{Grip, Grips};
+use yd_ui::menu::context;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::win::{Hub, Win};
 
@@ -166,6 +169,31 @@ pub const SCENES: &[Scene] = &[
         setup: phone_tools,
     },
     Scene {
+        name: "shell/narrow-again",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/again"),
+    },
+    Scene {
+        name: "shell/narrow-spec-missing",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/spec-missing"),
+    },
+    Scene {
+        name: "shell/narrow-plan-needs-you",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/plan-needs-you"),
+    },
+    Scene {
+        name: "shell/narrow-plan-groups",
+        stage: Stage::View(yd_panes::compact::view),
+        setup: |hub| worked(hub, "chat/plan-groups"),
+    },
+    Scene {
+        name: "shell/narrow-menu",
+        stage: Stage::View(phone_menu),
+        setup: phone_lines_menu,
+    },
+    Scene {
         name: "shell/narrow-page",
         stage: Stage::View(yd_panes::compact::view),
         setup: |hub| worked(hub, "chat/page"),
@@ -274,6 +302,12 @@ fn played(hub: &mut Hub, recording: &str) {
             step(&mut hub.model, Msg::Tick(now));
         }
     }
+    // The app a scene stands for has asked all it asks of a thread as it shows.
+    let threads = hub.model.wire.listed();
+    let threads: Vec<ThreadId> = threads.iter().map(|thread| thread.id.clone()).collect();
+    for thread in threads {
+        step(&mut hub.model, Msg::Debug(thread, Box::new(DebugAsk::Look)));
+    }
 }
 
 pub fn mockup(hub: &mut Hub) {
@@ -331,6 +365,21 @@ fn recorded_on_phone(hub: &mut Hub, recording: &str) {
     let _ = play(&mut hub.model, recording);
     let thread = hub.model.wire.threads.keys().next().cloned();
     narrowed(hub, thread);
+}
+
+/// A phone's chat with the menu of a changed line open over it.
+fn phone_lines_menu(hub: &mut Hub) {
+    worked(hub, "chat/page");
+    hub.model.wire.served = Some(vec![PaneKind::Changes]);
+    if let Ok(line) = Address::new(Kind::Lines, "src/middleware/rate_limit.rs") {
+        let thing = Thing::at(&hub.model, line.part("L18"));
+        context::open_in(hub, MAIN, [40.0, 220.0], thing);
+    }
+}
+
+fn phone_menu(win: &Win, hub: &Hub, cx: &mut Cx<Win>) -> El {
+    let page = yd_panes::compact::view(win, hub, cx);
+    rune_kit::root(page, context::view(win, hub, cx))
 }
 
 fn phone_tools(hub: &mut Hub) {

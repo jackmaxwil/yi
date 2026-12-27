@@ -15,7 +15,13 @@ use crate::daemon::spawn_daemon;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-fn run_console(dir: &Path, socket: &Path, root: &Path, script: &str, extra: &[&str]) -> TestResult {
+pub(crate) fn run_console(
+    dir: &Path,
+    socket: &Path,
+    root: &Path,
+    script: &str,
+    extra: &[&str],
+) -> TestResult {
     let keys = dir.join("script.keys");
     std::fs::write(&keys, script)?;
     let status = yi_command(&dir.join("home"))
@@ -634,4 +640,121 @@ fn a_traced_console_leaves_frame_key_and_click_spans() -> TestResult {
     assert!(named("client.key_to_screen") > 0, "{events:?}");
     assert!(named("client.click_to_open") > 0, "{events:?}");
     Ok(())
+}
+
+/// Dies with a worktree the palette lists opened in a lane of its own instead of on its branch, or
+/// with a folder that holds no project not to be reached: git made the one, the disk the other.
+#[test]
+fn a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists() -> TestResult {
+    let dir = Scratch::new("yi-elsewhere")?;
+    let home = dir.home()?;
+    let lanes = r#"{"lanes": {"enabled": true}, "kernel": {"prewarm": false}}"#;
+    std::fs::write(home.join(".yi/config.json"), lanes)?;
+    let root = dir.join("repo");
+    crate::repo::init_repo(&root)?;
+    let tide = dir.join("tide").display().to_string();
+    let loose = dir.join("loose").display().to_string();
+    let held = dir.join("held").display().to_string();
+    let free = home.join(".yi/lanes/6b85/free").display().to_string();
+    for tree in [
+        ["-b", "tide-work", &tide].as_slice(),
+        &["--detach", &loose],
+        &["-b", "yi/another-chat", &held],
+        &["--detach", &free],
+    ] {
+        let added = yi_tools::keyless_command("git")
+            .args(["-C", &root.display().to_string()])
+            .args(["worktree", "add", "-q"])
+            .args(tree)
+            .status()?;
+        assert!(added.success(), "{tree:?}");
+    }
+    std::fs::create_dir_all(dir.join("nötes/deep"))?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let frames = dir.join("frames");
+    let script = format!(
+        "wait-frame 8000 no sessions for this root\n\
+         key alt-shift-n\n\
+         wait-frame 8000 tide-work, in tide\n\
+         wait-frame 8000 worktrees, as they stand\n\
+         wait-frame 8000 , in repo, the project folder itself\n\
+         snap places\n\
+         type tide-w\n\
+         key enter\n\
+         wait-frame 15000 ask below, or start with\n\
+         type hello tide\n\
+         key enter\n\
+         wait-frame 15000 faux:\n\
+         wait-idle 15000\n\
+         snap in-tide\n\
+         key alt-shift-n\n\
+         wait-frame 8000 , in repo\n\
+         wait-frame 8000 detached at \n\
+         paste {}/n\n\
+         wait-frame 8000 nötes/\n\
+         key enter\n\
+         wait-frame 8000 deep/\n\
+         key enter\n\
+         wait-frame 15000 ask below, or start with\n\
+         snap in-notes\n\
+         quit\n",
+        dir.display()
+    );
+    let size = [
+        "--size",
+        "160x40",
+        "--frames",
+        &frames.display().to_string(),
+    ];
+    run_console(&dir, &socket, &root, &script, &size)?;
+    for (snap, place) in [
+        ("snap-in-tide.txt", "› dir …/tide  › branch ⎇ tide-work"),
+        ("snap-in-notes.txt", "› dir …/nötes ─"),
+    ] {
+        let drawn = std::fs::read_to_string(frames.join(snap))?;
+        assert!(drawn.contains(place), "{place}\n{drawn}");
+    }
+    let places = std::fs::read_to_string(frames.join("snap-places.txt"))?;
+    for lane in ["another-chat", "in free"] {
+        assert!(!places.contains(lane), "{lane}\n{places}");
+    }
+    Ok(())
+}
+
+/// Dies with the lists beside a chat empty of what a real worker sent: the turn's steps from the
+/// entries it stored, and its own log through `_yi/read`, which the console asks for here first.
+#[test]
+fn a_console_lists_a_turns_steps_and_reads_the_workers_log_from_the_daemon() -> TestResult {
+    let dir = Scratch::new("yi-lists")?;
+    let home = dir.home()?;
+    std::fs::write(
+        home.join(".yi/config.json"),
+        r#"{"kernel": {"prewarm": false}}"#,
+    )?;
+    let log = "started\nwarning: the lane naïve-tide has no branch\n";
+    std::fs::write(home.join(".yi/daemon.worker.log"), log)?;
+    let root = dir.join("repo");
+    crate::repo::init_repo(&root)?;
+    let (daemon, socket) = spawn_daemon(&dir)?;
+    let _daemon = crate::reaped::Reaped(daemon);
+    let script = "wait-frame 8000 no sessions for this root\n\
+         key alt-n\n\
+         wait-frame 15000 ask below, or start with\n\
+         type hello lists\n\
+         key enter\n\
+         wait-frame 15000 faux:\n\
+         wait-idle 15000\n\
+         key alt-shift-f\n\
+         wait-frame 8000 No findings yet\n\
+         key s\n\
+         wait-frame 8000 Turn 1 · hello lists\n\
+         key enter\n\
+         wait-frame 8000 steps: 1\n\
+         key s\n\
+         wait-frame 8000 log worker · daemon.worker.log\n\
+         wait-frame 8000 worker WARN  warning: the lane naïve-tide has no branch\n\
+         quit\n";
+    let size = ["--size", "180x40"];
+    run_console(&dir, &socket, &root, script, &size)
 }

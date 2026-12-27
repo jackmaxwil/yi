@@ -70,15 +70,21 @@ pub struct Built {
 }
 
 pub struct Family {
+    /// The host the next child built gets as its own, as a supervisor has.
+    pub nested: Arc<Mutex<Option<Arc<SubagentHost>>>>,
     pub host: Arc<SubagentHost>,
     pub built: Arc<Mutex<Vec<Built>>>,
     pub notices: Arc<Mutex<Vec<String>>>,
+    /// What the parent was told beside those, and whether it woke for it.
+    pub reports: Arc<Mutex<Vec<(AgentMessage, bool)>>>,
     pub store: yi_session::SharedSession,
     /// Set, the parent has no transcript: every lease journal write is refused.
     pub unplugged: Arc<std::sync::atomic::AtomicBool>,
     pub events: tokio::sync::broadcast::Sender<yi_types::event::AgentEvent>,
     pub scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>>,
     pub hold: Arc<yi_runtime::provider::FauxHold>,
+    /// The dollars of every reply billed to the parent, in order.
+    pub billed: Arc<Mutex<Vec<f64>>>,
 }
 
 /// How many usage rows the store booked under a cause `wanted` accepts.
@@ -193,10 +199,16 @@ fn family_build(
     let built: Arc<Mutex<Vec<Built>>> = Arc::default();
     let scripts: Arc<Mutex<VecDeque<Vec<AgentMessage>>>> = Arc::default();
     let queued = Arc::clone(&scripts);
+    let nested: Arc<Mutex<Option<Arc<SubagentHost>>>> = Arc::default();
+    let rows = Arc::clone(&nested);
     let hold_stream = Arc::new(yi_runtime::provider::FauxHold::default());
     let hold_child = Arc::clone(&hold_stream);
     let notices: Arc<Mutex<Vec<String>>> = Arc::default();
     let (seen, told, journal) = (Arc::clone(&built), Arc::clone(&notices), store.clone());
+    let reports: Arc<Mutex<Vec<(AgentMessage, bool)>>> = Arc::default();
+    let heard = Arc::clone(&reports);
+    let billed: Arc<Mutex<Vec<f64>>> = Arc::default();
+    let bill = Arc::clone(&billed);
     let unplugged = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let plug = Arc::clone(&unplugged);
     let (events, _keep) = tokio::sync::broadcast::channel(256);
@@ -221,6 +233,9 @@ fn family_build(
                     tokens: build.tokens,
                     read_timeout_secs: build.model.read_timeout_secs,
                 });
+            }
+            if let Some(rows) = rows.lock().ok().and_then(|mut rows| rows.take()) {
+                build.family.get_or_init(|| Arc::downgrade(&rows));
             }
             let mut provider = ProviderStream::new(None);
             provider.faux_hold = Arc::clone(&hold_child);
@@ -258,19 +273,30 @@ fn family_build(
         }),
         events: events.clone(),
         parent_messages: Arc::new(Vec::new),
-        report: Arc::new(|_message, _| {}),
-        attribute: Arc::new(|_usage| {}),
+        report: Arc::new(move |message, wakes| {
+            if let Ok(mut heard) = heard.lock() {
+                heard.push((message, wakes));
+            }
+        }),
+        attribute: Arc::new(move |usage| {
+            if let Ok(mut billed) = bill.lock() {
+                billed.push(usage.cost.total.as_f64().unwrap_or(0.0));
+            }
+        }),
         store: Arc::new(move || {
             (!plug.load(std::sync::atomic::Ordering::SeqCst)).then(|| journal.clone())
         }),
         family_live: yi_runtime::fetch::KernelServiceMap::new(),
     }));
     Family {
+        nested,
         scripts,
         hold: hold_stream,
+        billed,
         host,
         built,
         notices,
+        reports,
         store,
         unplugged,
         events,
@@ -379,6 +405,16 @@ pub fn real_git() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
 /// `script` as `<dir>/git` ahead of the real git on `PATH`, which it execs afterwards. nextest
 /// gives each test its own process, so the shim reaches no other test.
 pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let path = stand_in_git(dir, script)?;
+    unsafe { std::env::set_var("PATH", path) };
+    Ok(())
+}
+
+/// Writes that git and gives the `PATH` it is first on.
+pub fn stand_in_git(
+    dir: &Path,
+    script: &str,
+) -> Result<std::ffi::OsString, Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     let real = real_git()?;
     std::fs::create_dir_all(dir)?;
@@ -387,7 +423,7 @@ pub fn shim_git(dir: &Path, script: &str) -> Result<(), Box<dyn std::error::Erro
     std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755))?;
     let path = std::env::var_os("PATH").ok_or("no PATH")?;
     let first = std::iter::once(dir.to_path_buf());
-    let joined = std::env::join_paths(first.chain(std::env::split_paths(&path)))?;
-    unsafe { std::env::set_var("PATH", joined) };
-    Ok(())
+    Ok(std::env::join_paths(
+        first.chain(std::env::split_paths(&path)),
+    )?)
 }

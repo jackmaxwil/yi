@@ -3,6 +3,17 @@ name: bind
 description: >
   Bind a checkout to the machine its sessions live on with `yi bind`; read it with --show.
   Use when bare `yi` refuses a checkout bound elsewhere, or two clones should share sessions.
+match_phrases: |
+  ask: yi bind | bind checkout | bind this repo | bind repo to host
+  ask: unbind checkout | bound elsewhere | checkout bound to another machine
+  ask: yi refuses checkout | share sessions between clones
+  ask: two clones share sessions | move sessions home | change checkout home
+  ask: which machine is checkout bound | bind show | bind local
+near_miss: |
+  Bind this key to the picker.
+  The socket bind failed with permission denied.
+  Print and bind the report.
+  Clone the repo into my home folder.
 ---
 
 Usage: `yi bind [HOST|local] [WORKSPACE-ID]`, `yi bind --show`. Output is plain lines: the checkout path, its workspace id, and the home it now has.

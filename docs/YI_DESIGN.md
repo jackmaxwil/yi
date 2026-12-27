@@ -27,7 +27,7 @@ A top-level feature enters only when one leaves, and this list changes in the sa
 documents carry, cut at `HEAD` and merged by commit (§14) ·
 A resident MCP client or MCP as a registered tool · ACP v1 · unattended skill creation or
 self-modification (a `just refine` variant lands only as a PR the owner merges) · embeddings and
-semantic search · resident LSP or DAP servers · a JavaScript runtime or Node sidecar · embedding
+semantic search · resident LSP servers (a debug adapter runs only while a person debugs, §17) · a JavaScript runtime or Node sidecar · embedding
 `yi-runtime` through N-API or WASM · document converters compiled into the binary · Windows · dynamically loaded plugins (extensions are
 in-process Rust, §6; a `yi plugin` is a pinned external program whose reader is compiled in,
 §17.1) · a GUI that is not `desktop/`, the Mac client of `yi serve` (§17.5) · a model tool for the console's browser pane, which shows the user a page and gives
@@ -533,6 +533,13 @@ gitdir. `capture` = `add --all` + `write-tree`. `restore` moves only the paths i
 start-to-end tree diff (`--no-renames`); a path changed after the turn is kept and named; a start
 with no paired end restores unscoped and says so. Turn start and end capture into
 `custom{checkpoint}`; `/undo` and `yi undo` restore the last turn start. Without git, a no-op.
+A person's save writes the content before and after it into the same store, each as a tree of that
+one file, and names the two in `custom{file_saved}` (`FileSaved{path, was, now, root, at}`, `at` taken under
+the drafts' lock, which orders two people's saves), so the sweep below is its retention too; it takes no store lock, so no save waits for a capture. Main brought
+into a chat is one `custom{merged_in}` (`MergedIn{root, was, now, at}`, the repository's own trees either side of
+it), so a turn that was open meanwhile is not named for it and git's commit is its one row. The store
+is its owner's alone (0700), and one an older Yi left open is closed when it is next opened. A file's timeline ([`timeline`](../crates/runtime/src/timeline.rs)) is read from
+these records and `git log --follow` when asked for, and stores nothing.
 A shadow gitdir whose project has been gone 7 days is deleted, renamed aside first so a cut-short
 delete never leaves a half repo; a project that cannot be stat'd, or whose nearest surviving ancestor is a mount
 root (`/Volumes`, `/mnt`, `/media`, `/run/media`: an unmounted volume), is kept. A live project's repo is never deleted, only `git prune`d at 30 days once idle an hour,
@@ -554,17 +561,30 @@ that same configuration and the actor's read wall. A child is sent no catalog: o
 at `read("yi://skills")`, and a second names each skill its parent read; a reader with no `read`
 is sent neither.
 
-Frontmatter is read at discovery. `trigger:` supplies literal directive evidence, and the optional
-`match_phrases:` block supplies grouped recall phrases, never permission. The local matcher uses
-rare-anchor token matching, punctuation-preserving diagnostic prefixes and fielded BM25F over the
-name, description, headings and body. `skills.routing` defaults to `pointers`; `preview` loads a
-complete authorized body for an explicit `$name`, while `auto` additionally permits a reviewed
-profile or exact directive only when the manifest carries `auto-load: true`. `debug` and `assess`
-are the initial bounded profiles; publishing directives load `land` but never authorize a side
-effect. An inferred load requires a positive witness and an explicit exclusion for every rival.
+Frontmatter is read at discovery. A skill carries phrases in `match_phrases:` (rows of
+`label: phrase | phrase`) and in the older `trigger:` list, and one matcher reads both, for every
+`skills.routing` mode and for `yi debug skills`. A phrase matches a line of a typed message when its
+words appear in order with at most two others between them; filler words (`memory::rank`'s list,
+less `not`, `no` and `just`) are not counted, most word endings are ignored, and a typed word of five
+letters or more may be one letter off. A phrase with one meaningful word, such as `ship it`, needs
+its filler beside it, and one with punctuation, such as `error[E`, or in a script that puts no
+spaces between words is searched as text. The fullest match comes first; an even one goes
+to the repository's skill, then Yi's own, then another bundle's. A message the rewriter polished is
+matched, `$name` included, on the words kept under "My words, verbatim:" alone. A skill whose plugin or source checkout
+is missing, or whose file the session's wall covers, is never pointed at by a phrase.
+
+Every skill in this repository carries 12 to 24 phrases, three at most of one word and no two that
+match the same words, and in `near_miss:` four or more sentences that share a word with them and
+want something else, none of which may fire a phrase of its own skill (`request_budget`). Yi itself never reads `near_miss:`. The `har*`
+copies are exempt because their source is another repository.
+
+A match is a pointer: `Relevant: yi://skills/<name> (matched "<phrase>")`, at most two a message
+with the rest named, once a session per skill. `skills.routing` defaults to `pointers`; `preview`
+loads the authorized body of an explicit `$name` instead, and `auto` also loads a skill marked
+`auto-load: true` when a line of the message is one of its phrases and nothing else, and no rival's.
 Bodies fit within 8192 bytes including their envelope, and authority is checked again at delivery.
-`yi debug skills --match` explains a proposal and `--replay` evaluates distinct messages without
-injecting bodies.
+`yi debug skills --match` prints what an unwalled session here would add behind a message, and
+`--replay` does it for each distinct message of a file.
 
 The catalog clips each description at 60 chars, `read("yi://skills")` serves every listed skill
 with its whole description (32 KiB, then names past a cut row), and `read("yi://skills/<name>")`
@@ -579,7 +599,7 @@ repository says `within: <path>` and is listed, matched and read only where the 
 that path. `read("yi://skills/<name>/<file>")` serves a file beside a skill's `SKILL.md`; a path
 that would leave the skill's directory is refused.
 
-- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292.
+- Owner: [`skills.rs`](../crates/runtime/src/skills.rs), [`matching.rs`](../crates/runtime/src/skills/matching.rs), [`rules.rs`](../crates/runtime/src/rules.rs). Settled by: D139, D290, D292, D829.
 
 ### 7.9 Web search
 `web_search` answers current public questions through a synchronous `SearchProvider` in yi-ai.
@@ -857,7 +877,8 @@ A persistent IPython process per session that reaches the host only through host
 | `kernel` | `<agent>/<var>` | a member's variable: repr ≤ 8192 chars, or dilled into the family dir |
 | `plan` / `agent` | `<id>[/<slug>]` / `<name>` | a plan via its journal (§13) / a live child's transcript, else its reap pin |
 | `history` | `<agent>[/<entry>\|/tail/N\|/since/<seq>][/custom/<type>]` | a transcript; `self` is the reader's; a root session's id (its file is `<created>_<id>.jsonl` exactly) resolves in any repository; only once no id along the path opens one, a name (its name fact, else its first prompt's title, case aside and spaces read as dashes) resolves in this repository first and then any other, and `<root>/<child>[/…]` a child per level by the name or id its parent's `custom{child}` trail records; a name several sessions carry is refused listing up to 8 `history://<id>` addresses with their repositories; the wall judges the session's id and name as well as the address as written, a history wall turns names and `root/child` off with a `Denied` that says so, and a reader's desk says it opens only itself and its parent |
-| `checkpoint` / `mcp` | `<tree>/<path>` / `<server>/<uri>` | a checkpoint-tree file (§7.7) / an MCP resource (§7.6) |
+| `checkpoint` / `mcp` | `<tree>/<path>` / `<server>/<uri>` | a checkpoint-tree file (§7.7), refused to a reader whose `deny_read` holds a folder (one deleted since counts), since the address does not say which folder the snapshot was of / an MCP resource (§7.6) |
+| `git` | `<commit>/<path>` | a file as that commit holds it, walled as the path it names, which is from the repository's top: `./` and `../` are refused; a client's `_yi/read` asks for it and no prompt offers it, since the model has `git show` |
 | `family` / `tree` | `<name>` / `<agent>/<path>` | a blackboard sidecar / a member's checkout file, under `deny_read` |
 | `yi` | `tools/<name>` / `skills/<name>` / `skills/<name>/<file>` | a deferred tool guide (§7.1) / a skill's `SKILL.md` / a file beside it (§7.8), under `deny_read` |
 
@@ -871,9 +892,9 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
 
 - Every child enters through `SubagentHost::admit`; `rlm.run` answers
   `{rlm_child_id, next, name, session_dir, model}` at admission and the run proceeds detached.
-- kwargs are a whitelist: `name, model, thinking, fork, isolation, deny_write, deny_read,
-  deny_url, context, check, deadline_s, tokens, parent_close, role, partition, tools, turns,
-  schema`;
+- kwargs are a whitelist: `name, description, model, thinking, fork, isolation, deny_write,
+  deny_read, deny_url, context, check, deadline_s, tokens, parent_close, role, partition, tools,
+  turns, schema`; `description` is its row, and its name when it was given none;
   `fork=all` refuses a model and seeds the child from the parent's view: its cut results rendered
   as the placeholders the parent's own requests carry, never the bytes behind them. `fork=N`
   counts typed turns only, never host notices; both keep what fits from the first cut point
@@ -903,6 +924,13 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   schema=…)` runs one, reads its result and reaps it. A reader's `schema` is named in its
   question and sent as structured output only by a reader with `tools=[]` or `turns=1` (the turn cap's last word still carries the tools, so a reader that keeps its tools gets the schema in its question and `result`'s check only), strictly only where it closes every object (D309); its
   partition is its own first message, marked `shared_through` when a sibling sent it within 300 s.
+- A full child takes `schema` too. Its brief ends with the shape, a schema nothing could be judged
+  by is refused before the work, and a last reply that misses it gets one repair turn, asked in
+  place under its own tools. It is refused beside `check`, whose answer has its own shape, and
+  beside `host`: an answer is checked on this machine.
+- The parent's `spawned` line keeps the child's `contract`: the kwargs it was admitted with, less
+  the context values its first message carries, the model and thinking they resolved to, and the
+  parent's working directory. A service respawns from it, and so can any child after a restart.
 - A worker (`role="worker"`, D334) is the same brief with writes: `prompts/worker.md`, the
   project's instruction files and the language packs are its whole system prompt (not the
   permission mode; its wall and broker still bind it), `tools` a subset of `read`, `grep`, `edit`, `write`, `bash` and `get_context` (the first
@@ -974,13 +1002,47 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   exit. `retire` is the only exit from the roster: it refuses a worktree child with no
   disposition, aborts a live run, disposes the kernel, settles the lane, returns the lease and
   publishes one final `ChildUpdate`. A `worktree` lane goes back by `rlm.merge_worktree` (§14).
+- A run ends as its own last reply left it: a reply carries its run's number, so a run that ends
+  with none never reads as the run before it. A bad ending names one next call, from the class of
+  its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
+  `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
+  Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
+  cancel, with `deadline_s=` or `tokens=` where its limit is used up; a refused request and a
+  child on another host name a new child. A child on another host takes no message after its brief.
+- A parent's follow-up reaches a child that could not take a turn as it stands: its limits used
+  up, its transcript no longer saving, its worktree given back, deleted, or cut off with the Yi
+  that ran it. `SubagentHost::revive` builds the session again over the kept transcript, from the
+  contract on its last `spawned` line: same id, role, tools, model and walls (under the parent's
+  own of today), a new lease drawn from the parent's, billed from its next turn. A limit that ended
+  it is renewed only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`), its
+  ledger line standing for a child off the roster; tokens it had left carry over. Its worktree is
+  cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
+  and conflicts marked. A child that left `yi/<id>` has it moved to its commit before its checkout is
+  retired; where that branch holds commits its head lacks, the checkout stays and the merge or
+  follow-up is refused with the `git merge` that joins them, a plan's `done` before the parent's
+  branch moves, and a discard never.
+  `refs/yi/recut/<id>` marks a checkout still being made, whose files are
+  never taken for the child's work, until the child has heard of its conflicts, and
+  `refs/yi/before/<id>` keeps the work whole after one; a discard removes both. A child whose
+  transcript lies outside this session's directory is the session's this one was forked from, and
+  is refused. One rebuild runs at a time, and a service's respawn is the same rebuild.
+  Refused by name: a line with no contract, a service, a child in a forked `tree`, on another host,
+  or of a session that worked in another directory. Nothing runs again unasked after a restart.
+- A child goes on by itself in one case: its connection dropped or timed out, or the provider's
+  server failed, after a tool call made since the last time it did. It has what is left of its
+  tokens and time, and one line is queued to its parent without waking it; a supervisor's own
+  children run on through it. A quota, a key, a refused request and a stop are never carried on
+  from.
+- A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
+  reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
   adds `role` and `task`, and the end trail adds `elapsedMs`, `cost`, and `answerPreview`. Admission
   keeps the child session id, role, capped task and start instant; one terminal snapshot supplies
   both the update and trail. Fresh reap, repossession and parent close journal one end, never a
   duplicate after conclusion, and `parent closed` outranks generic interrupted or revoked text.
 - State: `ChildExit { Completed, Failed { class }, Interrupted, Reaped, Repossessed }`,
-  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline }`, `ChildStatus`,
+  `FailClass { RefusedSpawn, Provider, KernelDeath, RedCheck, Deadline, LeaseSpent, OutputLimit,
+  Unsaved }`, `ChildStatus`,
   `ChildActivity`, `ChildFlag { NeedsYou, Stuck }`; `family.rs` holds `Cause` and
   `MemberState { Queued, Running, Finished, Failed, NeedsYou, Stuck, RepossessionPending }`.
 - Owner: [`runtime/src/subagent.rs`](../crates/runtime/src/subagent.rs),
@@ -1104,6 +1166,12 @@ field still decodes so an old contract keeps its frozen digest.
   `retry` opens a fresh count unless the attempt it ends reached the cap, whose count carries
   over. A split child without a contract completes on the caller's word, so a split buys its
   parent one cheap claim, once.
+- The second attempt at a todo goes to the child that made the first (`SubagentHost::try_again`),
+  with the brief and what it failed on. The third is a new child's, and so is any attempt after its
+  spawn settings changed (role, model, effort, isolation, wall, a command check, a reader's context)
+  or after the provider refused the request itself. A worker's changed context or stated criterion
+  reaches the same child in its brief. A child that cannot be built again gives way to a new one,
+  and the parent is told why.
 - `start` refuses a `judge` item and names the deciders that run (`cmd`, `schema`, `example`);
   the variant decodes so old journals replay, and a started one abstains `no judge`.
 - A legacy contract's retired `covers` globs are inert; its cmd items run at done.
@@ -1291,7 +1359,7 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
 | `ask`, `rpc`, `acp`, `serve` | One headless run (plain text puts a blank line between one turn's text and the next; `--json` prints each event as a JSON line, and `--no-deltas` leaves out the `message_update` ones); `--allow-write DIR` and `permissions.allowWrite` make a directory writable to contained commands and write tools, `--scope GLOB` (repeatable) confines the run's writes in the tree to what a glob names (§8), and each `permissions.allow` entry (`TOOL PATTERN`, a glob over the call), or `--allow` entry on `ask` and `acp`, lets a matching call run unasked; `--name TITLE` stores a new root under that title and `--tokens N` stops the root at the reply whose fresh tokens pass N, a child's lease rule (`ask` and `acp` only); a JSON-lines loop on stdio; one ACP worker on stdio; the ACP daemon (§17.2) |
 | `console`, `tui` | The workspace shell (§17.4), starting a detached `serve` when none answers, or joining another host's with `--on <host> --cwd <path>` (§17.2); the solo chat (§17.3) |
 | `attach` | This machine's `serve` over stdin and stdout, for `ssh <host> yi attach` (§17.2) |
-| `sessions list\|show\|rm`, `stats [id]`, `undo` | The cwd's sessions; one session file replayed for per-tool latency, failures and tokens; restore the files the last turn changed. `stats --since <span> --by model\|upstream\|day [--top N]` folds every session, children and legacy `rlm-*/sub-*` files included, into requests, billed dollars, hit rate, reads per write, write share, reasoning share and prompt p50/p90; `stats --by prices` fits each (model, upstream) route's price per million tokens from the replies' billed totals (30 replies at least) and marks drift past 20% from the catalog; `stats --by plan` counts every applied plan-engine op by kind and actor class from the sessions' `plan_op` entries and the plans directory's `ops.jsonl` journals, with totals for delegations, acceptances, `done_refused` and retries |
+| `sessions list\|show\|rm`, `stats [id]`, `undo` | The cwd's sessions; one session file replayed for per-tool latency, failures and tokens; restore the files the last turn changed. `stats --since <span> --by model\|upstream\|day [--top N]` folds every session, children and legacy `rlm-*/sub-*` files included, into requests, billed dollars, hit rate, reads per write, write share, reasoning share and prompt p50/p90; `stats --by prices` fits each (model, upstream) route's price per million tokens from the replies' billed totals (30 replies at least) and marks drift past 20% from the catalog; `stats --by plan` counts every applied plan-engine op by kind and actor class from the sessions' `plan_op` entries and the plans directory's `ops.jsonl` journals, with totals for delegations, acceptances, `done_refused` and retries; `stats --by failures` ranks Yi's own failures and the person's logins, limits and network by calls lost, a session counting for at most 25, the person's sessions apart from automated runs, each with its next step: a version that fixed it (`docs/known-fixes.json`, which the recorder writes from a change file's `fixes: <id>`), a sign-in, or `yi debug report <id>`, which prints one written up to send and sends nothing. A turn stamps its session with the build (`yi_build`), so a fix that did not hold reads `came back`. Once a day a session start counts the days since on a thread nothing waits for, and a failure one session hit 25 times is one line at the next session's start (`health.notice`) |
 | `lanes [reap <slot>]`, `gc [--fix]`, `trust [list\|revoke]`, `gate <cmd>`, `fetch <url>` | Lane slots (§14); the retention sweep (§7.7); repository trust (§8); the permission decision for a command, exit 1 when refused (§8); one resolve through the wall (§10) |
 | `plan lint\|report\|fuse reset\|repair\|accept\|resolve\|<op>`, `why <file>:<line>\|<plan>/<todo>`, `todo [list]` | Plan ops as the owner; blame to commit to todo to goal; the newest todo list (§13) |
 | `memory list\|show\|search\|forget\|import\|import-claude\|stats\|check\|rebuild`, `catalog [refresh [provider] \| usage [provider\|all]]`, `models [recommend [--role R]\|refresh]`, `doctor [--fix]` | Memory stores (docs/memory.md); the model catalog (§5); model suggestions per role (§5); session invariants checked, safe ones repaired; subscription quota per provider (`yi_ai::quota`, also `/quota`) |
@@ -1326,7 +1394,7 @@ Owner: [`advisor/mod.rs`](../crates/runtime/src/advisor/mod.rs). Shapes:
   `bash{autoBackgroundMs}`, `plans{dir}`, `plan{staleReminderTurns}`, `mcp{enabled,tokenStore}`,
   `kernel{prewarm}`, `console{autoSide}`,
   `edit{freeformGrammar}`, `keys{<action>:<key>}`, `tui{pace,follow}`, `lanes{enabled,slots,land}`,
-  `catalog{enabled,refreshHours}`, `telemetry{enabled}`, `routing`, `rlm{maxDepth}`,
+  `catalog{enabled,refreshHours}`, `health{notice}`, `telemetry{enabled}`, `routing`, `rlm{maxDepth}`,
   `classifier{url,timeoutMs,approve,approval,allowAt,allowDestructiveAt,askAt,askTimeoutSecs}`, `permissions{mode,allowWrite,allow}`,
   `mail{hopLimit}`, `open[{name,command}]`, `providers{<id>:{baseUrl,api,apiKeyEnv,apiKey,models}}`.
 - The default cargo feature `tui` gates `yi-tui` and `yi-console`; without it both verbs exit 2.
@@ -1355,7 +1423,7 @@ and stops redialing, both with one sentence naming both versions and where to ru
 |---|---|---|
 | `initialize`, `session/new`, `session/resume{replayFrom?}`, `session/list` | both | The daemon routes new/resume by cwd and lists from its ledger without a cwd |
 | `session/prompt`, `session/cancel`, `session/close`, `session/delete`, `session/set_config_option` | worker | A prompt is answered `{messageId}` once it is inserted, the id its `user_message` carries; a busy session queues it as a follow-up (§4.3) under the same lock that decides whether to start, so queue order is send order, and answers at once with `{messageId, queuePlace}` (1 is next after the running turn), a close then drops it unrun without a second answer; a client-chosen `_meta.yi.requestId` (at most 256 bytes) makes a resend safe: a repeat is answered with the first answer and inserts nothing, from the worker's memory or, after a restart, from the `custom{prompt_request}` record written once that prompt's `user_message` is saved, and the console resends an unanswered prompt under its id on the next link; text and `resource_link` blocks reach the model; config writes carry `type: "id"`, config ids `mode`, `model`, `thought_level` |
-| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain; a session slash verb |
+| `_yi/kernel_execute`, `_yi/tracked`, `_yi/branch_diff`, `_yi/why`, `_yi/slash` | worker | Kernel code (§9), judged as the model's `ipython` call is, ask included; tracked paths (≤ 64); the lane's diff against its base; a hunk's blame chain, or for a line no commit holds the timeline's row that wrote it (`by`), or in `note` that it is not known and which limit the look back hit; a session slash verb |
 | `_yi/read{address, offset?, limit?}` | worker | A far client's one read: an address served by the session's own resolver (§10) and judged by the same permission decision as the model's `read` call, except that it never asks: a verdict that would ask refuses, naming why, and a session with no broker refuses every read; its wall refuses by name, a folder whose refusal is only a key store below it says to list its subfolders one at a time, and a `local://` folder answers its listing; the text keeps the cut row the model reads and `next` is the `offset` that reads on; it writes no fetch-log row |
 | `_yi/page_open{page, url \| html, width?, height?, scale?, phone?}`, `_yi/page_input{page, seen?, input?}`, `_yi/page_close{page}`; `_yi/page` | worker, daemon-stamped | A browser page on the host for a client that has none of its own to show it: a paired phone, or a Mac that reached the host over ssh. The daemon stamps each verb with its sender over whatever the frame said, a paired device by its name and any other client by its connection, and sends the page's `_yi/page` notifications to that owner's connections that watch the session; `yi acp` on stdio serves the client on its pipe. A paired device's page survives a reconnect: the daemon tells the workers when its last connection ends (its pages close after a minute unless it speaks) and when it was unpaired (at once); any other client's pages close when it disconnects, and a closed session closes its pages. `url` is http or https and is refused by name when the session's wall (`deny_url`) covers it, as is every address the page itself lands on, which closes it. Every request the page makes is judged the same way before it leaves: the engine pauses each (CDP `Fetch`) and the pipe's reader lets it go on or fails it, failing closed when it cannot judge, so a walled frame, picture, fetch or redirect is never asked for; a websocket, which the engine does not pause, is not checked; the client is told the count once a page view. `html` (1 MiB at most) is a body the host serves itself from a file that lives only while the page is open. A frame is one picture in base64 with a `seq`, a PNG, or a JPEG at quality 50 once a page's PNG passes 96,000 base64 bytes (that PNG is not sent, and the page stays JPEG until its next page view); the host sends the next only once `seen` names the one it sent, keeping the newest and counting the ones it replaced in `dropped`, so one frame at most is ever unacknowledged. `after` counts the inputs the engine had been sent before the frame was read from it. Input is a tap, a scroll, a named key, text, go, back, forward, reload, size or `ask`; neither is a keep-alive. `ask{id, args}` is Design's question: `args` is data for the one script the host runs in the page (the element at a point, one style changed, all put back) with the host's own caps, and the page's `answer{id, result \| error}` comes back in a notification; `field` answers whether a text field has the page's keyboard, which is when a phone raises its own. `width` and `height` are the page's own points and `scale` the pixels to each: a moving page is sent one pixel a point, and one at rest once more at `scale`. `phone` tells every site it is on an iPhone, with touch and a screen the page's size, so it serves its phone layout. Two pages a client and four a worker process, the place taken before the engine starts; one not heard from for ten minutes closes. |
 | `_yi/slash` `update`, `update status`, `reload project`, `reload all` | daemon | Answered by the server before routing, as `{text}`: `update` runs `<own path> update` as a child in its own process group with `YI_SERVED_WORKER` set, one at a time (a second is refused by name), relays each line as a `_yi/notice` to the asking session (400 characters a line, 200 lines a run, each cap a `[…]` row), kills the group past 600 s, answers a failure with its status and last lines, and when the file at its path changed upgrades as `{}` does; while it runs every other upgrade trigger is held; `status` names the server's build, file and held upgrade and the asking client's `clientInfo` build; `reload project` is `_yi/worker_replace {cwd}`; `reload all` hands over even onto an unchanged file, refused rather than held on a blocker; `--accept-kernel-loss` on any; any other word answers the usage line. A pane resumed after `reload project` or a server move is told so after its replay. Plain `reload` goes to the worker and runs in one step on its request loop: the worker's job and ask blockers and that session's, its kernel saved, loaded again from disk, then `_yi/worker_replaced` to its clients and `session … loaded again from disk` after the next resume's replay; a session with its own system text refuses |
@@ -1367,6 +1435,13 @@ and stops redialing, both with one sentence naming both versions and where to ru
 | `_yi/settings`, `_yi/set_default{id, value}` | daemon | Every `config.json` leaf as a row (`yi_types::settings::rows`) with the file's value; save one, `null` unsetting it, refused whole by the row's rule or the strict parse and answered with the rows |
 | `_yi/open{name, text}` | daemon | Save `text` as markdown under `~/.yi/exports` and run the `open` app named `name` on it, its `{path}` argument the file; the console never spawns, and only an app named in config.json runs; saved files are kept 7 days |
 | `session/request_permission` | worker → client | Options `allow_once`, `allow_always`, `reject_once`; an edit's diff is the `subject` tool call's content, `changes` as `add`/`modify` on absolute paths and `patch` as `git_patch`; a client that closes the pane holding an ask, or quits, answers `cancelled`, which the worker takes as a refusal |
+| `_yi/draft{sessionId, path, do: open \| peek \| edit \| save \| keep \| drop}` | client → worker | A person's unsaved text of one file, held by the host in `~/.yi/drafts/<sha256 of the path>/draft.json` so any app carries on from it. `peek` answers as `open` does and leaves the file unwatched, for a file looked at in passing; neither waits for another app's change to end. `edit` replaces `cut` bytes at `at` with `put`, `over` naming the text it was made on and `hash` what the whole must then be, so one made on any other text is answered `stale`; `save{hash}` writes only while the file is still the one the draft began from, `keep{disk}` takes the person's text over the `disk` they were shown, and `drop{hash}` throws the draft away only while it still says what they saw. The answer is `DraftResult{path, hash, base, disk, dirty, stale}` with `text` and `was` when the client's differ, `theirs` when the file changed under the draft, and `readOnly` as the reason a file cannot be typed into. A path is under the session's folder, or by whole path under the project folder of a session in its own checkout; text is at most 2 MiB; a draft untouched for 30 days goes. An agent's edit of a file with a draft says so in a row of its result |
+| `_yi/settle{sessionId, path, do: start \| pick}` | client → worker | Settles a file whose text moved apart, one piece at a time. `start` merges the draft and the file over what both began from and keeps the pieces with the draft, `again` dropping every answer; a file that moves once more is merged afresh and the answers that still fit are kept. `pick{id, side: yours \| theirs \| both \| own, text, saw?}` answers a piece; `own` without `text` leaves it open until words are typed there, and an empty `text` keeps neither side. The `id` names a clash by its three texts, its place among those with the same ones and how many there are, so an answer never lands on another. `saw` is the hash of the words the answer is given over: where others stand there now, typed in another app or put there by a replace, nothing is done and the result is `stale` with the pieces as they are. Without it, words typed into an answer are never replaced. The answer is `SettleResult{path, hash, pieces}`: `same` lines, lines only one side changed, already in, and clashes with `was`, `yours` and `theirs`; the merged text is the draft, so `_yi/draft` types into it and saves it, a save being refused while a clash is open. `unknown` says that what both began from is not known, so every difference is asked, and `whole` stands for a file one side of which is gone or no text, where one of the two is taken whole. Each side is at most 2 MiB |
+| `_yi/bring{sessionId, do: look \| start \| finish \| stop \| abandon}` | client → worker | The trunk brought into the branch a session works on. `start` merges in git's object store (git 2.38), so the session's folder is not touched; under an older git every answer carries `refused` with what to do about it and `oldGit`, so an app says it before anybody presses; each clashing file is settled with `_yi/settle` and listed in `files{path, left}`. `finish` writes the merge commit and moves the folder there by one fast-forward, `abandon` puts every answer away and has nothing to restore. A file renamed on both sides, or a file against a folder, is `refused` before anything begins. `look` changes nothing. A git that writes a folder, here or for `_yi/merge{sessionId, dry, stop}` into the project folder, holds that folder's lock in `~/.yi/merges` for as long as it lives, whichever host began it, and the lock file says what for: a second one is refused, a press that meets anything else waits up to 3 s for it and is then told what holds the folder, `stop` ends it with everything it started, and what it left is named with a command that takes out only that. A running one keeps its worker from being replaced. A `finish` that lands is recorded in the session after its answer, and a timeline asked for meanwhile waits for that. `refused` is why nothing can be brought in, `project` that the session works in the project folder itself |
+| `_yi/history{sessionId, path, do: list \| compare \| text}` | client → worker | One file's timeline, newest first, 50 rows a page (`after` the last row's id for the next): each agent step, turn, undo, save and commit that changed the file's content, over every chat of the project and its subagents, one in its own checkout marked `elsewhere`. A row names a chat and a step only where the record does: a step whose tool names other files gives its turn alone, and a change two chats may have made is "A turn in this folder". A row is `HistoryRow{id, kind, at, title, was, now, chat, turn, by, added, removed}`, where `was` and `now` are the two versions as addresses `_yi/read` answers. `compare{was, now}` is the patch between two versions and `text{version}` one version's text as an editor holds it; a client puts that text into the file's draft (`_yi/draft`), so no version ever writes a file; while the file has a clash to settle or a merge holds its draft, the client says to settle that first. Renames are git's own finding, never a guess of ours: a commit's (`diff-tree -M`, one row "renamed from …" even where no line changed), the working folder's against `HEAD`, and one between two snapshots. Of files with one text the one whose path ends most alike is followed, and where two do, or the file was copied, or its old name went on to another file, the look back stops: fewer rows, never another file's. What a row cannot show is a `[…]` note: a file that is new under its name with no rename known, content past 30 days, steps switched off in a slow project, chats, commits and renames past the read limits, a command that ran while another chat's turn was open, a file git ignores, a version over 2 MiB. |
+| `_yi/search{sessionId, app, query, include?, exclude?, case?, word?, regex?, replace?, after?}` | client → worker | Every line of the session's folder holding `query`, walked in the order the `grep` tool walks it and with its ignore rules; a file with unsaved words is searched as they stand and marked `unsaved`. The answer is `SearchResult{files, next?, ms, stopped, cut}`, a file `{path, hash, unsaved, hits}` and a hit `{line, at, text, ranges}`; offsets are bytes of the text `hash` names, which is what an editor shows, and with `replace` each range carries what it would become (`$1` a capture of a `regex`). A page ends after 500 matches, or once it has read for 150 ms and for as long as its walk took, and `next` is the `after` of the one following; one search lists 5,000 matches, 5 MiB of matches and what they become, and a line's first 400 characters, each cut said in `cut` as a `[…]` row, as are the files left out for being over 2 MiB or not text and the lines over 10,000 bytes, which a `regex` is not matched on. A `replace` over 1,000 bytes is refused. A search with an `app` stops the one that app asked before it, which answers `stopped` |
+| `_yi/edits{sessionId, files, do: preview \| apply, keep?}` | client → worker | A proposed change to one or more files, a search's replacements being the first kind: each file is `{path, hash, edits}` and each edit `{id, at, cut, put}` in bytes of the text `hash` names. `preview` answers a diff a file. `apply` makes the edits whose ids `keep` holds, after every file still hashes to what it was proposed on: one that moved, or cannot be written, stops the whole and nothing is written. One set holds 5,000 files, each named once. A file with an open draft is changed in the draft and not on disk, any other through the guarded write the edit tool uses. An edit in a clash still to settle is left out and named in the reason of its file, since only the person answers one. It holds the folder's lock as a merge does, waits up to 3 s for whatever has it, and is then refused with the name of that. Each file written is one of the person's saves in its timeline: the answer goes first, the saves are recorded once the lock is let go, and a timeline asked for meanwhile waits for them. `EditsResult{files, undo}` says of each file `ready`, `made`, `moved`, `refused`, `failed` or `untouched` with the reason, and `undo` is another proposal held to the same checks. An app with a changed file open hears of it through `_yi/draft_changed`, as of any change to that file. A worker making one is not replaced until it is done |
+| `_yi/debug{sessionId, do: look \| launch \| attach \| continue \| pause \| over \| into \| out \| restart \| stop \| thread \| frame \| frames \| break \| unbreak \| watch \| unwatch \| eval \| expand \| fold}` | client → worker | A person's debugger, one a session, run by the worker (`yi_runtime::debug`) and shown alike by every app: the answer is the whole state (`DebugState`), as `_yi/debug_changed` sends it, and the client that asked hears the notices from then on. `launch{program, args, cwd, env}` chooses the adapter by the file: `lldb-dap`, else `gdb`, for a built program or for the one `cargo` or the compiler makes of a Rust, C or C++ source, whose errors are output lines; `debugpy` of the project's own Python for `.py`; `js-debug` for JavaScript and TypeScript, whose requests to start another session are carried out. A missing adapter is answered with the command that installs it, and nothing installs itself. Breakpoints are the project's, with a condition, a log text and an off switch, kept in `~/.yi/breakpoints/<sha256 of the folder>.json`; its line is found again by its text, in the draft or the file each checkout has, however it was edited, and it is sent on the line the launched text had it. A file written since the program was built, or since a run or an attached program began, names no line: its breakpoints are not sent, and they and its frames say why (`unbound`). Frames and a variable's children come 100 at a time and output is the last 500 lines, each cut naming the ask that brings more. An end asks the adapter first, then ends the program it named, in whatever process group, if the adapter started it; one it did not is left running and said so, and one attached to is let go. Adapter and program end with the session or the worker, and no timer ends a run. A debugged program has the person's own rights, outside the session's sandbox, as the terminal pane's shell does, and any paired app may start, evaluate and attach. The model reads at `debug://` what a person's app already fetched, secrets hidden, and has no way to move the program or to fetch more |
 | `_yi/show{sessionId, address, cwd, strength}` | worker → client | Sent only to a session opened with `_meta.yi.shows`; `address` is a path, `path:LINE` or a `yi://` address as the model wrote it and `cwd` what a relative path is under. The client answers `{outcome, note?}`, `outcome` one of `peek`, `tab`, `front`, `refused`: the console opens the file in its editor panel, in front with the keys only for `front` after ten seconds with no key or mouse, else as a tab that waits. The daemon never parks one, answers it at once when no client is attached, and drops a client's error so another client's answer can win; the worker waits five seconds |
 
 `session/update` carries the standard kinds (`agent_message_chunk`, `agent_thought_chunk`,
@@ -1377,7 +1452,9 @@ last frame carries the ledger's `stats`, which the client sets its spend and cac
 `_yi/committed{entry, ancestors, ancestors_notice}` (`AcpCommitted`: each user or assistant message as saved, with
 the newest ordered active-main ancestry suffix since the prior commit cursor, bounded by the replay limits;
 a cut names kept/total and `session/resume` with `replayFrom: 0` as the full-branch call), `_yi/config`,
-`_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}`, `_yi/landing`,
+`_yi/goal`, `_yi/todo`, `_yi/claims`, `_yi/plan_progress`, `_yi/name`, `_yi/workdir{cwd,lane}` (as it changes, and to
+each client that resumes the session), `_yi/draft_changed{path,hash,disk,dirty}`,
+`_yi/debug_changed{state, lines}`, `_yi/landing`,
 `_yi/subagent_update`, `_yi/heartbeat_changed`, `_yi/compaction` (replay only), `_yi/<custom_type>`.
 
 `yi serve` is a supervisor on `~/.yi/daemon.sock` (mode 0600): one `yi acp --cwd <root>` worker
@@ -1488,13 +1565,21 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   JSON, Quote, Inspect; on a prompt Re-ask from here and Rewind to here, the conversation or it and
   its files; on an answer Fork here, a side session beside the chat; Open in ▸ each app `open` in config.json
   names, run by the daemon on the message saved as markdown),
-  a pane (close, zoom, split) or a sidebar session (open, open beside, pin or unpin); ⌥c opens it for the
+  a pane (close, zoom, split) or a sidebar session (open, open beside, attach, pin); ⌥c opens it for the
   focused pane or session. A verb that never applies is absent, one blocked now is greyed with
   its reason, and a row with a key names it. With more than one pane in a tab, the focused pane's
   title carries `✕` and its close key where the title leaves room, and a sibling's a bare `✕`;
   a mark closes its pane on a release that did not drag. The palette and the menu take every
   press while open and lift the kitty images of the panes they cover.
-- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s. A turn this console
+- A status change notifies over OSC 9 or kitty OSC 99 once it holds for 1 s: an approval in a chat
+  that is not the focused pane, always. The console asks the terminal to report focus (DEC 1004),
+  and while its window is not in front it also says an approval in the focused chat, a question (the
+  chat's own or a child's), a failed turn and a finished one, each with its first line of
+  words. Notices due together go out 1.1 s apart, for a terminal that takes one a second: approvals,
+  then questions, failures and finishes, and a question answered before its turn is not said. A key
+  or the window's return drops those still to come. A finish is said for the turns the chime plays
+  for, once the work rests, and `console.sound: false` silences both. None of these is written into
+  a chat, and a terminal that reports no focus gets only the first. A turn this console
   prompted plays one short chime through the platform's player when it ends, watched or not,
   unless `console.sound` is false or the run is headless.
 - The full sidebar opens with New session and Search (the palette), then PINNED, the pinned
@@ -1508,6 +1593,15 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   a blank row between workspaces and no headers. Sessions started in one directory share an
   accent and each keeps its own identicon, seeded by its id; a child wears its parent's accent.
   A working or blocked session's avatar plays its state loop at 15 fps in place of its identicon.
+- ⌥⇧N, or `in <path>` in the palette, starts a chat elsewhere: a checkout git lists for the project
+  (as it stands, claiming no lane; the project folder itself is named, a chat's own lane, held or
+  free, is left out), a known project, or any folder of the daemon's machine, listed by `_yi/folders`.
+  A console joined to another host lists no checkouts and says so.
+- ⌥⇧A, or Attach to the prompt on a session's menu, sets another chat in the focused chat's draft
+  as one mark; the prompt carries its title and its `history://` address, never its words. A draft
+  holds twelve attached things, each of at most 8 KiB with the cut named in the prompt; a review
+  comment over that is refused in its box. A mark is whole or gone: an insert inside one goes after
+  it, and a delete that touches one takes all of it, the paste's and the picture's too.
 - A session is titled once by the summarizer after its first turn (`_yi/name`); the first
   prompt stays its name until then, and the daemon's ledger keeps the title.
 - The focused session's console OSC 2 title is `Yi >` its label while ready, `Yi !` while
@@ -1519,10 +1613,27 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   session with no git base shows its own edits). Each file names the todo that was running when
   it changed, reads that changed nothing are counted, the header carries the claims and the
   landing, and `l` runs `/land` under the session's title. ↑/↓ selects a file and `w` asks the
-  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. A resumed
+  worker (`_yi/why`) for each hunk's `yi why` chain: blame, commit, todo, goal. ↵, or a press on
+  a line's number, comments on a line: the comment is drawn under it and waits in the chat's draft
+  as one mark, which the next prompt replaces with the place, the words and the line. The comment
+  keeps the line's text from when it was opened: after an edit it is drawn under the nearest line
+  within 50 with that text, else above the file's lines with its old number. A resumed
   session's replay fills Review's edits and reads, and the notebook's cells, as live frames do; a
   replay from entry 0 counts the turns itself and restarts the notebook. Ordinary cell updates
   preserve a reader's scroll position; only opening or a full replay resets it to bottom.
+- ⌥h over an open file, a picked file in Review or `t` on one in Files shows its timeline
+  (`_yi/history`): the changes on the left, on the right what the picked one did or, with `c`,
+  how it differs from the file now. ↵ puts that version in the editor and `b` the one before it,
+  unsaved and undone in one step. ⌥l names the change that wrote the caret's line (`_yi/why`).
+- ⌥⇧F opens the lists pane beside a chat, one list at a time (`s` cycles): the findings, read from
+  the todos, the goal's discoveries and the claims no todo carries; the last turn's steps, timed from
+  the entries the session stored; the last 40 tool calls with 20 lines of output each, then the tail
+  of the worker's log, read from the daemon's machine by `_yi/read log://worker` on opening and on
+  `r`, never polled. ↵ opens a row in place and `a` puts it in the chat's draft. Filing, dismissing
+  and merging a finding stay the desktop's: that triage lives in the app, on no wire. A list is
+  built when its chat's entries, goal, todos or claims changed and never while the chat rests; the
+  trace keeps its rows and reads only the new entries, and a draw lays out only the rows on
+  screen.
 - ⌘Y (⌥y) opens a terminal pane beside the focused one, running `$SHELL` in the focused
   session's working directory (its lane worktree once `_yi/workdir` names one), else the
   console's root. The PTY is the console's own: no daemon state, nothing on the socket. The
@@ -1548,7 +1659,12 @@ with mouse capture. Its manifest names `yi-types`, `yi-tui` and `yi-browser`, an
   main-frame navigation. Clicks, drags, the wheel and keys map to `Input.dispatch*`, the cell
   centre in CSS pixels at the terminal's cell size; ⌘, ⌥, ctrl+b and ctrl+c stay the console's.
   No Chrome, or a terminal without kitty graphics, is a `[…]` row in the pane naming the fix.
-- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser}`,
+- ⌥d opens the session's debugger beside the focused pane, and closes it: the controls, the line
+  the program stands on, variables, watches, frames, threads, breakpoints, output and a prompt.
+  F5 starts or continues, ⇧F5 stops, F10, F11 and ⇧F11 step over, in and out, from an editor
+  panel too, where F9 or a press in the gutter sets a breakpoint. ↑/↓ and the wheel pick a row,
+  enter opens it. The pane never opens by itself; a stop moves only an editor panel already open.
+- State: `PaneContent{Session, Markdown, Diff, Notebook, SessionDiff, Terminal, Editor, Settings, Browser, Debugger}`,
   `SessionStatus{Blocked, Working, DoneUnseen, Idle, Unknown}`, `SidebarMode{Rail, Full}`,
   `Link{Connecting, Connected, Disconnected}`, `Mode{Normal, Prefix, Navigator, Menu}`
 - Owner: [`lib.rs`](../crates/console/src/lib.rs), [`model.rs`](../crates/console/src/model.rs)

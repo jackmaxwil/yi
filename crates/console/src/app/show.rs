@@ -92,8 +92,42 @@ fn file_url(path: &Path) -> String {
 impl App {
     /// A key or the mouse came in: the user is at the console. A resize is the terminal's.
     pub(super) fn touched(&mut self, event: &ratatui::crossterm::event::Event) {
-        if !matches!(event, ratatui::crossterm::event::Event::Resize(..)) {
+        use ratatui::crossterm::event::{
+            Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+        };
+        if !matches!(
+            event,
+            Event::Resize(..) | Event::FocusLost | Event::FocusGained
+        ) {
             self.last_input = Some(self.clock.now());
+        }
+        let press = matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release);
+        if press {
+            self.news.away = false;
+        }
+        // Invariant: only a second `l` lands, a second `B` gives a merge up and a second `0` drops a
+        // file's answers, so whatever else is pressed or pasted, anywhere, takes the first one back.
+        let typed = match event {
+            Event::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(key.code),
+            _ => None,
+        };
+        let click =
+            matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
+        if press || click || matches!(event, Event::Paste(_)) {
+            for diff in self.state.diffs.values_mut() {
+                diff.bring.armed &= typed == Some(KeyCode::Char('B'));
+                if typed != Some(KeyCode::Char('l')) && diff.land_armed.take().is_some() {
+                    diff.rev = diff.rev.saturating_add(1);
+                    self.dirty = true;
+                }
+            }
+            for pane in self.state.panes.values_mut() {
+                if let PaneContent::Editor(editor) = &mut pane.content
+                    && let Some(settling) = &mut editor.draft.settling
+                {
+                    settling.armed &= typed == Some(KeyCode::Char('0'));
+                }
+            }
         }
     }
 
@@ -168,7 +202,15 @@ impl App {
                 let Some(path) = path.to_str() else {
                     return refused("The file's name is not valid UTF-8.");
                 };
-                if let Err(error) = self.show_file(path, params.cwd.clone(), line, !front) {
+                if let Err(error) = self.show_file(
+                    path,
+                    params.cwd.clone(),
+                    line,
+                    super::editor::Show {
+                        quiet: !front,
+                        ..Default::default()
+                    },
+                ) {
                     return refused(&error);
                 }
                 let name = path.rsplit('/').next().unwrap_or(path);

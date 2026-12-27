@@ -45,6 +45,8 @@ pub enum Verb {
     Open,
     OpenBeside,
     Pin,
+    /// Put the session on the focused chat's prompt.
+    Attach,
     /// Start a session in the nth project directory of a `NewSession` menu.
     NewIn(usize),
 }
@@ -86,27 +88,45 @@ pub struct Facts {
     /// The apps `open` in config.json names, in order; empty, there is no Open in.
     pub open: Vec<String>,
     pub last_pane: bool,
+    /// The pane is a file's.
+    pub file: bool,
     pub zoomed: bool,
     pub pinned: bool,
+    /// The pane shows a review.
+    pub review: bool,
 }
 
 pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
     let act = |label, action| item(label, Verb::Act(action), chord_for(action, facts.cmd));
     match target {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
-        Target::Pane(_) => vec![
-            Item {
-                blocked: facts.last_pane.then_some("last pane"),
-                ..act("Close pane", Action::ClosePane)
-            },
-            act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
-            act("Split right", Action::SplitRight),
-            act("Split down", Action::SplitDown),
-        ],
+        Target::Pane(_) => {
+            let file = [
+                act("Timeline", Action::Timeline),
+                act("Who wrote this line", Action::WhoWrote),
+            ];
+            let review = facts
+                .review
+                .then(|| act("Comment on a line", Action::Comment));
+            let pane = [
+                Item {
+                    blocked: facts.last_pane.then_some("last pane"),
+                    ..act("Close pane", Action::ClosePane)
+                },
+                act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
+                act("Split right", Action::SplitRight),
+                act("Split down", Action::SplitDown),
+                act("New session in…", Action::NewElsewhere),
+                act("Findings, trace and logs", Action::Records),
+            ];
+            let file = file.into_iter().filter(|_| facts.file);
+            file.chain(review).chain(pane).collect()
+        }
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
             .map(|(at, root)| item(crate::render::short_path(root), Verb::NewIn(at), ""))
+            .chain([act("A worktree or folder…", Action::NewElsewhere)])
             .collect(),
         Target::Session(_) => vec![
             item("Open", Verb::Open, "enter"),
@@ -116,6 +136,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 Verb::Pin,
                 chord_for(Action::Pin, facts.cmd),
             ),
+            item("Attach to the prompt", Verb::Attach, ""),
         ],
     }
 }
@@ -349,8 +370,10 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
+            review: false,
         }
     }
 

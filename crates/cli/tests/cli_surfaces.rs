@@ -2908,10 +2908,28 @@ fn stats_counts_a_followed_skill_pointer_in_one_session_and_the_fold() -> TestRe
     let text = stdout(&workspace.yi(&["stats", "recorded"])?);
     let line = "skills  skill reads 1, pointers 1 (1 followed by a read within 3 turns)";
     assert!(text.lines().any(|row| row == line), "{text}");
+    let mut expected = expected;
+    expected["phrases"] =
+        json!([{"skill": "debug", "phrase": "FAILED", "pointers": 1, "followed": 1}]);
     let fold = rolled(&workspace, &["stats", "--by", "skills", "--json"])?;
     assert_eq!(fold["skills"], expected, "{fold}");
     let folded = stdout(&workspace.yi(&["stats", "--by", "skills"])?);
     assert!(folded.lines().any(|row| row == line), "{folded}");
+    let row = "       1        1  debug                FAILED";
+    assert!(folded.lines().any(|line| line == row), "{folded}");
+
+    let recorded = include_str!("../../tui/tests/fixtures/sessions/01a14278.jsonl");
+    let pointer = (recorded.lines())
+        .find(|line| line.contains("Relevant: "))
+        .ok_or("no pointer recorded")?;
+    let header = recorded.lines().next().ok_or("no header")?;
+    let many = (0..41).map(|at| pointer.replace("FAILED", &format!("phrase {at}")));
+    let session = std::iter::once(header.to_owned()).chain(many);
+    let session = session.collect::<Vec<_>>().join("\n");
+    std::fs::write(session_dir.join("1_recorded.jsonl"), reminted(&session)?)?;
+    let folded = stdout(&workspace.yi(&["stats", "--by", "skills"])?);
+    let notice = "[showing 40 of 41 phrases (ROW_CAP), the most ignored first; `yi stats --by skills --json` lists all]";
+    assert!(folded.lines().any(|line| line == notice), "{folded}");
     Ok(())
 }
 
@@ -4607,16 +4625,23 @@ fn debug_skills_match_and_replay_explain_selection_without_delivering_a_body() -
     guided_skill(&workspace.project().join(".agents/skills"))?;
     let matched = workspace.yi(&["debug", "skills", "--match", "$guided", "--json"])?;
     let json: Value = serde_json::from_slice(&matched.stdout)?;
-    assert_eq!(json["proposals"][0]["name"], "guided", "{json}");
-    assert_eq!(json["proposals"][0]["explicit"], true, "{json}");
+    assert_eq!(
+        json["notes"],
+        json!(["Relevant: yi://skills/guided (matched \"$guided\")"]),
+        "{json}"
+    );
     let replay = workspace.0.join("messages.jsonl");
     std::fs::write(&replay, "{\"text\":\"$guided\"}\nnothing relevant here\n")?;
     let path = replay.to_string_lossy().into_owned();
     let replayed = workspace.yi(&["debug", "skills", "--replay", &path])?;
     let json: Value = serde_json::from_slice(&replayed.stdout)?;
     assert_eq!(json["messages"], 2, "{json}");
-    assert_eq!(json["bodyDelivery"], false, "{json}");
-    assert_eq!(json["loads"][0]["skill"], "guided", "{json}");
+    assert_eq!(
+        json["decisions"],
+        json!({"load": 0, "silent": 1, "suggest": 1}),
+        "{json}"
+    );
+    assert_eq!(json["rows"][0]["text"], "$guided", "{json}");
     Ok(())
 }
 

@@ -10,6 +10,17 @@ description: >
   something lives (that is grep) or to orient in an unread repository (that
   is get_context).
 covers: tool:read
+match_phrases: |
+  ask: read tool | read a large file | read big file | open pdf | read the pdf
+  ask: read docx | read xlsx | read spreadsheet | read word document
+  ask: read the directory | read was cut | read got truncated
+  ask: file too large to read | stale tag | edit complains about tag
+  ask: line not shown | open yi address
+near_miss: |
+  Read the room before you answer.
+  Did you read my last message?
+  Is this easy to read for a customer?
+  Which file defines the picker?
 ---
 
 # read
@@ -56,7 +67,7 @@ Each read opens with a tag; edit cites `[path#TAG]` and the `LINE:` numbers besi
 
 ## Addresses
 
-A path containing `scheme://` is fetched, not opened. `read("yi://skills/<name>")` loads a skill, `yi://skills/<name>/<file>` a file beside it, `yi://tools/edit` the patch guide (`plan`, `todo` and `ask_user` have guides too; any other tool name answers with the list). `offset`/`limit` page only `local://`, `history://` and `kernel://`, and count bytes, entries and characters there; the cut reads `[more from offset N; …]`. `log://worker`, `docker://containers` and `service://yi` are a paired phone's panes: your `read` of them refuses as `served to a paired client only`; read the machine with `bash` (`tail` the worker log, `docker ps -a`). An unpaged `local://` file past 51,200 bytes ends `[… K of T bytes shown · unpaged local cap 51200 bytes · read local://… with offset=N and limit to page on]`. An `offset` with no `limit` stops at 51,200 too, ending `[… K bytes shown from offset O · an offset with no limit reads at most 51200 bytes · read … with offset=N and limit to page on]`. A `local://` folder lists its names, folders first with a `/`; what the wall or the read gate covers is counted in a `[…]` row, never named. An address returns text with no tag, so it never anchors an edit: read the file by path for that. `https://` and other external schemes refuse as `a tool call under permission, not a free read`.
+A path containing `scheme://` is fetched, not opened. `read("yi://skills/<name>")` loads a skill, `yi://skills/<name>/<file>` a file beside it, `yi://tools/edit` the patch guide (`plan`, `todo` and `ask_user` have guides too; any other tool name answers with the list). `offset`/`limit` page only `local://`, `history://` and `kernel://`, and count bytes, entries and characters there; the cut reads `[more from offset N; …]`. `log://worker`, `docker://containers` and `service://yi` are a paired phone's panes: your `read` of them refuses as `served to a paired client only`; read the machine with `bash` (`tail` the worker log, `docker ps -a`). `debug://` is the program the user is debugging in this session: where it is paused, its frames, variables, watches and output. `debug://NAME` is one variable and what the user opened under it. It shows only what the user's debugger has fetched: a `[…]` row says what is closed or cut, and the user opens it, so ask them to. The user also runs and steps the program. An unpaged `local://` file past 51,200 bytes ends `[… K of T bytes shown · unpaged local cap 51200 bytes · read local://… with offset=N and limit to page on]`. An `offset` with no `limit` stops at 51,200 too, ending `[… K bytes shown from offset O · an offset with no limit reads at most 51200 bytes · read … with offset=N and limit to page on]`. A `local://` folder lists its names, folders first with a `/`; what the wall or the read gate covers is counted in a `[…]` row, never named. An address returns text with no tag, so it never anchors an edit: read the file by path for that. `https://` and other external schemes refuse as `a tool call under permission, not a free read`.
 
 ## Failures
 

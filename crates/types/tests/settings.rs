@@ -1,10 +1,10 @@
 use serde_json::{Value, json};
 use yi_types::config::{
     BashConfig, BrowserConfig, CatalogConfig, CheckConfig, ClassifierConfig, ClaudeConfig,
-    CompactionConfig, ConsoleConfig, EditConfig, KernelConfig, LocalConfig, MailConfig, McpConfig,
-    MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig, PlanConfig, PlansConfig, RecapConfig,
-    RelayConfig, RewriteConfig, RlmConfig, SandboxConfig, SkillsConfig, SpendConfig,
-    TelemetryConfig, ThemeConfig, TuiConfig, UserConfig, WebSearchConfig, YiConfig,
+    CompactionConfig, ConsoleConfig, EditConfig, HealthConfig, KernelConfig, LocalConfig,
+    MailConfig, McpConfig, MemoryConfig, ModelRoles, NodeConfig, PermissionsConfig, PlanConfig,
+    PlansConfig, RecapConfig, RelayConfig, RewriteConfig, RlmConfig, SandboxConfig, SkillsConfig,
+    SpendConfig, TelemetryConfig, ThemeConfig, TuiConfig, UserConfig, WebSearchConfig, YiConfig,
 };
 use yi_types::lane::LanesConfig;
 use yi_types::settings::{SettingKind, SettingRow, refusal, rows};
@@ -76,6 +76,7 @@ fn leaves() -> Vec<String> {
         web_search,
         rewrite,
         recap,
+        health,
         local,
         claude,
         yi,
@@ -169,6 +170,7 @@ fn leaves() -> Vec<String> {
                 refresh_hours
             }),
         ),
+        ("health", fields!(HealthConfig { notice })),
         ("telemetry", fields!(TelemetryConfig { enabled })),
         ("rlm", fields!(RlmConfig { max_depth })),
         (

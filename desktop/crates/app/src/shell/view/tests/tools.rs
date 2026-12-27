@@ -8,13 +8,14 @@ use rune::render::{KIND_GLYPH, KIND_SEGMENT};
 use yd_core::command::by_kind::{
     BREAK_HERE, PROBLEM_FIX, PROBLEM_OPEN, REFERENCES, SERVER_LOGS, VARIABLE_WATCH,
 };
-use yd_core::feed::{DEBUGGER, FeedEvent, LSP, OPEN_FILES, SourceCmd};
+use yd_core::feed::{FeedEvent, LSP, OPEN_FILES, SourceCmd};
 use yd_core::findings::state::Stage;
 use yd_core::findings::triage::{self, Decision, FindingId};
 use yd_core::findings::view::{Scope, findings};
 use yd_core::ids::ThreadId;
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::{Breakpoint, DebugAsk, stand_in};
 use yd_core::row::{Dot, Row, Rows, Value};
 use yd_panes::code_view::refs;
 use yd_panes::debugger::desc::WATCH_VARIABLE;
@@ -32,6 +33,7 @@ const UNLIMITED: &str = "Limit is keyed by user id only, anonymous uploads are u
 
 /// What a window asked of its sources, as `<feed> <command> <target> <text>`.
 type Asked = Rc<RefCell<Vec<String>>>;
+type Debugged = Rc<RefCell<Vec<DebugAsk>>>;
 
 fn asked(runtime: &Runtime<Win>) -> Result<Asked, Box<dyn Error>> {
     let asks = Asked::default();
@@ -55,6 +57,21 @@ fn tooled(name: &str) -> Result<(Runtime<Win>, Asked), Box<dyn Error>> {
     let mut runtime = unframed(name)?;
     rest(&mut runtime);
     let asks = asked(&runtime)?;
+    Ok((runtime, asks))
+}
+
+/// The debugger's stop at rest, with every ask of the debugger from here on.
+fn stopped() -> Result<(Runtime<Win>, Debugged), Box<dyn Error>> {
+    debugging("debugger/mockup")
+}
+
+fn debugging(scene: &str) -> Result<(Runtime<Win>, Debugged), Box<dyn Error>> {
+    let mut runtime = unframed(scene)?;
+    rest(&mut runtime);
+    let asks = Debugged::default();
+    let log = Rc::clone(&asks);
+    let sink = move |effect| log.borrow_mut().extend(stand_in::asks(&[effect]));
+    runtime.state.hub.try_borrow_mut()?.set_sink(sink);
     Ok((runtime, asks))
 }
 
@@ -281,19 +298,27 @@ fn a_command_press_on_a_name_lists_its_references_and_attach_all_fills_the_tray(
 
 #[test]
 fn the_debuggers_gutter_and_controls_reach_the_debugger_only_when_they_can() -> Check {
-    let (mut runtime, asks) = tooled("debugger/mockup")?;
+    let (mut runtime, asks) = stopped()?;
     let shown = runtime.elements();
     let line = by_key(&shown, "debugger-0.source.L16").ok_or("no line 16")?;
     let [x, y, _, h] = line.rect;
     press_at(&mut runtime, (x + 10.0, y + h / 2.0));
     tap(&mut runtime, "debugger-0.control.step-over")?;
-    let toggle = format!("debugger debug.break yi://lines/{FILE}#L16");
-    assert_eq!(*asks.borrow(), [toggle, "debugger debug.step-over".into()]);
+    let set = DebugAsk::Break(Breakpoint {
+        path: format!("/work/atlas-api/{FILE}"),
+        line: 16,
+        ..Breakpoint::default()
+    });
+    assert_eq!(*asks.borrow(), [set, DebugAsk::Over]);
 
-    let running = Row::new("state")
-        .text("status", "running")
-        .text("program", "api");
-    fed(&mut runtime, DEBUGGER, vec![running]);
+    let id = ThreadId::new("019fb48d-5f2a-7c31-9d10-6f1f5a0c2b77");
+    let running = r#"{"state":{"began":1798000000000,"rev":10,"status":"running"}}"#;
+    runtime.update(move |win, _| {
+        if let Ok(mut hub) = win.hub.try_borrow_mut() {
+            stand_in::told(&mut hub.model, &id, &stand_in::read(running));
+        }
+    });
+    rest(&mut runtime);
     tap(&mut runtime, "debugger-0.control.step-over")?;
     assert_eq!(asks.borrow().len(), 2, "a running program took a step");
     Ok(())
@@ -301,7 +326,7 @@ fn the_debuggers_gutter_and_controls_reach_the_debugger_only_when_they_can() -> 
 
 #[test]
 fn the_right_click_rows_of_a_line_and_a_variable_reach_the_debugger() -> Check {
-    let (mut runtime, asks) = tooled("debugger/mockup")?;
+    let (mut runtime, asks) = stopped()?;
     let line = Address::new(Kind::Lines, FILE)?.part("L16");
     let variable = Address::new(Kind::Variable, "var:self.tokens")?;
     runtime.update(move |win, tx| {
@@ -313,9 +338,16 @@ fn the_right_click_rows_of_a_line_and_a_variable_reach_the_debugger() -> Check {
             command_box::run(win, tx, watch);
         }
     });
-    let toggle = format!("debugger debug.break yi://lines/{FILE}#L16");
-    let watch = "debugger debug.watch  self.tokens".to_owned();
-    assert_eq!(*asks.borrow(), [toggle, watch.clone(), watch]);
+    let set = DebugAsk::Break(Breakpoint {
+        path: FILE.to_owned(),
+        line: 16,
+        ..Breakpoint::default()
+    });
+    let watch = DebugAsk::Watch {
+        expression: "self.tokens".to_owned(),
+        n: None,
+    };
+    assert_eq!(*asks.borrow(), [set, watch.clone(), watch]);
     Ok(())
 }
 
@@ -379,5 +411,35 @@ fn a_problems_rows_ask_for_its_fix_open_its_line_and_show_its_finding() -> Check
     let tabs = (0..open.len()).filter_map(|at| open.get(at));
     let front = tabs.max_by_key(|tab| yd_core::command::run::opened(tab));
     assert_eq!(front.and_then(|tab| tab.words("path")), Some(FILE));
+    Ok(())
+}
+
+/// Dies with Start running the program that ran last, not the one typed, once the window was made
+/// narrower and shorter in between.
+#[test]
+fn a_line_typed_to_run_outlives_a_smaller_window() -> Check {
+    let (mut runtime, asks) = debugging("debugger/not-started")?;
+    tap(&mut runtime, "debugger-0.start.input")?;
+    let clear = |win: &mut Win, _: &mut rune::Tx| {
+        win.edits.values_mut().for_each(rune::TextEdit::clear);
+    };
+    runtime.update(clear);
+    strike(
+        &mut runtime,
+        Key::Text("mine.py --é".into()),
+        Mods::default(),
+    );
+    let state = by_key(&runtime.elements(), "debugger-0.source.state")
+        .ok_or("no heading")?
+        .rect;
+    press_at(&mut runtime, (state[0] + 4.0, state[1] + 4.0));
+    runtime.set_viewport((620.0, 420.0), 1.0);
+    rest(&mut runtime);
+    tap(&mut runtime, "debugger-0.source.state.start")?;
+    let asks = asks.borrow();
+    let [DebugAsk::Launch(launch)] = asks.as_slice() else {
+        return Err(format!("{asks:?}").into());
+    };
+    assert_eq!(launch.line(), "mine.py --é");
     Ok(())
 }

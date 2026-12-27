@@ -7,6 +7,19 @@ description: >
   person will grade the result against checks you cannot read, or when you
   wrote both the work and its test. Do NOT use for a task whose acceptance is
   already a command; run that command.
+match_phrases: |
+  ask: independent checker | blind checker | blind checks
+  ask: write checks without seeing work | check my work independently
+  ask: someone else writes the checks | separate agent write tests
+  ask: independent tests | hidden grader | graded by hidden tests
+  ask: walled worker | checks from the task text | requirement checks by child
+  ask: you wrote both work and test | fresh agent verify requirements
+  ask: pass fail lines
+near_miss: |
+  Run the type checker.
+  Check the weather for tomorrow.
+  Run cargo check on the crate.
+  Is the spell checker on?
 ---
 
 # The checker

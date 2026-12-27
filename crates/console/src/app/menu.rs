@@ -62,14 +62,20 @@ impl App {
                 .is_some_and(|row| row.pinned.is_some()),
             Target::Message { .. } | Target::Pane(_) | Target::NewSession(_) => false,
         };
+        let review = matches!(&target, Target::Pane(id) if self.state.panes.get(id)
+            .is_some_and(|pane| matches!(pane.content, PaneContent::SessionDiff { .. })));
         let tab = self.state.tab();
         let facts = Facts {
             cmd: self.cmd_hints,
             running,
             open: self.state.open_apps.clone(),
+            file: matches!(&target, Target::Pane(pane) if matches!(
+                self.state.panes.get(pane).map(|pane| &pane.content),
+                Some(PaneContent::Editor(_)))),
             last_pane: tab.is_none_or(|tab| tab.layout.pane_ids().len() < 2),
             zoomed: tab.is_some_and(|tab| tab.zoomed),
             pinned,
+            review,
         };
         self.state.mode = Mode::Menu(Menu::new(target, at, &facts));
         self.dirty = true;
@@ -302,6 +308,7 @@ impl App {
                     self.new_session_into(outbound, pane, root);
                 }
             }
+            (Target::NewSession(_), Verb::Act(action)) => self.apply_action(outbound, action),
             (Target::Session(index), Verb::Open) => {
                 self.state.selected = index;
                 self.state.cursor_moved = true;
@@ -313,6 +320,11 @@ impl App {
             (Target::Session(index), Verb::Pin) => {
                 if let Some(id) = self.state.order.get(index).cloned() {
                     self.toggle_pin(outbound, &id);
+                }
+            }
+            (Target::Session(index), Verb::Attach) => {
+                if let Some(id) = self.state.order.get(index).cloned() {
+                    self.attach_chat(&id);
                 }
             }
             (Target::Session(index), Verb::OpenBeside) => {
@@ -559,8 +571,10 @@ mod tests {
             running: false,
             open: Vec::new(),
             last_pane: false,
+            file: false,
             zoomed: false,
             pinned: false,
+            review: false,
         };
         app.state.mode = Mode::Menu(Menu::new(Target::Pane(gone), (0, 0), &facts));
         app.activate(&outbound);

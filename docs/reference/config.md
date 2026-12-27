@@ -113,6 +113,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `console.projectOrder` | project directories in the order the sidebar lists them; dragging a project header or ⌥⇧↑↓ writes it. | console restart |
 | `browser.path` | a Chrome, Chromium or Moli to run instead of the engine's own; unset, the engine's is found. | console restart |
 | `recap.auto` | say where finished work stands after five quiet minutes, and on return to a session that finished unseen; /recap works either way. | next session |
+| `health.notice` | say so when a session hit the same Yi failure over and over; yi stats --by failures works either way. | next session |
 | `telemetry.enabled` | write one span per request, tool call and turn beside the session. | next session |
 | `tui.pace` | the streaming speed in both UIs; 0 paints at once. | console restart |
 | `tui.follow` | slide one row, jump half a page, or hold still as text arrives; unset uses Reduce Motion, then page. One of `slide`, `page`, `still`. | at once |
@@ -128,7 +129,7 @@ Rendered from `crates/types/src/settings.json`, `crates/tui/src/keymap.rs` by `p
 | `keys` | the solo TUI's key bindings; edit in config.json. | next solo chat |
 | `open` | a name and a command per app, `{path}` standing for the message saved as markdown; edit in config.json. | console restart |
 | `console.autoWatch` | open a quiet pane beside the chat for each command the agent moves to the background; off, the agent can still show one. | at once |
-| `console.sound` | play a short chime when a turn you sent from this console ends, through the player the platform ships. | console restart |
+| `console.sound` | play a short chime when a turn you sent from this console ends, through the player the platform ships; while the console's window is in the background the terminal's own notice says it finished too. | console restart |
 
 ## Local
 

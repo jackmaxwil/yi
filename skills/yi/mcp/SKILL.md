@@ -1,6 +1,17 @@
 ---
 name: mcp
 description: Manage MCP servers: the MCP settings tab, /mcp, yi mcp add and enable
+match_phrases: |
+  ask: add mcp server | add an mcp | mcp server | enable mcp | disable mcp
+  ask: remove mcp server | mcp settings | mcp add | mcp command | connect mcp
+  ask: connect to mcp server | mcp not connecting | mcp failed to start
+  ask: mcp tools missing | mcp login | list mcp servers | set up mcp
+  ask: configure mcp
+near_miss: |
+  Start the web server on port 8080.
+  What are the settings for this printer?
+  Restart the game server.
+  Which tools do you have available?
 ---
 
 # MCP servers

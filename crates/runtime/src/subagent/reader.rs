@@ -125,13 +125,18 @@ pub struct Reader {
 pub(crate) fn parse(kwargs: &Map<String, Value>) -> Result<Option<Reader>, String> {
     let role = match super::optional_string(kwargs, "role")?.as_deref() {
         None | Some("root") => {
-            if let Some(key) = ["tools", "turns", "schema"]
-                .iter()
-                .find(|key| kwargs.contains_key(**key))
-            {
+            if let Some(key) = (["tools", "turns"].iter()).find(|key| kwargs.contains_key(**key)) {
                 return Err(format!(
                     "rlm.run {key} shapes a reader or a worker; add role=\"reader\" or role=\"worker\""
                 ));
+            }
+            // Refused before the work: a full child's answer is judged only once all of it is done.
+            if let Some(schema) = schema_of(kwargs)? {
+                if kwargs.get("check").is_some_and(|check| !check.is_null()) {
+                    return Err("a child with a check owes {\"value\": …, \"discoveries\": […]}; drop schema or check".to_owned());
+                }
+                crate::schema::Schema::from_value(schema)
+                    .map_err(|error| format!("rlm.run schema: {error}"))?;
             }
             return Ok(None);
         }
@@ -205,6 +210,21 @@ fn schema_of(kwargs: &Map<String, Value>) -> Result<Option<Value>, String> {
         Some(other) => Err(format!(
             "rlm.run schema must be a JSON schema object, got {other}"
         )),
+    }
+}
+
+/// A full child's answer shape, which its last reply is checked against and repaired from once.
+/// Any other role got its own from the factory, with the prefix it shares.
+pub(super) fn shape_root(child: &AgentSession, kwargs: &Map<String, Value>) {
+    if !matches!(parse(kwargs), Ok(None)) {
+        return;
+    }
+    let shape = crate::session::RequestShape {
+        schema: schema_of(kwargs).ok().flatten(),
+        shared_through: None,
+    };
+    if shape.schema.is_some() {
+        child.set_request_shape(shape);
     }
 }
 
@@ -428,16 +448,19 @@ pub(crate) fn brief(
         )?),
         (false, None) => return Err("this session resolves no partition".to_owned()),
     };
-    let Some(reader) = cast.3.as_mut() else {
-        return Ok((None, format!("{}{prompt}", fenced.unwrap_or_default())));
-    };
-    reader.fenced = fenced.is_some();
-    let question = match &reader.schema {
+    let question = match schema_of(kwargs)? {
+        Some(schema) if cast.3.is_none() => format!(
+            "{prompt}\n\nWhen the work is done, end with one JSON object matching this schema, and nothing else in that message:\n{schema}"
+        ),
         Some(schema) => {
             format!("{prompt}\n\nReply with one JSON object matching this schema:\n{schema}")
         }
         None => prompt,
     };
+    let Some(reader) = cast.3.as_mut() else {
+        return Ok((None, format!("{}{question}", fenced.unwrap_or_default())));
+    };
+    reader.fenced = fenced.is_some();
     Ok((fenced, question))
 }
 

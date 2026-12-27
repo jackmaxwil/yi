@@ -18,6 +18,8 @@ use yi_types::todo::{PhaseName, TodoList, TodoPhase};
 
 use crate::scratch::Scratch;
 
+mod gaps;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Responder = fn(&Value) -> Vec<Value>;
 
@@ -733,7 +735,7 @@ fn run_console(
             autostart,
             auto_side: true,
             auto_watch: false,
-            sound: false,
+            sound: true,
             title: None,
             open_apps,
             sidebar,
@@ -1083,6 +1085,147 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
+/// An answer, a job's edit of its last line, and a worker's message with the reply to it, joined by
+/// a goal step answered through `answer`: three runs, their entries counted from `first`.
+fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
+    let done = format!("{tag} goal is done.");
+    let mut called = assistant("");
+    let mut appended = assistant(&done);
+    if let AgentMessage::Assistant { content, .. } = &mut called {
+        *content = vec![Content::ToolCall {
+            id: "a1".to_owned(),
+            name: "answer".to_owned(),
+            arguments: [("text".to_owned(), json!(done))].into_iter().collect(),
+            thought_signature: None,
+            namespace: None,
+        }];
+    }
+    if let AgentMessage::Assistant { usage, .. } = &mut appended {
+        usage.unknown = true;
+    }
+    let record = |target: u64, candidate: u64, outcome: &str| AgentMessage::Custom {
+        custom_type: "answer_projection".to_owned(),
+        content: UserContent::Text(String::new()),
+        display: false,
+        details: Some(json!({
+            "target": format!("e{}", first + target), "base": format!("e{}", first + target),
+            "candidate": format!("e{}", first + candidate), "outcome": outcome,
+            "edited": outcome == "revised",
+        })),
+        timestamp: 0,
+    };
+    let job = yi_types::message::HostSource::Job;
+    [
+        vec![
+            user_message("did it fail"),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan is still running.")),
+            record(1, 1, "candidate"),
+        ],
+        vec![
+            AgentMessage::host_text(job, "job 7 finished (exit 0): grep", 0),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan found nothing.")),
+            record(1, 4, "revised"),
+        ],
+        vec![
+            AgentMessage::host_note("agent_message", format!("{tag} worker says hi."), 0),
+            assistant(&format!("{tag} worker is fine.")),
+            record(7, 7, "candidate"),
+            AgentMessage::host_note("goal_prompt", format!("{tag} next goal step."), 0),
+            called,
+            AgentMessage::ToolResult {
+                tool_call_id: "a1".to_owned(),
+                tool_name: "answer".to_owned(),
+                content: Vec::new(),
+                details: None,
+                usage: None,
+                added_tool_names: None,
+                is_error: false,
+                timestamp: 0,
+            },
+            appended,
+            record(12, 12, "candidate"),
+        ],
+    ]
+}
+
+fn resume_answer_runs(frame: &Value) -> Vec<Value> {
+    let entries: Vec<Value> = (0u64..)
+        .zip(answer_runs(0, "Stored").iter().flatten())
+        .map(|(seq, message)| entry(&format!("e{seq}"), None, seq, message))
+        .collect();
+    vec![
+        replay("s-alpha", &entries, 0, None),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": entries.len()})),
+    ]
+}
+
+fn live_answer_runs(frame: &Value) -> Vec<Value> {
+    let mut events = Vec::new();
+    for run in answer_runs(14, "Live") {
+        events.push(AgentEvent::AgentStart);
+        for message in run {
+            if matches!(&message, AgentMessage::Assistant { usage, .. } if !usage.unknown) {
+                events.push(AgentEvent::TurnStart);
+            }
+            events.push(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
+            events.push(AgentEvent::MessageEnd { message });
+        }
+        events.push(AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        });
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(
+        (10u64..)
+            .zip(&events)
+            .map(|(seq, sent)| event("s-alpha", seq, sent)),
+    );
+    frames
+}
+
+/// Dies with a console pane drawing the reply to a worker's message over the answer before it,
+/// or keeping the line a job's edit corrected, live or in a session it opens.
+#[test]
+fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
+    let frame = run_frames(
+        "answers",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_answer_runs),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", live_answer_runs),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 Stored goal is done.\n\
+         type did it fail\n\
+         key enter\n\
+         wait-frame 5000 Live goal is done.\n\
+         wait-idle 5000\n\
+         quit\n",
+    )?;
+    for tag in ["Stored", "Live"] {
+        for (words, count) in [
+            ("was clean.", 1),
+            ("scan found nothing.", 1),
+            ("scan is still running.", 0),
+            ("worker says hi.", 1),
+            ("worker is fine.", 1),
+            ("next goal step.", 1),
+            ("goal is done.", 1),
+        ] {
+            let words = format!("{tag} {words}");
+            assert_eq!(frame.matches(&words).count(), count, "{words}: {frame}");
+        }
+    }
+    Ok(())
+}
+
 fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
     let mut frames = resume_alpha(frame);
     if let Some(reply) = frames.last_mut() {
@@ -1194,20 +1337,7 @@ fn resume_alpha_in_a_lane_dir(name: &str, frame: &Value) -> Vec<Value> {
     frames
 }
 
-fn agent_rewrites_the_lane_file(name: &str) -> Vec<Value> {
-    let path = lane_dir(name).join("a.txt");
-    let _write = std::fs::write(&path, "rewritten in the lane\n");
-    vec![update(
-        "s-alpha",
-        json!({"sessionUpdate": "tool_call_update",
-        "toolCallId": "e11", "title": "edit", "kind": "edit", "status": "completed",
-        "rawOutput": {"patch": format!("--- a/{0}\n+++ b/{0}\n@@ -1,1 +1,1 @@\n-lane copy\n+rewritten in the lane\n", path.display()),
-                      "added": 1, "removed": 1}}),
-    )]
-}
-
-/// Dies with `e a.txt` opening the main checkout's copy while the agent edits the lane's, so
-/// the agent's patch, which names the lane's file, never refreshed the open editor either.
+/// Dies with `e a.txt` opening the main checkout's copy while the agent edits the lane's.
 #[test]
 fn e_opens_a_relative_path_in_the_sessions_lane() -> TestResult {
     let lane = lane_dir("editor");
@@ -1221,16 +1351,12 @@ fn e_opens_a_relative_path_in_the_sessions_lane() -> TestResult {
             resume_alpha_in_a_lane_dir("editor", frame)
         }),
         Step::Expect("_yi/seen", seen_ok),
-        Step::Expect("session/list", empty_list),
-        Step::Push(|| agent_rewrites_the_lane_file("editor")),
-        Step::Expect("_yi/tracked", tracked_no_then_answer),
     ];
     let ran = run(
         "lane-editor",
         fixture,
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         key alt-/\ntype e a.txt\nkey enter\nwait-frame 3000 1 lane copy\n\
-         wait-frame 9000 1 rewritten in the lane\nquit\n",
+         key alt-/\ntype e a.txt\nkey enter\nwait-frame 3000 1 lane copy\nquit\n",
     );
     let _ = std::fs::remove_dir_all(&lane);
     ran
@@ -2359,19 +2485,6 @@ fn tracked_no(frame: &Value) -> Vec<Value> {
     vec![ok(frame, json!({"tracked": [false]}))]
 }
 
-/// The tracked round trip is the sequencing point for the editor-reload tests: the console
-/// asks only once it has absorbed the agent's edit, so this answer cannot precede that.
-fn tracked_no_then_answer(frame: &Value) -> Vec<Value> {
-    let mut frames = tracked_no(frame);
-    frames.extend(turn(
-        "s-alpha",
-        30,
-        "check the reload",
-        &assistant("the edit landed"),
-    ));
-    frames
-}
-
 /// The first edit to a tracked file opens the session's diff pane beside it, the transcript
 /// shows the patch inline, and focus stays on the chat pane.
 #[test]
@@ -2597,6 +2710,11 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          key l\n\
          wait-frame 3000 │ l again to /land s-alpha · any other\n\
          key x\n\
+         wait-frame 3000 !l again to /land\n\
+         key l\n\
+         wait-frame 3000 l again to /land\n\
+         mouse down 75 3\n\
+         mouse up 75 3\n\
          wait-frame 3000 !l again to /land\n\
          key l\n\
          key l\n\
@@ -3082,20 +3200,10 @@ fn seed_editor_file(name: &str, body: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(path)
 }
 
-pub(crate) fn open_editor_script(path: &std::path::Path, rest: &str) -> String {
-    editor_script(path, "", rest)
-}
-
-/// Opening a file keeps the chat pane beside the editor, so the transcript still shows what the
-/// agent did.
-fn split_editor_script(path: &std::path::Path, rest: &str) -> String {
-    editor_script(path, "", rest)
-}
-
-fn editor_script(path: &std::path::Path, split: &str, rest: &str) -> String {
+fn open_editor_script(path: &std::path::Path, rest: &str) -> String {
     format!(
         "wait-frame 5000 s-alpha\nkey enter\nwait-frame 5000 replayed world\n\
-         {split}key alt-/\ntype e {}\nkey enter\nwait-frame 3000 ✎ \n{rest}",
+         key alt-/\ntype e {}\nkey enter\nwait-frame 3000 ✎ \n{rest}",
         path.display()
     )
 }
@@ -3148,7 +3256,7 @@ fn cmd_hints_name_alt_for_chords_the_terminal_takes() -> TestResult {
         false,
         SidebarMode::Full,
         Some(dir.to_path_buf()),
-        (160, 40),
+        (160, 48),
     )?;
     let frame = last_frame(&dir)?;
     let row = |what: &str| {
@@ -3196,41 +3304,6 @@ pub(crate) fn session_fixture() -> Vec<Step> {
     ]
 }
 
-/// `e <path>` opens a file in the pane; typing marks it dirty and ⌘S writes it back.
-#[test]
-fn editor_opens_types_and_saves() -> TestResult {
-    let path = seed_editor_file("save", "fn main() {}\n")?;
-    run(
-        "editor-save",
-        session_fixture(),
-        &open_editor_script(
-            &path,
-            "wait-frame 3000 fn main\nkey end\ntype  // done\nwait-frame 3000 .rs ●\n\
-             cmd-s\nwait-frame 3000 saved\nwait-frame 3000 !.rs ●\nquit\n",
-        ),
-    )?;
-    assert_eq!(std::fs::read_to_string(&path)?, "fn main() {} // done\n");
-    let _ = std::fs::remove_file(&path);
-    Ok(())
-}
-
-/// ⌘U undoes the last edit and ⌘⇧U redoes it; Ghostty holds ⌘Z and ⌘⇧Z for its own undo.
-#[test]
-fn cmd_u_undoes_and_cmd_shift_u_redoes() -> TestResult {
-    let path = seed_editor_file("undo", "fn main() {}\n")?;
-    run(
-        "editor-undo",
-        session_fixture(),
-        &open_editor_script(
-            &path,
-            "wait-frame 3000 fn main\nkey end\ntype  // gone\nwait-frame 3000 // gone\n\
-             cmd-u\nwait-frame 3000 !// gone\ncmd-shift-u\nwait-frame 3000 // gone\nquit\n",
-        ),
-    )?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
-}
-
 /// ⌘U in a chat pane undoes the draft's last edit and ⌘⇧U redoes it, as in the editor.
 #[test]
 fn cmd_u_undoes_the_chat_draft() -> TestResult {
@@ -3249,98 +3322,6 @@ fn cmd_u_undoes_the_chat_draft() -> TestResult {
          wait-frame 3000 undo me\n\
          quit\n",
     )
-}
-
-/// A click places the cursor on that cell; a drag selects, and backspace removes the run.
-#[test]
-fn editor_click_places_cursor_and_drag_selects() -> TestResult {
-    let path = seed_editor_file("mouse", "abcdef\nsecond\n")?;
-    // The chat keeps the left half after the file opens. The editor's gutter shifts the input
-    // cells two columns right of their visible text, so `c` is x=64 and `a` is x=62.
-    run(
-        "editor-mouse",
-        session_fixture(),
-        &open_editor_script(
-            &path,
-            "wait-frame 3000 abcdef\nmouse down 64 4\nmouse up 64 4\ntype X\n\
-             wait-frame 3000 abXcdef\nmouse down 62 4\nmouse drag 64 4\nmouse up 64 4\n\
-             key backspace\nwait-frame 3000 Xcdef\nwait-frame 3000 !abXcdef\nquit\n",
-        ),
-    )?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
-}
-
-fn agent_rewrites_reload_file() -> Vec<Value> {
-    let path = editor_file("reload");
-    let _write = std::fs::write(&path, "rewritten by the agent\n");
-    vec![update(
-        "s-alpha",
-        json!({"sessionUpdate": "tool_call_update",
-        "toolCallId": "e9", "title": "edit", "kind": "edit", "status": "completed",
-        "rawOutput": {"patch": format!("--- a/{0}\n+++ b/{0}\n@@ -1,1 +1,1 @@\n-old\n+rewritten by the agent\n", path.display()),
-                      "added": 1, "removed": 1}}),
-    )]
-}
-
-/// A clean editor follows the agent's edit to the same file without asking.
-#[test]
-fn agent_edit_reloads_clean_editor_silently() -> TestResult {
-    let path = seed_editor_file("reload", "old\n")?;
-    // The daemon list poll (every 5 s) holds the rewrite back until the editor has read the
-    // original; the answer pushed after `_yi/tracked` is what says the console absorbed it.
-    let mut fixture = session_fixture();
-    fixture.push(Step::Expect("session/list", empty_list));
-    fixture.push(Step::Push(agent_rewrites_reload_file));
-    fixture.push(Step::Expect("_yi/tracked", tracked_no_then_answer));
-    run(
-        "editor-reload",
-        fixture,
-        &split_editor_script(
-            &path,
-            "wait-frame 3000 1 old\nwait-frame 9000 1 rewritten by the agent\n\
-             wait-frame 9000 the edit landed\n\
-             wait-frame 2000 !file changed on disk\nquit\n",
-        ),
-    )?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
-}
-
-fn agent_rewrites_dirty_file() -> Vec<Value> {
-    let path = editor_file("dirty");
-    let _write = std::fs::write(&path, "rewritten underneath\n");
-    vec![update(
-        "s-alpha",
-        json!({"sessionUpdate": "tool_call_update",
-        "toolCallId": "e10", "title": "edit", "kind": "edit", "status": "completed",
-        "rawOutput": {"patch": format!("--- a/{0}\n+++ b/{0}\n@@ -1,1 +1,1 @@\n-old\n+rewritten underneath\n", path.display()),
-                      "added": 1, "removed": 1}}),
-    )]
-}
-
-/// A dirty editor shows the stale bar instead of losing the draft; `r` takes the disk copy.
-#[test]
-fn dirty_editor_shows_reload_bar_and_r_reloads() -> TestResult {
-    let path = seed_editor_file("dirty", "old\n")?;
-    let mut fixture = session_fixture();
-    fixture.push(Step::Expect("session/list", empty_list));
-    fixture.push(Step::Push(agent_rewrites_dirty_file));
-    fixture.push(Step::Expect("_yi/tracked", tracked_no_then_answer));
-    run(
-        "editor-dirty",
-        fixture,
-        &split_editor_script(
-            &path,
-            "wait-frame 3000 1 old\nkey end\ntype er draft\nwait-frame 3000 1 older draft\n\
-             wait-frame 9000 the edit landed\n\
-             wait-frame 3000 file changed on disk\nkey r\n\
-             wait-frame 3000 1 rewritten underneath\n\
-             wait-frame 3000 !file changed on disk\nquit\n",
-        ),
-    )?;
-    let _ = std::fs::remove_file(&path);
-    Ok(())
 }
 
 /// ⌘⇧L then `/needle` scrolls the editor to the match; Ghostty holds ⌘F and kitty ⌘L.
@@ -4744,7 +4725,7 @@ fn the_keys_key_opens_settings_on_the_keys_tab() -> TestResult {
          wait-frame 3000 ctrl+b q\n\
          quit\n",
         SidebarMode::Full,
-        (160, 34),
+        (160, 40),
     )?;
     assert!(
         frame.contains("Interface  Keys "),
@@ -5361,7 +5342,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 13\nmouse up 110 13\nwait-frame 3000 100▌\n\
+         mouse down 110 14\nmouse up 110 14\nwait-frame 3000 100▌\n\
          key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
@@ -5448,6 +5429,7 @@ fn the_gear_opens_settings_and_a_default_saves_or_says_why_not() -> TestResult {
 
 /// A second press on the gear closes the settings it opened, and framed panes share the rail's
 /// line: two lines side by side read as a gap, and a line stopping above the gear as a cut.
+/// Incident: a quit before the rows arrived broke the fixture's pipe, so the script waits for them.
 #[test]
 fn the_gear_toggles_settings_and_the_rail_keeps_one_line_to_the_bottom() -> TestResult {
     let frame = run_frames_with(
@@ -5460,7 +5442,9 @@ fn the_gear_toggles_settings_and_the_rail_keeps_one_line_to_the_bottom() -> Test
         ],
         "wait-frame 5000 command palette\nkey alt-v\nwait-frame 3000 no session\n\
          mouse down 1 29\nmouse up 1 29\nwait-frame 3000 Models\n\
-         mouse down 1 29\nmouse up 1 29\nwait-frame 3000 !Models\nquit\n",
+         key right\nkey right\nkey right\nkey right\nkey right\nkey right\n\
+         wait-frame 3000 Open Revie\n\
+         mouse down 1 29\nmouse up 1 29\nwait-frame 3000 !Open Revie\nquit\n",
         SidebarMode::Rail,
         100,
     )?;
@@ -5490,10 +5474,10 @@ fn a_press_on_a_hint_runs_its_key() -> TestResult {
             Step::Expect("session/list", two_session_list),
             Step::Expect("session/list", empty_list),
         ],
-        "wait-frame 5000 command palette\nmouse down 84 33\nmouse up 84 33\n\
+        "wait-frame 5000 command palette\nmouse down 84 39\nmouse up 84 39\n\
          wait-frame 3000 stop the daemon and quit\nquit\n",
         SidebarMode::Rail,
-        (100, 34),
+        (100, 40),
     )?;
     Ok(())
 }

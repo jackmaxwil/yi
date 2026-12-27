@@ -1,18 +1,56 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyModifiers};
 
 use crate::client::Outbound;
 use crate::keys::CHORDS;
-use crate::model::{Mode, PaneContent, SessionId};
+use crate::model::{Mode, PaneContent, SessionId, Zone};
 
 use super::App;
 
 pub enum PaletteEntry {
     Action { index: usize },
     Session(SessionId),
+    Place(super::elsewhere::Place),
 }
 
 impl App {
+    pub(super) fn open_navigator(&mut self, query: &str) {
+        self.state.mode = Mode::Navigator {
+            query: query.to_owned(),
+            selected: 0,
+        };
+        self.dirty = true;
+    }
+
+    /// A paste goes where the keys go.
+    pub(super) fn paste(&mut self, text: String) {
+        match &mut self.state.mode {
+            Mode::Navigator { query, selected } => {
+                query.extend(text.chars().filter(|c| !c.is_control()));
+                *selected = 0;
+                self.dirty = true;
+            }
+            Mode::Normal if self.state.zone == Zone::Panes => {
+                let taken = self.settings_paste(&text)
+                    || self.comment_paste(&text)
+                    || self.editor_paste(&text)
+                    || self.search_paste(&text)
+                    || self.debug_paste(&text);
+                if !taken {
+                    self.chat_event(CtEvent::Paste(text));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn palette_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        if let Some(typed) = query.strip_prefix(super::elsewhere::IN) {
+            return self.places(typed);
+        }
+        if let Some(typed) = query.strip_prefix(super::attach::ATTACH) {
+            let chats = self.attachable(typed).into_iter();
+            return chats.map(PaletteEntry::Session).collect();
+        }
         let needle = query.trim().to_lowercase();
         let mut entries: Vec<PaletteEntry> = CHORDS
             .iter()
@@ -79,19 +117,29 @@ impl App {
                     self.dirty = true;
                     return;
                 }
+                if self.debug_command(outbound, query.trim()) {
+                    self.dirty = true;
+                    return;
+                }
                 if self.run_navigator_command(&query) {
                     self.dirty = true;
                     return;
                 }
-                let entries = self.palette_entries(&query);
-                match entries.get(index.min(entries.len().saturating_sub(1))) {
+                let mut entries = self.palette_entries(&query);
+                let last = entries.len().saturating_sub(1);
+                match (!entries.is_empty()).then(|| entries.swap_remove(index.min(last))) {
+                    Some(PaletteEntry::Place(place)) => self.go(outbound, place.go),
                     Some(PaletteEntry::Action { index }) => {
-                        if let Some(action) = CHORDS.get(*index).and_then(|chord| chord.action) {
+                        if let Some(action) = CHORDS.get(index).and_then(|chord| chord.action) {
                             self.apply_action(outbound, action);
                         }
                     }
+                    Some(PaletteEntry::Session(session))
+                        if query.starts_with(super::attach::ATTACH) =>
+                    {
+                        self.attach_chat(&session);
+                    }
                     Some(PaletteEntry::Session(session)) => {
-                        let session = session.clone();
                         if let Some(pane_id) = self.state.focused_pane_id() {
                             self.resume_into(outbound, pane_id, &session);
                             self.state.focus_panes();
@@ -118,7 +166,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// `md <path>` / `diff <path>` open viewer panes, `nb` swaps the pane
+    /// `t <path>` opens a file's timeline, `md <path>` / `diff <path>` viewer panes, `nb` swaps the pane
     /// to the notebook view of its session. True when handled.
     pub(super) fn run_navigator_command(&mut self, query: &str) -> bool {
         let (dir, home) = (self.session_dir(), self.state.home.clone());
@@ -133,12 +181,14 @@ impl App {
         if query.trim() == "nb" {
             if let Some(pane) = self.state.focused_pane_mut() {
                 let session = pane.session().cloned();
-                pane.content = PaneContent::Notebook {
+                let notebook = PaneContent::Notebook {
                     session,
                     full: false,
                     drawn: None,
                 };
                 pane.scroll_from_bottom = 0;
+                let left = std::mem::replace(&mut pane.content, notebook);
+                self.set_aside(left);
             }
             return true;
         }
@@ -148,6 +198,10 @@ impl App {
         }
         if let Some(("e", path)) = query.split_once(' ') {
             self.open_editor(&resolve(path.trim()), dir);
+            return true;
+        }
+        if let Some(("t", path)) = query.split_once(' ') {
+            self.open_timeline(&resolve(path.trim()), dir);
             return true;
         }
         let (kind, path) = match query.split_once(' ') {
@@ -208,8 +262,9 @@ impl App {
             }
         };
         if let Some(pane) = target.and_then(|id| self.state.panes.get_mut(&id)) {
-            pane.content = content;
             pane.scroll_from_bottom = crate::panes::TOP;
+            let left = std::mem::replace(&mut pane.content, content);
+            self.set_aside(left);
         }
         self.dirty = true;
     }

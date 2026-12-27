@@ -27,7 +27,7 @@ subprocess-wide = { max-threads = 8 }
 [[profile.default.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|host_file|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess'
@@ -52,7 +52,7 @@ inherits = "default"
 [[profile.local.overrides]]
 filter = '''
 binary(ready_check) + binary(request_budget)
-| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
+| (package(yi-cli) & binary(integration) & test(/^(cli_surfaces|tui_drive|mcp_oauth|acp_check|acp_host|acp_protocol|acp_client_tools|serve_daemon|serve_handover|serve_signals|mcp_cli|rpc_protocol|journeys|host_pair|kill_ps|daemon_words|daemon_send|host_file|trial_load|bind_remote|console_drive|remote_attach|rewrite_drive|launch_wall|python_sdk)::/))
 | (package(yi-tools) & binary(integration) & test(/^(orient|tools)::/))
 '''
 test-group = 'subprocess-wide'
@@ -70,8 +70,6 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |
@@ -82,7 +80,7 @@ not (
   (binary_id(=yi-runtime) & test(=plan::store::tests::stores_opening_at_once_keep_every_ignore_line)) |
   (binary_id(=yi-runtime) & test(=session::deadline::tests::a_last_word_that_streams_for_twenty_seconds_lands_inside_the_deadline)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_host_note_queued_on_the_answer_turn_is_dropped)) |
-  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_with_edit_and_shown_once)) |
+  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_and_shown_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_text_stop_with_open_work_is_sent_back_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_turn_ending_answer_persists_its_terminate_flag)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::an_answer_on_the_last_word_is_still_the_answer)) |
@@ -145,8 +143,6 @@ not (
   (binary_id(=yi-cli::integration) & test(=acp_protocol::a_prompt_queued_mid_turn_is_answered_at_once_and_dropped_by_a_close)) |
   (binary_id(=yi-cli::integration) & test(=cli_surfaces::a_run_past_its_deadline_answers_and_exits_inside_it)) |
   (binary_id(=yi-cli::integration) & test(=console_drive::a_recorded_console_reveals_a_reply_over_frames_and_a_headless_one_paints_it_whole)) |
-  (binary_id(=yi-console::integration) & test(=drive::agent_edit_reloads_clean_editor_silently)) |
-  (binary_id(=yi-console::integration) & test(=drive::dirty_editor_shows_reload_bar_and_r_reloads)) |
   (binary_id(=yi-console::integration) & test(=drive::e_opens_a_relative_path_in_the_sessions_lane)) |
   (binary_id(=yi-kernel::kernel_e2e) & test(=an_aborted_internal_cell_clears_the_active_slot)) |
   (binary_id(=yi-orb::stage) & test(=an_exit_and_target_are_solved_once_however_many_avatars_ask)) |
@@ -157,7 +153,7 @@ not (
   (binary_id(=yi-runtime) & test(=plan::store::tests::stores_opening_at_once_keep_every_ignore_line)) |
   (binary_id(=yi-runtime) & test(=session::deadline::tests::a_last_word_that_streams_for_twenty_seconds_lands_inside_the_deadline)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_host_note_queued_on_the_answer_turn_is_dropped)) |
-  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_with_edit_and_shown_once)) |
+  (binary_id(=yi-runtime::integration) & test(=answer_turn::a_refused_answer_is_patched_and_shown_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_text_stop_with_open_work_is_sent_back_once)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::a_turn_ending_answer_persists_its_terminate_flag)) |
   (binary_id(=yi-runtime::integration) & test(=answer_turn::an_answer_on_the_last_word_is_still_the_answer)) |

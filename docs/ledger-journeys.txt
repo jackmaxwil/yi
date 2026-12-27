@@ -210,7 +210,7 @@ todo tool + loop coupling | `todo_check::a_red_check_keeps_the_row_running_and_a
 todo tool + loop coupling | `todo_check::a_start_refuses_a_check_whose_program_is_missing_before_it_writes` (T0)
 todo tool + loop coupling | `todo_check::rm_and_a_set_omitting_a_red_row_are_refused_naming_drop` (T0)
 todo tool + loop coupling | `todo_check::arms_carry_the_command_a_start_and_a_done_will_run` (T0)
-final answer (`answer`) | `answer_turn::a_refused_answer_is_patched_with_edit_and_shown_once` (T1)
+final answer (`answer`) | `answer_turn::a_refused_answer_is_patched_and_shown_once` (T1)
 final answer (`answer`) | `answer_turn::a_text_stop_with_open_work_is_sent_back_once` (T1)
 final answer (`answer`) | `answer_turn::a_host_note_queued_on_the_answer_turn_is_dropped` (T1)
 identity + doctrine: the comprehensive prompt | `prompt_drift::identity_names_every_tool_the_session_registers`
@@ -337,6 +337,23 @@ console approvals, dead link and palette paste | `drive::quitting_cancels_the_ap
 console approvals, dead link and palette paste | `drive::an_abort_with_the_link_down_is_refused_at_once`
 console approvals, dead link and palette paste | `drive::the_banner_that_says_not_connected_clears_when_the_link_comes_up`
 console approvals, dead link and palette paste | `drive::a_paste_into_the_palette_lands_in_its_query` (T2)
+console review comments | `drive::gaps::a_comment_on_a_changed_line_goes_out_with_the_next_prompt`
+console review comments | `drive::gaps::a_comments_mark_deleted_from_the_draft_leaves_the_review`
+console review comments | `drive::gaps::a_comment_keeps_the_line_it_was_opened_on_through_edits`
+console review comments | `drive::gaps::a_comment_whose_line_an_edit_took_is_still_typed_seen_and_sent_whole`
+console review comments | `drive::gaps::an_open_comments_words_stay_until_its_own_keys_end_it`
+console review comments | `drive::gaps::a_comment_typed_between_takes_the_first_press_of_land_back`
+console review comments | `drive::gaps::a_comment_stays_in_its_file_when_another_ends_in_its_name`
+console review comments | `drive::gaps::two_chats_hold_their_own_comments_across_a_switch`
+console new chat elsewhere | `console_drive::a_console_starts_a_chat_in_a_worktree_and_in_a_folder_the_server_lists`
+console new chat elsewhere | `drive::gaps::a_chat_starts_in_a_folder_picked_in_the_palette`
+console attached chats | `drive::gaps::a_chat_attached_to_a_prompt_goes_out_as_its_address`
+console attached chats | `drive::gaps::a_sessions_menu_attaches_it_and_refuses_the_open_chat`
+console lists pane | `drive::gaps::a_finding_is_read_and_goes_out_with_the_next_prompt`
+console lists pane | `drive::gaps::the_last_turn_and_the_workers_log_are_read_beside_the_chat`
+console lists pane | `console_drive::a_console_lists_a_turns_steps_and_reads_the_workers_log_from_the_daemon`
+console background notices | `drive::gaps::a_console_in_the_background_says_what_ended_and_one_in_front_does_not`
+console background notices | `drive::gaps::a_console_in_the_background_says_what_its_open_chat_waits_for`
 console settings pane | `pane_scroll::a_block_that_lands_at_once_rolls_in_a_row_a_frame` (T0)
 console settings pane | `tui_e2e::an_orb_moved_by_a_commit_is_placed_in_the_frame_that_moved_it` (T0)
 console settings pane | `chat::a_pane_revealing_a_reply_wakes_the_console_every_frame` (T0)
@@ -691,6 +708,9 @@ host-written memory (one file per fact, hook index) | `history::tests::eight_thr
 pure loop + event enum | `loop_events::a_read_re_drive_quotes_nothing_while_an_unread_one_quotes_its_tail`
 goals + autonomous | `goal_e2e::three_idle_continuations_reach_the_next_request_as_one_newest_copy`
 extension system + yard + native voice/method | `ext_e2e::one_instruction_file_attaches_for_two_ruler_renders`
+extension system + yard + native voice/method | `harness::nested_instruction`
+extension system + yard + native voice/method | `harness::clear_skip`
+extension system + yard + native voice/method | `harness::repo_gate_stop`
 GitHub-to-forge intake | `scripts/intake/journey.py` (T2)
 model recommender | `cli_surfaces::models_recommend_prints_three_tagged_picks_from_the_offline_snapshot` (T0)
 model recommender | `recommend::popularity_cannot_flip_a_clearly_better_ratio` (T0)
@@ -744,6 +764,7 @@ TUI | `tui_unit::status_labels_the_worktree_branch_and_session_and_keeps_a_lane_
 skills: catalog ladder, `$name`, Yi's triggered skills | `skills_e2e::the_index_serves_every_bundled_skill_whole_and_only_where_it_applies`
 skills: catalog ladder, `$name`, Yi's triggered skills | `reader_e2e::a_child_that_can_read_is_pointed_at_the_catalog_and_the_skills_its_parent_loaded`
 cross-session stats, observed prices and plan-op counters | `cli_surfaces::stats_counts_a_followed_skill_pointer_in_one_session_and_the_fold`
+cross-session stats, observed prices and plan-op counters | `rollup::a_phrase_reports_how_often_its_pointer_was_followed`
 cache marks and TTL from the session ledger | `family_cache::two_upstream_switches_put_the_reading_host_first_in_the_next_request` (T1)
 pure loop + event enum | `loop_events::a_message_stops_at_its_first_failed_write_or_command`
 pure loop + event enum | `journeys::a_failed_edit_leaves_its_test_unrun` (T2)
@@ -873,7 +894,8 @@ place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through
 isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
 hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
 hosts | `place::hosts::tests::two_sessions_of_one_worker_each_keep_their_own_default_host`
-local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
+local skill matching | `rules_e2e::a_skill_with_only_match_phrases_is_pointed_at_once_by_default`
+local skill matching | `rules_e2e::a_polished_message_is_matched_on_the_persons_own_words`
 skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
 skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`
 skill routing diagnostics | `cli_surfaces::the_shipped_completions_offer_every_verb_and_flag_help_names`
@@ -946,6 +968,15 @@ daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_second_co
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::a_silence_of_idle_carries_on_and_one_millisecond_more_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `relay::serve::tests::pairing_may_use_its_byte_cap_and_one_byte_past_it_is_cut_by_name`
 daemon (ACP-router supervisor + worker/root) | `host_pair::a_laptop_pairs_and_speaks_acp_to_a_host_through_a_local_yi_relay`
+daemon (ACP-router supervisor + worker/root) | `host_file::the_host_file_installs_itself_starts_the_daemon_and_shows_a_pairing_code`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_that_cannot_reach_the_relay_says_so_and_shows_no_code`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_over_an_older_daemon_leaves_one_service_that_waits_at_the_relay`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_run_again_during_a_turn_changes_nothing_until_the_turn_is_done`
+daemon (ACP-router supervisor + worker/root) | `host_file::an_older_host_file_keeps_the_newer_yi_and_pairs_with_it`
+daemon (ACP-router supervisor + worker/root) | `host_file::a_host_file_with_nowhere_to_install_says_why_and_leaves_nothing`
+daemon (ACP-router supervisor + worker/root) | `update::host_file::tests::a_host_file_swapped_with_its_digest_is_refused_by_the_release_key`
+daemon (ACP-router supervisor + worker/root) | `install_script::the_host_file_is_the_archives_own_executable_with_its_digest_and_signature`
+daemon (ACP-router supervisor + worker/root) | `install_script::a_target_that_fails_its_check_leaves_no_host_file_to_publish`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::wrong_attempts_up_to_the_cap_spend_the_code`
 daemon (ACP-router supervisor + worker/root) | `pair::tests::the_relay_id_names_only_the_public_tag`
 daemon (ACP-router supervisor + worker/root) | `daemon::peer::tests::a_squatting_host_is_displaced_by_the_daemons_next_wait`
@@ -1002,7 +1033,6 @@ desktop app | `root::tests::a_paste_on_a_phone_is_typed_into_the_shell_shown` (T
 desktop app | `changes::pane::tests::changes_lead_with_what_the_chat_itself_edited` (T0, `just check` inside `desktop/`)
 desktop app | `changes::pane::tests::changes_list_the_commits_made_in_the_chat_between_its_edits_and_the_uncommitted` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::tests::a_phone_opens_browser_from_all_and_the_host_opens_the_page` (T0, `just check` inside `desktop/`)
-desktop app | `start::far::tests::a_phone_shows_the_recorded_machines_screen_in_remote_desktop` (T0, `just check` inside `desktop/`)
 desktop app | `hosts::tests::hosts_lists_the_joined_host_first_with_its_yi_and_its_work` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::shared::tests::a_phone_shows_the_hosts_desktop_language_servers_and_their_cut` (T0, `just check` inside `desktop/`)
 desktop app | `start::far::shared::tests::a_phone_lists_only_the_panels_desktop_on_the_host_has_put` (T0, `just check` inside `desktop/`)
@@ -1047,8 +1077,34 @@ spec (harness-run requirements check) | `spec_e2e::the_spec_prelude_names_the_ar
 desktop app | `chat::pane::tests::page::a_replys_headings_step_down_and_its_lists_stay_near_the_edge`
 TUI | `markdown_render::a_heading_sits_on_its_block_and_a_bold_line_is_the_smallest_one`
 desktop app | `chat::pane::tests::work::a_run_still_going_is_a_line_a_batch_and_the_older_ones_are_counted`
+debugger | `debug_wire::two_apps_hold_one_paused_program_in_step`
+debugger | `debug_wire::a_killed_server_leaves_no_debugger_and_no_program`
+debugger | `console_debug::a_program_is_stopped_read_and_stepped_from_the_console`
+debugger | `console_debug::a_press_beside_a_line_sets_its_breakpoint_and_the_pane_edits_it`
+debugger | `debug::breakpoints_are_the_projects_and_outlive_yi`
+debugger | `debug::what_the_model_reads_moves_nothing`
+debugger | `debug::the_real_lldb_debugs_the_probe` (T2, skipped where no debugger is installed)
+debugger | `desktop/tests/journeys/daily/fixtures/debugger.json` (T2: `just journey debugger` inside `desktop/`)
+project search and replace | `search_wire::the_terminal_finds_replaces_puts_back_and_adds_to_the_chat` (T2)
+project search and replace | `search_wire::a_replace_over_another_apps_words_writes_nothing_and_both_apps_hear_of_the_next` (T2)
+desktop app | `search::pane::tests::typed_words_are_found_left_out_replaced_and_put_back` (T0, `just check` inside `desktop/`)
+desktop app | `search::pane::tests::a_phone_reads_each_line_before_and_after_and_every_press_fits_a_finger` (T0, `just check` inside `desktop/`)
 console away recap | `recap::a_recap_is_asked_for_at_five_quiet_minutes_and_not_a_second_before`
 console away recap | `recap::an_automatic_recap_needs_new_tool_work_and_the_setting_on`
 pure loop + event enum | `loop_events::a_read_still_runs_after_a_failed_write_and_an_answer_does_not`
 todo tool + loop coupling | `todo_coupling::a_blocked_row_does_not_end_the_turn_over_one_that_can_move`
 final answer (`answer`) | `todo_coupling::a_number_measured_before_continue_is_still_sourced`
+cross-session stats, observed prices and plan-op counters | `health_cli::stats_by_failures_names_the_next_step_and_the_rows_it_cut` (T2)
+cross-session stats, observed prices and plan-op counters | `health_cli::a_report_holds_no_error_words_unless_asked_and_never_a_key` (T2)
+cross-session stats, observed prices and plan-op counters | `health_cli::a_flood_opens_the_next_session_with_one_line` (T2)
+cross-session stats, observed prices and plan-op counters | `health_cli::a_turn_stamps_its_session_with_the_build_once` (T2)
+spec (harness-run requirements check) | `spec_rows::a_later_check_prints_only_what_it_found`
+kernel + ipython + rlm() subagents | `child_ending::the_call_a_bad_ending_prints_runs_the_child_again`
+kernel + ipython + rlm() subagents | `child_ending::a_woken_run_that_cannot_save_reports_its_own_cause`
+kernel + ipython + rlm() subagents | `child_ending::a_failed_childs_replies_are_billed_once`
+kernel + ipython + rlm() subagents | `child_shape::a_full_childs_wrong_shaped_answer_gets_one_repair_turn`
+kernel + ipython + rlm() subagents | `child_shape::a_description_names_the_child_and_the_ledger_keeps_what_it_was_asked_to_be`
+kernel + ipython + rlm() subagents | `child_continue::a_child_cut_off_with_yi_runs_on_after_the_restart_as_the_child_it_was`
+kernel + ipython + rlm() subagents | `child_continue::a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them`
+kernel + ipython + rlm() subagents | `child_continue::a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one`
+kernel + ipython + rlm() subagents | `child_continue::a_child_whose_connection_drops_after_it_worked_carries_on_once`

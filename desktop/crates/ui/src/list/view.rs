@@ -190,6 +190,10 @@ impl Frame {
         self.cursor.as_ref() == Some(row)
     }
 
+    pub(super) fn row<'a>(&'a self, hub: &'a Hub, id: &RowId) -> Option<&'a Row> {
+        self.source.table(&hub.model)?.find(id)
+    }
+
     /// The row drawn at `slot` and its depth in the tree.
     pub(super) fn at<'a>(&'a self, hub: &'a Hub, slot: usize) -> Option<(&'a Row, u8)> {
         self.order.at(self.source.table(&hub.model)?, slot)
@@ -316,9 +320,20 @@ pub const WORDS: Words = Words {
     },
 };
 
-/// The scroll viewport over the rows. It owns the keyboard, so it keeps focus while rows
+/// What brings the rows of a list that do not fit into view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scrolls {
+    /// The list itself.
+    Itself,
+    /// The list itself, which keeps its newest row in view.
+    ToItsEnd,
+    /// The page the list stands on: the list is as tall as its rows.
+    WithItsPage,
+}
+
+/// The viewport over the rows. It owns the keyboard, so it keeps focus while rows
 /// scroll in and out, and it follows its end when asked unless a row is open.
-fn rows(frame: Frame, table: &Table) -> El {
+fn rows(frame: Frame, table: &Table, with_page: bool) -> El {
     let follow = frame.follow;
     let frame = Rc::new(frame);
     let (keyed, built, typed) = (frame.clone(), frame.clone(), frame.clone());
@@ -336,16 +351,19 @@ fn rows(frame: Frame, table: &Table) -> El {
     let viewport = col()
         .key(frame.rows_key())
         .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: follow && frame.open.is_none(),
-        })
         .focusable(true)
         .on_key(move |win: &mut Win, event: &KeyEvent, tx: &mut Tx| {
             keys::key(&typed, win, event, tx)
         })
         .child(stack);
+    // Incident: a list given the height of its rows was a hair too tall for it, took every drag
+    // of a finger for its own, and the page under it never moved.
+    if with_page {
+        return viewport;
+    }
+    let viewport = viewport.grow(1.0).min_h(0.0).scroll(ScrollSpec {
+        stick_bottom: follow && frame.open.is_none(),
+    });
     if follow {
         viewport.on_at_bottom(move |win: &mut Win, at_tail| {
             frame.change(win, |state| state.saw_tail(at_tail));
@@ -355,18 +373,21 @@ fn rows(frame: Frame, table: &Table) -> El {
     }
 }
 
-/// A list: column titles, the feed's state, the rows, the footer. With `follow` it keeps its
-/// newest row in view.
+/// A list: column titles, the feed's state, the rows, the footer.
 fn draw(
     pane: &PaneCx<'_>,
     kind: PaneKind,
     name: &'static str,
     desc: &ListDesc,
     table: Option<&Table>,
-    follow: bool,
+    scrolls: Scrolls,
     words: &Words,
 ) -> El {
     let tokens = pane.tokens();
+    let (follow, with_page) = (
+        scrolls == Scrolls::ToItsEnd,
+        scrolls == Scrolls::WithItsPage,
+    );
     let look = Look::of(tokens);
     let key = match name {
         "" => pane.key(kind),
@@ -412,15 +433,16 @@ fn draw(
                 cursor: state.and_then(ListState::cursor).cloned(),
                 said: state.and_then(ListState::said).map(str::to_owned),
             };
-            rows(frame, table)
+            rows(frame, table, with_page)
         },
     );
     let (id, whole, gutter, part) = (pane.pane, *desc, look.gutter, name);
-    col()
-        .key(format!("{fit_key}.fit"))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
+    let whole_list = col().key(format!("{fit_key}.fit")).w_full();
+    let whole_list = match with_page {
+        true => whole_list,
+        false => whole_list.grow(1.0).min_h(0.0),
+    };
+    whole_list
         .on_layout_tx(move |win: &mut Win, at: [f32; 4], _: &mut Tx| {
             let kept = columns::kept(&whole, at[2] - 2.0 * gutter);
             let Ok(mut hub) = win.hub.try_borrow_mut() else {
@@ -448,7 +470,19 @@ pub fn part(
     desc: &ListDesc,
     table: Option<&Table>,
 ) -> El {
-    draw(pane, kind, name, desc, table, false, &WORDS)
+    draw(pane, kind, name, desc, table, Scrolls::Itself, &WORDS)
+}
+
+/// [`part`] on a page that scrolls as one: as tall as its rows, and a finger that drags one of
+/// them moves the page.
+pub fn on_page(
+    pane: &PaneCx<'_>,
+    kind: PaneKind,
+    name: &'static str,
+    desc: &ListDesc,
+    table: Option<&Table>,
+) -> El {
+    draw(pane, kind, name, desc, table, Scrolls::WithItsPage, &WORDS)
 }
 
 /// [`part`] or [`stream`] that says the pane's own words when its table has no rows to show.
@@ -461,7 +495,11 @@ pub fn worded(
     words: &Words,
     follow: bool,
 ) -> El {
-    draw(pane, kind, name, desc, table, follow, words)
+    let scrolls = match follow {
+        true => Scrolls::ToItsEnd,
+        false => Scrolls::Itself,
+    };
+    draw(pane, kind, name, desc, table, scrolls, words)
 }
 
 /// [`part`] for rows that keep arriving, as a log's do: it keeps its newest row in view
@@ -473,7 +511,7 @@ pub fn stream(
     desc: &ListDesc,
     table: Option<&Table>,
 ) -> El {
-    draw(pane, kind, name, desc, table, true, &WORDS)
+    draw(pane, kind, name, desc, table, Scrolls::ToItsEnd, &WORDS)
 }
 
 /// One list: a header bar, column titles, then the feed's state or its rows.

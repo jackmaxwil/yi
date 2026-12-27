@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use tokio::sync::broadcast;
 use yi_loop::ExecutionMode;
@@ -25,7 +24,7 @@ mod tasks;
 use save::{failed_save, persist_message};
 mod toolset;
 
-pub(crate) use answer::{AnswerHandle, FINISH, StatusLine, headed};
+pub(crate) use answer::{AnswerHandle, Draft, FINISH, StatusLine, headed};
 use deadline::Deadline;
 use prompt::{assembled_prompt, dispatch_ext, extensions_of, prompt_text, start_ext, store_of};
 use run::Queued;
@@ -97,11 +96,8 @@ struct Shared {
     on_turn_end: Mutex<Option<Arc<TurnHook>>>,
     coupling: Mutex<Option<TurnCoupling>>,
     answer: Mutex<answer::Answering>,
-    answer_write: Mutex<Option<Arc<dyn yi_tools::Tool>>>,
     spills: Mutex<Option<std::path::PathBuf>>,
     projection: Mutex<Option<projection::Candidate>>,
-    projection_dirty: Mutex<bool>,
-    projection_calls: Mutex<std::collections::HashMap<String, Option<String>>>,
     waits: Mutex<Option<Arc<dyn Fn() -> u64 + Send + Sync>>>,
     environment: Mutex<Option<Arc<EnvironmentFn>>>,
     /// Fenced MCP prompt text for the current turn's request tail only.
@@ -120,7 +116,7 @@ struct Shared {
     turn_cap: Mutex<Option<u32>>,
     lease: Mutex<(Option<u64>, crate::subagent::Billing, bool)>,
     shape: OnceLock<RequestShape>,
-    turn_time: Mutex<(Option<std::time::Instant>, Option<Duration>)>,
+    turn_time: Mutex<deadline::RunClock>,
     cancelled: std::sync::atomic::AtomicBool,
     held: std::sync::atomic::AtomicBool,
     /// A checked loop is open or the worker is being replaced: only a tagged prompt starts a run.
@@ -269,17 +265,14 @@ impl AgentSession {
                 coupling: Mutex::new(None),
                 on_turn_end: Mutex::new(None),
                 answer: Mutex::default(),
-                answer_write: Mutex::new(None),
                 spills: Mutex::new(None),
                 projection: Mutex::new(None),
-                projection_dirty: Mutex::new(false),
-                projection_calls: Mutex::new(std::collections::HashMap::new()),
                 waits: Mutex::new(None),
                 deadline: Arc::default(),
                 turn_cap: Mutex::new(None),
                 lease: Mutex::default(),
                 shape: OnceLock::new(),
-                turn_time: Mutex::new((None, None)),
+                turn_time: Mutex::default(),
                 cancelled: false.into(),
                 held: false.into(),
                 paused: false.into(),
@@ -555,6 +548,14 @@ impl AgentSession {
         if let Ok(mut slot) = self.shared.coupling.lock() {
             *slot = Some(coupling);
         }
+    }
+
+    pub fn turn_coupling(&self) -> Option<TurnCoupling> {
+        self.shared
+            .coupling
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     pub fn set_waits(&self, count: Arc<dyn Fn() -> u64 + Send + Sync>) {
@@ -928,6 +929,9 @@ pub fn user_input(text: &str) -> AgentMessage {
 }
 
 fn attribute_to_shared(shared: &Arc<Shared>, child: &Usage) {
+    if let Some(bill) = shared.bills_to() {
+        bill(child);
+    }
     if let Ok(mut messages) = shared.messages.lock()
         && let Some(AgentMessage::Assistant { usage, .. }) = messages
             .iter_mut()

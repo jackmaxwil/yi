@@ -65,18 +65,8 @@ pub struct Detail {
     pub main: Main,
     /// Buttons drawn quiet, as ghosts: no fill and no ring.
     pub quiet: Vec<CommandId>,
-    /// The label column of its facts: wider where a label would be cut.
-    pub label: LabelWidth,
-}
-
-/// The width of a detail's label column in points; record 5.2.1 gives 56.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LabelWidth(pub f32);
-
-impl Default for LabelWidth {
-    fn default() -> Self {
-        LabelWidth(56.0)
-    }
+    /// Run on the row as a person opens it, such as asking for what it holds.
+    pub opens: Option<CommandId>,
 }
 
 /// The main button of a detail.

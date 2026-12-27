@@ -13,14 +13,16 @@ use super::{DOCS, FAMILY, FetchError, JOB, Page, Resolver, TREE};
 pub(super) const LOG: &str = "log";
 pub(super) const DOCKER: &str = "docker";
 pub(super) const SERVICE: &str = "service";
+const DEBUG: &str = "debug";
 
 /// The schemes the resolver serves beyond [`Scheme`]'s own: Yi's stores and this machine's own
 /// facts, which name no host.
-pub(crate) const OWN_SCHEMES: [&str; 6] = [FAMILY, TREE, DOCS, LOG, DOCKER, SERVICE];
+pub(crate) const OWN_SCHEMES: [&str; 7] = [FAMILY, TREE, DOCS, LOG, DOCKER, SERVICE, DEBUG];
 
-/// Whether `scheme` is one [`Resolver::machine`] answers: a job or a fact of this machine.
+/// Whether `scheme` is one [`Resolver::machine`] answers: a job, the debugger or a fact
+/// of this machine.
 pub(super) fn serves(scheme: &str) -> bool {
-    [JOB, LOG, DOCKER, SERVICE].contains(&scheme)
+    [JOB, LOG, DOCKER, SERVICE, DEBUG].contains(&scheme)
 }
 
 /// Invariant: the log, containers and services are a paired client's `_yi/read` alone, never the
@@ -117,7 +119,23 @@ fn same_length(bytes: &[u8]) -> String {
 }
 
 impl Resolver {
-    /// A job's output, the host's log, its containers or its services, paged as any text is.
+    /// This session's paused program: the whole of it, or the variable the address names.
+    pub(super) fn resolve_debug(&self, url: &Url) -> Result<(String, String), FetchError> {
+        let by = "the debugger".to_owned();
+        let Some(debug) = self.job_owner.and_then(crate::debug::held) else {
+            let text = "nothing is being debugged in this session; the user starts a program in the debugger of their app";
+            return Ok((text.to_owned(), by));
+        };
+        let page = debug.page(url.path());
+        let text = page.map_err(|what| FetchError::NotFound {
+            url: url.to_string(),
+            what,
+        })?;
+        Ok((text, by))
+    }
+
+    /// A job's output, the paused program, the host's log, its containers or its services, paged
+    /// as any text is.
     pub(super) fn machine(
         &self,
         url: &Url,
@@ -128,6 +146,7 @@ impl Resolver {
             LOG => return self.resolve_log(url, page),
             DOCKER => self.resolve_docker(url)?,
             SERVICE => self.resolve_service(url)?,
+            DEBUG => self.resolve_debug(url)?,
             _ => self.resolve_job(url)?,
         };
         Ok(match page.map(|page| page.bytes(&text)) {

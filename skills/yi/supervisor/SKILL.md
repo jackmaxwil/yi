@@ -1,6 +1,18 @@
 ---
 name: supervisor
 description: Hand one whole area of heavy work to a supervisor child that reads, plans and delegates
+match_phrases: |
+  ask: use subagents to execute | spawn subagents | launch subagents
+  ask: run subagents | ask subagent to review | have subagent help
+  ask: use subagent to critique | orchestrate subagents
+  ask: delegate to subagents | fan out subagents | subagents in parallel
+  ask: run in parallel | supervisor child | act as supervisor
+  ask: split work across agents | take over fully | hand off the whole area
+near_miss: |
+  Why do subagents show the same name?
+  Click a subagent row to open its transcript.
+  My supervisor at work wants a report.
+  The subagent deadline is too short.
 ---
 
 # Supervisors

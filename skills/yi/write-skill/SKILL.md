@@ -6,9 +6,18 @@ description: >
   reusable skill, repair one that never fires or fires too often, or find
   and vet one somebody else wrote. Do NOT use for a single fact (learn), a
   one-line rule or a setting (configure).
-trigger: write a skill, create a skill, make a skill, into a skill, find a skill, install a skill, is there a skill, SKILL.md
 match_phrases: |
-  action.author-skill: teach yi how to | make this a skill | is there a skill for
+  ask: write a skill | create a skill | make a skill | find a skill
+  ask: install a skill | is there a skill | SKILL.md | teach yi how to
+  ask: new skill | add a skill | build a skill | turn this into a skill
+  ask: save as skill | fix the skill | update the skill | improve the skill
+  ask: edit the skill | skill never fires | skill not firing
+  ask: skill fires too often
+near_miss: |
+  Which skills do you have?
+  What skills should I put on my resume?
+  Audit how the skills loader works.
+  Use the har skills on this diff.
 ---
 
 # write-skill
@@ -52,9 +61,11 @@ replaced at each update, so never put one there.
       Write release notes from merged pull requests, in our format. Use
       when the user asks for a changelog or is about to tag a version. Do
       NOT use for commit messages.
-    trigger: release notes, changelog
     match_phrases: |
-      action.release: what changed since | cut a release
+      action.release: release notes | cut a release | update the changelog
+      situation.tag: about to tag | what changed since
+    near_miss: |
+      Is version 1.4 released yet?
     ---
 
     # release-notes
@@ -68,12 +79,27 @@ replaced at each update, so never put one there.
   only about the first 60 characters: begin with what it does. Then when to
   use it, in the words a user would type, then the nearest case it is not
   for.
-- **trigger** is text that, anywhere in the user's message, points Yi at the
-  skill. Capitals do not matter and parts of words count, so `open a pr`
-  also fires on "open a project". Choose phrases that mean this and little
-  else: `changelog`, not `write`. Two skills at most are pointed at a message.
-- **match_phrases** are looser wordings, each line a label and phrases
-  between bars. They count only when `skills.routing` is `preview` or `auto`.
+- **match_phrases** point Yi at the skill when the user's message holds one:
+  rows of a label and phrases between bars. Write the two or three words that
+  carry the request, in the words people type: `create a plan` also hears
+  "create a technical implementation plan" and "creating the plan". Most
+  word endings, small words, a typo and up to two extra words do not matter; the
+  order does, and so do `not`, `no` and `just`. A phrase with one meaningful
+  word (`ship it`) needs its small word beside it, and one with punctuation
+  (`error[E`) is searched as text. Part of a word never counts. Leave out
+  a lone common word: `changelog`, not `write`. Two skills at most are pointed
+  at a message, the fullest match first. `trigger:`, a comma list, is the
+  older spelling and is read the same way.
+
+  Write about twenty, 12 at least and 24 at most, no more than three of them
+  one word long. Cover the ways one request is put: the plain order (`fix the
+  build`), the complaint (`build is broken`), the question (`why does it
+  fail`), the slang (`ship it`). When the skill is something to do, use at
+  least four different verbs.
+- **near_miss** is four or more sentences, one a line, that share the skill's
+  words and want something else: "Is the build green?" beside `fix the build`.
+  Yi does not read them. They are yours to try against the phrases (below); a
+  phrase that fires on one is too loose.
 - `within: <path>` lists the skill only in a repository that has that path.
 
 ## Writing it
@@ -102,13 +128,17 @@ there. Putting its text in front of Yi unasked, which `skills.routing`
 `yi trust skill <name>`. Any edit needs that again, and
 `yi trust revoke-skill <name>` takes it back.
 
-1. Does it appear when it should? Try three messages it is for and three
-   near misses, in a scratch copy of the project. Each is a real run, so cap
-   it; a hit prints the skill's address:
+1. Does it appear when it should? Try messages it is for, and near misses:
+   sentences that share its words and want something else. This costs nothing
+   and prints what a session here would add behind the message:
 
-        yi ask --here --tokens 20000 --json "cut the changelog" | grep -o 'yi://skills/[a-z-]*'
+        yi debug skills --match "what has changed since 1.4?"
 
-   `yi debug skills` shows whether it is listed at all, and from which file.
+        Relevant: yi://skills/<name> (matched "what changed since")
+
+   `silent` means no skill was pointed at. `--replay <file>` does it for a file
+   of messages, one a line, and `yi debug skills` alone shows whether the skill
+   is listed, and from which file.
 2. Does it help? Run the tasks that failed before, each in a fresh child:
    once plain, once told to read the skill. Compare the results, not how
    confident they sound.
@@ -135,10 +165,13 @@ the two good ideas in it.
 
 ## When it goes wrong
 
-- It never fires: the description says what it is but not when. Add the
-  words the user really typed.
-- It fires on everything: a trigger is too common. Cut it, and name the case
-  it is not for.
+- It never fires: add the words the user really typed as a phrase, and say
+  when to use it in the description.
+- It fires on everything: the line it adds quotes the phrase that matched.
+  Cut that phrase or give it a second word.
+- You cannot tell which: `yi stats --by skills` lists every phrase that
+  pointed at a skill, how often, and how often the skill was then read. One
+  pointed at often and never read is too loose; `--since 7d` narrows it.
 - It is read and ignored: too long, or it argues with the project's own
   instructions. Shorten it, or fix the conflict.
 - It worked once: a command in it moved. Run them all again.

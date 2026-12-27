@@ -98,22 +98,28 @@ pub fn discover(cwd: &Path, home: &Path) -> Vec<Skill> {
     found.into_values().collect()
 }
 
+/// Whether this install holds what a skill says it needs: a `requires:` plugin, `needs: source`.
+pub(crate) fn readiness(home: &Path) -> impl Fn(&Skill) -> bool + Copy + '_ {
+    let checkout = source(home).is_some_and(|path| crate::ext::source_line(&path, "").is_some());
+    move |skill| {
+        let sourced = checkout || skill.frontmatter.get("needs").is_none_or(|n| n != "source");
+        sourced
+            && skill.frontmatter.get("requires").is_none_or(|name| {
+                yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
+                    plugin.installed(home).is_some()
+                        && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
+                })
+            })
+    }
+}
+
 /// The user's own roots and the repository's, kept apart: a repository author writes the second
 /// set's descriptions, so they render in the yard; a `requires:` unmet by an install leaves both.
 pub fn discover_split(cwd: &Path, home: &Path) -> (Vec<Skill>, Vec<Skill>) {
     let (mut global, mut project) = scan_split(cwd, home);
     let root = crate::ext::git_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    let checkout = source(home).is_some_and(|path| crate::ext::source_line(&path, "").is_some());
-    let present = |skill: &Skill| {
-        let sourced = checkout || skill.frontmatter.get("needs").is_none_or(|n| n != "source");
-        let plugin = skill.frontmatter.get("requires").is_none_or(|name| {
-            yi_tools::plugin::Plugin::named(name).is_some_and(|plugin| {
-                plugin.installed(home).is_some()
-                    && (plugin.skills.is_empty() || plugin.skill_root(home).is_some())
-            })
-        });
-        sourced && plugin && within(skill, &root)
-    };
+    let ready = readiness(home);
+    let present = |skill: &Skill| ready(skill) && within(skill, &root);
     global.retain(present);
     project.retain(present);
     for name in project.iter().map(|skill| skill.name.clone()) {

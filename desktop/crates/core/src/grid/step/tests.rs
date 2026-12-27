@@ -489,7 +489,7 @@ fn a_grid_file_written_by_hand_draws_frame_2() -> Check {
 }
 
 /// A file the user broke is refused whole: overlapping slots, a pane drawn twice or out
-/// and drawn nowhere, an unknown kind or pane, a negative track, a window listed twice.
+/// and drawn nowhere, an unknown pane, a negative track, a window listed twice.
 #[test]
 fn a_broken_grid_file_is_refused() -> Check {
     serde_json::from_str::<Windows>(FRAME_2)?;
@@ -500,7 +500,6 @@ fn a_broken_grid_file_is_refused() -> Check {
             "\"away\": [{\"pane\": 2}, {\"pane\": 5}]",
             "\"away\": [{\"pane\": 2}, {\"pane\": 5}, {\"pane\": 4}]",
         ),
-        ("\"kind\": \"web\"", "\"kind\": \"hologram\""),
         ("{\"px\": 184}", "{\"px\": -184}"),
         ("{\"id\": 2, \"frame\"", "{\"id\": 1, \"frame\""),
         ("{\"id\": 4, \"kind\": \"terminal\"}, ", ""),

@@ -10,6 +10,7 @@ use yi_runtime::tarball;
 use yi_types::install::InstallReceipt;
 
 mod desktop;
+pub(crate) mod host_file;
 
 const FORGE: &str = "https://git.example.invalid";
 /// Invariant: spelled whole, so the mirror's replace rule makes a public build read GitHub's.
@@ -20,6 +21,7 @@ const SIGNERS: &str = include_str!("../../../allowed_signers");
 static TICK: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn early() {
+    host_file::early();
     if std::env::args().nth(1).as_deref() != Some("update") {
         return;
     }
@@ -323,42 +325,68 @@ fn read_receipt(home: &Path) -> Result<Option<InstallReceipt>, String> {
 }
 
 fn release_from(body: &serde_json::Value, target: &str) -> Result<Release, String> {
-    release_asset(body, "yi", target)
+    release_asset(body, "yi", target, ".tar.gz")
 }
 
-fn release_asset(body: &serde_json::Value, prefix: &str, target: &str) -> Result<Release, String> {
+fn release_asset(
+    body: &serde_json::Value,
+    prefix: &str,
+    target: &str,
+    ending: &str,
+) -> Result<Release, String> {
     let tag = body
         .get("tag_name")
         .and_then(|value| value.as_str())
         .ok_or("the release names no version")?;
     let version = tag.strip_prefix('v').unwrap_or(tag);
-    let name = format!("{prefix}-{version}-{target}.tar.gz");
-    let assets = body
-        .get("assets")
-        .and_then(|value| value.as_array())
-        .ok_or("the release lists no assets")?;
-    let url = |suffix: &str| -> Result<String, String> {
-        let want = format!("{name}{suffix}");
-        assets
-            .iter()
-            .find_map(|asset| {
-                let found = asset.get("name").and_then(|value| value.as_str())?;
-                if found != want {
-                    return None;
-                }
-                asset
-                    .get("browser_download_url")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned)
-            })
-            .ok_or_else(|| format!("the release has no {want}"))
-    };
+    let name = format!("{prefix}-{version}-{target}{ending}");
+    let url = |suffix: &str| asset_url(body, &format!("{name}{suffix}"));
     Ok(Release {
         version: version.to_owned(),
         archive: url("")?,
         digest: url(".sha256")?,
         signature: url(".sig")?,
     })
+}
+
+fn asset_url(body: &serde_json::Value, want: &str) -> Result<String, String> {
+    body.get("assets")
+        .and_then(|value| value.as_array())
+        .ok_or("the release lists no assets")?
+        .iter()
+        .find_map(|asset| {
+            let found = asset.get("name").and_then(|value| value.as_str())?;
+            if found != want {
+                return None;
+            }
+            asset
+                .get("browser_download_url")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| format!("the release has no {want}"))
+}
+
+/// The newest release's list of fixed failures; `None` from a build tree, which asks no network.
+/// An unreachable forge holds the report up for at most the wait.
+pub(crate) fn newest_fixes() -> Option<Result<yi_runtime::health::Fixes, String>> {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+    runs_installed().then(|| {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(fixes_from(&http_get)));
+        (answer.recv_timeout(WAIT))
+            .unwrap_or_else(|_| Err(format!("no answer in {} s", WAIT.as_secs())))
+    })
+}
+
+fn fixes_from<F>(get: &F) -> Result<yi_runtime::health::Fixes, String>
+where
+    F: Fn(&str) -> Result<Vec<u8>, String>,
+{
+    let latest: serde_json::Value =
+        serde_json::from_slice(&get(LATEST)?).map_err(|error| error.to_string())?;
+    let listed = get(&asset_url(&latest, "known-fixes.json")?)?;
+    serde_json::from_slice(&listed).map_err(|error| error.to_string())
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
@@ -784,6 +812,29 @@ mod tests {
         assert!(!on_forge("https://git.example.invalid"));
     }
 
+    /// Dies when the report asks for an asset the release job does not upload, or takes a page
+    /// that is not the list for an empty one, which would call every fixed failure unfixed.
+    #[test]
+    fn known_fixes_come_from_the_newest_release_or_an_error() {
+        let release = r#"{"tag_name": "v0.2.0", "assets": [
+            {"name": "SHA256SUMS", "browser_download_url": "https://x/sums"},
+            {"name": "known-fixes.json", "browser_download_url": "https://x/fixes"}]}"#;
+        let serve = |fixes: &'static str| {
+            move |url: &str| match url {
+                LATEST => Ok(release.as_bytes().to_vec()),
+                "https://x/fixes" => Ok(fixes.as_bytes().to_vec()),
+                other => Err(format!("asked for {other}")),
+            }
+        };
+        let read = fixes_from(&serve(r#"{"held/a4b7ba5fb562": "0.2.0"}"#));
+        let version = read.map(|fixes| fixes.get("held/a4b7ba5fb562").cloned());
+        assert_eq!(version, Ok(Some("0.2.0".to_owned())));
+        assert!(fixes_from(&serve("<html>sign in</html>")).is_err());
+        let bare = |_: &str| Ok(br#"{"tag_name": "v0.1.0", "assets": []}"#.to_vec());
+        let missing = "the release has no known-fixes.json".to_owned();
+        assert_eq!(fixes_from(&bare), Err(missing));
+    }
+
     /// The new binary syncs plugins, then moves a running server unless nothing changed; a failed
     /// sync exits 1, a refused move does not, and a failed update spawns nothing.
     #[cfg(unix)]
@@ -939,6 +990,7 @@ mod tests {
         let file = dir.join("release.tar.gz");
         std::fs::write(&file, bytes)?;
         let signed = std::process::Command::new("ssh-keygen")
+            .env_remove("SSH_AUTH_SOCK")
             .args(["-Y", "sign", "-n", "yi-release", "-f"])
             .arg(&key)
             .arg(&file)

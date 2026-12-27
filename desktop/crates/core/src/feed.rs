@@ -43,15 +43,10 @@ pub const TERMINAL: FeedId = FeedId::new("terminal");
 pub const OPEN_FILES: FeedId = FeedId::new("code");
 
 /// Language servers, their problems and answers; the `lsp` source fills it.
-/// Language servers, their problems and answers; the `lsp` source fills it.
 pub const LSP: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[0]);
-/// One debugging session; the `dap` source fills it.
-pub const DEBUGGER: FeedId = FeedId::new(yi_types::acp_feed::SHARED_FEEDS[1]);
 /// The feeds Desktop puts on its daemon for a paired phone to read, each with its panel.
-pub const SHARED: [(crate::pane::PaneKind, FeedId); 2] = [
-    (crate::pane::PaneKind::LanguageServers, LSP),
-    (crate::pane::PaneKind::Debugger, DEBUGGER),
-];
+pub const SHARED: [(crate::pane::PaneKind, FeedId); 1] =
+    [(crate::pane::PaneKind::LanguageServers, LSP)];
 /// Containers on this Mac; the `docker` source fills it.
 pub const CONTAINERS: FeedId = FeedId::new("containers");
 /// Machines boxes run on, and the boxes on each; the `hosts` source fills it.
@@ -75,11 +70,7 @@ pub fn page_row_id(feed: FeedId) -> RowId {
 }
 /// Answers to a script pane's web requests; the `fetch` source fills it.
 pub const FETCH: FeedId = FeedId::new("fetch");
-/// Virtual machines; the `machines` source fills it.
-pub const VMS: FeedId = FeedId::new("vms");
-/// Hosts and other assets; the `machines` source fills it.
-pub const ASSETS: FeedId = FeedId::new("assets");
-/// The screen of one machine, its windows and rows; the `machines` source fills it.
+/// The screen of one machine, its windows and rows. No source fills it: only a scene does.
 pub const REMOTE: FeedId = FeedId::new("remote");
 
 /// Rows one table keeps; past it the oldest go, counted in [`Table::dropped`].

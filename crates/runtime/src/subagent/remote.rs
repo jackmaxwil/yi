@@ -68,6 +68,10 @@ pub(super) fn admits(
             "carry copies files into a checkout on this machine",
         ),
         ("check", "a check runs against a checkout on this machine"),
+        (
+            "schema",
+            "an answer is checked and repaired on this machine",
+        ),
     ];
     let given = |key: &str| kwargs.get(key).is_some_and(|value| !value.is_null());
     match local
@@ -187,7 +191,7 @@ impl Placement {
             Ended::Turn if session.abort_epoch() > requested => {
                 (ChildExit::Interrupted, Some(super::INTERRUPTED.to_owned()))
             }
-            Ended::Turn => super::runs::exit_of(&session),
+            Ended::Turn => super::ending::exit_of(&session),
             Ended::Refused(why) => refused(format!("{why}{}", on_stderr(&stderr))),
             Ended::Closed => (
                 ChildExit::Interrupted,
@@ -360,6 +364,7 @@ impl Link {
             let mut store = yi_session::lock_session(&store);
             let _kept_in_memory_either_way = store.append_message("main", message.clone());
         }
+        self.session.heard(&message);
         let mut messages = self.session.messages();
         messages.push(message);
         self.session.seed_messages(messages);

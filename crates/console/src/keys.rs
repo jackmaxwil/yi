@@ -20,6 +20,8 @@ pub enum Action {
     PrevTab,
     SelectTab(u8),
     NewSession,
+    /// A new session in a worktree, a project or a folder picked in the palette.
+    NewElsewhere,
     Navigator,
     ToggleZone,
     ScrollUp,
@@ -37,13 +39,25 @@ pub enum Action {
     OpenTerminal,
     OpenEditor,
     OpenBrowser,
+    Search,
+    OpenDebugger,
     Find,
     Save,
     Undo,
     Redo,
+    /// The open file's timeline.
+    Timeline,
+    /// Who wrote the line the cursor is on.
+    WhoWrote,
     Menu,
     Settings,
     Pin,
+    /// The lists pane: findings, the last turn's trace, and logs.
+    Records,
+    /// Pick a chat in the palette to attach to this one's prompt.
+    AttachChat,
+    /// Start a comment on a line of the chat's Review.
+    Comment,
     /// Move the focused panel to a zone of the screen.
     Snap(crate::layout::Snap),
     /// ⌥⇧ with an arrow: the editor panel's other file, or the project's other place in the sidebar.
@@ -100,6 +114,9 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('t') => Some(Action::NewTab),
         KeyCode::Char(']') => Some(Action::NextTab),
         KeyCode::Char('[') => Some(Action::PrevTab),
+        KeyCode::Char('a' | 'A') if shifted => Some(Action::AttachChat),
+        KeyCode::Char('f' | 'F') if shifted => Some(Action::Records),
+        KeyCode::Char('n' | 'N') if shifted => Some(Action::NewElsewhere),
         KeyCode::Char('n') => Some(Action::NewSession),
         KeyCode::Char('/') => Some(Action::Navigator),
         KeyCode::Char('k') => Some(Action::ScrollUp),
@@ -109,7 +126,11 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('g') => Some(Action::ToggleDiff),
         KeyCode::Char('y') => Some(Action::OpenTerminal),
         KeyCode::Char('w') => Some(Action::OpenBrowser),
+        KeyCode::Char('d') => Some(Action::OpenDebugger),
         KeyCode::Char('e') => Some(Action::OpenEditor),
+        KeyCode::Char('h') => Some(Action::Timeline),
+        KeyCode::Char('l') => Some(Action::WhoWrote),
+        KeyCode::Char('f') => Some(Action::Search),
         KeyCode::Char('?') => Some(Action::Keys),
         KeyCode::Char('c') => Some(Action::Menu),
         KeyCode::Char(',') => Some(Action::Settings),
@@ -238,9 +259,16 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 30] = [
+pub const CHORDS: [Chord; 39] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
+    chord(
+        "new session in a worktree or folder",
+        "⌥⇧N",
+        "⌥⇧N",
+        "",
+        Some(Action::NewElsewhere),
+    ),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
     chord("split right", "⌥v", "⌘\\", "v", Some(Action::SplitRight)),
     chord("split down", "⌥s", "⌘⇧\\", "s", Some(Action::SplitDown)),
@@ -263,6 +291,13 @@ pub const CHORDS: [Chord; 30] = [
     ),
     chord("review pane", "⌥g", "⌘⇧R", "", Some(Action::ToggleDiff)),
     chord(
+        "comment on a changed line",
+        "↵ in review",
+        "↵ in review",
+        "",
+        Some(Action::Comment),
+    ),
+    chord(
         "terminal pane in the session's directory",
         "⌥y",
         "⌘Y",
@@ -278,10 +313,24 @@ pub const CHORDS: [Chord; 30] = [
     ),
     chord(
         "editor: save, find, undo, redo",
-        "",
+        "ctrl+s · ⌥/ / · ctrl+z · ctrl+r",
         "⌘S ⌘⇧L ⌘U ⌘⇧U",
         "",
         None,
+    ),
+    chord(
+        "timeline of the open file",
+        "⌥h",
+        "⌥h",
+        "",
+        Some(Action::Timeline),
+    ),
+    chord(
+        "who wrote this line",
+        "⌥l",
+        "⌥l",
+        "",
+        Some(Action::WhoWrote),
     ),
     chord(
         "sidebar: rail, full or hidden",
@@ -311,7 +360,42 @@ pub const CHORDS: [Chord; 30] = [
         "",
         Some(Action::StopDaemon),
     ),
+    chord(
+        "findings, trace and logs",
+        "⌥⇧F",
+        "⌥⇧F",
+        "",
+        Some(Action::Records),
+    ),
+    chord(
+        "add another chat to the prompt",
+        "⌥⇧A",
+        "⌥⇧A",
+        "",
+        Some(Action::AttachChat),
+    ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
+    chord(
+        "search files, and replace",
+        "⌥f",
+        "⌥f",
+        "",
+        Some(Action::Search),
+    ),
+    chord(
+        "debugger pane: debug a file or program",
+        "⌥d",
+        "⌥d",
+        "",
+        Some(Action::OpenDebugger),
+    ),
+    chord(
+        "debug: continue, over, into, out · breakpoint in a file",
+        "F5 F10 F11 ⇧F11 · F9",
+        "F5 F10 F11 ⇧F11 · F9",
+        "",
+        None,
+    ),
     chord("settings", "⌥,", "⌥,", ",", Some(Action::Settings)),
     chord(
         "pin or unpin the session",
@@ -355,6 +439,16 @@ pub const CHORDS: [Chord; 30] = [
     ),
 ];
 
+/// The editor's own keys, with ⌘ and in a terminal that keeps ⌘ for itself.
+pub(crate) const EDITOR: [(&str, &str, &str); 6] = [
+    ("⌘S", "ctrl+s", "save"),
+    ("⌘⇧L", "⌥/ /", "find"),
+    ("⌘U", "ctrl+z", "undo"),
+    ("⌘⇧U", "ctrl+r", "redo"),
+    ("⌥h", "⌥h", "timeline"),
+    ("⌥l", "⌥l", "who wrote it"),
+];
+
 /// One hint-row key and its drop rank: the row sheds the lowest rank first, whole,
 /// and `KEEP` never. The prefix row sheds `g palette` first: `⌥/` already names it.
 type Hint = (&'static str, u8);
@@ -372,12 +466,13 @@ const PREFIX_HINTS: [Hint; 10] = [
     ("g palette", 0),
     ("q leave", KEEP),
 ];
-const HINTS: [(Action, &str, u8); 6] = [
-    (Action::Navigator, "command palette", 4),
-    (Action::NewSession, "new session", 3),
-    (Action::ToggleSidebar, "sidebar", 1),
-    (Action::ToggleNotebook, "notebook", 0),
-    (Action::ToggleDiff, "diff", 2),
+const HINTS: [(Action, &str, u8); 7] = [
+    (Action::Navigator, "command palette", 5),
+    (Action::NewSession, "new session", 4),
+    (Action::ToggleSidebar, "sidebar", 2),
+    (Action::ToggleNotebook, "notebook", 1),
+    (Action::Search, "search", 0),
+    (Action::ToggleDiff, "diff", 3),
     (Action::Keys, "keys", KEEP),
 ];
 

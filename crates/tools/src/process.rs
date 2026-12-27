@@ -334,7 +334,7 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
 /// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
 #[cfg(unix)]
-fn descendants(root: u32) -> Result<Vec<u32>, String> {
+pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
     let table = process_table()?;
     let mut found = Vec::new();
     let mut frontier = vec![root];
@@ -350,7 +350,7 @@ fn descendants(root: u32) -> Result<Vec<u32>, String> {
 }
 
 /// `(pid, ppid)` for every visible process. `/proc/<pid>/stat` comm may hold
-/// spaces and parens, so the fields are split right of the closing paren.
+/// spaces and parens, and is cut at 15 bytes, maybe inside a letter.
 #[cfg(target_os = "linux")]
 fn process_table() -> Result<Vec<(u32, u32)>, String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
@@ -358,7 +358,8 @@ fn process_table() -> Result<Vec<(u32, u32)>, String> {
         .flatten()
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
             let (_, rest) = stat.rsplit_once(") ")?;
             let ppid = rest.split_whitespace().nth(1)?.parse::<u32>().ok()?;
             Some((pid, ppid))
@@ -478,7 +479,7 @@ fn pid_signal(signal: &str, pids: &[u32]) -> Result<(), String> {
 /// Incident: slim images ship no `kill(1)`, and its dropped ENOENT left timed-out `python3`
 /// jobs running. No `libc` (§18.3): the shell's builtin, in the one form dash and bash parse.
 #[cfg(unix)]
-fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
+pub fn group_signal(signal: &str, pgid: u32) -> Result<(), String> {
     let status = command("/bin/sh")
         .args([
             "-c",
@@ -598,13 +599,39 @@ pub(crate) fn run_captured_live(
     live: Option<Arc<LiveOutput>>,
     spill_dir: Option<&std::path::Path>,
 ) -> Result<CommandCapture, String> {
-    let (child, program) = spawn_captured(command, stdin.is_some())?;
+    let input = if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let (child, program) = spawn_captured(command, input)?;
     run_child_captured_live(child, &program, stdin, cancelled, cap, live, spill_dir)
 }
 
-pub(crate) fn spawn_captured(mut command: Command, stdin: bool) -> Result<(Child, String), String> {
+/// Runs `command` to its end with `lock` as its stdin, so the lock outlives a host that dies, and
+/// with its pid and `note` in that file meanwhile, for [`group_signal`] from any host.
+pub fn run_locked(
+    command: Command,
+    mut lock: &std::fs::File,
+    note: &str,
+    cap: usize,
+) -> Result<CommandCapture, String> {
+    use std::io::Seek as _;
+    let held = lock.try_clone().map_err(|error| error.to_string())?;
+    let (child, program) = spawn_captured(command, Stdio::from(held))?;
+    let _only_a_stop_reads_it = lock
+        .rewind()
+        .and_then(|()| lock.write_all(format!("{}\0{note}", child.id()).as_bytes()));
+    let never: CancelFlag = Arc::new(|| false);
+    run_child_captured_live(child, &program, None, &never, cap, None, None)
+}
+
+pub(crate) fn spawn_captured(
+    mut command: Command,
+    stdin: Stdio,
+) -> Result<(Child, String), String> {
     command
-        .stdin(if stdin { Stdio::piped() } else { Stdio::null() })
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // The group `kill_tree` signals: descendants inherit it, and killing the
@@ -819,6 +846,22 @@ mod tests {
         let wanted = plugin.dir(&home).join("config.json");
         assert_eq!(config, Some(wanted.as_os_str()));
         std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    /// Dies with a program whose name Linux cut inside a letter left out of its parent's tree, so
+    /// that a stop never ends it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_with_a_cut_name_is_in_the_table() -> Fallible {
+        let name = std::fs::read("/proc/self/comm")?;
+        std::fs::write("/proc/self/comm", "a) S 1 (日本語の道具")?;
+        let table = process_table();
+        let cut = std::fs::read("/proc/self/comm")?;
+        std::fs::write("/proc/self/comm", name)?;
+        assert!(std::str::from_utf8(&cut).is_err(), "{cut:?}");
+        let own = std::process::id();
+        assert!(table?.iter().any(|(pid, _)| *pid == own));
         Ok(())
     }
 

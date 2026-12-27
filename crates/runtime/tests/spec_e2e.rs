@@ -14,6 +14,7 @@ use yi_types::event::{AgentEvent, ToolResult};
 use yi_types::spec::{
     Artifact, ArtifactRefused, FreezeFact, Kind, ReqId, Requirement, RunKind, Spec, Status,
 };
+use yi_types::spec_row::{Mark, SpecCall};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -388,6 +389,100 @@ fn the_tool_freezes_runs_and_renders_the_table() -> TestResult {
         error && text.contains("requires \"requirements\""),
         "{text}"
     );
+    Ok(())
+}
+
+fn shown(tool: &SpecTool, args: Value) -> Result<SpecCall, Box<dyn Error>> {
+    let input = args.as_object().cloned().unwrap_or_default();
+    let output = tool.execute(input, &ToolContext::new(std::env::temp_dir()));
+    let details = output.result.details;
+    SpecCall::read(&details).ok_or_else(|| format!("no spec record: {details}").into())
+}
+
+fn marks(call: &SpecCall) -> Vec<(&str, Mark, Option<&str>)> {
+    let row = |row| -> (_, _, _) {
+        let row: &yi_types::spec_row::SpecRow = row;
+        (row.id.as_str(), call.mark(row), row.check.as_deref())
+    };
+    call.rows.iter().map(row).collect()
+}
+
+#[test]
+fn a_person_is_shown_each_request_with_what_its_check_looks_at() -> TestResult {
+    let rig = rig("shown")?;
+    write_check(&rig.cwd)?;
+    let store = store_for(&rig);
+    let tool = SpecTool::new(Arc::clone(&store));
+    let asked = json!({"op": "freeze", "requirements": [{"text": "out.txt\nexists"}, {"text": "says hello"}, {"text": "the checker runs", "kind": "p2p"}, {"text": "size", "kind": "metric"}], "artifacts": ["out.txt"], "check": "sh check.sh"});
+    let made = shown(&tool, asked)?;
+    assert!(made.listed && made.trouble.is_empty(), "{made:?}");
+    assert_eq!(
+        made.rows.first().map(|row| row.text.as_str()),
+        Some("out.txt exists")
+    );
+    let (exists, hello, runs) = ("out.txt exists", "says hello", "the checker itself runs");
+    assert_eq!(
+        marks(&made),
+        [
+            ("R1", Mark::Unchecked, Some(exists)),
+            ("R2", Mark::Unchecked, Some(hello)),
+            ("R3", Mark::Passed, Some(runs)),
+            ("R4", Mark::Metric, Some("bytes 0")),
+        ],
+        "the untouched tree's red is work to do, not a failure"
+    );
+    std::fs::write(rig.cwd.join("out.txt"), "bye\n")?;
+    let ran = shown(&tool, json!({"op": "run"}))?;
+    let found = Some("says hello: no hello in out.txt");
+    assert!(
+        marks(&ran).contains(&("R2", Mark::Failed, found)),
+        "{ran:?}"
+    );
+    assert!(
+        marks(&ran).contains(&("R1", Mark::Passed, Some(exists))),
+        "{ran:?}"
+    );
+    assert_eq!(ran.count(), (2, 3));
+    let metric = "echo 'ok 9 - R4 report is small'; echo '# metric bytes=7'; echo 'ok 8 - extra'";
+    let script = std::fs::read_to_string(rig.cwd.join("check.sh"))?;
+    std::fs::write(rig.cwd.join("check.sh"), format!("{script}\n{metric}\n"))?;
+    let ran = shown(&tool, json!({"op": "run"}))?;
+    assert!(
+        marks(&ran).contains(&("R4", Mark::Metric, Some("bytes 7"))),
+        "a check that names the metric must not hide its number: {ran:?}"
+    );
+    assert_eq!(
+        ran.note.as_deref(),
+        Some("1 line of the check names no request")
+    );
+    store.note_write();
+    let grown = shown(
+        &tool,
+        json!({"op": "add", "text": "a fifth", "kind": "f2p"}),
+    )?;
+    assert!(grown.stale, "a file changed since the check read them");
+    assert_eq!(marks(&grown).last(), Some(&("R5", Mark::Unchecked, None)));
+    Ok(())
+}
+
+#[test]
+fn a_person_is_told_why_a_spec_was_turned_down_in_plain_words() -> TestResult {
+    let rig = rig("told")?;
+    std::fs::write(rig.cwd.join("quiet.sh"), "true\n")?;
+    let store = store_for(&rig);
+    store.note_request(4);
+    let tool = SpecTool::new(store);
+    let asked = json!({"op": "freeze", "requirements": ["a report"], "artifacts": ["../report.md"], "check": "sh quiet.sh"});
+    let told = shown(&tool, asked)?;
+    assert!(told.rows.is_empty(), "{told:?}");
+    let why = [
+        "../report.md is outside the project folder",
+        "Holds 1 of 4 requests",
+    ];
+    assert_eq!(told.trouble, why);
+    let asked = json!({"op": "freeze", "requirements": ["a", "b", "c", "d"], "artifacts": ["report.md"], "check": "sh quiet.sh"});
+    let told = shown(&tool, asked)?;
+    assert_eq!(told.trouble, ["The check printed no results"]);
     Ok(())
 }
 

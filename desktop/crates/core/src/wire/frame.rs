@@ -173,6 +173,10 @@ pub enum Update {
     Claims(Vec<Claim>),
     Child(Box<ChildUpdate>),
     Notice(String),
+    /// A file being edited, or its unsaved text, moved on the server.
+    Drafted(Box<yi_types::draft::AcpDraftChanged>),
+    /// The thread's debugger, its breakpoints or its output moved on the server.
+    Debugged(Box<yi_types::debug::AcpDebugChanged>),
     /// The thread's worker was swapped: its stream starts over.
     Replaced,
     /// The standard projection of what the agent events already carry; never folded.
@@ -198,6 +202,8 @@ pub struct Replay {
     pub window: Option<u64>,
     /// The entry the thread's branch ends at, on the last frame of a replay.
     pub leaf: Option<EntryId>,
+    /// The last frame of a thread gone back past its first prompt: it names no leaf.
+    pub bare: bool,
     /// The thread's totals, on its last frame: set, never added to.
     pub stats: Option<SessionStats>,
     /// Parts of the frame this build could not read, by field name.
@@ -363,6 +369,12 @@ fn known(kind: &str, fields: &mut Map<String, Value>) -> Option<Update> {
         }),
         "_yi/claims" => Update::Claims(read(fields.get("claims"))?),
         "_yi/subagent_update" => Update::Child(Box::new(ChildUpdate::deserialize(&*fields).ok()?)),
+        yi_types::draft::DRAFT_CHANGED => {
+            Update::Drafted(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
+        yi_types::debug::DEBUG_CHANGED => {
+            Update::Debugged(Box::new(Deserialize::deserialize(&*fields).ok()?))
+        }
         "_yi/notice" => Update::Notice(text(fields, "text")?),
         "agent_message_chunk"
         | "agent_thought_chunk"
@@ -418,6 +430,8 @@ fn replay(fields: &mut Map<String, Value>) -> Option<Replay> {
             .unread
             .extend(fields.remove("stats").map(|raw| ("stats", raw))),
     }
+    // Every frame but the last has a null leaf too, and only the last has totals.
+    replay.bare = fields.get("leafId") == Some(&Value::Null) && replay.stats.is_some();
     Some(replay)
 }
 

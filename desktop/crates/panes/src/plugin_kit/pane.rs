@@ -41,47 +41,33 @@ pub const DEF: PaneDef = PaneDef {
     finder: None,
 };
 
-/// The record's three tag groups; a piece or a reach marked `true` is not built yet.
-const GROUPS: [(&str, &[(&str, bool)]); 3] = [
+/// The record's three tag groups.
+const GROUPS: [(&str, &[&str]); 3] = [
     (
         "Pieces a pane can use",
         &[
-            ("stat", false),
-            ("table", false),
-            ("tree", false),
-            ("list", false),
-            ("chart", true),
-            ("spark", false),
-            ("form", true),
-            ("button", false),
-            ("log view", false),
-            ("code", false),
-            ("diff", true),
-            ("screen", true),
+            "stat", "table", "tree", "list", "spark", "button", "log view", "code",
         ],
     ),
     (
         "What it can ask for",
         &[
-            ("the web, one host at a time", false),
-            ("files, read only", true),
-            ("a command, with your go-ahead", true),
-            ("threads", false),
-            ("findings", false),
-            ("logs", false),
-            ("its own small store", false),
+            "the web, one host at a time",
+            "threads",
+            "findings",
+            "logs",
+            "its own small store",
         ],
     ),
     (
         "When it runs",
         &[
-            ("every n seconds", false),
-            ("when something happens", false),
-            ("when you open it", false),
+            "every n seconds",
+            "when something happens",
+            "when you open it",
         ],
     ),
 ];
-const LATER: [&str; 2] = ["Read your files", "Run commands"];
 /// The field the user says what pane they want in.
 const WANT: &str = "want";
 
@@ -99,7 +85,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, _: &Target) -> bool
     true
 }
 
-/// What the pane last said about a press: a switch not built, a build with nowhere to go.
+/// What the pane last said about a press: a grant not kept, a build with nowhere to go.
 #[derive(Debug, Default)]
 pub struct Said(pub Option<String>);
 
@@ -107,10 +93,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     let tokens = pane.tokens();
     let key = pane.key(PaneKind::PluginKit);
     let groups = GROUPS.iter().map(|(title, tags)| {
-        let shown = tags.iter().map(|(words, later)| {
-            let drawn = tag(tokens, words, false);
-            if *later { drawn.opacity(0.45) } else { drawn }
-        });
+        let shown = tags.iter().map(|words| tag(tokens, words, false));
         let flow = row()
             .w_full()
             .min_w(0.0)
@@ -118,13 +101,10 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             .gap(4.0)
             .flex_wrap()
             .children(shown);
-        let note = title
-            .starts_with("Pieces")
-            .then_some("chart, form, diff, screen: later");
         col()
             .w_full()
             .gap(2.0)
-            .child(section(tokens, title, None, note))
+            .child(section(tokens, title, None, None))
             .child(flow)
     });
     let said = pane.state::<Said>().and_then(|s| s.0.as_deref());
@@ -141,7 +121,7 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
                 .gap(4.0)
                 .py(4.0)
                 .children(groups)
-                .child(may(pane, &key)),
+                .children(may(pane, &key)),
         )
         .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
         .child(ask(pane, &key))
@@ -164,8 +144,8 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         )
 }
 
-/// "This plugin may": a switch for each host its manifest names, and two that are not built.
-fn may(pane: &PaneCx<'_>, key: &str) -> El {
+/// "This plugin may": a switch for each host its manifest names; nothing when it names none.
+fn may(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let tokens = pane.tokens();
     let mut rows = Vec::new();
     if let Some(plugin) = in_front(pane.hub) {
@@ -190,30 +170,9 @@ fn may(pane: &PaneCx<'_>, key: &str) -> El {
             );
         }
     }
-    for label in LATER {
-        let id = pane.pane;
-        let later = move |win: &mut Win, _: &mut Tx| {
-            if let Ok(mut hub) = win.hub.try_borrow_mut()
-                && let Some(said) = hub.panes.get_mut::<Said>(Some(id))
-            {
-                said.0 = Some(format!("{label} is not available yet"));
-            }
-        };
-        rows.push(
-            permission(
-                tokens,
-                &format!("{key}.may.{}", pair_key(label)),
-                label,
-                false,
-            )
-            .on_press(later),
-        );
-    }
-    col()
-        .w_full()
-        .gap(2.0)
-        .child(section(tokens, "This plugin may", None, None))
-        .children(rows)
+    let title = section(tokens, "This plugin may", None, None);
+    let whole = |rows| col().w_full().gap(2.0).child(title).children(rows);
+    (!rows.is_empty()).then(|| whole(rows))
 }
 
 fn pair_key(label: &str) -> String {

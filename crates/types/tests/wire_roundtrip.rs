@@ -146,6 +146,22 @@ fn daemon_ledger_fixture_round_trips_with_unknown_fields() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// Written by the debugger for a project with two breakpoints; a newer Yi's `group` and `color` are
+/// added by hand.
+#[test]
+fn a_projects_breakpoints_round_trip_with_unknown_fields() -> Result<(), Box<dyn Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("breakpoints-v1.json"))?;
+    let held: yi_types::debug::StoredBreakpoints = serde_json::from_str(&stored)?;
+    let first = held.breakpoints.first().ok_or("no breakpoint")?;
+    assert_eq!(
+        (first.line, first.condition.as_deref()),
+        (10, Some("now > 3"))
+    );
+    assert_eq!(first.extra.get("group"), Some(&serde_json::json!("é")));
+    assert_eq!(serde_json::to_string(&held)?, stored.trim_end());
+    Ok(())
+}
+
 /// Written by `yi serve` while handing over two roots, one replaced onto a development build (the
 /// binary's home path scrubbed): the successor reads each root's sessions and binary from it.
 #[test]
@@ -295,6 +311,38 @@ fn a_checkpoint_with_a_leaf_anchor_round_trips_and_an_older_reader_still_accepts
     let before: yi_types::checkpoint::CheckpointData = serde_json::from_str(&old)?;
     assert_eq!(before.leaf, None, "an old line decodes with no anchor");
     assert_eq!(serde_json::to_string(&before)?, old.trim_end());
+    Ok(())
+}
+
+/// Dies with a file's past unreadable after an update: the folder a tree is of, a turn whose steps
+/// are not told apart and a person's save, each as the session holds it.
+#[test]
+fn the_records_a_timeline_reads_round_trip_byte_identical() -> Result<(), Box<dyn std::error::Error>>
+{
+    use yi_types::checkpoint::{CheckpointData, FileSaved, MergedIn, TreeSnapshot};
+    let stored = fs::read_to_string(fixtures()?.join("timeline/records-v1.jsonl"))?;
+    let [step, turn, saved] = stored.lines().collect::<Vec<_>>()[..] else {
+        return Err("three records".into());
+    };
+    let read: TreeSnapshot = serde_json::from_str(step)?;
+    assert_eq!(read.root.as_deref(), Some("/repo"));
+    assert_eq!(serde_json::to_string(&read)?, step);
+    let read: CheckpointData = serde_json::from_str(turn)?;
+    assert_eq!(read.steps_off, Some(1_200));
+    assert_eq!(serde_json::to_string(&read)?, turn);
+    let read: FileSaved = serde_json::from_str(saved)?;
+    assert_eq!(
+        (read.at, serde_json::to_string(&read)?.as_str()),
+        (None, saved)
+    );
+    let timed = fs::read_to_string(fixtures()?.join("timeline/saved-at-v1.json"))?;
+    let read: FileSaved = serde_json::from_str(&timed)?;
+    assert_eq!(read.at, Some(1_798_099_200_123));
+    assert_eq!(serde_json::to_string(&read)?, timed.trim_end());
+    let merged = fs::read_to_string(fixtures()?.join("timeline/merged-in-v1.json"))?;
+    let read: MergedIn = serde_json::from_str(&merged)?;
+    assert_eq!(read.at, 1_798_185_600_456);
+    assert_eq!(serde_json::to_string(&read)?, merged.trim_end());
     Ok(())
 }
 
@@ -795,5 +843,18 @@ fn daemon_workspaces_round_trip() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::to_string_pretty(&workspaces)?,
         stored.trim_end()
     );
+    Ok(())
+}
+
+/// Dies when a session or a state file a later Yi wrote loses the fields this one does not know.
+#[test]
+fn a_build_stamp_and_the_health_state_round_trip_byte_identical()
+-> Result<(), Box<dyn std::error::Error>> {
+    let stored = fs::read_to_string(fixtures()?.join("yi-build-v1.json"))?;
+    let build: yi_types::health::BuildRecord = serde_json::from_str(&stored)?;
+    assert_eq!(serde_json::to_string(&build)?, stored.trim_end());
+    let stored = fs::read_to_string(fixtures()?.join("health-state-v1.json"))?;
+    let state: yi_types::health::HealthState = serde_json::from_str(&stored)?;
+    assert_eq!(serde_json::to_string(&state)?, stored.trim_end());
     Ok(())
 }

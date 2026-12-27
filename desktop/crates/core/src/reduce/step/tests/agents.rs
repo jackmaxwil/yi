@@ -38,6 +38,7 @@ fn a_child_that_ended_before_this_app_looked_is_listed_from_the_threads_trail() 
         spawned_by: None,
         role: Some("worker".to_owned()),
         task: Some("Write tests for the new limiter.".to_owned()),
+        contract: None,
     });
     let ended = ChildTrail::Ended(ChildEnded {
         name: "Tests · upload".to_owned(),

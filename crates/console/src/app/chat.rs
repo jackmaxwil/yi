@@ -153,11 +153,11 @@ impl App {
         multi: bool,
     ) -> bool {
         match action {
-            Action::ToggleZone => on_chat && self.tab_stays_in_chat(),
+            Action::ToggleZone => self.on_search() || (on_chat && self.tab_stays_in_chat()),
             Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
                 on_chat && !multi
             }
-            Action::PageUp | Action::PageDown => self.on_editor(),
+            Action::PageUp | Action::PageDown => self.on_editor() || self.on_search(),
             Action::Undo | Action::Redo => on_chat,
             Action::ToggleSidebar => {
                 on_chat && key.modifiers.contains(KeyModifiers::ALT) && self.chat_takes_ctrl_c()
@@ -244,10 +244,15 @@ impl App {
                 {
                     self.state.edged.insert(id.clone());
                 }
-                if child.is_none()
-                    && let AgentEvent::AgentEnd { messages, reason } = &*event
-                {
-                    self.chime_for(id, messages, *reason == Some(RunEnd::Aborted));
+                match &*event {
+                    AgentEvent::AgentStart if child.is_none() => self.news.started(id),
+                    AgentEvent::AgentEnd { messages, reason } if child.is_none() => {
+                        let aborted = *reason == Some(RunEnd::Aborted);
+                        let answered = self.chime_for(id, messages, aborted);
+                        let run = (messages.as_slice(), reason.as_ref());
+                        self.news.ended(id, run, answered, self.clock.now());
+                    }
+                    _ => {}
                 }
                 self.fan_out(id, || match &child {
                     Some(child_id) => UiEvent::Child {
@@ -314,6 +319,9 @@ impl App {
                 }
             }
             Decoded::Child(child) => {
+                let rows = self.state.children.get(id).map_or(&[][..], Vec::as_slice);
+                let before = rows.iter().find(|row| row.id == child.id);
+                self.news.child(id, (before, &child), self.clock.now());
                 let evicted = self.state.children_evicted.entry(id.clone()).or_default();
                 keep_child_row(
                     self.state.children.entry(id.clone()).or_default(),
@@ -331,7 +339,12 @@ impl App {
                     self.fan_out(id, || UiEvent::Reply(Reply::Notice(notice.clone())));
                 }
             }
+            Decoded::Draft(notice) => self.draft_changed(id, &notice),
+            Decoded::Debug(changed) => self.debug_changed(id, *changed),
             Decoded::Replaced => {
+                self.look_debug(Some(id));
+                self.look_session(id);
+                self.swap_bring(id);
                 let pane = self
                     .state
                     .panes
@@ -548,14 +561,15 @@ impl App {
             (_, None) => {}
         }
         pane.scroll_from_bottom = 0;
-        if let Some(PaneContent::Session {
-            session: Some(old),
-            chat: Some(chat),
-        }) = left
-            && old != *session
-            && !self.state.session_visible(&old)
-        {
-            self.state.park(old, chat);
+        match left {
+            Some(PaneContent::Session {
+                session: Some(old),
+                chat: Some(chat),
+            }) if old != *session && !self.state.session_visible(&old) => {
+                self.state.park(old, chat)
+            }
+            Some(left) => self.set_aside(left),
+            None => {}
         }
         self.state.banner = None;
         self.deliver_orphan_asks(session);
@@ -681,7 +695,7 @@ impl App {
             };
             let answered = verdict.and_then(|choice| chat.ask.take().map(|ask| (ask, choice)));
             if quit {
-                self.state.quit = true;
+                self.leave(outbound, Action::Quit);
             }
             if redraw {
                 self.dirty = true;
@@ -923,7 +937,7 @@ impl App {
 
     /// Invariant: a wait outlives one run that did not carry it, since a steer the ending run
     /// never read opens the next; an aborted run ends its waits without a chime.
-    fn chime_for(&mut self, ended: &SessionId, messages: &[AgentMessage], aborted: bool) {
+    fn chime_for(&mut self, ended: &SessionId, messages: &[AgentMessage], aborted: bool) -> bool {
         let mut answered = false;
         self.chime.waiting.retain_mut(|(session, text, missed)| {
             if session != ended {
@@ -936,10 +950,13 @@ impl App {
             !carried && !std::mem::replace(missed, true)
         });
         self.chime.due |= self.state.sound && answered && !aborted;
+        answered
     }
 
     pub(super) fn park_prompts(&mut self) {
+        self.lose_debug();
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
+        self.lose_drafts();
     }
 
     /// The prompts a lost link left unanswered, in send order, each under its first request id.
@@ -1114,7 +1131,7 @@ mod tests {
                 session: session.clone(),
                 scope: ReviewScope::Session,
                 drawn: None,
-                ui: crate::panes::ReviewUi::default(),
+                ui: Box::default(),
             };
         }
         let diff = app.state.diffs.entry(session.clone()).or_default();

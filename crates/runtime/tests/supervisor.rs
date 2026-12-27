@@ -299,7 +299,7 @@ async fn a_long_red_output_is_cut_with_a_row_naming_where_the_rest_is() -> TestR
 }
 
 /// Both replies after the row are slow, so the supervisor and its row's child are both mid
-/// reply when it is deleted. Dies with the close in `released`: the child would run on.
+/// reply when it is deleted. Dies with the close in `run_out`: the child would run on.
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_supervisor_closes_its_rows_children() -> TestResult {
     let root = Scratch::new("yi-supervisor-deleted")?;

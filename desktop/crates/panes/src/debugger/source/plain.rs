@@ -1,79 +1,115 @@
-//! The plain words of a source area with no stop to show: not started, no adapter, exited.
+//! The source area with no stop to show: how the run stands, and the line that starts one.
 
-use rune::{El, col, text};
+use rune::{El, Tx, col, row, text};
+use yd_core::path::base_name;
+use yd_core::reduce::debug::{DebugState, DebugStatus, DebugView};
 use yd_core::tokens::Tokens;
-use yd_ui::theme::look::{BODY, LABEL, colour};
+use yd_ui::kit::button::{Button, button};
+use yd_ui::pane::PaneCx;
+use yd_ui::theme::look::{BODY, CODE_LINE, LABEL, colour, white};
+use yd_ui::theme::scale::RADIUS_BUTTON;
+use yd_ui::win::Win;
 
-use crate::debugger::pane::session::{Session, Status};
+use crate::debugger::fields::{self, START, Typing, input};
 
 /// What the source area says when there is no stop to show: a heading and a line under it.
-pub fn words(session: Option<&Session>) -> (String, String) {
-    let Some(session) = session else {
-        return nothing();
+pub fn words(state: &DebugState) -> (String, String) {
+    let program = state.program.as_str();
+    let because = |plain: &str| match state.reason.trim() {
+        "" => plain.to_owned(),
+        why => why.to_owned(),
     };
-    let reason = session.reason.trim();
-    let because = |plain: &str| {
-        if reason.is_empty() {
-            plain.to_owned()
-        } else {
-            reason.to_owned()
-        }
-    };
-    match &session.status {
-        Status::Idle => nothing(),
-        Status::NotInstalled => (
-            "No debugger found".to_owned(),
-            because("Install LLDB or GDB to debug a program here."),
+    match &state.status {
+        DebugStatus::Idle => (
+            "Nothing is being debugged".to_owned(),
+            "Name a program or a source file, and what it takes.".to_owned(),
         ),
-        Status::Starting => (
-            format!("Starting {}", session.program),
-            "The program stops at its first breakpoint.".to_owned(),
+        DebugStatus::Missing => ("This needs a debugger".to_owned(), because("")),
+        DebugStatus::Building => (format!("Building {program}"), String::new()),
+        DebugStatus::Starting => (
+            format!("Starting {program}"),
+            "It stops at its first breakpoint.".to_owned(),
         ),
-        Status::Running => (
-            format!("{} is running", session.program),
+        DebugStatus::Running => (
+            format!("{program} is running"),
             "Its source shows when it stops at a breakpoint.".to_owned(),
         ),
-        Status::Exited => (
-            "The program exited".to_owned(),
-            because("Restart it to debug it again."),
-        ),
-        Status::Stopped => (
-            "The debugger stopped".to_owned(),
-            "Restart it to debug the program again.".to_owned(),
-        ),
-        Status::Error => (
-            "The debugger stopped".to_owned(),
-            because("It reported no reason."),
-        ),
-        Status::Paused => (
-            "No source for this frame".to_owned(),
-            "The frame is in a library; step out to reach your code.".to_owned(),
-        ),
-        Status::Other(word) => (word.clone(), because("")),
+        DebugStatus::Paused => {
+            let frame = state.frames.get(state.frame);
+            match frame.and_then(|frame| Some((frame.path.as_deref()?, frame.unbound.clone()?))) {
+                Some((path, why)) => (format!("No known line in {}", base_name(path)), why),
+                None => (
+                    "No source for this frame".to_owned(),
+                    "Step out to reach your code.".to_owned(),
+                ),
+            }
+        }
+        DebugStatus::Exited => (format!("{program} exited"), because("")),
+        DebugStatus::Stopped => (format!("{program} was stopped"), because("")),
+        DebugStatus::Failed => (format!("{program} could not go on"), because("")),
+        DebugStatus::Other(word) => (word.clone(), because("")),
     }
-}
-
-fn nothing() -> (String, String) {
-    (
-        "Nothing is being debugged".to_owned(),
-        "Launch a program from the command box: Launch in Debugger.".to_owned(),
-    )
 }
 
 /// The block the source area shows in place of code.
 pub fn plain(tokens: &Tokens, key: &str, heading: &str, line: &str) -> El {
+    let heading = text(heading.to_owned()).font(BODY).color(colour(tokens.fg));
+    // A reason can be an install command: it is there to copy.
+    let line = (!line.is_empty()).then(|| {
+        let line = text(line.to_owned()).font(LABEL).wrap();
+        line.color(colour(tokens.faint)).selectable(true)
+    });
     col()
-        .key(key)
+        .key(key.to_owned())
         .w_full()
         .grow(1.0)
         .center()
-        .gap(4.0)
+        .gap(6.0)
         .px(16.0)
-        .child(text(heading.to_owned()).font(BODY).color(colour(tokens.fg)))
+        .py(12.0)
+        .child(heading)
+        .children(line)
+}
+
+pub fn view(pane: &PaneCx<'_>, key: &str, view: &DebugView) -> El {
+    let (tokens, id) = (pane.tokens(), pane.pane);
+    let state = &view.state;
+    let (heading, line) = words(state);
+    let block = plain(tokens, key, &heading, &line);
+    if state.status.live() {
+        return block;
+    }
+    let run = button(tokens, Button::Primary, "Start", None).key(format!("{key}.start"));
+    let run = run.on_press(move |win: &mut Win, _: &mut Tx| fields::submit(win, id, START));
+    let attach = button(tokens, Button::Plain, "Attach…", None).key(format!("{key}.attach"));
+    let attach = attach.on_press(move |win: &mut Win, tx: &mut Tx| {
+        fields::open(win, tx, id, START, "attach ");
+    });
+    let typed = row()
+        .w_full()
+        .max_w(420.0)
+        .gap(6.0)
+        .center_y()
         .child(
-            text(line.to_owned())
-                .font(LABEL)
-                .color(colour(tokens.faint))
-                .wrap(),
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(RADIUS_BUTTON.of(tokens))
+                .fill(colour(tokens.raised))
+                .border(1.0, colour(white(tokens.inner_lines)))
+                .child(input(pane, START, "What to run", "take.py --left 3")),
         )
+        .child(run)
+        .child(attach);
+    let said = pane
+        .state::<Typing>()
+        .and_then(|typing| typing.said.clone());
+    let said = said.map(|said| text(said).font(LABEL).color(colour(tokens.bad)).wrap());
+    let how = text("cd DIR && NAME=value program arguments, or attach PID").font(CODE_LINE);
+    block
+        .child(typed)
+        .children(said)
+        .child(how.color(colour(tokens.faint)).wrap())
 }

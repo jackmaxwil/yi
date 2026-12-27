@@ -20,7 +20,7 @@ use crate::model::{
     ConsoleState, Link, Mode, PaneContent, RequestId, SessionId, SessionRow, SessionStatus, Zone,
     now_ms,
 };
-use crate::notify::{NoteQueue, OscFlavor, escape};
+use crate::notify::{NoteQueue, OscFlavor};
 use port::EventSeq;
 
 pub(super) const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
@@ -38,11 +38,12 @@ struct Anim {
 }
 
 mod kind;
+pub(crate) use editor::MAX_EDITOR_LINES;
 pub use kind::RequestKind;
 
 pub(crate) struct Pending {
     kind: RequestKind,
-    deadline: Instant,
+    deadline: Option<Instant>,
     sent_us: u64,
 }
 
@@ -53,6 +54,7 @@ pub struct App {
     pub pointer: Option<(u16, u16)>,
     pub(crate) pending: HashMap<RequestId, Pending>,
     next_request: u64,
+    born: Instant,
     next_list_poll: Instant,
     pub dirty: bool,
     /// Incident: a W1→W2→W1 flip inside one frame left ratatui's size unchanged, so it drew
@@ -67,10 +69,12 @@ pub struct App {
     pub autostart: bool,
     pub(crate) version: String,
     pub(crate) update_daemon: String,
-    next_disk_check: Instant,
+    drafts: draft::Drafts,
+    pub(crate) debugs: std::collections::BTreeMap<SessionId, yi_types::debug::DebugHeld>,
     editor_drag: bool,
     pending_close: Option<PaneId>,
     notes: NoteQueue,
+    news: notices::News,
     pub osc_flavor: OscFlavor,
     pub osc_out: Vec<String>,
     pub chime: chat::Chime,
@@ -110,6 +114,7 @@ pub struct App {
     launch_mode_applied: std::collections::HashSet<SessionId>,
     handoffs: Vec<handoff::Handoff>,
     handoff_panes: HashMap<PaneId, String>,
+    places: elsewhere::Places,
 }
 
 fn frame(id: Option<u64>, method: &str, params: Value) -> Value {
@@ -128,6 +133,7 @@ impl App {
             pointer: None,
             pending: HashMap::new(),
             next_request: 0,
+            born: Instant::now(),
             next_list_poll: Instant::now() + LIST_POLL,
             dirty: true,
             pending_clear: false,
@@ -137,11 +143,13 @@ impl App {
             autostart: false,
             version: String::new(),
             update_daemon: "yi update".to_owned(),
-            next_disk_check: Instant::now(),
+            drafts: draft::Drafts::default(),
+            debugs: Default::default(),
             editor_drag: false,
             pending_close: None,
             animate: false,
             notes: NoteQueue::default(),
+            news: notices::News::default(),
             osc_flavor: OscFlavor::None,
             osc_out: Vec::new(),
             chime: chat::Chime::default(),
@@ -168,6 +176,7 @@ impl App {
             launch_mode_applied: std::collections::HashSet::new(),
             handoffs: Vec::new(),
             handoff_panes: HashMap::new(),
+            places: elsewhere::Places::default(),
         }
     }
 
@@ -184,7 +193,7 @@ impl App {
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         if outbound.send(&frame(Some(id), method, params)) {
-            let deadline = Instant::now() + rewrite::deadline_of(&kind);
+            let deadline = rewrite::deadline_of(&kind).map(|wait| Instant::now() + wait);
             self.pending.insert(
                 RequestId(id),
                 Pending {
@@ -236,7 +245,7 @@ impl App {
         let expired: Vec<RequestId> = self
             .pending
             .iter()
-            .filter(|(_, pending)| pending.deadline <= now)
+            .filter(|(_, pending)| pending.deadline.is_some_and(|at| at <= now))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {
@@ -260,8 +269,12 @@ impl App {
             self.dirty = true;
         }
         self.close_idle_notebooks(now);
-        self.tick_notes(now);
-        self.check_editors(now);
+        self.tick_notes(shown);
+        self.tick_places(outbound);
+        self.tick_records(outbound, now);
+        self.pump_drafts(outbound, now);
+        self.pump_searches(outbound, now);
+        self.pump_debug(outbound, now.saturating_duration_since(self.born));
         self.poll_terminals();
         self.pump_watches(outbound);
         self.pump_handoffs(outbound);
@@ -305,40 +318,6 @@ impl App {
                 self.animations.remove(index);
             } else {
                 index = index.saturating_add(1);
-            }
-        }
-    }
-
-    /// Delay then re-validate: a note fires only when the session still
-    /// holds the armed status and is not the pane the user is looking at.
-    fn tick_notes(&mut self, now: Instant) {
-        if self.notes.is_empty() {
-            return;
-        }
-        let focused = self.state.focused_session();
-        for note in self.notes.due(now) {
-            if focused.as_ref() == Some(&note.session) {
-                continue;
-            }
-            let still = self
-                .state
-                .sessions
-                .get(&note.session)
-                .is_some_and(|row| row.status == note.status);
-            if !still {
-                continue;
-            }
-            let SessionStatus::Blocked = note.status else {
-                continue;
-            };
-            let short = self.state.sessions.get(&note.session).map_or_else(
-                || note.session.0.chars().take(12).collect(),
-                SessionRow::label,
-            );
-            let body = "needs your approval";
-            self.note(&format!("{short} {body}"));
-            if let Some(seq) = escape(self.osc_flavor, &format!("yi: {short}"), body) {
-                self.osc_out.push(seq);
             }
         }
     }
@@ -420,7 +399,7 @@ impl App {
                         self.state
                             .set_session_status(&session, SessionStatus::Blocked);
                         self.notes
-                            .arm(&session, SessionStatus::Blocked, Instant::now());
+                            .arm(&session, SessionStatus::Blocked, self.clock.now());
                         self.offer_ask(request_id, params);
                     }
                     _ => {
@@ -482,7 +461,16 @@ impl App {
             | RequestKind::Suggest(..)
             | RequestKind::Recap(..)
             | RequestKind::Watch(_)
-            | RequestKind::Handoff => {}
+            | RequestKind::Folders(_)
+            | RequestKind::Log(_)
+            | RequestKind::Handoff
+            | RequestKind::Draft(_)
+            | RequestKind::Debug(..)
+            | RequestKind::History(_)
+            | RequestKind::WhoWrote(..)
+            | RequestKind::Search(..)
+            | RequestKind::Edits(_)
+            | RequestKind::SearchFile(..) => {}
             RequestKind::Open(name) => self.note(&format!("launched {name}")),
             RequestKind::Slash(session) => {
                 if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -589,7 +577,7 @@ impl App {
             }
             match status {
                 SessionStatus::Blocked => {
-                    self.notes.arm(&id, status, Instant::now());
+                    self.notes.arm(&id, status, self.clock.now());
                 }
                 _ => self.notes.disarm(&id),
             }
@@ -625,20 +613,6 @@ impl App {
         }
     }
 
-    fn open_navigator(&mut self, query: &str) {
-        self.state.mode = Mode::Navigator {
-            query: query.to_owned(),
-            selected: 0,
-        };
-        self.dirty = true;
-    }
-
-    fn on_notebook(&self) -> bool {
-        self.state
-            .focused_pane_id()
-            .and_then(|id| self.state.panes.get(&id))
-            .is_some_and(|pane| matches!(pane.content, PaneContent::Notebook { .. }))
-    }
     pub(crate) fn open_selected(&mut self, outbound: &Outbound) {
         if !self.connected() {
             self.note("not connected");
@@ -664,22 +638,6 @@ impl App {
         if !bound {
             self.new_session(outbound, (0, 0));
         }
-    }
-
-    pub(crate) fn new_session_into(&mut self, outbound: &Outbound, pane_id: PaneId, root: String) {
-        if !self.connected() {
-            self.note("not connected");
-            return;
-        }
-        self.state.focus_panes();
-        yi_types::trace::opened();
-        let params = self.new_session_params(&root);
-        self.send_request(
-            outbound,
-            RequestKind::NewSession(pane_id, root),
-            "session/new",
-            params,
-        );
     }
 
     pub(super) fn apply_action(&mut self, outbound: &Outbound, action: Action) {
@@ -738,8 +696,7 @@ impl App {
             Action::PageUp => self.scroll_focused(20),
             Action::PageDown => self.scroll_focused(-20),
             Action::SelectSlot(n) => self.select_slot(outbound, n),
-            Action::Quit => self.state.quit = true,
-            Action::StopDaemon => self.stop_daemon_and_quit(outbound),
+            Action::Quit | Action::StopDaemon => self.leave(outbound, action),
             Action::Keys => self.open_settings(outbound, crate::settings::KEYS),
             Action::Settings => self.open_settings(outbound, 0),
             Action::ToggleSidebar => {
@@ -754,7 +711,15 @@ impl App {
             Action::OpenTerminal => self.open_terminal(),
             Action::OpenEditor => self.toggle_files(),
             Action::OpenBrowser => self.open_browser(),
+            Action::Search => self.open_search(),
+            Action::OpenDebugger => self.toggle_debugger(outbound),
             Action::Find => self.open_navigator("/"),
+            Action::Timeline => self.toggle_timeline(),
+            Action::WhoWrote => self.ask_who_wrote(outbound),
+            Action::NewElsewhere => self.open_navigator(elsewhere::IN),
+            Action::Records => self.toggle_records(outbound),
+            Action::AttachChat => self.open_navigator(attach::ATTACH),
+            Action::Comment => self.comment_on_review(outbound),
             Action::Save | Action::Undo | Action::Redo => {
                 if !self.editor_action(action) {
                     self.note("no editor pane is focused");
@@ -814,6 +779,8 @@ impl App {
     pub fn handle_event(&mut self, outbound: &Outbound, event: CtEvent) {
         self.touched(&event);
         match event {
+            CtEvent::FocusGained => self.news.away = false,
+            CtEvent::FocusLost => self.news.away = true,
             CtEvent::Key(key) if yi_tui::keymap::is_pasted_control(&key) => {}
             CtEvent::Key(key) => {
                 yi_types::trace::key();
@@ -843,21 +810,7 @@ impl App {
                 self.dirty = true;
             }
             CtEvent::Mouse(mouse) => self.mouse_event(outbound, mouse),
-            CtEvent::Paste(text) => match &mut self.state.mode {
-                Mode::Navigator { query, selected } => {
-                    query.extend(text.chars().filter(|c| !c.is_control()));
-                    *selected = 0;
-                    self.dirty = true;
-                }
-                Mode::Normal if self.state.zone == Zone::Panes => {
-                    if self.settings_paste(&text) {
-                        return;
-                    }
-                    self.chat_event(CtEvent::Paste(text));
-                }
-                _ => {}
-            },
-            _ => {}
+            CtEvent::Paste(text) => self.paste(text),
         }
     }
 
@@ -887,6 +840,9 @@ impl App {
         if self.state.zone == Zone::Panes && (self.browser_key(&key) || self.terminal_key(&key)) {
             return;
         }
+        if self.state.zone == Zone::Panes && self.debug_key(outbound, &key) {
+            return;
+        }
         let on_chat = self.state.zone == Zone::Panes && self.on_chat();
         let multi = self
             .state
@@ -899,6 +855,9 @@ impl App {
             if self.on_editor() {
                 return self.editor_key(key);
             }
+            if self.on_search() {
+                return self.found_key(outbound, key);
+            }
             return self.chat_event(CtEvent::Key(key));
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -910,8 +869,7 @@ impl App {
                 .quit_at
                 .is_some_and(|at| now.saturating_duration_since(at) < QUIT_WINDOW)
             {
-                self.state.quit = true;
-                return;
+                return self.leave(outbound, Action::Quit);
             }
             self.quit_at = Some(now);
             self.note("ctrl+c again quits and leaves the daemon running");
@@ -947,6 +905,8 @@ impl App {
                 }
             }
             Zone::Panes if self.on_review().is_some() => self.review_key(key),
+            Zone::Panes if self.on_search() => self.found_key(outbound, key),
+            Zone::Panes if self.on_records() => self.records_key(key),
             Zone::Panes if self.on_page() => self.page_key(outbound, key),
             Zone::Panes => {
                 let child = if key.code == KeyCode::Enter {
@@ -968,11 +928,16 @@ impl App {
 }
 
 mod asks;
+mod attach;
 pub(crate) mod browser;
 mod chat;
 mod child_pane;
+pub(crate) mod comment;
+mod debug;
 mod diffs;
+pub(crate) mod draft;
 mod editor;
+mod elsewhere;
 mod files;
 mod handoff;
 mod hello;
@@ -981,12 +946,16 @@ mod menu;
 mod mouse;
 mod navigator;
 mod notebook;
+mod notices;
+mod past;
 pub mod port;
 mod recap;
+mod records;
 mod remote;
-mod review;
+pub(crate) mod review;
 mod rewrite;
 mod rows;
+mod search;
 mod session_open;
 mod settings;
 mod show;
@@ -995,6 +964,7 @@ mod suggest;
 mod terminal;
 mod watch;
 
+pub use debug::FileMarks;
 pub use mouse::MouseKind;
 pub use navigator::PaletteEntry;
 pub(crate) use remote::settings_title;

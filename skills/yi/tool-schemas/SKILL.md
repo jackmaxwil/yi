@@ -8,6 +8,17 @@ description: >
   meaning is not in the table, or when you need to know which tools carry their whole
   description. Do NOT use it to learn a core tool: read, edit, write, grep, bash and
   ipython keep their prose in the table.
+match_phrases: |
+  ask: tool schema | show tool schema | schema for tool | read tool schema
+  ask: tool parameters | parameter meaning | what parameter does tool take
+  ask: tool arguments refused | invalid tool arguments
+  ask: tool call refused schema | deferred tools | which tools defer
+  ask: yi tools index | tool description missing | unknown tool field
+near_miss: |
+  Design a database schema for invoices.
+  List the tools you can call.
+  Change the schema version in the session file.
+  Call a bunch of tools and tell me how it went.
 ---
 
 # tool-schemas

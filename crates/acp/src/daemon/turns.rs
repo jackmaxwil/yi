@@ -55,7 +55,7 @@ impl super::Supervisor {
         if frame["method"] == "session/prompt" && check.is_some_and(|check| !check.is_null()) {
             return Some((-32602, CHECK_REFUSED.to_owned()));
         }
-        (self.swap_refusal(root)).map(|refused| (crate::swap::BUSY, refused))
+        (self.swap_refusal(root)).map(|refused| (yi_types::search::BUSY, refused))
     }
 }
 

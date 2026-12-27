@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use rune::Icon;
 use yd_core::row::Tone;
 
 use super::doc::{Cols, LineNo};
@@ -18,10 +19,66 @@ pub enum Tint {
     Current,
 }
 
-/// A mark in the gutter's first column.
+/// A mark in the gutter's first column: what a breakpoint does there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GutterMark {
     Breakpoint,
+    /// Stops only when its condition is true.
+    Condition,
+    /// Prints a line and runs on.
+    Log,
+    Off,
+}
+
+macro_rules! mark {
+    ($name:literal, $body:literal) => {
+        Icon {
+            name: $name,
+            view: 24.0,
+            body: concat!(r#"<g fill="currentColor">"#, $body, "</g>"),
+        }
+    };
+}
+
+static BREAKPOINT: Icon = mark!("breakpoint", r#"<circle cx="12" cy="12" r="7"/>"#);
+static CONDITION: Icon = mark!(
+    "breakpoint-condition",
+    r#"<path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM8 9h8v2H8zM8 13h8v2H8z"/>"#
+);
+static LOG: Icon = mark!("breakpoint-log", r#"<path d="M12 4l8 8-8 8-8-8z"/>"#);
+static OFF: Icon = mark!(
+    "breakpoint-off",
+    r#"<path fill-rule="evenodd" d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm0 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/>"#
+);
+
+impl GutterMark {
+    pub fn icon(self) -> &'static Icon {
+        match self {
+            Self::Breakpoint => &BREAKPOINT,
+            Self::Condition => &CONDITION,
+            Self::Log => &LOG,
+            Self::Off => &OFF,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Breakpoint => "Breakpoint",
+            Self::Condition => "Breakpoint with a condition",
+            Self::Log => "Prints a line and runs on",
+            Self::Off => "Breakpoint, off",
+        }
+    }
+
+    /// The same mark as a character, for a list of them.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Breakpoint => "●",
+            Self::Condition => "◐",
+            Self::Log => "◆",
+            Self::Off => "○",
+        }
+    }
 }
 
 /// A small glyph at the very start of a line, over the gutter.

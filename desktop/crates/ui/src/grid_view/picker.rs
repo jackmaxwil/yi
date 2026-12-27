@@ -144,8 +144,11 @@ const fn shows(id: &'static str, title: &'static str) -> Command {
 /// Settings and Themes are shown in a window of their own, which the app's window layer opens.
 pub const SHOW_SETTINGS: CommandId = CommandId("pane.show-settings");
 pub const SHOW_THEMES: CommandId = CommandId("pane.show-themes");
+/// Search is docked like any pane, but the window also puts the caret in its field.
+pub const SHOW_SEARCH: CommandId = CommandId("pane.show-search");
 
-/// Every pane, each shown by a command: `show_pane` carries them out.
+/// Every pane, each shown by a command: `show_pane` carries them out. Remote desktop has none:
+/// no host sends it a screen, so only a scene draws it.
 pub const PANES: &[(Command, PaneKind)] = &[
     (shows("pane.show-chat", "Show Chat"), PaneKind::Chat),
     (shows("pane.show-files", "Show Files"), PaneKind::Files),
@@ -157,10 +160,6 @@ pub const PANES: &[(Command, PaneKind)] = &[
     (
         shows("pane.show-terminal", "Show Terminal"),
         PaneKind::Terminal,
-    ),
-    (
-        shows("pane.show-remote", "Show Remote desktop"),
-        PaneKind::Remote,
     ),
     (shows("pane.show-agents", "Show Agents"), PaneKind::Agents),
     (shows("pane.show-trace", "Show Trace"), PaneKind::Trace),
@@ -192,12 +191,10 @@ pub const PANES: &[(Command, PaneKind)] = &[
         shows("pane.show-lsp", "Show Language servers"),
         PaneKind::LanguageServers,
     ),
-    (shows("pane.show-assets", "Show Assets"), PaneKind::Assets),
     (
         shows("pane.show-containers", "Show Containers"),
         PaneKind::Containers,
     ),
-    (shows("pane.show-vms", "Show VMs"), PaneKind::Vms),
     (shows("pane.show-hosts", "Show Hosts"), PaneKind::Hosts),
     (
         shows("pane.show-daemons", "Show Daemons"),
@@ -218,6 +215,14 @@ pub const PANES: &[(Command, PaneKind)] = &[
     (
         shows("pane.show-ipython", "Show IPython"),
         PaneKind::IPython,
+    ),
+    (
+        Command {
+            key: Some("cmd+shift+f"),
+            menu: Some("Edit"),
+            ..shows(SHOW_SEARCH.0, "Find in Folder…")
+        },
+        PaneKind::Search,
     ),
 ];
 

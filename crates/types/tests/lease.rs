@@ -103,6 +103,9 @@ fn enriched_child_rows_round_trip_without_changing_legacy_rows() -> TestResult {
     let spawned = r#"{"event":"spawned","name":"scout","id":"sub-82050ef6","session":"0199a1b2-c3d4","path":"children/sub-82050ef6/session.jsonl","brief":"5f2c9e","spawnedBy":"cell-1","role":"reader","task":"Inspect replay ordering"}"#;
     let parsed: ChildTrail = serde_json::from_str(spawned)?;
     assert_eq!(serde_json::to_string(&parsed)?, spawned);
+    let kept = r#"{"event":"spawned","name":"scout","id":"sub-82050ef6","session":"0199a1b2-c3d4","path":"children/sub-82050ef6/session.jsonl","brief":"5f2c9e","role":"worker","task":"Port the panes","contract":{"kwargs":{"role":"worker","tools":["read","edit"],"tokens":200000},"model":"zai/glm-5.3-flash","thinking":"medium","cwd":"/work"}}"#;
+    let parsed: ChildTrail = serde_json::from_str(kept)?;
+    assert_eq!(serde_json::to_string(&parsed)?, kept);
     let ended = r#"{"event":"ended","name":"scout","id":"sub-82050ef6","exit":{"kind":"completed"},"tokens":3516,"elapsedMs":4000,"cost":0.012,"answerPreview":"Both rows replayed"}"#;
     let parsed: ChildTrail = serde_json::from_str(ended)?;
     assert_eq!(serde_json::to_string(&parsed)?, ended);

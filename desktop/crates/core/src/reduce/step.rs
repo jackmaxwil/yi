@@ -9,28 +9,32 @@ pub(crate) mod tests;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use yi_types::search::BUSY;
+use yi_types::settle::BringAsk;
 
 use crate::command::table::Run as Command;
+use crate::feed::{CHANGES, SourceCmd};
 use crate::ids::{AgentId, Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::Effect;
 use crate::reduce::agents;
+use crate::reduce::drafts::{MergeAsk, UNKNOWN};
 use crate::reduce::jobs::watch;
 use crate::reduce::pointed;
-use crate::reduce::state::{Asked, Failure, Held, Link, MAX_FAILURES, Pending, Wire};
+use crate::reduce::state::{Asked, Back, Failure, Held, Later, Link, MAX_FAILURES, Pending, Wire};
 use crate::reduce::threads::{Ledger, MAX_THREADS, Run, Thread, Workdir};
+use crate::reduce::turns::words_of;
 use crate::reduce::usage::Tokens;
 use crate::wire::event::{Down, WireEvent};
 use crate::wire::frame::{Frame, Kept, Refusal, Update};
 use crate::wire::replay::{Sync, Taken};
 use crate::wire::request::{self, Request, RequestId};
 use crate::wire::shapes::AcpConfigOption;
+use yi_types::event::AgentEvent;
 
 /// How long a request may wait for its answer. A prompt is not held to it: the server
 /// answers one only when the thread takes it, which may be turns away.
 pub const DEADLINE: Millis = Millis(30_000);
-/// The server's code for a worker that is being swapped: the request may be made again.
-const BUSY: i64 = -32000;
 
 /// Folds one event from the wire client into the model.
 pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
@@ -85,6 +89,9 @@ pub fn step(model: &mut Model, event: WireEvent) -> Vec<Effect> {
     }
     let mut effects: Vec<Effect> = out.into_iter().map(Effect::Wire).collect();
     effects.extend(watch::arrive(model));
+    if std::mem::take(&mut model.wire.changed) {
+        effects.push(Effect::Source(CHANGES, SourceCmd::Refresh));
+    }
     for (id, params) in std::mem::take(&mut model.wire.shows) {
         effects.extend(pointed::answer(model, &id, &params));
     }
@@ -124,7 +131,7 @@ fn local_engine(row: &Value) -> crate::reduce::state::LocalEngine {
 }
 
 /// Words the server never took, back in the composer under any already there, a line each.
-fn put_back(prefill: &mut Option<String>, text: &str) {
+pub(crate) fn put_back(prefill: &mut Option<String>, text: &str) {
     *prefill = Some(match prefill.take() {
         Some(kept) => format!("{kept}\n{text}"),
         None => text.to_owned(),
@@ -175,7 +182,20 @@ impl Wire {
             Update::Event { seq, child, event } => {
                 if let Kept::Known(event) = event.as_ref() {
                     self.permission(&id, event);
+                    if child.is_none() {
+                        self.yi_wrote(&id, event);
+                    }
+                    if let (AgentEvent::MessageStart { message }, None) = (event, &child)
+                        && let Some(words) = words_of(message)
+                    {
+                        self.unsteered(&id, &words);
+                    }
                 }
+                let ended = matches!(
+                    &*event,
+                    Kept::Known(yi_types::event::AgentEvent::AgentEnd { .. })
+                );
+                let ended = ended && child.is_none();
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
@@ -186,8 +206,19 @@ impl Wire {
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
                 }
+                if ended {
+                    // Its last steps may be one row with its turn until now.
+                    self.look_pasts(Some(&id), at, out);
+                }
             }
+            Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
+            Update::Debugged(changed) => self.debug_told(&id, *changed),
             Update::Gap | Update::Replaced => {
+                if matches!(update, Update::Replaced) {
+                    self.lose_merges(&id, at, out);
+                    self.look_drafts(Some(&id), at, out);
+                    self.look_debug(Some(&id), out);
+                }
                 if self.thread(&id).sync.live() {
                     self.resume(&id, at, out);
                 }
@@ -230,6 +261,7 @@ impl Wire {
         let over = matches!(run, Run::Idle { .. });
         let was = std::mem::replace(&mut thread.state, run);
         if over {
+            thread.transcript.forget_cut();
             self.arm(id, &was, at);
             self.quiet(id, &was, at);
             // A run that ended waits on nothing: its asks are moot.
@@ -256,12 +288,16 @@ impl Wire {
             since: at,
             latency,
         };
+        // The server may be a newer one, which can give them back.
+        self.steered.iter_mut().for_each(|held| held.kept = false);
         let shown = self.threads.values().filter(|thread| thread.views > 0);
         let shown: Vec<ThreadId> = shown.map(|thread| thread.id.clone()).collect();
         for id in shown {
             self.resume(&id, at, out);
         }
         out.extend(self.answers());
+        self.look_drafts(None, at, out);
+        self.look_debug(None, out);
     }
 
     /// The connection is gone, and with it every watch and every answer still owed.
@@ -277,7 +313,8 @@ impl Wire {
             for later in std::mem::take(&mut self.later) {
                 put_back(&mut self.thread(&later.thread).prefill, &later.text);
             }
-            self.stopped.clear();
+            let lent = self.steered.iter().filter(|held| !held.kept);
+            self.stopped = lent.map(|held| held.thread.clone()).collect();
         }
         let owed: Vec<RequestId> = self.pending.keys().cloned().collect();
         for id in owed {
@@ -288,7 +325,17 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            late(pending.at) && !matches!(pending.asked, Asked::Prompt { .. })
+            // What writes a folder or starts a program has no clock on it: it ends when it is
+            // done, waited for or not, and only its answer says what it did.
+            let waits = matches!(
+                pending.asked,
+                Asked::Prompt { .. }
+                    | Asked::Debug { .. }
+                    | Asked::Edits(_)
+                    | Asked::Merge(_, MergeAsk::Go)
+                    | Asked::Bring(_, BringAsk::Finish)
+            );
+            late(pending.at) && !waits
         });
         let silent: Vec<RequestId> = silent.map(|(id, _)| id.clone()).collect();
         for id in silent {
@@ -299,6 +346,9 @@ impl Wire {
         }
         self.suggest_due(at, out);
         self.recap_due(at, out);
+        self.send_drafts(at, out);
+        self.send_searches(at, out);
+        self.poll_debug(out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -328,7 +378,7 @@ impl Wire {
         };
         let result = match result {
             Ok(result) => result,
-            Err(why) => return self.fail(id, pending, why, at),
+            Err(why) => return self.fail(id, pending, why, at, out),
         };
         let asked = pending.asked;
         match asked {
@@ -442,8 +492,31 @@ impl Wire {
             }
             Asked::Rewind(rewound) => {
                 let unsent = text(&result, "/unsent").filter(|unsent| !unsent.is_empty());
-                self.thread(&rewound).prefill = unsent;
+                self.thread(&rewound).unsent = unsent;
             }
+            // The words the rewind left out were written again: these take their place.
+            Asked::Again {
+                thread,
+                text,
+                things,
+            } => self.prompt(&thread, text, things, at, out),
+            // Words the turn had shown by now are in the chat, whatever was asked for them.
+            Asked::Unsteer { thread, text, to } if self.unsteered(&thread, &text) => match to {
+                Back::Dropped => {}
+                Back::Boxed => put_back(&mut self.thread(&thread).prefill, &text),
+                Back::Sent => {
+                    let things = Vec::new();
+                    self.later.insert(
+                        0,
+                        Later {
+                            thread,
+                            text,
+                            things,
+                        },
+                    );
+                }
+            },
+            Asked::Unsteer { .. } => {}
             Asked::Slash(told) => {
                 if let Some(said) = text(&result, "/text") {
                     self.thread(&told).answer(at, said);
@@ -468,7 +541,20 @@ impl Wire {
                     Err(error) => watch.lost(&error.to_string()),
                 }
             }
-            Asked::Prompt { .. } | Asked::Seen(_) | Asked::Handoff | Asked::Other { .. } => {}
+            Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Debug { thread, look } => self.debugged(&thread, look, Ok(result)),
+            Asked::Settle(file) => self.settled(&file, Ok(result), at, out),
+            Asked::Bring(thread, _) => self.brought(&thread, Ok(result), at, out),
+            Asked::Merge(thread, ask) => self.merged(&thread, ask, Ok(result), at, out),
+            Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
+            Asked::Wrote(file) => self.who_told(&file, Ok(result)),
+            Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
+            Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
+            Asked::Prompt { .. }
+            | Asked::Steer { .. }
+            | Asked::Seen(_)
+            | Asked::Handoff
+            | Asked::Other { .. } => {}
         }
     }
 
@@ -481,9 +567,31 @@ impl Wire {
     }
 
     /// Keeps a request that got no result, and puts back what it would have changed.
-    fn fail(&mut self, id: &RequestId, pending: Pending, why: Refusal, at: Millis) {
+    fn fail(
+        &mut self,
+        id: &RequestId,
+        pending: Pending,
+        why: Refusal,
+        at: Millis,
+        out: &mut Vec<Request>,
+    ) {
         let asked = pending.asked;
         match (&asked, &why) {
+            (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Debug { thread, look }, _) => {
+                return self.debugged(thread, *look, Err(&why));
+            }
+            (Asked::Settle(file), _) => return self.settled(file, Err(&why), at, out),
+            (Asked::Bring(thread, _), _) => return self.brought(thread, Err(&why), at, out),
+            (Asked::Merge(thread, ask), _) => {
+                return self.merged(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
+            (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
+            (Asked::Search { thread, ask }, _) => {
+                return self.searched(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);
@@ -491,11 +599,45 @@ impl Wire {
                     thread,
                     text,
                     before,
+                    gone: false,
+                    kept: false,
                 });
             }
             (Asked::Prompt { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
                 // Several prompts may be lost at once; none of the user's words are dropped.
                 put_back(&mut self.thread(thread).prefill, text);
+            }
+            // A server that takes no words into a turn gets them as a prompt once it is over.
+            (Asked::Steer { thread, text }, Refusal::Unsent | Refusal::Server { .. }) => {
+                if self.unsteered(thread, text) {
+                    self.later.push(Later {
+                        thread: thread.clone(),
+                        text: text.clone(),
+                        things: Vec::new(),
+                    });
+                }
+            }
+            (Asked::Unsteer { thread, text, to }, Refusal::Server { code, .. }) => {
+                let runs = self.runs(thread);
+                let mut steered = self.steered.iter_mut();
+                let held = steered.find(|held| &held.thread == thread && &held.text == text);
+                match held {
+                    // A server older than the verb still has the words, and reads them.
+                    Some(held) if *code == UNKNOWN => held.kept = true,
+                    // The turn read them and is about to show them, or its end asks again.
+                    Some(_) if runs => {}
+                    Some(_) if *to == Back::Dropped => drop(self.unsteered(thread, text)),
+                    // Read as the next turn began, or lost with a server that started over: what
+                    // is stored tells, once the next poll has asked for it.
+                    Some(held) => {
+                        held.gone = true;
+                        let thread = self.thread(thread);
+                        if thread.sync.live() {
+                            thread.sync = Sync::Broken;
+                        }
+                    }
+                    None => {}
+                }
             }
             (Asked::Resume(thread), _) => {
                 // A refusal stands; anything else, the busy worker's code included, may pass.
@@ -556,6 +698,9 @@ impl Wire {
                 | Asked::Seen(_)
                 | Asked::Fork(_)
                 | Asked::Rewind(_)
+                | Asked::Again { .. }
+                | Asked::Steer { .. }
+                | Asked::Unsteer { .. }
                 | Asked::Child { .. }
                 | Asked::Other { .. },
                 _,
@@ -608,6 +753,8 @@ impl Thread {
             | Update::Event { .. }
             | Update::Gap
             | Update::Replaced
+            | Update::Drafted(_)
+            | Update::Debugged(_)
             | Update::Replay(_)
             | Update::Committed { .. }
             | Update::State(_) => {}

@@ -7,7 +7,9 @@ use serde_json::{Map, Value, json};
 use yi_tools::{Tool, ToolContext, ToolKind, ToolOutput, error_output, text_output};
 use yi_types::spec::{FreezeFact, FreezeRefusal, Kind, Outcome, Run, RunKind, Spec, Status};
 
-use super::{FreezeError, SpecStore, ids_text};
+use yi_types::spec_row::{KEY, SpecCall};
+
+use super::{FreezeError, SpecStore, ids_text, rows};
 
 pub const NAME: &str = "spec";
 
@@ -140,52 +142,77 @@ impl SpecTool {
         Self { store }
     }
 
-    fn run(&self, input: &Map<String, Value>) -> Result<String, String> {
-        match parse_op(input).map_err(|error| error.to_string())? {
+    /// What the model reads, and what a person is shown beside it.
+    fn run(&self, input: &Map<String, Value>) -> (Result<String, String>, Option<SpecCall>) {
+        let op = match parse_op(input) {
+            Ok(op) => op,
+            Err(error) => return (Err(error.to_string()), None),
+        };
+        match op {
             Op::Freeze {
                 requirements,
                 artifacts,
                 check,
             } => match self.store.freeze(requirements, &artifacts, &check) {
-                Ok(frozen) => Ok(format!(
-                    "frozen: {} requirements, {} artifacts, check `{}`, timeout {}s\n{}\nnext: write the artifacts, then `spec run` after every write",
-                    frozen.draft.requirements.len(),
-                    frozen.draft.artifacts.len(),
-                    frozen.draft.check.as_str(),
-                    frozen.timeout.as_secs(),
-                    render(
-                        &Spec::Frozen(Box::new(frozen.clone())),
-                        Some(&frozen.baseline)
-                    )
-                )),
-                Err(FreezeError::Refused(refusal)) => Err(refusal_text(&refusal)),
-                Err(FreezeError::Failed(error)) => Err(error.to_string()),
+                Ok(frozen) => {
+                    let (held, baseline) = (frozen.draft.clone(), frozen.baseline.clone());
+                    let timeout = frozen.timeout.as_secs();
+                    let spec = Spec::Frozen(Box::new(frozen));
+                    let text = format!(
+                        "frozen: {} requirements, {} artifacts, check `{}`, timeout {timeout}s\n{}\nnext: write the artifacts, then `spec run` after every write",
+                        held.requirements.len(),
+                        held.artifacts.len(),
+                        held.check.as_str(),
+                        render(&spec, Some(&baseline))
+                    );
+                    (Ok(text), Some(listed(&spec, Some(&baseline))))
+                }
+                Err(FreezeError::Refused(refusal)) => {
+                    (Err(refusal_text(&refusal)), Some(rows::refused(&refusal)))
+                }
+                Err(FreezeError::Failed(error)) => (Err(error.to_string()), None),
             },
             Op::Run => {
-                let run = self
-                    .store
-                    .run(RunKind::Run)
-                    .map_err(|error| error.to_string())?;
-                let spec = self.store.spec().ok_or("no spec")?;
-                Ok(render(&spec, Some(&run)))
+                let run = match self.store.run(RunKind::Run) {
+                    Ok(run) => run,
+                    Err(error) => return (Err(error.to_string()), None),
+                };
+                let Some(spec) = self.store.spec() else {
+                    return (Err("no spec".to_owned()), None);
+                };
+                let shown = rows::call(&spec, Some(&run));
+                (Ok(render(&spec, Some(&run))), Some(shown))
             }
-            Op::Add { text, kind } => {
-                let id = self
-                    .store
-                    .add(&text, kind)
-                    .map_err(|error| error.to_string())?;
-                Ok(format!(
-                    "added {id} ({}): {text}\nnext: add its TAP line to the check, then `spec run`",
-                    kind.as_str()
-                ))
-            }
+            Op::Add { text, kind } => match self.store.add(&text, kind) {
+                Ok(id) => {
+                    let said = format!(
+                        "added {id} ({}): {text}\nnext: add its TAP line to the check, then `spec run`",
+                        kind.as_str()
+                    );
+                    let shown = self.store.spec().map(|spec| SpecCall {
+                        added: Some(id),
+                        ..rows::call(&spec, self.store.last_run().as_ref())
+                    });
+                    (Ok(said), shown)
+                }
+                Err(error) => (Err(error.to_string()), None),
+            },
             Op::View => {
                 let Some(spec) = self.store.spec() else {
-                    return Ok("no spec yet; `spec freeze` creates it".to_owned());
+                    return (Ok("no spec yet; `spec freeze` creates it".to_owned()), None);
                 };
-                Ok(render(&spec, self.store.last_run().as_ref()))
+                let run = self.store.last_run();
+                let shown = listed(&spec, run.as_ref());
+                (Ok(render(&spec, run.as_ref())), Some(shown))
             }
         }
+    }
+}
+
+fn listed(spec: &Spec, run: Option<&Run>) -> SpecCall {
+    SpecCall {
+        listed: true,
+        ..rows::call(spec, run)
     }
 }
 
@@ -368,9 +395,20 @@ impl Tool for SpecTool {
     }
 
     fn execute(&self, input: Map<String, Value>, _context: &ToolContext) -> ToolOutput {
-        match self.run(&input) {
+        let (said, shown) = self.run(&input);
+        let shown = shown.map(|call| SpecCall {
+            stale: !call.rows.is_empty() && self.store.writes_since_run() > 0,
+            ..call
+        });
+        let mut output = match said {
             Ok(text) => text_output(text),
             Err(error) => error_output(error),
+        };
+        if let (Value::Object(details), Some(Ok(shown))) =
+            (&mut output.result.details, shown.map(serde_json::to_value))
+        {
+            details.insert(KEY.to_owned(), shown);
         }
+        output
     }
 }

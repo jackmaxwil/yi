@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::health::dotted;
+
 pub use yi_tools::plugin::{ENGINE, PLUGINS, Plugin, Shape};
 
 pub use yi_kernel::pinned::fetch;
@@ -181,9 +183,7 @@ pub fn stale_line(plugin: &Plugin, versions: &[String]) -> String {
 
 /// Dotted numeric versions compared part by part; anything else is never called older.
 fn older(version: &str, than: &str) -> bool {
-    let parts =
-        |text: &str| -> Option<Vec<u64>> { text.split('.').map(|p| p.parse().ok()).collect() };
-    matches!((parts(version), parts(than)), (Some(a), Some(b)) if a < b)
+    matches!((dotted(version), dotted(than)), (Some(a), Some(b)) if a < b)
 }
 
 /// Published versions other than the pinned one; a staging directory starts with a dot.

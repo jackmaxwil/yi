@@ -49,7 +49,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "models", route: Run(models::run), words: Only(&["recommend", "refresh"]), summary: "suggest models per role from OpenRouter benchmarks" },
     Verb { name: "doctor", route: Run(doctor::run), words: Only(&[]), summary: "check session invariants, --fix repairs" },
     Verb { name: "gc", route: Run(run_gc), words: Only(&[]), summary: "preview the retention sweep, --fix runs it" },
-    Verb { name: "debug", route: Run(debug::run), words: Any, summary: "info, paths, config, profile, trace, select" },
+    Verb { name: "debug", route: Run(debug::run), words: Any, summary: "info, paths, config, profile, trace, select, report" },
     Verb { name: "why", route: Run(run_why), words: Any, summary: "trace a line or a todo back to its goal" },
     Verb { name: "plan", route: Run(run_plan), words: Any, summary: "plan ops as the owner" },
     Verb { name: "todo", route: Run(todo::run), words: Any, summary: "print the newest todo list" },
@@ -64,7 +64,7 @@ const VERBS: &[Verb] = &[
     Verb { name: "stats", route: Run(run_stats), words: Any, summary: "tools and tokens of a session, or a rollup" },
     Verb { name: "serve", route: Run(run_serve_command), words: Only(&[]), summary: "run the session daemon" },
     Verb { name: "attach", route: Run(run_attach), words: Only(&[]), summary: "carry stdin and stdout to the daemon on this machine, for ssh" },
-    Verb { name: "host", route: Run(crate::shells::hosts::run_host), words: Any, summary: "pair with a host by its code, forget it, or connect to it" },
+    Verb { name: "host", route: Run(crate::shells::hosts::run_host), words: Any, summary: "pair with a host by its code, forget it, connect to it, or write its yi-host file" },
     Verb { name: "relay", route: Run(crate::shells::hosts::run_relay), words: Any, summary: "join paired hosts and laptops by rendezvous id; holds no keys" },
     Verb { name: "worker", route: Run(worker::run), words: Only(&["replace"]), summary: "swap a running worker, or the whole server, for a fresh binary" },
     Verb { name: "bind", route: Run(bind::run), words: Any, summary: "bind this checkout to the machine its sessions live on" },
@@ -117,6 +117,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
     Flag { name: "on", value: Some("host"), summary: "console: join the daemon on this ssh host, or local; needs --cwd there" },
     Flag { name: "relay", value: None, summary: "with serve: wait at the relay so paired laptops reach this daemon" },
+    Flag { name: "for", value: Some("target"), summary: "with host file: the new machine's target triple" },
     Flag { name: "tls-host", value: Some("host[:port]"), summary: "with doctor: probe the negotiated key-exchange group" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
@@ -137,7 +138,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "match", value: Some("text"), summary: "with debug skills: explain local skill selection" },
     Flag { name: "replay", value: Some("file"), summary: "with debug skills: replay distinct messages without loading bodies" },
     Flag { name: "since", value: Some("span"), summary: "after stats: fold the sessions of this window" },
-    Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan or skills" },
+    Flag { name: "by", value: Some("axis"), summary: "after stats: group by model, upstream, day, prices, plan, skills or failures" },
     Flag { name: "top", value: Some("n"), summary: "after stats: list the n costliest sessions" },
     Flag { name: "show", value: None, summary: "with bind: print the workspace id and home of this checkout" },
     Flag { name: "role", value: Some("role"), summary: "after models recommend: only this role" },
@@ -267,6 +268,24 @@ mod tests {
     use super::FLAGS;
 
     #[test]
+    fn host_file_hands_its_verb_the_target_wherever_the_other_flags_stand()
+    -> Result<(), lexopt::Error> {
+        let argv = [
+            "yi",
+            "--json",
+            "host",
+            "file",
+            "--for",
+            "aarch64-apple-darwin",
+        ];
+        let args = crate::args::parse_from(argv)?;
+        assert_eq!(args.command, "host");
+        assert_eq!(args.prompt, "file --for aarch64-apple-darwin");
+        assert!(crate::args::parse_from(["yi", "ask", "--for", "x"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn every_flag_help_lists_is_one_the_parser_takes() {
         for super::Flag { name, value, .. } in FLAGS {
             let sample = match *name {
@@ -282,6 +301,7 @@ mod tests {
             let verb = match *name {
                 "role" => "models",
                 "show" => "bind",
+                "for" => "host",
                 _ => "stats",
             };
             let argv = ["yi", verb, flag.as_str()];

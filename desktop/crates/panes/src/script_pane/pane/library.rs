@@ -591,6 +591,8 @@ impl Library {
         let mut asks = Asks::default();
         let mut fresh: BTreeSet<String> = BTreeSet::new();
         if self.folder.is_some() && self.looked.is_none_or(|at| now - at >= LOOK) {
+            // The first look is told whatever it finds: a folder with no plugin in it is an answer.
+            self.changed |= self.looked.is_none();
             self.looked = Some(now);
             fresh = self.look();
         }
@@ -669,8 +671,10 @@ impl Library {
             .filter_map(|entry| Some((entry.file_name().into_string().ok()?, entry.path())))
             .collect();
         found.sort();
+        let held = self.plugins.len();
         self.plugins
             .retain(|p| p.dir.is_none() || found.iter().any(|(name, _)| *name == p.name));
+        self.changed |= self.plugins.len() != held;
         for (name, dir) in found {
             let stamp = (
                 modified(&dir.join("pane.js")),

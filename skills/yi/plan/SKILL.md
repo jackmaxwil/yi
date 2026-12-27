@@ -7,7 +7,17 @@ description: >
   says "plan this", "create a plan", "write a plan", or when a request spans
   several subsystems and several constraints. Do NOT use for a three-step
   task; the todo list is the list.
-trigger: plan this, create a plan, write a plan
+match_phrases: |
+  ask: plan this | create a plan | write a plan | make a plan | draft a plan
+  ask: plan this change | plan next stage | plan the fix | implementation plan
+  ask: technical plan | plan to implement | plan to add
+  ask: create plan to address | write final plan | finalize plan | need a plan
+  ask: come up with a plan | break into stages
+near_miss: |
+  Go implement the entire plan now.
+  Summarize the plan in two lines.
+  Is the plan finished yet?
+  Which pricing plan am I on?
 ---
 
 # plan
@@ -88,7 +98,10 @@ it, and `pending` or `running` reopens a failed or blocked row. A row's
 own `todos` are the sub-steps it splits into. A delegated row's child is
 started and verified by the engine. A row the engine could not move says
 why in a `note:` line of the reply, and the rest lands. `plan view` reads
-it. The todo tool stays the day-to-day list; a plan task may mirror a
+it. Reopening a delegated row that failed gives its second attempt
+to the child that made the first, told what its work failed on; the third
+attempt is a new child's, so change the brief or split the row before it.
+The todo tool stays the day-to-day list; a plan task may mirror a
 todo, and the plan steps it.
 
 Two red verdicts on one attempt stop the task's next `done` before its

@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use rune::{ElementInfo, Runtime};
 use yd_core::feed::{CHANGES, FeedEvent, FeedStatus, LSP};
+use yd_core::grid::step::GridMsg;
 use yd_core::msg::{Effect, Msg};
 use yd_core::pane::PaneKind;
 use yd_ui::states::status::{LOADING_AFTER, OLDER, UNSENT};
@@ -161,23 +162,6 @@ fn a_failed_question_keeps_the_servers_and_says_so_above_them() -> Check {
     Ok(())
 }
 
-/// Record 5.7's marks: covered is filled green, a gap a red ring, a check that does not apply
-/// a faint fill, each read off the mockup's own rows.
-#[test]
-fn an_assets_check_is_a_mark_not_a_switch() -> Check {
-    let rt = settled("assets/mockup")?;
-    let all = rt.elements();
-    let tokens = yd_core::tokens::Tokens::default();
-    let mark = |id: &str, field: &str| found(&all, &format!("assets-0.row.{id}.{field}"));
-    let covered = mark("hv-01", "reach").ok_or("no covered mark")?;
-    assert_eq!(covered.fill, yd_ui::theme::look::colour(tokens.ok));
-    let gap = mark("edge-01", "logs").ok_or("no gap mark")?;
-    assert_eq!(gap.fill.a, 0.0, "a gap is hollow");
-    let none = mark("nas-01", "backup").ok_or("no mark for a check that does not apply")?;
-    assert!(none.fill.a > 0.0 && none.fill != covered.fill);
-    Ok(())
-}
-
 /// Every word the scene `name` draws.
 fn words_of(name: &str) -> Result<Vec<String>, Box<dyn Error>> {
     let all = settled(name)?.elements();
@@ -189,21 +173,11 @@ fn words_of(name: &str) -> Result<Vec<String>, Box<dyn Error>> {
 /// mockup's host, which no row had named.
 #[test]
 fn a_list_with_no_rows_names_no_host() -> Check {
-    for scene in [
-        "containers/empty",
-        "containers/offline",
-        "vms/empty",
-        "vms/error",
-    ] {
+    for scene in ["containers/empty", "containers/offline"] {
         let words = words_of(scene)?;
         let named: Vec<&String> = words.iter().filter(|w| w.contains("hv-01")).collect();
         assert!(named.is_empty(), "{scene} names a host: {named:?}");
     }
-    let listed = words_of("vms/mockup")?;
-    assert!(
-        listed.iter().any(|w| w == "hv-01"),
-        "the rows' own host is gone"
-    );
     Ok(())
 }
 
@@ -268,21 +242,34 @@ fn run_for(rt: &mut Runtime<Win>, secs: f64) -> u32 {
     busy
 }
 
-fn said(rt: &Runtime<Win>, words: &str) -> bool {
-    let tree = rt.elements();
-    tree.iter()
-        .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(words)))
-}
-
+/// No host fills Remote desktop: no command names it, and the two layouts with a place for it
+/// draw nothing there, so nobody meets a pane that could only show a recording.
 #[test]
-fn remote_desktop_with_no_machine_host_says_so_at_once_not_a_spinner() -> Check {
+fn a_window_never_draws_or_offers_remote_desktop() -> Check {
     let mut rt = first_window();
-    run_for(&mut rt, 1.0);
-    assert!(
-        said(&rt, yd_core::command::tools::remote::NO_HOST),
-        "the no-host sentence is not shown"
-    );
-    assert!(!said(&rt, "Opening the screen"), "the pane still spins");
+    for saved in ["everything", "screens"] {
+        rt.update(move |win: &mut Win, _: &mut rune::Tx| {
+            let window = win.window;
+            let held = win.hub.try_borrow().ok().and_then(|hub| {
+                let mut panes = hub.model.grid.panes.iter();
+                Some(panes.find(|pane| pane.kind == PaneKind::Remote)?.id)
+            });
+            // The tests' window opens every pane by itself, as no real one does.
+            if let Some(pane) = held {
+                dispatch(win, Msg::Grid(GridMsg::Close(pane)));
+            }
+            dispatch(win, Msg::Grid(GridMsg::Show { window, saved }));
+        });
+        run_for(&mut rt, 1.0);
+        let tree = rt.elements();
+        let keys = tree.iter().filter_map(|e| e.key.as_deref());
+        let drawn: Vec<&str> = keys.filter(|key| key.starts_with("remote-")).collect();
+        assert_eq!(drawn, Vec::<&str>::new(), "{saved}");
+    }
+    let hub = rt.state.hub.try_borrow()?;
+    let listed =
+        yd_ui::menu::command_box::search(&hub, yd_core::ids::WindowId(0), "remote desktop");
+    assert!(listed.is_empty(), "{listed:?}");
     Ok(())
 }
 

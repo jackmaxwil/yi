@@ -38,7 +38,7 @@ fn header_cwd(dir: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(header.cwd))
 }
 
-fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(dir)
         .map(|entries| {
             entries

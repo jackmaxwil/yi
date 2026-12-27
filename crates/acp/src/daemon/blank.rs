@@ -2,22 +2,25 @@
 //! yet. Hiding is all it does; the file and the stored row stay, and the session opens by id.
 
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read};
+use std::io::{BufRead, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
+use yi_types::checkpoint::{FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
+use yi_types::debug::DEBUG_METHOD;
 
 use super::{SessionEntry, Supervisor};
 
 /// Past this a session file or job file is not a blank one, and the row stays listed.
 const BLANK_BYTES_MAX: u64 = 64 * 1024;
 
-/// What a session's file was last found to hold. One that held something stays listed.
+/// What a session's file was last found to hold, a blank one read as far as its second half
+/// says. One that held something stays listed.
 enum Log {
-    Blank(PathBuf),
+    Blank(PathBuf, u64),
     Kept,
 }
 
@@ -47,12 +50,18 @@ impl Supervisor {
         list
     }
 
-    /// Invariant: a shell or a cell writes no session line, so asking for one keeps the session
-    /// listed until the daemon restarts.
+    /// Invariant: a shell, a cell or a program being debugged writes no session line, so asking
+    /// for one keeps the session listed until the daemon restarts.
     pub(super) fn keep_worked(&mut self, method: &str, frame: &Value) {
-        if matches!(method, "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host")
-            && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str)
-        {
+        let works = match method {
+            "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host" => true,
+            DEBUG_METHOD => {
+                let ask = frame.pointer("/params/do").and_then(Value::as_str);
+                matches!(ask, Some("launch" | "attach"))
+            }
+            _ => false,
+        };
+        if works && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str) {
             self.blank.rows.insert(id.to_owned(), Log::Kept);
         }
     }
@@ -76,12 +85,12 @@ impl Seen {
             let found = files.remove(id);
             found
                 .or_else(|| log_of(&sessions.join(session_directory_name(root)), id))
-                .map_or(Log::Kept, Log::Blank)
+                .map_or(Log::Kept, |path| Log::Blank(path, 0))
         });
-        let Log::Blank(path) = log else {
+        let Log::Blank(path, read) = log else {
             return false;
         };
-        if !header_only(path) {
+        if !holds_no_chat(path, read).unwrap_or(false) {
             *log = Log::Kept;
             return false;
         }
@@ -131,9 +140,28 @@ fn small(path: &Path) -> std::io::Result<Vec<u8>> {
     fits.then_some(bytes).ok_or_else(refused)
 }
 
-/// Every message, name, goal and plan is a line after the header.
-fn header_only(path: &Path) -> bool {
-    small(path).is_ok_and(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').count() == 1)
+/// Every message, name, goal and plan is a line after the header; so is a file saved in an
+/// editor or main brought in, which leaves the chat empty. The lines before `read` were all of those.
+fn holds_no_chat(path: &Path, read: &mut u64) -> std::io::Result<bool> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    let files = [FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE];
+    let files = files.map(|kind| format!(r#""customType":"{kind}""#));
+    let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+    file.seek(SeekFrom::Start(*read))?;
+    loop {
+        let mut line = Vec::new();
+        let mut next = (&mut file).take(BLANK_BYTES_MAX.saturating_add(1));
+        let len = u64::try_from(next.read_until(b'\n', &mut line)?).unwrap_or(u64::MAX);
+        let said = String::from_utf8_lossy(&line);
+        let blank = *read == 0 || files.iter().any(|kind| said.contains(kind));
+        match len {
+            0 => return Ok(*read > 0),
+            1..=BLANK_BYTES_MAX if blank => *read = read.saturating_add(len),
+            _ => return Ok(false),
+        }
+    }
 }
 
 fn no_mail(sessions: &Path, id: &str) -> bool {
@@ -170,7 +198,7 @@ mod tests {
     };
     use yi_types::message::{AgentMessage, UserContent};
 
-    use super::BLANK_BYTES_MAX;
+    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
     use crate::daemon::tests::supervisor_with_rows;
     use crate::daemon::{SessionEntry, Supervisor};
 
@@ -217,7 +245,7 @@ mod tests {
     /// Dies with the sidebar filling up with windows nobody typed into.
     #[test]
     fn a_blank_unattached_session_is_hidden_and_stays_on_disk() -> TestResult {
-        let (mut supervisor, _session, id) = blank_row("hidden")?;
+        let (mut supervisor, session, id) = blank_row("hidden")?;
         let born = json!({"jobs": [born(&id)]}).to_string();
         write(
             &supervisor,
@@ -225,6 +253,20 @@ mod tests {
             &born,
         )?;
         assert_eq!(listed(&mut supervisor), 0);
+        let saved = json!({"root": "/repo", "path": "日 本.rs", "now": "00"});
+        for _ in 0..600 {
+            let saved = Some(saved.clone());
+            lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, saved)?;
+        }
+        let log = lock_session(&session).file_path().cloned();
+        let size = std::fs::metadata(log.ok_or("no file")?)?.len();
+        assert!(size > BLANK_BYTES_MAX, "{size}");
+        assert_eq!(listed(&mut supervisor), 0, "files saved are no chat");
+        lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, Some(saved))?;
+        assert_eq!(listed(&mut supervisor), 0, "nor is one more");
+        let merged = json!({"root": "/repo", "was": "00", "now": "01", "at": 0});
+        lock_session(&session).append_custom("main", MERGED_IN_ENTRY_TYPE, Some(merged))?;
+        assert_eq!(listed(&mut supervisor), 0, "nor is main brought in");
         assert!(
             supervisor.sessions.contains_key(&id),
             "the row stays routable"
@@ -280,6 +322,13 @@ mod tests {
                 };
                 supervisor.keep_worked(method, &json!({"params": {"sessionId": id}}));
             }
+            "launch" | "attach" => {
+                for ask in ["look", "break", case] {
+                    assert_eq!(listed(supervisor), 0, "{ask}: nothing runs yet");
+                    let params = json!({"sessionId": id, "do": ask, "pid": 7, "program": "é"});
+                    supervisor.keep_worked("_yi/debug", &json!({"params": params}));
+                }
+            }
             "another-job-labelled-mail" => {
                 let other = json!({"jobs": [born("someone-else")]}).to_string();
                 write_jobs(supervisor, id, &other)?;
@@ -325,6 +374,8 @@ mod tests {
             "shell",
             "cell",
             "host-call",
+            "launch",
+            "attach",
             "another-job-labelled-mail",
             "linked-jobs",
             "linked-log",

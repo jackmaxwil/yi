@@ -6,6 +6,17 @@ description: >
   when one is refused, asks every time, or reports PERM_DENIED.
 covers: plugin:agent-desktop
 requires: agent-desktop
+match_phrases: |
+  ask: agent desktop | drive mac app | drive the app | click in mac app
+  ask: test the mac app | check mac app | test native app
+  ask: control the mac app | open the app and click | read the dialog
+  ask: screenshot mac app | step through native ui | automate mac app
+  ask: accessibility permission | use app on my mac | use finder
+near_miss: |
+  The desktop wallpaper is too bright.
+  Move the files from my Desktop to Documents.
+  Build a desktop layout for the web page.
+  Which Mac should I buy?
 ---
 
 # Driving a Mac app

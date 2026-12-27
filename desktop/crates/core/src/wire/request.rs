@@ -75,6 +75,8 @@ pub const PERMISSION: &str = "session/request_permission";
 pub const SHOW: &str = yi_types::acp::SHOW_METHOD;
 pub const SET_OPTION: &str = "session/set_config_option";
 pub const STEER: &str = "_yi/steer";
+/// Takes a steer back before the run reads it.
+pub const UNSTEER: &str = "_yi/unsteer";
 pub const SLASH: &str = "_yi/slash";
 pub const PIN: &str = "_yi/pin";
 pub const SEEN: &str = "_yi/seen";
@@ -105,7 +107,7 @@ pub const BRANCH_DIFF: &str = "_yi/branch_diff";
 /// its project folder or says what that would take.
 pub const REVERT_HUNK: &str = yi_types::lane::REVERT_HUNK_METHOD;
 pub const MERGE: &str = yi_types::lane::MERGE_METHOD;
-pub use yi_types::lane::MergeResult;
+pub use yi_types::lane::{MergePlan, MergeResult};
 /// A browser page on the host for this paired device: open it, send it input, close it.
 pub const PAGE_OPEN: &str = yi_types::acp_page::PAGE_OPEN_METHOD;
 pub const PAGE_INPUT: &str = yi_types::acp_page::PAGE_INPUT_METHOD;

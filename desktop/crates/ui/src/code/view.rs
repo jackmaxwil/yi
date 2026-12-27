@@ -18,7 +18,7 @@ use super::colour::Pending;
 use super::doc::{Cols, Doc, LineNo};
 use super::line::ink::{dots, wave};
 use super::line::{Advance, Put, Shown, word_at};
-use super::marks::{Glyph, GutterMark, LineMarks, Marks, Tint};
+use super::marks::{Glyph, LineMarks, Marks, Tint};
 use super::pointer::{CodeEvent, Token};
 use super::rows::{Lines, Row, line_key, line_of, row_at, row_count};
 use super::state::{self, Hear, Pointer};
@@ -37,6 +37,7 @@ pub const SCENES: &[Scene] = &[];
 /// The gutter's columns (record 4.3, 6.2): marks, line number, change sign. A number keeps
 /// eight points clear of the sign column until it has four digits.
 const MARK_W: f32 = 13.0;
+const MARK: f32 = 12.0;
 const NUMBER_W: f32 = 28.0;
 const NUMBER_PAD: f32 = 8.0;
 const SIGN_W: f32 = 11.0;
@@ -125,7 +126,7 @@ impl Look {
         }
     }
 
-    fn tone(&self, tone: Tone) -> Color {
+    pub(super) fn tone(&self, tone: Tone) -> Color {
         match tone {
             Tone::Fg => self.fg,
             Tone::Dim => self.dim,
@@ -196,6 +197,9 @@ impl Geometry {
 /// Who hears which lines the viewport holds.
 type Seen = Rc<dyn Fn(&mut Win, Lines)>;
 
+/// Who hears a press on the code that follows no name: the line, and the byte of it nearest.
+type Place = Rc<dyn Fn(&mut Win, LineNo, usize, &mut Tx)>;
+
 struct Slot {
     name: String,
     build: Rc<dyn Fn(&Hub) -> El>,
@@ -212,6 +216,7 @@ pub struct CodeView {
     after: Vec<usize>,
     hear: Hear,
     seen: Seen,
+    place: Option<Place>,
     look: Look,
     gutter: Gutter,
     geo: Geometry,
@@ -233,6 +238,7 @@ impl CodeView {
             after: Vec::new(),
             hear: Rc::new(|_, _, _| {}),
             seen: Rc::new(|_, _| {}),
+            place: None,
             look: Look::of(tokens),
             gutter,
             stamp: 0,
@@ -254,6 +260,12 @@ impl CodeView {
     /// Hears the surface: hovers, presses and the selection.
     pub fn on_event(mut self, f: impl Fn(&mut Win, CodeEvent, &mut Tx) + 'static) -> CodeView {
         self.hear = Rc::new(f);
+        self
+    }
+
+    /// Hears a plain press on the code, on a word or past a line's end: where typing would begin.
+    pub fn on_place(mut self, f: impl Fn(&mut Win, LineNo, usize, &mut Tx) + 'static) -> CodeView {
+        self.place = Some(Rc::new(f));
         self
     }
 
@@ -465,12 +477,12 @@ impl CodeView {
             line = line.children(sign);
         }
         line = match marks.gutter {
-            Some(GutterMark::Breakpoint) => line.child(
-                el().key(format!("{key}.breakpoint"))
-                    .absolute(3.0, (g.line_h - 7.0) / 2.0)
-                    .size(7.0, 7.0)
-                    .radius(3.5)
-                    .fill(l.breakpoint),
+            Some(mark) => line.child(
+                rune::icon(mark.icon(), MARK)
+                    .key(format!("{key}.breakpoint"))
+                    .label(mark.label())
+                    .absolute((MARK_W - MARK) / 2.0, (g.line_h - MARK) / 2.0)
+                    .color(l.breakpoint),
             ),
             None => line,
         };
@@ -591,8 +603,16 @@ impl CodeView {
     /// Where the pointer is, `x` points along the row of `line`.
     fn pointer(&self, line: LineNo, x: f32) -> Pointer {
         let gutter = x < self.geo.code_x;
+        let source = self.doc.line(line).unwrap_or("");
+        let shown = self.shown(line);
+        let on = shown.at_x(x - self.geo.code_x, self.geo.adv, |at| {
+            measured(&shown, at, self.geo.face)
+        });
         Pointer {
             line,
+            col: on
+                .and_then(|at| shown.to_source(at))
+                .unwrap_or(source.len()),
             token: (!gutter)
                 .then(|| self.token_at(line, x - self.geo.code_x))
                 .flatten(),
@@ -616,6 +636,12 @@ impl CodeView {
         };
         if let Some(event) = event {
             (self.hear)(win, event, tx);
+        }
+        let plain = |at: &Pointer| !at.gutter && !at.token.is_some_and(|token| token.follows);
+        if let (Some(at), Some(place)) = (seen.filter(plain), &self.place)
+            && !tx.mods().cmd
+        {
+            place(win, line, at.col, tx);
         }
     }
 
@@ -664,6 +690,11 @@ impl std::fmt::Debug for CodeView {
 /// Brings `line` of the surface keyed `key` to the top of its view, built or not.
 pub fn reveal(tx: &mut Tx, key: &str, line: LineNo) {
     tx.scroll_key_to(line_key(key, line), 0.0);
+}
+
+/// Brings `line` of the surface keyed `key` to the middle of its view, when it is not in it.
+pub fn centre(tx: &mut Tx, key: &str, line: LineNo) {
+    tx.scroll_center_unless_visible_in(format!("{key}.code"), line_key(key, line));
 }
 
 /// A count of cells as a float; a text of more than 65,535 cells scrolls that wide.

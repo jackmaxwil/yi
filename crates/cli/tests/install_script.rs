@@ -71,6 +71,7 @@ fn package(
         .arg(&binary)
         .env("YI_SIGNING_KEY", &key.0)
         .env("YI_ALLOWED_SIGNERS", &key.1)
+        .env_remove("SSH_AUTH_SOCK")
         .output()?)
 }
 
@@ -94,6 +95,8 @@ fn unpackage(version: &str) -> Result<[Option<Vec<u8>>; 3], Box<dyn Error>> {
     for (slot, suffix) in taken.iter_mut().zip(["", ".sha256", ".sig"]) {
         *slot = std::fs::read(beside(&archive, suffix)).ok();
         let _ = std::fs::remove_file(beside(&archive, suffix));
+        let host = format!("{ROOT}/target/package/yi-host-{version}-{}", triple()?);
+        let _ = std::fs::remove_file(beside(Path::new(&host), suffix));
     }
     Ok(taken)
 }
@@ -335,6 +338,87 @@ fn the_installer_trusts_the_key_yi_update_compiles_in() -> TestResult {
     assert!(
         trusted.contains(signers.trim()),
         "--help trusts:\n{trusted}\nallowed_signers:\n{signers}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_host_file_is_the_archives_own_executable_with_its_digest_and_signature() -> TestResult {
+    let scratch = Scratch::new("yi-install-host-file")?;
+    let release_key = key(&scratch.join("keys"), "test-release")?;
+    let packed = package(&scratch, "9.9.8", "yi 9.9.8", &release_key)?;
+    let host = PathBuf::from(format!("{ROOT}/target/package/yi-host-9.9.8-{}", triple()?));
+    let [file, digest, sig] = ["", ".sha256", ".sig"].map(|suffix| {
+        let taken = std::fs::read(beside(&host, suffix)).ok();
+        let _ = std::fs::remove_file(beside(&host, suffix));
+        taken
+    });
+    let [archive, ..] = unpackage("9.9.8")?;
+    assert!(packed.status.success(), "{}", text(&packed));
+    assert!(archive.is_some(), "package.sh wrote no archive");
+    let built = std::fs::read(scratch.join("yi"))?;
+    assert_eq!(
+        file.as_deref(),
+        Some(built.as_slice()),
+        "yi-host is not the built executable"
+    );
+    let digest = String::from_utf8(digest.ok_or("no yi-host .sha256")?)?;
+    let name = format!("  yi-host-9.9.8-{}\n", triple()?);
+    assert!(digest.ends_with(&name), "{digest}");
+    assert!(sig.is_some(), "yi-host carries no release-key signature");
+    Ok(())
+}
+
+/// Dies when a target whose archive was dropped keeps the yi-host package.sh had sealed before
+/// the check that failed it, which `just publish` would then upload.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the contract is release_build.sh as bash runs it, over stand-ins for each build"
+)]
+fn a_target_that_fails_its_check_leaves_no_host_file_to_publish() -> TestResult {
+    let scratch = Scratch::new("yi-release-drop")?;
+    let (scripts, bin) = (scratch.join("scripts"), scratch.join("bin"));
+    std::fs::create_dir_all(&scripts)?;
+    std::fs::create_dir_all(&bin)?;
+    std::fs::copy(
+        format!("{ROOT}/scripts/release_build.sh"),
+        scripts.join("release_build.sh"),
+    )?;
+    let packs = "mkdir -p target/package\nfor end in .tar.gz .tar.gz.sha256 .tar.gz.sig; do : > \"target/package/yi-$1-$2$end\"; done\nfor end in '' .sha256 .sig; do : > \"target/package/yi-host-$1-$2$end\"; done";
+    let stand_ins = [
+        (bin.join("uname"), "echo Linux".to_owned()),
+        (bin.join("just"), format!("shift\n{packs}")),
+        (scripts.join("package.sh"), packs.to_owned()),
+        (scripts.join("build_dist.sh"), String::new()),
+        (scripts.join("package_desktop.sh"), String::new()),
+    ];
+    for (path, body) in stand_ins {
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::write(scripts.join("check_elf.py"), "raise SystemExit(1)\n")?;
+    let path = std::env::var("PATH").unwrap_or_default();
+    let built = Command::new("bash")
+        .arg(scripts.join("release_build.sh"))
+        .arg("9.9.7")
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .env("SDKROOT", "/nonexistent")
+        .env("RELEASE_MISSING", scratch.join("missing"))
+        .output()?;
+    assert!(built.status.success(), "{}", text(&built));
+    let missing = std::fs::read_to_string(scratch.join("missing"))?;
+    assert_eq!(missing, "yi-9.9.7-x86_64-unknown-linux-musl\n");
+    let mut hosts = Vec::new();
+    for entry in std::fs::read_dir(scratch.join("target/package"))? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        hosts.extend((name.starts_with("yi-host-") && name.ends_with(".sig")).then_some(name));
+    }
+    hosts.sort();
+    let kept = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl"];
+    assert_eq!(
+        hosts,
+        kept.map(|target| format!("yi-host-9.9.7-{target}.sig"))
     );
     Ok(())
 }

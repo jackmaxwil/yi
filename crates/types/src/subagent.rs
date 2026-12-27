@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChildId(pub String);
@@ -42,6 +43,10 @@ pub enum FailClass {
     Deadline,
     /// The run stopped because it spent the token lease its parent drew for it.
     LeaseSpent,
+    /// The loop gave the run up after its replies kept being cut at the output limit.
+    OutputLimit,
+    /// The child's transcript stopped taking entries, which stops the run and every later one.
+    Unsaved,
     /// A class a newer host named; the ending it rides on still reads as a failure.
     #[serde(other)]
     Other,
@@ -193,6 +198,20 @@ pub struct ChildSpawned {
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Absent from a host older than the field; such a child cannot be built again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<ChildContract>,
+}
+
+/// What a child was admitted with. `kwargs` are `rlm.run`'s, less the context values its first
+/// message carries; `model` and `thinking` are what they resolved to, `cwd` the parent's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildContract {
+    pub kwargs: Map<String, Value>,
+    pub model: String,
+    pub thinking: String,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

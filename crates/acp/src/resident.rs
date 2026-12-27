@@ -75,6 +75,7 @@ pub(crate) fn pinned(handle: &SessionHandle) -> bool {
             .any(|child| child.update.status == ChildStatus::Running)
         || kernel_pins(session.kernel_service().as_deref())
         || handle.host.family_awake()
+        || yi_runtime::debug::live(session.job_owner())
 }
 
 /// Invariant: an awake kernel keeps its session; the kernel lifecycle saves it before it sleeps.
@@ -367,7 +368,10 @@ mod tests {
             initialized: true,
             cwd: root.clone(),
             home: root.join("home"),
+            sessions_dir: root.join("sessions"),
             prompt_serial: 0,
+            merging: Arc::default(),
+            changing: Arc::default(),
         };
         away().insert("wake-reload".to_owned(), Away::Evicted);
 

@@ -9,6 +9,11 @@ pub mod avatar;
 pub mod browser;
 mod chrome;
 pub mod client;
+pub mod debugger;
+#[cfg(test)]
+#[path = "../../types/tests/support/dice.rs"]
+mod dice;
+mod draft;
 mod editor_model;
 mod editor_view;
 pub mod files;
@@ -23,15 +28,20 @@ mod names;
 pub mod notify;
 pub mod palette;
 pub mod panes;
+mod past_view;
 pub mod placed;
 mod primes;
 pub mod pty;
+pub mod records;
 pub mod render;
+pub mod search_view;
 pub mod select;
 pub mod settings;
+mod settle;
 pub mod sidebar;
 pub mod sound;
 mod start;
+mod steps;
 mod title;
 
 use std::io::Stdout;
@@ -123,6 +133,24 @@ pub enum ConsoleStep {
     Mouse(MouseKind, u16, u16),
     Cmd(yi_tui::keymap::SingleKey),
     Paste(String),
+    /// The window going to the front or leaving it, as a terminal reports it.
+    Window(CtEvent),
+}
+
+/// What a terminal sends for `step`; `None` for one that types nothing or many keys.
+pub fn input_event(step: &ConsoleStep) -> Option<CtEvent> {
+    Some(match step {
+        ConsoleStep::Mouse(kind, x, y) => CtEvent::Mouse(mouse_event(*kind, *x, *y)),
+        ConsoleStep::Tui(Step::Key(key)) => CtEvent::Key(key_event(key)),
+        ConsoleStep::Cmd(key) => {
+            let mut event = key_event(key);
+            event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
+            CtEvent::Key(event)
+        }
+        ConsoleStep::Paste(text) => CtEvent::Paste(text.clone()),
+        ConsoleStep::Window(event) => event.clone(),
+        ConsoleStep::Tui(_) => return None,
+    })
 }
 
 /// The drive harness speaks crossterm, so a script runs the same button mapping a terminal does.
@@ -188,6 +216,14 @@ pub fn parse_script(source: &str) -> Result<Vec<ConsoleStep>, String> {
             steps.push(ConsoleStep::Paste(rest.to_owned()));
             continue;
         }
+        if let Some(rest) = line.strip_prefix("window ") {
+            steps.push(ConsoleStep::Window(match rest.trim() {
+                "front" => CtEvent::FocusGained,
+                "away" => CtEvent::FocusLost,
+                other => return Err(error(format!("window is front or away, got {other:?}"))),
+            }));
+            continue;
+        }
         let parsed = yi_tui::drive::parse_script(line).map_err(error)?;
         if parsed
             .iter()
@@ -202,7 +238,10 @@ pub fn parse_script(source: &str) -> Result<Vec<ConsoleStep>, String> {
     }
     yi_tui::drive::refuse_repeated_snaps(steps.iter().filter_map(|step| match step {
         ConsoleStep::Tui(step) => Some(step),
-        ConsoleStep::Mouse(..) | ConsoleStep::Cmd(_) | ConsoleStep::Paste(_) => None,
+        ConsoleStep::Mouse(..)
+        | ConsoleStep::Cmd(_)
+        | ConsoleStep::Paste(_)
+        | ConsoleStep::Window(_) => None,
     }))?;
     Ok(steps)
 }
@@ -351,7 +390,8 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
         stdout,
         EnterAlternateScreen,
         EnableBracketedPaste,
-        ratatui::crossterm::event::EnableMouseCapture
+        ratatui::crossterm::event::EnableMouseCapture,
+        ratatui::crossterm::event::EnableFocusChange
     );
     let _ = execute!(
         stdout,
@@ -385,7 +425,11 @@ pub fn run_console(options: &ConsoleOptions, control: Option<Control>) -> i32 {
     stop_input.store(true, std::sync::atomic::Ordering::SeqCst);
     restore_terminal();
     let _ = input.join();
+    let kept = app.kept_line();
     teardown(&mut app, &outbound, events, threads);
+    if let Some(kept) = kept {
+        println!("{kept}");
+    }
     code
 }
 
@@ -402,7 +446,9 @@ fn run_interactive(
     let mut connected = false;
     while !app.state.quit {
         connected |= drain(app, outbound, events);
-        if restart_due(app, std::mem::take(&mut connected), restart) {
+        // Invariant: a restart drops what is typed, so it waits for the host to keep it.
+        let safe = connected && !app.owes_drafts();
+        if safe && restart_due(app, std::mem::take(&mut connected), restart) {
             return 0;
         }
         if app.dirty {
@@ -660,6 +706,7 @@ fn place_notebook_image(app: &mut App, out: &mut impl std::io::Write) {
 fn restore_terminal() {
     let mut stdout = std::io::stdout();
     let _ = stdout.execute(ratatui::crossterm::event::PopKeyboardEnhancementFlags);
+    let _ = stdout.execute(ratatui::crossterm::event::DisableFocusChange);
     let _ = stdout.execute(ratatui::crossterm::event::DisableMouseCapture);
     let _ = stdout.execute(DisableBracketedPaste);
     let _ = stdout.execute(LeaveAlternateScreen);
@@ -673,6 +720,7 @@ fn teardown(
     threads: client::ClientThreads,
 ) {
     app.cancel_asks(outbound);
+    app.flush_drafts(outbound);
     outbound.shutdown();
     drop(events);
     join_with_deadline(threads);
@@ -733,6 +781,7 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
         client::spawn_restarting(options.link.clone(), event_tx.clone(), None);
     let mut app = App::new(options.root.clone(), theme);
     app.wake = Some(event_tx);
+    app.osc_flavor = notify::OscFlavor::Osc9;
     if drive
         .script
         .iter()
@@ -788,21 +837,19 @@ pub fn run_headless(options: &ConsoleOptions, drive: DriveOptions) -> i32 {
             },
         };
         match step {
-            (ConsoleStep::Mouse(kind, x, y), _) => {
-                app.handle_event(&outbound, CtEvent::Mouse(mouse_event(kind, x, y)));
-            }
-            (ConsoleStep::Tui(Step::Key(key)), _) => {
-                app.handle_event(&outbound, CtEvent::Key(key_event(&key)));
+            (
+                step @ (ConsoleStep::Mouse(..)
+                | ConsoleStep::Cmd(_)
+                | ConsoleStep::Paste(_)
+                | ConsoleStep::Window(_)
+                | ConsoleStep::Tui(Step::Key(_))),
+                _,
+            ) => {
+                if let Some(event) = input_event(&step) {
+                    app.handle_event(&outbound, event);
+                }
             }
             (ConsoleStep::Tui(Step::Click(..)), _) => {}
-            (ConsoleStep::Cmd(key), _) => {
-                let mut event = key_event(&key);
-                event.modifiers |= ratatui::crossterm::event::KeyModifiers::SUPER;
-                app.handle_event(&outbound, CtEvent::Key(event));
-            }
-            (ConsoleStep::Paste(text), _) => {
-                app.handle_event(&outbound, CtEvent::Paste(text.clone()));
-            }
             (ConsoleStep::Tui(Step::TypeMs(ms)), _) => type_ms = ms,
             (ConsoleStep::Tui(Step::Snap(name)), _) => pending_snap = Some(name),
             (ConsoleStep::Tui(Step::Tick(ms)), _) => tick(&mut app, &outbound, &events, ms),

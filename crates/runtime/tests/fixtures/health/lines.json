@@ -1,0 +1,311 @@
+{
+ "header": {
+  "kind": "header",
+  "version": 4,
+  "id": "01a2b023-fc31-7dff-95ef-1b12a40b33c9",
+  "createdAt": 0,
+  "cwd": "/proj"
+ },
+ "todo": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "custom",
+  "id": "01a2b024-0766-7cf5-82f1-ba84c7fcc331",
+  "customType": "todo",
+  "data": {
+   "op": "set",
+   "actor": "main",
+   "at": 0,
+   "touched": 1,
+   "list": {
+    "format": 2,
+    "phases": [
+     {
+      "name": "Tasks",
+      "items": [
+       {
+        "id": "t1",
+        "label": "one",
+        "state": "running",
+        "by": "main",
+        "attempt": 1,
+        "refusals": 0
+       },
+       {
+        "id": "t2",
+        "label": "two",
+        "state": "pending",
+        "attempt": 1,
+        "refusals": 0
+       }
+      ]
+     }
+    ],
+    "nextId": 4
+   }
+  },
+  "parentId": null,
+  "seq": 9,
+  "timestamp": 0
+ },
+ "stop": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2b024-51a8-765e-bab8-60203af727a1",
+  "message": {
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "Done with one."
+    }
+   ],
+   "api": "openai-completions",
+   "provider": "openrouter",
+   "model": "z-ai/glm-5.3-flash",
+   "usage": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 0,
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "total": 0
+    }
+   },
+   "stopReason": "stop",
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 51,
+  "timestamp": 0
+ },
+ "user": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2b01e-60a0-7e44-b271-32918286c49d",
+  "message": {
+   "role": "user",
+   "content": "keep going",
+   "timestamp": 0,
+   "attribution": "user"
+  },
+  "parentId": null,
+  "seq": 4,
+  "timestamp": 0
+ },
+ "held": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2b01e-ae08-74ae-b987-ed7e648b4919",
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "chatcmpl-tool-8482bb59c101fa7e",
+   "toolName": "answer",
+   "content": [
+    {
+     "type": "text",
+     "text": "These numbers appear in no tool result or user message: 1000, 900, 1800, 2700. If one is wrong or unmeasured, compute it in a tool and correct only that number in the draft.\nThe answer is held, not shown."
+    }
+   ],
+   "details": {
+    "outcome": "held",
+    "durationMs": 4,
+    "outBytes": 386
+   },
+   "isError": false,
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 31,
+  "timestamp": 0
+ },
+ "exit": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2b01d-f1fa-7352-b9bb-7e53d09c9a6b",
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "chatcmpl-tool-b6eb24dcf62322ed",
+   "toolName": "bash",
+   "content": [
+    {
+     "type": "text",
+     "text": "NameError: name 'total' is not defined\n\nexit code: 1"
+    }
+   ],
+   "details": {
+    "exitCode": 1,
+    "truncated": false,
+    "cancelled": false,
+    "timedOut": false,
+    "rawBytes": 334,
+    "outBytes": 334,
+    "category": "mixed",
+    "bridge": "not-a-view",
+    "sandboxRefusal": null,
+    "durationMs": 268
+   },
+   "isError": false,
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 21,
+  "timestamp": 0
+ },
+ "provider": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2b01b-c660-7806-bf93-ca6e5f8ac591",
+  "message": {
+   "role": "assistant",
+   "content": [],
+   "api": "openai-completions",
+   "provider": "kimi",
+   "model": "k3.1-pro",
+   "usage": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 0,
+    "cost": {
+     "input": 0,
+     "output": 0,
+     "cacheRead": 0,
+     "cacheWrite": 0,
+     "total": 0
+    }
+   },
+   "stopReason": "error",
+   "errorMessage": "HTTP 403: {\"error\":{\"message\":\"Your current subscription does not have access\",\"type\":\"permission_denied_error\"}}",
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 8,
+  "timestamp": 0
+ },
+ "not_run": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a27b54-1396-7f1c-8703-66bc9d8cad81",
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "call-79ba5626-f4eb-4866-b009-76e7f31b67c8",
+   "toolName": "ipython",
+   "content": [
+    {
+     "type": "text",
+     "text": "Tool call \"ipython\" was not executed: bash (call-7374e0dd-ac3c-4054-8464-3596b353f84f) failed earlier in this message, and a message stops at its first failed write or command; send it again once bash succeeds"
+    }
+   ],
+   "details": {
+    "errorKind": "not_run"
+   },
+   "isError": true,
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 219,
+  "timestamp": 0
+ },
+ "spawn": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a2691c-e4d2-771f-94e4-9adfbc00f689",
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "call-56de307a-5326-4ce3-a926-21fec94ce199",
+   "toolName": "bash",
+   "content": [
+    {
+     "type": "text",
+     "text": "failed to spawn: Too many open files (os error 24)"
+    }
+   ],
+   "details": {
+    "durationMs": 22,
+    "outBytes": 50
+   },
+   "isError": true,
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 126,
+  "timestamp": 0
+ },
+ "aborted": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "message",
+  "id": "01a24a05-2c5a-7c39-bf46-ebd357bac204",
+  "message": {
+   "role": "toolResult",
+   "toolCallId": "chatcmpl-tool-94126caeef12533a",
+   "toolName": "read",
+   "content": [
+    {
+     "type": "text",
+     "text": "Operation aborted"
+    }
+   ],
+   "details": {
+    "errorKind": "aborted",
+    "durationMs": 0,
+    "outBytes": 17
+   },
+   "isError": true,
+   "timestamp": 0
+  },
+  "parentId": null,
+  "seq": 630,
+  "timestamp": 0
+ },
+ "unattended": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "custom",
+  "id": "01a2b01b-aaaa-7806-bf93-ca6e5f8ac591",
+  "customType": "ext_state2",
+  "data": {
+   "version": 2,
+   "slots": [
+    {
+     "rank": "mode",
+     "name": "unattended",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "bytes": 11,
+     "text": "No one here."
+    }
+   ],
+   "yard": []
+  },
+  "parentId": null,
+  "seq": 3,
+  "timestamp": 0
+ },
+ "build": {
+  "kind": "entry",
+  "lane": "main",
+  "type": "custom",
+  "id": "01a2b01b-bbbb-7806-bf93-ca6e5f8ac591",
+  "customType": "yi_build",
+  "data": {
+   "version": "0.1613.0"
+  },
+  "parentId": null,
+  "seq": 2,
+  "timestamp": 0
+ }
+}

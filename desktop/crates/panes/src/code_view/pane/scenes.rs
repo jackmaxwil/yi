@@ -16,7 +16,6 @@ use yd_core::row::{Row, Rows, Tone, rows_from_json};
 use yd_ui::code::doc::{Cols, LineNo};
 use yd_ui::code::marks::{Glyph, GutterMark, Marks, Tint};
 use yd_ui::code::rows::line_of;
-use yd_ui::code::view::Gutter;
 use yd_ui::kit::chip::{Chip, chip};
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
 use yd_ui::theme::look::{CODE_LINE, LABEL, colour};
@@ -30,7 +29,7 @@ const REFERENCES: FeedId = OPEN_FILES.instance(1);
 /// Values a paused debugger shows after a line's end, by line.
 const VALUES: FeedId = OPEN_FILES.instance(2);
 /// The mockup's file, as its tab names it.
-const FILE: &str = "src/middleware/rate_limit.rs";
+pub(in crate::code_view) const FILE: &str = "src/middleware/rate_limit.rs";
 
 const BOLD: TextStyle = TextStyle {
     weight: SEMIBOLD,
@@ -66,6 +65,24 @@ pub(super) const SCENES: &[Scene] = &[
         setup: slot_open,
     },
     super::super::refs::SCENES[0],
+    super::super::edit::scenes::SCENES[0],
+    super::super::edit::scenes::SCENES[1],
+    super::super::edit::scenes::SCENES[2],
+    super::super::edit::scenes::SCENES[3],
+    super::super::edit::scenes::SCENES[4],
+    super::super::edit::scenes::SCENES[5],
+    super::super::edit::scenes::SCENES[6],
+    super::super::edit::scenes::SCENES[7],
+    super::super::edit::scenes::SCENES[8],
+    super::super::edit::scenes::SCENES[9],
+    super::super::edit::scenes::SCENES[10],
+    super::super::edit::scenes::SCENES[11],
+    super::super::past::scenes::SCENES[0],
+    super::super::past::scenes::SCENES[1],
+    super::super::past::scenes::SCENES[2],
+    super::super::past::scenes::SCENES[3],
+    super::super::past::scenes::SCENES[4],
+    super::super::past::scenes::SCENES[5],
 ];
 
 /// Folds a sample's rows into `feed` as its source would.
@@ -76,7 +93,7 @@ fn feed(hub: &mut Hub, feed: FeedId, rows: &str) {
 
 /// Two files open, the first read by the files source and new in this thread (record 4.3).
 /// Each of the sample's tabs is opened with `code.open`, the one it shows last.
-fn file(hub: &mut Hub) {
+pub(in crate::code_view) fn file(hub: &mut Hub) {
     // The files source puts a read file's row beside the tree's rows: so does the sample.
     for read in rows_from_json(include_str!("../sample/fs.rows.json")).unwrap_or_default() {
         step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(read)));
@@ -141,10 +158,6 @@ fn marks(hub: &mut Hub) {
         .glyph(line(20), Glyph::Fix);
     if let Some(viewer) = hub.panes.get_mut::<Viewer>(Some(SCENE_PANE)) {
         viewer.marks = Some((FILE.to_owned(), Rc::new(names(marked, false))));
-        viewer.gutter = Gutter {
-            marks: true,
-            signs: true,
-        };
     }
 }
 

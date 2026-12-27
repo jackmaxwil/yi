@@ -6,13 +6,16 @@ a journey is its `seed`, `worker`, `empty`, `serve` and `runs`, and a run adds `
 window, "WxH"), `shims` (programs written into a folder put first on the app's PATH, each a
 shell body), `toolchain` (true: the real Rust toolchain is read, `RUSTUP_HOME` passed through), `nudge` (where
 the pointer goes just before the end, [5, 745] unless set: a
-rest it must not end, such as a hover card's) and `server` (what the runner does to the server while the app runs: a list of
-{"after": <state>, "do": "stop" | "start"}, the state one of "connected" or "stopped" or
-"started"). `{PROJECT}` in a step's text is the project folder, and `expect.project_threads`
-is how many threads the server lists in that folder once the run ends. Every wait here is on a state the runner can see, the server's own clients or its
-socket; only the app's script is timed, as Rune's scripts are. The runner starts each process
-as the leader of its own group and fails a journey if any pid it started, or anything in that
-group, is still alive. It never touches ~/.yi: HOME is the journey's own folder.
+rest it must not end, such as a hover card's), `killed` (true: the app is killed once its tree at the
+"end" mark is written, as a crash ends it; every other run ends in a real quit, which answers
+its approvals) and `server` (what the runner does to the server while the app runs: a list of
+{"after": "mark:NAME", "do": "stop" | "start"}, each done once the app's script has come to
+that mark). `{PROJECT}` in a step's text is the project folder, and `expect.project_threads`
+is how many threads the server lists in that folder once the run ends. Every wait here is on
+a state the runner can see, a tree the app wrote or the server's socket; only the app's script
+is timed, as Rune's scripts are. The runner starts each process as the leader of its own group
+and fails a journey if any pid it started, or anything in that group, is still alive. It never
+touches ~/.yi: HOME is the journey's own folder.
 """
 
 import importlib.util
@@ -68,18 +71,6 @@ class Started:
         return left
 
 
-def clients(server_pid, sock):
-    """How many connections the server holds on its socket (its own listener excluded).
-
-    A connection it accepted is listed under the socket's path, as the listener is. The `->`
-    lines are pairs of its own, four with nobody connected: counting those stopped the server
-    before a slow app had connected, and the app then never drew Reconnect.
-    """
-    out = subprocess.run(["lsof", "-a", "-U", "-p", str(server_pid), "-F", "n"],
-                         capture_output=True, text=True).stdout
-    return sum(1 for line in out.splitlines() if line == f"n{sock}") - 1
-
-
 def until(what, test, timeout=STATE_WAIT):
     deadline = time.monotonic() + timeout
     while not test():
@@ -98,7 +89,6 @@ class Rig:
     def start(self):
         if self.sock.exists():
             self.sock.unlink()
-        self.sock.with_suffix(".stopped").unlink(missing_ok=True)
         log = open(self.work / "serve.log", "a")
         yi = shutil.which("yi")
         self.server = self.started.popen(
@@ -107,15 +97,14 @@ class Rig:
         until("the socket", lambda: self.sock.exists() or self.server.poll() is not None)
         if self.server.poll() is not None:
             raise RuntimeError(f"yi serve gave no socket; see {self.work / 'serve.log'}")
+        # Last: the marker gone and no socket yet, a waiting app starts a server of its own.
+        self.sock.with_suffix(".stopped").unlink(missing_ok=True)
 
     def stop(self):
         """Stops it on purpose: the marker the app's client reads, so it does not start another."""
         self.sock.with_suffix(".stopped").write_text("stopped by the journey\n")
         harness.stop_server(self.server)
         until("the server to end", lambda: self.server.poll() is not None)
-
-    def connected(self):
-        return clients(self.server.pid, self.sock) > 0
 
 
 def shim_env(work, home, shims, toolchain=False):
@@ -135,15 +124,12 @@ def shim_env(work, home, shims, toolchain=False):
     return env
 
 
-def act(rig, actions):
-    """Does what the journey asks of the server, each once its state is seen."""
+def act(rig, actions, app, trees):
+    """Does what the journey asks of the server and the app, each once its state is seen."""
     for step in actions:
-        if step["after"] == "connected":
-            until("the app to connect", rig.connected)
-        elif step["after"] == "stopped":
-            until("the server to be gone", lambda: rig.server.poll() is not None)
-        time.sleep(step.get("settle", 0))
-        {"stop": rig.stop, "start": rig.start}[step["do"]]()
+        drawn = trees[step["after"]]
+        until(step["after"], lambda: whole(drawn) or app.poll() is not None, harness.APP_TIMEOUT)
+        {"stop": rig.stop, "start": rig.start, "kill": app.kill}[step["do"]]()
 
 
 def bodies(expect, tree):
@@ -182,17 +168,35 @@ def project_threads(expect, rig, folder):
     return [] if len(here) == want else [f"the server lists {len(here)} threads in the project, not {want}"]
 
 
-def launch(work, home, rig, run, n, started, folder):
+def whole(path):
+    """Whether the app has finished writing the JSON at `path`."""
+    try:
+        return bool(json.loads(path.read_text()))
+    except (OSError, ValueError):
+        return False
+
+
+def launch(work, home, rig, run, n, started, folder, chat):
     out = work / f"out/run{n}"
     out.mkdir(parents=True)
     end = max(step["t"] for step in run["steps"])
     x, y = run.get("nudge", [5, 745])
     nudge = {"t": max(end - 0.3, 0.0), "type": "move", "x": x, "y": y}
     steps = work / f"steps{n}.json"
-    script = json.dumps(sorted(run["steps"] + [nudge], key=lambda step: step["t"]))
+    # A run to be killed has a mark it never reaches, so its script does not end first.
+    held = [{"t": end + harness.APP_TIMEOUT, "type": "mark", "name": "held"}] if run.get("killed") else []
+    script = json.dumps(sorted(daily.waited(run["steps"], chat) + [nudge] + held, key=lambda step: step["t"]))
     steps.write_text(script.replace("{PROJECT}", str(folder)))
+    drawn = out / "end.tree.json"
     argv = [str(harness.BIN), "--realtime", "--script", str(steps), "--snap", str(out / "end.png"),
-            "--tree", str(out / "end.tree.json"), "--socket", str(rig.sock)]
+            "--tree", str(drawn), "--socket", str(rig.sock)]
+    # The app writes its tree as its script comes to a mark: how the runner knows it did.
+    actions = run.get("server", []) + ([{"after": "mark:end", "do": "kill"}] if run.get("killed") else [])
+    trees = {step["after"]: out / f"end.tree.{at}.json" for at, step in enumerate(actions)}
+    if trees:
+        argv += ["--tree-at", ",".join(trees)]
+    if run.get("killed"):
+        drawn = trees["mark:end"]
     if run.get("size"):
         argv += ["--size", run["size"]]
     log = open(work / f"app{n}.log", "w")
@@ -200,8 +204,10 @@ def launch(work, home, rig, run, n, started, folder):
                         stdout=log, stderr=subprocess.STDOUT)
     problems = []
     try:
-        act(rig, run.get("server", []))
+        act(rig, actions, app, trees)
         code = app.wait(timeout=harness.APP_TIMEOUT)
+        if run.get("killed") and code == -signal.SIGKILL:
+            code = 0
     except subprocess.TimeoutExpired:
         code = "timeout"
     except RuntimeError as error:
@@ -213,7 +219,7 @@ def launch(work, home, rig, run, n, started, folder):
         log.close()
     if code != 0:
         return None, problems + [f"run {n}: app exit {code}; see {work / f'app{n}.log'}"]
-    return json.loads((out / "end.tree.json").read_text()), problems
+    return json.loads(drawn.read_text()), problems
 
 
 def run(name):
@@ -248,7 +254,8 @@ def run(name):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("\n".join(json.dumps(l) if isinstance(l, dict) else l for l in lines) + "\n")
         for n, step in enumerate(journey["runs"]):
-            tree, failed = launch(work, home, rig, step, n, started, folder)
+            chat = bool(journey.get("seed") or journey.get("empty"))
+            tree, failed = launch(work, home, rig, step, n, started, folder, chat)
             problems += failed
             if tree is not None:
                 found = daily.check(step["expect"], tree, folder) + bodies(step["expect"], tree)
@@ -258,12 +265,15 @@ def run(name):
         if rig.server and rig.server.poll() is None:
             harness.stop_server(rig.server)
         left = started.reap()
-    return problems + ([f"left running, killed by pid: {left}"] if left else [])
+    # A server the app started leads a group of its own, so only its path names it.
+    stray = harness.left_running(work)
+    return (problems + ([f"left running, killed by pid: {left}"] if left else [])
+            + ([f"left running: {stray}"] if stray else []))
 
 
 def main():
     names = sys.argv[1:] or sorted(p.stem for p in (HERE / "fixtures").glob("*.json"))
-    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop"], cwd=ROOT,
+    built = subprocess.run(["cargo", "build", "-q", "-p", "yi-desktop", "--features", "tooling"], cwd=ROOT,
                            capture_output=True, text=True)
     if built.returncode != 0:
         print(f"all: build failed: {built.stderr.strip().splitlines()[-5:]}")

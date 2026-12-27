@@ -1,6 +1,17 @@
 ---
 name: yi-sdk
 description: Write a Python program that drives Yi with yi-sdk — ask, run, session, typed answers, approvals, children, lent tools, events, the aio twin, faux-model tests, the daemon, and what raises NotYet
+match_phrases: |
+  ask: yi sdk | yi python sdk | python sdk | use yi sdk
+  ask: script that drives yi | python program drives yi | drive yi from python
+  ask: call yi from python | embed yi | automate yi | build bot with yi
+  ask: write a bot | yi api from script | run yi from script | notyet error
+  ask: sdk session | sdk example
+near_miss: |
+  Use the AWS SDK to upload a file.
+  Write a Python script that renames files.
+  Install the Android SDK.
+  Is Yi written in Python?
 ---
 
 # Writing a program with yi-sdk
