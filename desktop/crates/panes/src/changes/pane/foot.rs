@@ -336,14 +336,16 @@ impl Foot<'_> {
         Some(words.key(format!("{}.goes", self.key)))
     }
 
-    /// Asks for a message, or stops the one on its way.
-    fn draft(&self) -> El {
+    /// Asks for a message, or stops the one on its way. Words the person wrote are not Yi's to
+    /// replace, so over them there is no such button.
+    fn draft(&self) -> Option<El> {
+        let free = self.commit.drafting() || self.commit.draftable();
         let (words, act) = match (self.commit.drafting(), self.commit.message.is_empty()) {
             (true, _) => ("Stop drafting", CommitAct::Stop),
             (_, true) => ("Draft message", CommitAct::Draft),
             _ => ("Draft again", CommitAct::Draft),
         };
-        self.press("draft", Button::Ghost, words, act)
+        free.then(|| self.press("draft", Button::Ghost, words, act))
     }
 
     /// The push alone, once all that is ticked is committed.
@@ -388,7 +390,7 @@ impl Foot<'_> {
                 .on_press(move |win: &mut Win, tx: &mut Tx| {
                     act(win, pane, CommitAct::Commit { push: false }, tx)
                 });
-            vec![Some(self.draft()), push, Some(commit)]
+            vec![self.draft(), push, Some(commit)]
         });
         let buttons = buttons.into_iter().flatten().flatten();
         let line = row()
@@ -453,13 +455,8 @@ impl Foot<'_> {
     /// The phone's sheet: the message, the files the commit takes, and the presses.
     fn sheet(&self, under: f32, room: f32) -> El {
         let (tokens, commit) = (self.tokens(), self.commit);
-        let picked = commit.tally().picked;
-        let noun = if picked == 1 { "piece" } else { "pieces" };
-        let head = row().w_full().gap(8.0).center_y().child(
-            text(format!("Commit {picked} {noun}"))
-                .font(TITLE)
-                .color(colour(tokens.fg)),
-        );
+        let head = text("Commit").font(TITLE).color(colour(tokens.fg));
+        let head = head.key(format!("{}.title", self.key));
         let files = commit.files().iter().filter_map(|file| {
             let tick = commit.picks.file(file);
             let on = file.hunks.iter().filter(|id| commit.picks.has(file, id));
@@ -490,7 +487,7 @@ impl Foot<'_> {
             let presses = [
                 Some(self.press("commit", Button::Primary, "Commit", commits)),
                 (commit.to().is_some() && !self.none()).then(push),
-                Some(self.draft()),
+                self.draft(),
             ];
             col()
                 .w_full()

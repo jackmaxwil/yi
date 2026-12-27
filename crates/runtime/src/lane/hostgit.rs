@@ -92,10 +92,11 @@ pub(super) fn run(
     // Incident: `cargo` resolved to the `rustup` file it links to and ran as `rustup build`.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, program);
-    command
-        .current_dir(cwd)
-        .args(args)
-        .envs(envs.iter().copied());
+    match program {
+        "git" => settings::give(&mut command, args),
+        _ => drop(command.args(args)),
+    }
+    command.current_dir(cwd).envs(envs.iter().copied());
     let deadline = std::time::Instant::now()
         .checked_add(deadline)
         .unwrap_or_else(std::time::Instant::now);
@@ -139,7 +140,7 @@ pub(crate) fn git_fed(
     };
     let command = settings::allowed(args).and_then(|()| host_git(cwd));
     let mut command = command.map_err(|output| failed(None, output))?;
-    command.args(args);
+    settings::give(&mut command, args);
     let until = Instant::now().checked_add(Duration::from_millis(GIT_TIMEOUT_MS));
     let until = until.unwrap_or_else(Instant::now);
     let until = deadline.map_or(until, |at| until.min(at));

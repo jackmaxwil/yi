@@ -5,6 +5,17 @@ description: >
   the task is a binary, a DLL or a .so, a crash address, or what a vendor library does.
 covers: plugin:fast-decomp
 requires: fast-decomp
+match_phrases: |
+  ask: decompile | decompile binary | decompile the dll | reverse engineer
+  ask: reverse engineer binary | disassemble | disassemble the binary
+  ask: no source code binary | analyze the exe | analyze elf | analyze dll
+  ask: crash address | figure out what binary does | what does dll export
+  ask: stripped binary | vendor library internals | crackme | so file symbols
+near_miss: |
+  Ship the binary to the server.
+  What code does the parser return?
+  How large is the yi binary?
+  Reverse the order of the list.
 ---
 
 # Reading a binary with fast-decomp

@@ -1,6 +1,17 @@
 ---
 name: yi-tui-verify
 description: Verify a Yi TUI change against the rendered UI — headless drive mode, frame assertions, and the PTY harness for the true-terminal path
+match_phrases: |
+  ask: test the tui | verify tui | verify tui change | headless drive
+  ask: drive script | frame dump | frame assertion | pty harness | wait frame
+  ask: prove tui works | drive the tui | drive and prove it | tui test
+  ask: check tui renders | open ghostty window | test live in ghostty
+  ask: true terminal path | dogfood tui
+near_miss: |
+  Which colours does the TUI use?
+  Drive me to the station.
+  Write a plan for the TUI redesign.
+  What does TUI stand for?
 ---
 
 # Verifying TUI changes

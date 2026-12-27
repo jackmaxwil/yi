@@ -37,7 +37,7 @@ where
     let latest: serde_json::Value =
         serde_json::from_slice(&body).map_err(|error| error.to_string())?;
     // Invariant: a night whose desktop build failed publishes without it, and yi still updates.
-    let release = match super::release_asset(&latest, "yi-desktop", job.target) {
+    let release = match super::release_asset(&latest, "yi-desktop", job.target, ".tar.gz") {
         Ok(release) => release,
         Err(why) => return Ok(Some(format!("Yi Desktop {current} left as it is: {why}"))),
     };

@@ -1,6 +1,18 @@
 ---
 name: subagents
 description: Brief, wait for, continue and combine child agents. Use before the first `rlm.run` of a task, when a child failed, stopped or was interrupted and its work should carry on, when a brief came back thin, or when a child needs a limit or another machine.
+match_phrases: |
+  ask: brief a subagent | write the child's brief | the brief came back thin
+  ask: the subagent failed | my subagent stopped | the subagent got interrupted
+  ask: resume the subagent | follow up with the subagent | send the child a follow-up
+  ask: wait for the subagents | combine the subagent results | which role should the child have
+  ask: give the child more time | extend the child's deadline | run a child on another machine
+near_miss: |
+  Why do subagents show the same name?
+  My child starts school on Monday.
+  Write a design brief for the new logo.
+  Kill the child process when the server shuts down.
+  The role column is missing from the table.
 ---
 
 # Subagents
@@ -25,7 +37,9 @@ A child sees its brief and nothing else of this conversation. Four lines make a 
 1. The outcome, as something you could check.
 2. What it may touch, and what it must leave alone.
 3. What you already know: the addresses you read as `partition`, the values you computed as `context_keys`.
-4. The shape of the answer you will use.
+4. The shape of the answer you will use: `schema={…}`, for any child but one on another machine or one with a `check`. Its last reply is checked against it, and one that misses gets a repair turn before you are told it ended.
+
+`description="Port the panes"` is the child in three to six words. It is the row you and the person read while it runs, and its name when you give no `name`. The description, the role, the brief and the schema are the whole request: write all four for any child you may want to continue.
 
 ## When a child ends badly
 
@@ -33,13 +47,17 @@ The notice, `result()` and `status()` all end in the same `next:` line. Make tha
 
 | How it ended | What carries on |
 |---|---|
-| the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read |
+| the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read. Yi has already tried this once by itself after a dropped connection |
 | you interrupted or cancelled it, or it sent you a `failure` | a follow-up holding your correction |
 | its replies kept reaching the output limit | a follow-up asking for the first part only |
 | no credential, or a quota spent | the same follow-up once that route answers, or a new child on another model |
 | the provider refused the request itself | a new child: the same request is refused again |
-| its transcript could not be saved, or it ran on another machine | a new child: this one takes no follow-up |
-| its deadline or tokens ran out | a new child with more, given what this one found |
+| its transcript could not be saved | a follow-up: it reads on from what was saved |
+| its deadline or tokens ran out | a follow-up with `deadline_s=` or `tokens=`, drawn from your own |
+| you deleted it, or Yi was restarted under it | the same follow-up: it is built again from its transcript |
+| it ran on another machine | a new child: this one takes no follow-up |
+
+A child that is built again keeps its role, tools, walls and model, and its checkout: work it had committed or left there is in it. After you merged that work, or discarded it, the checkout is cut from your own `HEAD`. Its kernel variables may be gone.
 
 Start a new child instead of a follow-up when the brief itself was wrong, when what the child has read is now misleading, or when the work needs another role or model. Give it the old one's findings: `partition=["history://porter/tail/20"]`.
 

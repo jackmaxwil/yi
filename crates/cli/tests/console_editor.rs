@@ -904,6 +904,31 @@ fn a_refused_file_is_asked_of_the_next_session_in_its_folder() -> TestResult {
     Ok(())
 }
 
+/// Dies with a save dropped, or told as refused, because its project restarted before the answer.
+#[test]
+fn a_save_its_worker_did_not_answer_is_made_again() -> TestResult {
+    let mut desk = Desk::open(TEXT)?;
+    desk.play("type é")?;
+    desk.rest()?;
+    desk.held = true;
+    desk.play("cmd-s")?;
+    desk.pump()?;
+    let save = desk.asks.pop_front().ok_or("no save")?;
+    assert_eq!(save["params"]["do"], "save");
+    let ended = json!({"code": -32603, "message": yi_types::acp_update::LEFT_OPEN});
+    desk.reply(&save, json!({ "error": ended }));
+    assert!(
+        !desk.says().contains(yi_types::acp_update::LEFT_OPEN),
+        "{}",
+        desk.says()
+    );
+    desk.held = false;
+    std::thread::sleep(Duration::from_millis(2_100));
+    desk.rest()?;
+    assert_eq!(desk.file()?, format!("é{TEXT}"));
+    Ok(())
+}
+
 /// Dies with typed text lost to the lists, the folder list or the chat list opened over a file, or
 /// to the chat started in the file's place.
 #[test]

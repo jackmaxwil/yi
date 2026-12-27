@@ -1,6 +1,16 @@
 ---
 name: yi-orb-choreography
 description: How to design, build and verify a new orb state loop or transition in yi-orb — the pose/loop/exit model, the loop-closure and geometry toolkit (Fibonacci lattices, bands, loxodromes, torus knots, harmonics, symmetry turns), the depth cue, the least-travel morph, the seam test, and the gallery workflow for a taste round. Load before touching crates/orb/src/states.rs or stage.rs, or when adding an agent state to the orb.
+match_phrases: |
+  ask: orb | orb avatar | orb animation | orb motion | orb state
+  ask: new orb state | add orb state | orb loop | orb transition | orb pose
+  ask: animate the orb | orb looks wrong | orb jumps | orb seam | orb gallery
+  ask: orb morph | change orb movement
+near_miss: |
+  What is the state of the build?
+  Animate the button on the web page.
+  The state of the project is good.
+  Loop over the rows and sum them.
 ---
 
 # Orb choreography

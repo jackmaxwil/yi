@@ -27,7 +27,9 @@ pub(super) fn hidden(text: &str, address: &str) -> String {
 }
 
 pub(super) fn branch(repo: &Repo) -> Option<String> {
-    asked(&repo.top, &["symbolic-ref", "-q", "--short", "HEAD"])
+    // Git's short form of a branch named like a tag is `heads/<name>`.
+    let on = asked(&repo.top, &["symbolic-ref", "-q", "HEAD"])?;
+    Some(on.strip_prefix("refs/heads/").unwrap_or(&on).to_owned())
 }
 
 /// Where a push of `branch` goes: the remote its config names, and only with none named `origin`

@@ -22,7 +22,8 @@ fi
 # and is named in $RELEASE_MISSING so the job can fail after the rest are published.
 dropped=0
 drop() {
-  rm -f "target/package/$1".tar.gz*
+  # package.sh seals the yi-host copy before the smoke test and the ELF check can fail the target.
+  rm -f "target/package/$1".tar.gz* "target/package/yi-host-${1#yi-}"*
   dropped=$((dropped + 1))
   echo "release_build: the $1 archive failed to build; publishing without it" >&2
   echo "$1" >> "${RELEASE_MISSING:-/dev/null}"

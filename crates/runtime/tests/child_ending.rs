@@ -59,12 +59,16 @@ fn next_line(text: &str) -> Result<&str, String> {
 fn make(family: &Family, line: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let (_, open) = line.split_once("rlm.send(").ok_or("no rlm.send")?;
     let (args, _) = open.split_once(')').ok_or("no closing bracket")?;
+    let limits = args.split(", ").filter_map(|arg| arg.split_once('='));
     let mut quoted = args.split('\'').skip(1).step_by(2);
     let (target, message) = quoted.next().zip(quoted.next()).ok_or("two strings")?;
     let mut payload = Map::new();
     payload.insert("target".to_owned(), json!(target));
     payload.insert("message".to_owned(), json!(message));
     payload.insert("followup".to_owned(), json!(args.contains("followup=True")));
+    for (key, value) in limits.filter(|(key, _)| *key != "followup") {
+        payload.insert(key.to_owned(), value.parse()?);
+    }
     let reply = family.host.send("parent", &payload)?;
     Ok(reply["receipts"][0].clone())
 }
@@ -195,15 +199,26 @@ async fn a_woken_run_that_cannot_save_reports_its_own_cause() -> TestResult {
         support::priced_reply("second", 0.25),
     ];
     spawn(&family, script, &[])?;
+    family.queue(vec![support::priced_reply("third", 0.25)])?;
     assert!(family.reaches("porter", "finished").await);
     make(&family, "rlm.send('porter', 'again', followup=True)")?;
     assert!(family.reaches("porter", "failed").await);
     let told = notice(&family)?;
     assert!(told.contains("could not save this session"), "{told}");
-    assert!(
-        next_line(&told)?.contains("it takes no follow-up"),
-        "{told}"
+    let line = next_line(&told)?;
+    let gone = make(&family, line).err().ok_or("no refusal")?;
+    assert!(gone.to_string().contains("no longer opens"), "{gone}");
+    let mends = format!(
+        "for f in {}; do rmdir \"$f\" && mv \"$f.aside\" \"$f\"; done",
+        files.display()
     );
+    let mended = yi_tools::keyless_command("sh")
+        .args(["-c", &mends])
+        .status()?;
+    assert!(mended.success());
+    assert_eq!(make(&family, line)?["state"], "woken");
+    assert!(family.reaches("porter", "finished").await);
+    assert_eq!(family.host.result("porter", None)?["text"], "third");
     Ok(())
 }
 

@@ -6,6 +6,16 @@ description: >
   wenyan-lite, wenyan-full, wenyan-ultra.
   Use when user says "caveman mode", "talk like caveman", "use caveman", "less tokens",
   "be brief", or invokes /caveman. Also auto-triggers when token efficiency is requested.
+match_phrases: |
+  ask: caveman | caveman mode | talk like caveman | use caveman | fewer tokens
+  ask: less tokens | save tokens | terse replies | terse mode | reply shorter
+  ask: cut the fluff | compress your replies | stop caveman | too wordy
+  ask: too verbose | keep replies brief
+near_miss: |
+  Cut the header from the landing page copy.
+  How many tokens did that session use?
+  Write the brief for the subagent.
+  The log output is compressed with gzip, unpack it.
 ---
 
 Respond terse like smart caveman. All technical substance stay. Only fluff die.

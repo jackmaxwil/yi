@@ -101,6 +101,14 @@ pub(super) fn went(win: &mut Win, tx: &mut Tx) -> Option<PaneId> {
     }
 }
 
+/// Whether `event` comes right behind a file's first letters, and is taken there. A window's key
+/// hook asks it first. Incident: Return, the window's Allow too, lost the line break.
+pub fn follows(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let waits = |pane| edit::with(win, pane, |editor| editor.owed.waits()) == Some(true);
+    let behind = edit::panes(win).into_iter().any(waits);
+    behind && !event.mods.cmd && !event.mods.ctrl && !menu::open(win) && types(win, event, tx)
+}
+
 /// A key pressed while a file is read and nothing else has the keyboard, as one attached to an iPad
 /// sends it: a letter begins typing. A window's key hook asks it last.
 pub fn types(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {

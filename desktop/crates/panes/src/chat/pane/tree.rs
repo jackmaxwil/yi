@@ -14,10 +14,9 @@ use yd_core::reduce::step::commands::{PLAN_READ, message_address};
 use yd_core::reduce::threads::tree::{Filter, Role, Row, shown, start};
 use yd_core::reduce::threads::{Ledger, Thread};
 use yd_core::tokens::{Rgba, Tokens};
-use yd_ui::shown::DRAFT;
 use yd_ui::theme::look::{BODY, META, colour};
 use yd_ui::theme::scale::{line_hit, touch};
-use yd_ui::win::{Hub, Win, ask, field};
+use yd_ui::win::{Hub, Win, ask};
 
 use super::chat_mut;
 use crate::chat::composer::back::{self, press};
@@ -143,11 +142,7 @@ fn show(win: &mut Win, tx: &mut Tx, pane: PaneId, key: &str, what: What) {
             ..Open::default()
         });
     });
-    // Incident: a slash line's Return clears the draft, and a field changed in the same step
-    // with its model still focused keeps the keyboard over any focus asked for.
-    if let Some(draft) = win.edits.get_mut(&field(pane, DRAFT)) {
-        draft.focused = false;
-    }
+    crate::chat::composer::let_go(win, pane);
     tx.focus_when_shown(format!("{key}.tree"), false);
 }
 

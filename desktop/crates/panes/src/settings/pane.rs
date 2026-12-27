@@ -6,12 +6,14 @@ mod controls;
 pub mod fields;
 pub mod file;
 mod groups;
+mod list;
 mod manage;
 mod rows;
 mod scenes;
 pub mod state;
 #[cfg(test)]
 mod tests;
+mod update;
 
 use std::io::Write as _;
 
@@ -31,6 +33,7 @@ use yd_core::reduce::step::commands::{MANAGE_READ, SETTINGS_READ};
 use yd_core::settings::store;
 use yd_ui::chrome::tabs::{FILE, SLIDERS, Tab, Tabs};
 use yd_ui::grid_view::picker;
+use yd_ui::kit::icons::LOWER;
 use yd_ui::line_icon;
 use yd_ui::menu::command_box;
 use yd_ui::overlay::pick::Finder;
@@ -149,11 +152,12 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         // The cross on All and Changed goes back to the group's tab, which has none.
         fixed: matches!(
             which,
-            Which::Group | Which::Plugins | Which::Mcp | Which::Providers
+            Which::Group | Which::Plugins | Which::Mcp | Which::Providers | Which::Update
         ),
         preview: false,
         dot: false,
     };
+    let title = |which: Which| which.title().to_owned();
     let group = state
         .group_in(&rows)
         .unwrap_or_else(|| PaneKind::Settings.title().to_owned());
@@ -161,9 +165,10 @@ fn tabs(pane: &PaneCx<'_>) -> Tabs {
         tabs: vec![
             tab(Which::Group, &SLIDERS, group, None),
             tab(Which::All, &FILE, "All".to_owned(), count(rows.len())),
-            tab(Which::Plugins, &FILE, "Plugins".to_owned(), None),
-            tab(Which::Mcp, &FILE, "MCP".to_owned(), None),
-            tab(Which::Providers, &FILE, "Providers".to_owned(), None),
+            tab(Which::Plugins, &FILE, title(Which::Plugins), None),
+            tab(Which::Mcp, &FILE, title(Which::Mcp), None),
+            tab(Which::Providers, &FILE, title(Which::Providers), None),
+            tab(Which::Update, &LOWER, title(Which::Update), None),
             tab(
                 Which::Changed,
                 &CHECK,
@@ -229,13 +234,26 @@ fn read_local(model: &Model, key: &str) -> Option<El> {
         .then(|| el().key(key).on_layout_tx(read))
 }
 
-fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
+/// The least the rows keep beside the groups and the text; a narrower pane draws one column.
+const ROWS: f32 = 330.0;
+
+fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
     let key = pane.key(PaneKind::Settings);
+    let columns = groups::WIDTH + ROWS + text::WIDTH;
+    let slim = cx.window_layout_with(&key, move |at| at[2] < columns);
+    let phone = narrow(pane);
+    let slim = phone || slim == Some(true);
     let (tokens, model) = (pane.tokens(), pane.model());
     let rows = listed(model);
     let fresh = State::default();
     let state = pane.state::<State>().unwrap_or(&fresh);
     let shown: Vec<_> = state.shown(&rows).into_iter().cloned().collect();
+    let owes = act::owes(&model.wire, state).then(|| {
+        let id = pane.pane;
+        let give = move |win: &mut Win, _: [f32; 4], _: &mut Tx| act::give_back(win, id);
+        let key = format!("{key}.owes.{:?}", model.wire.ticket());
+        el().key(key).on_layout_tx(give)
+    });
     let search = fields::drawn(pane, Part::Search, &state.search);
     let words = text::shown(model, pane.state::<State>());
     let as_text = fields::drawn(pane, Part::Text, &words);
@@ -247,8 +265,11 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .clone()
         .or_else(|| refused.map(|why| format!("{why}; its default stays")))
         .or_else(|| keys.problems.first().map(ToString::to_string));
+    let problem = problem.or_else(|| model.wire.settings_refused.clone());
     let link = down(pane);
-    let on_manage = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
+    let on_update = state.tab == Which::Update;
+    let listed = matches!(state.tab, Which::Plugins | Which::Mcp | Which::Providers);
+    let on_manage = on_update || listed;
     let add = fields::drawn(pane, Part::Add, "");
     let confirm = state.confirm.as_deref();
     let body = manage::view(&manage::Drawn {
@@ -257,13 +278,18 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             key: &key,
             tokens,
             confirm,
+            phone: slim,
         },
         tab: state.tab,
         rows: &model.wire.manage,
         add: &add,
-        problem: state.problem.as_deref(),
+        problem: problem.as_deref(),
         loading: model.wire.manage.is_empty() && link.is_none(),
     });
+    let body = match on_update {
+        true => update::view(pane, &key, confirm),
+        false => body,
+    };
     let said = match problem {
         Some(why) => Some((why, true)),
         None if model.wire.settings.is_empty() && link.is_none() => {
@@ -285,7 +311,8 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         tokens: tokens.clone(),
         editing: state.editing.clone(),
         engines: model.wire.local.clone(),
-        phone: narrow(pane),
+        phone: slim,
+        sure: confirm == Some(act::RESET),
         models: models.clone(),
     };
     let tint = tokens.pane_tint.alpha(if pane.focused {
@@ -293,7 +320,6 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
     } else {
         tokens.glass_pane
     });
-    let phone = narrow(pane);
     let drawn = groups::Drawn {
         pane: pane.pane,
         key: &key,
@@ -304,10 +330,12 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         hint: command_box::keymap(pane.hub)
             .hint(picker::SHOW_SETTINGS)
             .unwrap_or_default(),
-        listing: phone,
+        listing: slim,
         models: &models,
     };
     let groups = groups::view(&drawn);
+    let pages = searching.filter(|_| slim);
+    let pages = pages.map_or_else(Vec::new, |words| groups::pages(&drawn, words));
     let shown = match (link, on_manage) {
         (Some(link), true) => col()
             .grow(1.0)
@@ -321,8 +349,8 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
             .min_w(0.0)
             .h_full()
             .child(bar(pane, &key, &link, &SERVER))
-            .child(rows::view(look, shown, searching, said)),
-        (None, false) => rows::view(look, shown, searching, said),
+            .child(rows::view(look, shown, pages, searching, said)),
+        (None, false) => rows::view(look, shown, pages, searching, said),
     };
     let frame = row()
         .key(key.clone())
@@ -330,31 +358,33 @@ fn view(pane: &PaneCx<'_>, _cx: &mut Cx<Win>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(colour(tint))
+        .children(owes)
         .children(read_yi(model, &key))
-        .children(read_manage(model, &key, on_manage))
+        .children(read_manage(model, &key, listed))
         .children(read_local(model, &key));
-    // A phone is narrower than the three columns: its groups are a list, each opening alone.
-    if phone {
+    // Narrower than the three columns, the groups are a list, each opening alone.
+    if slim {
         let listing = state.group.is_none() && state.tab == Which::Group;
         let alone = col().w_full().h_full();
         return frame.child(match (listing, searching) {
             (true, None) => groups.w_full(),
             (true, Some(_)) => alone.child(groups::search_box(&drawn)).child(shown),
-            // The top row's back closes the group: see [`close_group`].
+            // A phone's top row has the way back: see [`close_group`]. Any other pane draws its own.
             (false, _) => alone
+                .children((!phone).then(|| groups::back(&drawn)))
                 .children(
-                    state
-                        .group
-                        .as_deref()
-                        .filter(|_| searching.is_none())
-                        .map(|name| {
-                            rune::text(name.to_owned())
-                                .key(format!("{key}.title"))
-                                .font(yd_ui::theme::look::READ_TITLE)
-                                .color(colour(tokens.fg))
-                                .px(tokens.gutter)
-                                .pb(4.0)
-                        }),
+                    match on_manage {
+                        true => Some(state.tab.title()),
+                        false => state.group.as_deref().filter(|_| searching.is_none()),
+                    }
+                    .map(|name| {
+                        rune::text(name.to_owned())
+                            .key(format!("{key}.title"))
+                            .font(yd_ui::theme::look::READ_TITLE)
+                            .color(colour(tokens.fg))
+                            .px(tokens.gutter)
+                            .pb(4.0)
+                    }),
                 )
                 .child(shown),
         });
@@ -397,10 +427,6 @@ pub fn close_group(win: &mut Win) -> bool {
     let Some(pane) = pane else {
         return false;
     };
-    act::with_state(win, pane, |state| {
-        state.group = None;
-        state.tab = Which::Group;
-        state.search.clear();
-    });
+    act::groups(win, pane);
     true
 }

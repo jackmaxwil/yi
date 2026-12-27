@@ -10,9 +10,9 @@ use yi_types::draft::DraftAsk;
 use yi_types::edits::{Edit, EditsAsk, FileEdits};
 use yi_types::settle::{BringAsk, SettleAsk, Side};
 
-use crate::commit::seal;
+use crate::commit::{plant_nested, seal};
 use crate::git_lane::git;
-use crate::settle::{Repo, TestResult, brings, pick, type_into};
+use crate::settle::{FILE, Repo, TestResult, brings, pick, type_into};
 use crate::settle_edges::{TEN, five, put};
 use crate::settle_writes::{HANG, bringing, merge, until, writes};
 use crate::two_yis::commit_all;
@@ -60,6 +60,35 @@ fn nothing_is_committed_while_a_merge_writes_the_folder() -> TestResult {
         );
         Ok(())
     })
+}
+
+/// Dies with a git of bringing main in, or of merging back, that goes into a repository an agent
+/// made inside either folder, where a filter runs outside its sandbox.
+#[test]
+fn a_repository_inside_a_folder_runs_nothing_as_main_is_brought_in() -> TestResult {
+    for in_lane in [true, false] {
+        let repo = Repo::new()?;
+        if !brings(&repo)? {
+            return Ok(());
+        }
+        let planted = if in_lane { &repo.lane } else { &repo.project };
+        let ran = plant_nested(planted)?;
+        git(planted, &["commit", "-qm", "a repository inside"])?;
+        let quiet = |what: &str| assert!(!ran.exists(), "{what} ran it, in the lane: {in_lane}");
+        let offered = repo.bring(BringAsk::Look)?;
+        assert_eq!(offered.refused, None);
+        quiet("a look");
+        repo.bring(BringAsk::Start)?;
+        repo.all(FILE, &Side::Both)?;
+        let said = repo.bring(BringAsk::Finish)?.said.unwrap_or_default();
+        assert!(said.starts_with("main is in this chat now"), "{said}");
+        quiet("bringing main in");
+        let merged = merge(&repo, "merge");
+        let said = merged.said.unwrap_or_default();
+        assert!(said.starts_with("Merged yi/0f3e"), "{said}");
+        quiet("the merge");
+    }
+    Ok(())
 }
 
 /// Dies with a merge, a finish, an answer or a replace let into a folder a commit or a push runs

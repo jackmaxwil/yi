@@ -20,6 +20,7 @@ impl AgentSession {
         prompt: AgentMessage,
         requested: Option<u64>,
     ) -> Result<(), SessionError> {
+        crate::secret::heard(&prompt);
         let prompt = match prompt {
             AgentMessage::User {
                 content: UserContent::Text(text),

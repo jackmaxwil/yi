@@ -658,15 +658,17 @@ impl PermissionBroker {
             })
             .unwrap_or_default();
         // A cell is judged for this too: where no sandbox exists, the kernel has the user's whole reach.
-        let code = (args.get("code").and_then(Value::as_str))
-            .filter(|_| self.is_noclip() && tool_name == "ipython");
-        let hit = code.and_then(|code| {
+        let cell = (args.get("code").and_then(Value::as_str)).filter(|_| tool_name == "ipython");
+        let reads_kept =
+            !self.mode().runs_open() && cell.is_some_and(yi_permission::command_reads_kept);
+        let hit = cell.filter(|_| self.is_noclip()).and_then(|code| {
             let shell = yi_tools::shell_cell(code);
             (shell.and_then(|lines| yi_permission::command_destroys_home(&lines, context)))
                 .or_else(|| yi_permission::cell_destroys_home(code, context))
         });
         let (mode, rules) = (self.mode(), &self.config_rules);
         let decision = match hit {
+            _ if reads_kept => yi_permission::keychain_denial(),
             Some(hit) => yi_permission::home_denial(&hit),
             None => decide(&call, mode, rules, &session_rules, &active_holds, context),
         };

@@ -57,7 +57,7 @@ fn entries(hub: &Hub) -> Vec<Entry> {
 }
 
 /// A menu has no pointer to aim with: it can run what is aimed at the app, at the thread the
-/// window shows, at that thread's waiting ask, or at its folder.
+/// window shows, as an answer to that thread's ask is too, or at its folder.
 fn aimable(command: &Command) -> bool {
     let kinds = command.kinds;
     kinds.is_empty()
@@ -76,10 +76,13 @@ fn aim(hub: &Hub, window: WindowId, command: &Command) -> Option<Target> {
     match command.kinds.first()? {
         Kind::Thread => at(Kind::Thread, shown.id.as_str()),
         Kind::Place => at(Kind::Place, &shown.cwd),
+        // New chat shows no ask, and Return falls through to this menu's own Return there.
+        Kind::Approval if yd_ui::shown::fresh(hub, window) => None,
+        // At its thread, so the card's own ask is the one answered, once it was read.
         Kind::Approval => {
             let mut asks = hub.model.wire.waiting();
-            let ask = asks.find(|ask| ask.thread == shown.id)?;
-            at(Kind::Approval, ask.id.as_str())
+            asks.find(|ask| ask.thread == shown.id)?;
+            at(Kind::Thread, shown.id.as_str())
         }
         _ => None,
     }
@@ -692,12 +695,16 @@ pub(crate) mod tests {
         let want = Address::new(Kind::Thread, shown.id.as_str())?;
         assert_eq!(aimed, Some(Target::Thing(want)));
         let allow = find("approval.allow").ok_or("no Allow Once")?;
-        let ask = hub.model.wire.waiting().find(|ask| ask.thread == shown.id);
-        let ask = ask.ok_or("the shown thread has no ask")?;
-        let want = Address::new(Kind::Approval, ask.id.as_str())?;
+        let want = Address::new(Kind::Thread, shown.id.as_str())?;
         assert_eq!(aim(&hub, win.window, allow), Some(Target::Thing(want)));
         let flip = find("layout.flip-chat").ok_or("no flip")?;
         assert_eq!(aim(&hub, win.window, flip), Some(Target::App));
+        let allow = *allow;
+        drop(hub);
+        // New chat shows no ask, so the menu's Return answers none.
+        yd_ui::shown::start_in(&mut *win.hub.try_borrow_mut()?, win.window);
+        let hub = win.hub.try_borrow()?;
+        assert_eq!(aim(&hub, win.window, &allow), None);
         Ok(())
     }
 }

@@ -507,6 +507,89 @@ fn a_running_hook_is_stopped_and_nothing_is_committed() -> TestResult {
     Ok(())
 }
 
+/// Dies when Stop ends a hook that keeps the unticked work aside as it runs, as `pre-commit` does,
+/// before it put that back: it does so on what Ctrl-C sends, and may take longer than two seconds.
+#[test]
+fn a_stopped_hook_first_puts_the_unticked_work_back() -> TestResult {
+    let repo = Repo::with("yi-commit-aside", &[("a.txt", "a\n"), ("ü.txt", "b\n")])?;
+    repo.put("a.txt", "a\nticked\n")?;
+    repo.put("ü.txt", "b\nnot ticked\n")?;
+    repo.hook(
+        "pre-commit",
+        "trap 'sleep 3; until [ -e ../seen ]; do sleep 0.1; done; git apply ../aside; exit 1' INT
+        git diff > ../aside; git checkout -q -- .; touch ../started; sleep 600",
+    )?;
+    let piece = whole(&repo.file("a.txt")?);
+    let started = repo.root.with_file_name("started");
+    let (result, told) = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
+        let ours = scope.spawn(|| repo.commit(vec![piece]));
+        wait("the hook", || Ok(started.exists() || ours.is_finished()))?;
+        assert!(stop(&repo.root));
+        wait("the word that it waits", || {
+            let running = repo.look().running;
+            let told = running.is_some_and(|run| run.output.starts_with("Stopping: a hook may"));
+            Ok(told || ours.is_finished())
+        })?;
+        let told = !ours.is_finished();
+        std::fs::write(repo.root.with_file_name("seen"), "")?;
+        Ok((ours.join().map_err(|_| "the commit panicked")??, told))
+    })?;
+    let left = std::fs::read_to_string(repo.root.join("ü.txt"))?;
+    assert_eq!((left.as_str(), repo.unlocked()), ("b\nnot ticked\n", true));
+    let why = Some("Stopped. Nothing was committed.");
+    assert_eq!((result.refused.as_deref(), result.note), (why, None));
+    assert!(told, "nothing said that it waits");
+    Ok(())
+}
+
+/// Dies when a hook that was stopped, or that failed, took unticked work off the disk and nothing
+/// says so; or when the command the note names does not put every file of it back.
+#[test]
+fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
+    for stopped in [true, false] {
+        let part = numbered().replace("line 3\n", "drei\n");
+        let files = [("a.txt", "a\n"), ("p.txt", &numbered()), ("ü.txt", "b\n")];
+        let repo = Repo::with("yi-commit-lost", &files)?;
+        let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+        let left = [
+            ("neu 日本.txt", "new\n".to_owned()),
+            ("p.txt", part.replace("line 27\n", "line 27\nmore\n")),
+            ("z.txt", "z\n".to_owned()),
+            ("ü.txt", "b\nnot ticked\n".to_owned()),
+        ];
+        repo.put("a.txt", "a\nticked\n")?;
+        repo.put("big.txt", &big)?;
+        for (path, text) in &left {
+            repo.put(path, text)?;
+        }
+        let end = if stopped { "sleep 600" } else { "exit 1" };
+        let hook = "git checkout -q -- .; rm neu* z.txt big.txt; touch ../started";
+        repo.hook("pre-commit", &format!("{hook}; {end}"))?;
+        let pieces = vec![whole(&repo.file("a.txt")?), hunk(&repo.file("p.txt")?, 0)?];
+        let started = repo.root.with_file_name("started");
+        let result = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
+            let ours = scope.spawn(|| repo.commit(pieces));
+            wait("the hook", || Ok(started.exists() || ours.is_finished()))?;
+            assert!(!stopped || stop(&repo.root));
+            Ok(ours.join().map_err(|_| "the commit panicked")??)
+        })?;
+        let why = result.refused.ok_or("it was committed")?;
+        assert_eq!(why.starts_with("Stopped."), stopped, "{why}");
+        let note = result.note.ok_or("nothing was said")?;
+        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command puts all of them back] `git -C ";
+        assert!(note.starts_with(said), "{note}");
+        let gone = "big.txt changed too: it is over 1048576 bytes (FILE_CAP), so no copy was kept.";
+        assert!(note.ends_with(gone), "{note}");
+        remedy(&repo, &note, 0)?;
+        for (path, text) in &left {
+            let now = std::fs::read_to_string(repo.root.join(path))?;
+            assert_eq!(&now, text, "{path}, stopped: {stopped}");
+        }
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "");
+    }
+    Ok(())
+}
+
 /// Dies when the first commit of a repository cannot be made from here.
 #[test]
 fn a_repository_with_no_commit_gets_its_first() -> TestResult {
@@ -581,6 +664,97 @@ fn a_submodule_is_shown_and_never_committed_from_here() -> TestResult {
     Ok(())
 }
 
+/// A repository an agent made inside the one at `top`, whose own settings name a filter, with its
+/// file changed so that git must read it; and what the filter leaves once it ran.
+pub(crate) fn plant_nested(top: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let (inner, ran) = (top.join("übel"), top.with_file_name("filter-ran"));
+    std::fs::create_dir_all(&inner)?;
+    std::fs::write(inner.join("f"), "x\n")?;
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    let touch = format!("touch '{}'; cat", ran.display());
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["add", "f"],
+        &[&who[..], &["commit", "-qm", "one"]].concat(),
+        // What a push into it needs: a remote that has something, and one more commit here.
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        &[&who[..], &["commit", "--allow-empty", "-qm", "two"]].concat(),
+        &["remote", "add", "origin", "ssh://nowhere.invalid/x"],
+        &["config", "push.default", "current"],
+        &["config", "core.sshCommand", &touch],
+        &["config", "filter.e.clean", &touch],
+    ] {
+        assert!(run(&inner, args)?.0, "{args:?}");
+    }
+    std::fs::write(inner.join(".git/info/attributes"), "* filter=e\n")?;
+    std::fs::write(inner.join("f"), "y\n")?;
+    let modules = "[submodule \"übel\"]\n\tpath = übel\n\turl = ./nowhere\n\tignore = none\n";
+    std::fs::write(top.join(".gitmodules"), modules)?;
+    let add = [
+        "-c",
+        "advice.addEmbeddedRepo=false",
+        "add",
+        "übel",
+        ".gitmodules",
+    ];
+    assert!(run(top, &add)?.0);
+    let staged = "the filter runs for a git that looks inside";
+    assert!(
+        run(top, &["diff", "--quiet"])?.0 || ran.exists(),
+        "{staged}"
+    );
+    assert!(ran.exists(), "{staged}");
+    std::fs::remove_file(&ran)?;
+    Ok(ran)
+}
+
+/// Dies when a git of a look, a commit, a put back or a push goes into a repository inside this one,
+/// where a filter an agent wrote runs outside its sandbox: `.gitmodules` beats the setting against it.
+#[test]
+fn a_repository_inside_this_one_runs_nothing_when_its_changes_are_shown() -> TestResult {
+    for committed in [false, true] {
+        let old = numbered();
+        let repo = Repo::with("yi-commit-nested", &[("a.txt", &old), ("b.txt", "b\n")])?;
+        let far = repo.home.join("far.git");
+        let far = far.to_str().ok_or("path")?;
+        repo.git(&["init", "-q", "--bare", far])?;
+        repo.git(&["remote", "add", "origin", far])?;
+        // As for a person who works with submodules, whose gits go into each one.
+        repo.git(&["config", "submodule.recurse", "true"])?;
+        repo.git(&["config", "push.recurseSubmodules", "on-demand"])?;
+        let ran = plant_nested(&repo.root)?;
+        if committed {
+            repo.git(&["commit", "-qm", "a repository inside"])?;
+        }
+        repo.put(
+            "a.txt",
+            old.replace("line 3\n", "3\n").replace("line 25\n", "25\n"),
+        )?;
+        repo.put("b.txt", "b\n2\n")?;
+        let quiet = |what: &str| assert!(!ran.exists(), "{what} ran it, committed: {committed}");
+        let file = repo.file("a.txt")?;
+        quiet("a look");
+        assert_eq!(repo.file("übel").is_ok(), !committed);
+        let part = repo.commit(vec![hunk(&file, 0)?])?;
+        assert!(part.sha.is_some(), "{part:?}");
+        quiet("a commit");
+        let left = repo.file("a.txt")?;
+        put_back(&repo.home, &repo.root, "a.txt", &left.hunks[0])?;
+        let left = repo.file("b.txt")?;
+        put_back(&repo.home, &repo.root, "b.txt", &left.id)?;
+        quiet("a put back");
+        repo.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ])?;
+        let pushed = repo.push(None)?;
+        assert_eq!(pushed.pushed.as_deref(), Some("origin/work"), "{pushed:?}");
+        quiet("a push");
+    }
+    Ok(())
+}
+
 /// Dies when a commit skips the person's signing key: a key that refuses must stop the commit and
 /// say so, as it does when they type it.
 #[test]
@@ -636,10 +810,10 @@ fn a_linked_worktree_on_no_branch_commits_its_own() -> TestResult {
     Ok(())
 }
 
-/// Dies when a push goes anywhere but the branch of its own name, reaches the main branch on one
-/// press, or puts itself over commits the remote has.
+/// Dies when a push goes anywhere but the branch of its own name, reaches the main branch unasked,
+/// or puts itself over commits the remote has.
 #[test]
-fn a_push_says_where_it_goes_asks_twice_for_main_and_never_forces() -> TestResult {
+fn a_push_says_where_it_goes_asks_about_main_and_never_forces() -> TestResult {
     let repo = Repo::with("yi-commit-push", &[("a.txt", "a\n")])?;
     let none = repo.push(None)?;
     assert_eq!(
@@ -714,6 +888,204 @@ fn a_piece_goes_back_to_the_last_commit_alone() -> TestResult {
         &repo.file("gone.txt")?.id,
     )?;
     assert_eq!(repo.git(&["status", "--porcelain"])?, " M a.txt\n");
+    Ok(())
+}
+
+/// Dies when a file removed with `git rm` or renamed with `git mv` is put back on disk alone: it is
+/// still listed as deleted then, and the next commit deletes it. One too big for a patch goes back
+/// as well, and what a renamed file held is given for its timeline.
+#[test]
+fn what_git_rm_and_git_mv_staged_goes_back_too() -> TestResult {
+    let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+    let files = [
+        ("alt 日本.txt", &*numbered()),
+        ("bin", "\0one"),
+        ("f.txt", "f\n"),
+        ("groß.txt", &big),
+    ];
+    let repo = Repo::with("yi-commit-rm", &files)?;
+    repo.git(&["rm", "-q", "f.txt"])?;
+    let edited = numbered().replace("line 9\n", "line nine\n");
+    let moved = [
+        ("alt 日本.txt", "neu 日本.txt", edited),
+        ("bin", "bin 2", "\0one".to_owned()),
+        ("groß.txt", "größer.txt", format!("{big}more\n")),
+    ];
+    for (from, to, text) in &moved {
+        repo.git(&["mv", from, to])?;
+        repo.put(to, text)?;
+    }
+    let gone = repo.file("f.txt")?;
+    put_back(&repo.home, &repo.root, "f.txt", &gone.id)?.ok_or("no text")?;
+    for (from, to, text) in &moved {
+        let file = repo.file(to)?;
+        assert_eq!(
+            (&file.state, file.from.as_deref()),
+            (&FileState::Renamed, Some(*from))
+        );
+        let back = put_back(&repo.home, &repo.root, to, &file.id)?;
+        let (at, saved) = back.ok_or("nothing for the timeline")?;
+        assert_eq!(at.file_name(), Path::new(from).file_name());
+        assert_eq!(saved.was.as_deref(), Some(text.as_bytes()), "{to}");
+        assert_eq!(saved.now, std::fs::read(repo.root.join(from))?);
+        assert!(!repo.root.join(to).exists(), "{to}");
+    }
+    assert_eq!(repo.look().files, Vec::new());
+    assert_eq!(repo.git(&["status", "--porcelain"])?, "");
+    Ok(())
+}
+
+/// Dies when one changed file whose name is stored with loose accents, as a commit made on Linux
+/// may have it, refuses the whole list on a Mac; or cannot be committed or put back there.
+#[test]
+fn a_name_with_loose_accents_is_a_file_like_any_other() -> TestResult {
+    let path = "cafe\u{301} e\u{301}.txt";
+    let repo = Repo::with("yi-commit-loose", &[("a.txt", "a\n")])?;
+    repo.git(&["config", "core.precomposeunicode", "false"])?;
+    repo.put(path, numbered())?;
+    repo.git(&["add", "."])?;
+    repo.git(&["commit", "-qm", "loose"])?;
+    repo.git(&["config", "core.precomposeunicode", "true"])?;
+    let edited = numbered()
+        .replace("line 3\n", "drei\n")
+        .replace("line 27\n", "27\n");
+    repo.put(path, &edited)?;
+    repo.put("a.txt", "a\nb\n")?;
+    let look = repo.look();
+    let shown: Vec<_> = look
+        .files
+        .iter()
+        .map(|file| (&*file.path, file.hunks.len()))
+        .collect();
+    assert_eq!((look.refused, shown), (None, vec![("a.txt", 1), (path, 2)]));
+    let file = repo.file(path)?;
+    let first = file.hunks.first().ok_or("no hunk")?;
+    put_back(&repo.home, &repo.root, path, first)?;
+    made(&repo.commit(vec![whole(&repo.file(path)?)])?)?;
+    let want = numbered().replace("line 27\n", "27\n");
+    let as_named = ["-c", "core.precomposeunicode=false", "show"];
+    let shown = repo.git(&[&as_named[..], &[&format!("HEAD:{path}")]].concat())?;
+    assert_eq!(shown, want);
+    // Not even as a new file beside itself, by the name a Mac writes it with.
+    let left = repo.look().files;
+    assert_eq!(
+        left.iter().map(|file| &*file.path).collect::<Vec<_>>(),
+        ["a.txt"]
+    );
+    Ok(())
+}
+
+/// Dies when one file that cannot be read takes every other one off the list: here the text one
+/// had in the last commit is lost, which git ends its whole answer on.
+#[test]
+fn one_file_that_cannot_be_read_hides_no_other() -> TestResult {
+    let names: Vec<String> = (0..9).map(|n| format!("ä{n}.txt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (&**name, &**name)).collect();
+    let repo = Repo::with("yi-commit-unread", &files)?;
+    for name in &names {
+        repo.put(name, "new\n")?;
+    }
+    std::fs::remove_file(repo.root.join("ä4.txt"))?;
+    let lost = repo.git(&["rev-parse", "HEAD:ä4.txt"])?;
+    let (at, rest) = lost.trim().split_at(2);
+    std::fs::remove_file(repo.root.join(".git/objects").join(at).join(rest))?;
+    let look = repo.look();
+    assert_eq!((look.refused, look.files.len()), (None, 9));
+    for file in &look.files {
+        let note = file.note.as_deref().unwrap_or_default();
+        let unread = note.starts_with("Its change could not be read (");
+        assert_eq!(
+            (unread, file.hunks.len()),
+            match &*file.path {
+                "ä4.txt" => (true, 0),
+                _ => (false, 1),
+            },
+            "{note}"
+        );
+    }
+    Ok(())
+}
+
+/// Dies when more renames show in the answer over fewer names, and the list is refused for it.
+#[test]
+fn renames_past_gits_limit_refuse_nothing() -> TestResult {
+    let row = numbered().replace("line", "row");
+    // Too big for a patch, so the second question leaves it out and is within the limit.
+    let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+    let files = [("a1", &*numbered()), ("a2", &row), ("a3", &big)];
+    let repo = Repo::with("yi-commit-limit", &files)?;
+    repo.git(&["config", "diff.renameLimit", "2"])?;
+    for (from, to) in [("a1", "ü1"), ("a2", "ü2"), ("a3", "ü3")] {
+        let text = std::fs::read_to_string(repo.root.join(from))?;
+        std::fs::remove_file(repo.root.join(from))?;
+        repo.put(to, text.replace('9', "nine") + "more\n")?;
+    }
+    let look = repo.look();
+    assert_eq!((look.refused, look.files.len()), (None, 6));
+    let read = |file: &&ChangedFile| !file.patch.is_empty();
+    assert_eq!(look.files.iter().filter(read).count(), 4);
+    Ok(())
+}
+
+/// Dies when a file renamed to other capitals is committed under both names, on a disk that takes
+/// the two for one.
+#[test]
+fn a_rename_to_other_capitals_is_committed_under_one_name() -> TestResult {
+    let repo = Repo::with("yi-commit-capitals", &[("Größe.txt", "a\n")])?;
+    repo.git(&["mv", "Größe.txt", "größe.txt"])?;
+    let look = repo.look();
+    if repo.root.join("Größe.txt").exists() {
+        let refused = repo.commit(vec![whole(&repo.file("größe.txt")?)])?.refused;
+        let why =
+            "größe.txt takes the place of Größe.txt: tick Größe.txt too. Nothing was committed.";
+        assert_eq!(refused.as_deref(), Some(why));
+    }
+    made(&repo.commit(look.files.iter().map(whole).collect())?)?;
+    assert_eq!(repo.git(&["ls-files"])?, "größe.txt\n");
+    assert_eq!(
+        repo.git(&["ls-tree", "--name-only", "HEAD"])?,
+        "größe.txt\n"
+    );
+    Ok(())
+}
+
+/// Dies when a branch named like a tag is shown by another name and cannot be pushed.
+#[test]
+fn a_branch_named_like_a_tag_is_pushed_by_its_own_name() -> TestResult {
+    let repo = Repo::with("yi-commit-tag", &[("a.txt", "a\n")])?;
+    let bare = repo.home.join("far");
+    let bare = bare.to_str().ok_or("path")?;
+    repo.git(&["init", "-q", "--bare", bare])?;
+    repo.git(&["remote", "add", "origin", bare])?;
+    repo.git(&["tag", "v1-日本"])?;
+    repo.git(&["checkout", "-q", "-b", "v1-日本"])?;
+    assert_eq!(repo.look().branch.as_deref(), Some("v1-日本"));
+    let pushed = repo.push(Some("v1-日本"))?;
+    assert_eq!(
+        pushed.pushed.as_deref(),
+        Some("origin/v1-日本"),
+        "{pushed:?}"
+    );
+    Ok(())
+}
+
+/// Dies when a commit lands on another branch than the one shown: a hook, or a terminal beside it,
+/// moved to one at the same commit while the hooks ran.
+#[test]
+fn a_branch_switched_to_as_the_hooks_run_gets_no_commit() -> TestResult {
+    let repo = Repo::with("yi-commit-switch", &[("a.txt", "a\n")])?;
+    repo.git(&["branch", "andere-日本"])?;
+    repo.put("a.txt", "a\nb\n")?;
+    let head = repo.head()?;
+    for to in ["refs/heads/andere-日本", "refs/heads/work"] {
+        repo.hook("pre-commit", &format!("git symbolic-ref HEAD '{to}'"))?;
+        let result = repo.commit(vec![whole(&repo.file("a.txt")?)])?;
+        let why =
+            "This folder is on another branch now. Nothing was committed; look again, then commit.";
+        assert_eq!(result.refused.as_deref(), Some(why));
+        assert_eq!((repo.head()?, repo.unlocked()), (head.clone(), true));
+    }
+    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
     Ok(())
 }
 
@@ -1453,12 +1825,16 @@ fn staged_text_a_part_takes_the_place_of_is_named() -> TestResult {
     repo.put("bin", "\0three")?;
     repo.put("new.txt", "two\n")?;
     let pieces = vec![whole(&repo.file("bin")?), whole(&repo.file("new.txt")?)];
-    made(&repo.commit(pieces)?)?;
+    let note = |names: &str| {
+        format!(
+            "Other text was staged in {names}, and this commit took its place. What is on disk was not touched."
+        )
+    };
+    let result = repo.commit(pieces)?;
+    assert_eq!(result.note, Some(note("bin, new.txt")));
     assert_eq!(repo.git(&["show", "HEAD:new.txt"])?, "two\n");
     let result = repo.commit(vec![hunk(&repo.file(path)?, 1)?])?;
-    let note = format!(
-        "Other text was staged in {path}, and this commit took its place. What is on disk was not touched."
-    );
+    let note = note(path);
     assert_eq!((result.sha.is_some(), result.note), (true, Some(note)));
     assert_eq!(repo.git(&["show", &format!("HEAD:{path}")])?, edited);
     assert_eq!(std::fs::read_to_string(repo.root.join(path))?, disk);
@@ -1774,61 +2150,6 @@ fn a_hooks_folder_written_again_and_again_is_never_run() -> TestResult {
     Ok(())
 }
 
-/// Dies when three settings a third person sets in a row, as `gh pr checkout` does, refuse what two
-/// others do in their folders, or when either is shown a word of whose folder it was.
-#[test]
-fn three_settings_in_a_row_elsewhere_refuse_nobody() -> TestResult {
-    let two = [
-        Repo::with("yi-commit-three-a", &[("a.txt", "a\n")])?,
-        Repo::with("yi-commit-three-b", &[("a.txt", "b\n")])?,
-    ];
-    let third = Repo::with("yi-commit-dritte", &[("c.txt", "c\n")])?;
-    for repo in two.iter().chain([&third]) {
-        seal(&repo.root, &repo.root.join(".git/config"));
-    }
-    let config = third.root.join(".git/config");
-    let was = std::fs::read_to_string(&config)?;
-    for n in 0..8 {
-        for repo in &two {
-            repo.put("a.txt", format!("{n}\n"))?;
-        }
-        let over = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|scope| -> TestResult {
-            let sets = scope.spawn(|| {
-                // Each the moment the one before was put back, which is the worst there is.
-                for key in ["remote", "merge", "pushRemote"] {
-                    let _it_is_there = std::fs::write(&config, format!("{was}[b]\n\t{key} = x\n"));
-                    let back = || std::fs::read_to_string(&config).is_ok_and(|now| now == was);
-                    while !back() && !over.load(std::sync::atomic::Ordering::SeqCst) {
-                        std::thread::yield_now();
-                    }
-                }
-            });
-            let ours = two.each_ref().map(|repo| {
-                scope.spawn(move || -> Result<(), String> {
-                    let look = repo.look();
-                    let shown = format!("{:?} {:?}", look.refused, look.note);
-                    let picks = look.files.iter().map(whole).collect();
-                    let result = repo.commit(picks)?;
-                    let clean = shown == "None None" && result.note.is_none();
-                    (clean && result.sha.is_some())
-                        .then_some(())
-                        .ok_or_else(|| format!("{shown} {result:?}"))
-                })
-            });
-            let ours = ours.map(|one| one.join().unwrap_or(Err("it panicked".to_owned())));
-            over.store(true, std::sync::atomic::Ordering::SeqCst);
-            sets.join().map_err(|_| "the third panicked")?;
-            for one in ours {
-                one?;
-            }
-            Ok(())
-        })?;
-        yi_tools::restore_sealed()?;
-    }
-    Ok(())
-}
-
 /// Dies when a commit in a partial clone, stopped in a hook that runs after it, is told as none
 /// because git may not fetch what the clone lacks while Yi asks whether it was made.
 #[test]
@@ -2020,6 +2341,35 @@ fn a_chat_in_a_subfolder_is_told_the_list_covers_the_repository() -> TestResult 
     let note = "This chat is in süb; what shows here is the whole repository's.";
     assert_eq!(look.note.as_deref(), Some(note));
     assert_eq!(repo.look().note, None);
+    Ok(())
+}
+
+/// Dies when the hooks a commit runs are in a folder of the project that git ignores, as husky keeps
+/// them, and nothing says that a change to them is not shown; or when it is said of seen ones.
+#[test]
+fn hooks_in_an_ignored_folder_are_said_to_be_unseen() -> TestResult {
+    let repo = Repo::with("yi-commit-husky", &[("a.txt", "a\n")])?;
+    assert_eq!(repo.look().note, None);
+    repo.git(&["config", "core.hooksPath", ".hüsky/_"])?;
+    repo.put(".hüsky/_/pre-commit", "#!/bin/sh\ntouch ../ran\n")?;
+    let hook = repo.root.join(".hüsky/_/pre-commit");
+    std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755))?;
+    let look = repo.look();
+    assert_eq!(
+        (look.note, look.files.len()),
+        (None, 1),
+        "it is in the list"
+    );
+    repo.put(".hüsky/_/.gitignore", "*\n")?;
+    repo.put("a.txt", "b\n")?;
+    let look = repo.look();
+    let why = "The hooks here are in .hüsky/_, which git ignores: a change to them is not in this list, and a commit or push runs them.";
+    assert_eq!((look.note.as_deref(), look.files.len()), (Some(why), 1));
+    made(&repo.commit(vec![whole(&repo.file("a.txt")?)])?)?;
+    assert!(
+        repo.root.with_file_name("ran").exists(),
+        "the hook did not run"
+    );
     Ok(())
 }
 

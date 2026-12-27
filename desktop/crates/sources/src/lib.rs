@@ -15,3 +15,4 @@ pub mod logs;
 pub mod pty;
 pub mod registry;
 pub mod server;
+pub mod sound;

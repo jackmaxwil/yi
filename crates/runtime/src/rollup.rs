@@ -125,6 +125,20 @@ impl Scan {
 /// Assistant turns after a skill pointer within which a read of that skill counts as following it.
 pub(crate) const FOLLOW_WINDOW: u64 = 3;
 
+/// A pointer a read may still follow, and the phrase that earned it; one past the cap names none.
+struct Pointer {
+    skill: String,
+    phrase: Option<String>,
+    deadline: u64,
+}
+
+pub struct PhraseUse<'a> {
+    pub skill: &'a str,
+    pub phrase: &'a str,
+    pub pointers: u64,
+    pub followed: u64,
+}
+
 /// Served skill reads and the `Relevant:` pointers a read followed, over sessions' messages in
 /// order; [`SkillUptake::next_session`] starts each one's turn count.
 #[derive(Default)]
@@ -132,7 +146,8 @@ pub struct SkillUptake {
     skill_reads: u64,
     pointers: u64,
     followed: u64,
-    pending: Vec<(String, u64)>,
+    pending: Vec<Pointer>,
+    by_phrase: BTreeMap<(String, String), (u64, u64)>,
     turn: u64,
     seen: HashSet<String>,
 }
@@ -168,7 +183,7 @@ impl SkillUptake {
             AgentMessage::Assistant { .. } => {
                 self.turn = self.turn.saturating_add(1);
                 let turn = self.turn;
-                self.pending.retain(|(_, deadline)| *deadline >= turn);
+                self.pending.retain(|pointer| pointer.deadline >= turn);
             }
             AgentMessage::Custom {
                 custom_type,
@@ -193,10 +208,22 @@ impl SkillUptake {
                 if !self.seen.insert(format!("reminder:{serialized}")) {
                     return;
                 }
+                let matched = text.split_once(" (matched \"");
+                let mut phrase =
+                    matched.and_then(|(_, rest)| Some(rest.split_once("\")")?.0.to_owned()));
                 for name in skill_names(text) {
                     self.pointers = self.pointers.saturating_add(1);
-                    let deadline = self.turn.saturating_add(FOLLOW_WINDOW);
-                    self.pending.push((name.to_owned(), deadline));
+                    let phrase = phrase.take();
+                    if let Some(phrase) = &phrase {
+                        let key = (name.to_owned(), phrase.clone());
+                        let (pointed, _) = self.by_phrase.entry(key).or_default();
+                        *pointed = pointed.saturating_add(1);
+                    }
+                    self.pending.push(Pointer {
+                        skill: name.to_owned(),
+                        phrase,
+                        deadline: self.turn.saturating_add(FOLLOW_WINDOW),
+                    });
                 }
             }
             _ => {}
@@ -227,10 +254,14 @@ impl SkillUptake {
             return;
         };
         self.skill_reads = self.skill_reads.saturating_add(1);
-        let before = self.pending.len();
-        self.pending.retain(|(pointed, _)| pointed != name);
-        let followed = u64::try_from(before.saturating_sub(self.pending.len())).unwrap_or(0);
-        self.followed = self.followed.saturating_add(followed);
+        for pointer in self.pending.extract_if(.., |pointer| pointer.skill == name) {
+            self.followed = self.followed.saturating_add(1);
+            if let Some(phrase) = pointer.phrase
+                && let Some((_, read)) = self.by_phrase.get_mut(&(pointer.skill, phrase))
+            {
+                *read = read.saturating_add(1);
+            }
+        }
     }
 
     pub(crate) fn next_session(&mut self) {
@@ -243,6 +274,19 @@ impl SkillUptake {
             "skillReads": self.skill_reads,
             "pointers": self.pointers, "followed": self.followed, "followWindow": FOLLOW_WINDOW,
         })
+    }
+
+    pub fn phrases(&self) -> Vec<PhraseUse<'_>> {
+        let mut rows: Vec<PhraseUse<'_>> = (self.by_phrase.iter())
+            .map(|((skill, phrase), (pointers, followed))| PhraseUse {
+                skill,
+                phrase,
+                pointers: *pointers,
+                followed: *followed,
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.pointers.saturating_sub(row.followed)));
+        rows
     }
 
     pub fn line(&self) -> String {
@@ -261,7 +305,7 @@ fn skill_names(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn jsonl_files(dir: &Path, since_ms: u64, out: &mut Vec<PathBuf>) {
+pub(crate) fn jsonl_files(dir: &Path, since_ms: u64, out: &mut Vec<PathBuf>) {
     let mut pending = vec![dir.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {

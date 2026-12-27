@@ -227,6 +227,7 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
         yd_ui::win::wake_others(&win.hub, win.window);
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
+    yd_panes::settings::pane::bind::read(win);
     let now = yd_sources::server::clock()();
     let typed = yd_panes::code_view::edit::follow(win, tx, now);
     let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
@@ -268,6 +269,9 @@ fn dropped(win: &mut Win, paths: &[PathBuf], tx: &mut Tx) {
 /// command box's matcher closes a menu or runs the command the shortcut map gives the key.
 pub fn on_key(win: &mut Win, event: &KeyEvent, tx: &mut Tx) -> bool {
     yd_core::spans::key();
+    if yd_panes::code_view::begin::follows(win, event, tx) {
+        return true;
+    }
     let leaves = event.key == Key::Escape
         && (yd_panes::notifications::view::key(win, event) || yd_ui::shown::leave(win));
     // ⌘+ is ⌘= with Shift on most layouts: the map holds ⌘=, and both zoom in.

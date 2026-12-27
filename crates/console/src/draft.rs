@@ -16,7 +16,7 @@ use crate::steps;
 /// An edit goes out this long after the last key, and never later than [`LONGEST`] after the first.
 const PAUSE: Duration = Duration::from_millis(150);
 const LONGEST: Duration = Duration::from_millis(500);
-const RETRY: Duration = Duration::from_secs(2);
+pub(crate) const RETRY: Duration = Duration::from_secs(2);
 /// Invariant: a clash reads no key as its answer until it has stood, and no key has come, for this
 /// long, so an `r` meant as text never throws the text away.
 const SETTLE: Duration = Duration::from_millis(700);

@@ -6,8 +6,8 @@ The script maps a method to a list of steps; each message of that method takes t
 position it asked for), "hold" (answer nothing yet), "release" (first answer every held
 request with this result), "notify" (messages to send after), "progress" (so many reports of it
 0.3 s apart, before its answer), "raw" (bytes to write), "exit",
-"ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own
-and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
+"ignore". A top-level "linger" outlives its input closing; "helper" starts a process of its own,
+in a group of its own for "apart", and writes its pid to .fake.helper; "say" is its last line of errors. It writes its pid to
 .fake.pid and at the end of .fake.pids, and the initializationOptions it was given to .fake.init;
 in the restricted box all of these are in its own temporary folder.
 "$ROOT" in what is sent is the root uri the client gave, and "$READ" what the file a step names
@@ -64,7 +64,8 @@ def main():
     if script.get("say"):
         print(script["say"], file=sys.stderr, flush=True)
     if script.get("helper"):
-        helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        helper = subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  start_new_session=script["helper"] == "apart")
         leave(".fake.helper", str(helper.pid))
     taken, held = {}, []
     while True:

@@ -6,6 +6,19 @@ description: >
   when the running server is stale. Do NOT use for config, skill or prompt
   reloads that do not change the binary.
 covers: tool:reload
+match_phrases: |
+  ask: reload yi | hot reload | reload the session | reload binary
+  ask: reload onto new binary | pick up new binary | use the new binary
+  ask: running old binary | binary is stale | stale server
+  ask: still on old version | restart onto new version
+  ask: load installed version | after yi update | move session to new build
+  ask: switch to new yi build
+near_miss: |
+  Which version is the server running?
+  Which session is this?
+  What version is this binary?
+  Load the CSV into a table.
+  Fix the import in src/reload.rs.
 ---
 
 # reload

@@ -105,18 +105,27 @@ impl App {
         if press {
             self.news.away = false;
         }
-        // Invariant: only a second `l` lands, a second `B` gives a merge up and a second `0` drops a
-        // file's answers, so whatever else is pressed or pasted, anywhere, takes the first one back.
+        // Invariant: a terminal sends a held key as presses, so what `l`, `B`, `0`, `p` and `u` ask
+        // is answered by `y` alone; whatever else is pressed or pasted, anywhere, takes it back.
         let typed = match event {
             Event::Key(key) if (key.modifiers - KeyModifiers::SHIFT).is_empty() => Some(key.code),
             _ => None,
         };
+        let yes = typed == Some(KeyCode::Char('y'));
         let click =
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)));
         if press || click || matches!(event, Event::Paste(_)) {
             for diff in self.state.diffs.values_mut() {
-                diff.bring.armed &= typed == Some(KeyCode::Char('B'));
-                if typed != Some(KeyCode::Char('l')) && diff.land_armed.take().is_some() {
+                let armed = &mut diff.commit.armed;
+                let owed = matches!(armed, Some(crate::commit::Armed::Owed(_)));
+                let stays = if owed {
+                    typed == Some(KeyCode::Char('p'))
+                } else {
+                    yes
+                };
+                self.dirty |= !stays && armed.take().is_some();
+                diff.bring.armed &= yes;
+                if !yes && diff.land_armed.take().is_some() {
                     diff.rev = diff.rev.saturating_add(1);
                     self.dirty = true;
                 }
@@ -125,7 +134,7 @@ impl App {
                 if let PaneContent::Editor(editor) = &mut pane.content
                     && let Some(settling) = &mut editor.draft.settling
                 {
-                    settling.armed &= typed == Some(KeyCode::Char('0'));
+                    settling.armed &= yes;
                 }
             }
         }

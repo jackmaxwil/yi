@@ -1,6 +1,18 @@
 ---
 name: yi-refute
 description: Prove a test or gate red for its own reason before claiming it: fixture shape, seen-red run, mutants
+match_phrases: |
+  ask: refute | refute the test | seen red | prove test fails
+  ask: prove the test red | watch test fail | test fails without fix
+  ask: revert fix and test | mutant | kill the mutants | mutate the code
+  ask: does test catch bug | test would have caught | tests that catch
+  ask: fake green test | test passes against broken code
+  ask: disable gate and run | prove the gate
+near_miss: |
+  Which tests are slow?
+  Run every test in this crate.
+  Make the error text red.
+  Write a test for the parser.
 ---
 
 # Refuting a test before claiming it

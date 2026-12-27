@@ -1085,6 +1085,147 @@ fn resume_replays_and_prompt_streams() -> TestResult {
     )
 }
 
+/// An answer, a job's edit of its last line, and a worker's message with the reply to it, joined by
+/// a goal step answered through `answer`: three runs, their entries counted from `first`.
+fn answer_runs(first: u64, tag: &str) -> [Vec<AgentMessage>; 3] {
+    let done = format!("{tag} goal is done.");
+    let mut called = assistant("");
+    let mut appended = assistant(&done);
+    if let AgentMessage::Assistant { content, .. } = &mut called {
+        *content = vec![Content::ToolCall {
+            id: "a1".to_owned(),
+            name: "answer".to_owned(),
+            arguments: [("text".to_owned(), json!(done))].into_iter().collect(),
+            thought_signature: None,
+            namespace: None,
+        }];
+    }
+    if let AgentMessage::Assistant { usage, .. } = &mut appended {
+        usage.unknown = true;
+    }
+    let record = |target: u64, candidate: u64, outcome: &str| AgentMessage::Custom {
+        custom_type: "answer_projection".to_owned(),
+        content: UserContent::Text(String::new()),
+        display: false,
+        details: Some(json!({
+            "target": format!("e{}", first + target), "base": format!("e{}", first + target),
+            "candidate": format!("e{}", first + candidate), "outcome": outcome,
+            "edited": outcome == "revised",
+        })),
+        timestamp: 0,
+    };
+    let job = yi_types::message::HostSource::Job;
+    [
+        vec![
+            user_message("did it fail"),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan is still running.")),
+            record(1, 1, "candidate"),
+        ],
+        vec![
+            AgentMessage::host_text(job, "job 7 finished (exit 0): grep", 0),
+            assistant(&format!("{tag} was clean.\n\n{tag} scan found nothing.")),
+            record(1, 4, "revised"),
+        ],
+        vec![
+            AgentMessage::host_note("agent_message", format!("{tag} worker says hi."), 0),
+            assistant(&format!("{tag} worker is fine.")),
+            record(7, 7, "candidate"),
+            AgentMessage::host_note("goal_prompt", format!("{tag} next goal step."), 0),
+            called,
+            AgentMessage::ToolResult {
+                tool_call_id: "a1".to_owned(),
+                tool_name: "answer".to_owned(),
+                content: Vec::new(),
+                details: None,
+                usage: None,
+                added_tool_names: None,
+                is_error: false,
+                timestamp: 0,
+            },
+            appended,
+            record(12, 12, "candidate"),
+        ],
+    ]
+}
+
+fn resume_answer_runs(frame: &Value) -> Vec<Value> {
+    let entries: Vec<Value> = (0u64..)
+        .zip(answer_runs(0, "Stored").iter().flatten())
+        .map(|(seq, message)| entry(&format!("e{seq}"), None, seq, message))
+        .collect();
+    vec![
+        replay("s-alpha", &entries, 0, None),
+        session_result(frame, "s-alpha", None, json!({"replayedTo": entries.len()})),
+    ]
+}
+
+fn live_answer_runs(frame: &Value) -> Vec<Value> {
+    let mut events = Vec::new();
+    for run in answer_runs(14, "Live") {
+        events.push(AgentEvent::AgentStart);
+        for message in run {
+            if matches!(&message, AgentMessage::Assistant { usage, .. } if !usage.unknown) {
+                events.push(AgentEvent::TurnStart);
+            }
+            events.push(AgentEvent::MessageStart {
+                message: message.clone(),
+            });
+            events.push(AgentEvent::MessageEnd { message });
+        }
+        events.push(AgentEvent::AgentEnd {
+            messages: Vec::new(),
+            reason: None,
+        });
+    }
+    let mut frames = vec![ok(frame, json!({}))];
+    frames.extend(
+        (10u64..)
+            .zip(&events)
+            .map(|(seq, sent)| event("s-alpha", seq, sent)),
+    );
+    frames
+}
+
+/// Dies with a console pane drawing the reply to a worker's message over the answer before it,
+/// or keeping the line a job's edit corrected, live or in a session it opens.
+#[test]
+fn only_an_edit_takes_a_delivered_answers_place_in_a_pane() -> TestResult {
+    let frame = run_frames(
+        "answers",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", empty_list),
+            Step::Expect("session/resume", resume_answer_runs),
+            Step::Expect("_yi/seen", seen_ok),
+            Step::Expect("session/prompt", live_answer_runs),
+        ],
+        "wait-frame 5000 s-alpha\n\
+         key enter\n\
+         wait-frame 5000 Stored goal is done.\n\
+         type did it fail\n\
+         key enter\n\
+         wait-frame 5000 Live goal is done.\n\
+         wait-idle 5000\n\
+         quit\n",
+    )?;
+    for tag in ["Stored", "Live"] {
+        for (words, count) in [
+            ("was clean.", 1),
+            ("scan found nothing.", 1),
+            ("scan is still running.", 0),
+            ("worker says hi.", 1),
+            ("worker is fine.", 1),
+            ("next goal step.", 1),
+            ("goal is done.", 1),
+        ] {
+            let words = format!("{tag} {words}");
+            assert_eq!(frame.matches(&words).count(), count, "{words}: {frame}");
+        }
+    }
+    Ok(())
+}
+
 fn resume_alpha_mid_turn(frame: &Value) -> Vec<Value> {
     let mut frames = resume_alpha(frame);
     if let Some(reply) = frames.last_mut() {
@@ -2547,10 +2688,10 @@ fn why_from_review_asks_for_the_marked_file_and_names_what_it_could_not_answer()
     Ok(())
 }
 
-/// Dies with one stray `l` in Review landing the branch: the first press shows what a second
-/// would run, another key cancels it, and only the second press sends it.
+/// Dies with `l` in Review landing the branch by itself, held down or not: it shows what `y` would
+/// run, another key cancels it, and only `y` sends it.
 #[test]
-fn landing_from_review_asks_for_a_second_press() -> TestResult {
+fn landing_from_review_asks_for_a_yes() -> TestResult {
     run(
         "review-land",
         vec![
@@ -2567,16 +2708,17 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          wait-frame 3000 Review · session\n\
          key alt-right\n\
          key l\n\
-         wait-frame 3000 │ l again to /land s-alpha · any other\n\
-         key x\n\
-         wait-frame 3000 !l again to /land\n\
          key l\n\
-         wait-frame 3000 l again to /land\n\
+         wait-frame 3000 │ y sends /land s-alpha · any other\n\
+         key x\n\
+         wait-frame 3000 !y sends /land\n\
+         key l\n\
+         wait-frame 3000 y sends /land\n\
          mouse down 75 3\n\
          mouse up 75 3\n\
-         wait-frame 3000 !l again to /land\n\
+         wait-frame 3000 !y sends /land\n\
          key l\n\
-         key l\n\
+         key y\n\
          wait-frame 3000 landing: the gate's jobs\n\
          quit\n",
     )
@@ -2611,7 +2753,7 @@ fn an_untitled_session_does_not_land_from_review() -> TestResult {
          wait-frame 3000 Review · session\n\
          key alt-right\n\
          key l\n\
-         key l\n\
+         key y\n\
          wait-frame 3000 this session has no title yet: /land <title> in its chat\n\
          wait-frame 1000 !landing: the gate's jobs\n\
          quit\n",
@@ -2840,6 +2982,112 @@ fn project_order_saved(frame: &Value) -> Vec<Value> {
         return vec![];
     }
     vec![ok(frame, json!({"rows": []}))]
+}
+
+/// Another client saved an order since this console read it.
+fn project_order_refused(frame: &Value) -> Vec<Value> {
+    if frame["params"]["was"] != json!(["/tmp/demo-root", "/tmp/other-root"]) {
+        return vec![];
+    }
+    let why = "console.projectOrder was changed elsewhere, so this change was not saved";
+    let error = json!({"code": -32602, "message": why});
+    vec![json!({"jsonrpc": "2.0", "id": frame["id"], "error": error})]
+}
+
+fn order_read_again(frame: &Value) -> Vec<Value> {
+    let now = json!(["/tmp/third-root", "/tmp/demo-root", "/tmp/other-root"]);
+    vec![ok(
+        frame,
+        json!({"rows": [{"id": "console.projectOrder", "value": now}]}),
+    )]
+}
+
+fn project_order_over_the_new_one(frame: &Value) -> Vec<Value> {
+    let was = json!(["/tmp/third-root", "/tmp/demo-root", "/tmp/other-root"]);
+    let moved = json!(["/tmp/third-root", "/tmp/other-root", "/tmp/demo-root"]);
+    if frame["params"]["was"] != was || frame["params"]["value"] != moved {
+        return vec![];
+    }
+    vec![ok(frame, json!({"rows": []}))]
+}
+
+/// Dies with a move written over an order another client saved, or refused without a word.
+#[test]
+fn a_move_over_an_order_changed_elsewhere_is_refused_and_the_new_one_shown() -> TestResult {
+    let frame = run_frames_ordered(
+        "project-order-stale",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", other_root_ledger),
+            Step::Expect("_yi/set_default", project_order_refused),
+            Step::Expect("_yi/settings", order_read_again),
+            Step::Expect("_yi/set_default", project_order_over_the_new_one),
+        ],
+        "wait-frame 5000 s-beta\n\
+         wait-frame 3000 demo-root 2 ▾\n\
+         key alt-shift-down\n\
+         wait-frame 3000 was changed elsewhere\n\
+         wait-idle 3000\n\
+         key alt-shift-down\n\
+         wait-idle 3000\n\
+         quit\n",
+        vec!["/tmp/demo-root".to_owned(), "/tmp/other-root".to_owned()],
+    )?;
+    let at = sidebar_order(&frame, &["other-root 1 ▾", "demo-root 2 ▾"])?;
+    assert!(at.is_sorted(), "{at:?}\n{frame}");
+    Ok(())
+}
+
+/// The file could not be written, so it holds what this console started with.
+fn project_order_unwritten(frame: &Value) -> Vec<Value> {
+    let error = json!({"code": -32602, "message": "config.json: Permission denied"});
+    vec![json!({"jsonrpc": "2.0", "id": frame["id"], "error": error})]
+}
+
+fn first_order_read_again(frame: &Value) -> Vec<Value> {
+    let now = json!(["/tmp/demo-root", "/tmp/other-root"]);
+    vec![ok(
+        frame,
+        json!({"rows": [{"id": "console.projectOrder", "value": now}]}),
+    )]
+}
+
+fn project_order_over_the_first(frame: &Value) -> Vec<Value> {
+    let was = json!(["/tmp/demo-root", "/tmp/other-root"]);
+    let moved = json!(["/tmp/other-root", "/tmp/demo-root"]);
+    if frame["params"]["was"] != was || frame["params"]["value"] != moved {
+        return vec![];
+    }
+    vec![ok(frame, json!({"rows": []}))]
+}
+
+/// Dies with a move judged against an order that was never saved, after one Yi could not write.
+#[test]
+fn a_move_after_one_that_was_not_saved_is_made_over_what_the_file_holds() -> TestResult {
+    let frame = run_frames_ordered(
+        "project-order-unwritten",
+        vec![
+            Step::Expect("initialize", init_reply),
+            Step::Expect("session/list", two_session_list),
+            Step::Expect("session/list", other_root_ledger),
+            Step::Expect("_yi/set_default", project_order_unwritten),
+            Step::Expect("_yi/settings", first_order_read_again),
+            Step::Expect("_yi/set_default", project_order_over_the_first),
+        ],
+        "wait-frame 5000 s-beta\n\
+         wait-frame 3000 demo-root 2 ▾\n\
+         key alt-shift-down\n\
+         wait-frame 3000 Permission denied\n\
+         wait-idle 3000\n\
+         key alt-shift-down\n\
+         wait-idle 3000\n\
+         quit\n",
+        vec!["/tmp/demo-root".to_owned(), "/tmp/other-root".to_owned()],
+    )?;
+    let at = sidebar_order(&frame, &["other-root 1 ▾", "demo-root 2 ▾"])?;
+    assert!(at.is_sorted(), "{at:?}\n{frame}");
+    Ok(())
 }
 
 fn filtered_project_order_saved(frame: &Value) -> Vec<Value> {
@@ -5201,7 +5449,7 @@ fn a_press_on_a_settings_row_saves_the_control_it_names() -> TestResult {
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\n\
          mouse down 110 10\nmouse up 110 10\nwait-frame 3000 ▌\n\
          type firefox\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
-         mouse down 110 13\nmouse up 110 13\nwait-frame 3000 100▌\n\
+         mouse down 110 14\nmouse up 110 14\nwait-frame 3000 100▌\n\
          key backspace\nkey backspace\nkey backspace\ntype 40\nkey enter\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\
          key left\nkey left\nkey left\nkey left\nwait-frame 3000 ▸ Permission mode\n\
          mouse down 110 5\nmouse up 110 5\nwait-frame 3000 saved\nwait-frame 500 !not saved\n\

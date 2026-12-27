@@ -24,7 +24,7 @@ use yd_ui::win::{Hub, Win, dispatch};
 
 use crate::{
     agents, changes, chat, code_view, containers, daemons, debugger, design, files, findings, logs,
-    lsp, plugin_kit, plugins, remote, search, settings, starts, trace,
+    lsp, plugin_kit, plugins, remote, search, settings, starts, thread_list, trace,
 };
 
 /// Brings a panel to the front as the window does: a phone fills with it, a Mac opens it beside.
@@ -41,6 +41,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || files::pane::menu::carry(win, tx, command, target, show)
         || across(win, tx, command, target, show)
         || settings::pane::pane_word(win, tx, command, target)
+        || thread_list::order::carry(win, command, target)
         || starts::carry(win, tx, command, show)
         || code_view::edit::carry(win, tx, command, target)
         || agents::pane::carry(win, tx, command, target, show)
@@ -62,6 +63,7 @@ pub fn carry(win: &mut Win, tx: &mut Tx, command: CommandId, target: &Target, sh
         || design::pane::carry(win, tx, command, target)
         || remote::pane::carry(win, tx, command, target)
         || chat::pane::carry(win, tx, command, target)
+        || chat::approval::carry(win, tx, command, target, show)
 }
 
 /// The pane a [`Show`] just brought to the front.
@@ -258,6 +260,7 @@ fn thing(
             code_view::help::why(hub, window, command, &on)
         }
         (REFERENCES, Kind::Lines) => code_view::refs::why(hub, window, address),
+        (_, Kind::Place) => thread_list::order::why(hub, window, command, address),
         (_, Kind::Finding) => findings::pane::why(hub, window, command, address),
         (AGENT_STOP | AGENT_TRACE, Kind::Agent) => agents::pane::why(hub, window, command, address),
         (_, Kind::Plugin | Kind::Number) => plugins::pane::why(hub, command, address),

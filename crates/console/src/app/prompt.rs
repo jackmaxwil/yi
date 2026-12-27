@@ -73,6 +73,7 @@ impl App {
 
     pub(super) fn park_prompts(&mut self) {
         self.lose_debug();
+        self.lose_commits();
         (self.pending).retain(|_, pending| matches!(pending.kind, RequestKind::Prompt(_)));
         self.lose_drafts();
     }

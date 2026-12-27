@@ -143,7 +143,7 @@ pub fn snapshot(tree: &Path, deadline: Option<Instant>) -> Result<Sha, LaneError
         &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     )?;
     let (index, copy) = (PathBuf::from(index.trim()), temp_index(tree));
-    let copied = std::fs::copy(&index, &copy);
+    let copied = yi_tools::copy_index(&index, &copy);
     let at = copy.to_string_lossy().into_owned();
     let run = |args: &[&str]| {
         let capture = super::hostgit::git_capture(

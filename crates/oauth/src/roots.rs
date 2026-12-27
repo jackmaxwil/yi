@@ -2,6 +2,12 @@ use ureq::rustls::RootCertStore;
 use ureq::rustls::pki_types::CertificateDer;
 use ureq::rustls::pki_types::pem::PemObject;
 
+/// The tool that reads and writes the person's own keychain; a test names a stand-in for it.
+#[must_use]
+pub fn security_tool() -> std::path::PathBuf {
+    std::env::var_os("YI_SECURITY_CLI").map_or_else(|| "/usr/bin/security".into(), Into::into)
+}
+
 pub fn keychain_pem(path: &str) -> Result<Vec<u8>, String> {
     #[cfg(not(target_os = "macos"))]
     {

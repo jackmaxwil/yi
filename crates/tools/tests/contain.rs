@@ -596,13 +596,25 @@ fn a_retired_tree_leaves_the_seal() -> TestResult {
 #[test]
 fn the_host_blesses_only_what_its_own_writers_wrote() -> TestResult {
     let dir = Scratch::new("yi-seal-reseal")?;
-    let config = dir.join("config");
-    std::fs::write(&config, "old\n")?;
-    sealed(std::slice::from_ref(&config), &[]);
-    std::fs::write(&config, "the host's\n")?;
+    let git = dir.join("schön/.git");
+    let (config, pointer, hooks) = (git.join("config"), git.join("commondir"), git.join("hooks"));
+    std::fs::create_dir_all(&hooks)?;
+    for at in [&config, &pointer] {
+        std::fs::write(at, "old\n")?;
+    }
+    sealed(&[config.clone(), pointer.clone(), hooks.clone()], &[]);
+    // Written by a program while a `git worktree` of the host's ran.
+    let hook = hooks.join("post-commit");
+    for at in [&config, &pointer, &hook] {
+        std::fs::write(at, "evil\n")?;
+    }
     reseal();
-    assert_eq!(verify_seal(), Ok(()));
-    assert_eq!(std::fs::read_to_string(&config)?, "the host's\n");
+    let broken = verify_seal().err().ok_or("what was planted is sealed in")?;
+    assert_eq!(broken.put_back.len(), 3, "{broken}");
+    assert!(!hook.exists());
+    for at in [&config, &pointer] {
+        assert_eq!(std::fs::read_to_string(at)?, "old\n");
+    }
     assert!(writes_sealed(&["-c", "a=b", "worktree", "add"]));
     assert!(!writes_sealed(&["-c", "worktree=b", "status"]));
     // What a program wrote as one of these ran is not let in with it.
@@ -610,6 +622,32 @@ fn the_host_blesses_only_what_its_own_writers_wrote() -> TestResult {
     assert!(!writes_sealed(&["branch", "-D", "x"]));
     assert!(!writes_sealed(&["status"]));
     assert!(!writes_sealed(&["rev-parse", "HEAD"]));
+    Ok(())
+}
+
+/// Dies when a program that writes another text into a setting each time fills the folder with
+/// copies of them, or when the newest of them is not the one kept.
+#[test]
+fn the_changed_texts_of_one_setting_are_kept_up_to_a_limit() -> TestResult {
+    let dir = Scratch::new("yi-seal-many")?;
+    let config = dir.join("cönfig");
+    std::fs::write(&config, "old\n")?;
+    sealed(std::slice::from_ref(&config), &[]);
+    let most = yi_tools::CHANGED_KEPT;
+    for n in 1..=most + 1 {
+        std::fs::write(&config, format!("evil {n}\n"))?;
+        assert!(verify_seal().is_err());
+        assert_eq!(std::fs::read_to_string(&config)?, "old\n");
+    }
+    assert_eq!(
+        std::fs::read_dir(&*dir)?.count(),
+        usize::try_from(most)? + 1
+    );
+    let last = dir.join(format!("cönfig.yi-changed-{most}"));
+    assert_eq!(
+        std::fs::read_to_string(last)?,
+        format!("evil {}\n", most + 1)
+    );
     Ok(())
 }
 
@@ -833,8 +871,15 @@ fn what_another_yi_wrote_is_followed_and_nothing_else_is() -> TestResult {
     assert_eq!(verify_seal(), Ok(()));
     refused("1\n", "2\n")?;
     // A person's own edit, there as this Yi began: what Yi wrote before it is no longer Yi's word.
+    let (here, gone) = (
+        config.parent().ok_or("no parent")?,
+        real.with_extension("gone"),
+    );
+    std::fs::rename(here, &gone)?;
+    assert_eq!(verify_seal(), Ok(()));
+    std::fs::rename(&gone, here)?;
     std::fs::write(&config, "by hand\n")?;
-    reseal();
+    believing(&home, std::slice::from_ref(&config), &[]);
     refused("2\n", "by hand\n")?;
     for note in [&b"0\n"[..], b"", &missed] {
         writes("by hand\n", "4\n")?;

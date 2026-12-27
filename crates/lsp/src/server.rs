@@ -351,6 +351,10 @@ pub fn unproxied(found: PathBuf, rustup: &Path, root: &Path) -> PathBuf {
 pub fn command(program: &Path, root: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(root);
+    // A trusted project's own code runs under a server, and the model can write that code (#906).
+    for variable in yi_types::child_dropped_vars() {
+        command.env_remove(variable);
+    }
     command
 }
 
@@ -749,6 +753,17 @@ mod tests {
         let methods = std::fs::read_to_string(root.join(".fake.methods"))?;
         assert!(!methods.lines().any(|method| method == "exit"), "{methods}");
         Ok(())
+    }
+
+    /// Dies with a provider key in what a trusted project's build scripts read.
+    #[test]
+    fn a_server_is_started_without_a_provider_key() {
+        let command = super::command(Path::new("/bin/cat"), Path::new("/"));
+        let gone: Vec<_> = (command.get_envs())
+            .filter_map(|(name, value)| value.is_none().then_some(name))
+            .collect();
+        assert!(gone.contains(&"ANTHROPIC_API_KEY".as_ref()), "{gone:?}");
+        assert_eq!(gone.len(), yi_types::child_dropped_vars().count());
     }
 
     /// Dies with servers left on a Debian or Ubuntu machine by a worker that was killed.

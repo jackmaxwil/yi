@@ -19,6 +19,16 @@ pub fn host(model: &Model) -> Option<&str> {
     model.wire.far.as_deref()
 }
 
+/// The machine Yi runs on when it is not this one: a far host, or a phone's Mac.
+pub(crate) fn elsewhere(model: &Model) -> Option<&str> {
+    model.wire.host.as_deref().or(host(model))
+}
+
+/// The machine Yi runs on, by a name that is true on a phone too.
+pub(crate) fn place(model: &Model) -> &str {
+    elsewhere(model).unwrap_or("this Mac")
+}
+
 /// The sentence of the feed's note row.
 pub fn note(table: Option<&Table>) -> Option<&str> {
     table?.find(&RowId::new(NOTE))?.words("say")

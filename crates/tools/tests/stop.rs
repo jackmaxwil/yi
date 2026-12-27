@@ -119,3 +119,123 @@ fn a_command_that_ignores_the_stop_is_killed_after_the_grace() -> Fallible {
     );
     Ok(())
 }
+
+/// Dies when a stopped command is waited for as long as a program that is none of its own holds
+/// its pipes (a server it left, or on macOS one that another thread started at the same instant),
+/// or when that program then dies of the pipe it writes to.
+#[test]
+fn a_stop_neither_waits_for_nor_ends_a_stranger_on_its_pipes() -> Fallible {
+    let dir = Scratch::new("yi-stop-stranger")?;
+    let mut shell = command("/bin/sh");
+    // Five seconds of it, whatever becomes of this test.
+    let server = "for n in $(seq 25); do echo tick; echo $n >> ticks; sleep 0.2; done";
+    shell.current_dir(&dir).env("SERVER", server).arg("-c").arg(
+        "python3 -c 'import os, signal\n\
+         signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n\
+         if os.fork() == 0:\n    os.setpgrp()\n    \
+         if os.fork() == 0: os.execvp(\"sh\", [\"sh\", \"-c\", os.environ[\"SERVER\"]])\n    os._exit(0)\n\
+         os.wait()'; echo said; : > ready; sleep 5",
+    );
+    let ready = dir.join("ready");
+    let cancelled: CancelFlag = Arc::new(move || ready.exists());
+    let started = Instant::now();
+    // More than a pipe holds, so the one that writes it is held up too.
+    let capture = run_captured(shell, Some(vec![b' '; 200_000]), &cancelled, OUTPUT_CAP)?;
+    let stopped = started.elapsed();
+    assert!(capture.cancelled);
+    assert!(capture.stdout.contains("said\n"), "{}", capture.stdout);
+    let ticks =
+        || std::fs::read_to_string(dir.join("ticks")).map_or(0, |text| text.lines().count());
+    let (then, asked) = (ticks(), Instant::now());
+    while ticks() < then + 2 {
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "stopped after {stopped:?}, and the stranger wrote {then} of 25 and no more"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// How many of the programs that wrote their number to `late` still run, and how many wrote it.
+fn left(dir: &Scratch) -> (usize, usize) {
+    // The system may take a moment to be done with one that was killed.
+    std::thread::sleep(Duration::from_millis(100));
+    let late = std::fs::read_to_string(dir.join("late")).unwrap_or_default();
+    let pids = late.lines().filter_map(|pid| pid.parse().ok());
+    let programs = pids.filter_map(yi_tools::Program::of);
+    let count = programs.filter(yi_tools::Program::runs).count();
+    (count, late.lines().count())
+}
+
+/// Dies when the job a stop's handler starts is taken for a stranger's once the shell that began it
+/// is over: the stop came back in 40 ms with nothing said, and the job ran on.
+#[test]
+fn a_job_that_the_handler_of_a_stop_starts_is_ended_too() -> Fallible {
+    for (name, deaf) in [("job", ""), ("deaf-job", "trap \"\" TERM; ")] {
+        let holder = format!(
+            "trap 'sh -c \"$JOB\" >/dev/null 2>&1 & exit' TERM
+            JOB='{deaf}echo $$ >> late; exec sleep 5'; export JOB; : > index.lock; sleep 5 & wait"
+        );
+        let (dir, capture) = cancelled_holder(name, &holder)?;
+        assert!(capture.cancelled, "{}", capture.stderr);
+        assert_eq!(capture.kill_error, None, "{name}");
+        let (count, all) = left(&dir);
+        assert_eq!((count, all), (0, 1), "{name}: {count} of {all} still run");
+    }
+    Ok(())
+}
+
+/// Dies when what a leader that is over left in its group is ended before its time, as a hook that
+/// still puts files back, or not at all once the time is over.
+#[test]
+fn a_group_without_its_leader_has_its_time_and_no_more() -> Fallible {
+    use std::os::unix::process::CommandExt as _;
+    for (name, grace, done) in [("in-time", 5000, true), ("too-long", 200, false)] {
+        let dir = Scratch::new(&format!("yi-stop-{name}"))?;
+        let time = if done { 3 } else { 5 };
+        let job = format!("trap \"\" INT TERM; echo $$ >> late; sleep {time}; : > done");
+        let mut leader = command("/bin/sh")
+            .args([
+                "-c",
+                "sh -c \"$JOB\" & for n in $(seq 40); do [ -s late ] && exit; sleep 0.1; done",
+            ])
+            .env("JOB", job)
+            .current_dir(&dir)
+            .process_group(0)
+            .spawn()?;
+        leader.wait()?;
+        let ended = yi_tools::end_group(leader.id(), Duration::from_millis(grace));
+        assert_eq!(ended, Ok(()), "{name}");
+        let (count, all) = left(&dir);
+        assert_eq!((count, all), (0, 1), "{name}: {count} of {all} still run");
+        assert_eq!(dir.join("done").exists(), done, "{name}");
+    }
+    Ok(())
+}
+
+/// Dies with a program left that a runner deaf to the stop began during it: in the command's group,
+/// or, as under `timeout`, in one of its own that outlives the shell that obeyed.
+#[test]
+fn what_a_deaf_runner_starts_during_the_stop_is_ended_too() -> Fallible {
+    // Incident: a loop with no end of its own outlived its test and filled the process table.
+    let runner = "trap '' TERM; : > index.lock; n=0; end=$(($(date +%s) + 4))
+        while [ $n -lt 60 ] && [ $(date +%s) -lt $end ]; do n=$((n + 1))
+        bash -c 'set -m; sleep 5 & echo $! >> late; wait' >/dev/null 2>&1 & sleep 0.05; done";
+    let regrouped = format!(
+        "cat > runner.sh <<'E'\n{runner}\nE\nbash -c 'set -m; sh runner.sh & wait' >/dev/null 2>&1"
+    );
+    // This one is over before the kill, and what it began has no parent to be found by then.
+    let over = regrouped
+        .replace("-lt 60", "-lt 15")
+        .replace("done\nE", "done; sleep 0.8\nE");
+    for (name, script) in [("deaf", runner), ("regrouped", &regrouped), ("over", &over)] {
+        let (dir, capture) = cancelled_holder(name, script)?;
+        assert!(capture.cancelled, "{}", capture.stderr);
+        assert_eq!(capture.kill_error, None, "{name}");
+        let (count, all) = left(&dir);
+        assert!(all > 0, "{name}: nothing was started");
+        assert_eq!(count, 0, "{name}: {count} of {all} still run");
+    }
+    Ok(())
+}

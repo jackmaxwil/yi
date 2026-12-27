@@ -17,6 +17,9 @@ use crate::root::tests::{INSETS, Phone, SIZE};
 
 type Check = Result<(), Box<dyn Error>>;
 
+/// The box of New chat, which is no session's.
+const NEW_CHAT: Field = yd_ui::win::field(yd_ui::pane::SCENE_PANE, yd_ui::shown::DRAFT);
+
 fn scratch(name: &str) -> Result<PathBuf, io::Error> {
     let dir = std::env::temp_dir().join(format!("yi-phone-hosts-{name}-{}", std::process::id()));
     let _fresh = fs::remove_dir_all(&dir);
@@ -273,6 +276,11 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
         let path = "/repo/limit.rs".to_owned();
         typed_into(&mut hub.model, DraftId { thread, path });
     }
+    let types = |phone: &mut Phone, words: &str| {
+        let edit = TextEdit::new(words);
+        phone.runtime.state.edits.insert(NEW_CHAT, edit);
+    };
+    types(&mut phone, "für forge");
     // The list always has the computer; New chat has it only once the relay's refusal is in.
     phone.press("phone.back")?;
     phone.press("phone.hosts.open")?;
@@ -298,11 +306,18 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
     phone.press("phone.hosts.row.studio")?;
     assert_eq!(state(&phone.runtime)?.joined.as_deref(), Some("forge"));
     phone.press("phone.hosts.row.studio")?;
-    let state = state(&phone.runtime)?;
+    let now = state(&phone.runtime)?;
     assert_eq!(
-        (state.joined.as_deref(), state.screen),
+        (now.joined.as_deref(), now.screen),
         (Some("studio"), Screen::Off)
     );
+    let edits = &phone.runtime.state.edits;
+    assert!(!edits.contains_key(&NEW_CHAT), "forge's words");
+    assert!(edits.contains_key(&RELAY_FIELD), "no host's own");
+    types(&mut phone, "für studio");
+    phone.runtime.update(|win, _| pick(win, "studio"));
+    let edits = &phone.runtime.state.edits;
+    assert!(edits.contains_key(&NEW_CHAT), "the same host again");
     // No host waits under studio's id: the road's fault, so nothing says to pair again.
     phone.until("studio's relay answers", |model| {
         matches!(model.wire.link, state::Link::Down { .. })
@@ -317,6 +332,11 @@ fn picking_another_host_starts_over_so_one_hosts_threads_never_show_as_anothers(
         0,
         "forge's session is not studio's"
     );
+    drop(hub);
+    types(&mut phone, "für studio");
+    phone.runtime.update(|win, _| forget(win, "studio"));
+    let edits = &phone.runtime.state.edits;
+    assert!(!edits.contains_key(&NEW_CHAT), "a forgotten host's words");
     Ok(())
 }
 

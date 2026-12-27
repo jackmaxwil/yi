@@ -226,17 +226,20 @@ impl Track {
         if moved.ticked.is_none() {
             self.enter(frame, moved.open.clone());
         }
-        // The call that lists the todos is not work under any of them.
-        if let Some(open) = self.open.as_mut().filter(|_| call.name != "todo") {
-            // Invariant: a step's line is drawn for its first call, so one with no call draws none.
-            if open.start.is_none() {
-                flush(steps, out);
-                (open.start, open.since) = (Some(out.len()), call.started);
+        if let Some(open) = self.open.as_mut() {
+            // The call that lists the todos is not work under any of them.
+            if call.name != "todo" {
+                // Invariant: a step's line is drawn for its first call, so none means no line.
+                if open.start.is_none() {
+                    flush(steps, out);
+                    (open.start, open.since) = (Some(out.len()), call.started);
+                }
+                open.calls = open.calls.saturating_add(1);
+                open.ended = call.ended.or(open.ended);
             }
-            open.calls = open.calls.saturating_add(1);
-            open.ended = call.ended.or(open.ended);
-            let at = anchors(frame);
-            if at.spec.as_deref() == Some(call.id.as_str()) {
+            let (at, id) = (anchors(frame), Some(call.id.as_str()));
+            let anchor = at.spec.as_deref() == id || at.todo.as_deref() == id;
+            if anchor && open.start.is_some() {
                 open.tables.push(call.id.clone());
             }
         }

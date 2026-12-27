@@ -81,7 +81,7 @@ pub fn run_tui_command(args: &Args, initial_prompt: Option<String>) -> i32 {
         follow: configured_follow(),
         subagent_linger: configured_subagent_linger(),
         assist: native_assist(args),
-        start_notice: crate::last_good_notice(),
+        start_notice: crate::user_config::start_notice(args.headless),
     };
     let control = match control(args) {
         Ok(control) => control,

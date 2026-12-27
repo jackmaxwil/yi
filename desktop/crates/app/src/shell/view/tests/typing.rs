@@ -268,6 +268,47 @@ fn an_answer_that_comes_late_leaves_the_keyboard_where_it_is() -> Check {
     Ok(())
 }
 
+/// Dies with a Return right behind the first letter taken as the window's Allow: the line break is
+/// lost, the phone leaves the file for the chat, or what waits there is allowed.
+#[test]
+fn a_return_behind_the_first_letter_is_the_files() -> Check {
+    for (phone, asked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let at = format!("phone: {phone}, asked: {asked}");
+        let mut read = if phone { Read::phone()? } else { Read::mac()? };
+        if !phone {
+            read.answered()?;
+        }
+        if asked {
+            let thread = read.id.thread.as_str();
+            let ask = format!(
+                r#"{{"dir":"recv","frame":{{"jsonrpc":"2.0","id":"perm-é","method":"session/request_permission","params":{{"sessionId":"{thread}","title":"bash requires permission","options":[{{"optionId":"allow_once","name":"Allow once","kind":"allow_once"}}]}}}}}}"#
+            );
+            play(&mut read.runtime.state.hub.try_borrow_mut()?.model, &ask)?;
+            settle(&mut read.runtime, SOON);
+        }
+        read.looked_at();
+        let was = read.said()?;
+        let asks = |read: &Read| {
+            read.runtime
+                .state
+                .hub
+                .try_borrow()
+                .map(|hub| hub.model.wire.asks.len())
+        };
+        let waited = asks(&read)?;
+        assert!(!asked || waited > 0, "{at}: nothing waits");
+        read.typed("ñ");
+        let (key, mods) = (Key::Enter, Mods::default());
+        read.runtime.key(KeyEvent { key, mods });
+        read.typed("d");
+        read.waits();
+        assert_eq!(read.said()?, format!("ñ\nd{was}"), "{at}");
+        assert_eq!(one(&read.runtime, PaneKind::Code)?, read.pane, "{at}");
+        assert_eq!(asks(&read)?, waited, "{at}");
+    }
+    Ok(())
+}
+
 /// Dies with a paste that is lost because it comes while the first letter waits for a tap.
 #[test]
 fn a_paste_behind_the_first_letter_goes_in_behind_it() -> Check {

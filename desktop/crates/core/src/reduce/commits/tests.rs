@@ -284,10 +284,109 @@ fn a_draft_never_goes_over_typed_words() -> Check {
     assert!(!app.commit()?.drafted());
     app.answer(&ask, json!({"text": "Another"}))?;
     assert_eq!(app.commit()?.message, "Mine");
+    assert_eq!(app.act(CommitAct::Draft)?, []);
+    let kept = "The message is yours: clear it, and Yi drafts one.";
+    let commit = app.commit()?;
+    assert_eq!(commit.said, Some((false, kept.to_owned())));
+    assert_eq!(
+        (commit.message.as_str(), commit.drafting()),
+        ("Mine", false)
+    );
+    app.act(CommitAct::Write(" \n".to_owned()))?;
     let ask = app.act(CommitAct::Draft)?;
     app.answer(&ask, json!({"text": null, "reason": "no model"}))?;
     let said = Some((false, "No draft: no model".to_owned()));
     assert_eq!(app.commit()?.said, said);
+    Ok(())
+}
+
+/// Dies when a draft that comes after the commit talks over how the commit went.
+#[test]
+fn a_late_draft_says_nothing_over_a_commit() -> Check {
+    for first in [true, false] {
+        let mut app = App::shown()?;
+        let draft = app.act(CommitAct::Draft)?;
+        app.act(CommitAct::Write("Mine".to_owned()))?;
+        let ask = app.act(CommitAct::Commit { push: false })?;
+        if first {
+            app.answer(&draft, json!({"text": "Another"}))?;
+        }
+        app.answer(&ask, recorded("commit")?)?;
+        if !first {
+            app.answer(&draft, json!({"text": "Another"}))?;
+        }
+        let commit = app.commit()?;
+        let said = Some((true, "Committed b534cf93.".to_owned()));
+        assert_eq!((&commit.said, commit.message.as_str()), (&said, ""));
+    }
+    Ok(())
+}
+
+/// Dies when an earlier draft's late answer is taken for the one asked for since a commit.
+#[test]
+fn a_late_draft_is_not_the_next_ones() -> Check {
+    let mut app = App::shown()?;
+    let late = app.act(CommitAct::Draft)?;
+    app.act(CommitAct::Write("Mine".to_owned()))?;
+    let ask = app.act(CommitAct::Commit { push: false })?;
+    app.answer(&ask, recorded("commit")?)?;
+    let next = app.act(CommitAct::Draft)?;
+    app.answer(&late, json!({"text": "Größe"}))?;
+    let commit = app.commit()?;
+    assert_eq!((commit.drafting(), commit.message.as_str()), (true, ""));
+    app.answer(&next, json!({"text": "日本"}))?;
+    assert_eq!(app.commit()?.message, "日本");
+    Ok(())
+}
+
+/// Dies when a yes to one branch pushes another, the folder having moved while the question stood,
+/// or when a look that only now names the branch the host asked by takes the question away.
+#[test]
+fn a_question_goes_with_the_branch_it_named() -> Check {
+    let goes = |branch: &str, main: bool| {
+        let mut answer = recorded("changes")?;
+        answer["id"] = json!(branch);
+        answer["push"] = json!({"remote": "origin", "branch": branch, "main": main, "ahead": 1});
+        Ok::<Value, Box<dyn std::error::Error>>(answer)
+    };
+    let mut app = App::shown()?;
+    let look = app.act(CommitAct::Look(Millis(LOOK.0 + 10)))?;
+    app.answer(&look, goes("main", true)?)?;
+    app.act(CommitAct::Write("Größe".to_owned()))?;
+    assert_eq!(app.act(CommitAct::Commit { push: true })?, []);
+    let look = app.act(CommitAct::Look(Millis(2 * LOOK.0 + 10)))?;
+    app.answer(&look, goes("wörk", false)?)?;
+    let moved = "A push goes somewhere else now, so nothing was pushed.";
+    let commit = app.commit()?;
+    assert_eq!(commit.confirm, None);
+    assert_eq!(commit.said, Some((false, moved.to_owned())));
+    assert_eq!(app.act(CommitAct::Confirm(true))?, []);
+
+    let ask = app.act(CommitAct::Commit { push: true })?;
+    let push = app.answer(&ask, recorded("commit")?)?;
+    app.answer(&push, json!({"confirm": "main"}))?;
+    let look = app.act(CommitAct::Look(Millis(3 * LOOK.0 + 10)))?;
+    app.answer(&look, goes("main", true)?)?;
+    let push = app.act(CommitAct::Confirm(true))?;
+    let sent = push.first().map(|ask| (ask.1.as_str(), &ask.2["confirm"]));
+    assert_eq!(sent, Some((PUSH_METHOD, &json!("main"))));
+    Ok(())
+}
+
+/// Dies when a look the host refused ticks again what a person had left out.
+#[test]
+fn a_refused_look_leaves_the_ticks() -> Check {
+    let mut app = App::shown()?;
+    let (path, first, _) = pieces(&app)?;
+    app.act(CommitAct::Tick(path, Some(first.clone())))?;
+    let refused = json!({"id": "", "refused": "A merge is on its way.", "files": []});
+    for (n, answer) in [(1, refused), (2, recorded("changes")?)] {
+        let look = app.act(CommitAct::Look(Millis(n * LOOK.0 + 10)))?;
+        app.answer(&look, answer)?;
+    }
+    let commit = app.commit()?;
+    assert_eq!(commit.tally().picked, 1);
+    assert!(!commit.picks.has(&commit.files()[0], &first));
     Ok(())
 }
 

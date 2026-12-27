@@ -28,7 +28,7 @@ pub(crate) struct SecretView {
 
 impl SecretView {
     pub(crate) fn new(name: SecretName, tx: CommandSender) -> Self {
-        let (host, header) = yi_runtime::secret::host_header(name.as_str());
+        let (host, header) = yi_types::secret::host_header(name.as_str());
         let custody = if host.is_some() {
             Custody::Wire
         } else {
@@ -91,13 +91,13 @@ impl SecretView {
     }
 
     fn destination(&self) -> String {
-        match (&self.host, &self.header) {
+        let goes = match (&self.host, &self.header) {
             (Some(host), Some(header)) => format!(
-                "Only {host} receives this, in the {header} header. Kept in the keychain. The model writes {{{{secret:{}}}}}; a consent row asks before the first use.",
-                self.name.as_str()
+                "Commands to {host} get it from Yi, in the {header} header; Yi does not show it to the model. Kept in the keychain."
             ),
-            _ => "Box custody: the value is passed to a contained command, never to a model. Keep it only if the command needs it.".to_owned(),
-        }
+            _ => "Box custody: the value is passed to a contained command, and Yi does not show it to the model. Keep it only if the command needs it.".to_owned(),
+        };
+        format!("{goes} {}", yi_types::secret::KEYCHAIN_ASKS)
     }
 
     fn options(&self, theme: &Theme) -> Line<'static> {
@@ -234,6 +234,11 @@ impl BottomView for SecretView {
     }
 
     fn paste(&mut self, text: &str) {
+        let lines = text.trim().lines().count();
+        if lines > 1 {
+            let why = format!("nothing pasted: a secret is one line, and this has {lines}");
+            return self.phase = Phase::Failed(why);
+        }
         for c in crate::popup::one_line(text).chars() {
             self.value.push(c);
         }
@@ -346,7 +351,8 @@ mod tests {
         let text = drawn(&card, &theme);
         assert!(text.contains("api.github.com"), "{text}");
         assert!(text.contains("Authorization: token {}"), "{text}");
-        assert!(text.contains("{{secret:github.token}}"), "{text}");
+        assert!(text.contains("get it from Yi"), "{text}");
+        assert!(text.contains("Any program you run can read it"), "{text}");
         assert!(text.contains("› Keep"), "{text}");
     }
 
@@ -356,7 +362,22 @@ mod tests {
         let (card, _rx) = view("jwt");
         let text = drawn(&card, &theme);
         assert!(text.contains("box custody"), "{text}");
-        assert!(text.contains("never to a model"), "{text}");
+        assert!(text.contains("does not show it to the model"), "{text}");
+        assert!(text.contains("Any program you run can read it"), "{text}");
+    }
+
+    /// Dies with a key of several lines joined by spaces, which the keychain then keeps broken.
+    #[test]
+    fn a_pasted_value_of_several_lines_is_refused() {
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let (mut card, mut rx) = view("github.token");
+        card.paste("-----BEGIN KEY-----\r\nabc\r\n-----END KEY-----\n");
+        assert!(drawn(&card, &theme).contains("nothing pasted: a secret is one line"));
+        card.handle_key(&key(KeyCodeValue::Enter));
+        assert!(rx.try_recv().is_err(), "a broken key was kept");
+        card.paste("ghp_1\n");
+        card.handle_key(&key(KeyCodeValue::Enter));
+        assert!(rx.try_recv().is_ok(), "one line and its break is one line");
     }
 
     #[test]

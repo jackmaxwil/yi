@@ -16,7 +16,6 @@ mod kill;
 mod lanes;
 mod local;
 mod lsp;
-mod mcp_child;
 mod memory;
 mod models;
 mod plan;
@@ -37,15 +36,16 @@ mod user_config;
 mod watch;
 mod why;
 mod worker;
-use mcp_child::{run_yi_mcp, run_yi_mcp_child};
+
 use std::sync::Arc;
+use yi_runtime::mcp_page;
 use yi_types::config::{DEFAULT_MAX_DEPTH, RlmConfig};
 
 use args::{Args, Resume, parse_args};
 use lanes::{SHUTDOWN_GRACE, claim_lane, configured_lanes, end_host, release_lane};
 use user_config::{
-    acp_session_kind, config, configured_auto_background, configured_roles, home, last_good_notice,
-    load_config, refreshed, reload_config,
+    acp_session_kind, config, configured_auto_background, configured_roles, home, load_config,
+    refreshed, reload_config,
 };
 
 use yi_runtime::{AgentSession, ProviderStream, SessionConfig};
@@ -150,6 +150,16 @@ fn build_session(
     reload_config();
     let args = &refreshed(args);
     drop(yi_runtime::retention::sweep_home_hourly(home()));
+    let sessions = default_session_dir(args);
+    // The day's one check is the person's: a harness with its own session directory leaves it.
+    let own = !unattended && sessions == home().join(".yi/sessions");
+    if own && user_config::health_notices() {
+        drop(yi_runtime::health::check_daily(
+            home(),
+            &sessions,
+            env!("ARCHITECTURE_VERSION"),
+        ));
+    }
     yi_runtime::node::configure_from(&config());
     if args.model.is_empty() {
         return Err(Refused {
@@ -406,7 +416,6 @@ fn build_session(
             eprintln!("warning: {why}");
         }
     }
-    let sessions = default_session_dir(args);
     for why in yi_runtime::spend::attach_configured(&session, config().spend.as_ref(), &sessions) {
         eprintln!("warning: {why}");
     }
@@ -445,7 +454,8 @@ struct McpOneShot;
 
 impl yi_runtime::fetch::McpResourceRead for McpOneShot {
     fn read(&self, server: &str, resource: &str) -> Result<String, String> {
-        run_yi_mcp(&[&format!("@{server}"), "resources-read", resource])
+        let session = format!("@{server}");
+        mcp_page::call(&["--json", &session, "resources-read", resource], None)
     }
 
     /// The kernel's connect: the entry is read from `config` by the `<file>:<entry>` form, so
@@ -457,11 +467,12 @@ impl yi_runtime::fetch::McpResourceRead for McpOneShot {
         session: &str,
     ) -> Result<String, String> {
         let reference = format!("{}:{entry}", config.display());
-        run_yi_mcp(&["connect", &reference, &format!("@{session}")])
+        let session = format!("@{session}");
+        mcp_page::call(&["--json", "connect", &reference, &session], None)
     }
 
-    fn invoke(&self, args: &[String]) -> Result<String, String> {
-        run_yi_mcp_child(false, args)
+    fn invoke(&self, args: &[&str], stop: &yi_runtime::CancelFlag) -> Result<String, String> {
+        mcp_page::call(args, Some(stop))
     }
 }
 
@@ -785,6 +796,7 @@ fn mcp_fast_path() {
 
 fn main() {
     yi_runtime::image::boot();
+    yi_runtime::health::set_build(env!("ARCHITECTURE_VERSION"));
     early::early();
     if let Err(error) = load_config() {
         eprintln!("error: {error}");
@@ -917,6 +929,7 @@ fn run_acp(args: &Args) -> i32 {
             build_session(&args, asker, shower, session, false, kind).map_err(shown)
         })
     };
+    let headless = args.headless;
     let options = yi_acp::AcpOptions {
         session_dir: default_session_dir(args),
         cwd: effective_cwd(args),
@@ -930,7 +943,7 @@ fn run_acp(args: &Args) -> i32 {
             let args = refreshed(&defaults_args);
             session_defaults(&args.model, args.thinking.unwrap_or_default(), args.mode)
         }),
-        notice: std::sync::Arc::new(last_good_notice),
+        notice: std::sync::Arc::new(move || user_config::start_notice(headless)),
     };
     yi_acp::run_acp(options, runtime)
 }
