@@ -1155,8 +1155,11 @@ field still decodes so an old contract keeps its frozen digest.
   over. A split child without a contract completes on the caller's word, so a split buys its
   parent one cheap claim, once.
 - The second attempt at a todo goes to the child that made the first (`SubagentHost::try_again`),
-  with the brief and what it failed on. The third is a new child's, and so is any attempt after the
-  delegation changed or after the provider refused the request itself.
+  with the brief and what it failed on. The third is a new child's, and so is any attempt after its
+  spawn settings changed (role, model, effort, isolation, wall, a command check, a reader's context)
+  or after the provider refused the request itself. A worker's changed context or stated criterion
+  reaches the same child in its brief. A child that cannot be built again gives way to a new one,
+  and the parent is told why.
 - `start` refuses a `judge` item and names the deciders that run (`cmd`, `schema`, `example`);
   the variant decodes so old journals replay, and a started one abstains `no judge`.
 - A legacy contract's retired `covers` globs are inert; its cmd items run at done.

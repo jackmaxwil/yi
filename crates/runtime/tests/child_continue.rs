@@ -478,6 +478,38 @@ async fn a_retried_todo_finds_what_it_left_in_its_checkout() -> Fallible<()> {
     Ok(())
 }
 
+/// Dies with a retry that quietly briefs a stranger: its parent believed the child that knew the
+/// code had gone on, and never heard that its checkout could not be taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_cannot_reach_its_child_says_why() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-plan-why")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let (run, said) = planned(&rig, &family)?;
+    family.queue(vec![done("first")])?;
+    family.queue(vec![done("second")])?;
+    let accept = json!({"command": "test -f left.txt"});
+    let delegation = json!({"spec": {"role": "worker", "isolation": "worktree"}, "accept": accept});
+    let todo = json!({"label": "port", "delegation": delegation});
+    run(json!({"op": "init", "goal": "port the panes", "todos": [todo]}));
+    assert!(says(&said, "plan: failed", 1).await, "{said:?}");
+    let first = spawned(&family)?.pop().ok_or("no child")?;
+    // What a sweep that could not commit a dead child's files leaves: its checkout, still there.
+    let parent = std::fs::read_to_string(rig.root.join("parent"))?;
+    let home = Path::new(&parent).with_file_name("home");
+    std::fs::create_dir_all(home.join(".yi/forks").join(&first))?;
+
+    run(json!({"op": "retry", "label": "port"}));
+    assert!(says(&said, "plan: failed", 2).await, "{said:?}");
+    assert_eq!(spawned(&family)?.len(), 2, "a new child has the todo");
+    let told = format!("{:?}", family.reports.lock().map_err(|_| "poisoned")?);
+    assert!(
+        told.contains("goes to a new child")
+            && told.contains(&format!("its checkout {}", home.display())),
+        "{told}"
+    );
+    Ok(())
+}
+
 /// Dies with a used-up deadline handed out again because the parent named only tokens.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_child_out_of_time_gets_more_only_when_its_parent_names_it() -> Fallible<()> {
