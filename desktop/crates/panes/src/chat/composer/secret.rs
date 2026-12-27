@@ -9,7 +9,7 @@ use yd_core::reduce::state::{Given, Secret};
 use yd_core::reduce::step::commands::{SECRET_ASK, SECRET_DROP, SECRET_KEEP};
 use yd_core::reduce::threads::Thread;
 use yd_core::tokens::Tokens;
-use yd_core::wire::request::{SecretName, host_header};
+use yd_core::wire::request::{KEYCHAIN_ASKS, SecretName, host_header};
 use yd_ui::a11y;
 use yd_ui::pane::PaneCx;
 use yd_ui::theme::look::{LABEL, META, colour};
@@ -84,14 +84,15 @@ fn cancel(win: &mut Win, pane: PaneId) {
 /// Who gets the value, and that the model does not.
 fn goes(secret: &Secret, place: &str) -> String {
     let name = secret.name.as_str();
-    match host_header(name).0 {
+    let goes = match host_header(name).0 {
         Some(to) => format!(
             "Commands to {to} get {name} from Yi, and the model never sees it. It is kept in the keychain of {place}."
         ),
         None => format!(
             "{name} is kept in the keychain of {place} and passed to a contained command that needs it, never to a model."
         ),
-    }
+    };
+    format!("{goes} {KEYCHAIN_ASKS}")
 }
 
 /// What the card draws: the secret asked for, what this window's field holds, and the machine.

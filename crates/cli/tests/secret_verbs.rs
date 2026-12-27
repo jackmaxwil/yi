@@ -4,7 +4,11 @@ use std::process::Output;
 
 use crate::yi_bin::{FAKE_SECURITY, yi_command};
 
-fn add(home: &Path, name: &str, value: &str) -> Result<Output, Box<dyn std::error::Error>> {
+pub(crate) fn add(
+    home: &Path,
+    name: &str,
+    value: &str,
+) -> Result<Output, Box<dyn std::error::Error>> {
     let mut child = yi_command(home)
         .env("YI_SECURITY_CLI", FAKE_SECURITY)
         .args(["secret", "add", name])
@@ -27,12 +31,12 @@ fn add_takes_the_value_on_stdin_and_prints_none_of_it() -> Result<(), Box<dyn st
     let home = std::env::temp_dir().join(format!("yi-secret-add-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home)?;
-    let output = add(&home, "db.pass", "s3cr3t-größe")?;
+    let output = add(&home, "db.pass", "s3cr3t-value")?;
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(output.status.success(), "{output:?}");
     assert!(!said.contains("s3cr3t"), "{said}");
     assert!(said.contains("db.pass"), "{said}");
-    assert_eq!(std::fs::read_to_string(home.join("kept"))?, "s3cr3t-größe");
+    assert_eq!(std::fs::read_to_string(home.join("kept"))?, "s3cr3t-value");
     let listed = yi_command(&home)
         .env("YI_SECURITY_CLI", FAKE_SECURITY)
         .args(["secret", "list"])
@@ -60,8 +64,9 @@ fn a_value_past_the_keychains_line_is_refused_in_words() -> Result<(), Box<dyn s
     assert_eq!(said.trim(), why);
     assert!(!home.join("security.calls").exists(), "the tool was asked");
     let kept = add(&home, "db.pass", &most)?;
+    let digits = format!("yi-hex:{}", "c3bc".repeat(512));
     assert!(kept.status.success(), "{kept:?}");
-    assert_eq!(std::fs::read_to_string(home.join("kept"))?, most);
+    assert_eq!(std::fs::read_to_string(home.join("kept"))?, digits);
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

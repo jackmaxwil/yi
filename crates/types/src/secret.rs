@@ -52,6 +52,9 @@ impl fmt::Debug for SecretName {
     }
 }
 
+/// What each card that keeps a secret says of the question its reads bring.
+pub const KEYCHAIN_ASKS: &str = "The first time a session uses it, macOS may ask you. \"Always Allow\" ends that, and also lets other programs that use the same tool read it.";
+
 /// The host a name's first part sends its value to, and the header it goes in; none is for a command.
 pub fn host_header(name: &str) -> (Option<String>, Option<String>) {
     match name.split('.').next().unwrap_or_default() {

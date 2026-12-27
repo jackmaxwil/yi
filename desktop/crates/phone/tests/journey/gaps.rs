@@ -98,7 +98,7 @@ fn holding(dir: &Path, bytes: &[u8]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
 #[test]
 #[ignore = "journey: needs a built yi; run `just phone-journey` in desktop/"]
 fn a_secret_typed_on_the_phone_is_in_the_hosts_keychain_alone() -> Check {
-    const VALUE: &str = "ghp-größe-0123456789";
+    const VALUE: &str = "ghp-value-0123456789";
     let host = Host::start()?;
     let folder = host.home.with_file_name("phone");
     let mut phone = Phone::first_run(&folder);

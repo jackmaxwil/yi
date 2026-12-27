@@ -56,8 +56,11 @@ fn the_broker_injects_the_header_and_binds_the_path() -> Result<(), Box<dyn std:
         seen.contains("Authorization: token ghp-secret-value-12345"),
         "{seen}"
     );
-    let registry = std::fs::read_to_string(home.join(".yi/secrets.broker.json"))?;
-    assert!(!registry.contains("ghp-secret-value-12345"));
+    let named = home.join(".yi/secrets.broker.json");
+    assert!(
+        !named.exists(),
+        "a value that dies with the chat is named on disk"
+    );
     let audit = std::fs::read_to_string(home.join(".yi/secrets.audit.jsonl"))?;
     assert!(!audit.contains("ghp-secret-value-12345"));
     drop(broker);

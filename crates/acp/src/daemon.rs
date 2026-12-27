@@ -898,6 +898,8 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             }
         };
         let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
+        // What a keychain refused one chat stays refused for all of this server's, one by one.
+        let _refusals = yi_runtime::secret::running(&options.home);
         let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));

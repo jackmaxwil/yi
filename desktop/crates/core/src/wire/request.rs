@@ -149,7 +149,7 @@ pub const HOST: &str = "_yi/host";
 pub use yi_types::acp_app::{AcpQuota, AcpQuotaGroup, AcpQuotaWindow};
 pub use yi_types::lane::CommitsResult;
 pub use yi_types::schedule::{Job, JobStatus, WatcherTrigger};
-pub use yi_types::secret::{SecretName, host_header};
+pub use yi_types::secret::{KEYCHAIN_ASKS, SecretName, host_header};
 /// A shell on the host for a client attached to the session, and the frames its output comes in.
 pub const PTY_OPEN: &str = yi_types::acp_pty::PTY_OPEN_METHOD;
 pub const PTY_INPUT: &str = yi_types::acp_pty::PTY_INPUT_METHOD;

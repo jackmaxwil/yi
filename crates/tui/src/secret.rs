@@ -91,12 +91,13 @@ impl SecretView {
     }
 
     fn destination(&self) -> String {
-        match (&self.host, &self.header) {
+        let goes = match (&self.host, &self.header) {
             (Some(host), Some(header)) => format!(
                 "Commands to {host} get it from Yi, in the {header} header; the model never sees it. Kept in the keychain."
             ),
             _ => "Box custody: the value is passed to a contained command, never to a model. Keep it only if the command needs it.".to_owned(),
-        }
+        };
+        format!("{goes} {}", yi_types::secret::KEYCHAIN_ASKS)
     }
 
     fn options(&self, theme: &Theme) -> Line<'static> {
@@ -351,10 +352,8 @@ mod tests {
         assert!(text.contains("api.github.com"), "{text}");
         assert!(text.contains("Authorization: token {}"), "{text}");
         assert!(text.contains("get it from Yi"), "{text}");
-        assert!(
-            !text.contains("before the first use"),
-            "nothing asks then: {text}"
-        );
+        assert!(text.contains("macOS may ask you"), "{text}");
+        assert!(text.contains("Always Allow"), "{text}");
         assert!(text.contains("› Keep"), "{text}");
     }
 
@@ -365,6 +364,7 @@ mod tests {
         let text = drawn(&card, &theme);
         assert!(text.contains("box custody"), "{text}");
         assert!(text.contains("never to a model"), "{text}");
+        assert!(text.contains("macOS may ask you"), "{text}");
     }
 
     /// Dies with a key of several lines joined by spaces, which the keychain then keeps broken.

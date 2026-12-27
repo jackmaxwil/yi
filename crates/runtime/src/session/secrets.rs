@@ -90,9 +90,12 @@ impl AgentSession {
         }
         // Kept before it is live: a refused value is neither spendable nor in place of an older one.
         crate::secret::keychain_keep(name, value).map_err(|err| err.to_string())?;
+        let (host, header) = yi_types::secret::host_header(name);
+        let home = yi_tools::plugin::home().ok_or("HOME is not set")?;
+        crate::secret::remember(&home, name, host.clone(), header.clone())
+            .map_err(|err| err.to_string())?;
         let broker = self.secret_broker().map_err(|err| err.to_string())?;
         broker.put(name, value).map_err(|err| err.to_string())?;
-        let (host, header) = yi_types::secret::host_header(name);
         let custody = if host.is_some() {
             Custody::Wire
         } else {

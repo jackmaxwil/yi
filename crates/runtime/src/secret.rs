@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -47,6 +47,7 @@ impl From<String> for SecretError {
 pub struct SecretBroker {
     child: Mutex<Child>,
     port: u16,
+    _running: Option<std::fs::File>,
 }
 
 impl SecretBroker {
@@ -82,6 +83,11 @@ impl SecretBroker {
         Ok(Self {
             child: Mutex::new(child),
             port,
+            _running: home
+                .join(REGISTRY)
+                .exists()
+                .then(|| running(home))
+                .flatten(),
         })
     }
 
@@ -274,6 +280,9 @@ impl Drop for SecretBroker {
     }
 }
 
+const REGISTRY: &str = ".yi/secrets.broker.json";
+
+/// The registry on disk names what the keychain holds; a value pasted into a chat dies with it.
 struct BrokerState {
     values: BTreeMap<SecretName, SecretValue>,
     registry: SecretRegistry,
@@ -283,7 +292,7 @@ struct BrokerState {
 
 impl BrokerState {
     fn load(home: &Path) -> Result<Self, SecretError> {
-        let path = home.join(".yi/secrets.broker.json");
+        let path = home.join(REGISTRY);
         let mut state = Self {
             values: BTreeMap::new(),
             registry: SecretRegistry {
@@ -320,38 +329,12 @@ impl BrokerState {
         Ok(())
     }
 
-    /// Only the broker spends the values: a keychain may ask its person for each one read.
-    fn load_kept(&mut self) {
-        if !cfg!(target_os = "macos") {
-            return;
-        }
-        let names: Vec<String> = self
-            .registry
-            .entries
-            .iter()
-            .filter(|(_, entry)| entry.custody != Custody::Never)
-            .map(|(name, _)| name.0.clone())
-            .collect();
-        for name in names {
-            let Ok(output) = yi_tools::command(security_path())
-                .arg("find-generic-password")
-                .arg("-s")
-                .arg(keychain_service(&name))
-                .arg("-w")
-                .output()
-            else {
-                continue;
-            };
-            if !output.status.success() {
-                continue;
-            }
-            let value = String::from_utf8_lossy(&output.stdout)
-                .trim_end_matches('\n')
-                .to_owned();
-            if !value.is_empty() {
-                self.values.insert(SecretName(name), SecretValue(value));
-            }
-        }
+    /// Whether `name` may be spent and its value is still in the keychain alone.
+    fn unread(&self, name: &SecretName) -> bool {
+        let entry = self.registry.entries.get(name);
+        !self.values.contains_key(name)
+            && entry.is_some_and(|entry| entry.custody != Custody::Never)
+            && crate::roots::security_tool().exists()
     }
 
     fn mask_text(&self, text: &str) -> String {
@@ -371,7 +354,6 @@ impl BrokerState {
             BrokerRequest::Put { name, value } => {
                 self.values.insert(name.clone(), value);
                 self.registry.entries.entry(name).or_default();
-                self.persist()?;
                 Ok(BrokerResponse::Stored)
             }
             BrokerRequest::Grant {
@@ -395,14 +377,23 @@ impl BrokerState {
                         path_prefix,
                     },
                 );
-                self.persist()?;
                 Ok(BrokerResponse::Stored)
             }
             BrokerRequest::Mask { text } => Ok(BrokerResponse::Masked {
                 text: self.mask_text(&text),
             }),
             BrokerRequest::Names => Ok(BrokerResponse::Names {
-                names: self.values.keys().cloned().collect(),
+                names: (self.values.keys())
+                    .chain(
+                        self.registry
+                            .entries
+                            .keys()
+                            .filter(|name| self.unread(name)),
+                    )
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
             }),
             BrokerRequest::Routes => Ok(BrokerResponse::Routes {
                 entries: self.registry.entries.clone(),
@@ -412,14 +403,6 @@ impl BrokerState {
     }
 
     fn spawn_command(&self, command: &str, cwd: PathBuf) -> Result<BrokerResponse, SecretError> {
-        let placeholders = regex::Regex::new(r"\{\{secret:([a-z0-9._-]+)\}\}")
-            .map_err(|error| SecretError::Refused(error.to_string()))?;
-        for captures in placeholders.captures_iter(command) {
-            let name = SecretName(captures[1].to_owned());
-            if !self.values.contains_key(&name) {
-                return Err(SecretError::Refused(format!("no secret named {}", name.0)));
-            }
-        }
         if self.registry.entries.iter().any(|(name, entry)| {
             entry.custody == Custody::Wire
                 && command.contains(&format!("{{{{secret:{}}}}}", name.0))
@@ -427,6 +410,14 @@ impl BrokerState {
             return Err(SecretError::Refused(
                 "a wire secret must not be substituted; the broker adds the header".to_owned(),
             ));
+        }
+        let placeholders = regex::Regex::new(r"\{\{secret:([a-z0-9._-]+)\}\}")
+            .map_err(|error| SecretError::Refused(error.to_string()))?;
+        for captures in placeholders.captures_iter(command) {
+            let name = SecretName(captures[1].to_owned());
+            if !self.values.contains_key(&name) {
+                return Err(SecretError::Refused(format!("no secret named {}", name.0)));
+            }
         }
         let mut filled = command.to_owned();
         let mut spent = Vec::new();
@@ -497,11 +488,12 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
             Some((name, path)) => (name.to_owned(), format!("/{path}")),
             None => (route.to_owned(), "/".to_owned()),
         };
-        let (entry, value, host) = {
+        let secret = SecretName(name.clone());
+        let (entry, host) = {
             let state = shared
                 .lock()
                 .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?;
-            let Some(entry) = state.registry.entries.get(&SecretName(name.clone())) else {
+            let Some(entry) = state.registry.entries.get(&secret) else {
                 return Ok((403, "text/plain".to_owned(), "no such route".to_owned()));
             };
             if entry.custody != Custody::Wire {
@@ -531,10 +523,18 @@ fn route_client(mut stream: TcpStream, shared: Arc<Mutex<BrokerState>>) {
             let Some(host) = entry.host.clone() else {
                 return Ok((403, "text/plain".to_owned(), "no host granted".to_owned()));
             };
-            let Some(value) = state.values.get(&SecretName(name.clone())) else {
-                return Ok((403, "text/plain".to_owned(), "no such secret".to_owned()));
-            };
-            (entry.clone(), value.clone(), host)
+            (entry.clone(), host)
+        };
+        if let Err(why) = ready(&shared, &secret) {
+            return Ok((403, "text/plain".to_owned(), why.to_string()));
+        }
+        let value = (shared.lock())
+            .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?
+            .values
+            .get(&secret)
+            .cloned();
+        let Some(value) = value else {
+            return Ok((403, "text/plain".to_owned(), "no such secret".to_owned()));
         };
         let upstream = if host.starts_with("http://") || host.starts_with("https://") {
             format!("{host}{path}")
@@ -624,19 +624,35 @@ impl BrokerState {
     }
 }
 
+/// Reads what `request`'s command is filled with, off the state lock, so a route still answers.
+fn filling(shared: &Mutex<BrokerState>, request: &BrokerRequest) -> Result<(), SecretError> {
+    let BrokerRequest::Spawn { command, .. } = request else {
+        return Ok(());
+    };
+    let entries = (shared.lock())
+        .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?
+        .registry
+        .entries
+        .clone();
+    (entries.iter())
+        .filter(|(name, entry)| {
+            entry.custody == Custody::Box && command.contains(&format!("{{{{secret:{}}}}}", name.0))
+        })
+        .try_for_each(|(name, _)| ready(shared, name))
+}
+
 pub fn broker_main() -> i32 {
     let Some(home) = std::env::var_os("HOME") else {
         eprintln!("yi __broker: HOME is not set");
         return 1;
     };
-    let mut state = match BrokerState::load(Path::new(&home)) {
+    let state = match BrokerState::load(Path::new(&home)) {
         Ok(state) => state,
         Err(error) => {
             eprintln!("yi __broker: {error}");
             return 1;
         }
     };
-    state.load_kept();
     let listener = match TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => listener,
         Err(error) => {
@@ -680,20 +696,15 @@ pub fn broker_main() -> i32 {
         };
         let response = match serde_json::from_str::<BrokerRequest>(&line) {
             Ok(request) => {
-                let result = shared
-                    .lock()
-                    .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()));
-                match result {
-                    Ok(mut state) => match state.handle(request) {
-                        Ok(response) => response,
-                        Err(error) => BrokerResponse::Error {
-                            message: error.to_string(),
-                        },
-                    },
-                    Err(error) => BrokerResponse::Error {
-                        message: error.to_string(),
-                    },
-                }
+                let answer = filling(&shared, &request).and_then(|()| {
+                    let mut state = shared
+                        .lock()
+                        .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))?;
+                    state.handle(request)
+                });
+                answer.unwrap_or_else(|error| BrokerResponse::Error {
+                    message: error.to_string(),
+                })
             }
             Err(error) => BrokerResponse::Error {
                 message: error.to_string(),
@@ -763,12 +774,6 @@ pub fn remembered(home: &Path) -> Result<Vec<(String, Custody, Option<String>)>,
         .collect())
 }
 
-pub fn security_path() -> PathBuf {
-    std::env::var_os("YI_SECURITY_CLI")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/usr/bin/security"))
-}
-
 /// The longest value kept. The tool's command line holds 4,095 bytes, and this one takes two hex
 /// digits a byte and the path of `yi`; past its end the tool prints what it was given.
 const VALUE_MAX: usize = 1024;
@@ -782,7 +787,7 @@ pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
             "a secret is at most {VALUE_MAX} bytes, and this one is {size}"
         )));
     }
-    if !security_path().exists() {
+    if !crate::roots::security_tool().exists() {
         return Err(SecretError::Refused(
             "persistence uses the OS keychain and is available on macOS only".to_owned(),
         ));
@@ -790,43 +795,132 @@ pub fn keychain_keep(name: &str, value: &str) -> Result<(), SecretError> {
     let exe = std::env::current_exe()?;
     let exe = exe.display().to_string().replace('\\', r"\\");
     let exe = exe.replace('"', "\\\"");
-    let hex: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let hex = yi_types::pairing::hex(value.as_bytes());
+    let plain = value.bytes().all(|byte| (b' '..=b'~').contains(&byte));
+    let given = match plain && !value.starts_with(DIGITS) {
+        true => format!("-X {hex}"),
+        false => format!("-w {DIGITS}{hex}"),
+    };
     let service = keychain_service(name);
-    let line = format!("add-generic-password -a yi -s {service} -T \"{exe}\" -X {hex}\n");
-    let mut child = yi_tools::command(security_path())
-        .arg("-i")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    child
-        .stdin
-        .take()
-        .ok_or_else(|| SecretError::Refused("security stdin is closed".to_owned()))?
-        .write_all(line.as_bytes())?;
-    let output = child.wait_with_output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    let why = said.lines().next().unwrap_or("the keychain gave no reason");
-    let why = why.rsplit("): ").next().unwrap_or(why);
-    let why = why.trim_start_matches("security: ");
-    Err(SecretError::Refused(why.to_owned()))
+    let line = format!("add-generic-password -a yi -s {service} -T \"{exe}\" {given}\n");
+    may_ask_again(name);
+    security(&["-i"], Some(line)).map_err(SecretError::Refused)?;
+    Ok(())
 }
 
 pub fn keychain_forget(name: &str) -> Result<bool, SecretError> {
-    let output = yi_tools::command(security_path())
-        .arg("delete-generic-password")
-        .arg("-s")
-        .arg(keychain_service(name))
-        .output()?;
-    if output.status.success() {
-        return Ok(true);
+    may_ask_again(name);
+    let service = keychain_service(name);
+    match security(&["delete-generic-password", "-s", &service], None) {
+        Ok(_) => Ok(true),
+        Err(why) if why.contains(MISSING) => Ok(false),
+        Err(why) => Err(SecretError::Refused(why)),
     }
-    let said = String::from_utf8_lossy(&output.stderr);
-    if said.contains("could not be found") || said.contains("The specified item") {
-        return Ok(false);
+}
+
+/// How long the person has to answer what the keychain asks, a little under the console's wait.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(100);
+const MISSING: &str = "could not be found";
+/// Opens a value kept as its digits: the tool prints one that is not plain ASCII as bare hex,
+/// and a token that is hex itself would read the same.
+const DIGITS: &str = "yi-hex:";
+
+/// Runs the keychain's tool, `line` on its stdin; what it printed, or why it refused.
+fn security(args: &[&str], line: Option<String>) -> Result<String, String> {
+    let mut tool = yi_tools::command(crate::roots::security_tool());
+    tool.args(args);
+    let line = line.map(String::into_bytes);
+    let ran = yi_tools::run_captured_until(tool, line, None, ANSWER, yi_tools::OUTPUT_CAP)?;
+    if ran.cancelled {
+        return Err(format!("no answer in {} seconds", ANSWER.as_secs()));
     }
-    Err(SecretError::Refused(said.trim().to_owned()))
+    if ran.exit_code == Some(0) {
+        return Ok(ran.stdout);
+    }
+    let why = ran.stderr.lines().next().unwrap_or("it gave no reason");
+    Err(why.rsplit(": ").next().unwrap_or(why).to_owned())
+}
+
+fn keychain_read(name: &str) -> Result<SecretValue, String> {
+    let service = keychain_service(name);
+    let held = security(&["find-generic-password", "-s", &service, "-w"], None)?;
+    let held = held.strip_suffix('\n').unwrap_or(&held);
+    let Some(digits) = held.strip_prefix(DIGITS) else {
+        return Ok(SecretValue::new(held));
+    };
+    let byte = |at: usize| u8::from_str_radix(digits.get(at..at.saturating_add(2))?, 16).ok();
+    let bytes: Option<Vec<u8>> = (0..digits.len()).step_by(2).map(byte).collect();
+    let value = bytes.and_then(|bytes| String::from_utf8(bytes).ok());
+    value
+        .map(SecretValue)
+        .ok_or_else(|| "it is not a value Yi kept".to_owned())
+}
+
+/// One file for each value the keychain refused, saying why. Every chat reads them, so one refusal
+/// holds for all; the last Yi to end leaves them for the next to clear.
+fn refusals(home: &Path) -> PathBuf {
+    home.join(".yi/secrets.refused")
+}
+
+/// Held for as long as a Yi runs. One that finds no other running clears what was refused.
+pub fn running(home: &Path) -> Option<std::fs::File> {
+    yi_session::create_owner_only_dir(&home.join(".yi")).ok()?;
+    let held = yi_session::try_lock_file(&home.join(".yi/secrets.lock")).ok()?;
+    if held.is_ok() {
+        let _none_were_refused = std::fs::remove_dir_all(refusals(home));
+    }
+    let held = held.unwrap_or_else(|others| others);
+    held.lock_shared().ok()?;
+    Some(held)
+}
+
+/// The person took `name` up by hand, so its next need may ask them.
+fn may_ask_again(name: &str) {
+    if let Some(home) = yi_tools::plugin::home() {
+        let _none_was_refused = std::fs::remove_file(refusals(&home).join(name));
+    }
+}
+
+/// Has the value of `name` read at its first need. Incident: read at each start, every secret put
+/// a question on the person's screen; now one is asked at a time, and none again once refused.
+fn ready(shared: &Mutex<BrokerState>, name: &SecretName) -> Result<(), SecretError> {
+    let state = || {
+        shared
+            .lock()
+            .map_err(|_| SecretError::Refused("broker lock poisoned".to_owned()))
+    };
+    let home = state()?.home.clone();
+    if !state()?.unread(name) {
+        return Ok(());
+    }
+    let refused = refusals(&home);
+    let _one_at_a_time = yi_session::lock_file(&refused.join(".lock"))?;
+    if !state()?.unread(name) {
+        return Ok(());
+    }
+    let (label, refused) = (&name.0, refused.join(&name.0));
+    let why = match std::fs::read_to_string(&refused) {
+        Ok(why) => why,
+        Err(_) => match keychain_read(label) {
+            Ok(value) => {
+                state()?.values.insert(name.clone(), value);
+                return Ok(());
+            }
+            Err(why) if why.contains(MISSING) => {
+                forget(&home, label)?;
+                state()?.registry.entries.remove(name);
+                return Err(SecretError::Refused(format!(
+                    "{label} is not in the keychain; the person can give it with /secret {label}"
+                )));
+            }
+            Err(why) => {
+                std::fs::write(&refused, &why)?;
+                why
+            }
+        },
+    };
+    Err(SecretError::Refused(format!(
+        "the keychain did not give {label}: {}. Yi asks for it again only once the person has given it with /secret {label}, or has started Yi anew.",
+        why.trim_end_matches('.')
+    )))
 }

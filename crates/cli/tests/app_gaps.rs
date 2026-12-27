@@ -198,7 +198,7 @@ fn a_list_changed_by_one_client_is_not_put_back_by_another() -> TestResult {
 /// reason given when the keychain refuses it; or with the server held while the keychain asks.
 #[test]
 fn a_secret_given_at_an_app_goes_to_the_keychain_alone() -> TestResult {
-    const VALUE: &str = "ghp-größe-0123456789";
+    const VALUE: &str = "ghp-value-0123456789";
     let (dir, _daemon, mut client, session) = served(json!({}), &[])?;
     let give = |name: &str| json!({"sessionId": session, "name": name, "value": VALUE});
     let kept = client.request("s", "_yi/secret", give("github.token"))?;
