@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ use yi_types::schedule::DeliveryMode;
 
 use crate::fetch::FetchLog;
 use crate::goal::DeliverFn;
+use crate::skills::Skill;
 use crate::skills::matching::Matcher;
 
 // Incident: always-on skill bodies were the cost regression; two pointers a message is the budget.
@@ -353,22 +355,24 @@ struct SkillLoader {
 
 impl SkillLoader {
     /// `asked` is a typed `$name`; any other load also needs `auto` and the skill's own marker.
-    fn body(&self, name: &str, asked: bool) -> Option<String> {
+    fn body(&self, name: &str, asked: bool, found: &OnceCell<Vec<Skill>>) -> Option<String> {
         use yi_types::config::SkillRouting;
-        if self.routing == SkillRouting::Pointers {
+        if self.routing == SkillRouting::Pointers || !asked && self.routing != SkillRouting::Auto {
             return None;
         }
-        let skill = (crate::skills::discover(&self.cwd, &self.home).into_iter())
-            .find(|skill| skill.name == name)?;
+        let skill = (found
+            .get_or_init(|| crate::skills::discover(&self.cwd, &self.home))
+            .iter())
+        .find(|skill| skill.name == name)?;
         if yi_tools::walled(&self.deny_read, &skill.path) {
             return None;
         }
         let says = |key: &str| skill.frontmatter.get(key).is_some_and(|v| v == "true");
         let reviewed = says("auto-load") && !says("disable-model-invocation");
-        if !(asked || self.routing == SkillRouting::Auto && reviewed) {
+        if !(asked || reviewed) {
             return None;
         }
-        let body = crate::skills::authorized_body(&self.cwd, &self.home, &skill).ok()?;
+        let body = crate::skills::authorized_body(&self.cwd, &self.home, skill).ok()?;
         let envelope = format!("Loaded skill: {name}\n\n{body}");
         (envelope.len() <= 8192).then_some(envelope)
     }
@@ -738,6 +742,7 @@ impl RuleEngine {
         let mut pointers = Vec::new();
         let mut counted = 0_usize;
         let mut dropped = Vec::new();
+        let found = OnceCell::new();
         for (rule, hit) in calls {
             let name = rule.name.as_str();
             let evidence = Evidence::skill(rule);
@@ -752,7 +757,8 @@ impl RuleEngine {
             let sure = hit.is_none_or(|hit| hit.whole && alone);
             if sure
                 && (hit.is_some() || asked.contains(name))
-                && let Some(body) = loader.and_then(|loader| loader.body(name, hit.is_none()))
+                && let Some(body) =
+                    loader.and_then(|loader| loader.body(name, hit.is_none(), &found))
             {
                 state.loaded.insert(name.to_owned());
                 notes.push(AgentMessage::host_note("skill", body, yi_session::now_ms()));
@@ -771,7 +777,7 @@ impl RuleEngine {
         for name in &asked {
             if skills().all(|rule| rule.name != *name)
                 && !self.skill_already_loaded(&state, name)
-                && let Some(body) = loader.and_then(|loader| loader.body(name, true))
+                && let Some(body) = loader.and_then(|loader| loader.body(name, true, &found))
             {
                 state.loaded.insert(name.clone());
                 notes.push(AgentMessage::host_note("skill", body, yi_session::now_ms()));
