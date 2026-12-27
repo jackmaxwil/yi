@@ -3150,8 +3150,8 @@ fn a_clients_subscription_keeps_the_floor_the_checkout_and_its_own_source() -> T
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().contains("mail-"))
             .map(|entry| entry.path())
-            .filter(|path| !path.to_string_lossy().contains("/mail-"))
             .collect();
         names.sort();
         names
