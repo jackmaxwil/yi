@@ -59,7 +59,9 @@ pub(super) fn text(root: &Path, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(super) fn scan(root: &Path) -> Scan {
+/// The tests under `root`, and the files `held`, in which a runner named tests, whatever is read in
+/// them: their names, their size and their own words may say nothing of a test.
+pub(super) fn scan(root: &Path, held: &BTreeSet<String>) -> Scan {
     let gate = CatastrophicContext::detect(root);
     let gate = ReadGate::new(&gate);
     let paths = yi_tools::list_files(root, FILES);
@@ -81,17 +83,19 @@ pub(super) fn scan(root: &Path) -> Scan {
     let (mut files, mut marks) = (BTreeMap::new(), BTreeMap::new());
     let mut texts = HashMap::new();
     let (mut listed, mut dropped, mut large) = (0_usize, 0_usize, 0_usize);
-    for path in paths.into_iter().filter(|path| !foreign(path)) {
+    let paths = (paths.into_iter()).filter(|path| !foreign(path) && !held.contains(path));
+    for path in paths.chain(held.iter().cloned()) {
+        let kept = held.contains(&path);
         let name = path.rsplit('/').next().unwrap_or(&path);
         let mark = MARKS.contains(&name);
-        if !mark && !may_test(&path) {
+        if !mark && !kept && !may_test(&path) {
             continue;
         }
         let Ok(file) = gate.open(&root.join(&path), &[]) else {
             continue;
         };
         let size = file.metadata().map_or(0, |meta| meta.len());
-        if size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
+        if !kept && size > u64::try_from(MAX_DRAFT).unwrap_or(u64::MAX) {
             large = large.saturating_add(1);
             continue;
         }
@@ -132,7 +136,7 @@ pub(super) fn scan(root: &Path) -> Scan {
                 });
             }
         }
-        if !tests.is_empty() {
+        if kept || !tests.is_empty() {
             texts.insert(path.clone(), hash(&text));
             files.insert(
                 path.clone(),

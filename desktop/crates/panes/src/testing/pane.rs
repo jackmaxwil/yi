@@ -202,7 +202,7 @@ fn add(win: &mut Win, pane: PaneId) {
 fn tab(pane: &PaneCx<'_>) -> Tabs {
     let bench = bench_of(pane.hub, pane.pane);
     let meta = bench
-        .map(|bench| bench.counts().words())
+        .map(Bench::tally)
         .unwrap_or_default();
     let tab = Tab {
         meta,
@@ -296,7 +296,7 @@ fn standing(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> El {
     let counts = bench.counts();
     let ink = match bench.run().map(|run| &run.state) {
         Some(RunState::Done) if counts.failed > 0 => tokens.bad,
-        Some(RunState::Done) if counts.passed > 0 => tokens.ok,
+        _ if bench.passed() => tokens.ok,
         _ => tokens.fg,
     };
     let head = text(bench.headline()).font(WORDS).color(colour(ink));

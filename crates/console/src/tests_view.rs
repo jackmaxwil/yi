@@ -243,7 +243,7 @@ impl Page<'_> {
         let counts = bench.counts();
         let ink = match bench.run().map(|run| &run.state) {
             Some(RunState::Done) if counts.failed > 0 => theme.error,
-            Some(RunState::Done) if counts.passed > 0 => theme.success,
+            _ if bench.passed() => theme.success,
             _ => theme.text,
         };
         let head = Style::default().fg(ink).add_modifier(Modifier::BOLD);

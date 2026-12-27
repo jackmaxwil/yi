@@ -104,6 +104,8 @@ pub(super) struct Book {
     unbegun: BTreeSet<String>,
     /// A compiler gave a place where the tests do not build.
     pub unbuilt: bool,
+    /// Files the runner out now named tests in, and the reading does not know.
+    pub strange: BTreeSet<String>,
     /// A test the runner out now was not asked for failed, which its exit code tells too.
     pub aside: bool,
     /// Rows went away since the apps were told.
@@ -158,6 +160,7 @@ impl Book {
     ) {
         (self.before, self.skipped) = (HashMap::new(), Moved::default());
         (self.gone, self.unbegun) = (Moved::default(), BTreeSet::new());
+        self.strange.clear();
         self.unbuilt = false;
         let mut runs = BTreeSet::from([id]);
         for (path, file) in &mut self.files {
@@ -261,6 +264,15 @@ impl Book {
         })
     }
 
+    /// The files under `root` that have rows, which a new reading is to hold on to.
+    pub(super) fn held(&self, root: &Path) -> BTreeSet<String> {
+        let files = self
+            .files
+            .values()
+            .filter(|file| !file.loose && self.root == root);
+        files.map(|file| file.path.clone()).collect()
+    }
+
     pub(super) fn finished(&self) -> Vec<String> {
         let known =
             |file: &&TestFile| !file.loose && file.tests.iter().any(|test| test.state.finished());
@@ -273,7 +285,9 @@ impl Book {
         for (path, now) in texts {
             let tests = self.files.get_mut(path).map(|file| &mut file.tests);
             for test in tests.into_iter().flatten() {
-                let then = self.texts.get(&test.run).and_then(|then| then.get(path));
+                let then = self.texts.get_mut(&test.run);
+                // Of a file only its runner knew, the first look after the run says how it was.
+                let then = then.map(|then| then.entry(path.clone()).or_insert(*now));
                 let edited = then.is_some_and(|then| then != now);
                 let old = test.state.finished() && (test.missed || edited);
                 if test.old != old {
@@ -284,8 +298,8 @@ impl Book {
         }
     }
 
-    /// Takes a new reading of the files, and of what is not saved in them, every result it still
-    /// has a test for kept.
+    /// Takes a new reading of the files, and of what is not saved in them, every result kept that it
+    /// has a test for still, or that is of one it never had.
     pub(super) fn take(&mut self, root: &Path, scan: &Scan, drafts: Vec<(String, u64)>) {
         if self.root != root {
             (self.files, self.known) = (BTreeMap::new(), HashMap::new());
@@ -298,6 +312,10 @@ impl Book {
                 continue;
             }
             let Some(file) = files.get_mut(path) else {
+                // A runner named it once the reading had begun.
+                if root.join(path).is_file() {
+                    files.insert(path.clone(), held.clone());
+                }
                 continue;
             };
             let lines: HashMap<&str, usize> = (file.tests.iter())
@@ -322,6 +340,7 @@ impl Book {
             let kept = kept.collect();
             file.merge(kept);
         }
+        files.retain(|_, file| !file.tests.is_empty());
         for (path, file) in &scan.files {
             for test in &file.tests {
                 self.known
@@ -587,8 +606,10 @@ impl Book {
             pick().is_some_and(|pick| places.unit.owns(&pick))
         });
         let loose: HashSet<String> = loose.map(|file| file.path.clone()).collect();
+        let strange = std::mem::take(&mut self.strange);
+        let own = |path: &String| loose.contains(path) || strange.contains(path);
         let mut files: Vec<&mut TestFile> = (self.files.values_mut())
-            .filter(|file| places.holds(&file.path) || loose.contains(&file.path))
+            .filter(|file| places.holds(&file.path) || own(&file.path))
             .filter(|file| places.asks(&file.path))
             .collect();
         let has = |files: &[&mut TestFile], state: TestState| {
@@ -830,7 +851,33 @@ pub(super) fn resolve(root: &Path, units: &[Unit], beside: &str, named: &str) ->
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::os::unix::process::CommandExt as _;
+
+    use super::super::scan::{self, Known, Placed};
+    use super::{Book, Folder, TestState};
+
+    /// Dies with a result lost that came between the reading of the files and the list made of it.
+    #[test]
+    fn a_file_a_runner_named_since_the_reading_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (dir, mut book) = (Folder::new()?, Book::new());
+        let (root, path) = (dir.0.as_path(), "shop/tests.py");
+        std::fs::create_dir(root.join("shop"))?;
+        std::fs::write(root.join(path), "")?;
+        let read = scan::scan(root, &BTreeSet::new());
+        book.take(root, &read, Vec::new());
+        let at = Placed {
+            loose: false,
+            ..scan::loose(path.to_owned(), "test_total", Known::default())
+        };
+        assert!(book.put(at, Some(TestState::Failed), None, 1));
+        book.take(root, &read, Vec::new());
+        assert!(book.files.contains_key(path));
+        std::fs::remove_file(root.join(path))?;
+        book.take(root, &read, Vec::new());
+        assert!(!book.files.contains_key(path));
+        Ok(())
+    }
 
     /// Dies with a program of somebody else's ended by the number a dead host's folder names, or
     /// with the runner that host left going on.
@@ -851,7 +898,7 @@ mod tests {
             yi_tools::private_dir(&dir)?;
             let (wrote, job) = (dir.join("wrote"), dir.join(super::JOB));
             let script = format!(
-                "p=$$; {{ echo $p; {}; }} > '{1}' && mv '{1}' '{2}'; exec sleep 600",
+                "p=$$; {{ echo $p; {}; }} > '{1}' && mv '{1}' '{2}'; exec sleep 60",
                 yi_tools::BEGAN,
                 wrote.display(),
                 job.display()

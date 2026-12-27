@@ -1119,6 +1119,106 @@ fn a_whole_run_drops_what_neither_it_nor_the_text_names() -> TestResult {
     Ok(())
 }
 
+/// A project with tests no reading of their files finds: in a file by a name of its own, in one past
+/// the size that is read, and in a class that has them from another file.
+fn shared(desk: &Desk) -> TestResult {
+    let py = desk.play.root.join("py");
+    for (path, text) in [
+        (
+            "pytest.ini",
+            "[pytest]\npython_files = tests.py test_*.py\n",
+        ),
+        ("shop/tests.py", "def test_total():\n    assert 1 == 2\n"),
+        ("tests/test_ok.py", "def test_adds(): pass\n"),
+        (
+            "tests/test_base.py",
+            "class Shop:\n    def test_sells(self):\n        assert self.n, \"nothing sold\"\n",
+        ),
+        (
+            "tests/test_sub.py",
+            "from test_base import Shop\n\n\nclass TestSub(Shop):\n    n = 0\n",
+        ),
+    ] {
+        write(&py.join(path), text)?;
+    }
+    let row = "# a table that was written by a program\n";
+    let large = ["def test_large():\n    assert 0\n", &row.repeat(60_000)].concat();
+    write(&py.join("tests/test_large.py"), &large)?;
+    for theirs in ["tests/test_calc.py", "tests/test_bad.py"] {
+        std::fs::remove_file(py.join(theirs))?;
+    }
+    Ok(())
+}
+
+/// Every test [`shared`] has that only pytest names, each of which fails.
+const SHARED: [(&str, &str); 3] = [
+    ("py/shop/tests.py", "test_total"),
+    ("py/tests/test_large.py", "test_large"),
+    ("py/tests/test_sub.py", "TestSub::test_sells"),
+];
+
+/// Dies with a failed test gone from the list, or out of reach of Run failed and of a press of its
+/// own, once the files are read again and the reading finds no test in its file; or with a run of
+/// others read as passed while it fails still.
+#[test]
+fn a_failure_only_its_runner_names_stays_until_it_passes() -> TestResult {
+    let mut desk = Desk::new(&["py"])?;
+    shared(&desk)?;
+    let again = |desk: &mut Desk| {
+        desk.app.lost();
+        desk.send();
+    };
+    let replay = |desk: &Desk, name: &str, code| {
+        let (said, wrote) = (format!("{name}.txt"), format!("{name}.xml"));
+        desk.play.replay("python", &said, &wrote, code)
+    };
+    // Listed only, and read again by another app before the press.
+    desk.play
+        .replay("python", "pytest-shared-list.txt", "", 0)?;
+    desk.press(TestsAsk::List);
+    desk.until(|app| app.run().is_some() && !app.going())?;
+    again(&mut desk);
+    for (path, name) in SHARED {
+        assert_eq!(desk.test(path, name)?.state, Idle);
+    }
+    replay(&desk, "pytest-shared", 1)?;
+    desk.run(TestsOf::All)?;
+    assert_eq!(problems(&desk), Vec::<&str>::new());
+    again(&mut desk);
+    for (path, name) in SHARED {
+        assert_eq!(desk.test(path, name)?.state, Failed, "{path}");
+    }
+    replay(&desk, "pytest-shared-ok", 0)?;
+    desk.run(one("py/tests/test_ok.py", "test_adds"))?;
+    let said = desk.app.headline();
+    assert!(said.contains(" failed earlier · 1 passed in "), "{said}");
+    assert!(!desk.app.passed(), "{said}");
+    replay(&desk, "pytest-shared-failed", 1)?;
+    for of in [
+        TestsOf::Failed,
+        one(SHARED[2].0, SHARED[2].1),
+        file(SHARED[2].0),
+    ] {
+        desk.run(of)?;
+    }
+    let ran = desk.play.ran();
+    let ran: Vec<&str> = ran.lines().rev().take(3).collect();
+    for (path, name) in SHARED {
+        let id = [path.trim_start_matches("py/"), "::", name].concat();
+        assert!(ran[2].contains(&id), "{ran:?}");
+    }
+    assert!(
+        ran[1].ends_with(" tests/test_sub.py::TestSub::test_sells"),
+        "{ran:?}"
+    );
+    assert!(ran[0].ends_with(" tests/test_sub.py"), "{ran:?}");
+    // Its file is gone, and its failure with it.
+    std::fs::remove_file(desk.play.root.join(SHARED[0].0))?;
+    again(&mut desk);
+    assert!(desk.test(SHARED[0].0, SHARED[0].1).is_err());
+    Ok(())
+}
+
 /// Dies with an ignored test failed on a run that went well: nextest says that it began, and says
 /// no more of it. The other package's test ends its program, which is a failure still.
 #[test]

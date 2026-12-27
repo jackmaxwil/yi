@@ -329,7 +329,7 @@ impl Bench {
         let root = root.canonicalize().map_err(|error| error.to_string())?;
         match ask {
             TestsAsk::Open => {
-                let scan = scan(&root);
+                let scan = self.scan(&root);
                 let mut book = locked(&self.book);
                 // A run's rows are of the files it began on.
                 if !book.going() {
@@ -350,6 +350,11 @@ impl Bench {
             TestsAsk::Run(of) => self.go(root, Goal::Run(of)),
             TestsAsk::Debug { path, name } => self.debug(&root, path, name),
         }
+    }
+
+    fn scan(&self, root: &Path) -> Scan {
+        let held = locked(&self.book).held(root);
+        scan(root, &held)
     }
 
     /// The words of a file that are not saved yet.
@@ -434,7 +439,7 @@ impl Bench {
         if locked(&self.book).going() {
             return Err(GOING.to_owned());
         }
-        let scan = scan(root);
+        let scan = self.scan(root);
         let dir = Folder::new()
             .map_err(|error| format!("the run's folder could not be made: {error}"))?;
         let mut book = locked(&self.book);
@@ -766,6 +771,10 @@ impl Bench {
             .as_ref()
             .map_or((0, false), |run| (run.id, run.state == RunState::Listing));
         for (event, at) in placed {
+            let strange = |at: &&Placed| !at.loose && !places.holds(&at.path);
+            if let Some(at) = at.as_ref().filter(strange) {
+                book.strange.insert(at.path.clone());
+            }
             match (event, at) {
                 (Event::Found(_), Some(at)) if lists => {
                     book.results = book.results.saturating_add(1);
