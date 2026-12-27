@@ -1,4 +1,6 @@
 ---
+version: 0.1615.0
+decisions: D942
 issue: Closes #3206
 growth: +4261 the merge of two sides over what both began from, kept with the draft and re-merged when a file moves again with its answers carried; the trunk brought into a chat's branch in git's object store, with nothing written until its end; and one model of the screen that the terminal, Mac and phone all draw (`yi_types::settle_screen`); weighed for deletion: the apps' two-text comparison (deleted, with its console page), a second merge screen for git's clashes (refused: both causes settle as drafts), a merge routine of our own (refused: git's diff finds the hunks and a test holds the result equal to `git merge-file`), and a merge crate (refused: git is already there); joining search and the timeline added 175 of these: one edit at a time in the pieces of a clashing file, and one record of a finished merge, so that no open turn is named for it (weighed: a record for every file it wrote, refused as git lists the commit already)
 shares: #3247 the console draws the settle screen beside the panes that change adds; each adds its own rows to the same lists

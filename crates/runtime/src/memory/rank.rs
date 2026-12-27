@@ -21,8 +21,12 @@ const MARKS: [(char, char); 6] = [
 
 /// Incident: `is_alphanumeric` is false for a virama or a decomposed accent, so a Hindi word
 /// or an NFD "résumé" split mid-word; the blocks in `MARKS` hold those marks and join.
-fn word(c: char) -> bool {
+pub(crate) fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || MARKS.iter().any(|(lo, hi)| (*lo..=*hi).contains(&c))
+}
+
+pub(crate) fn is_filler(word: &str) -> bool {
+    STOP.contains(&word)
 }
 
 pub fn tokens(text: &str) -> Vec<String> {
@@ -47,7 +51,7 @@ pub fn tokens(text: &str) -> Vec<String> {
             at = at.saturating_add(1);
         }
         let token: String = lower.get(start..at).unwrap_or_default().iter().collect();
-        if !STOP.contains(&token.as_str()) {
+        if !is_filler(&token) {
             out.push(token);
         }
     }

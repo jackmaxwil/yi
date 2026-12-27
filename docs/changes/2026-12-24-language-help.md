@@ -1,15 +1,28 @@
 ---
 issue: Closes #3210
-growth: +5784 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
+shares: #3270 it reports Yi's own failures with a command and a setting of its own, and this has a command and settings for language servers; they meet in those lists, their completions and their reference pages
+shares: #3268 both add a module or a setting to the same test lists and a row to the design
+shares: #3267 both add a module or a setting to the same test lists and a row to the design
+shares: #3266 both add a module or a setting to the same test lists and a row to the design
+shares: #3265 both add a module or a setting to the same test lists and a row to the design
+shares: #3263 it draws the task list as a table, and this adds the scenes of language help; they meet in the lists of modules and scenes
+shares: #3262 it counts how a skill's phrases are followed, and this shows a skill for the language tool only where the tool is on
+shares: #3261 it gives every skill the phrases people type, and this shows a skill for the language tool only where the tool is on
+shares: #3247 it gives the console the Mac's chat tools, and this gives its editor language help; they meet where a key, a press or a row is passed on
+shares: #3219 both add settings to the one list of them and to its reference page
+shares: #3218 it changes how a finished answer is kept, and this gives a session its language tool; they meet in what a session is made of
+shares: #3141 its language engine is taken into this branch and changed here, so the two land as one
+shares: #2823 both add a command to the one list of them, with its completions and reference page
+growth: +5785 the engine's questions answered off the worker's loop, one server a language and folder with its trust, sandbox and idle stop, the typed answers beside the model's text, the one client the three apps share (`yi_types::lang::Help`) and the terminal's popups; weighed for deletion: the warm broker and the cancel that ended a server (both deleted), several servers for one language (kept, the model's tool asks them all), the Desktop's own language client and its fixtures (deleted), a list of completions kept by the host (refused, the app filters what it has as letters come), and hints in the terminal (not built, a terminal cell cannot hold a word between two others)
 raise: crate acp +172
 raise: crate lsp +132
 raise: crate cli +4
 raise: crate console +1982
-raise: crate runtime +1746
+raise: crate runtime +1747
 raise: crate tools +21
 raise: crate types +1796
-raise: comments +350
-raise: tests +4194
+raise: comments +351
+raise: tests +4201
 cut: desktop/crates/sources/src/lsp/client/tests.rs | fn a_message_past_the_cap_ends_the_server_with_an_error() -> Result<(), Box<dyn Error>> { | the Desktop starts no language server of its own; the host's client keeps its limits, tested in `crates/lsp` and `crates/runtime/tests/lsp_life.rs`
 cut: desktop/crates/panes/src/lsp/marks.rs | pub fn open(win: &mut Win, path: &str, rev: u64) { | the host is told of the text itself (`code_view/help.rs`), not of a file by its revision on disk
 cut: desktop/crates/panes/src/lsp/marks/tests.rs | fn the_fix_button_applies_the_fix_row_it_is_for() -> Check { | a fix is made in the unsaved text; `code_view/help/tests.rs` has it there
@@ -51,6 +64,14 @@ cut: none crates/console/src/search_view.rs
 cut: none crates/runtime/src/draft/edits.rs
 cut: none crates/types/src/search.rs
 cut: none desktop/crates/panes/src/search/pane/rows.rs
+cut: none crates/acp/src/search.rs
+cut: none crates/console/src/app/draft.rs
+cut: none crates/console/src/draft.rs
+cut: none crates/runtime/src/timeline/events.rs
+cut: none scripts/guardrails/baselines/schemas.lock
+cut: desktop/crates/phone/src/start/far.rs | pub use yd_core::feed::SHARED; | a phone asks the host for its language servers itself, so nothing of the Mac app's is shared with it any more
+cut: desktop/crates/panes/src/code_view/bars.rs | fn standing(now: Millis, draft: &Draft, up: bool) -> Option<String> { | on a phone it no longer says how long ago the words were kept, only that they are: there is no room beside the rest
+cut: desktop/crates/panes/src/code_view/edit.rs | let found = crate::lsp::marks::waves(pane.model(), path, disk); | a problem comes from the host already placed in the unsaved text, so the app no longer moves the saved file's problems into it
 decision: language help belongs to the host and is the same in every app: one server for each language and folder answers the terminal, the Mac, the phone and the model's tool, reads a person's unsaved text at the revision the app names, and runs restricted (Yi's sandbox, no network, writes to its own cache alone, a project's build scripts and plugins off) until a person answers once for that folder; the apps' switch `lsp.apps` is on and the model's `lsp.enabled` stays off, so nobody pays for a tool they did not ask for | the owner's rule "yi tui desktop and ios mobile must have parity", and the review of #3141, which found that a question held up the worker, that a cancel threw the loaded project away and that restricted was a list of polite options; a client in each app would have been a third and a fourth copy of the Desktop's | delete `_yi/lsp`'s typed items, `yi_types::lang` and the apps' help, and give the Desktop its own client back from this change's parent
 ledger+: language intelligence | every app asks through `_yi/lsp`: completions with their documents, a call's parameters, hover, definition, references, rename, quick fix, format, outline and symbols by name, about unsaved words where there are some; a rename or fix that reaches other files is shown line by line, made whole or not at all, and can be put back; a folder's own code runs only after one answer kept for every app, and a language with no server says which command installs it (`lsp_wire::two_apps_ask_about_one_draft_and_a_cancel_overtakes_its_question`, `lsp_wire::one_app_answers_for_a_folder_and_every_app_on_it_has_the_answer`, T2)
 ledger+: console editor and viewers | completions open under the line as it is typed and take Enter or Tab only once one is chosen, with a card for a name, a call's parameters, problems, rename, quick fix, outline and symbols on ⌥ keys or the ⌥c menu (`console_code::enter_is_the_texts_until_a_completion_is_chosen`, `console_code::a_name_is_followed_to_its_places`, T2)

@@ -909,7 +909,8 @@ place broker | `place::tests::a_real_microvm_runs_a_command_moves_a_file_through
 isolation boxlite | `node::a_boxlite_child_runs_bash_in_a_vm_and_merges_like_a_worktree`
 hosts | `place::tests::a_box_on_a_configured_host_starts_over_ssh_with_its_key_on_stdin_and_goes_away_there`
 hosts | `place::hosts::tests::two_sessions_of_one_worker_each_keep_their_own_default_host`
-local skill matching | `skills::matching::tests::rare_anchors_respect_token_boundaries`
+local skill matching | `rules_e2e::a_skill_with_only_match_phrases_is_pointed_at_once_by_default`
+local skill matching | `rules_e2e::a_polished_message_is_matched_on_the_persons_own_words`
 skill body loading | `rules_e2e::preview_loads_an_explicit_bundled_skill_body`
 skill body loading | `rules_e2e::auto_loading_requires_trust_and_a_review_marker`
 skill routing diagnostics | `cli_surfaces::the_shipped_completions_offer_every_verb_and_flag_help_names`

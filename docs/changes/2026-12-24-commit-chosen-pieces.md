@@ -1,5 +1,16 @@
 ---
 issue: Closes #3204
+shares: #3270 it reports Yi's own failures, and this adds commits a person makes; they meet in the lists of modules and in one path the session miner skips
+shares: #3268 it carries a child on by itself, and this has Yi's own branch deletes and pushes go through one place that nothing can force
+shares: #3267 it sends failed work back to a child, and this has Yi's own branch deletes and pushes go through one place that nothing can force
+shares: #3266 it continues a child in its own checkout, and this has Yi's own branch deletes and pushes go through one place that nothing can force
+shares: #3265 both add a test module to the one list of them and a row to the design
+shares: #3263 it draws the task list as a table, and this adds the commit scenes; they meet in the lists of modules and scenes
+shares: #3262 both add to the design, in different sections
+shares: #3261 both add to the design, in different sections
+shares: #3247 it gives the console the Mac's chat tools, and this gives its review the pieces to commit; they meet where a key or a row is passed on
+shares: #3141 it adds language help to a chat, and this adds commits, with Yi's own gits kept from what an agent may write; each adds its own arm in the same lists
+shares: #2823 both add a test module to the one list of them
 growth: +6656 the uncommitted work as files and pieces (`yi_types::commit`, with the ticks every app shares), the commit from an index of its own with its gate against a commit made meanwhile (`runtime/src/commit`), the push, the drafted message, the review's new scope, what puts a folder right after a Yi that was killed mid-commit, and about 520 lines of code for what two Yis tell each other of the git settings they write (without them each refused every look, commit and merge of the other for good; a push that leaves out what its branch follows while another Yi is open was weighed, and would not have helped a lane added or a branch dropped); weighed for deletion: a commit written in each app (refused: three copies of the one thing that must never take the wrong line), `git add -p` driven through its prompts (refused: it stages in the person's own index and cannot be undone when a hook refuses), and the console's put back of a branch hunk, which now has one verb for both
 raise: crate acp +217
 raise: crate console +2015
@@ -8,7 +19,7 @@ raise: crate runtime +3245
 raise: crate tools +448
 raise: crate types +747
 raise: comments +388
-raise: tests +5443
+raise: tests +5445
 cut: none crates/console/src/app/diffs.rs
 cut: none crates/console/src/panes.rs
 cut: none crates/console/src/render.rs
@@ -30,6 +41,14 @@ cut: none crates/types/src/steps.rs
 cut: none desktop/crates/app/src/shell/view/scenes.rs
 cut: none crates/console/src/app/past.rs
 cut: none crates/tools/src/objects.rs
+cut: none crates/acp/src/lib.rs
+cut: none crates/runtime/src/draft/bring.rs
+cut: none crates/runtime/src/lane/hostgit/writes.rs
+cut: none desktop/crates/core/src/reduce/step.rs
+cut: none desktop/crates/panes/src/changes/pane/tests.rs
+cut: none desktop/tests/journeys/daily/run.py
+cut: crates/runtime/src/environment/merge.rs | let range = format!("{base}..{branch}"); | a merge takes the one commit it looked at, by its id, since one made meanwhile came in by the name of the branch and wrote over an ignored file
+cut: crates/runtime/src/environment/merge.rs | let held = (!asked.dry).then_some(held); | a look no longer takes the folder even for a moment, since that refused a commit pressed just then; it only reads what has it
 decision: a person's commit is made by the host from the pieces they ticked, in an index of its own, with the repository's hooks and signing as if typed by hand, and only the committed paths are reset in the real index; it never forces a push, and a push to the main branch is asked for twice by its name | the owner, 2026-12-23, of the approved screens: "Approve, start building"; committing from each app's own git would be written three times, and could take what an agent or another terminal had staged | delete `_yi/changes`, `_yi/commit`, `_yi/push` and `runtime/src/commit.rs`, and commit from a terminal
 ledger+: console editor and viewers | a review opens on the folder's uncommitted work, where space ticks a piece, `e` writes the message, `d` has Yi draft it, `c` commits, `p` commits and pushes and `u` puts a piece back, with a running hook's words and its Stop on show (`commit_console::the_keys_alone_commit_a_ticked_piece_and_push_it`, T2)
 ledger+: desktop app | Changes opens on the folder's uncommitted work with a box on every file and piece, the message under it typed or drafted by Yi, Commit and Commit and push, a running hook's words and its Stop, and Put back by piece, asked first; a phone ticks the same rows and commits from a sheet that stays up on a refusal (`a_phone_commits_one_piece_of_two_past_a_hook_that_first_refuses`, `tests/journeys/daily/fixtures/commit.json`, T2)

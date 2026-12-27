@@ -4,6 +4,8 @@ growth: +286 the words the terminal's menu of a file shares with the apps, Chang
 raise: comments +4, crate console +223, crate types +63
 raise: tests +327
 shares: #3247 it adds tools to the console and changes files of it this branch changes too; whichever lands second keeps both sides
+shares: #3272 it adds rows that move a project to the shared menu, and this gives a file's menu rows and a handler of its own; four small conflicts beside those of the stages below, in by_kind.rs, acts.rs, menu/context.rs and the rows gate, are for whichever lands second, where both sides stay and the file rows are the ones here
+shares: #3263 it draws the task list as a table; they meet in the lists of scenes and in different paragraphs of the desktop's design
 shares: #3141 its draft of 2026-12-21 also edits the lists of commands, the windows' roots and the file and Changes panes; each change here is a few lines in them, and the languages stage takes that draft in
 cut: desktop/crates/core/src/command/by_kind.rs |                     plain(FILE_CHANGES, "What this thread changed in it", Icon::Diff), | the same row is now the one word Changes, and the rows nothing carried out are gone from a file's menu
 cut: desktop/crates/panes/src/files/pane/copy.rs | //! The line over a thread's files that says which copy of the project they are. | the owner does not want the line; the menu's Project folder row, checked while it is shown, does its work
