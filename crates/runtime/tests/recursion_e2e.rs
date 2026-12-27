@@ -5234,7 +5234,8 @@ async fn a_tui_stop_is_a_host_interrupt() -> TestResult {
     }
     let notices = harness.notices.lock().map_err(|_| "poisoned")?.clone();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].ends_with("interrupted]"), "{notices:?}");
+    let first = notices[0].lines().next().unwrap_or_default();
+    assert!(first.ends_with("interrupted]"), "{notices:?}");
     Ok(())
 }
 
@@ -5804,7 +5805,9 @@ async fn a_failure_from_a_child_reads_failed_in_wait() -> TestResult {
     harness.host.send("sorry", &payload)?;
     let waited = harness.host.wait(1_000, None).await?;
     assert_eq!(waited["states"]["sorry"], json!("failed"), "{waited:?}");
-    assert_eq!(waited["notes"]["sorry"], json!("the fixture is missing"));
+    let note = waited["notes"]["sorry"].as_str().unwrap_or_default();
+    let words = "the fixture is missing; next: await rlm.send('sorry', '<your correction>'";
+    assert!(note.starts_with(words), "{note}");
     Ok(())
 }
 

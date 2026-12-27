@@ -46,6 +46,8 @@ pub enum Verb {
     Open,
     OpenBeside,
     Pin,
+    /// Put the session on the focused chat's prompt.
+    Attach,
     /// Start a session in the nth project directory of a `NewSession` menu.
     NewIn(usize),
 }
@@ -115,6 +117,8 @@ pub struct Facts {
     pub pinned: bool,
     /// A language server helps with the file in the pane, and whether the folder is asked about.
     pub code: Option<bool>,
+    /// The pane shows a review.
+    pub review: bool,
 }
 
 pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
@@ -123,6 +127,9 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
         Target::Message { said, entry, .. } => message_items(*said, entry.is_some(), facts),
         Target::Pane(_) => {
             let file = facts.file.then(|| file_items(facts)).into_iter().flatten();
+            let review = facts
+                .review
+                .then(|| act("Comment on a line", Action::Comment));
             let pane = [
                 Item {
                     blocked: facts.last_pane.then_some("last pane"),
@@ -131,13 +138,17 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
+                act("New session in…", Action::NewElsewhere),
             ];
-            file.chain(pane).collect()
+            // Over a file they only ask for a chat to be opened first.
+            let lists = (!facts.file).then(|| act("Findings, trace and logs", Action::Records));
+            file.chain(review).chain(pane).chain(lists).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
             .map(|(at, root)| item(crate::render::short_path(root), Verb::NewIn(at), ""))
+            .chain([act("A worktree or folder…", Action::NewElsewhere)])
             .collect(),
         Target::Session(_) => vec![
             item("Open", Verb::Open, "enter"),
@@ -147,6 +158,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 Verb::Pin,
                 chord_for(Action::Pin, facts.cmd),
             ),
+            item("Attach to the prompt", Verb::Attach, ""),
         ],
     }
 }
@@ -456,6 +468,7 @@ mod tests {
             zoomed: false,
             pinned: false,
             code: None,
+            review: false,
         }
     }
 

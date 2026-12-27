@@ -12,7 +12,6 @@ use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::step::commands::SLASH;
 use yd_core::reduce::threads::Thread;
-use yd_core::reduce::todos::{self, LIST_ROWS, TodoState};
 use yd_core::reduce::turns::ToolState;
 use yd_core::row::{Dot, Row};
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue, Store};
@@ -618,44 +617,7 @@ fn background(pane: &PaneCx<'_>, key: &str, thread: &Thread) -> Vec<El> {
                 show_pane(win, tx, PaneKind::Agents);
             })
     }));
-    // Invariant: the same count as the panel over the composer, by the same rule.
-    if let Some((done, all)) = thread.work.count() {
-        let said = format!("Plan {done} of {all} done");
-        out.push(muted(tokens, &said).key(format!("{key}.environment.plan")));
-        let groups = thread.work.groups();
-        let rows: usize = groups.iter().map(|group| group.rows.len()).sum();
-        let mut at = 0_usize;
-        for (n, group) in groups.iter().enumerate() {
-            if groups.len() > 1 && at < LIST_ROWS {
-                let finished = group.rows.iter().filter(|item| todos::done(item)).count();
-                let said = format!("{} · {finished} of {}", group.name, group.rows.len());
-                out.push(muted(tokens, &said).key(format!("{key}.environment.group.{n}")));
-            }
-            for item in &group.rows {
-                if at < LIST_ROWS {
-                    let said = format!("{} {}", mark(&item.state), line(item.label.as_str(), 80));
-                    out.push(muted(tokens, &said).key(format!("{key}.environment.todo.{at}")));
-                }
-                at = at.saturating_add(1);
-            }
-        }
-        if rows > LIST_ROWS {
-            let said = format!(
-                "[…] {LIST_ROWS} of {rows} todos listed (first {LIST_ROWS}); the thread's own list holds the rest"
-            );
-            out.push(muted(tokens, &said).key(format!("{key}.environment.todos-cut")));
-        }
-    }
+    // Invariant: the same counts as the lines over the composer, by the same rule.
+    out.extend(crate::chat::plan::side(tokens, key, thread));
     out
-}
-
-/// A row's mark in the side column's words.
-fn mark(state: &TodoState) -> &'static str {
-    match state {
-        TodoState::Done { .. } => "✓",
-        TodoState::Running { .. } => "▶",
-        TodoState::Blocked { .. } => "!",
-        TodoState::Pending => "○",
-        TodoState::Failed { .. } | TodoState::Abandoned | TodoState::Other(_) => "–",
-    }
 }

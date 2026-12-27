@@ -86,8 +86,8 @@ pub struct Chat {
     pub steps: Vec<CallId>,
     /// Finished plan steps opened in place to show the rows under them, by their row's key.
     pub plans: Vec<String>,
-    /// A phone's plan over the composer is opened from its one line.
-    pub plan_open: bool,
+    /// Lines over the composer opened to their tables, and rows opened in those, by key.
+    pub resting: Vec<String>,
     /// The thread whose waiting card last had the keyboard handed to it; a layout that moves
     /// the pane does not hand it again.
     pub held: Option<ThreadId>,
@@ -338,6 +338,26 @@ pub const DEF: PaneDef = PaneDef {
             name: "chat/plan-groups",
             stage: Stage::Pane(PaneKind::Chat),
             setup: scenes::plan_groups,
+        },
+        Scene {
+            name: "chat/spec-new",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::spec_new,
+        },
+        Scene {
+            name: "chat/spec-missing",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::spec_missing,
+        },
+        Scene {
+            name: "chat/spec-stale",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::spec_stale,
+        },
+        Scene {
+            name: "chat/spec-met",
+            stage: Stage::Pane(PaneKind::Chat),
+            setup: scenes::spec_met,
         },
         Scene {
             name: "chat/notices",
@@ -706,7 +726,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             page,
             live,
             asked: agents::Asked::of(pane),
-            plan_calls: std::cell::OnceCell::new(),
+            plan_calls: crate::chat::plan::Plans::default(),
             anchor: chat.map(|chat| &chat.anchor),
             touch: yd_ui::theme::scale::HIT.of(tokens) > 0.0,
             revealed: chat.and_then(|chat| chat.revealed),
@@ -809,9 +829,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         let asked = crate::chat::question::waiting(thread);
         crate::chat::question::card(tokens, &key, id, asked, answered)
     });
-    let unfolded = chat.is_some_and(|chat| chat.plan_open);
-    let pinned =
-        pinned.and_then(|thread| crate::chat::plan::panel(tokens, &key, thread, id, unfolded));
+    let resting = pinned.map(|thread| crate::chat::plan::resting(pane, &key, thread));
     let opened = chat
         .and_then(|chat| chat.tree.as_ref())
         .filter(|_| bound.is_none());
@@ -856,7 +874,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
                 .children(card)
                 .children(question)
                 .children(goal)
-                .children(pinned)
+                .children(resting.into_iter().flatten())
                 .children(tree)
                 .children(own.and_then(|thread| made::view(pane, &key, thread)))
                 .children(foot),

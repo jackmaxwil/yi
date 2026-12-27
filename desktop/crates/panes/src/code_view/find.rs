@@ -15,7 +15,8 @@ use yd_ui::theme::scale::touch;
 use yd_ui::win::{Field, Win, field};
 
 use super::bars::key_of;
-use super::edit::{Editor, draft_of, put, start, stop, text_of, typed, with};
+use super::edit::{Editor, draft_of, id_of, put, start, stop, text_of, typed, with};
+use super::help::Shows;
 
 /// Matches counted and drawn; the bar says so when there are more.
 pub(super) const MOST: usize = 2_000;
@@ -235,6 +236,32 @@ pub(super) fn follow(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     if less == Some(true) {
         reveal(tx, &key_of(pane));
     }
+}
+
+/// Drops what was typed over the file shown before: a new name is for one place in it, and words
+/// to find are never the next chat's. True when a field that was open went.
+pub(super) fn leave(win: &mut Win, pane: PaneId) -> bool {
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return false;
+    };
+    let now = id_of(&hub, pane);
+    let Some((editor, now)) = hub.panes.get_mut::<Editor>(Some(pane)).zip(now) else {
+        return false;
+    };
+    let was = editor.of.replace(now.clone()).filter(|was| *was != now);
+    let Some(was) = was else {
+        return false;
+    };
+    let chat = was.thread != now.thread;
+    let found = chat && editor.find.take().is_some();
+    let shows = hub.panes.get_mut::<Shows>(Some(pane));
+    let named = shows.is_some_and(|shows| shows.fill.take().is_some());
+    drop(hub);
+    if chat {
+        win.edits.remove(&query_of(pane));
+        win.edits.remove(&swap_of(pane));
+    }
+    found || named
 }
 
 /// Shows match `at`: selected in the text and in the middle of the view.

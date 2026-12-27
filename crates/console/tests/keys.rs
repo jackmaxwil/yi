@@ -1,5 +1,5 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use yi_console::keys::{CHORDS, direct};
+use yi_console::keys::{CHORDS, direct, hint_items};
 
 /// Incident: Ghostty 1.3.1 and kitty 0.49.2 take these ⌘ keys first, by default keybind or
 /// menu (`ghostty +list-keybinds --default`, kitty.conf), so the console never sees them.
@@ -178,5 +178,31 @@ fn the_panel_move_chords_decode_and_leave_ghosttys_own_alone() {
     for (code, modifiers, want) in cases {
         let got = direct(&KeyEvent::new(code, modifiers));
         assert_eq!(got, want.map(Action::Snap), "{code:?} {modifiers:?}");
+    }
+}
+
+/// Dies with one key named in two rows of the key list, of which only one can be what it does, or
+/// in two places of the hint row.
+#[test]
+fn no_two_rows_name_one_key() {
+    let columns: [fn(&yi_console::keys::Chord) -> &'static str; 3] =
+        [|row| row.alt, |row| row.cmd, |row| row.prefix];
+    for column in columns {
+        let mut named = std::collections::BTreeMap::new();
+        for row in &CHORDS {
+            // The palette's own key and then a slash, which is a key of its own.
+            let keys = column(row).replace("⌥/ /", "⌥//");
+            for key in keys.split_whitespace().filter(|key| *key != "·") {
+                let had = named.insert(key.to_owned(), row.what);
+                assert!(had.is_none_or(|had| had == row.what), "{key}: {had:?}");
+            }
+        }
+    }
+    for (prefix, cmd) in [(false, false), (false, true), (true, false)] {
+        let mut keys = std::collections::BTreeSet::new();
+        for (words, _) in hint_items(prefix, cmd, 400) {
+            let key = words.split(' ').next().unwrap_or_default().to_owned();
+            assert!(!key.is_empty() && keys.insert(key), "{words}");
+        }
     }
 }

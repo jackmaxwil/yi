@@ -8,16 +8,18 @@ use rune::{Cx, El, Env, Runtime, col};
 use yd_core::address::attach::MAX_ATTACHED;
 use yd_core::command::run::shown_path;
 use yd_core::grid::step::GridMsg;
-use yd_core::ids::{Millis, WindowId};
+use yd_core::ids::{Millis, ThreadId, WindowId};
 use yd_core::msg::{Effect, Msg, step};
 use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::stand_in::Host;
 use yd_core::reduce::benches::{
-    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAsk, TestsOf,
+    AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct, TestsAsk, TestsOf,
 };
+use yd_core::reduce::threads::Thread;
 use yd_core::wire::event::{Down, WireEvent};
 use yd_ui::grid_view::view::alone;
 use yd_ui::pane::{PaneDef, SCENE_PANE, Stage};
+use yd_ui::shown;
 use yd_ui::theme::scale::{phone, wide, zoom};
 use yd_ui::win::{Hub, Win};
 
@@ -483,5 +485,49 @@ fn a_press_whose_tests_do_not_build_is_told_beside_the_line_and_over_the_file() 
             assert_eq!(desk.says("The tests did not build"), said, "{at}");
         }
     }
+    Ok(())
+}
+
+/// Dies with what a press in one chat said shown in the next one the window shows, or a test asked
+/// for there bringing the debugger up over the next.
+#[test]
+fn a_press_in_one_chat_shows_nothing_in_the_next() -> Check {
+    let mut desk = Desk::open(|hub| {
+        let (window, saved) = (WindowId(0), "chat");
+        step(&mut hub.model, Msg::Grid(GridMsg::Show { window, saved }));
+        failed(hub)
+    })?;
+    let other = ThreadId::new("другой");
+    desk.told(|_, hub| {
+        let threads = &mut hub.model.wire.threads;
+        threads.insert(other.clone(), Thread::new(other.clone()));
+        let (path, name) = (LIMIT.to_owned(), "tests::refills".to_owned());
+        let debug = TestsAct::Press(TestsAsk::Debug { path, name });
+        let mut host = Host::on(other.clone(), folder());
+        for act in [TestsAct::Want, debug] {
+            let asked = step(&mut hub.model, Msg::Tests(other.clone(), act));
+            host.answer(&mut hub.model, asked);
+        }
+        let listed = AcpTestsChanged {
+            full: true,
+            ..folder()
+        };
+        host.tell(&mut hub.model, listed);
+        let picked = TestsAct::Go(LIMIT.to_owned(), "tests::refills".to_owned());
+        step(&mut hub.model, Msg::Tests(other.clone(), picked));
+    })?;
+    for act in ["tests-0.debug", "tests-0.add"] {
+        tap(&mut desk.rt, act, |rt| _ = rt.frame(0.016))?;
+    }
+    assert!(desk.says("Added to the chat."));
+    let waiting = std::mem::take(&mut *desk.asks.borrow_mut());
+    desk.told(|_, hub| shown::pick(hub, WindowId(0), other))?;
+    assert!(desk.says("7 tests in 3 files"));
+    assert!(desk.rect("tests-0.told").is_some(), "no test is picked");
+    assert!(!desk.says("Added to the chat."), "the other chat's words");
+    let hub = desk.rt.state.hub.try_borrow()?;
+    let mut kinds = hub.model.grid.panes.iter().map(|pane| pane.kind);
+    assert!(kinds.all(|kind| kind != PaneKind::Debugger), "opened here");
+    assert!(!waiting.is_empty(), "nothing was asked");
     Ok(())
 }

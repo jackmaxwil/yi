@@ -43,7 +43,8 @@ check; it is the rare case and the one that needs ownership.
    `counts` plus mover `states`; `rlm.status()` holds the roster:
    `needs_you` gets
    `send(name, text, reply_to=id)`; `stuck` gets `history://<name>/tail/20`,
-   `interrupt`, and a corrected respawn.
+   `interrupt`, and `send(name, correction, followup=True)`; a failed
+   child's notice ends in the call that carries it on.
    Collect with `await h.result(schema=SCHEMA, timeout=420)`; reap with
    `rlm.delete_subagent`. Depth is one unless the config raises it; a
    supervisor gets one level under it.

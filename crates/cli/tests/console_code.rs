@@ -326,8 +326,9 @@ fn every_row_of_a_files_menu_does_what_it_says() -> TestResult {
         (
             "Split down",
             "├─ ❯ New chat ────────────────────────────────── ✕ ┤",
-            "",
+            "key alt-x\n",
         ),
+        ("New session in…", "Choose a folder…", "key escape\n"),
     ];
     let picks = rows.iter().enumerate().map(|(at, (_, brings, after))| {
         let down = "key down\n".repeat(at);

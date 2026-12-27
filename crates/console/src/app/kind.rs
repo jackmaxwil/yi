@@ -13,7 +13,7 @@ pub enum RequestKind {
     NewSession(PaneId, String),
     Pin(SessionId),
     Resume(SessionId),
-    Prompt(super::chat::Resend),
+    Prompt(super::prompt::Resend),
     Cancel,
     Seen,
     Tracked(SessionId, Vec<String>, bool),
@@ -40,6 +40,10 @@ pub enum RequestKind {
     Handoff,
     /// Whether it asks how the debugger stands, or something of it.
     Debug(SessionId, bool),
+    /// `_yi/folders` for the folder the palette's query names, as typed.
+    Folders(String),
+    /// `_yi/read` of the worker's log, for a lists pane.
+    Log(PaneId),
     Draft(DraftKind),
     /// The editor whose timeline it is, by its draft's id.
     History(u64),

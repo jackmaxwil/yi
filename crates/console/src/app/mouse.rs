@@ -299,6 +299,7 @@ impl App {
                 self.review_pick(pane, pick);
             }
             Some((_, crate::render::Hit::Past(pane, row))) => self.past_pick(pane, row),
+            Some((_, crate::render::Hit::Record(pane, pick))) => self.records_pick(pane, pick),
             _ => self.press_more(outbound, x, y),
         }
     }

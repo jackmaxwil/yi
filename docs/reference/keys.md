@@ -26,11 +26,15 @@ session in front wears a tinted row.
 |---|---|
 | `⌥1..9` | resume that rail slot into the focused pane |
 | `⌥n` | new session in the focused pane |
+| `⌥⇧n` | new session in a worktree, a project or a folder picked in the palette (`in path`) |
+| `⌥⇧a` | add another chat to the prompt, picked in the palette (`attach name`) |
 | `⌥v` `⌥s` `⌥x` `⌥z` | split right, split down, close, zoom |
 | `⌥←→↑↓` | move focus between panes (solo child focus when there is one pane) |
 | `⌥t` `⌥]` `⌥[` `ctrl+b 1..9` | tabs |
-| `⌥/` | palette: `e path` opens an editor pane, `md path`, `diff path`, `nb` |
+| `⌥/` | palette: `in path` starts a chat there, `e path` opens an editor pane, `md path`, `diff path`, `nb` |
 | `⌥⇧j` `⌥g` `⌥y` | notebook pane, diff pane for the focused session, a terminal pane in its directory (a focused terminal keeps only ⌘ chords, `⌥←→↑↓` and `ctrl+b`) |
+| `↵` in the diff pane | a cursor on the changed lines; `↵` again comments on that line, and the comment goes out with the next prompt |
+| `⌥⇧f` | the lists pane beside the chat: findings, the last turn's trace, logs (`s` next list, `↵` opens a row, `a` attaches it to the prompt) |
 | `Tab` | sidebar ↔ panes |
 | `ctrl+b` | prefix for terminals that eat alt |
 | `⌘P` `⌘⇧N` `⌘\` `⌘⇧\` `⌘X` `⌘⇧M` | over kitty or Ghostty: palette, new session, split right, split down, close, zoom |

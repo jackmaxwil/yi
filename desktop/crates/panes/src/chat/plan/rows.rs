@@ -1,6 +1,7 @@
 //! A settled `plan` call as one row a change: mark, word, step, title. Trouble is a filled chip,
 //! what it says wraps whole under it, and a run of one refused move on one step is one block.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use rune::{El, Icon, TextStyle, Tx, col, row, text};
@@ -23,15 +24,18 @@ use crate::chat::pane::agents::{clock, tone};
 use crate::chat::pane::chat_mut;
 use crate::chat::tools;
 
-static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#);
-static CROSS: Icon = line_icon!("cross", r#"<path d="M7 7l10 10M17 7L7 17"/>"#);
-static PLAY: Icon = line_icon!("play", r#"<path d="M8 5.5v13l10-6.5z"/>"#);
-static RING: Icon = line_icon!("ring", r#"<circle cx="12" cy="12" r="5.5"/>"#);
+pub(super) static CHECK: Icon = line_icon!("check", r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#);
+pub(super) static CROSS: Icon = line_icon!("cross", r#"<path d="M7 7l10 10M17 7L7 17"/>"#);
+pub(super) static PLAY: Icon = line_icon!(
+    "play",
+    r#"<path d="M8 5.5v13l10-6.5z" fill="currentColor"/>"#
+);
+pub(super) static RING: Icon = line_icon!("ring", r#"<circle cx="12" cy="12" r="5.5"/>"#);
 static PLUS: Icon = line_icon!("plus", r#"<path d="M12 6v12M6 12h12"/>"#);
 static DASH: Icon = line_icon!("dash", r#"<path d="M7 12h10"/>"#);
 static DOT: Icon = line_icon!("dot", r#"<circle cx="12" cy="12" r="1.6"/>"#);
 static LIST: Icon = line_icon!("list", r#"<path d="M5 7h14M5 12h14M5 17h14"/>"#);
-static ASK: Icon = line_icon!(
+pub(super) static ASK: Icon = line_icon!(
     "ask",
     r#"<path d="M9 9.2a3 3 0 1 1 4.3 2.7c-.8.4-1.3 1-1.3 1.9v.6M12 17.6v.1"/>"#
 );
@@ -165,11 +169,13 @@ struct Tries {
 /// Every `plan` call of a transcript, renumbered in call order so a step keeps its place.
 #[derive(Debug, Default)]
 pub struct Plans {
-    calls: HashMap<String, (PlanCall, Said)>,
+    calls: OnceCell<HashMap<String, (PlanCall, Said)>>,
+    /// The calls the spec and the TODO tables are drawn at.
+    pub(super) anchors: OnceCell<super::Anchors>,
 }
 
 impl Plans {
-    pub fn of(transcript: &Transcript) -> Self {
+    fn read(transcript: &Transcript) -> HashMap<String, (PlanCall, Said)> {
         let mut calls: Vec<&ToolCall> = (transcript.tools.values())
             .filter(|call| call.name == "plan")
             .collect();
@@ -202,11 +208,7 @@ impl Plans {
             }
             out.insert(call.id.as_str().to_owned(), (record, said));
         }
-        Self { calls: out }
-    }
-
-    pub fn get(&self, call: &ToolCall) -> Option<&PlanCall> {
-        self.calls.get(call.id.as_str()).map(|(record, _)| record)
+        out
     }
 }
 
@@ -236,8 +238,10 @@ fn settled(call: &ToolCall) -> bool {
     call.name == "plan" && matches!(call.state, ToolState::Done | ToolState::Failed)
 }
 
-fn plans<'f>(frame: &'f Frame) -> &'f Plans {
-    frame.plan_calls.get_or_init(|| Plans::of(frame.transcript))
+pub(super) fn plan<'f>(frame: &'f Frame, call: &ToolCall) -> Option<&'f (PlanCall, Said)> {
+    let calls = &frame.plan_calls.calls;
+    let calls = calls.get_or_init(|| Plans::read(frame.transcript));
+    calls.get(call.id.as_str())
 }
 
 impl Rows {
@@ -247,18 +251,26 @@ impl Rows {
             return false;
         };
         let key = run.key.clone();
-        let record = plans(frame).get(call);
-        settled(call) && record.and_then(fold_key) == Some(key)
+        let record = plan(frame, call);
+        settled(call) && record.and_then(|(record, _)| fold_key(record)) == Some(key)
     }
 
     /// Draws `call` into `steps` when it is a settled plan call with a record, or holds it as
     /// part of a run; false leaves it to the generic row.
     pub fn take(&mut self, frame: &Frame, call: &ToolCall, steps: &mut Vec<El>) -> bool {
+        if let Some(drawn) = super::drawn(frame, call) {
+            self.flush(frame, steps);
+            steps.push(drawn);
+            return true;
+        }
+        if super::shown(frame, call) {
+            return true;
+        }
         if !settled(call) {
             self.flush(frame, steps);
             return false;
         }
-        let Some(record) = plans(frame).get(call) else {
+        let Some((record, _)) = plan(frame, call) else {
             self.flush(frame, steps);
             return false;
         };
@@ -307,7 +319,7 @@ impl Rows {
     }
 
     fn draw(&self, frame: &Frame, call: &ToolCall, tries: Option<Tries>) -> El {
-        let Some((record, said)) = plans(frame).calls.get(call.id.as_str()) else {
+        let Some((record, said)) = plan(frame, call) else {
             return tools::step(frame, call, None);
         };
         let said = Said {
@@ -320,7 +332,7 @@ impl Rows {
 
 /// Whether the step still waits on the person's reply to this question in the thread the chat
 /// shows, so its options can answer it; a step asked again leaves the old buttons words.
-fn live(frame: &Frame, change: &Change) -> bool {
+pub(super) fn live(frame: &Frame, change: &Change) -> bool {
     let own = std::ptr::eq(frame.transcript, &frame.thread.transcript);
     let list = frame.thread.work.todos.as_deref();
     let asking = |item: &Todo| {

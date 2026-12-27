@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
-use yi_types::event::AgentEvent;
 use yi_types::mail::{Delivery, Kind, Receipt};
 use yi_types::message::{AgentMessage, UserContent};
 use yi_types::subagent::{ChildResult, Discovery};
@@ -10,9 +9,7 @@ use yi_types::subagent::{ChildResult, Discovery};
 use crate::family::Cause;
 pub use crate::mail::register_receive;
 use crate::mail::{Desk, Draft};
-use crate::subagent::{
-    ChildExit, ChildRecord, INTERRUPTED, PARENT_NAME, Step, SubagentHost, answer_text,
-};
+use crate::subagent::{PARENT_NAME, Step, SubagentHost};
 
 pub(crate) const WAIT_MIN_MS: u64 = 1_000;
 pub(crate) const WAIT_MAX_MS: u64 = 300_000;
@@ -27,14 +24,6 @@ const RESULT_TAIL_CHARS: usize = 2_000;
 const COUNT_SHAPE: &str = "rlm.run context_chars must be an object of variable name to char count";
 const ROUTE: &str = "write a value to a file and give local://<path> in partition";
 
-pub(crate) type Retired = (
-    String,
-    ChildRecord,
-    Option<(yi_types::plan::op::Choice, crate::lane::settle::Candidate)>,
-);
-/// What `retire_as` runs between a settled lane and the record's release.
-pub(crate) type Commit<'a> =
-    dyn Fn(&ChildRecord, Option<&crate::lane::settle::Candidate>) -> Result<(), String> + 'a;
 /// Invariant: every row can run an ancestor check inside the parent's own `rlm.result` call,
 /// so the list is capped: a degenerate child buys one refusal, not unbounded checks.
 pub(crate) const MAX_DISCOVERIES: usize = 16;
@@ -114,6 +103,10 @@ pub(crate) fn context_block(kwargs: &Map<String, Value>) -> Result<Option<String
     block.push_str("</parent_context>");
     Ok(Some(block))
 }
+
+const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message";
+
+const STOPPED: &str = "not now: it was told to stop, and only its parent's followup=True starts it again; its inbox keeps the message";
 
 fn presented_when(state: Delivery) -> &'static str {
     match state {
@@ -460,13 +453,26 @@ impl SubagentHost {
                 Delivery::Inboxed,
                 "never: its token lease is spent, and its inbox keeps the message",
             ),
+            // Incident: a message to a child on another host started a turn of its mirror here, on
+            // this machine's files and model.
+            Some(record) if record.remote && envelope.kind != Kind::Cancel => (
+                Delivery::Inboxed,
+                "never: it runs on another machine, which takes no message after its brief; a new child there carries on",
+            ),
             // A cancel starts no turn: the flag ends a live one at its next message boundary.
             Some(record) => {
-                if envelope.kind == Kind::Cancel {
-                    record.session.cancel();
+                match envelope.kind {
+                    Kind::Cancel => record.session.cancel(),
+                    _ if draft.followup && from == PARENT_NAME => record.session.uncancel(),
+                    _ => {}
                 }
                 let state = record.session.deliver(message, wakes);
-                (state, presented_when(state))
+                let when = match state {
+                    Delivery::Inboxed if wakes && record.session.cancelled() => STOPPED,
+                    Delivery::Inboxed if wakes => UNWOKEN,
+                    _ => presented_when(state),
+                };
+                (state, when)
             }
             None => (
                 Delivery::Inboxed,
@@ -719,7 +725,9 @@ impl SubagentHost {
             }
             record.seen = record.changed_at_epoch;
             if let Some(error) = &record.error {
-                return Err(format!("child \"{target}\" failed: {error}"));
+                let next = record.next_call().map(|next| format!("\n{next}"));
+                let next = next.unwrap_or_default();
+                return Err(format!("child \"{target}\" failed: {error}{next}"));
             }
             (
                 record.session_name.clone(),
@@ -878,123 +886,6 @@ impl SubagentHost {
                 )
             })
     }
-
-    /// Invariant: the one way a record leaves `children`, so every removal publishes one
-    /// terminal update; a run it cut short reads `interrupted`, never finished.
-    pub(crate) fn retire(&self, target: &str) -> Result<Retired, String> {
-        self.retire_as(target, ChildExit::Reaped, &|_, _| Ok(()))
-    }
-
-    /// `commit` runs once the lane has settled and before anything is released or published;
-    /// its refusal puts the record back, so a repossession's record is never second.
-    pub(crate) fn retire_as(
-        &self,
-        target: &str,
-        exit: ChildExit,
-        commit: &Commit<'_>,
-    ) -> Result<Retired, String> {
-        let (key, mut record) = {
-            let mut children = self
-                .children
-                .lock()
-                .map_err(|_| "subagent state poisoned")?;
-            let key = Self::key_of(&children, target)?;
-            // A worktree goes only through a recorded disposition: merge, discard, or the
-            // engine's dispose seam, never a removal that drops the only copy of its work.
-            if let Some(record) = children.get(&key)
-                && let Some(tree) = &record.worktree
-                && record.disposition.is_none()
-            {
-                return Err(format!(
-                    "child \"{target}\" holds the worktree {}; rlm.merge_worktree(\"{target}\") or rlm.discard_worktree(\"{target}\") first",
-                    tree.path().display()
-                ));
-            }
-            let record = children
-                .take(&key)
-                .ok_or_else(|| format!("No RLM child matches \"{target}\""))?;
-            (key, record)
-        };
-        let journal = !record.rows.end_journaled;
-        let fresh = record.exit.is_none();
-        if fresh {
-            record.session.stop();
-            // A lane refusal stays the cause of a plain removal; a repossession names itself.
-            let cause = match exit {
-                ChildExit::Reaped => record
-                    .error
-                    .take()
-                    .unwrap_or_else(|| INTERRUPTED.to_owned()),
-                other => crate::family::read_exit(Some(other)).verb.to_owned(),
-            };
-            record.step(Step::Exit(exit, Some(cause)));
-        }
-        SubagentHost::retire_child(&record.session);
-        // The lane settles under the journaled choice; one that cannot restores the record.
-        let (mut record, settled) = self.settle_or_restore(&key, record)?;
-        if let Err(reason) = commit(&record, settled.as_ref().map(|(_, candidate)| candidate)) {
-            self.restore(&key, record, &reason);
-            return Err(reason);
-        }
-        if journal {
-            record.finish();
-            let last = record.exit.unwrap_or(exit);
-            let line = record.ended(&key, last);
-            self.trail_ended(record.trail.as_ref(), line);
-        }
-        self.return_lease(&record);
-        let update = record.update(&key);
-        let _ = self.options.events.send(AgentEvent::ChildUpdate { update });
-        if let Ok(mut desk) = self.mail.lock() {
-            desk.drop_respondent(
-                &record.session_name,
-                crate::family::read_exit(record.exit).verb,
-            );
-        }
-        Ok((key, record, settled))
-    }
-
-    /// Invariant: a reap names the kept transcript, never its text, so an ending costs the
-    /// owner one line on every later request and the product is one read away.
-    pub fn reap(&self, target: &str) -> Result<Harvest, String> {
-        let (_key, record, _settled) = self.retire(target)?;
-        let produced = answer_text(&record.session.messages()).is_some();
-        let name = record.session_name.clone();
-        let kept = (record.session.store())
-            .map(|store| self.reaped.keep(name.clone(), store))
-            .is_some();
-        let held = self.harvests.lock().is_ok_and(|held| held.contains(&name));
-        if !held {
-            let status = crate::family::read_exit(record.exit).status;
-            let status = status.as_str();
-            let address = if kept {
-                format!("its transcript is history://{name}")
-            } else {
-                "it kept no transcript".to_owned()
-            };
-            (self.options.report)(
-                AgentMessage::Custom {
-                    custom_type: "reap".to_owned(),
-                    content: UserContent::Text(format!("reaped {name} ({status}): {address}")),
-                    display: true,
-                    details: Some(json!({
-                        "child": name,
-                        "status": status,
-                        "error": record.error,
-                    })),
-                    timestamp: yi_session::now_ms(),
-                },
-                true,
-            );
-        }
-        Ok(Harvest { name, produced })
-    }
-}
-
-/// A reap's name and whether it left a product; its worktree's fate is the engine's disposition.
-pub struct Harvest {
-    pub name: String,
-    pub produced: bool,
 }
 
 #[cfg(test)]

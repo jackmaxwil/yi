@@ -139,8 +139,7 @@ impl Process {
             return None;
         }
         let below = yi_tools::descendants(self.child.id()).unwrap_or_default();
-        let age = told("etime=", pid).and_then(|age| seconds(&age));
-        let new = age.is_some_and(|age| latest(age, yi_session::now_ms()) >= self.began);
+        let new = born(pid).is_some_and(|(_, age)| latest(age, yi_session::now_ms()) >= self.began);
         Some(Named {
             program,
             pid,
@@ -245,14 +244,41 @@ fn runs(pid: u32) -> bool {
     pid.is_some_and(|pid| test_kill_process(pid) != Err(rustix::io::Errno::SRCH))
 }
 
-/// When the program `pid` started, in ms and at the earliest: `ps` counts its age in seconds.
+/// When the program `pid` started, as the system words it, and its age in whole seconds.
+/// Invariant: a small Linux image has no `ps`, and its clock being set moves what `ps` says.
+#[cfg(target_os = "linux")]
+fn born(pid: u32) -> Option<(String, u64)> {
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    stat_born(&stat, &std::fs::read_to_string("/proc/uptime").ok()?)
+}
+
+/// The start and the age that `/proc/<pid>/stat` and `/proc/uptime` tell of.
+/// Invariant: Linux cuts a program's name at 15 bytes, which can be inside a letter.
+#[cfg(any(test, target_os = "linux"))]
+fn stat_born(stat: &[u8], up: &str) -> Option<(String, u64)> {
+    let stat = String::from_utf8_lossy(stat);
+    let began = stat.rsplit_once(") ")?.1.split(' ').nth(19)?;
+    // Both are in hundredths of a second since the system started.
+    let up: u64 = up.split(' ').next()?.replace('.', "").parse().ok()?;
+    let age = up.saturating_sub(began.parse().ok()?) / 100;
+    Some((began.to_owned(), age))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn born(pid: u32) -> Option<(String, u64)> {
+    let said = told("etime=,lstart=", pid)?;
+    let (age, began) = said.trim().split_once(' ')?;
+    Some((began.trim().to_owned(), seconds(age)?))
+}
+
+/// When the program `pid` started, in ms and at the earliest: its age is in whole seconds.
 pub(super) fn started(pid: u32) -> Option<u64> {
     let now = yi_session::now_ms();
-    let age = seconds(&told("etime=", pid)?)?;
+    let (_, age) = born(pid)?;
     Some(now.saturating_sub(age.saturating_add(1).saturating_mul(1000)))
 }
 
-/// The latest a program can have started that `ps` gave the age `age` before `now`, in ms.
+/// The latest a program can have started that had the age `age` at `now`, in ms.
 /// Invariant: `ps` takes whole seconds from whole seconds, so the age may be one too many.
 fn latest(age: u64, now: u64) -> u64 {
     now.saturating_add(1000)
@@ -271,6 +297,7 @@ pub(super) fn loaded(pid: u32) -> Option<std::fs::Metadata> {
 }
 
 /// `[[days-]hours:]minutes:seconds`.
+#[cfg(any(test, not(target_os = "linux")))]
 fn seconds(age: &str) -> Option<u64> {
     let (days, clock) = age.trim().split_once('-').unwrap_or(("0", age.trim()));
     let clock = clock.split(':').try_fold(0_u64, |held, part| {
@@ -282,7 +309,7 @@ fn seconds(age: &str) -> Option<u64> {
 
 /// The program an adapter says it runs, which is ended with the session only if it is the adapter's.
 pub(super) struct Named {
-    /// None where `ps` did not say, and then it is not known to be the adapter's.
+    /// None where the system did not say, and then it is not known to be the adapter's.
     program: Option<Program>,
     pid: u32,
     ours: bool,
@@ -391,6 +418,34 @@ mod tests {
         adapter.began = began + 60_000;
         assert!(!adapter.named(pid).ok_or("no program")?.ours);
         Ok(())
+    }
+
+    /// Dies on a system where neither a program's start nor its age is read, so that whose it is
+    /// stays unknown and it is left running.
+    #[test]
+    fn a_process_has_one_start_and_an_age() -> Result<(), Box<dyn Error>> {
+        let pid = std::process::id();
+        let (began, age) = super::born(pid).ok_or("nothing is known of this process")?;
+        assert!(age < 3600, "{age}");
+        assert_eq!(super::born(pid).ok_or("no longer known")?.0, began);
+        assert_eq!(super::born(u32::MAX), None);
+        Ok(())
+    }
+
+    /// Dies with a program Linux cut the name of inside a letter, at its 15th byte, or one with a
+    /// name like the fields after it, that nothing is known of and so is left running.
+    #[test]
+    fn a_start_is_read_past_any_name() {
+        let after = "S 1 77 77 0 -1 4194560 9 0 0 0 3 1 0 0 20 0 1 0 4200 9 9 1";
+        for name in [
+            b"python3".as_slice(),
+            b"a) S 1 (b) R (\xc3\xa9",
+            b"\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5\xe6\x97\xa5ab\xe6",
+        ] {
+            let stat = [b"77 (".as_slice(), name, b") ", after.as_bytes()].concat();
+            let born = super::stat_born(&stat, "142.07 9.31\n");
+            assert_eq!(born, Some(("4200".to_owned(), 100)), "{name:?}");
+        }
     }
 
     /// Dies with a program that runs for days taken for a new one.

@@ -18,6 +18,7 @@ use crate::session::AgentSession;
 use self::report::{child_entry, note};
 
 mod build;
+mod ending;
 mod invoke;
 mod memo;
 pub(crate) mod tree;
@@ -28,12 +29,14 @@ pub mod reader;
 mod record;
 mod remote;
 pub(crate) mod report;
+mod retire;
 mod runs;
 pub(crate) mod service;
 pub(crate) mod split;
 pub(crate) mod trail;
 pub(crate) use record::{AMBIGUOUS, Billing, INTERRUPTED, Step, preview};
 pub use record::{ChildFeed, PARENT_CLOSED, PARENT_NAME};
+pub use retire::Harvest;
 pub(crate) use runs::schema_answer;
 pub(crate) use service::Standing;
 
@@ -84,7 +87,6 @@ pub(crate) struct ChildRecord {
     /// Invariant: one reader concludes a run, [`SubagentHost::run_child`] or a resume reader.
     pub(crate) concluding: bool,
     pub(crate) concluded_runs: u64,
-    attributed: usize,
     pub(crate) session: Arc<AgentSession>,
 }
 
@@ -581,7 +583,6 @@ impl SubagentHost {
                     seen: 0,
                     concluding: true,
                     concluded_runs: 0,
-                    attributed: 0,
                     session: Arc::clone(&session),
                     family,
                 },
@@ -660,6 +661,10 @@ impl SubagentHost {
                         if let Some(asks) = asks {
                             (state, note) =
                                 (crate::family::MemberState::NeedsYou, Some(asks.clone()));
+                        }
+                        if let Some(next) = record.next_call() {
+                            let said = note.map(|note| format!("{note}; {next}"));
+                            note = said.or(Some(next));
                         }
                         crate::family::MemberView {
                             name: record.session_name.clone(),
@@ -757,10 +762,6 @@ impl SubagentHost {
         reply
     }
 
-    pub(crate) fn retire_child(session: &AgentSession) {
-        session.retire();
-    }
-
     pub(crate) fn key_of(
         children: &HashMap<String, ChildRecord>,
         target: &str,
@@ -820,10 +821,6 @@ impl SubagentHost {
         ))
     }
 
-    pub fn kept_transcript(&self, target: &str) -> Option<yi_session::SharedSession> {
-        self.reaped.get(target)
-    }
-
     /// Invariant: a reap asks that a child no longer run, so a host holding no such child has
     /// answered it; the caller skips rather than refuses, keeping a cascade retryable.
     pub fn holds(&self, target: &str) -> bool {
@@ -832,21 +829,6 @@ impl SubagentHost {
                 .iter()
                 .any(|(id, record)| id == target || record.session_name == target)
         })
-    }
-
-    pub fn delete(&self, target: &str) -> Result<Map<String, Value>, String> {
-        let (key, record, settled) = self.retire(target)?;
-        let mut reply = Map::new();
-        reply.insert("subagent".to_owned(), child_entry(&key, &record));
-        if let Some((choice, candidate)) = settled {
-            let mut disposition = candidate.as_reply();
-            disposition.insert(
-                "choice".to_owned(),
-                serde_json::to_value(choice).map_err(|error| error.to_string())?,
-            );
-            reply.insert("disposition".to_owned(), Value::Object(disposition));
-        }
-        Ok(reply)
     }
 
     pub fn register(self: &Arc<Self>, registry: &mut crate::kernel::HostRegistry) {

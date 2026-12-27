@@ -70,6 +70,9 @@ qs = ["Where is the retry budget set?", "Who calls select_parts?"]
 answers = await asyncio.gather(*map(rlm.ask, qs))
 ```
 
+Briefing a child, carrying one on after a bad ending, its limits and a child on another machine
+are in `yi://skills/subagents`.
+
 `rlm.map` is the same fan-out when the question is one and the items are many, or when each
 child takes a lane or a tree and the host may have no room for all of them at once:
 
@@ -102,45 +105,6 @@ A program you will run again, such as a loop over files or a cell rerun after a 
 without spawning while the question, the partition's current text, the model and the schema are
 the same; a changed file asks again. It never covers a reader with tools, which raises
 `ValueError` (it could look past its brief), an answer that failed its schema, or another session.
-
-## Reading a child's brief report
-## A child's work deadline
-
-`rlm.run` draws `deadline_s` from this session's clock. Omitted, the child inherits this
-session's remaining time less 30 s kept for cleanup, and an inherited window under 60 s is
-refused with both numbers. An explicit `deadline_s` may be shorter. With no parent deadline and
-no `deadline_s` the child has no deadline. The 30 s `revoke` and `parent_close` value is stop
-grace, not a work deadline. A child at its deadline gets a protected final-answer turn and is
-then hard-stopped as failed with class `deadline`. Extend a live local child with
-`await rlm.extend(name, by_s=...)` within this session's remaining clock; a remote child
-refuses it.
-
-
-When a child ends, its finish notice and the `brief` key of its `result` say what the child's own
-calls show about the brief you wrote:
-
-```text
-Its brief: 412 bytes sent; it pulled 48112 bytes of tool results.
-It looked up 3 files itself:
-  src/retry.rs: you already held L40-90
-  scripts/check.sh: 4 of your children looked it up
-  src/lib.rs
-Missing, in its words: "the caller of select_parts"
-```
-
-| The line | What it says about the brief | In the next brief |
-|---|---|---|
-| few bytes sent, many pulled | the child gathered what you could have named | pass the files it looked up as `partition` URLs |
-| `you already held L40-90` | you had read those lines and it fetched them again | `partition=["local://src/retry.rs#L40-90"]` |
-| `4 of your children looked it up` | every sibling paid for the same file | put it in each sibling's partition, or state its one fact in the prompt |
-| `2 cut rows in it` beside few bytes pulled | the brief hit its 65,536-byte cap and the child needed little of it | pass line ranges, not whole files |
-| `Missing, in its words` | what the reader needed and was not given | add it and ask again |
-
-Only a read that names its lines is judged: `read` with `ranges` or `offset`, `sed -n A,Bp`, an
-unpiped `cat`. A search over a file is listed and never called held. Held means your own uncut
-read, made before the spawn, of a file unchanged since. A reader's `Missing:` line is its last
-line; give its schema a `missing` string property to get it as data. The list shows 12 files;
-`read history://<name>` has every call.
 
 ## Long commands from a cell
 
@@ -177,19 +141,6 @@ own, so a cell computes in the worker's namespace and not yours; read a value ba
 and it has no spawn or messaging handlers, so a worker cannot spawn from a cell. A walled worker on a host
 without the Seatbelt sandbox is refused with the same `ipython is unavailable to a walled
 session here` text a walled root gets: give it `bash` instead. A reader never takes `ipython`.
-
-## A child on another machine
-
-`rlm.run(brief, role="root", host="build-box")` runs a whole child (loop, kernel, tools) on that
-machine, dialed as `ssh build-box yi acp ...` from this one. Reach for it when the work needs that
-machine's toolchain, hardware or network. The host is a name from `~/.ssh/config` or
-`user@machine`; the child works at this session's checkout path there and calls its model with
-that machine's own login. Its lease and this session's scope travel as launch flags and hold even
-if this session dies, and its result, status and asks reach you as any child's do.
-
-- A failure quotes ssh's own words. Batch mode never prompts, so a missing key or an unknown host
-  key is the person's to set up: tell them, never work around it.
-- Its branch stays on that machine, so `merge_worktree` has nothing here to merge.
 
 ## What survives
 

@@ -525,7 +525,13 @@ fn run_by<'a>(
 /// Under `js-debug`, `runtime` being the Node the command line names itself.
 fn node(site: &Site<'_>, line: &Line<'_>, runtime: Option<&Path>) -> Result<Plan, Refused> {
     let node = (runtime.map(Path::to_path_buf).or_else(|| on_path("node"))).ok_or_else(|| {
-        missing("Node is not installed. To install it, run: brew install node".to_owned())
+        let install = match cfg!(target_os = "macos") {
+            true => "brew install node",
+            false => "sudo apt install nodejs",
+        };
+        missing(format!(
+            "Node is not installed. To install it, run: {install}"
+        ))
     })?;
     let server = site.home.join(JS_SERVER);
     if !server.is_file() {

@@ -252,6 +252,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
     let panes_zone = app.state.zone == Zone::Panes;
     let mut panes = Vec::new();
     let mut editor_cursor = None;
+    app.settle_comments();
     let notes = session_notes(app);
     for pane_rect in pane_rects {
         let content = app.state.panes.get(&pane_rect.id);
@@ -333,12 +334,7 @@ pub fn compute_view(app: &mut App, area: Rect, theme: &Theme) -> ViewState {
         header_buttons: header_buttons(header, taken),
         ..Hits::default()
     });
-    crate::editor_view::offer_tabs(app);
-    crate::debugger::offer(app);
-    crate::panes::offer_review(app);
-    crate::past_view::offer(app);
-    crate::search_view::offer(app);
-    crate::tests_view::offer(app);
+    offer_panes(app);
 
     ViewState {
         sidebar,
@@ -358,6 +354,17 @@ fn aside_of(pane: Option<&Pane>) -> String {
         Some(PaneContent::Search(search)) => crate::search_view::aside(search),
         _ => String::new(),
     }
+}
+
+/// What a press inside each kind of pane reaches.
+fn offer_panes(app: &mut App) {
+    crate::editor_view::offer_tabs(app);
+    crate::debugger::offer(app);
+    crate::panes::offer_review(app);
+    crate::past_view::offer(app);
+    crate::search_view::offer(app);
+    crate::records::offer(app);
+    crate::tests_view::offer(app);
 }
 
 fn session_notes(app: &App) -> std::collections::BTreeMap<SessionId, String> {
@@ -571,6 +578,10 @@ fn pane_view_content(
             let (title, lines) = debugger.view(held, inner, theme);
             (title, lines, None)
         }
+        PaneContent::Records(records) => {
+            let label = label_of(sessions, &records.session, width);
+            crate::records::draw(records, &label, inner, &mut pane.scroll_from_bottom, theme)
+        }
         PaneContent::Terminal(pty) => {
             let (title, lines) = pty.view(inner, &mut pane.scroll_from_bottom);
             (title, lines, None)
@@ -609,8 +620,13 @@ fn pane_view_content(
             // A short pane keeps the last of these rows, which hold the keys, and half its body.
             foot.drain(..foot.len().saturating_sub(under / 2));
             let rows = under.saturating_sub(foot.len());
+            if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
+                pane.scroll_from_bottom =
+                    crate::panes::TOP.saturating_sub(row.saturating_sub(rows / 2));
+            }
             let (body, scroll) = windowed(&review.body, &mut pane.scroll_from_bottom, rows);
-            ui.hits = crate::panes::review_hits(review, inner);
+            let top = scroll.map_or(0, |(_, top)| top);
+            ui.hits = crate::app::comment::review_hits(review, inner, top);
             if live {
                 let head = u16::try_from(review.head.len()).unwrap_or(u16::MAX);
                 let under = Rect {
@@ -618,7 +634,6 @@ fn pane_view_content(
                     height: u16::try_from(rows).unwrap_or(0),
                     ..inner
                 };
-                let top = scroll.map_or(0, |(_, top)| top);
                 ui.hits.extend(crate::commit::tick_hits(review, top, under));
             }
             let mut lines = review.head.clone();
