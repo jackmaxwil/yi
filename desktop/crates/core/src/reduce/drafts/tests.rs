@@ -91,6 +91,58 @@ fn opened() -> Result<App, Box<dyn std::error::Error>> {
     Ok(app)
 }
 
+/// Dies with a preview taking the place of an open file in what a server watches, with one that
+/// is then typed into or kept not watched, or with no preview at all from an older server.
+#[test]
+fn a_look_is_not_watched_until_it_is_kept_or_typed_into() -> Check {
+    let did = |asks: &[Value]| -> Vec<String> {
+        let did = asks.iter().map(|ask| ask["params"]["do"].as_str());
+        did.flatten().map(str::to_owned).collect()
+    };
+    let mut whole = stands(TEXT, TEXT, false);
+    whole["text"] = json!(TEXT);
+    let looked = || -> Result<App, Box<dyn std::error::Error>> {
+        let mut app = App(Model::default());
+        app.up(1_000)?;
+        let ask = app.act(1_000, DraftAct::Peek)?;
+        assert_eq!(did(&ask), ["peek"]);
+        app.answer(&ask, whole.clone())?;
+        assert!(app.act(1_000, DraftAct::Peek)?.is_empty(), "asked once");
+        assert_eq!(did(&app.up(1_500)?), ["peek"], "after a reconnect too");
+        Ok(app)
+    };
+    looked()?;
+    let mut kept = App(Model::default());
+    kept.up(1_000)?;
+    let ask = kept.act(1_000, DraftAct::Peek)?;
+    kept.answer(&ask, whole.clone())?;
+    let ask = kept.act(2_000, DraftAct::Open)?;
+    assert_eq!(did(&ask), ["open"]);
+    kept.answer(&ask, whole.clone())?;
+    assert!(kept.act(2_000, DraftAct::Peek)?.is_empty());
+    assert_eq!(did(&kept.up(3_000)?), ["open"], "a look at an open file");
+
+    let mut typed = App(Model::default());
+    typed.up(1_000)?;
+    let ask = typed.act(1_000, DraftAct::Peek)?;
+    typed.answer(&ask, whole)?;
+    let mine = TEXT.replace("日本", "語");
+    typed.act(2_000, DraftAct::Type(mine.clone()))?;
+    let ask = typed.wait(2_200)?;
+    assert_eq!(did(&ask), ["edit"]);
+    typed.answer(&ask, stands(&mine, TEXT, true))?;
+    assert_eq!(did(&typed.up(3_000)?), ["open"]);
+
+    let mut older = App(Model::default());
+    older.up(1_000)?;
+    let ask = older.act(1_000, DraftAct::Peek)?;
+    let id = ask.first().ok_or("no peek")?["id"].clone();
+    let refused = json!({"code": -32602, "message": "_yi/draft: unknown variant `peek`"});
+    older.line(json!({"jsonrpc": "2.0", "id": id, "error": refused}))?;
+    assert_eq!(did(&older.wait(2_000)?), ["open"]);
+    Ok(())
+}
+
 /// Dies with an ask a key, words held past half a second, or a splice that cuts a character.
 #[test]
 fn typing_is_sent_after_a_pause_and_at_least_every_half_second() -> Check {
@@ -308,8 +360,52 @@ fn keeping_mine_names_the_file_that_was_on_screen() -> Check {
     Ok(())
 }
 
-/// Dies with a save dropped because its project restarted, or told as a refusal of Yi's: the ended
-/// worker's "worker exited" answers the ask that was out.
+/// Dies with the person's own replace no edit of theirs, one that came with another app's words
+/// taken for it, or a later change by someone else.
+#[test]
+fn a_replace_made_here_is_the_persons_own_edit() -> Check {
+    let made = TEXT.replace("limit", "cap");
+    let at = "fn ".len();
+    let edit = |cut: usize, put: &str| yi_types::edits::Edit {
+        id: "0".to_owned(),
+        at,
+        cut,
+        put: put.to_owned(),
+    };
+    let undo = |text: &str| yi_types::edits::FileEdits {
+        path: "src/limit.rs".to_owned(),
+        hash: Some(hash(text.as_bytes())),
+        edits: vec![edit("cap".len(), "limit")],
+    };
+    let shown = |app: &mut App, text: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        let ask = app.wait(1_000)?;
+        let mut whole = stands(text, text, false);
+        (whole["text"], whole["base"]) = (json!(text), json!(hash(text.as_bytes())));
+        app.answer(&ask, whole)?;
+        assert_eq!(app.draft()?.text, text);
+        Ok(app.draft()?.own)
+    };
+    let thread = ThreadId::new("s");
+    let mut app = opened()?;
+    app.0.wire.drafts.mine(&thread, &[undo(&made)]);
+    assert!(shown(&mut app, &made)?);
+    app.act(1_000, DraftAct::Open)?;
+    // Their words were in the file already, and come with the replace.
+    let mut app = opened()?;
+    let both = format!("{made}theirs\n");
+    app.0.wire.drafts.mine(&thread, &[undo(&both)]);
+    assert!(!shown(&mut app, &both)?);
+    let mut app = opened()?;
+    app.0
+        .wire
+        .drafts
+        .mine(&ThreadId::new("another"), &[undo(&made)]);
+    assert!(app.wait(1_000)?.is_empty(), "a file of another chat");
+    Ok(())
+}
+
+/// Dies with a save dropped because its project restarted, or told as a refusal of Yi's: its
+/// worker ended with the ask out.
 #[test]
 fn a_save_its_worker_did_not_answer_is_asked_again() -> Check {
     let mut app = opened()?;
@@ -319,7 +415,7 @@ fn a_save_its_worker_did_not_answer_is_asked_again() -> Check {
     app.answer(&sent, stands(&mine, TEXT, true))?;
     let save = app.act(2_300, DraftAct::Save)?;
     let id = save.first().ok_or("no save")?["id"].clone();
-    let ended = json!({"code": -32603, "message": "worker exited"});
+    let ended = json!({"code": -32603, "message": yi_types::acp_update::LEFT_OPEN});
     let now = app.line(json!({"jsonrpc": "2.0", "id": id, "error": ended}))?;
     assert!(now.is_empty(), "the new worker is not there yet");
     assert_eq!(app.draft()?.refused, None);

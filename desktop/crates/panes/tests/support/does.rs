@@ -403,7 +403,16 @@ pub fn the_rows_that_name_a_turn_open_it(app: &App) -> Check {
         assert!(says(&runtime, &said), "{path}: not {said}");
     }
     let lines = Address::new(Kind::Lines, "größe.txt")?.part("L1");
+    // In the file's own text each line is asked about: the file's last turn may not be its.
+    let line = lines.clone();
+    runtime.update(move |win, _| {
+        let thing = win.hub.try_borrow().map(|hub| Thing::at(&hub.model, line));
+        context::secondary(win, [20.0, 80.0], "code-0.line.0", thing.ok());
+    });
+    settle(&mut runtime);
+    assert!(!says(&runtime, "turn 2"));
     menu(&mut runtime, &lines);
+    assert!(says(&runtime, "turn 2"));
     tap(&mut runtime, &row(WHICH_TURN))?;
     assert!(
         ending(&runtime, ".pane-header")?

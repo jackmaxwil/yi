@@ -552,6 +552,9 @@ async fn retire(
         }
     }
     replies(sup, rx, closing, PREPARE_TIMEOUT, stop).await;
+    for root in roots {
+        sup.answer_open(root);
+    }
     for mut child in children {
         let _killed = child.start_kill();
     }
@@ -788,7 +791,6 @@ async fn attempt(
         if served.writer.is_none() {
             resume_ledger(sup, served);
         }
-        prepared.iter().for_each(|root| sup.unanswered(root));
         let (_, failed) = restore(sup, rx, &record, None, stop).await;
         for root in &prepared {
             let generation = sup.workers.get(root).map_or(0, |worker| worker.generation);

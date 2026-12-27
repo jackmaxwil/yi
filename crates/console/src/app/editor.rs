@@ -15,7 +15,7 @@ use super::App;
 
 const MAX_EDITOR_BYTES: u64 = 8 * 1024 * 1024;
 /// Invariant: the text area's cursor jump takes a u16 row index, so a longer file is refused.
-const MAX_EDITOR_LINES: usize = 65_536;
+pub(crate) const MAX_EDITOR_LINES: usize = 65_536;
 
 /// The file as the host will read it: `\r\n` ends drop only when every line has one, and bytes that
 /// are not UTF-8 are shown replaced, since the host lets nobody edit such a file.
@@ -55,6 +55,15 @@ fn kept(path: &str) -> bool {
     let at = real.zip(std::env::var_os("HOME"));
     let at = at.map(|(file, home)| draft_file(Path::new(&home), &file));
     gone && at.is_some_and(|at| at.is_file())
+}
+
+/// How a file comes on screen.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Show {
+    /// A tab that waits, the keys left alone.
+    pub quiet: bool,
+    /// The file is known to be gone and opens empty, for its timeline.
+    pub gone: bool,
 }
 
 fn moves(code: KeyCode) -> bool {
@@ -197,7 +206,7 @@ impl App {
     }
 
     pub(super) fn open_editor(&mut self, path: &str, workdir: String) {
-        if let Err(error) = self.show_file(path, workdir, None, false) {
+        if let Err(error) = self.show_file(path, workdir, None, Show::default()) {
             self.dirty = true;
             self.note(&error);
         }
@@ -210,7 +219,7 @@ impl App {
         path: &str,
         workdir: String,
         line: Option<usize>,
-        quiet: bool,
+        Show { quiet, gone }: Show,
     ) -> Result<(), String> {
         if !quiet {
             self.state.zone = crate::model::Zone::Panes;
@@ -231,13 +240,15 @@ impl App {
             if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.path == path))
             {
                 open.jump(row, 0);
+                // The person went to a line, and a timeline stands where the text would.
+                open.past = open.past.take().filter(|_| quiet);
             }
             self.dirty = true;
             return Ok(());
         }
         let mut file = match self.reopened(path) {
             Some(file) => file,
-            None if kept(path) => Editor::new(path, "", workdir),
+            None if gone || kept(path) => Editor::new(path, "", workdir),
             None => load(path, workdir)?,
         };
         self.home_draft(&mut file);
@@ -330,6 +341,9 @@ impl App {
     }
 
     pub(super) fn editor_key(&mut self, key: KeyEvent) {
+        if self.past_key(key) {
+            return;
+        }
         if key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL {
             self.editor_action(Action::Save);
         } else if let Some(editor) = self.editor_mut() {

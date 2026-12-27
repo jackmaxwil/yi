@@ -111,6 +111,17 @@ impl Supervisor {
             .send(super::Input::WorkerReply(root.to_owned(), reply));
     }
 
+    /// Answers what clients asked of a worker that is gone, in the words they show: with no answer
+    /// an app would wait for good.
+    pub(crate) fn answer_open(&mut self, root: &str) {
+        let open = (self.requests).extract_if(|_, request| request.root == root);
+        for request in open.map(|(_, request)| request).collect::<Vec<_>>() {
+            let why = yi_types::acp_update::LEFT_OPEN;
+            let frame = super::error_frame(request.original, crate::INTERNAL_ERROR, why);
+            self.send_client(request.client, frame);
+        }
+    }
+
     /// Remembers a worker's request until a client answers it or the worker closes it.
     pub(super) fn hold_request(&mut self, root: &str, method: &str, frame: &Value) {
         let id = frame.get("id").and_then(Value::as_str);

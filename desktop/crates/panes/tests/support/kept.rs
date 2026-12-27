@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime};
+use rune::{ElementInfo, Key, Runtime};
 use serde_json::{Value, json};
 use yd_core::address::attach::AttachMsg;
 use yd_core::address::thing::Thing;
@@ -27,8 +27,8 @@ use yd_ui::win::{Win, dispatch};
 
 use super::does::{App, Sent, begun, ending, panel, playing, says, settle, tap};
 use super::gaps::{
-    ASK, CHAT, LISTS, SETTINGS, answer, asked, follow, heights, late, plays, press, rows_with, say,
-    settings, told, write,
+    ASK, CHAT, LISTS, SETTINGS, answer, asked, chord, follow, heights, late, plays, press,
+    rows_with, say, settings, told, write,
 };
 
 type Fault = Box<dyn Error>;
@@ -222,14 +222,7 @@ pub fn a_refused_table_is_put_right_and_saved(app: &App) -> Check {
     let (mut runtime, sent) = open(app, "open", &was)?;
     let types = |runtime: &mut Runtime<Win>, words: Value| -> Check {
         tap(runtime, ".control.open.add")?;
-        let mods = Mods {
-            cmd: true,
-            ..Mods::default()
-        };
-        runtime.key(KeyEvent {
-            key: Key::Text("a".into()),
-            mods,
-        });
+        chord(runtime, Key::Text("a".into()), true);
         write(runtime, &words.to_string());
         Ok(())
     };
@@ -432,7 +425,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
         let hub = win.hub.try_borrow()?;
         Ok(command_box::why(&hub, win.window, SAVE, &Target::App))
     };
-    assert_eq!(off(&runtime)?, Some("Open a file first"));
+    assert_eq!(off(&runtime)?, Some("No file is open"));
     let row = Row::new("file:limit.rs").text("path", "limit.rs");
     let row = FeedEvent::Upsert(row.text("text", TEXT));
     dispatch(&mut runtime.state, Msg::Feed(FILES, row));
@@ -440,7 +433,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
     dispatch(&mut runtime.state, Msg::Command(Route::Model, run));
     panel(&mut runtime, PaneKind::Code)?;
     serve(&mut runtime)?;
-    assert_eq!(off(&runtime)?, None);
+    assert_eq!(off(&runtime)?, Some("Nothing here is unsaved"));
     let line = |e: &ElementInfo| {
         e.key
             .clone()
@@ -451,6 +444,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
     press(&mut runtime, Key::Enter);
     write(&mut runtime, "x");
     serve(&mut runtime)?;
+    assert_eq!(off(&runtime)?, None);
     let typed = |runtime: &Runtime<Win>| -> Result<String, Fault> {
         let hub = runtime.state.hub.try_borrow()?;
         Ok(hub
@@ -479,14 +473,7 @@ pub fn a_file_typed_into_and_an_open_card_keep_their_own_keys(app: &App) -> Chec
 pub fn an_emptied_table_is_known_saved(app: &App) -> Check {
     let was = json!([{"name": "Größe", "command": ["wc", "{path}"]}]);
     let (mut runtime, sent) = open(app, "open", &was)?;
-    let mods = Mods {
-        cmd: true,
-        ..Mods::default()
-    };
-    runtime.key(KeyEvent {
-        key: Key::Text("a".into()),
-        mods,
-    });
+    chord(&mut runtime, Key::Text("a".into()), true);
     press(&mut runtime, Key::Backspace);
     tap(&mut runtime, ".control.open.go")?;
     let set = asked(&sent, "_yi/set_default")?;

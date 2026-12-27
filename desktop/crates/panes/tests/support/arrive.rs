@@ -16,7 +16,8 @@ use yd_ui::win::Win;
 
 use super::does::{App, Sent, ending, playing, tap};
 use super::gaps::{
-    APPROVAL, ASK, Room, answer_with, asked, asks_card, card, fit, hidden, plays, press, write,
+    APPROVAL, ASK, Room, answer_with, asked, asks_card, card, chord, fit, hidden, plays, press,
+    write,
 };
 
 type Fault = Box<dyn Error>;
@@ -116,15 +117,6 @@ pub fn an_ask_comes_into_view(app: &App, rooms: &[Room]) -> Check {
     }
     assert_eq!(missed, Vec::<String>::new());
     Ok(())
-}
-
-fn chord(runtime: &mut Runtime<Win>, key: Key, cmd: bool) {
-    let mods = Mods {
-        cmd,
-        ..Mods::default()
-    };
-    runtime.key(KeyEvent { key, mods });
-    super::does::settle(runtime);
 }
 
 /// The answers sent since the last look.

@@ -110,7 +110,7 @@ impl Refusal {
     pub fn unknown(&self) -> bool {
         match self {
             Self::Lost | Self::TimedOut => true,
-            Self::Server { message, .. } => message == "worker exited",
+            Self::Server { message, .. } => yi_types::acp_update::left_open(message),
             Self::Unsent => false,
         }
     }

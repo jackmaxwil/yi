@@ -393,7 +393,8 @@ fn build_session(
     if let Some(check) = &config().check
         && let Some(gate) = check.gate.clone().filter(|gate| !gate.trim().is_empty())
     {
-        host.gate_with(gate, check.gate_budget_s);
+        host.gate_with(gate.clone(), check.gate_budget_s);
+        yi_runtime::harness::bind_gate(&work, gate);
     }
     if !faux {
         for why in yi_runtime::classifier::attach(&session, &work, &home, &config()) {

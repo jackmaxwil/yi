@@ -4,8 +4,6 @@ use serde_json::{Map, Value};
 
 use super::{Effect, Event, EventMask, Extension, Rank, Slot, Trust};
 
-const INSTRUCTION_FILES: [&str; 2] = ["AGENTS.md", "CLAUDE.md"];
-
 const RESOURCE_DIRS: [&str; 4] = [".yi", ".agents", ".pi", ".claude"];
 
 pub fn resource_roots(cwd: &Path, home: &Path, kind: &str) -> Vec<PathBuf> {
@@ -173,6 +171,7 @@ pub struct ProjectResources {
     global_skills: Vec<String>,
     source: Option<String>,
     skills: Catalogs,
+    loaded: std::collections::BTreeSet<PathBuf>,
 }
 
 enum Catalogs {
@@ -192,6 +191,7 @@ impl ProjectResources {
             global_skills: Vec::new(),
             source: None,
             skills: Catalogs::Listed,
+            loaded: std::collections::BTreeSet::new(),
         }
     }
 
@@ -225,28 +225,20 @@ impl ProjectResources {
     }
 
     pub fn instruction_files(cwd: &Path) -> Vec<PathBuf> {
-        let mut roots = vec![cwd.to_path_buf()];
-        if let Some(root) = git_root(cwd)
-            && root != cwd
-        {
-            roots.push(root);
-        }
-        let mut found = Vec::new();
-        for root in roots {
-            for name in INSTRUCTION_FILES {
-                let path = root.join(name);
-                if path.is_file() {
-                    found.push(path);
-                }
-            }
-        }
-        found
+        crate::harness::instruction_files(cwd)
     }
 
-    fn instructions(&self, out: &mut Vec<Effect>) {
+    fn instructions(&mut self, out: &mut Vec<Effect>) {
+        self.attach_paths(Self::instruction_files(&self.cwd), out);
+    }
+
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, out: &mut Vec<Effect>) {
         let root = git_root(&self.cwd).unwrap_or_else(|| self.cwd.clone());
         let mut seen: Vec<(String, usize)> = Vec::new();
-        for path in Self::instruction_files(&self.cwd) {
+        for path in paths {
+            if !self.loaded.insert(path.clone()) {
+                continue;
+            }
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -389,21 +381,35 @@ impl Extension for ProjectResources {
     }
 
     fn interests(&self) -> EventMask {
-        EventMask::SESSION_START
+        EventMask::SESSION_START.with(EventMask::TOOL_CALL)
     }
 
     fn on(&mut self, event: &Event, out: &mut Vec<Effect>) {
-        if !matches!(event, Event::SessionStart { .. }) {
-            return;
-        }
-        self.instructions(out);
-        match &self.skills {
-            Catalogs::Listed => self.catalogs(out),
-            Catalogs::Pointer(pointer) => out.push(Effect::AttachFragment {
-                slot: Slot::new(Rank::Catalog, "skills"),
-                text: pointer.clone(),
-            }),
-            Catalogs::None => {}
+        match event {
+            Event::SessionStart { .. } => {
+                self.instructions(out);
+                match &self.skills {
+                    Catalogs::Listed => self.catalogs(out),
+                    Catalogs::Pointer(pointer) => out.push(Effect::AttachFragment {
+                        slot: Slot::new(Rank::Catalog, "skills"),
+                        text: pointer.clone(),
+                    }),
+                    Catalogs::None => {}
+                }
+            }
+            Event::ToolCall {
+                name,
+                target: Some(path),
+            } if matches!(name.as_str(), "read" | "edit" | "write" | "bash") => {
+                let before = self.loaded.len();
+                self.attach_paths(crate::harness::descendant_files(&self.cwd, path), out);
+                if self.loaded.len() > before {
+                    out.push(Effect::Remind {
+                        text: crate::harness::reminder(&self.cwd, Some(path)),
+                    });
+                }
+            }
+            _ => {}
         }
     }
 }

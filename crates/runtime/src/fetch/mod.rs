@@ -22,7 +22,7 @@ use yi_session::{EntryOrder, EntryQuery};
 use yi_tools::{CheckpointError, Checkpoints, TreeId};
 use yi_types::entry::Entry;
 use yi_types::message::{AgentMessage, Attribution, UserContent};
-use yi_types::url::{Scheme, Url};
+use yi_types::url::{GIT, Scheme, Url};
 
 use crate::ext::sanitize;
 use crate::kernel::{VariableName, VariableReadError};
@@ -664,14 +664,7 @@ impl Resolver {
             }
         };
         match url.scheme() {
-            Scheme::Local => {
-                let (text, served_by) = self.resolve_local(url)?;
-                let Some(page) = page else {
-                    return Ok((text, served_by, None));
-                };
-                let (text, next) = page.bytes(&text);
-                Ok((text, served_by, next))
-            }
+            Scheme::Local => whole(self.resolve_local(url)),
             Scheme::Kernel => self.resolve_kernel(url, page),
             Scheme::History => self.resolve_history(url, page),
             Scheme::External(scheme) if scheme == TREE && url.path().ends_with('/') => {
@@ -689,6 +682,7 @@ impl Resolver {
             Scheme::External(scheme) if scheme == FAMILY => whole(self.resolve_family(url)),
             Scheme::External(scheme) if scheme == TREE => whole(self.resolve_tree(url)),
             Scheme::External(scheme) if scheme == DOCS => whole(self.resolve_docs(url)),
+            Scheme::External(scheme) if scheme == GIT => whole(self.resolve_git(url)),
             Scheme::External(scheme) if host::serves(scheme) => self.machine(url, scheme, page),
             Scheme::External(scheme) => Err(FetchError::External {
                 url: url.to_string(),
@@ -703,7 +697,8 @@ impl Resolver {
         if *url.scheme() == Scheme::Agent {
             self.history_walled(&url)?;
         }
-        match self.wall().check_url(&url, &self.workspace) {
+        let stores = &self.session_stores;
+        match (self.wall()).check_url_beside(&url, &self.workspace, stores) {
             Some(refusal) => Err(FetchError::Denied {
                 url: url.to_string(),
                 refusal,

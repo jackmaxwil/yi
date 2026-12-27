@@ -273,7 +273,11 @@ fn a_secret_asked_about_as_its_project_restarts_is_answered() -> TestResult {
     client.send("r", "_yi/slash", line)?;
     let frames = client.read_until(|frame| frame["id"] == "w")?;
     let left = frames.last().ok_or("no answer")?;
-    assert_eq!(left["error"]["message"], "worker exited", "{left}");
+    assert_eq!(
+        left["error"]["message"],
+        yi_types::acp_update::LEFT_OPEN,
+        "{left}"
+    );
     std::fs::remove_file(home.join("asks"))?;
     Ok(())
 }

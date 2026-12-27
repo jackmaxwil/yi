@@ -26,6 +26,17 @@ impl App {
             self.draft_answered(*id, reply);
             return true;
         }
+        if let RequestKind::History(id) = kind {
+            self.past_answered(*id, reply);
+            return true;
+        }
+        if let RequestKind::WhoWrote(id, line) = kind {
+            self.told_who_wrote(*id, *line, reply);
+            return true;
+        }
+        if self.search_answered(kind, Some(reply)) {
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -72,6 +83,12 @@ impl App {
         }
         if let RequestKind::Draft(id) = kind {
             return self.lose_draft(*id);
+        }
+        if let RequestKind::History(id) = kind {
+            return self.lose_past(*id);
+        }
+        if self.search_answered(kind, None) {
+            return;
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {
@@ -207,8 +224,9 @@ mod tests {
         let line = sent.try_iter().next().ok_or("nothing was asked")?;
         let id = serde_json::from_str::<Value>(&line)?["id"].as_u64();
         for pending in app.pending.values_mut() {
-            let left = pending.deadline.checked_sub(Duration::from_secs(seconds));
-            pending.deadline = left.ok_or("no earlier time")?;
+            let past = Duration::from_secs(seconds);
+            let left = pending.deadline.and_then(|at| at.checked_sub(past));
+            pending.deadline = Some(left.ok_or("no earlier time")?);
         }
         app.tick(&outbound);
         Ok((outbound, sent, id.ok_or("no id")?))

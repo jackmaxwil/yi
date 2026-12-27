@@ -212,6 +212,11 @@ impl Wire {
                         self.unsteered(&id, &words);
                     }
                 }
+                let ended = matches!(
+                    &*event,
+                    Kept::Known(yi_types::event::AgentEvent::AgentEnd { .. })
+                );
+                let ended = ended && child.is_none();
                 let moved = watch::backgrounded(&event).filter(|_| child.is_none());
                 let thread = self.thread(&id);
                 match thread.sync.take(seq) {
@@ -221,6 +226,10 @@ impl Wire {
                     }
                     Taken::Hole => self.resume(&id, at, out),
                     Taken::Apart => {}
+                }
+                if ended {
+                    // Its last steps may be one row with its turn until now.
+                    self.look_pasts(Some(&id), at, out);
                 }
             }
             Update::Drafted(notice) => self.draft_told(&id, &notice, at, out),
@@ -333,11 +342,15 @@ impl Wire {
     fn poll(&mut self, at: Millis, out: &mut Vec<Request>) {
         let late = |asked_at: Millis| at.0.saturating_sub(asked_at.0) > DEADLINE.0;
         let silent = self.pending.iter().filter(|(_, pending)| {
-            // The keychain asks its person for as long as they take, and a slash line may run a
-            // server's prompt or a compaction, which Yi ends itself and says why.
+            // The keychain asks its person and a slash line may run a server's prompt, both for as long
+            // as they take; a replace changes the files all the same, and only its answer undoes it.
             let long = matches!(
                 pending.asked,
-                Asked::Prompt { .. } | Asked::Slash(_) | Asked::Update | Asked::Secret(..)
+                Asked::Prompt { .. }
+                    | Asked::Slash(_)
+                    | Asked::Update
+                    | Asked::Secret(..)
+                    | Asked::Edits(_)
             );
             late(pending.at) && !long
         });
@@ -351,6 +364,7 @@ impl Wire {
         self.suggest_due(at, out);
         self.recap_due(at, out);
         self.send_drafts(at, out);
+        self.send_searches(at, out);
         if !self.listing() {
             // Without a cwd Yi lists only what its daemon holds live; a folder's own list
             // is what it has stored, so a thread outlives a restart of the server.
@@ -576,6 +590,10 @@ impl Wire {
                 }
             }
             Asked::Draft(file) => self.drafted(&file, Ok(result), at, out),
+            Asked::Past(file) => self.past_told(&file, Ok(result), at, out),
+            Asked::Wrote(file) => self.who_told(&file, Ok(result)),
+            Asked::Search { thread, ask } => self.searched(&thread, ask, Ok(result), at, out),
+            Asked::Edits(thread) => self.edited(&thread, Ok(result), at, out),
             Asked::Prompt { .. }
             | Asked::Steer { .. }
             | Asked::Seen(_)
@@ -661,6 +679,12 @@ impl Wire {
         let asked = pending.asked;
         match (&asked, &why) {
             (Asked::Draft(file), _) => return self.drafted(file, Err(&why), at, out),
+            (Asked::Past(file), _) => return self.past_told(file, Err(&why), at, out),
+            (Asked::Wrote(file), _) => return self.who_told(file, Err(&why)),
+            (Asked::Search { thread, ask }, _) => {
+                return self.searched(thread, *ask, Err(&why), at, out);
+            }
+            (Asked::Edits(thread), _) => return self.edited(thread, Err(&why), at, out),
             // Yi takes a prompt as it reads it and answers later: a lost answer is no refusal.
             (Asked::Prompt { thread, text }, Refusal::Lost | Refusal::TimedOut) => {
                 let (thread, text, before) = (thread.clone(), text.clone(), pending.before);

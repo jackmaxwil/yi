@@ -580,7 +580,6 @@ impl Supervisor {
             Input::WorkerReply(root, frame) => self.forward_response_to_worker(&root, frame).await,
             Input::WorkerClosed(root, generation) => {
                 if self.swap_closing(&root, generation) {
-                    self.unanswered(&root);
                     self.swap_exited(&root).await;
                 } else if self.swap_restoring(&root, generation) {
                     self.fall_back(&root, "it exited before restoring").await;
@@ -828,7 +827,7 @@ impl Supervisor {
         if let Some(mut worker) = self.workers.remove(&root) {
             let _reap = worker.child.start_kill();
         }
-        self.unanswered(&root);
+        self.answer_open(&root);
         self.tell_exited(&root);
         self.worker_requests.retain(|_, held| held.root != root);
         let sessions = &self.sessions;
@@ -846,15 +845,6 @@ impl Supervisor {
         self.parked
             .retain(|id, _| self.sessions.get(id).is_some_and(|e| e.root != root));
         self.abandon_swap(&root, "the worker exited");
-    }
-
-    /// Answers every request the worker of `root` left open as it ended, a planned end included.
-    pub(crate) fn unanswered(&mut self, root: &str) {
-        let left = self.requests.extract_if(|_, asked| asked.root == root);
-        for (_, asked) in left.collect::<Vec<_>>() {
-            let exited = error_frame(asked.original, -32603, "worker exited");
-            self.send_client(asked.client, exited);
-        }
     }
 
     async fn handle_client_closed(&mut self, client: ClientId) {
@@ -998,7 +988,7 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
     })
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
     use yi_runtime::post::Waiting;
@@ -1042,7 +1032,7 @@ mod tests {
     }
 
     /// A supervisor with no worker, its pinned and unpinned `/repo` rows mid-turn for client 7.
-    pub(super) fn supervisor_with_rows() -> Supervisor {
+    pub(crate) fn supervisor_with_rows() -> Supervisor {
         let (ledger, _stored) = std::sync::mpsc::channel();
         let (input, _inputs) = mpsc::unbounded_channel();
         let mut supervisor = Supervisor {
@@ -1192,7 +1182,12 @@ mod tests {
         Ok((frame, bare.ok_or("no bare idle")?.to_string()))
     }
 
-    fn ask(supervisor: &mut Supervisor, at: u64, turns: Option<bool>, schema: Option<&str>) {
+    pub(crate) fn ask(
+        supervisor: &mut Supervisor,
+        at: u64,
+        turns: Option<bool>,
+        schema: Option<&str>,
+    ) {
         let request = ClientRequest {
             client: 7,
             original: json!(format!("r{at}")),

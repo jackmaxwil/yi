@@ -228,7 +228,9 @@ pub fn poll(win: &mut Win, seconds: f64, tx: &mut Tx) -> bool {
     }
     let bound = yd_panes::settings::pane::bind::follow(win);
     yd_panes::settings::pane::bind::read(win);
-    let typed = yd_panes::code_view::edit::follow(win, tx, yd_sources::server::clock()());
+    let now = yd_sources::server::clock()();
+    let typed = yd_panes::code_view::edit::follow(win, tx, now);
+    let typed = yd_panes::search::pane::follow(win, tx, now) || typed;
     seen::poll(win);
     start::keep(win);
     if win.window == MAIN {

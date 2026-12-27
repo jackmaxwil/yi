@@ -291,7 +291,11 @@ fn a_successor_that_cannot_serve_leaves_the_old_server_serving() -> TestResult {
     let frames = client.read_until(|frame| frame["id"] == "w")?;
     let secret = frames.iter().find(|frame| frame["id"] == "k");
     let secret = secret.ok_or("the secret was never answered")?;
-    assert_eq!(secret["error"]["message"], "worker exited", "{secret}");
+    assert_eq!(
+        secret["error"]["message"],
+        yi_types::acp_update::LEFT_OPEN,
+        "{secret}"
+    );
     let refused = frames.last().ok_or("no answer")?;
     let why = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(

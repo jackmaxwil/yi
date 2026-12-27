@@ -83,10 +83,18 @@ pub fn write(runtime: &mut Runtime<Win>, words: &str) {
 }
 
 pub fn press(runtime: &mut Runtime<Win>, key: Key) {
-    runtime.key(KeyEvent {
-        key,
-        mods: Mods::default(),
-    });
+    chord(runtime, key, false);
+}
+
+/// Strikes `key`, with the system's own main key held when `cmd`: ⌘ on a Mac, Ctrl elsewhere.
+pub fn chord(runtime: &mut Runtime<Win>, key: Key, cmd: bool) {
+    let mods = Mods {
+        cmd,
+        logo: cmd && cfg!(target_os = "macos"),
+        ctrl: cmd && !cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    runtime.key(KeyEvent { key, mods });
     settle(runtime);
 }
 
@@ -352,14 +360,7 @@ pub fn a_secret_is_shown_nowhere(app: &App, least: f32) -> Check {
     let boxed = ending(&runtime, ".composer.input")?.text;
     assert!(!boxed.unwrap_or_default().contains("ghp"), "in the box");
     for key in ["a", "c", "x"] {
-        runtime.key(KeyEvent {
-            key: Key::Text(key.into()),
-            mods: Mods {
-                cmd: true,
-                ..Mods::default()
-            },
-        });
-        settle(&mut runtime);
+        chord(&mut runtime, Key::Text(key.into()), true);
     }
     assert_eq!(clipboard.text(), None);
     let small: Vec<_> = heights(&runtime, ".composer.secret.")
@@ -419,7 +420,8 @@ pub fn a_secret_says_only_what_it_knows(app: &App) -> Check {
     answer(&mut runtime, &second, "result", &locked)?;
     assert!(says(&runtime, "db.pass · Not kept: the keychain is locked"));
     assert!(says(&runtime, "Keeping it"), "the later value's card stays");
-    let ended = json!({"code": -32603, "message": "worker exited"});
+    let left = "Yi stopped before it answered, so this may or may not have been done.";
+    let ended = json!({"code": -32603, "message": left});
     answer(&mut runtime, &third, "error", &ended)?;
     let unsure = "No answer came, so it may have been kept. If it was, giving it again is refused";
     assert!(says(&runtime, unsure), "Yi restarted under the keychain");
