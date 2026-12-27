@@ -467,7 +467,7 @@ fn lay_over(tree: &Path, (tip, child_id): (&Sha, &str)) -> Result<Option<String>
     // A person's `merge.ff=false` or `only` refuses every squash.
     let squash = ["-c", "merge.ff=true", "merge", "-q", "--squash"];
     let merged = git(tree, &[&squash[..], &[tip.as_str()]].concat());
-    let torn = git(tree, &["diff", "--name-only", "--diff-filter=U"])?;
+    let torn = super::settle::unmerged(tree, None)?;
     if torn.trim().is_empty() {
         return merged.map(|_| None);
     }

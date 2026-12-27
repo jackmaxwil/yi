@@ -1,7 +1,7 @@
 ---
 issue: Closes #3256
 growth: +650 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
-raise: tests +562, comments +52, crate runtime +724
+raise: tests +562, comments +52, crate runtime +728
 cut: none python/yi_runtime/src/rlm/__init__.py
 cut: none crates/runtime/src/lane/fork.rs
 ledger~: kernel + ipython + rlm() subagents | any of them with an answer `schema` checked once and repaired once | any of them with an answer `schema` checked once and repaired once, and every one continued by a follow-up however it ended
