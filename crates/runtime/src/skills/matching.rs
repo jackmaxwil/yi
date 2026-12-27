@@ -68,7 +68,7 @@ fn content(words: &[String]) -> Vec<String> {
 }
 
 /// Words another word hides in: without its ending "theme" is "them", which every request holds.
-const WHOLE: [&str; 3] = ["news", "rune", "theme"];
+const WHOLE: [&str; 5] = ["news", "note", "plane", "rune", "theme"];
 
 fn stem(word: &str) -> String {
     if !word.is_ascii() {
@@ -160,7 +160,7 @@ impl Matcher {
         if let Some(known) = of(long).and_then(|same| same.get(word)) {
             return vec![known];
         }
-        if long < 5 {
+        if long < 5 || WHOLE.contains(&word) {
             return Vec::new();
         }
         (long.saturating_sub(1)..=long.saturating_add(1))
@@ -323,6 +323,8 @@ mod tests {
             ("run just check", "run a security check"),
             ("why not working", "why this works"),
             ("change theme", "rename these files and change them"),
+            ("why not working", "why note working"),
+            ("create a plan", "create a plane ticket"),
         ] {
             assert!(!said(phrase, message), "`{phrase}` fired on: {message}");
         }

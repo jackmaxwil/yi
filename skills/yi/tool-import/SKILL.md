@@ -1,7 +1,18 @@
 ---
 name: tool-import
 description: "just recipes as tools: `yi tool import just`; next session"
-trigger: justfile, just recipe, import just, exec tool, .yi/tools
+match_phrases: |
+  ask: import just | exec tool | .yi/tools | tool import | import just recipes
+  ask: import justfile | just recipes as tools | add just recipes
+  ask: turn recipes into tools | make justfile a tool | yi tool import
+  ask: import recipes as tools | expose just commands
+  ask: use just commands as tools | reimport just recipes
+  ask: imported tool missing | just tool not showing | remove imported tool
+near_miss: |
+  Import the missing module at the top of the file.
+  Just run the build command.
+  Write a justfile target that cleans the build.
+  Which tools do you have?
 ---
 
 # tool-import

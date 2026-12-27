@@ -2,6 +2,18 @@
 name: web_search
 description: Search the live web for current facts, recent changes, documentation, and sources outside the repository. Returns an untrusted cited answer and bounded source excerpts. Use web_search over guessing or relying on memory for time-sensitive claims.
 covers: tool:web_search
+match_phrases: |
+  ask: search web | search web and find | web search for sota | search online
+  ask: search internet | look up online | google this error | find latest docs
+  ask: check latest docs | latest version of library | find current docs
+  ask: research online | search web best practices | what do people say online
+  ask: search for solution online | find sources online
+near_miss: |
+  Search the repo for the picker code.
+  Find the old session about the proxy.
+  Build a landing page for the web app.
+  Add fuzzy search to the model picker.
+  Find the source of the bug.
 ---
 
 # Web search

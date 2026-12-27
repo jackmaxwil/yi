@@ -6,7 +6,20 @@ description: >
   user asks for a completion review, or when the orchestrate skill's final
   verification step calls for a fresh look. Not a code-style review — this
   checks that the claimed end state is actually true.
-trigger: review the work, verify the goal, acceptance criteria, cold review
+match_phrases: |
+  ask: review the work | verify the goal | acceptance criteria | cold review
+  ask: adversarially review | adversarial review | critique the plan
+  ask: critique the proposal | critique this design | critically review
+  ask: review the plan | review design | review the implementation
+  ask: completion review | is it really done | is the goal met
+  ask: did you finish everything | fresh look before done
+  ask: subagent to critique | review before calling done
+  ask: verify nothing missed
+near_miss: |
+  Write a review of this restaurant.
+  Review these flash cards with me.
+  How do I turn off the review bot?
+  Preview the page before it opens.
 ---
 
 # Review

@@ -8,6 +8,20 @@ description: >
   log, the parent and child transcripts, this repository's past sessions,
   saved notes and MCP tools. Do NOT use to find code: grep the tree.
 covers: tool:grep
+match_phrases: |
+  ask: past session | previous session | recent session | session where we
+  ask: search sessions | search past sessions | read recent session
+  ask: read last session | last time we | while ago we
+  ask: what did we decide last time | see where we left off
+  ask: what did the subagent say | read the child transcript
+  ask: read parent transcript | what did i ask earlier | output from earlier
+  ask: read old session | find the session where
+near_miss: |
+  Search the code for the picker.
+  Search the web for the correct fix.
+  Add a search box to the page.
+  The last talk of the conference was good.
+  Find the session cookie name.
 ---
 
 # Search beyond the tree

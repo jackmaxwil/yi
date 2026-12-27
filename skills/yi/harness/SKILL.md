@@ -5,6 +5,18 @@ description: >
   AGENTS.md or CLAUDE.md, when a nested package has its own instruction file,
   when a rule and the code disagree, or when a repo has no instruction file.
   Do NOT use to invent this agent's house check or to write a harness unasked.
+match_phrases: |
+  ask: follow the repo's rules | follow the repo's instructions | what does AGENTS.md say | read the CLAUDE.md file
+  ask: the rule and the code disagree | the repo has no instruction file | follow the project's own check
+  ask: run the repo's own check | what are the repo's conventions | apply the nested instruction file
+  ask: the repo's harness says | is there a harness for this repo | the repo's committed instructions
+  ask: what does the project's guide require | follow the repository's rules
+near_miss: |
+  Which rules govern a chess knight move?
+  Write instructions for a paper airplane.
+  Read the poem about the autumn wind.
+  Check the weather for Sunday in Lyon.
+  Describe the instructions for a plum tart.
 ---
 
 # harness
