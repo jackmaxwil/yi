@@ -1,4 +1,5 @@
 ---
+version: 0.1629.0
 issue: Closes #3256
 growth: +767 one rebuild path for an ended child, its new limits and its recut checkout; the service's private rebuild is deleted into it, and spawn shares its admission and record with it
 raise: tests +697, comments +57, crate runtime +767

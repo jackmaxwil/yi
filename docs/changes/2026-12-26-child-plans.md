@@ -1,4 +1,6 @@
 ---
+version: 0.1630.0
+decisions: D954
 issue: Closes #3257
 growth: +66 a failed todo's second try reuses the ended child through the one rebuild path; nothing old was left to delete
 raise: tests +165, comments +3, crate runtime +60

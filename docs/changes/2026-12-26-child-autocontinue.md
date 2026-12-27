@@ -1,4 +1,6 @@
 ---
+version: 0.1628.0
+decisions: D953
 issue: Closes #3258
 growth: +192 the retry and the one automatic continue both end in the rebuild path stage three added, so neither has machinery of its own
 raise: tests +132, comments +10, crate runtime +70
