@@ -4,7 +4,7 @@ use std::path::Component::ParentDir;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::jobs::LiveOutput;
@@ -265,11 +265,12 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     // Walked before any signal, while a re-grouped child (GNU timeout's) still has its parent.
     // ponytail: one orphaned before the cancel escapes; a subreaper or cgroup needs libc (§18.3).
     #[cfg(unix)]
-    let tree = descendants(child.id());
+    let mut tree = descendants(child.id());
     #[cfg(unix)]
     let group = if stopped(child, tree.as_deref().unwrap_or_default()) {
         Ok(())
     } else {
+        tree = held(child.id(), tree.unwrap_or_default());
         group_signal("KILL", child.id())
     };
     let shell = child
@@ -282,6 +283,21 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
     #[cfg(unix)]
     tree?;
     shell
+}
+
+/// The tree under `root` as it is now, held still so that nothing starts another program between
+/// this look and the kill. Incident: a runner deaf to the stop began its next test in the grace.
+#[cfg(unix)]
+fn held(root: u32, mut pids: Vec<u32>) -> Result<Vec<u32>, String> {
+    let _none_left = group_signal("STOP", root);
+    loop {
+        let _gone_already = pid_signal("STOP", &pids);
+        match below([&[root], pids.as_slice()].concat()) {
+            Ok(now) if now.len() > pids.len() => pids = now,
+            Ok(_) => return Ok(pids),
+            Err(error) => return pid_signal("KILL", &pids).and(Err(error)),
+        }
+    }
 }
 
 /// Prints when the process `$p` began, as its system has it.
@@ -408,21 +424,26 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 }
 
 /// Every pid whose parent chain reaches `root`; a fork mid-walk is left to the group kill.
-/// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
 #[cfg(unix)]
 pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
+    below(vec![root])
+}
+
+/// The programs of `tree` past its first, and every one below any of them.
+/// ponytail: linear scans over a table of hundreds; a HashSet if a tree reaches thousands.
+#[cfg(unix)]
+fn below(mut tree: Vec<u32>) -> Result<Vec<u32>, String> {
     let table = process_table()?;
-    let mut found = Vec::new();
-    let mut frontier = vec![root];
-    while let Some(parent) = frontier.pop() {
+    let mut next = 0;
+    while let Some(&parent) = tree.get(next) {
         for &(pid, ppid) in &table {
-            if ppid == parent && !found.contains(&pid) {
-                found.push(pid);
-                frontier.push(pid);
+            if ppid == parent && !tree.contains(&pid) {
+                tree.push(pid);
             }
         }
+        next += 1;
     }
-    Ok(found)
+    Ok(tree.split_off(1))
 }
 
 /// `(pid, ppid)` for every visible process. `/proc/<pid>/stat` comm may hold
@@ -624,6 +645,50 @@ fn drain_capped(
     )
 }
 
+/// A command's pipe, read to its end or, once the command was `ended`, for [`DRAIN`] more.
+/// Incident: on macOS a program started at the same instant can hold it too, and is not ours.
+struct Piped {
+    chunks: std::sync::mpsc::Receiver<Vec<u8>>,
+    ended: Arc<OnceLock<std::time::Instant>>,
+    left: VecDeque<u8>,
+}
+
+impl Piped {
+    fn new(
+        mut pipe: impl Read + Send + 'static,
+        ended: &Arc<OnceLock<std::time::Instant>>,
+    ) -> Self {
+        let (chunk, chunks) = std::sync::mpsc::sync_channel(8);
+        std::thread::spawn(move || {
+            let mut bytes = [0_u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut bytes)
+                && chunk
+                    .send(bytes.get(..n).unwrap_or_default().to_vec())
+                    .is_ok()
+            {}
+        });
+        Self {
+            chunks,
+            ended: Arc::clone(ended),
+            left: VecDeque::new(),
+        }
+    }
+}
+
+impl Read for Piped {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
+        while self.left.is_empty() && self.ended.get().is_none_or(|at| at.elapsed() < DRAIN) {
+            match self.chunks.recv_timeout(DRAIN) {
+                Ok(chunk) => self.left = chunk.into(),
+                Err(Timeout) => {}
+                Err(_) => break,
+            }
+        }
+        self.left.read(bytes)
+    }
+}
+
 /// Incident: waiting under the guard parked the cancel watchdog on the same lock, so an early
 /// pipe-closer could not be killed. Released between polls; a reap sets `done` under it.
 fn wait_polled(child: &Mutex<Child>, done: &AtomicBool) -> Result<Option<i32>, String> {
@@ -781,16 +846,16 @@ pub(crate) fn run_child_captured_live(
 ) -> Result<CommandCapture, String> {
     let _running = yi_types::trace::span("proc.run").arg("program", program);
 
-    let stdin_writer = match (stdin, child.stdin.take()) {
-        (Some(bytes), Some(mut pipe)) => Some(std::thread::spawn(move || {
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        std::thread::spawn(move || {
             let _ignored_broken_pipe = pipe.write_all(&bytes);
-        })),
-        _ => None,
-    };
+        });
+    }
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
     let child: Arc<Mutex<Child>> = Arc::new(Mutex::new(child));
+    let ended = Arc::new(OnceLock::new());
     let done = Arc::new(AtomicBool::new(false));
     let was_cancelled = Arc::new(AtomicBool::new(false));
 
@@ -801,16 +866,19 @@ pub(crate) fn run_child_captured_live(
         let done = Arc::clone(&done);
         let was_cancelled = Arc::clone(&was_cancelled);
         let cancelled = Arc::clone(cancelled);
+        let ended = Arc::clone(&ended);
         std::thread::spawn(move || {
             while !done.load(Ordering::SeqCst) {
                 if cancelled() {
                     was_cancelled.store(true, Ordering::SeqCst);
                     // A poisoned lock surfaces from `wait_polled` below; a reaped pid is not ours.
-                    return child
+                    let error = child
                         .lock()
                         .ok()
                         .filter(|_| !done.load(Ordering::SeqCst))
                         .and_then(|mut child| kill_tree(&mut child).err());
+                    ended.get_or_init(std::time::Instant::now);
+                    return error;
                 }
                 match stopped.recv_timeout(Duration::from_millis(50)) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -822,6 +890,8 @@ pub(crate) fn run_child_captured_live(
     };
 
     let stderr_live = live.clone();
+    let stderr_pipe = stderr_pipe.map(|pipe| Piped::new(pipe, &ended));
+    let stdout_pipe = stdout_pipe.map(|pipe| Piped::new(pipe, &ended));
     let spill = Arc::new(Mutex::new(Spill::new(spill_dir)));
     let stderr_spill = Arc::clone(&spill);
     let stderr_reader = std::thread::spawn(move || match stderr_pipe {
@@ -847,9 +917,6 @@ pub(crate) fn run_child_captured_live(
     let kill_error = watchdog
         .join()
         .unwrap_or_else(|_| Some("the cancel watchdog panicked".to_owned()));
-    if let Some(writer) = stdin_writer {
-        let _writer_done = writer.join();
-    }
 
     let cut = match (stdout_cut, stderr_cut) {
         (None, None) => None,

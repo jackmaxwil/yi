@@ -524,13 +524,14 @@ fn stop_ends_every_process_of_the_run() -> TestResult {
     let mut desk = Desk::new(&["py"])?;
     let pids = desk.play.root.with_file_name("pids");
     // The shell that leaves the group is bash: dash refuses `set -m` without a terminal, mid-line.
+    // Its words are dropped: now and then it says `child setpgid`, which ends the half line.
     let script = format!(
         r#"export PIDS='{}' DEEP='trap "" TERM; echo $$ >> "$PIDS"; exec sleep 600'
 echo $$ >> "$PIDS"
 echo "tests/test_calc.py::test_adds PASSED [ 12%]"
 printf 'tests/test_calc.py::test_adds_wrong '
 sh -c "$DEEP" &
-bash -c 'set -m; sh -c "$DEEP" & wait' &
+bash -c 'set -m; sh -c "$DEEP" & wait' 2>/dev/null &
 wait"#,
         pids.display()
     );
