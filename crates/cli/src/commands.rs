@@ -117,6 +117,7 @@ const FLAGS: &[Flag] = &[
     Flag { name: "socket", value: Some("path"), summary: "daemon socket path" },
     Flag { name: "on", value: Some("host"), summary: "console: join the daemon on this ssh host, or local; needs --cwd there" },
     Flag { name: "relay", value: None, summary: "with serve: wait at the relay so paired laptops reach this daemon" },
+    Flag { name: "for", value: Some("target"), summary: "with host file: the new machine's target triple" },
     Flag { name: "tls-host", value: Some("host[:port]"), summary: "with doctor: probe the negotiated key-exchange group" },
     Flag { name: "headless", value: None, summary: "drive the tui or console without a terminal; acp: sessions nobody attends" },
     Flag { name: "lanes", value: None, summary: "claim a lane in a headless or cassette run" },
@@ -267,6 +268,24 @@ mod tests {
     use super::FLAGS;
 
     #[test]
+    fn host_file_hands_its_verb_the_target_wherever_the_other_flags_stand()
+    -> Result<(), lexopt::Error> {
+        let argv = [
+            "yi",
+            "--json",
+            "host",
+            "file",
+            "--for",
+            "aarch64-apple-darwin",
+        ];
+        let args = crate::args::parse_from(argv)?;
+        assert_eq!(args.command, "host");
+        assert_eq!(args.prompt, "file --for aarch64-apple-darwin");
+        assert!(crate::args::parse_from(["yi", "ask", "--for", "x"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn every_flag_help_lists_is_one_the_parser_takes() {
         for super::Flag { name, value, .. } in FLAGS {
             let sample = match *name {
@@ -282,6 +301,7 @@ mod tests {
             let verb = match *name {
                 "role" => "models",
                 "show" => "bind",
+                "for" => "host",
                 _ => "stats",
             };
             let argv = ["yi", verb, flag.as_str()];

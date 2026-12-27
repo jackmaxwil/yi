@@ -596,7 +596,7 @@ pub(crate) fn parse_args() -> Result<Args, lexopt::Error> {
     parse_from(std::env::args_os())
 }
 
-fn debug_flag(flag: String, value: String) -> [String; 2] {
+fn word_flag(flag: String, value: String) -> [String; 2] {
     [format!("--{flag}"), value]
 }
 
@@ -694,8 +694,8 @@ pub(super) fn parse_from(
             Long(flag @ ("by" | "top" | "since")) if command == "stats" => {
                 stats_flag(flag.to_owned(), parser.value()?.string()?, &mut stats_flags)
             }
-            Long(flag @ ("match" | "replay")) => {
-                prompt_parts.extend(debug_flag(flag.to_owned(), parser.value()?.string()?))
+            Long(f) if matches!(f, "match" | "replay") || f == "for" && command == "host" => {
+                prompt_parts.extend(word_flag(f.to_owned(), parser.value()?.string()?))
             }
             Long("role") if command == "models" => role = Some(parser.value()?.string()?),
             Long("show") if command == "bind" => {}

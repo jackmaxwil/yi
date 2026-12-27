@@ -98,6 +98,7 @@ complete -c yi -l replay -r -F -d 'with debug skills: replay distinct messages w
 complete -c yi -l since -r -d 'after stats: fold the sessions of this window'
 complete -c yi -l by -r -d 'after stats: group by model, upstream, day, prices, plan or skills'
 complete -c yi -l top -r -d 'after stats: list the n costliest sessions'
+complete -c yi -l for -x -d 'with host file: the new machine\'s target triple'
 complete -c yi -l tls-host -r -d 'print the negotiated TLS group a host presents'
 complete -c yi -l show -d 'with bind: print the workspace id and home of this checkout'
 complete -c yi -l role -r -d 'after models recommend: only this role'

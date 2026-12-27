@@ -73,6 +73,7 @@ pub fn run_host(args: &Args) -> i32 {
         ),
         ["forget", name] => report(forget(name)),
         ["connect", name] => report(connect(name)),
+        ["file", "--for", target] => report(crate::update::host_file::file_for(target)),
         _ => {
             eprintln!(
                 "usage: yi host pair [code] | yi host forget <name> | yi host connect <name> | yi host file --for <target>"

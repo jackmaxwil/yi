@@ -3,34 +3,45 @@
 
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::plan_ops::streams as text;
+use crate::reaped::Reaped;
 use crate::scratch::Scratch;
+use crate::serve_daemon::wait_until;
 use crate::yi_bin::{bin, yi_command, yi_command_at};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// A PATH holding `launchctl` and `systemctl` stand-ins: each logs its argv to `calls`, and the
-/// one that loads the unit starts `yi serve --relay` from the install, its pid in `daemon.pid`.
+/// The service managers' stand-in: logs its words, and loading a unit starts `yi serve` with
+/// `--relay` only where the unit on disk says so. `loginctl` answers that lingering is off.
+const MANAGER: &str = r#"#!/bin/sh
+f="$(cd "$(dirname "$0")/.." && pwd)"; echo "$*" >> "$f/calls"
+case "$*" in
+"list yi.daemon"|*is-active*) [ -f "$f/active" ] && echo active; exit ;;
+bootout*|*" stop yi.service") rm -f "$f/active" ;;
+bootstrap*|*"enable --now yi.service")
+  relay=; cat "$HOME"/Library/LaunchAgents/*.plist "$HOME/.config/systemd/user/yi.service" 2>/dev/null \
+    | grep -q -- --relay && relay=--relay
+  "$HOME/.local/bin/yi" serve $relay </dev/null >/dev/null 2>&1 &
+  echo $! > "$f/daemon.pid"; touch "$f/active" ;;
+esac
+"#;
+
 fn stand_ins(scratch: &Scratch) -> Result<String, Box<dyn Error>> {
     let dir = scratch.join("bin");
     std::fs::create_dir_all(&dir)?;
-    let (calls, pid) = (scratch.join("calls"), scratch.join("daemon.pid"));
-    for name in ["launchctl", "systemctl"] {
-        let script = format!(
-            "#!/bin/sh\necho \"{name} $*\" >> '{}'\ncase \"$*\" in *bootstrap*|*enable*)\n  \"$HOME/.local/bin/yi\" serve --relay </dev/null >/dev/null 2>&1 &\n  echo $! > '{}' ;;\nesac\n",
-            calls.display(),
-            pid.display()
-        );
-        std::fs::write(dir.join(name), script)?;
+    for name in ["launchctl", "systemctl", "loginctl"] {
+        std::fs::write(dir.join(name), MANAGER)?;
         std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755))?;
     }
-    Ok(format!("{}:/usr/bin:/bin", dir.display()))
+    let path = std::env::var("PATH").unwrap_or_default();
+    Ok(format!("{}:{path}", dir.display()))
 }
 
-fn host_file(scratch: &Scratch) -> Result<PathBuf, Box<dyn Error>> {
-    let path = scratch.join("download/yi-host");
+fn host_file(scratch: &Scratch, name: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let path = scratch.join("download").join(name);
     std::fs::create_dir_all(scratch.join("download"))?;
     // Incident: the CI runner's scratch dir is another device, where a hard link fails.
     std::fs::hard_link(bin(), &path).or_else(|_| std::fs::copy(bin(), &path).map(drop))?;
@@ -52,38 +63,51 @@ impl Drop for Started {
     }
 }
 
-fn new_machine(scratch: &Scratch, relay: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let home = scratch.join("home");
+fn new_machine(scratch: &Scratch, name: &str, relay: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let home = scratch.join(name);
     std::fs::create_dir_all(home.join(".yi"))?;
     let config = format!(r#"{{"relay": {{"url": "{relay}"}}}}"#);
     std::fs::write(home.join(".yi/config.json"), config)?;
     Ok(home)
 }
 
-#[test]
-fn the_host_file_installs_itself_starts_the_daemon_and_shows_a_pairing_code() -> TestResult {
-    let scratch = Scratch::new("yh-i")?;
+/// A real `yi relay` on a free port, and its address.
+fn relay(scratch: &Scratch) -> Result<(Reaped, String), Box<dyn Error>> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
     let url = format!("127.0.0.1:{port}");
-    let home = new_machine(&scratch, &url)?;
     let quiet = std::process::Stdio::null;
-    let relay = yi_command(&home)
+    let relay = yi_command(&new_machine(scratch, "relay", &url)?)
         .args(["relay", &url])
         .stdout(quiet())
         .stderr(quiet())
         .spawn()?;
-    let _relay = crate::reaped::Reaped(relay);
+    Ok((Reaped(relay), url))
+}
+
+/// The one unit `yi daemon send` writes too, so its status, upgrade and remove find this daemon.
+fn unit(home: &Path) -> PathBuf {
+    home.join(if cfg!(target_os = "macos") {
+        "Library/LaunchAgents/yi.daemon.plist"
+    } else {
+        ".config/systemd/user/yi.service"
+    })
+}
+
+#[test]
+fn the_host_file_installs_itself_starts_the_daemon_and_shows_a_pairing_code() -> TestResult {
+    let scratch = Scratch::new("yh-i")?;
+    let (_relay, url) = relay(&scratch)?;
+    let home = new_machine(&scratch, "home", &url)?;
     let _daemon = Started(scratch.join("daemon.pid"));
-    let out = yi_command_at(&host_file(&scratch)?, &home)
+    let out = yi_command_at(&host_file(&scratch, "yi-host")?, &home)
         .env("PATH", stand_ins(&scratch)?)
         .output()?;
     let said = text(&out);
     assert!(out.status.success(), "{said}");
-    let installed = home.join(".local/bin/yi");
     assert_eq!(
-        std::fs::read(&installed)?,
+        std::fs::read(home.join(".local/bin/yi"))?,
         std::fs::read(bin())?,
         "the copy is not the release"
     );
@@ -91,33 +115,81 @@ fn the_host_file_installs_itself_starts_the_daemon_and_shows_a_pairing_code() ->
         said.contains(&format!("relay: waiting at {url} for paired laptops")),
         "{said}"
     );
+    assert!(said.contains("On your Mac, run:  yi host pair"), "{said}");
+    assert!(
+        !said.contains("only on the home network"),
+        "this machine's config names its own relay: {said}"
+    );
+    let unit = std::fs::read_to_string(unit(&home))?;
+    assert!(unit.contains("--relay"), "{unit}");
     let code = said
         .lines()
-        .find_map(|line| line.strip_prefix("Pairing code:  "));
-    assert!(code.is_some_and(|code| code.len() > 18), "{said}");
-    assert!(said.contains("On your Mac, run:  yi host pair"), "{said}");
-    let calls = std::fs::read_to_string(scratch.join("calls"))?;
-    let unit = if cfg!(target_os = "macos") {
-        assert!(calls.contains("launchctl bootstrap gui/"), "{calls}");
-        std::fs::read_to_string(home.join("Library/LaunchAgents/dev.yi.daemon.plist"))?
-    } else {
-        assert!(
-            calls.contains("systemctl --user enable --now yi.service"),
-            "{calls}"
-        );
-        std::fs::read_to_string(home.join(".config/systemd/user/yi.service"))?
-    };
-    assert!(unit.contains(&*installed.to_string_lossy()), "{unit}");
-    assert!(unit.contains("serve") && unit.contains("--relay"), "{unit}");
+        .find_map(|line| line.strip_prefix("Pairing code:  "))
+        .and_then(|line| line.split_whitespace().next())
+        .ok_or_else(|| format!("no code: {said}"))?;
+    let paired = yi_command(&new_machine(&scratch, "laptop", &url)?)
+        .args(["host", "pair", code])
+        .output()?;
+    let said = text(&paired);
+    assert!(said.contains("Paired with "), "`{code}`: {said}");
     Ok(())
 }
 
+/// Dies when the daemon already here, started without `--relay`, keeps the socket and refuses the
+/// code, or when a second service is left beside the one `yi daemon send` wrote.
+#[test]
+fn a_host_file_over_an_older_daemon_leaves_one_service_that_waits_at_the_relay() -> TestResult {
+    let scratch = Scratch::new("yh-o")?;
+    let (_relay, url) = relay(&scratch)?;
+    let home = new_machine(&scratch, "home", &url)?;
+    let unit = unit(&home);
+    let units = unit.parent().ok_or("a unit has a folder")?;
+    std::fs::create_dir_all(units)?;
+    std::fs::write(&unit, "yi serve")?;
+    let quiet = std::process::Stdio::null;
+    let mut older = Reaped(
+        yi_command(&home)
+            .arg("serve")
+            .stdin(quiet())
+            .stdout(quiet())
+            .stderr(quiet())
+            .spawn()?,
+    );
+    let socket = home.join(".yi/daemon.sock");
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(std::os::unix::net::UnixStream::connect(&socket).is_ok())
+    })?;
+    std::fs::write(scratch.join("active"), "")?;
+    let _daemon = Started(scratch.join("daemon.pid"));
+    let out = yi_command_at(&host_file(&scratch, "yi-host")?, &home)
+        .env("PATH", stand_ins(&scratch)?)
+        .output()?;
+    let said = text(&out);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("Pairing code:  "), "{said}");
+    wait_until(Instant::now() + Duration::from_secs(30), || {
+        Ok(older.0.try_wait()?.is_some())
+    })?;
+    let left: Vec<PathBuf> = std::fs::read_dir(units)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(left, std::slice::from_ref(&unit));
+    let calls = std::fs::read_to_string(scratch.join("calls"))?;
+    let at = |words: [&str; 2]| words.iter().find_map(|word| calls.find(word));
+    let stopped = at(["bootout", "stop yi.service"]);
+    assert!(stopped.is_some(), "{calls}");
+    assert!(stopped < at(["bootstrap", "enable --now"]), "{calls}");
+    Ok(())
+}
+
+/// Run under the release page's own name for the file.
 #[test]
 fn a_host_file_that_cannot_reach_the_relay_says_so_and_shows_no_code() -> TestResult {
     let scratch = Scratch::new("yh-n")?;
-    let home = new_machine(&scratch, "127.0.0.1:9")?;
+    let home = new_machine(&scratch, "home", "127.0.0.1:9")?;
     let _daemon = Started(scratch.join("daemon.pid"));
-    let out = yi_command_at(&host_file(&scratch)?, &home)
+    let name = "yi-host-9.9.9-aarch64-apple-darwin";
+    let out = yi_command_at(&host_file(&scratch, name)?, &home)
         .env("PATH", stand_ins(&scratch)?)
         .output()?;
     let said = text(&out);

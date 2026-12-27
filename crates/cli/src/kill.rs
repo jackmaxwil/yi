@@ -40,7 +40,7 @@ pub(crate) fn run(args: &Args) -> i32 {
     }
 }
 
-fn stop_daemon(socket: &Path, force: bool) -> i32 {
+pub(crate) fn stop_daemon(socket: &Path, force: bool) -> i32 {
     if !crate::ps::reachable(socket) {
         println!("no yi daemon is running");
         if socket.exists() {

@@ -1,31 +1,21 @@
 //! `yi-host`: the release executable under a second name. Run bare under that name it installs
 //! itself for this user, starts the daemon as a user service and shows a pairing code.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const WAKE: Duration = Duration::from_secs(20);
 
-/// Invariant: only the bare name installs; `yi-host <words>` is plain yi, since the file is.
+/// Invariant: only the bare name installs; `yi-host <words>` is plain yi, since the file is. The
+/// release page's download is named `yi-host-<version>-<target>`, so the name's start decides.
 pub(crate) fn early() {
     let mut argv = std::env::args_os();
     let name = argv.next().map(PathBuf::from);
-    let rest: Vec<OsString> = argv.collect();
-    if rest.is_empty() && name.as_deref().and_then(Path::file_name) == Some("yi-host".as_ref()) {
-        std::process::exit(install());
-    }
-    if let [verb, file, rest @ ..] = rest.as_slice()
-        && verb == "host"
-        && file == "file"
+    let named = name.as_deref().and_then(Path::file_name);
+    if named.is_some_and(|name| name.to_string_lossy().starts_with("yi-host"))
+        && argv.next().is_none()
     {
-        std::process::exit(match rest {
-            [flag, target] if flag == "--for" => report(file_for(&target.to_string_lossy())),
-            _ => {
-                eprintln!("usage: yi host file --for <target>");
-                2
-            }
-        });
+        std::process::exit(install());
     }
 }
 
@@ -44,17 +34,23 @@ fn report(done: Result<String, String>) -> i32 {
 
 fn install() -> i32 {
     let home = crate::home();
+    // `early` runs before the one config load, which would also offer a new machine the setup page.
+    crate::user_config::reload_config();
     let installed = home.join(".local/bin/yi");
-    // Incident: on a new machine `yi serve` could not bind its socket, and launchd its log, with
-    // no ~/.yi to hold them.
+    // Incident: on a new machine `yi serve` could not bind its socket with no ~/.yi to hold it.
     let made = std::fs::create_dir_all(home.join(".yi"));
     if let Err(error) = made.and_then(|()| copy_self(&installed)) {
         eprintln!("error: cannot install to {}: {error}", installed.display());
         return 1;
     }
     println!("Installed to {}", installed.display());
-    match service(home, &installed) {
-        Ok(started) => println!("{started}"),
+    let socket = home.join(".yi/daemon.sock");
+    match crate::host::restart_here(&socket) {
+        Ok(state) => println!("Daemon {state}"),
+        Err(why) if crate::ps::reachable(&socket) => {
+            eprintln!("error: {why}");
+            return 1;
+        }
         Err(why) => match detached(&installed) {
             Ok(()) => println!("Daemon running detached; it stops when you log out ({why})"),
             Err(error) => {
@@ -63,7 +59,7 @@ fn install() -> i32 {
             }
         },
     }
-    let socket = home.join(".yi/daemon.sock");
+    print!("{}", reach(&crate::shells::hosts::relay_url()));
     let shown = woken(&socket).and_then(|row| {
         println!("relay: {row}\n");
         crate::shells::hosts::code_at(&socket)
@@ -96,12 +92,22 @@ fn woken(socket: &Path) -> Result<String, String> {
 const TRAVEL: &str = "Move it by AirDrop, a USB stick or a download, then run ./yi-host on the new machine.\n\
 Many email services refuse an executable: zip it first, or use another way.\n\
 A copy that lost its executable bit (some USB sticks, uploads to Linux) runs after `chmod +x yi-host`.\n\
-macOS quarantines a copy from AirDrop or a browser until the release is notarized: open it once\n\
-from Finder with Control-click, Open, or run `xattr -d com.apple.quarantine yi-host`.";
+macOS checks a copy from AirDrop or a browser with Apple on its first run, so that run needs the internet.\n";
+
+/// Where the relay at `url` can be reached from, when it is the built-in one: a `.lan` name.
+fn reach(url: &str) -> String {
+    if url != yi_acp::relay::DEFAULT {
+        return String::new();
+    }
+    format!(
+        "The built-in relay, {url}, answers only on the home network. To pair from another network,\n\
+         set `relay.url` to a relay both machines reach, in ~/.yi/config.json on each, then run yi-host.\n"
+    )
+}
 
 /// `yi host file --for <target>`: the latest release's yi-host for `target`, written to
 /// `./yi-host` once its digest and the release key's signature both hold.
-fn file_for(target: &str) -> Result<String, String> {
+pub(crate) fn file_for(target: &str) -> Result<String, String> {
     let home = super::absolute_home()?;
     let here = std::env::current_dir().map_err(|error| format!("current dir: {error}"))?;
     fetch_host(
@@ -125,61 +131,34 @@ where
 {
     let latest: serde_json::Value =
         serde_json::from_slice(&get(super::LATEST)?).map_err(|error| error.to_string())?;
-    let tag = latest
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .ok_or("the release names no version")?;
-    let version = tag.strip_prefix('v').unwrap_or(tag);
-    let assets: Vec<(&str, &str)> = latest
-        .get("assets")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|asset| {
-            let name = asset.get("name")?.as_str()?;
-            Some((name, asset.get("browser_download_url")?.as_str()?))
-        })
-        .collect();
-    let url = |name: &str| {
-        assets
-            .iter()
-            .find(|(found, _)| *found == name)
-            .map(|(_, url)| *url)
-    };
-    let prefix = format!("yi-host-{version}-");
-    let name = format!("{prefix}{target}");
-    let found = (
-        url(&name),
-        url(&format!("{name}.sha256")),
-        url(&format!("{name}.sig")),
-    );
-    let (Some(file), Some(digest), Some(signature)) = found else {
-        let carried: Vec<&str> = assets
-            .iter()
-            .filter_map(|(found, _)| found.strip_prefix(&prefix))
-            .filter(|target| !target.contains('.'))
-            .collect();
-        return Err(format!(
-            "release {version} has no signed yi-host for {target}; it has one for: {}",
-            if carried.is_empty() {
-                "none".to_owned()
-            } else {
-                carried.join(", ")
-            }
-        ));
-    };
-    let file = get(file)?;
-    let want = super::digest_hex(&get(digest)?)?;
-    if !yi_runtime::tarball::sha256_hex(&file).eq_ignore_ascii_case(&want) {
-        return Err(format!("{name} does not match its digest"));
-    }
-    super::verify_signature(home, &file, &get(signature)?, signers)?;
+    let release = super::release_asset(&latest, "yi-host", target, "")
+        .map_err(|why| format!("{why}; it has yi-host for: {}", carried(&latest)))?;
+    let file = super::fetched(&release, get, home, signers)?;
     super::write_exec(dest, &file)?;
     Ok(format!(
-        "Wrote {} (yi {version} for {target}), checked against its digest and the release key.\n{TRAVEL}",
-        dest.display()
+        "Wrote {} (yi {} for {target}), checked against its digest and the release key.\n{TRAVEL}{}",
+        dest.display(),
+        release.version,
+        reach(yi_acp::relay::DEFAULT).trim_end()
     ))
 }
+
+/// The targets a release signed a yi-host for.
+fn carried(latest: &serde_json::Value) -> String {
+    let assets = latest.get("assets").and_then(serde_json::Value::as_array);
+    let targets: Vec<&str> = (assets.into_iter().flatten())
+        .filter_map(|asset| {
+            let name = asset.get("name")?.as_str()?;
+            let signed = name.strip_prefix("yi-host-")?.strip_suffix(".sig")?;
+            Some(signed.split_once('-')?.1)
+        })
+        .collect();
+    match targets.as_slice() {
+        [] => "no machine".to_owned(),
+        targets => targets.join(", "),
+    }
+}
+
 /// Invariant: the copy lands by rename, so a daemon running the old file keeps its inode.
 fn copy_self(to: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -193,99 +172,6 @@ fn copy_self(to: &Path) -> std::io::Result<()> {
     std::fs::copy(&me, &staging)?;
     std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))?;
     std::fs::rename(&staging, to)
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "yi-host runs launchctl or systemctl once, as the user, to register its own service"
-)]
-fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|error| format!("{program}: {error}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(format!(
-        "`{program} {}` failed: {}",
-        args.join(" "),
-        said.trim()
-    ))
-}
-
-#[cfg(target_os = "macos")]
-fn service(home: &Path, yi: &Path) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
-    const LABEL: &str = "dev.yi.daemon";
-    let escape = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let plist = home.join(format!("Library/LaunchAgents/{LABEL}.plist"));
-    let log = home.join(".yi/daemon.log");
-    let body = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<plist version=\"1.0\"><dict>\n\
-<key>Label</key><string>{LABEL}</string>\n\
-<key>ProgramArguments</key><array><string>{yi}</string><string>serve</string><string>--relay</string></array>\n\
-<key>RunAtLoad</key><true/>\n\
-<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n\
-<key>StandardErrorPath</key><string>{log}</string>\n\
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>\n\
-</dict></plist>\n",
-        yi = escape(&yi.to_string_lossy()),
-        log = escape(&log.to_string_lossy()),
-        path = escape(&std::env::var("PATH").unwrap_or_default()),
-    );
-    let uid = std::fs::metadata(home)
-        .map_err(|error| error.to_string())?
-        .uid();
-    let domain = format!("gui/{uid}");
-    write(&plist, &body)?;
-    let _absent = run("launchctl", &["bootout", &format!("{domain}/{LABEL}")]);
-    run(
-        "launchctl",
-        &["bootstrap", &domain, &plist.to_string_lossy()],
-    )?;
-    Ok(format!(
-        "Daemon running as a launchd agent ({})",
-        plist.display()
-    ))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn service(home: &Path, yi: &Path) -> Result<String, String> {
-    let unit = home.join(".config/systemd/user/yi.service");
-    let body = format!(
-        "[Unit]\nDescription=Yi daemon\n\n[Service]\nExecStart=\"{}\" serve --relay\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
-        yi.display()
-    );
-    write(&unit, &body)?;
-    run("systemctl", &["--user", "daemon-reload"])?;
-    run("systemctl", &["--user", "enable", "--now", "yi.service"])?;
-    let user = std::env::var("USER").unwrap_or_default();
-    let lingers = Path::new("/var/lib/systemd/linger").join(&user).exists();
-    let ends = if lingers {
-        ""
-    } else {
-        "; lingering is off, so it stops when you log out and starts at your next login \
-         (`loginctl enable-linger` keeps it running; it may need an administrator)"
-    };
-    Ok(format!(
-        "Daemon running as a systemd user unit ({}){ends}",
-        unit.display()
-    ))
-}
-
-fn write(path: &Path, body: &str) -> Result<(), String> {
-    let dir = path.parent().ok_or("no parent directory")?;
-    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    std::fs::write(path, body).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 #[expect(
@@ -395,7 +281,7 @@ mod tests {
             0o755
         );
         assert!(
-            said.contains("chmod +x yi-host") && said.contains("com.apple.quarantine"),
+            said.contains("chmod +x yi-host") && said.contains("only on the home network"),
             "{said}"
         );
         Ok(())
@@ -428,7 +314,7 @@ mod tests {
             "riscv64gc-unknown-linux-gnu",
         );
         let want = format!(
-            "release 1.2.3 has no signed yi-host for riscv64gc-unknown-linux-gnu; it has one for: {TARGET}"
+            "the release has no yi-host-1.2.3-riscv64gc-unknown-linux-gnu; it has yi-host for: {TARGET}"
         );
         assert_eq!(fetched, Err(want));
         Ok(())

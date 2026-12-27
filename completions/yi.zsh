@@ -102,6 +102,7 @@ _yi() {
         '--since[after stats: fold the sessions of this window]:span:'
         '--by[after stats: group by model, upstream, day, prices, plan or skills]:axis:'
         '--top[after stats: list the n costliest sessions]:n:'
+        '--for[with host file: the target triple of the new machine]:target:'
         '--tls-host[print the negotiated TLS group a host presents]:host:'
         '--show[with bind: print the workspace id and home of this checkout]'
         '--role[after models recommend: only this role]:role:'

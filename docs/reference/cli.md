@@ -85,6 +85,7 @@ Rendered from `crates/cli/src/commands.rs` by `python3 scripts/guardrails/check_
 | `--socket <path>` | daemon socket path |
 | `--on <host>` | console: join the daemon on this ssh host, or local; needs --cwd there |
 | `--relay` | with serve: wait at the relay so paired laptops reach this daemon |
+| `--for <target>` | with host file: the new machine's target triple |
 | `--tls-host <host[:port]>` | with doctor: probe the negotiated key-exchange group |
 | `--headless` | drive the tui or console without a terminal; acp: sessions nobody attends |
 | `--lanes` | claim a lane in a headless or cassette run |
