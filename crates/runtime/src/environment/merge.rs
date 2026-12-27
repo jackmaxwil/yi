@@ -156,10 +156,11 @@ fn merged(yi: &Path, root: &Path, asked: &MergeParams) -> Result<MergeResult, Re
     let (plan, goal) = steady(|| plan(root, &home)).map_err(nothing)??;
     let on = git(&home, &["rev-parse", "HEAD"])?;
     let on = on.trim();
-    // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes. A
-    // newer one that will not make it is not asked again in the folder, where repositories lie.
+    // ponytail: a git before 2.38 cannot tell here; its merge is undone below if it clashes, and
+    // writes over a file git ignores that is made after the look at the folder. 2.38 ends both.
     let found = match merge_commits(&home, on, &goal) {
         Ok(found) => Some(found),
+        // Not asked again in the folder, where repositories lie.
         Err(why) if too_old(&home, &plan.base).is_none() => {
             return Err(format!("Nothing was merged. {why}").into());
         }
