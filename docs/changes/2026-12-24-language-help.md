@@ -1,5 +1,6 @@
 ---
 issue: Closes #3210
+shares: #3272 it brings the terminal's missing features to both apps, and this brings language help to all three; each adds its own arm, screen and rows in the same lists
 shares: #3270 it reports Yi's own failures with a command and a setting of its own, and this has a command and settings for language servers; they meet in those lists, their completions and their reference pages
 shares: #3268 both add a module or a setting to the same test lists and a row to the design
 shares: #3267 both add a module or a setting to the same test lists and a row to the design
