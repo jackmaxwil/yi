@@ -29,6 +29,7 @@ enum Kind {
     Checked,
     Todos,
     Plan,
+    Spec,
     Used,
 }
 
@@ -50,6 +51,7 @@ impl Kind {
             "wait" => Kind::Waited,
             "todo" => Kind::Todos,
             "plan" => Kind::Plan,
+            "spec" => Kind::Spec,
             _ => Kind::Used,
         }
     }
@@ -67,6 +69,7 @@ impl Kind {
             Kind::Checked => ("Checked on", "Checking on", "a command"),
             Kind::Todos => ("Updated", "Updating", "the to-dos"),
             Kind::Plan => ("Updated", "Updating", "the plan"),
+            Kind::Spec => ("Checked", "Checking", "the spec"),
             Kind::Used => ("Used", "Using", "a tool"),
         }
     }
@@ -190,7 +193,7 @@ fn names_of(kind: Kind, call: &ToolCall) -> Vec<String> {
             .unwrap_or_default(),
         Kind::Used => named(&call.name.replace('_', " ")),
         Kind::Showed => arg("address").map(|at| vec![short(at)]).unwrap_or_default(),
-        Kind::Waited | Kind::Checked | Kind::Todos | Kind::Plan => Vec::new(),
+        Kind::Waited | Kind::Checked | Kind::Todos | Kind::Plan | Kind::Spec => Vec::new(),
     }
 }
 

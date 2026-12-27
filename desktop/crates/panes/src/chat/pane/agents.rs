@@ -47,6 +47,8 @@ pub struct Answering(pub Option<AgentId>);
 pub struct Asked<'a> {
     /// The window's own field: Rune keeps its focus and caret there.
     pub edit: Option<&'a TextEdit>,
+    /// The field a TODO step's question is answered in.
+    pub step: Option<&'a TextEdit>,
     pub picked: Option<&'a AgentId>,
     /// The child whose Stop was pressed once.
     pub ending: Option<&'a Child>,
@@ -57,6 +59,7 @@ impl<'a> Asked<'a> {
         let edits = pane.edits;
         Self {
             edit: edits.and_then(|edits| edits.get(&field(pane.pane, ANSWER))),
+            step: edits.and_then(|edits| edits.get(&field(pane.pane, crate::chat::plan::ANSWER))),
             picked: pane.state::<Answering>().and_then(|a| a.0.as_ref()),
             ending: ending(pane.hub),
         }
