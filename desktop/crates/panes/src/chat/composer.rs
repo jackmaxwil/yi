@@ -157,6 +157,31 @@ fn follow(win: &mut Win, pane: PaneId) {
     }
 }
 
+/// Whether a chat box of `thread` is in use: it holds words, keeps them for when it shows it
+/// again, or writes an old message anew, which may have none.
+pub fn holds(hub: &Hub, thread: &ThreadId) -> bool {
+    let words = |edit: &TextEdit| !edit.text.trim().is_empty();
+    // A closed pane's state stays in the hub, and nobody can clear the words in it.
+    let open = |pane: Option<PaneId>| pane.filter(|pane| hub.model.grid.kind(*pane).is_some());
+    let mut drawn = hub
+        .panes
+        .all::<Draft>()
+        .filter(|(_, draft)| words(&draft.0));
+    let mut parked = hub.panes.all::<Parked>();
+    let of = hub.model.wire.threads.get(thread);
+    let mut panes = hub.model.grid.panes.iter();
+    panes.any(|pane| again::standing(hub, pane.id, of).is_some())
+        || drawn.any(|(pane, _)| {
+            let Some(pane) = open(pane) else { return false };
+            let owner = hub.panes.get::<Parked>(Some(pane));
+            let owner = owner.and_then(|parked| parked.thread.as_ref());
+            owner.or_else(|| Some(&shown(hub, pane)?.id)) == Some(thread)
+        })
+        || parked.any(|(pane, parked)| {
+            open(pane).is_some() && parked.drafts.get(thread).is_some_and(words)
+        })
+}
+
 /// Whether the window's field is the one to trust: it holds the keyboard, or it still says
 /// what the hub last heard. Otherwise another window changed the draft since.
 fn current_edit(own: &TextEdit, kept: Option<&Draft>) -> bool {

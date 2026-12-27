@@ -964,7 +964,7 @@ pub(crate) mod browser;
 mod chat;
 mod child_pane;
 mod diffs;
-mod draft;
+pub(crate) mod draft;
 mod editor;
 mod files;
 mod handoff;

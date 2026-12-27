@@ -1,7 +1,6 @@
 //! The changes Yi's own records hold: each chat's snapshots, turns, undos and a person's saves,
 //! turned into one row a change with each change credited once.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,7 +9,7 @@ use serde_json::Value;
 use yi_tools::{Checkpoints, Object, Origin, Renames, TreeId};
 use yi_types::checkpoint::{
     CHECKPOINT_ENTRY_TYPE, CheckpointAt, CheckpointData, FILE_SAVED_ENTRY_TYPE, FileSaved,
-    TREE_SNAPSHOT_ENTRY_TYPE, TreeSnapshot,
+    MERGED_IN_ENTRY_TYPE, MergedIn, TREE_SNAPSHOT_ENTRY_TYPE, TreeSnapshot,
 };
 use yi_types::entry::Entry;
 use yi_types::history::{HistoryKind, HistoryRow};
@@ -23,9 +22,8 @@ use crate::draft::Saved;
 use crate::file_cache::Stamp;
 use crate::retention::SNAPSHOTS_KEPT;
 
-/// How far apart two records of one moment may be stamped: a save lands on disk before its
-/// record is written, so a snapshot between the two is already past it.
-const SLACK: u64 = 2_000;
+mod credit;
+
 /// Sessions kept read; past it the memory starts over rather than grow.
 const SCANS: usize = 4_096;
 const TITLE: usize = 80;
@@ -86,10 +84,18 @@ pub fn record_saves(
     });
 }
 
+/// Records a merge the person finished. One whose record fails is credited to the turn that was
+/// open as it was made, if one was; git lists it either way.
+pub fn record_merge(store: &yi_session::SharedSession, merged: &MergedIn) {
+    let _uncredited = yi_session::lock_session(store).append_custom_record(merged);
+}
+
 enum Mark {
     Turn(CheckpointData),
     Step(TreeSnapshot),
     Saved(FileSaved),
+    /// Git lists what it brought as commits; here it only takes that out of the turn it was made in.
+    Merged(MergedIn),
 }
 
 impl Mark {
@@ -102,6 +108,7 @@ impl Mark {
             Self::Turn(data) => data.root.as_deref(),
             Self::Step(step) => step.root.as_deref(),
             Self::Saved(saved) => Some(&saved.root),
+            Self::Merged(merged) => Some(&merged.root),
         }
     }
 }
@@ -162,6 +169,7 @@ fn scan(text: &str) -> Option<Scan> {
         CHECKPOINT_ENTRY_TYPE,
         TREE_SNAPSHOT_ENTRY_TYPE,
         FILE_SAVED_ENTRY_TYPE,
+        MERGED_IN_ENTRY_TYPE,
     ];
     let ours = ours.map(|name| format!(r#""customType":"{name}""#));
     for (at, line) in lines.iter().enumerate().skip(1) {
@@ -274,6 +282,7 @@ fn mark(name: &str, data: Value) -> Option<Mark> {
     match name {
         TREE_SNAPSHOT_ENTRY_TYPE => serde_json::from_value(data).ok().map(Mark::Step),
         FILE_SAVED_ENTRY_TYPE => serde_json::from_value(data).ok().map(Mark::Saved),
+        MERGED_IN_ENTRY_TYPE => serde_json::from_value(data).ok().map(Mark::Merged),
         _ => serde_json::from_value(data).ok().map(Mark::Turn),
     }
 }
@@ -479,9 +488,12 @@ impl Timeline {
         let here = self.file.exists();
         let renames = |was: &str, now: &str| store.renames(&TreeId::new(was), &TreeId::new(now));
         let held = loop {
-            let held = store
-                .objects(&asked(&events, &trails, moves), false)
+            let mut held = store
+                .objects(&asked(&events, &trails, moves, false), false)
                 .map_err(|error| error.to_string())?;
+            // A repository that cannot be asked leaves its merges to the turns they were made in.
+            let theirs = asked(&events, &trails, moves, true);
+            held.extend(yi_tools::repo_objects(&self.top, &theirs, false).unwrap_or_default());
             let mut more = false;
             for (folder, trail) in &mut trails {
                 if trail.done || trail.names.len() > most {
@@ -527,7 +539,8 @@ impl Timeline {
                 ),
             });
         }
-        let found = credited(found).into_iter().rev();
+        let found = credit::credited(found).into_iter().rev();
+        let found = found.filter(|one| !matches!(one.event.point.mark, Mark::Merged(_)));
         let changes = found.map(|one| self.change(one, &turns)).collect();
         let ours = trails.into_iter().filter(|(at, _)| at.top == self.top);
         let ours = ours.max_by_key(|(_, trail)| trail.names.len());
@@ -618,6 +631,7 @@ impl Timeline {
                     }));
                 }
                 let saw: &[(&str, u64)] = match &point.mark {
+                    Mark::Merged(_) => &[],
                     _ if !own => &[],
                     Mark::Saved(saved) => &[(&saved.now, point.at)],
                     Mark::Turn(CheckpointData {
@@ -642,6 +656,7 @@ impl Timeline {
                 }));
                 let (was, now, since) = match &point.mark {
                     Mark::Saved(saved) => (saved.was.as_deref(), &saved.now, point.at),
+                    Mark::Merged(MergedIn { was, now, at, .. }) => (Some(&**was), now, *at),
                     Mark::Turn(data) if data.at == CheckpointAt::Undo => {
                         let Some(after) = &data.after else { continue };
                         last = Some((after, point.at, folder.clone()));
@@ -686,9 +701,13 @@ impl Timeline {
     ) -> Vec<Found<'a>> {
         let mut found = Vec::new();
         for event in events {
+            let merged = match &event.point.mark {
+                Mark::Merged(merged) => Some(merged.at),
+                _ => None,
+            };
             let names = trails.get(&event.folder).map(|trail| &*trail.names);
             let (Ok(was), Ok(now)) = event.sides(held, names.unwrap_or_default()) else {
-                *old = true;
+                *old |= merged.is_none();
                 continue;
             };
             let Some(name) = now.as_ref().or(was.as_ref()).map(|side| &side.name) else {
@@ -699,7 +718,7 @@ impl Timeline {
             }
             let this = event.folder.top.join(name);
             found.push(Found {
-                at: event.point.at,
+                at: merged.unwrap_or(event.point.at),
                 sure: sure(event.point, &this),
                 part: None,
                 shared: false,
@@ -742,7 +761,9 @@ impl Timeline {
                 NOBODY.to_owned(),
                 Some(SHARED.to_owned()),
             ),
-            Mark::Saved(_) => (HistoryKind::Save, "Saved in an editor".to_owned(), None),
+            Mark::Saved(_) | Mark::Merged(_) => {
+                (HistoryKind::Save, "Saved in an editor".to_owned(), None)
+            }
             Mark::Turn(data) if data.at == CheckpointAt::Undo => {
                 (HistoryKind::Undo, "Put back by undo".to_owned(), None)
             }
@@ -791,7 +812,8 @@ impl Timeline {
 /// of them this one, did not: only its turn is known.
 fn sure(point: &Point, this: &Path) -> Sure {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    if matches!(point.mark, Mark::Saved(_)) || point.mark.is(&CheckpointAt::Undo) {
+    if matches!(point.mark, Mark::Saved(_) | Mark::Merged(_)) || point.mark.is(&CheckpointAt::Undo)
+    {
         return Sure::Person;
     }
     let Some(call) = &point.call else {
@@ -833,16 +855,21 @@ fn id(side: &Option<Version>) -> Option<&str> {
 }
 
 /// Every name git is asked for: each tree, and this file under each of its names in it.
-fn asked(events: &[Event<'_>], trails: &Trails<'_>, moves: &[Moved]) -> Vec<String> {
+/// The merges' trees are asked of the repository and all others of Yi's own store.
+fn asked(events: &[Event<'_>], trails: &Trails<'_>, moves: &[Moved], merges: bool) -> Vec<String> {
     let mut asked = HashSet::new();
     for (folder, trail) in trails {
         let names = trail.names.iter().map(|(name, _)| name);
         let names = names.chain(moves.iter().map(|moved| &moved.from));
         let names = names.filter(|name| !name.is_empty());
         let names: BTreeSet<String> = names.filter_map(|at| within(&folder.offset, at)).collect();
+        let is = |event: &&Event| matches!(event.point.mark, Mark::Merged(_)) == merges;
         let events = events.iter().filter(|event| event.folder == *folder);
-        let trees = events.flat_map(|event| event.was.into_iter().chain([event.now]));
-        for tree in trees.chain(trail.seen.iter().map(|seen| seen.tree)) {
+        let trees = events
+            .filter(is)
+            .flat_map(|event| event.was.into_iter().chain([event.now]));
+        let seen = trail.seen.iter().filter(|_| !merges);
+        for tree in trees.chain(seen.map(|seen| seen.tree)) {
             asked.extend(names.iter().map(|at| format!("{tree}:{at}")));
             asked.insert(tree.to_owned());
         }
@@ -885,77 +912,6 @@ fn state(held: &Held, tree: Option<&str>, then: u64, folder: &Folder, names: &[N
     let until = then.clone().map(|(_, until)| *until).min();
     let mut then = then.filter(|(name, till)| Some(*till) == until && !name.is_empty());
     Ok(then.find_map(here))
-}
-
-/// Each change credited once, surest record first: two chats in one folder each saw the other's
-/// edits, and a save during a turn read as its own. A person's record is exact and kept whole.
-fn credited(mut found: Vec<Found<'_>>) -> Vec<Found<'_>> {
-    found.sort_by_key(|found| {
-        (
-            Reverse(found.sure),
-            found.at.saturating_sub(found.event.since),
-        )
-    });
-    let mut kept: Vec<Found<'_>> = Vec::new();
-    for one in found {
-        let left = match one.sure {
-            Sure::Person => vec![one],
-            _ => left(one, &mut kept),
-        };
-        kept.extend(left);
-    }
-    kept
-}
-
-/// What is left of a change seen over a stretch of time once the surer ones made in that stretch
-/// have theirs, each part standing before the change it came before.
-fn left<'a>(one: Found<'a>, kept: &mut [Found<'a>]) -> Vec<Found<'a>> {
-    let (since, until) = (one.event.since, one.at);
-    let mut inside: Vec<&mut Found<'a>> = (kept.iter_mut())
-        .filter(|other| other.event.folder.top == one.event.folder.top)
-        .filter(|other| other.event.since < until.saturating_add(SLACK))
-        .filter(|other| other.at.saturating_add(SLACK) > since)
-        .collect();
-    inside.sort_by_key(|other| other.at);
-    // One stamped just outside the stretch is part of it only where the two contents meet.
-    let (was, now) = (id(&one.was), id(&one.now));
-    let ends = inside.partition_point(|other| other.at <= until);
-    let after = inside.get(ends..).unwrap_or_default();
-    let later = after.first().is_some_and(|other| id(&other.was) == now);
-    let late = after.iter().position(|it| !later && id(&it.now) == now);
-    inside.truncate(late.map_or(ends, |late| ends.saturating_add(late).saturating_add(1)));
-    let starts = inside.partition_point(|other| other.at <= since);
-    let before = inside.get(..starts).unwrap_or_default();
-    let sooner = before.last().is_some_and(|other| id(&other.now) == was);
-    let early = before.iter().position(|it| !sooner && id(&it.was) == was);
-    let early = early.unwrap_or(starts);
-    let mut parts: Vec<Found<'a>> = Vec::new();
-    let mut part = |was: &Option<Version>, now: &Option<Version>, before: Option<u64>| {
-        if id(was) != id(now) {
-            parts.push(Found {
-                was: was.clone(),
-                now: now.clone(),
-                at: before.map_or(until, |at| at.saturating_sub(1).min(until)),
-                part: before.map(|_| parts.len()),
-                ..one.clone()
-            });
-        }
-    };
-    let mut on = one.was.clone();
-    for other in inside.into_iter().skip(early) {
-        // The stretch began with it already made.
-        if id(&other.now) == id(&on) && other.event.since <= since.saturating_add(SLACK) {
-            continue;
-        }
-        if other.event.since >= since {
-            part(&on, &other.was, Some(other.at));
-        }
-        let as_sure = other.sure == one.sure && one.sure < Sure::Named;
-        other.shared |= as_sure && other.event.chat.id != one.event.chat.id;
-        on.clone_from(&other.now);
-    }
-    part(&on, &one.now, None);
-    parts
 }
 
 /// One step as a row names it: a command as it was typed, another tool by what it was given.

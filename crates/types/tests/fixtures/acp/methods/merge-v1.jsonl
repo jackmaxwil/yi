@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"merge","method":"_yi/merge","params":{"dry":false,"sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"merge","result":{"plan":{"branch":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","base":"main","home":"/home/me/repo","commits":1,"files":1},"refused":"main and this chat changed the same lines in 1 file, so nothing was merged. Bring main into this chat first and settle them there.","clashes":["src/limit.rs"]}}
+{"jsonrpc":"2.0","id":"merged","method":"_yi/merge","params":{"dry":false,"sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"merged","result":{"plan":{"branch":"yi/01a2a93e-7f37-736c-8fe7-18ba994295e4","base":"main","home":"/home/me/repo","commits":2,"files":1},"said":"Merged yi/01a2a93e-7f37-736c-8fe7-18ba994295e4 into main in /home/me/repo: 1 file."}}
+{"jsonrpc":"2.0","id":"second","method":"_yi/merge","params":{"dry":false,"sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"second","result":{"refused":"A merge is already running in the project folder.","running":true}}
+{"jsonrpc":"2.0","id":"stop","method":"_yi/merge","params":{"dry":true,"stop":true,"sessionId":"01a2a93e-7f37-736c-8fe7-18ba994295e4"}}
+{"jsonrpc":"2.0","id":"stop","result":{"said":"Stopped. git stopped part way. It left 1 file in /home/me/repo: 1.big. To take out only these: `git -C '/home/me/repo' --literal-pathspecs stash push --all --pathspec-from-file='/home/me/.yi/merges/c4bf10fc92398de9013ac886f139b4113062a86c62aaf35bba12c60da2dfcdc2.files' --pathspec-file-nul`."}}

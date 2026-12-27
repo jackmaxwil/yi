@@ -11,13 +11,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use yi_types::acp_method::{AcpWorkerReplaceParams, AcpWorkerReplaceResult, AcpWorkerWake};
+use yi_types::search::BUSY;
 
 use crate::AcpState;
 use crate::daemon::{ClientId, Input, Supervisor, Worker, error_frame, result_frame};
 
 mod trial;
 
-pub(crate) const BUSY: i64 = -32000;
 const INVALID_PARAMS: i64 = -32602;
 pub(crate) const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const RESTORE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -700,7 +700,7 @@ impl AcpState {
         for job in yi_runtime::running_jobs() {
             blockers.push(format!("a job is running: {job}"));
         }
-        if crate::search::changing() {
+        if Arc::strong_count(&self.changing) > 1 {
             blockers.push("a replace or an undo over several files is running".to_owned());
         }
         let asking = self
@@ -710,6 +710,9 @@ impl AcpState {
             .unwrap_or(true);
         if asking {
             blockers.push("a permission ask is in flight".to_owned());
+        }
+        if Arc::strong_count(&self.merging) > 1 {
+            blockers.push("a merge is running".to_owned());
         }
         blockers
     }

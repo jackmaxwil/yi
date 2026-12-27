@@ -92,6 +92,7 @@ mod serve_daemon;
 mod serve_handover;
 mod serve_pty;
 mod serve_signals;
+mod settle_wire;
 mod tool_import;
 mod trial_load;
 mod tui_cells;

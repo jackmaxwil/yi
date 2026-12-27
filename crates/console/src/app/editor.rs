@@ -79,6 +79,9 @@ impl Editor {
         if self.draft.typable() && self.settle_key(key, at) {
             return;
         }
+        if self.draft.text_hidden() {
+            return;
+        }
         let before = self.text.cursor();
         if !self.draft.typable() && !moves(key.code) {
             return;
@@ -116,6 +119,9 @@ impl Editor {
     /// A terminal sends a paste's line ends as `\r`, which the text area would drop.
     fn paste(&mut self, text: &str, at: Instant) {
         let lines = text.replace("\r\n", "\n").replace('\r', "\n");
+        if self.draft.text_hidden() {
+            return;
+        }
         let range = self.text.selection_range();
         let row = range.map_or(self.text.cursor().0, |(from, _)| from.0);
         if self.draft.typable() && self.text.insert_str(lines) {
@@ -209,6 +215,18 @@ impl App {
         if let Err(error) = self.show_file(path, workdir, None, Show::default()) {
             self.dirty = true;
             self.note(&error);
+        }
+    }
+
+    /// A file of a merge: this folder may hold none of that name, so then it opens empty.
+    pub(super) fn open_merging(&mut self, path: &str, workdir: String) {
+        let shown = self.show_file(path, workdir.clone(), None, Show::default());
+        if shown.is_err() {
+            let gone = Show {
+                gone: true,
+                ..Show::default()
+            };
+            let _an_empty_one_opens = self.show_file(path, workdir, None, gone);
         }
     }
 
@@ -347,7 +365,12 @@ impl App {
         if key.code == KeyCode::Char('s') && key.modifiers == KeyModifiers::CONTROL {
             self.editor_action(Action::Save);
         } else if let Some(editor) = self.editor_mut() {
-            editor.key(key, Instant::now());
+            if editor.draft.text_hidden() {
+                let asked = editor.settling_key(key);
+                self.settle_asked(asked);
+            } else {
+                editor.key(key, Instant::now());
+            }
         }
         self.dirty = true;
     }
@@ -363,7 +386,11 @@ impl App {
                 self.dirty = true;
                 return true;
             }
-            Action::Undo | Action::Redo if !editor.draft.typable() => return true,
+            Action::Undo | Action::Redo
+                if !editor.draft.typable() || editor.draft.text_hidden() =>
+            {
+                return true;
+            }
             Action::Undo => editor.step_history(true),
             Action::Redo => editor.step_history(false),
             _ => return false,

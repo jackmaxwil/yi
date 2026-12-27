@@ -1,7 +1,11 @@
 use serde_json::{Value, json};
 use yi_types::draft::hash;
 
-use super::{DraftAct, DraftId, DraftMsg};
+use yi_types::settle::{BringAsk, Side};
+use yi_types::settle_screen::{CHAT_FULL, Screen};
+
+use super::{Bring, DraftAct, DraftId, DraftMsg, MergeAsk, SettleAct};
+use crate::feed::SourceCmd;
 use crate::ids::{Millis, ThreadId};
 use crate::model::Model;
 use crate::msg::{Effect, Msg, step};
@@ -121,6 +125,13 @@ fn a_look_is_not_watched_until_it_is_kept_or_typed_into() -> Check {
     kept.answer(&ask, whole.clone())?;
     assert!(kept.act(2_000, DraftAct::Peek)?.is_empty());
     assert_eq!(did(&kept.up(3_000)?), ["open"], "a look at an open file");
+
+    let mut settled = App(Model::default());
+    settled.up(1_000)?;
+    let ask = settled.act(1_000, DraftAct::Peek)?;
+    settled.answer(&ask, whole.clone())?;
+    let ask = settled.act(2_000, DraftAct::Settle(SettleAct::Open))?;
+    assert_eq!(did(&ask), ["open"], "settling is no passing look");
 
     let mut typed = App(Model::default());
     typed.up(1_000)?;
@@ -357,6 +368,389 @@ fn keeping_mine_names_the_file_that_was_on_screen() -> Check {
         (&params["do"], &params["disk"]),
         (&json!("keep"), &json!(hash(b"first")))
     );
+    Ok(())
+}
+
+/// A server that settles and brings, for a file that moved under the words.
+struct Settles {
+    app: App,
+    host: super::stand_in::Host,
+    at: u64,
+}
+
+impl Settles {
+    fn new(older: bool) -> Result<Settles, Box<dyn std::error::Error>> {
+        let mut app = App(Model::default());
+        app.up(1_000)?;
+        let host = super::stand_in::Host::on(&id(), "src/limit.rs", TEXT);
+        let mut it = Settles {
+            app,
+            host,
+            at: 1_000,
+        };
+        it.host.older = older;
+        it.act(DraftAct::Open);
+        it.act(DraftAct::Type(TEXT.replace("limit", "mine")));
+        it.host
+            .yi_writes(&mut it.app.0, &TEXT.replace("limit", "theirs"));
+        it.act(DraftAct::Settle(SettleAct::Open));
+        Ok(it)
+    }
+
+    fn act(&mut self, act: DraftAct) {
+        let mut effects = step(&mut self.app.0, Msg::Draft(DraftMsg::Act(id(), act)));
+        self.at += 1_000;
+        let now = Msg::Draft(DraftMsg::Now(Millis(self.at)));
+        effects.extend(step(&mut self.app.0, now));
+        self.host.answer(&mut self.app.0, effects);
+    }
+
+    fn left(&self) -> Option<usize> {
+        let screen = self.app.draft().ok()?.settling()?.screen.as_ref()?;
+        Some(screen.left())
+    }
+}
+
+/// Dies with a clash the app does not hold an answer for saved over, words typed among the
+/// clashes that never reach the server, or a screen left up once the file is written.
+#[test]
+fn a_clash_is_settled_and_only_then_saved() -> Check {
+    let mut it = Settles::new(false)?;
+    assert_eq!(it.left(), Some(1));
+    let theirs = it.host.disk.clone();
+    it.act(DraftAct::Save);
+    assert_eq!(it.host.disk, theirs, "saved with one open");
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let both = "fn mine() {}\nfn theirs() {}\n// 日本\n";
+    assert_eq!((it.left(), it.app.draft()?.text.as_str()), (Some(0), both));
+    let own = both.replace("mine", "both");
+    it.act(DraftAct::Type(own.clone()));
+    it.act(DraftAct::Settle(SettleAct::Open));
+    assert_eq!(it.left(), Some(0), "typing keeps it settled");
+    it.act(DraftAct::Save);
+    it.act(DraftAct::Open);
+    assert_eq!(it.host.disk, own);
+    assert!(it.app.draft()?.settling().is_none(), "back to the text");
+    Ok(())
+}
+
+/// Dies with words another app typed into an answer taken away by a press made here before they
+/// were on screen, or with the screen left as it was.
+#[test]
+fn a_press_over_words_not_yet_seen_shows_them_and_takes_none() -> Check {
+    let mut it = Settles::new(false)?;
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let typed = it.host.text.replace("theirs", "PRECIOUS");
+    it.host.types(&typed);
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Theirs)));
+    assert_eq!(it.host.text, typed);
+    let draft = it.app.draft()?;
+    assert_eq!(draft.text, typed);
+    let screen = draft.settling().and_then(|clashes| clashes.screen.as_ref());
+    let shown = screen.and_then(Screen::shown).ok_or("no clash on screen")?;
+    assert_eq!(shown.piece.now, "fn mine() {}\nfn PRECIOUS() {}\n");
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Theirs)));
+    assert_eq!(it.host.text, it.host.disk, "a second press, with them seen");
+    Ok(())
+}
+
+/// Dies with a version from the timeline put over a clash nobody answered, or never put back at
+/// all once every one is.
+#[test]
+fn a_version_goes_back_only_once_the_clashes_are_settled() -> Check {
+    let mut it = Settles::new(false)?;
+    let words = it.app.draft()?.text.clone();
+    let why = it.app.0.wire.drafts.put_back(&id(), "old\n".to_owned());
+    let settle = "This file changed under your text. Settle that first, then go back to a version.";
+    assert_eq!(why, Err(settle.to_owned()));
+    assert_eq!(
+        (it.left(), it.app.draft()?.text.as_str()),
+        (Some(1), &*words)
+    );
+    it.act(DraftAct::Settle(SettleAct::Pick(Side::Both)));
+    let put = it.app.0.wire.drafts.put_back(&id(), "old\n".to_owned());
+    assert_eq!((put, it.left()), (Ok(()), None));
+    it.act(DraftAct::Save);
+    it.act(DraftAct::Open);
+    assert_eq!(it.host.disk, "old\n");
+    Ok(())
+}
+
+/// Dies with an older server's refusal left as a screen that never fills, or said in its code.
+#[test]
+fn an_older_server_leaves_the_two_answers_and_says_why() -> Check {
+    let mut it = Settles::new(true)?;
+    let draft = it.app.draft()?;
+    assert!(draft.settling().is_none() && draft.clash().is_some());
+    let said = draft.said.clone().unwrap_or_default();
+    assert_eq!(
+        said,
+        "Yi on this computer is older than this app and cannot settle changes one at a time: keep yours or take the file’s"
+    );
+    it.act(DraftAct::Keep);
+    assert_eq!(it.app.draft()?.said, None, "what it was about is over");
+    Ok(())
+}
+
+/// Dies with words waiting in the chat written over, or left there with nothing said.
+#[test]
+fn the_question_for_yi_never_replaces_words_that_wait() -> Check {
+    let mut it = Settles::new(false)?;
+    let words = |it: &Settles| {
+        let thread = it.app.0.wire.threads.get(&id().thread);
+        thread.and_then(|thread| thread.prefill.clone())
+    };
+    let ask = |it: &mut Settles, full: bool| {
+        it.act(DraftAct::Settle(SettleAct::Ask { full }));
+        it.app.draft().map(|draft| draft.said.clone())
+    };
+    assert_eq!(ask(&mut it, true)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it), None);
+    ask(&mut it, false)?;
+    let asked = words(&it).ok_or("nothing in the chat")?;
+    assert!(asked.contains("fn mine()") && asked.contains("fn theirs()"));
+    let thread = it.app.0.wire.threads.get_mut(&id().thread);
+    thread.ok_or("no thread")?.prefill = Some("mine 日本".to_owned());
+    assert_eq!(ask(&mut it, false)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it).as_deref(), Some("mine 日本"));
+    // A prompt that went back has its words on the way to the same box.
+    let thread = it.app.0.wire.threads.get_mut(&id().thread);
+    let thread = thread.ok_or("no thread")?;
+    (thread.prefill, thread.unsent) = (None, Some("taken back".to_owned()));
+    assert_eq!(ask(&mut it, false)?.as_deref(), Some(CHAT_FULL));
+    assert_eq!(words(&it), None);
+    Ok(())
+}
+
+fn merge(app: &mut App, ask: MergeAsk) -> Vec<Value> {
+    let ask = DraftMsg::Merge(ThreadId::new("s"), ask);
+    calls(&step(&mut app.0, Msg::Draft(ask)), "_yi/merge")
+}
+
+fn merges(app: &App) -> super::Merge {
+    let merge = app.0.wire.merges.get(&ThreadId::new("s"));
+    merge.cloned().unwrap_or_default()
+}
+
+fn told(app: &mut App, ask: &Value, key: &str, told: Value) -> Vec<Effect> {
+    let mut line = json!({"jsonrpc": "2.0", "id": ask["id"]});
+    line[key] = told;
+    step(&mut app.0, Msg::Wire(WireEvent::Line(line.to_string())))
+}
+
+/// Dies with a merge the app gives up on while the host still writes files, one asked for twice,
+/// one that cannot be stopped, or an older server's refusal said in its code.
+#[test]
+fn a_project_merge_is_the_hosts_and_has_no_clock() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let ask = merge(&mut app, MergeAsk::Look);
+    assert_eq!(ask[0]["params"], json!({"sessionId": "s", "dry": true}));
+    let plan = json!({"branch": "yi/1", "base": "main", "home": "/p", "commits": 1, "files": 1});
+    told(&mut app, &ask[0], "result", json!({"plan": plan}));
+    let ask = merge(&mut app, MergeAsk::Go);
+    assert_eq!(ask[0]["params"], json!({"sessionId": "s", "dry": false}));
+    let at = Millis(10 * 60_000);
+    step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
+    assert_eq!(merges(&app).out, Some(MergeAsk::Go));
+    assert_eq!(merges(&app).said, None);
+    assert!(merge(&mut app, MergeAsk::Go).is_empty(), "two at once");
+    let stop = merge(&mut app, MergeAsk::Stop);
+    let params = json!({"sessionId": "s", "dry": true, "stop": true});
+    assert_eq!(stop[0]["params"], params, "an older host only looks");
+    told(&mut app, &stop[0], "result", json!({"plan": plan}));
+    let said = merges(&app).said.unwrap_or_default();
+    assert!(
+        said.contains("cannot stop a merge. Still merging"),
+        "{said}"
+    );
+    let why = "yi/1 was not merged. Nothing was changed.";
+    let refresh = told(&mut app, &ask[0], "result", json!({"said": why}));
+    assert_eq!(merges(&app).said.as_deref(), Some(why));
+    let read = |effect: &Effect| matches!(effect, Effect::Source(_, SourceCmd::Refresh));
+    assert!(refresh.iter().any(read), "Changes still shows what was");
+
+    let older = json!({"code": -32601, "message": "unknown method"});
+    let ask = merge(&mut app, MergeAsk::Go);
+    told(&mut app, &ask[0], "error", older);
+    let said = "Yi on this computer is older than this app: update it there to merge";
+    assert_eq!(merges(&app).said.as_deref(), Some(said));
+
+    merge(&mut app, MergeAsk::Go);
+    let down = WireEvent::Down {
+        at: Millis(700_000),
+        why: Down::Closed("gone".to_owned()),
+    };
+    step(&mut app.0, Msg::Wire(down));
+    let lost = merges(&app);
+    assert!(lost.lost && lost.out.is_none() && lost.said.is_none());
+    let mut app = App(Model::default());
+    assert!(merge(&mut app, MergeAsk::Look).is_empty());
+    let said = merges(&app).said.unwrap_or_default();
+    assert_eq!(said, "Yi is not connected, so nothing was merged.");
+    Ok(())
+}
+
+/// Dies with Merge and Bring shut for good since the worker that was asked is gone and answers
+/// nothing, or with what came of them never looked at.
+#[test]
+fn a_replaced_worker_or_a_silent_one_leaves_no_merge_shut() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let bring = |ask| Msg::Draft(DraftMsg::Bring(ThreadId::new("s"), ask));
+    let busy = |app: &App| app.0.wire.brings.get(&thread).is_some_and(Bring::busy);
+    merge(&mut app, MergeAsk::Go);
+    step(&mut app.0, bring(BringAsk::Finish));
+    let swapped = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s",
+        "update": {"sessionUpdate": "_yi/worker_replaced", "binary": "yi", "generation": 2}}});
+    let next = step(&mut app.0, Msg::Wire(WireEvent::Line(swapped.to_string())));
+    let looks = [calls(&next, "_yi/merge"), brings(&next)].concat();
+    assert_eq!(looks.len(), 2, "each is looked at once: {looks:?}");
+    assert_eq!(looks[0]["params"], json!({"sessionId": "s", "dry": true}));
+    assert_eq!(looks[1]["params"]["do"], "look");
+    let why = "A merge is already running in the project folder.";
+    told(
+        &mut app,
+        &looks[0],
+        "result",
+        json!({"refused": why, "running": true}),
+    );
+    let stands = json!({"from": "main", "into": "yi/1", "active": true});
+    told(&mut app, &looks[1], "result", stands.clone());
+    let now = merges(&app);
+    assert!(now.lost && now.out.is_none() && now.stands.is_some_and(|it| it.running));
+    assert!(!busy(&app));
+
+    let stop = merge(&mut app, MergeAsk::Stop);
+    told(
+        &mut app,
+        &stop[0],
+        "result",
+        json!({"said": "Stopped. Nothing was changed."}),
+    );
+    let now = merges(&app);
+    assert_eq!(now.said.as_deref(), Some("Stopped. Nothing was changed."));
+    assert!(!now.lost && now.out.is_none());
+
+    let finish = brings(&step(&mut app.0, bring(BringAsk::Finish)));
+    let stop = brings(&step(&mut app.0, bring(BringAsk::Stop)));
+    assert_eq!(
+        stop[0]["params"]["do"], "stop",
+        "sent while the finish is out"
+    );
+    told(&mut app, &stop[0], "result", stands.clone());
+    told(&mut app, &finish[0], "result", stands);
+    assert!(!busy(&app));
+
+    step(&mut app.0, bring(BringAsk::Start));
+    let poll = |app: &mut App, at| step(&mut app.0, Msg::Wire(WireEvent::Poll { at: Millis(at) }));
+    assert!(brings(&poll(&mut app, 30_000)).is_empty() && busy(&app));
+    let look = brings(&poll(&mut app, 40_000));
+    assert_eq!(look[0]["params"]["do"], "look");
+    assert!(brings(&poll(&mut app, 80_000)).is_empty(), "asked for good");
+    assert!(!busy(&app));
+    Ok(())
+}
+
+/// Dies with git's failure dropped since it came late, or with a Stop that by then is a question
+/// about answers instead of the end of that git.
+#[test]
+fn a_finish_has_no_clock_and_its_late_words_are_heard() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let finish = DraftMsg::Bring(thread.clone(), BringAsk::Finish);
+    let finish = brings(&step(&mut app.0, Msg::Draft(finish)));
+    let at = Millis(10 * 60_000);
+    let late = step(&mut app.0, Msg::Wire(WireEvent::Poll { at }));
+    assert!(brings(&late).is_empty(), "looked at as if it were lost");
+    let stands = |app: &App| app.0.wire.brings.get(&thread).cloned().ok_or("no merge");
+    assert!(stands(&app)?.finishing(), "Stop is gone");
+    let why = "git stopped part way. It left 3 files in /日本: a, b, c.";
+    let answer = json!({"from": "main", "into": "yi/1", "active": true, "said": why});
+    told(&mut app, &finish[0], "result", answer);
+    let now = stands(&app)?;
+    assert!(!now.busy() && now.said.as_deref() == Some(why), "{now:?}");
+    Ok(())
+}
+
+fn brings(effects: &[Effect]) -> Vec<Value> {
+    calls(effects, "_yi/bring")
+}
+
+fn calls(effects: &[Effect], method: &str) -> Vec<Value> {
+    let lines = effects.iter().filter_map(|effect| match effect {
+        Effect::Wire(request) => serde_json::from_str::<Value>(&request.line).ok(),
+        _ => None,
+    });
+    lines.filter(|line| line["method"] == method).collect()
+}
+
+/// Dies with main brought in by a look, two asks out at once, a refusal said to nobody who
+/// asked, or a file settled in the Code pane still counted as open in Changes.
+#[test]
+fn main_is_brought_in_only_when_asked() -> Check {
+    let mut app = App(Model::default());
+    app.up(1_000)?;
+    let thread = ThreadId::new("s");
+    let bring = |app: &mut App, ask: BringAsk| {
+        let msg = DraftMsg::Bring(thread.clone(), ask);
+        brings(&step(&mut app.0, Msg::Draft(msg)))
+    };
+    let say = |app: &mut App, ask: &[Value], result: Value| {
+        let id = ask.first().map(|ask| ask["id"].clone());
+        let line = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        let line = WireEvent::Line(line.to_string());
+        brings(&step(&mut app.0, Msg::Wire(line)))
+    };
+    let look = bring(&mut app, BringAsk::Look);
+    assert_eq!(look[0]["params"]["do"], "look");
+    let why = "Commit them first.";
+    let refused = json!({"from": "main", "into": "yi/1", "refused": why});
+    say(&mut app, &look, refused.clone());
+    let said = |app: &App| app.0.wire.brings.get(&thread).and_then(|b| b.said.clone());
+    assert_eq!(said(&app), None, "a refusal nobody asked for");
+    let start = bring(&mut app, BringAsk::Start);
+    assert_eq!(start[0]["params"]["do"], "start");
+    assert!(bring(&mut app, BringAsk::Look).is_empty(), "two at once");
+    let next = say(&mut app, &start, refused);
+    assert_eq!(said(&app).as_deref(), Some(why));
+    assert_eq!(next[0]["params"]["do"], "look", "the one that waited");
+    let files = json!([{"path": "a.rs", "left": 1}]);
+    let begun = json!({"from": "main", "into": "yi/1", "active": true, "files": files});
+    say(&mut app, &next, begun);
+    let settle = DraftMsg::Act(id(), DraftAct::Settle(SettleAct::Open));
+    let mut effects = step(&mut app.0, Msg::Draft(settle));
+    effects.extend(step(&mut app.0, Msg::Draft(DraftMsg::Now(Millis(2_000)))));
+    let asked = effects.iter().find_map(|effect| match effect {
+        Effect::Wire(request) if request.line.contains("_yi/settle") => {
+            serde_json::from_str::<Value>(&request.line).ok()
+        }
+        _ => None,
+    });
+    let settled = json!({"path": "a.rs", "hash": hash(b""), "whole":
+        {"yours": {"bytes": 1}, "theirs": {"bytes": null}, "answer": "yours"}});
+    let again = say(
+        &mut app,
+        &[asked.ok_or("the clashes were not asked for")?],
+        settled,
+    );
+    assert_eq!(again[0]["params"]["do"], "look");
+    let all = json!([{"path": "a.rs", "left": 0}]);
+    let ready = json!({"from": "main", "into": "yi/1", "active": true, "files": all});
+    say(&mut app, &again, ready);
+    let finish = bring(&mut app, BringAsk::Finish);
+    let done = "main is in this chat now, 1 file settled.";
+    let next = say(
+        &mut app,
+        &finish,
+        json!({"from": "main", "into": "yi/1", "said": done}),
+    );
+    assert_eq!(next[0]["params"]["do"], "look");
+    let bring = app.0.wire.brings.get(&thread).ok_or("no merge")?;
+    assert_eq!(bring.stands, None, "main is not offered again meanwhile");
+    assert!(!bring.busy() && bring.said.as_deref() == Some(done));
     Ok(())
 }
 

@@ -10,6 +10,8 @@ use yi_types::plan::acceptance::Quiescence;
 
 use super::{BranchName, GIT_TIMEOUT_MS, Head, LaneError, Sha};
 
+pub(crate) mod writes;
+
 /// Plumbing a caller parses is read whole: past this the runner errors rather than cut its middle.
 pub(crate) const PLUMBING_CAP: usize = 8 << 20;
 
@@ -174,10 +176,13 @@ pub(crate) fn git_capture(
     if capture.exit_code == Some(0) {
         return Ok(capture);
     }
+    // A clash's rows and a comparison's come with exit 1, and are parsed: cut ones are not.
+    let (exit_code, stderr) = (capture.exit_code, capture.stderr.clone());
+    let stdout = whole(capture, args, cap)?;
     Err(LaneError::Git {
         args: owned,
-        exit_code: capture.exit_code,
-        output: format!("{}{}", capture.stdout, capture.stderr),
+        exit_code,
+        output: format!("{stdout}{stderr}"),
     })
 }
 
@@ -191,7 +196,7 @@ pub(crate) fn git_by(
     git_capped(cwd, args, deadline, PLUMBING_CAP)
 }
 
-pub(super) fn git_capped(
+pub(crate) fn git_capped(
     cwd: &Path,
     args: &[&str],
     deadline: Option<Instant>,

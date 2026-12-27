@@ -1,20 +1,26 @@
 //! `_yi/edits`: a proposed change to several files, made only once every one of them is known to
 //! hold the text it was proposed on, in the person's draft of a file where one is kept.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use yi_permission::{CatastrophicContext, ReadGate};
-use yi_types::draft::{MAX_DRAFT, StoredDraft, draft_file, hash};
+use yi_types::draft::{MAX_DRAFT, Splice, StoredDraft, draft_file, hash};
 use yi_types::edits::{Edit, EditState, EditedFile, EditsAsk, EditsResult, FileEdits};
 use yi_types::search::SEARCH_TOTAL;
+use yi_types::settle::Settling;
 
-use super::{Found, Saved, Slot, Written, drafts_dir, look, placed};
+use super::{Found, Saved, Slot, Written, lock, look, placed};
+use crate::lane::hostgit::writes::{By, hold};
 
 /// Bytes of diffs one preview carries over all its files.
 pub const PREVIEW_BYTES: usize = 512 * 1024;
 /// Files one set changes: a search lists no more matches than this, so no more files.
 pub const EDITS_FILES: usize = SEARCH_TOTAL;
+
+const MERGING: &str =
+    "A merge is writing this folder just now, so nothing was changed. Try again in a moment.";
 
 /// One file of the proposal, checked and worked out before anything is written.
 struct Planned {
@@ -25,6 +31,8 @@ struct Planned {
     /// The person's unsaved text is what changes.
     unsaved: bool,
     edits: usize,
+    /// What of it is not made, and why.
+    why: Option<String>,
     undo: Vec<Edit>,
 }
 
@@ -32,6 +40,36 @@ enum Plan {
     Ready(Box<Planned>),
     /// The state, the hash of the text there, and why.
     Stopped(EditState, String, Option<String>),
+}
+
+fn ended(put: &str, crlf: bool) -> String {
+    match crlf {
+        true => put.replace("\r\n", "\n"),
+        false => put.to_owned(),
+    }
+}
+
+/// Makes `edits` in the pieces of a text being settled; the ones it can, and what is said of the
+/// others. Invariant: one at a time from the last, as one change over two pieces makes them one.
+fn settled<'a>(
+    settling: &mut Settling,
+    mut edits: Vec<&'a Edit>,
+    crlf: bool,
+) -> (Vec<&'a Edit>, Option<String>) {
+    let all = edits.len();
+    edits.sort_by_key(|edit| Reverse((edit.at, edit.cut)));
+    edits.retain(|edit| {
+        let Edit { at, cut, put, .. } = edit;
+        let (at, cut, put) = (*at, *cut, ended(put, crlf));
+        yi_types::settle::edited(&mut settling.pieces, Splice { at, cut, put })
+    });
+    let made = edits.len();
+    let why = (made < all).then(|| {
+        format!(
+            "[… {made} of {all} made here: the rest are in changes still to settle; settle those, then search again]"
+        )
+    });
+    (edits, why)
 }
 
 /// The text with `edits` made and the edits that put it back, or why they do not fit it.
@@ -56,10 +94,7 @@ fn edited(text: &str, edits: &[&Edit], crlf: bool) -> Result<(String, Vec<Edit>)
         out.push_str(kept);
         // The file's own line ends are put back when it is written; an undo carries them, for a
         // file left with no line to tell them by.
-        let put = match crlf {
-            true => edit.put.replace("\r\n", "\n"),
-            false => edit.put.clone(),
-        };
+        let put = ended(&edit.put, crlf);
         undo.push(Edit {
             id: edit.id.clone(),
             at: out.len(),
@@ -131,8 +166,14 @@ fn plan(
         return refused(error.to_string());
     }
     let kept = |edit: &&Edit| keep.is_none_or(|keep| keep.contains(edit.id.as_str()));
-    let edits: Vec<&Edit> = asked.edits.iter().filter(kept).collect();
-    let (text, undo) = match edited(&draft.text, &edits, draft.crlf) {
+    let mut edits: Vec<&Edit> = asked.edits.iter().filter(kept).collect();
+    let mut whole = edited(&draft.text, &edits, draft.crlf);
+    let mut why = None;
+    if let (Ok(_), Some(settling)) = (&whole, &mut draft.settling) {
+        (edits, why) = settled(settling, edits, draft.crlf);
+        whole = edited(&draft.text, &edits, draft.crlf);
+    }
+    let (text, undo) = match whole {
         Ok(edited) => edited,
         Err(why) => return refused(why),
     };
@@ -143,6 +184,7 @@ fn plan(
         draft,
         unsaved,
         edits: edits.len(),
+        why,
         undo,
     }))
 }
@@ -155,6 +197,7 @@ impl Planned {
             hash: hash(text.as_bytes()),
             edits: self.edits,
             unsaved: self.unsaved,
+            why: self.why.clone(),
             ..EditedFile::default()
         }
     }
@@ -255,10 +298,23 @@ pub fn answer_saving(
     });
     let twice: Vec<bool> = twice.collect();
     // A preview writes nothing, and a draft is only ever replaced whole, so it waits for nobody.
-    let _lock = (*ask != EditsAsk::Preview)
-        .then(|| yi_session::lock_file(&drafts_dir(home).with_extension("lock")))
-        .transpose()
-        .map_err(|error| format!("the drafts are not reachable: {error}"))?;
+    let applies = *ask != EditsAsk::Preview;
+    let folder = yi_tools::git_root(root).unwrap_or_else(|| root.to_path_buf());
+    // Invariant: a merge writes this folder's files with git, which asks for no draft's lock.
+    let _folder = match applies
+        .then(|| hold(home, &folder, By::Replace))
+        .transpose()?
+    {
+        Some(Err(By::Merge)) => return Err(MERGING.to_owned()),
+        Some(Err(by)) => {
+            let runs = by.runs_in(&folder);
+            return Err(format!(
+                "{runs} Nothing was changed; try again once it is done."
+            ));
+        }
+        held => held,
+    };
+    let _lock = applies.then(|| lock(home)).transpose()?;
     let mut plans: Vec<Plan> = Vec::new();
     for (asked, twice) in files.iter().zip(twice) {
         plans.push(match twice {
@@ -297,7 +353,8 @@ pub fn answer_saving(
             continue;
         }
         if !going || plan.edits == 0 {
-            let row = plan.row(EditState::Untouched, &plan.before);
+            let mut row = plan.row(EditState::Untouched, &plan.before);
+            row.why.take_if(|_| !going);
             result.files.push(row);
             continue;
         }

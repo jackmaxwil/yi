@@ -239,7 +239,7 @@ impl crate::AcpState {
         let waiting = crate::update::queued(&handle.prompts).len();
         if queue && waiting >= QUEUE_CAP {
             return Some(Err((
-                crate::swap::BUSY,
+                yi_types::search::BUSY,
                 format!(
                     "[…] nothing queued: {waiting} prompts already wait and QUEUE_CAP is \
                      {QUEUE_CAP}; a slot frees when the next one's run starts (its user message), not when \

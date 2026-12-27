@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 
+use super::kind::DraftKind;
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::model::SessionId;
@@ -22,8 +23,12 @@ impl App {
     }
 
     pub(super) fn absorb_side(&mut self, kind: &RequestKind, reply: &Value) -> bool {
-        if let RequestKind::Draft(id) = kind {
-            self.draft_answered(*id, reply);
+        if let RequestKind::Draft(kind) = kind {
+            match kind {
+                DraftKind::Text(id) => self.draft_answered(*id, reply),
+                DraftKind::Clashes(id) => self.settle_answered(*id, reply),
+                DraftKind::Bring(session, ask) => self.brought(session, ask, reply),
+            }
             return true;
         }
         if let RequestKind::History(id) = kind {
@@ -81,8 +86,11 @@ impl App {
         if let RequestKind::Recap(session, ask) = kind {
             return self.no_recap(session, *ask, &gone());
         }
-        if let RequestKind::Draft(id) = kind {
+        if let RequestKind::Draft(DraftKind::Text(id) | DraftKind::Clashes(id)) = kind {
             return self.lose_draft(*id);
+        }
+        if let RequestKind::Draft(DraftKind::Bring(session, _)) = kind {
+            return self.lose_bring(session);
         }
         if let RequestKind::History(id) = kind {
             return self.lose_past(*id);

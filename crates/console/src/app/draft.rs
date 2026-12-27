@@ -8,6 +8,7 @@ use serde_json::Value;
 use yi_types::draft::{AcpDraftChanged, DRAFT_METHOD, DraftAsk, DraftParams, DraftResult};
 use yi_types::edits::FileEdits;
 
+use super::kind::DraftKind;
 use super::{App, Outbound, RequestKind};
 use crate::draft::RETRY;
 use crate::keys::Action;
@@ -20,6 +21,8 @@ const LEAVE_WAIT: Duration = Duration::from_secs(2);
 const LEAVE_ANYWAY: Duration = Duration::from_secs(5);
 /// Sessions asked about one file before the refusal is shown: each ask loads its session.
 const TRIES: usize = 3;
+
+pub(crate) mod settle;
 
 #[derive(Default)]
 pub(crate) struct Drafts {
@@ -150,6 +153,8 @@ impl App {
                 pane.past.lost();
             }
         }
+        let diffs = self.state.diffs.values_mut();
+        diffs.for_each(|diff| diff.bring.lost());
     }
 
     pub(super) fn lose_draft(&mut self, id: u64) {
@@ -278,12 +283,13 @@ impl App {
                 ask,
             };
             let params = serde_json::to_value(params).unwrap_or_default();
-            let kind = RequestKind::Draft(id);
+            let kind = RequestKind::Draft(DraftKind::Text(id));
             self.send_request(outbound, kind.clone(), DRAFT_METHOD, params);
             if !self.pending.values().any(|pending| pending.kind == kind) {
                 self.lose_draft(id);
             }
         }
+        self.send_settles(outbound);
         self.drafts.closing.retain_mut(Editor::owed);
     }
 

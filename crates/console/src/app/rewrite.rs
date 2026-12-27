@@ -1,7 +1,9 @@
 use serde_json::{Value, json};
 use yi_tui::{Reply, UiEvent};
 use yi_types::config::RewriteLength;
+use yi_types::settle::BringAsk;
 
+use super::kind::DraftKind;
 use super::{App, RequestKind};
 use crate::client::Outbound;
 use crate::layout::PaneId;
@@ -24,10 +26,13 @@ pub(super) fn trace_answered(pending: &super::Pending) {
     }
 }
 
+/// None for what writes a folder: it ends when it is done, whether or not anybody waits, and only
+/// its answer says what it did.
 pub(super) fn deadline_of(kind: &RequestKind) -> Option<Duration> {
     Some(match kind {
-        // The files are changed whether or not anybody waits, and only the answer undoes them.
-        RequestKind::Edits(_) => return None,
+        RequestKind::Edits(_) | RequestKind::Draft(DraftKind::Bring(_, BringAsk::Finish)) => {
+            return None;
+        }
         RequestKind::Rewrite(..) => REWRITE_DEADLINE,
         RequestKind::Slash(_) | RequestKind::Secret(_) => LONG_DEADLINE,
         RequestKind::Settings(_, super::settings::Ask::Local) => LOCAL_DEADLINE,

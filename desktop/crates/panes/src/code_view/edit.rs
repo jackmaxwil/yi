@@ -13,6 +13,7 @@ use yd_core::feed::{FILES, FeedEvent, OPEN_FILES};
 use yd_core::ids::{CommandId, Millis, PaneId, RowId, WindowId};
 use yd_core::msg::Msg;
 use yd_core::pane::PaneKind;
+use yd_core::reduce::drafts::clashes::Screen;
 use yd_core::reduce::drafts::{
     Draft, DraftAct, DraftId, DraftMsg, Splice, changed_lines, row_after,
 };
@@ -27,6 +28,7 @@ use yd_ui::win::{Field, Hub, Win, ask, dispatch, field};
 
 use super::bars::key_of;
 use super::find::{self, Find, Found};
+use super::settle::{self, Settling};
 
 pub(crate) mod scenes;
 mod steps;
@@ -83,8 +85,8 @@ pub struct Editor {
     on: Option<On>,
     pub(super) find: Option<Find>,
     pub(super) found: RefCell<Found>,
-    /// Both texts show instead of the editor; which of them where only one fits.
-    pub(super) compare: Option<usize>,
+    /// What this pane shows of the file's clashes.
+    pub(super) settle: Settling,
     /// The picked change shows where a narrow pane's timeline has room for one of the two.
     pub(super) look: bool,
     /// A press asked to type into a file that cannot be: its reason shows.
@@ -381,7 +383,7 @@ fn keys(win: &mut Win, pane: PaneId, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key != Key::Escape {
         return false;
     }
-    if !find::close(win, pane, tx) {
+    if !find::close(win, pane, tx) && !settle::wrote(win, pane, tx) {
         stop(win, pane, tx);
     }
     true
@@ -444,8 +446,16 @@ pub(crate) fn why(hub: &Hub, window: WindowId, command: CommandId) -> Option<&'s
         let typed = held(hub, pane).is_some_and(|on| on.window == window);
         return (!typed).then_some("Put the caret in a line first");
     }
-    let unsaved = draft_of(hub, pane).is_some_and(Draft::dirty);
-    (command == SAVE && !unsaved).then_some("Nothing here is unsaved")
+    if command != SAVE {
+        return None;
+    }
+    let draft = draft_of(hub, pane);
+    let clashes = draft.and_then(|draft| draft.settling()?.screen.as_ref());
+    match clashes.map(Screen::left) {
+        Some(0) => None,
+        Some(_) => Some("Settle every clash first"),
+        None => (!draft.is_some_and(Draft::dirty)).then_some("Nothing here is unsaved"),
+    }
 }
 
 /// Whether the pane's draft has words its editor does not show.
@@ -495,11 +505,11 @@ pub fn follow(win: &mut Win, tx: &mut Tx, now: Millis) -> bool {
         };
         let editor = hub.panes.get::<Editor>(Some(pane));
         shows |= draft.dirty() || editor.is_some_and(|editor| editor.skips > 0);
-        let settled =
-            editor.is_some_and(|editor| editor.compare.is_some()) && draft.clash().is_none();
+        let settled = draft.settling().is_none();
+        let settled = settled && editor.is_some_and(|e| e.settle != Settling::default());
         drop(hub);
         if settled {
-            with(win, pane, |editor| editor.compare = None);
+            with(win, pane, |editor| editor.settle = Settling::default());
             changed = true;
         }
         if behind(win, pane) {
