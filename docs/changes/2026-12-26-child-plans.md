@@ -1,0 +1,14 @@
+---
+issue: Closes #3257
+raise: tests +89, comments +4, crate runtime +63
+decision: A plan's second attempt at a todo goes to the child that made the first | the child has read the code and holds its own checkout, while a new one was told only that the last had failed and began again; the third attempt is still a new child, so one that is stuck does not keep the todo | briefing a new child on every attempt again
+---
+A plan's retry goes back to the child that failed.
+
+When a delegated todo failed its check and was retried, Yi briefed a new child under the same
+name. It was told the last attempt had failed and why, and read everything again. Now the second
+attempt is the next turn of the child that made the first: it gets the brief, what its work failed
+on, and its own checkout, brought up to the repository as it is now.
+
+A third attempt is a new child's. So is an attempt after the todo's delegation changed, or after
+the provider refused the request itself, which the same transcript would only repeat.

@@ -277,21 +277,69 @@ impl SubagentHost {
     /// A child no record names: deleted, or spawned before this Yi started. A name no ledger line
     /// holds is left to the delivery, which answers it.
     fn reopen(self: &Arc<Self>, target: &str, limits: &Map<String, Value>) -> Result<(), String> {
-        let Some((line, path)) = self.last_spawned(target) else {
-            return Ok(());
+        if let Some((line, path)) = self.last_spawned(target) {
+            let (session, note) = self.bring_back(&line, &path, limits)?;
+            session.deliver(crate::session::task(&note), false);
+        }
+        Ok(())
+    }
+
+    /// Hands a plan's next attempt to the child that made the last. False when a new child is the
+    /// better one: asked for differently, failed twice, or its request refused as it stands.
+    pub(crate) fn try_again(
+        self: &Arc<Self>,
+        name: &str,
+        kwargs: &Map<String, Value>,
+        brief: &str,
+    ) -> bool {
+        let _one_at_a_time = self.reviving.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((line, path)) = self.last_spawned(name).filter(|_| !self.holds(name)) else {
+            return false;
         };
+        let same = line.contract.as_ref().is_some_and(|contract| {
+            let mut asked = kwargs.clone();
+            if line.role.as_deref() == Some("reader") {
+                reader::walls_writes(&mut asked);
+            }
+            let limit = |key: &str| matches!(key, "tokens" | "deadline_s");
+            asked.retain(|key, _| !limit(key));
+            let mut was = contract.kwargs.clone();
+            was.retain(|key, _| !limit(key));
+            asked == was
+        });
+        let ended = (self.options.store)()
+            .map(|store| super::trail::endings(&yi_session::lock_session(&store), &line.id))
+            .unwrap_or_default();
+        let refused = (ended.first())
+            .is_some_and(|last| super::ending::refuses(last.exit, last.error.as_deref()));
+        if !same || refused || ended.len() > 1 {
+            return false;
+        }
+        let Ok((session, note)) = self.bring_back(&line, &path, kwargs) else {
+            return false;
+        };
+        session.deliver(crate::session::task(&format!("{note}\n\n{brief}")), true);
+        true
+    }
+
+    fn bring_back(
+        self: &Arc<Self>,
+        line: &ChildSpawned,
+        path: &PathBuf,
+        limits: &Map<String, Value>,
+    ) -> Result<(Arc<AgentSession>, String), String> {
         let name = line.name.as_str();
         let refused = |why: &str| {
             format!(
                 "child \"{name}\" cannot be continued: {why}. Read history://{name}/tail/20 and give a new child what it found"
             )
         };
-        let contract = self.continuable(&line).map_err(|why| refused(&why))?;
+        let contract = self.continuable(line).map_err(|why| refused(&why))?;
         let kept = self.reaped.get(name).filter(|store| {
             let store = yi_session::lock_session(store);
-            store.file_path() == Some(&path) && store.refusal().is_none()
+            store.file_path() == Some(path) && store.refusal().is_none()
         });
-        let store = kept.or_else(|| yi_session::open_shared(&path));
+        let store = kept.or_else(|| yi_session::open_shared(path));
         let store = store.ok_or_else(|| refused("its transcript is gone"))?;
         let ask = ask_of(&contract, limits)?;
         let check = super::optional_string(&contract.kwargs, "check")?;
@@ -339,8 +387,7 @@ impl SubagentHost {
         drop(reserved);
         self.schedule_deadline(deadline_ms);
         self.watch(id.to_owned(), &session);
-        session.deliver(crate::session::task(&note), false);
-        Ok(())
+        Ok((session, note))
     }
 
     fn continuable(&self, line: &ChildSpawned) -> Result<ChildContract, String> {

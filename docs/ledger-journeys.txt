@@ -1058,3 +1058,4 @@ kernel + ipython + rlm() subagents | `child_shape::a_full_childs_wrong_shaped_an
 kernel + ipython + rlm() subagents | `child_shape::a_description_names_the_child_and_the_ledger_keeps_what_it_was_asked_to_be`
 kernel + ipython + rlm() subagents | `child_continue::a_child_cut_off_with_yi_runs_on_after_the_restart_as_the_child_it_was`
 kernel + ipython + rlm() subagents | `child_continue::a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them`
+kernel + ipython + rlm() subagents | `child_continue::a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one`

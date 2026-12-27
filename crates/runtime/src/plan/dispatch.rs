@@ -197,7 +197,10 @@ impl Delegate for SessionDelegate {
         {
             return Err(format!("the brief names context its wall denies. {denied}"));
         }
-        self.host.spawn(brief(at, delegation, reader), kwargs)?;
+        let brief = brief(at, delegation, reader);
+        if !(self.host).try_again(agent.as_str(), &kwargs, &brief) {
+            self.host.spawn(brief, kwargs)?;
+        }
         // Its worktree goes through `submit` or a journaled disposition: the kernel's merge
         // and discard are refused for a child the engine dispatched.
         self.host.mark_managed(agent.as_str())?;

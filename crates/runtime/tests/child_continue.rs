@@ -277,3 +277,92 @@ async fn a_child_out_of_tokens_runs_on_new_ones_only_when_its_parent_names_them(
     }
     Ok(())
 }
+
+/// The ids of the children the parent's file names as spawned, oldest first.
+fn spawned(family: &Family) -> Fallible<Vec<String>> {
+    let query = yi_session::EntryQuery {
+        custom_type: Some(yi_types::subagent::CHILD_ENTRY.to_owned()),
+        order: yi_session::EntryOrder::OldestFirst,
+        ..Default::default()
+    };
+    let lines = yi_session::lock_session(&family.store).find_entries(&query)?;
+    let ids = lines.into_iter().filter_map(|entry| match entry {
+        yi_types::entry::Entry::Custom { data, .. } => {
+            let data = data.filter(|data| data["event"] == "spawned")?;
+            Some(data["id"].as_str()?.to_owned())
+        }
+        _ => None,
+    });
+    Ok(ids.collect())
+}
+
+/// Dies with every retry of a todo briefing a stranger: the child that knows the code was dropped,
+/// and the next one was told only that the last had failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one() -> Fallible<()>
+{
+    use yi_runtime::plan::{dispatch::SessionDelegate, finish, ops, store::PlanStore, tool};
+    let rig = Rig::new("yi-continue-plan")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let engine = Arc::new(
+        ops::PlanEngine::new(
+            PlanStore::open(rig.root.join("plans"))?,
+            Arc::new(SessionDelegate::new(
+                Arc::clone(&family.host),
+                Arc::new(|_, _| {}),
+                Arc::new(yi_runtime::fetch::FetchLog::new()),
+            )),
+        )
+        .with_cwd(rig.repo.clone()),
+    );
+    let said: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let heard = Arc::clone(&said);
+    let deliver = Arc::new(move |message: AgentMessage, _| {
+        if let Ok(mut heard) = heard.lock() {
+            heard.push(format!("{message:?}"));
+        }
+    });
+    finish::install(&family.host, &engine, deliver);
+    let plan = tool::PlanTool::new(Arc::clone(&engine), ops::Actor::Owner);
+    let run = |args: Value| {
+        let context = yi_tools::ToolContext::new(rig.repo.clone());
+        let output = yi_tools::Tool::execute(&plan, object(args), &context);
+        assert!(!output.is_error, "{:?}", output.result.content);
+    };
+    let failed = |times: usize| {
+        let said = Arc::clone(&said);
+        move || {
+            let said = said.lock().map(|said| said.clone()).unwrap_or_default();
+            said.iter()
+                .filter(|line| line.contains("plan: failed"))
+                .count()
+                == times
+        }
+    };
+
+    for _ in 0..3 {
+        family.queue(vec![done("I ported it")])?;
+    }
+    let accept = json!({"command": "echo the pane is missing; test -f pane.txt"});
+    let todo = json!({"label": "port", "delegation": {"spec": {}, "accept": accept}});
+    run(json!({"op": "init", "goal": "port the panes", "todos": [todo]}));
+    assert!(support::wait_until(20_000, failed(1)).await, "{said:?}");
+    run(json!({"op": "retry", "label": "port"}));
+    assert!(support::wait_until(20_000, failed(2)).await, "{said:?}");
+    let ids = spawned(&family)?;
+    assert_eq!(ids.len(), 1, "the retry is the same child: {ids:?}");
+    let kept = family.host.trail(&ids[0]).ok_or("no transcript")?;
+    let kept = std::fs::read_to_string(kept)?;
+    assert_eq!(kept.matches("I ported it").count(), 2, "{kept}");
+    assert!(
+        kept.contains("Your previous attempt failed: its check is red"),
+        "{kept}"
+    );
+    assert!(kept.contains("the pane is missing"), "{kept}");
+
+    run(json!({"op": "retry", "label": "port"}));
+    assert!(support::wait_until(20_000, failed(3)).await, "{said:?}");
+    let ids = spawned(&family)?;
+    assert_eq!(ids.len(), 2, "the third attempt is a new child: {ids:?}");
+    Ok(())
+}

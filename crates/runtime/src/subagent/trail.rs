@@ -149,25 +149,32 @@ impl super::SubagentHost {
 /// The last child `name` (or id) that `store`'s trail records as spawned: a name is free again
 /// once its child is deleted, so an earlier line may name another child.
 pub(crate) fn spawned(store: &yi_session::SessionStore, name: &str) -> Option<ChildSpawned> {
+    lines(store).into_iter().find_map(|line| match line {
+        ChildTrail::Spawned(line) if line.name == name || line.id.as_str() == name => Some(line),
+        _ => None,
+    })
+}
+
+/// How each session of the child `id` ended, the newest first.
+pub(super) fn endings(store: &yi_session::SessionStore, id: &ChildId) -> Vec<ChildEnded> {
+    let ended = lines(store).into_iter().filter_map(|line| match line {
+        ChildTrail::Ended(line) if line.id == *id => Some(line),
+        _ => None,
+    });
+    ended.collect()
+}
+
+fn lines(store: &yi_session::SessionStore) -> Vec<ChildTrail> {
     let query = yi_session::EntryQuery {
         custom_type: Some(CHILD_ENTRY.to_owned()),
         ..Default::default()
     };
-    let lines = store.find_entries(&query).ok()?;
-    lines.iter().find_map(|entry| {
-        let yi_types::entry::Entry::Custom {
-            data: Some(data), ..
-        } = entry
-        else {
-            return None;
-        };
-        match serde_json::from_value(data.clone()).ok()? {
-            ChildTrail::Spawned(line) if line.name == name || line.id.as_str() == name => {
-                Some(line)
-            }
-            _ => None,
-        }
-    })
+    let entries = store.find_entries(&query).unwrap_or_default();
+    let read = |entry| match entry {
+        yi_types::entry::Entry::Custom { data, .. } => serde_json::from_value(data?).ok(),
+        _ => None,
+    };
+    entries.into_iter().filter_map(read).collect()
 }
 
 fn journal(store: &yi_session::SharedSession, line: &ChildTrail) {

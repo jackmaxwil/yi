@@ -90,6 +90,12 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the same transcript would only be refused again.
+pub(super) fn refuses(exit: ChildExit, error: Option<&str>) -> bool {
+    let fact = fact(exit, error.unwrap_or_default());
+    matches!(fact, Some(graph::CHILD_REFUSED | graph::CHILD_CLOSED))
+}
+
 impl ChildRecord {
     pub(crate) fn next_call(&self) -> Option<String> {
         // A revoked child is admitted no new work, so no call to it is named.

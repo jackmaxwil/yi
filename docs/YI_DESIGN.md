@@ -1131,6 +1131,9 @@ field still decodes so an old contract keeps its frozen digest.
   `retry` opens a fresh count unless the attempt it ends reached the cap, whose count carries
   over. A split child without a contract completes on the caller's word, so a split buys its
   parent one cheap claim, once.
+- The second attempt at a todo goes to the child that made the first (`SubagentHost::try_again`),
+  with the brief and what it failed on. The third is a new child's, and so is any attempt after the
+  delegation changed or after the provider refused the request itself.
 - `start` refuses a `judge` item and names the deciders that run (`cmd`, `schema`, `example`);
   the variant decodes so old journals replay, and a started one abstains `no judge`.
 - A legacy contract's retired `covers` globs are inert; its cmd items run at done.
