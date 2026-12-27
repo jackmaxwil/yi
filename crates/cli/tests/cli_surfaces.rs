@@ -4566,16 +4566,23 @@ fn debug_skills_match_and_replay_explain_selection_without_delivering_a_body() -
     guided_skill(&workspace.project().join(".agents/skills"))?;
     let matched = workspace.yi(&["debug", "skills", "--match", "$guided", "--json"])?;
     let json: Value = serde_json::from_slice(&matched.stdout)?;
-    assert_eq!(json["proposals"][0]["name"], "guided", "{json}");
-    assert_eq!(json["proposals"][0]["explicit"], true, "{json}");
+    assert_eq!(
+        json["notes"],
+        json!(["Relevant: yi://skills/guided (matched \"$guided\")"]),
+        "{json}"
+    );
     let replay = workspace.0.join("messages.jsonl");
     std::fs::write(&replay, "{\"text\":\"$guided\"}\nnothing relevant here\n")?;
     let path = replay.to_string_lossy().into_owned();
     let replayed = workspace.yi(&["debug", "skills", "--replay", &path])?;
     let json: Value = serde_json::from_slice(&replayed.stdout)?;
     assert_eq!(json["messages"], 2, "{json}");
-    assert_eq!(json["bodyDelivery"], false, "{json}");
-    assert_eq!(json["loads"][0]["skill"], "guided", "{json}");
+    assert_eq!(
+        json["decisions"],
+        json!({"load": 0, "silent": 1, "suggest": 1}),
+        "{json}"
+    );
+    assert_eq!(json["rows"][0]["text"], "$guided", "{json}");
     Ok(())
 }
 
