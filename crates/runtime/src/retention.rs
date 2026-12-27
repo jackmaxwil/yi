@@ -112,7 +112,7 @@ fn fork_fate(dir: &Path, idle: Duration) -> Fate {
 fn trim_fork(dir: &Path) -> bool {
     // `<home>/.yi/forks/<id>`.
     let home = dir.ancestors().nth(3);
-    home.is_some_and(|home| crate::lane::fork::reclaim(home, dir))
+    home.is_some_and(|home| crate::lane::fork::reclaim(home, dir).is_ok())
 }
 
 fn trim_checkpoint(dir: &Path) -> bool {

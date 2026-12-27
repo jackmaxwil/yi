@@ -1,6 +1,6 @@
 use yi_types::event::AgentEvent;
 use yi_types::message::AgentMessage;
-use yi_types::subagent::{ChildEnded, ChildExit};
+use yi_types::subagent::{ChildContract, ChildEnded, ChildExit};
 
 use super::{ChildActivity, ChildId, ChildRecord, ChildUpdate};
 use crate::family::Phase;
@@ -137,6 +137,53 @@ impl ChildRows {
 }
 
 impl ChildRecord {
+    /// A queued child that owns nothing but its session and lease; the caller hands it the rest.
+    pub(super) fn new(
+        name: &str,
+        session_dir: std::path::PathBuf,
+        (contract, lease): (ChildContract, yi_types::lease::Lease),
+        standing: super::Standing,
+        rows: ChildRows,
+        session: &std::sync::Arc<AgentSession>,
+    ) -> Self {
+        Self {
+            family: None,
+            session_name: name.to_owned(),
+            session_dir,
+            contract,
+            trail: None,
+            spawned_by: None,
+            worktree: None,
+            container: None,
+            disposition: None,
+            managed: false,
+            standing,
+            exit: None,
+            phase: Phase::Queued,
+            lease,
+            parent_close: yi_types::lease::ParentClose::default(),
+            deadline_hit: false,
+            remote: false,
+            activity: ChildActivity::Waiting,
+            billed_from: 0,
+            tool_use_count: 0,
+            spent: Billing::default(),
+            cost: 0.0,
+            answer_preview: None,
+            rows,
+            error: None,
+            check: None,
+            replied: false,
+            changed_at_epoch: 0,
+            cause: crate::family::Cause::Spawned,
+            seen: 0,
+            concluding: true,
+            concluded_runs: 0,
+            carried_on_at: 0,
+            session: std::sync::Arc::clone(session),
+        }
+    }
+
     pub(crate) fn token_count(&self) -> u64 {
         self.spent.tokens
     }
@@ -207,6 +254,10 @@ impl ChildRecord {
             task: Some(self.rows.task.clone()),
             elapsed_ms: self.rows.elapsed_ms,
         }
+    }
+
+    pub(super) fn runs(&self, session: *const AgentSession) -> bool {
+        std::ptr::eq(std::sync::Arc::as_ptr(&self.session), session)
     }
 
     /// Invariant: the one writer of a record's lifecycle fields. `false` means nothing a

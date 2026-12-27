@@ -1007,8 +1007,32 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
   `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
   Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
-  cancel; a refused request, a spent limit, a transcript that stopped saving and a child on
-  another host name a new child. A child on another host takes no message after its brief.
+  cancel, with `deadline_s=` or `tokens=` where its limit is used up; a refused request and a
+  child on another host name a new child. A child on another host takes no message after its brief.
+- A parent's follow-up reaches a child that could not take a turn as it stands: its limits used
+  up, its transcript no longer saving, its worktree given back, deleted, or cut off with the Yi
+  that ran it. `SubagentHost::revive` builds the session again over the kept transcript, from the
+  contract on its last `spawned` line: same id, role, tools, model and walls (under the parent's
+  own of today), a new lease drawn from the parent's, billed from its next turn. A limit that ended
+  it is renewed only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`), its
+  ledger line standing for a child off the roster; tokens it had left carry over. Its worktree is
+  cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
+  and conflicts marked. A child that left `yi/<id>` has it moved to its commit before its checkout is
+  retired; where that branch holds commits its head lacks, the checkout stays and the merge or
+  follow-up is refused with the `git merge` that joins them, a plan's `done` before the parent's
+  branch moves, and a discard never.
+  `refs/yi/recut/<id>` marks a checkout still being made, whose files are
+  never taken for the child's work, until the child has heard of its conflicts, and
+  `refs/yi/before/<id>` keeps the work whole after one; a discard removes both. A child whose
+  transcript lies outside this session's directory is the session's this one was forked from, and
+  is refused. One rebuild runs at a time, and a service's respawn is the same rebuild.
+  Refused by name: a line with no contract, a service, a child in a forked `tree`, on another host,
+  or of a session that worked in another directory. Nothing runs again unasked after a restart.
+- A child goes on by itself in one case: its connection dropped or timed out, or the provider's
+  server failed, after a tool call made since the last time it did. It has what is left of its
+  tokens and time, and one line is queued to its parent without waking it; a supervisor's own
+  children run on through it. A quota, a key, a refused request and a stop are never carried on
+  from.
 - A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
   reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail
@@ -1142,6 +1166,12 @@ field still decodes so an old contract keeps its frozen digest.
   `retry` opens a fresh count unless the attempt it ends reached the cap, whose count carries
   over. A split child without a contract completes on the caller's word, so a split buys its
   parent one cheap claim, once.
+- The second attempt at a todo goes to the child that made the first (`SubagentHost::try_again`),
+  with the brief and what it failed on. The third is a new child's, and so is any attempt after its
+  spawn settings changed (role, model, effort, isolation, wall, a command check, a reader's context)
+  or after the provider refused the request itself. A worker's changed context or stated criterion
+  reaches the same child in its brief. A child that cannot be built again gives way to a new one,
+  and the parent is told why.
 - `start` refuses a `judge` item and names the deciders that run (`cmd`, `schema`, `example`);
   the variant decodes so old journals replay, and a started one abstains `no judge`.
 - A legacy contract's retired `covers` globs are inert; its cmd items run at done.

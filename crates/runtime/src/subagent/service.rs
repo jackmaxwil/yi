@@ -162,7 +162,7 @@ impl SubagentHost {
         );
         let cause = error.clone().unwrap_or_default();
         let refused = |why: String| Some((exit, Some(format!("{cause}; not respawned: {why}"))));
-        let (name, kwargs, dir, store, lease, next, settled) = {
+        let (name, next, ask) = {
             let Ok(mut children) = self.children.lock() else {
                 return Some((exit, error));
             };
@@ -178,77 +178,30 @@ impl SubagentHost {
                 return refused(spent);
             }
             let next = service.incarnation.saturating_add(1);
-            let kwargs = record.contract.kwargs.clone();
-            let (name, dir) = (record.session_name.clone(), record.session_dir.clone());
-            let store = record.session.store();
-            // The dead incarnation's lease is settled before the next is drawn against it;
-            // its journal line is written once the roster lock is back down.
-            let settled = self.settle_lease(record);
-            record.lease.tokens = None;
-            // Invariant: the kept transcript was charged to the lease that ended with it, so
-            // the next incarnation is billed from where its own turns begin.
-            record.billed_from = record.session.messages().len();
-            let ask = crate::lease::Ask::from_kwargs(&kwargs);
-            let lease = match ask.and_then(|ask| self.draw(&children, &name, &ask)) {
-                Ok(lease) => lease,
-                Err(why) => return refused(why),
-            };
-            if let Some(record) = children.get_mut(key) {
-                record.lease = lease.clone();
-            }
-            (name, kwargs, dir, store, lease, next, settled)
+            let ask = crate::lease::Ask::from_kwargs(&record.contract.kwargs);
+            (record.session_name.clone(), next, ask)
         };
-        self.journal_settled(settled);
-        let isolation = super::parse_isolation(&kwargs).unwrap_or(super::Isolation::None);
-        let built = self
-            .cast(&kwargs, &isolation)
-            .and_then(|cast| self.build(cast, &name, &dir, None, &lease, store));
-        let session = match built {
-            Ok((session, _)) => Arc::new(session),
+        let renewed = ask.and_then(|ask| self.renew(key, &ask));
+        // Invariant: a stop the owner asked for while the build ran wins.
+        let stopped = |standing: &Standing| !matches!(standing, Standing::Service(service) if !service.stopped);
+        let built = renewed.and_then(|lease| Ok((self.rebuild(key, &stopped)?, lease)));
+        let (session, lease) = match built {
+            Ok(built) => built,
             Err(why) => return refused(why),
         };
-        watch_kernel(&session);
         let requested = session.abort_epoch();
-        let dead = {
-            let Ok(mut children) = self.children.lock() else {
-                Self::retire_child(&session);
-                return None;
-            };
-            // Invariant: a stop the owner asked for while the build ran wins. The record is
-            // read again here because nothing held it between the draw and now.
-            let stopped = match children.get(key).map(|record| &record.standing) {
-                Some(Standing::Service(service)) => service.stopped,
-                Some(_) => true,
-                None => {
-                    Self::retire_child(&session);
-                    return None;
-                }
-            };
-            if stopped {
-                Self::retire_child(&session);
-                return refused("it was stopped while its next run was being built".to_owned());
-            }
-            let record = children.get_mut(key)?;
-            let dead = std::mem::replace(&mut record.session, Arc::clone(&session));
+        if let Ok(mut children) = self.children.lock()
+            && let Some(record) = children.get_mut(key)
+        {
             if let Standing::Service(service) = &mut record.standing {
                 service.incarnation = next;
             }
             record.step(Step::Respawn);
             children.touch(key, crate::family::Cause::Respawned);
-            dead
-        };
-        self.options.family_live.enroll(&session);
-        // A queued or woken receipt is owed a turn: what the dead run never drained moves on.
-        session.adopt_pending(&dead);
-        Self::retire_child(&dead);
-        // A request parked on the dead incarnation is refused by name, never answered by this one.
-        if let Ok(mut desk) = self.mail.lock() {
-            desk.drop_respondent(&name, "respawned");
         }
         let brief = format!(
             "[incarnation {next} of service \"{name}\": the run before this one ended on \"{cause}\". Your transcript and inbox were kept; a message in it addressed to an earlier incarnation was your predecessor's conversation, not yours]"
         );
-        super::reader::shape_root(&session, &kwargs);
         self.watch(key.to_owned(), &session);
         self.publish(key);
         self.schedule_deadline(lease.deadline_ms);

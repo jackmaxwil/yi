@@ -28,6 +28,7 @@ pub mod models;
 pub mod reader;
 mod record;
 mod remote;
+mod reopen;
 pub(crate) mod report;
 mod retire;
 mod runs;
@@ -88,6 +89,8 @@ pub(crate) struct ChildRecord {
     /// Invariant: one reader concludes a run, [`SubagentHost::run_child`] or a resume reader.
     pub(crate) concluding: bool,
     pub(crate) concluded_runs: u64,
+    /// The tool calls it had made when a run last went on by itself: none since, and it ends.
+    carried_on_at: u64,
     pub(crate) session: Arc<AgentSession>,
 }
 
@@ -230,6 +233,7 @@ pub struct SubagentHost {
     /// under a `sub-*` directory no session repo scans, so it is kept by name here.
     pub(crate) reaped: trail::Kept,
     pub(crate) mail: Mutex<crate::mail::Desk>,
+    reviving: Mutex<()>,
     /// Lock order: `mail`, then `children`, then `grant`, then a session store.
     pub(crate) grant: Mutex<crate::lease::Grant>,
     pub(crate) finished: Mutex<Option<Arc<FinishFn>>>,
@@ -308,6 +312,7 @@ impl SubagentHost {
             children: Mutex::new(Children::default()),
             reaped: trail::Kept::default(),
             mail: Mutex::default(),
+            reviving: Mutex::default(),
             grant: Mutex::default(),
             finished: Mutex::new(None),
             settling: std::sync::atomic::AtomicUsize::new(0),
@@ -389,14 +394,25 @@ impl SubagentHost {
         }
     }
 
+    /// Whether the child `id` still runs in `session`; no record says yes, for a deleted child's
+    /// last events reach nothing.
+    pub(super) fn runs_in(&self, id: &str, session: *const AgentSession) -> bool {
+        let Ok(children) = self.children.lock() else {
+            return true;
+        };
+        children.get(id).is_none_or(|record| record.runs(session))
+    }
+
     fn watch(self: &Arc<Self>, child_id: String, session: &Arc<AgentSession>) {
         let host = Arc::clone(self);
-        let mut events = session.subscribe();
+        let (mut events, watched) = (session.subscribe(), Arc::downgrade(session));
         tokio::spawn(async move {
             loop {
+                // A continued child keeps its id, so a dead session's last events are not its own.
+                let own = || host.runs_in(&child_id, watched.as_ptr());
                 match events.recv().await {
                     Ok(event) => {
-                        if matches!(event, AgentEvent::AgentStart) {
+                        if matches!(event, AgentEvent::AgentStart) && own() {
                             host.resume(&child_id);
                         }
                         let moved = host
@@ -406,6 +422,7 @@ impl SubagentHost {
                             .and_then(|mut children| {
                                 children
                                     .get_mut(&child_id)
+                                    .filter(|record| record.runs(watched.as_ptr()))
                                     .map(|record| record.step(Step::Event(&event)))
                             })
                             .unwrap_or(false);
@@ -414,7 +431,7 @@ impl SubagentHost {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if host.refold(&child_id) {
+                        if own() && host.refold(&child_id) {
                             host.resume(&child_id);
                         }
                     }
@@ -439,7 +456,6 @@ impl SubagentHost {
         kwargs: Map<String, Value>,
         standing: Standing,
     ) -> Result<Map<String, Value>, String> {
-        let family_cap = crate::levers::get().family_cap();
         build::require_kwargs(&kwargs)?;
         let mut kwargs = kwargs;
         if matches!(standing, Standing::Worker) && !kwargs.contains_key("role") {
@@ -471,32 +487,7 @@ impl SubagentHost {
                 "fork=all inherits the parent's model and thinking; drop the override".to_owned(),
             );
         }
-        let live = self.options.family_live.children(&self.options.own_name);
-        if let Some(family_cap) = family_cap
-            && live >= family_cap.get()
-        {
-            return Err(format!(
-                "the family holds {live} live sessions, at its configured family.cap of {}; reap one with rlm.delete_subagent before spawning",
-                family_cap.get()
-            ));
-        }
-        let loaded = match self.admission.get() {
-            Some(admit) => admit(&self.options.home, live),
-            None => crate::admission::check(&self.options.home, live),
-        };
-        let loaded = loaded.map_err(|refusal| refusal.to_string())?;
-        if self.options.depth >= self.options.max_depth {
-            return Err(format!(
-                "RLM recursion depth limit reached (RLM_DEPTH={}, RLM_MAX_DEPTH={})",
-                self.options.depth, self.options.max_depth
-            ));
-        }
-        let gate = self.check_gate.get().map(|gates| &gates.0);
-        if let Some(refused) = (check.as_deref()).and_then(|check| gate?(check)) {
-            return Err(format!(
-                "the check is refused before it runs on the host: {refused}"
-            ));
-        }
+        let loaded = self.admits_one(check.as_deref())?;
         let mut cast = self.cast(&kwargs, &isolation)?;
         let (seed, prompt) = reader::brief(self, &kwargs, prompt, &mut cast)?;
         let model = cast.0.clone();
@@ -523,13 +514,7 @@ impl SubagentHost {
             }
         };
         let cwd = worktree.as_ref().map(|lane| lane.path());
-        let container = match (&isolation, cwd) {
-            (Isolation::Container(image), Some(lane)) => {
-                let notice = |text: &str| (self.options.notice)(text, None);
-                Some(crate::node::Container::up(image, lane, &notice)?)
-            }
-            _ => None,
-        };
+        let container = self.contain(&isolation, cwd)?;
         cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
         let (child, family) =
             self.build(cast, &session_name, spawn_dir.path(), cwd, &lease, None)?;
@@ -552,55 +537,21 @@ impl SubagentHost {
         // Invariant: read before the record is listed, so every abort a client can ask for
         // from here on carries a later epoch and admission cannot clear it.
         let requested = session.abort_epoch();
-        {
-            let mut children = self
-                .children
-                .lock()
-                .map_err(|_| "subagent state poisoned")?;
-            children.insert(
-                child_id.clone(),
-                ChildRecord {
-                    session_name: session_name.clone(),
-                    session_dir: spawn_dir.path().to_path_buf(),
-                    contract,
-                    trail,
-                    spawned_by: self.spawning_cell(),
-                    worktree,
-                    container,
-                    disposition: None,
-                    managed: false,
-                    standing,
-                    exit: None,
-                    phase: crate::family::Phase::Queued,
-                    lease,
-                    deadline_hit: false,
-                    remote: remote_child,
-                    parent_close: ask.parent_close,
-                    activity: ChildActivity::Waiting,
-                    billed_from: 0,
-                    tool_use_count: 0,
-                    spent: record::Billing::default(),
-                    cost: 0.0,
-                    rows,
-                    answer_preview: None,
-                    error: None,
-                    check,
-                    replied: false,
-                    changed_at_epoch: 0,
-                    cause: crate::family::Cause::Spawned,
-                    seen: 0,
-                    concluding: true,
-                    concluded_runs: 0,
-                    session: Arc::clone(&session),
-                    family,
-                },
-            );
-            // The record now carries the lease: a build still listed would reserve it twice,
-            // and a spawn racing this one would be refused tokens nobody holds.
-            children.release_build(&session_name);
-            children.touch(&child_id, crate::family::Cause::Spawned);
-            spawn_dir.keep();
-        }
+        let dir = spawn_dir.path().to_path_buf();
+        let mut record = ChildRecord::new(
+            &session_name,
+            dir,
+            (contract, lease),
+            standing,
+            rows,
+            &session,
+        );
+        (record.trail, record.spawned_by) = (trail, self.spawning_cell());
+        (record.worktree, record.container, record.family) = (worktree, container, family);
+        (record.parent_close, record.check) = (ask.parent_close, check);
+        record.remote = remote_child;
+        self.enter(&child_id, record)?;
+        spawn_dir.keep();
         drop(reserved);
         self.schedule_deadline(deadline_ms);
         self.watch(child_id.clone(), &session);
@@ -631,6 +582,62 @@ impl SubagentHost {
             note(&mut reply, &text, false);
         }
         Ok(reply)
+    }
+
+    /// Whether the family, this machine and the depth have room for one child more; a note when
+    /// the machine is only nearly full.
+    fn admits_one(&self, check: Option<&str>) -> Result<Option<String>, String> {
+        let family_cap = crate::levers::get().family_cap();
+        let live = self.options.family_live.children(&self.options.own_name);
+        if let Some(family_cap) = family_cap
+            && live >= family_cap.get()
+        {
+            return Err(format!(
+                "the family holds {live} live sessions, at its configured family.cap of {}; reap one with rlm.delete_subagent before spawning",
+                family_cap.get()
+            ));
+        }
+        let loaded = match self.admission.get() {
+            Some(admit) => admit(&self.options.home, live),
+            None => crate::admission::check(&self.options.home, live),
+        };
+        let loaded = loaded.map_err(|refusal| refusal.to_string())?;
+        if self.options.depth >= self.options.max_depth {
+            return Err(format!(
+                "RLM recursion depth limit reached (RLM_DEPTH={}, RLM_MAX_DEPTH={})",
+                self.options.depth, self.options.max_depth
+            ));
+        }
+        let gate = self.check_gate.get().map(|gates| &gates.0);
+        if let Some(refused) = check.and_then(|check| gate?(check)) {
+            return Err(format!(
+                "the check is refused before it runs on the host: {refused}"
+            ));
+        }
+        Ok(loaded)
+    }
+
+    fn contain(
+        &self,
+        isolation: &Isolation,
+        tree: Option<&std::path::Path>,
+    ) -> Result<Option<crate::node::Container>, String> {
+        let (Isolation::Container(image), Some(tree)) = (isolation, tree) else {
+            return Ok(None);
+        };
+        let notice = |text: &str| (self.options.notice)(text, None);
+        crate::node::Container::up(image, tree, &notice).map(Some)
+    }
+
+    fn enter(&self, child_id: &str, record: ChildRecord) -> Result<(), String> {
+        let mut children = (self.children.lock()).map_err(|_| "subagent state poisoned")?;
+        let name = record.session_name.clone();
+        children.insert(child_id.to_owned(), record);
+        // The record now carries the lease: a build still listed would reserve it twice,
+        // and a spawn racing this one would be refused tokens nobody holds.
+        children.release_build(&name);
+        children.touch(child_id, crate::family::Cause::Spawned);
+        Ok(())
     }
 
     /// every child's state as its own records show it (D165).
