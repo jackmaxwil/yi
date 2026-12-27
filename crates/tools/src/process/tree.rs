@@ -20,7 +20,7 @@ pub(super) fn kill_tree(child: &mut Child) -> Result<(), String> {
     let tree = {
         let mut tree = Tree::new(child.id());
         // What cannot be read now is read again in the grace, and at its end that is an error.
-        let _read_again = process_table().map(|table| tree.look(&table));
+        let _read_again = tree.look(process_table);
         if stopped(child, &mut tree) {
             Ok(())
         } else {
@@ -66,8 +66,10 @@ fn end_tree(
     let mut said = std::io::BufReader::new(said);
     let mut held: Vec<Row> = Vec::new();
     let mut looked = Ok(());
-    while looked.is_ok() {
-        looked = read().map(|table| tree.look(&table));
+    // Twice nothing new, as one list can miss a job; see `Tree::look`.
+    let mut quiet = 0;
+    while looked.is_ok() && quiet < 2 {
+        looked = tree.look(&mut read);
         let new = tree
             .rows
             .iter()
@@ -78,8 +80,10 @@ fn end_tree(
             names.push(format!("-{}", tree.root));
         }
         if names.is_empty() {
-            break;
+            quiet += 1;
+            continue;
         }
+        quiet = 0;
         writeln!(say, "{}", names.join(" ")).map_err(failed)?;
         said.read_line(&mut String::new()).map_err(failed)?;
         held.clone_from(&tree.rows);
@@ -161,7 +165,7 @@ fn stopped(child: &mut Child, tree: &mut Tree) -> bool {
     loop {
         // Reaped here: an exited shell left unreaped keeps its group signalable on Linux.
         let _reaped = child.try_wait();
-        let looked = process_table().map(|table| tree.look(&table));
+        let looked = tree.look(process_table);
         if looked.is_ok() && tree.rows.is_empty() {
             return true;
         }
@@ -193,12 +197,24 @@ impl Tree {
         }
     }
 
-    /// Keeps what `table` still has of it, its group and all below them.
-    fn look(&mut self, table: &[Row]) {
-        self.group &= table.iter().any(|row| row.group == self.root);
-        self.rows = grown(table, |row| {
+    /// Keeps what still runs of it, its group and all below them, as `read` lists what runs.
+    fn look(&mut self, mut read: impl FnMut() -> Result<Vec<Row>, String>) -> Result<(), String> {
+        let mut rows = self.of(&read()?);
+        let ours = |row: &Row| row.group == self.root;
+        // Incident: Linux names all, then tells of each: a shell gone in between had begun a job
+        // that was not named yet, and the group read as empty. So that is believed the second time.
+        if rows.is_empty() || (self.group && !rows.iter().any(ours)) {
+            rows = self.of(&read()?);
+        }
+        self.group &= rows.iter().any(ours);
+        self.rows = rows;
+        Ok(())
+    }
+
+    fn of(&self, table: &[Row]) -> Vec<Row> {
+        grown(table, |row| {
             (self.group && row.group == self.root) || self.rows.iter().any(|one| one.is(row))
-        });
+        })
     }
 }
 
@@ -252,7 +268,7 @@ fn grown(table: &[Row], roots: impl Fn(&Row) -> bool) -> Vec<Row> {
 #[cfg(target_os = "linux")]
 fn process_table() -> Result<Vec<Row>, String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
-    Ok(entries
+    let table: Vec<Row> = entries
         .flatten()
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
@@ -270,7 +286,10 @@ fn process_table() -> Result<Vec<Row>, String> {
                 began,
             })
         })
-        .collect())
+        .collect();
+    (!table.is_empty())
+        .then_some(table)
+        .ok_or_else(|| "/proc: no process listed".to_owned())
 }
 
 /// macOS has no `/proc`; ps(1) is on every macOS. Slim Linux images that lack
@@ -514,6 +533,31 @@ mod tests {
         }
     }
 
+    /// One look, each read of it the next of `tables`, and the last for good.
+    fn look(tree: &mut Tree, tables: &[&[Row]]) -> Result<(), String> {
+        let mut next = tables.iter();
+        tree.look(|| {
+            let table = next.next().or(tables.last()).ok_or("no table")?;
+            Ok(table.to_vec())
+        })
+    }
+
+    /// Dies with a job left that a shell began and ended before while one list was read: its own
+    /// row was gone by then, and the job's not there yet.
+    #[test]
+    fn a_group_that_reads_as_empty_is_read_once_more() -> Fallible {
+        let other = row(101, 100, 101, 7001);
+        for others in [vec![], vec![other]] {
+            let with = |mine: Row| [others.clone(), vec![mine]].concat();
+            let mut tree = Tree::new(100);
+            look(&mut tree, &[&with(row(100, 50, 100, 7000))])?;
+            let job = with(row(110, 1, 100, 7002));
+            look(&mut tree, &[&others, &job])?;
+            assert!(seen(&tree).contains(&110), "{:?}", seen(&tree));
+        }
+        Ok(())
+    }
+
     fn seen(tree: &Tree) -> Vec<u32> {
         let mut pids: Vec<u32> = tree.rows.iter().map(|row| row.pid).collect();
         pids.sort_unstable();
@@ -523,7 +567,7 @@ mod tests {
     /// Dies with a person's own program ended because the command ran a debugger that attached to
     /// it, or with a child spared that began in the same second as the command.
     #[test]
-    fn what_a_debugger_attached_to_is_not_the_commands() {
+    fn what_a_debugger_attached_to_is_not_the_commands() -> Fallible {
         let mut tree = Tree::new(100);
         let table = [
             row(1, 0, 1, 0),
@@ -538,26 +582,37 @@ mod tests {
             row(98, 102, 98, 7030),
             row(99, 98, 98, 7095),
         ];
-        tree.look(&table);
+        look(&mut tree, &[&table])?;
         assert_eq!(seen(&tree), [100, 101, 102, 103]);
-        tree.look(&table);
+        look(&mut tree, &[&table])?;
         assert_eq!(seen(&tree), [100, 101, 102, 103]);
+        Ok(())
     }
 
     /// Dies with the group let go while it has a member nobody saw start, or with a stranger taken
     /// that was given the number of a group or of a program that is gone.
     #[test]
-    fn a_group_is_the_commands_until_it_is_empty() {
+    fn a_group_is_the_commands_until_it_is_empty() -> Fallible {
         let mut tree = Tree::new(100);
-        tree.look(&[row(100, 50, 100, 7000), row(101, 100, 101, 7001)]);
+        look(
+            &mut tree,
+            &[&[row(100, 50, 100, 7000), row(101, 100, 101, 7001)]],
+        )?;
         // Its shell and the parent of 110 are over, and no look saw 110 begin.
-        tree.look(&[row(101, 1, 101, 7001), row(110, 1, 100, 7002)]);
+        look(
+            &mut tree,
+            &[&[row(101, 1, 101, 7001), row(110, 1, 100, 7002)]],
+        )?;
         assert_eq!(seen(&tree), [101, 110]);
-        tree.look(&[row(101, 1, 101, 7001)]);
-        tree.look(&[row(101, 1, 101, 7001), row(100, 1, 100, 7003)]);
+        look(&mut tree, &[&[row(101, 1, 101, 7001)]])?;
+        look(
+            &mut tree,
+            &[&[row(101, 1, 101, 7001), row(100, 1, 100, 7003)]],
+        )?;
         assert_eq!(seen(&tree), [101]);
-        tree.look(&[row(101, 1, 101, 7009)]);
+        look(&mut tree, &[&[row(101, 1, 101, 7009)]])?;
         assert_eq!(seen(&tree), [0_u32; 0]);
+        Ok(())
     }
 
     /// Dies with a program left running, or held still for good, when the system does not say what
@@ -582,6 +637,34 @@ mod tests {
             assert_eq!(ended, Err("no answer".to_owned()));
             assert!(gone.is_some(), "after {answers} answers it is there still");
         }
+        Ok(())
+    }
+
+    /// Dies with a job left that was missing from the list read once all others were held still.
+    #[test]
+    fn one_look_with_nothing_new_is_not_the_last() -> Fallible {
+        use std::os::unix::process::CommandExt as _;
+        let shell = command("sleep").arg("5").process_group(0).spawn()?;
+        let mut job = command("sleep").arg("5").process_group(0).spawn()?;
+        let root = row(shell.id(), std::process::id(), shell.id(), 1);
+        let late = row(job.id(), 1, shell.id(), 1);
+        let mut looks = 0;
+        let ended = end_tree(Tree::new(shell.id()), || {
+            looks += 1;
+            let rows = [root.clone(), late.clone()];
+            Ok(rows
+                .into_iter()
+                .take(if looks < 3 { 1 } else { 2 })
+                .collect())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let gone = job.try_wait()?;
+        for mut child in [shell, job] {
+            let _none_is_left_by_this_test = child.kill();
+            child.wait()?;
+        }
+        assert_eq!(ended, Ok(()));
+        assert!(gone.is_some(), "the job still runs");
         Ok(())
     }
 
