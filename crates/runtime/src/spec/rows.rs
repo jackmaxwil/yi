@@ -23,7 +23,9 @@ pub fn call(spec: &Spec, run: Option<&Run>) -> SpecCall {
         let found = run
             .filter(|_| status == Some(Status::Red))
             .and_then(|run| run.diag(id));
-        let check = found.or_else(|| run?.said(id)).map(str::to_owned);
+        let number = found.is_none() && metric;
+        let number = number.then(|| metrics(run)).flatten();
+        let said = || found.or_else(|| run?.said(id)).map(str::to_owned);
         SpecRow {
             id: id.clone(),
             text: requirement
@@ -31,7 +33,7 @@ pub fn call(spec: &Spec, run: Option<&Run>) -> SpecCall {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
-            check: check.or_else(|| metrics(run).filter(|_| metric)),
+            check: number.or_else(said),
             status,
             metric,
             extra: serde_json::Map::new(),
@@ -41,9 +43,17 @@ pub fn call(spec: &Spec, run: Option<&Run>) -> SpecCall {
         Outcome::NotRun(cause) => Some(stopped(cause)),
         Outcome::Ran { .. } => None,
     });
+    let note = run.and_then(|run| match run.outcome {
+        Outcome::Ran { unbound: 1, .. } => Some("1 line of the check names no request".to_owned()),
+        Outcome::Ran {
+            unbound: n @ 2.., ..
+        } => Some(format!("{n} lines of the check name no request")),
+        Outcome::Ran { .. } | Outcome::NotRun(_) => None,
+    });
     SpecCall {
         rows: spec.draft().requirements.iter().map(row).collect(),
         trouble: stopped.into_iter().collect(),
+        note,
         ..SpecCall::default()
     }
 }

@@ -8,7 +8,7 @@ use yi_types::spec_row::{Mark, SpecCall, SpecRow};
 
 use crate::cell::{ToolCell, ToolStatus};
 use crate::colors::Theme;
-use crate::planrow::{fit, place, sub, width_of};
+use crate::planrow::{fit, place, sub};
 use crate::table::TableCell;
 
 const EDGE: usize = 2;
@@ -63,6 +63,10 @@ pub(crate) fn lines(cell: &ToolCell, width: usize, theme: &Theme) -> Option<Vec<
         place(&mut row, EDGE, [mark(Mark::Failed, theme)]);
         place(&mut row, ID, [Span::raw(why.clone())]);
         out.extend(fit(row, width, ID));
+    }
+    if let Some(note) = &call.note {
+        let note = Span::styled(note.clone(), theme.quiet_style());
+        out.extend(sub(vec![note], ID, width));
     }
     Some(out)
 }
@@ -120,7 +124,7 @@ fn request(failed: bool, theme: &Theme) -> Style {
 fn found(call: &SpecCall, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let quiet = theme.quiet_style();
     let mut out = Vec::new();
-    for told in [Mark::Passed, Mark::Metric, Mark::Unchecked] {
+    for told in [Mark::Passed, Mark::Unchecked] {
         let rows = call.rows.iter().filter(|row| call.mark(row) == told);
         let ids: Vec<&str> = rows.map(|row| row.id.as_str()).collect();
         if !ids.is_empty() {
@@ -131,8 +135,9 @@ fn found(call: &SpecCall, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         }
     }
     for row in &call.rows {
-        if call.mark(row) == Mark::Failed {
-            out.extend(wide_row(mark(Mark::Failed, theme), row, true, width, theme));
+        let told = call.mark(row);
+        if matches!(told, Mark::Failed | Mark::Metric) {
+            out.extend(wide_row(mark(told, theme), row, true, width, theme));
         }
     }
     out
@@ -150,7 +155,7 @@ fn wide_row(
     place(&mut opening, EDGE, [sign]);
     let id = Span::styled(row.id.as_str().to_owned(), theme.quiet_style());
     place(&mut opening, ID, [id]);
-    let words = Span::styled(row.text.clone(), request(check, theme));
+    let words = Span::styled(row.text.clone(), request(check && !row.metric, theme));
     let check = row.check.clone().filter(|_| check);
     let check = check.map(|check| Span::styled(check, Style::default().fg(theme.text)));
     let room = CHECK.saturating_sub(TEXT + 2);
@@ -190,13 +195,14 @@ pub(crate) fn pinned(call: &SpecCall, width: usize, theme: &Theme) -> Vec<Line<'
         return Vec::new();
     }
     let mut row = head(call, 1, theme);
-    let beads = call.rows.iter().map(|row| match call.mark(row) {
+    let judged = call.rows.iter().filter(|row| !row.metric);
+    let beads = judged.map(|row| match call.mark(row) {
         Mark::Passed => Span::styled("●", Style::default().fg(theme.success)),
         Mark::Failed => Span::styled("●", Style::default().fg(theme.error)),
         Mark::Stale => Span::styled("●", theme.quiet_style()),
         Mark::Unchecked | Mark::Metric => Span::styled("○", theme.quiet_style()),
     });
-    if call.rows.len() <= BEADS_MAX {
+    if call.count().1 <= BEADS_MAX {
         row.push(Span::raw("  "));
         row.extend(beads);
     }
@@ -208,7 +214,6 @@ pub(crate) fn pinned(call: &SpecCall, width: usize, theme: &Theme) -> Vec<Line<'
     row.push(Span::raw("  "));
     row.push(mark(said.0, theme));
     row.push(Span::raw(" "));
-    let hang = width_of(&row);
     row.push(Span::styled(said.1, Style::default().fg(theme.text)));
-    fit(row, width, if hang < width / 2 { hang } else { ID })
+    vec![crate::wrap::fit(Line::from(row), width)]
 }
