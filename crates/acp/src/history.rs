@@ -1,7 +1,7 @@
 //! `_yi/history` and `_yi/why`: a file's past as every record of it tells, each read in a blocking
 //! task, since both ask git and every chat of the project.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -12,16 +12,6 @@ use yi_types::history::HistoryParams;
 use crate::{AcpState, INTERNAL_ERROR, INVALID_PARAMS};
 
 type Answer = Result<Value, (i64, String)>;
-
-/// The folder a file is asked about under: the session's own, or the project's where `path` is
-/// one of its files by whole path, since a session in its own checkout still shows those.
-pub(crate) fn asked_under(root: PathBuf, cwd: &Path, path: &str) -> PathBuf {
-    let whole = Path::new(path);
-    match !whole.starts_with(&root) && whole.starts_with(cwd) {
-        true => cwd.to_path_buf(),
-        false => root,
-    }
-}
 
 impl AcpState {
     pub(crate) fn history(&mut self, request: Value, params: &Value) -> Option<Answer> {
@@ -65,19 +55,15 @@ impl AcpState {
         path: String,
         read: impl FnOnce(Result<Timeline, String>, &Path) -> Answer + Send + 'static,
     ) -> Option<Answer> {
-        if let Ok(id) = Self::session_id(params) {
-            self.ensure_loaded(&id);
-        }
-        let root = match self.session(params) {
-            Ok((handle, _)) => crate::review::root(&handle.session, &self.cwd),
+        let (root, _) = match self.folder_of(params, &path) {
+            Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        let root = asked_under(root, &self.cwd, &path);
         let (sink, home) = (Arc::clone(&self.sink), self.home.clone());
         let sessions = self.sessions_dir.clone();
         tokio::spawn(async move {
             let read = move || {
-                crate::search::recorded();
+                crate::settle::recorded();
                 read(Timeline::new(&home, &sessions, &root, &path), &root)
             };
             let done = tokio::task::spawn_blocking(read).await;

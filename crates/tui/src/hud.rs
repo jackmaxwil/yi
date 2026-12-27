@@ -12,6 +12,7 @@ pub struct HudInput {
     pub plan: Option<PlanProgress>,
     pub todos: Option<TodoList>,
     pub refusal: Option<yi_types::plan_row::Change>,
+    pub spec: Option<yi_types::spec_row::SpecCall>,
     pub width: usize,
     pub live: bool,
     pub steering: Vec<String>,
@@ -55,6 +56,7 @@ pub(crate) fn input(
         plan: app.plan_progress.clone(),
         todos: app.todos.clone(),
         refusal: app.plan_rows.refusal.clone(),
+        spec: app.plan_rows.spec.clone(),
         width: app.width,
         live: app.running,
         steering: app.steering.clone(),
@@ -121,7 +123,10 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
         }
     }
 
-    if content.is_empty() && header.is_none() && panel.is_empty() {
+    let spec = (input.spec.as_ref())
+        .map(|call| crate::specrow::pinned(call, input.width, theme))
+        .unwrap_or_default();
+    if content.is_empty() && header.is_none() && panel.is_empty() && spec.is_empty() {
         return Vec::new();
     }
 
@@ -134,6 +139,7 @@ pub fn render(input: &HudInput, theme: &Theme) -> Vec<Line<'static>> {
                 .add_modifier(Modifier::BOLD),
         )));
     }
+    out.extend(spec);
     out.extend(panel);
     for line in content {
         let mut spans = vec![Span::raw("   ")];

@@ -181,6 +181,9 @@ pub const MERGE_METHOD: &str = "_yi/merge";
 pub struct MergeParams {
     #[serde(default)]
     pub dry: bool,
+    /// Ends the merge under way there; sent with `dry`, which an older host reads alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop: bool,
 }
 
 /// What a merge would take: the checkout's `branch` into `base` in the folder `home`.
@@ -205,6 +208,12 @@ pub struct MergeResult {
     pub refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uncommitted: bool,
+    /// Refused since a merge is under way in the project folder, which `stop` ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub running: bool,
+    /// The files both branches changed on the same lines: refused until `_yi/bring` settles them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
 }

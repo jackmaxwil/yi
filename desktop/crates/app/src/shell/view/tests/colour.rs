@@ -250,14 +250,16 @@ fn a_cell_of_several_lines_is_whole_on_its_card_and_its_closed_row_counts_the_re
 
 #[test]
 fn a_tools_json_arguments_read_as_json() -> Check {
-    let runtime = window(CHILD)?;
+    // A tool the app has no row of its own for: a `todo` call is drawn as the TODO table.
+    let recording = CHILD.replace(r#""todo""#, r#""lookup""#);
+    let runtime = window(&recording)?;
     let call = {
         let hub = runtime.state.hub.try_borrow()?;
         let threads = hub.model.wire.threads.values();
         let mut calls = threads.flat_map(|thread| thread.transcript.tools.values());
         let todo = calls
-            .find(|call| call.name == "todo")
-            .ok_or("no todo call")?;
+            .find(|call| call.name == "lookup")
+            .ok_or("no lookup call")?;
         todo.id.as_str().to_owned()
     };
     let mut runtime = runtime;

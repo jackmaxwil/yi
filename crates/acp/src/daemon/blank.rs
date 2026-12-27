@@ -9,7 +9,7 @@ use serde_json::Value;
 use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
-use yi_types::checkpoint::FILE_SAVED_ENTRY_TYPE;
+use yi_types::checkpoint::{FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
 
 use super::{SessionEntry, Supervisor};
 
@@ -134,19 +134,21 @@ fn small(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// Every message, name, goal and plan is a line after the header; so is a file saved in an
-/// editor, which leaves the chat empty. The lines before `read` were all of those.
+/// editor or main brought in, which leaves the chat empty. The lines before `read` were all of those.
 fn holds_no_chat(path: &Path, read: &mut u64) -> std::io::Result<bool> {
     if !std::fs::symlink_metadata(path)?.is_file() {
         return Ok(false);
     }
-    let saved = format!(r#""customType":"{FILE_SAVED_ENTRY_TYPE}""#);
+    let files = [FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE];
+    let files = files.map(|kind| format!(r#""customType":"{kind}""#));
     let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
     file.seek(SeekFrom::Start(*read))?;
     loop {
         let mut line = Vec::new();
         let mut next = (&mut file).take(BLANK_BYTES_MAX.saturating_add(1));
         let len = u64::try_from(next.read_until(b'\n', &mut line)?).unwrap_or(u64::MAX);
-        let blank = *read == 0 || String::from_utf8_lossy(&line).contains(&saved);
+        let said = String::from_utf8_lossy(&line);
+        let blank = *read == 0 || files.iter().any(|kind| said.contains(kind));
         match len {
             0 => return Ok(*read > 0),
             1..=BLANK_BYTES_MAX if blank => *read = read.saturating_add(len),
@@ -189,7 +191,7 @@ mod tests {
     };
     use yi_types::message::{AgentMessage, UserContent};
 
-    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE};
+    use super::{BLANK_BYTES_MAX, FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
     use crate::daemon::tests::supervisor_with_rows;
     use crate::daemon::{SessionEntry, Supervisor};
 
@@ -255,6 +257,9 @@ mod tests {
         assert_eq!(listed(&mut supervisor), 0, "files saved are no chat");
         lock_session(&session).append_custom("main", FILE_SAVED_ENTRY_TYPE, Some(saved))?;
         assert_eq!(listed(&mut supervisor), 0, "nor is one more");
+        let merged = json!({"root": "/repo", "was": "00", "now": "01", "at": 0});
+        lock_session(&session).append_custom("main", MERGED_IN_ENTRY_TYPE, Some(merged))?;
+        assert_eq!(listed(&mut supervisor), 0, "nor is main brought in");
         assert!(
             supervisor.sessions.contains_key(&id),
             "the row stays routable"
