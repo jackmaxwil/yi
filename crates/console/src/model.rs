@@ -8,6 +8,7 @@ use yi_tui::{AskChoice, UiEvent};
 use yi_types::status_mark::StatusMark;
 
 use crate::app::port::RemotePort;
+pub use crate::app::review::ReviewScope;
 use crate::layout::{PaneId, PaneIds, TileLayout};
 pub use crate::primes::Primes;
 
@@ -272,7 +273,7 @@ pub enum PaneContent {
         session: SessionId,
         scope: ReviewScope,
         drawn: Drawn<ReviewKey, crate::panes::Review>,
-        ui: crate::panes::ReviewUi,
+        ui: Box<crate::panes::ReviewUi>,
     },
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
@@ -280,6 +281,7 @@ pub enum PaneContent {
     Browser(Box<crate::browser::BrowserPane>),
     Search(Box<crate::search_view::SearchPane>),
     Debugger(Box<crate::debugger::Debugger>),
+    Records(Box<crate::records::Records>),
 }
 
 pub use crate::editor_model::{Editor, RowsKey};
@@ -291,32 +293,6 @@ pub struct FileDiff {
     pub tracked: bool,
     pub serving: Option<String>,
     pub turn: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReviewScope {
-    #[default]
-    Branch,
-    Turn,
-    Session,
-}
-
-impl ReviewScope {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Branch => Self::Turn,
-            Self::Turn => Self::Session,
-            Self::Session => Self::Branch,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Branch => "branch",
-            Self::Turn => "turn",
-            Self::Session => "session",
-        }
-    }
 }
 
 #[derive(Default)]
@@ -334,6 +310,7 @@ pub struct SessionDiff {
     pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
+    pub comments: crate::app::comment::Comments,
 }
 
 pub const MAX_DIFF_FILES: usize = 512;
@@ -421,6 +398,7 @@ impl Pane {
             | PaneContent::Editor(_)
             | PaneContent::Settings(_)
             | PaneContent::Browser(_)
+            | PaneContent::Records(_)
             | PaneContent::Search(_)
             | PaneContent::Debugger(_) => None,
         }

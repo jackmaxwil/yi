@@ -45,6 +45,8 @@ pub enum Verb {
     Open,
     OpenBeside,
     Pin,
+    /// Put the session on the focused chat's prompt.
+    Attach,
     /// Start a session in the nth project directory of a `NewSession` menu.
     NewIn(usize),
 }
@@ -90,6 +92,8 @@ pub struct Facts {
     pub file: bool,
     pub zoomed: bool,
     pub pinned: bool,
+    /// The pane shows a review.
+    pub review: bool,
 }
 
 pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
@@ -101,6 +105,9 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act("Timeline", Action::Timeline),
                 act("Who wrote this line", Action::WhoWrote),
             ];
+            let review = facts
+                .review
+                .then(|| act("Comment on a line", Action::Comment));
             let pane = [
                 Item {
                     blocked: facts.last_pane.then_some("last pane"),
@@ -109,14 +116,17 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 act(if facts.zoomed { "Unzoom" } else { "Zoom" }, Action::Zoom),
                 act("Split right", Action::SplitRight),
                 act("Split down", Action::SplitDown),
+                act("New session in…", Action::NewElsewhere),
+                act("Findings, trace and logs", Action::Records),
             ];
             let file = file.into_iter().filter(|_| facts.file);
-            file.chain(pane).collect()
+            file.chain(review).chain(pane).collect()
         }
         Target::NewSession(roots) => roots
             .iter()
             .enumerate()
             .map(|(at, root)| item(crate::render::short_path(root), Verb::NewIn(at), ""))
+            .chain([act("A worktree or folder…", Action::NewElsewhere)])
             .collect(),
         Target::Session(_) => vec![
             item("Open", Verb::Open, "enter"),
@@ -126,6 +136,7 @@ pub fn items(target: &Target, facts: &Facts) -> Vec<Item> {
                 Verb::Pin,
                 chord_for(Action::Pin, facts.cmd),
             ),
+            item("Attach to the prompt", Verb::Attach, ""),
         ],
     }
 }
@@ -362,6 +373,7 @@ mod tests {
             file: false,
             zoomed: false,
             pinned: false,
+            review: false,
         }
     }
 

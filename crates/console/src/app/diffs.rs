@@ -385,7 +385,7 @@ impl App {
                             session,
                             scope,
                             drawn,
-                            ui: crate::panes::ReviewUi::default(),
+                            ui: Box::default(),
                         },
                         crate::panes::TOP,
                     )

@@ -51,6 +51,7 @@ impl App {
             }
             Some(PaneContent::SessionDiff { session, .. }) => Some(session.clone()),
             Some(PaneContent::Debugger(pane)) => Some(pane.session.clone()),
+            Some(PaneContent::Records(records)) => Some(records.session.clone()),
             _ => self
                 .state
                 .panes
