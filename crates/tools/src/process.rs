@@ -311,7 +311,7 @@ fn stopped(child: &mut Child, pids: &[u32]) -> bool {
 /// Whether the group or any walked pid still runs. Incident: a container's pid 1 never reaps, so
 /// a dead process stays a zombie that still takes `kill -0`; a zombie is gone.
 #[cfg(target_os = "linux")]
-fn alive(pgid: u32, pids: &[u32]) -> bool {
+pub fn alive(pgid: u32, pids: &[u32]) -> bool {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return false;
     };
@@ -339,7 +339,7 @@ fn alive(pgid: u32, pids: &[u32]) -> bool {
 
 /// Whether the group or any walked pid still takes a signal.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn alive(pgid: u32, pids: &[u32]) -> bool {
+pub fn alive(pgid: u32, pids: &[u32]) -> bool {
     command("/bin/sh")
         .arg("-c")
         .arg(r#"g="-$1"; shift; for p in "$g" "$@"; do kill -0 "$p" 2>/dev/null && exit 0; done; exit 1"#)
@@ -600,11 +600,12 @@ pub fn run_captured(
 /// How long what a program printed is still read once the program is over.
 const DRAIN: Duration = Duration::from_millis(500);
 
-/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled` stopped it.
+/// Runs `command`, its words going to `live`: its exit code, and whether `cancelled`, asked with the
+/// number of its process and group, stopped it.
 /// Incident: a hook's `server &` kept the pipes open, and a commit already made waited on it.
 pub fn run_told(
     command: Command,
-    cancelled: &CancelFlag,
+    cancelled: &dyn Fn(u32) -> bool,
     live: &Arc<LiveOutput>,
 ) -> Result<(Option<i32>, bool), String> {
     let (mut child, _) = spawn_captured(command, Stdio::null())?;
@@ -630,7 +631,7 @@ pub fn run_told(
         if let Some(status) = over.map_err(|error| format!("wait failed: {error}"))? {
             break status.code();
         }
-        if !stopped && cancelled() {
+        if !stopped && cancelled(child.id()) {
             stopped = true;
             let _the_next_wait_tells = kill_tree(&mut child);
         } else {

@@ -507,6 +507,89 @@ fn a_running_hook_is_stopped_and_nothing_is_committed() -> TestResult {
     Ok(())
 }
 
+/// Dies when Stop ends a hook that keeps the unticked work aside as it runs, as `pre-commit` does,
+/// before it put that back: it does so on what Ctrl-C sends, and may take longer than two seconds.
+#[test]
+fn a_stopped_hook_first_puts_the_unticked_work_back() -> TestResult {
+    let repo = Repo::with("yi-commit-aside", &[("a.txt", "a\n"), ("ü.txt", "b\n")])?;
+    repo.put("a.txt", "a\nticked\n")?;
+    repo.put("ü.txt", "b\nnot ticked\n")?;
+    repo.hook(
+        "pre-commit",
+        "trap 'sleep 3; until [ -e ../seen ]; do sleep 0.1; done; git apply ../aside; exit 1' INT
+        git diff > ../aside; git checkout -q -- .; touch ../started; sleep 600",
+    )?;
+    let piece = whole(&repo.file("a.txt")?);
+    let started = repo.root.with_file_name("started");
+    let (result, told) = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
+        let ours = scope.spawn(|| repo.commit(vec![piece]));
+        wait("the hook", || Ok(started.exists() || ours.is_finished()))?;
+        assert!(stop(&repo.root));
+        wait("the word that it waits", || {
+            let running = repo.look().running;
+            let told = running.is_some_and(|run| run.output.starts_with("Stopping: a hook may"));
+            Ok(told || ours.is_finished())
+        })?;
+        let told = !ours.is_finished();
+        std::fs::write(repo.root.with_file_name("seen"), "")?;
+        Ok((ours.join().map_err(|_| "the commit panicked")??, told))
+    })?;
+    let left = std::fs::read_to_string(repo.root.join("ü.txt"))?;
+    assert_eq!((left.as_str(), repo.unlocked()), ("b\nnot ticked\n", true));
+    let why = Some("Stopped. Nothing was committed.");
+    assert_eq!((result.refused.as_deref(), result.note), (why, None));
+    assert!(told, "nothing said that it waits");
+    Ok(())
+}
+
+/// Dies when a hook that was stopped, or that failed, took unticked work off the disk and nothing
+/// says so; or when the command the note names does not put every file of it back.
+#[test]
+fn unticked_work_a_hook_took_away_is_named_and_comes_back() -> TestResult {
+    for stopped in [true, false] {
+        let part = numbered().replace("line 3\n", "drei\n");
+        let files = [("a.txt", "a\n"), ("p.txt", &numbered()), ("ü.txt", "b\n")];
+        let repo = Repo::with("yi-commit-lost", &files)?;
+        let big = "x\n".repeat(usize::try_from(FILE_CAP)?);
+        let left = [
+            ("neu 日本.txt", "new\n".to_owned()),
+            ("p.txt", part.replace("line 27\n", "line 27\nmore\n")),
+            ("z.txt", "z\n".to_owned()),
+            ("ü.txt", "b\nnot ticked\n".to_owned()),
+        ];
+        repo.put("a.txt", "a\nticked\n")?;
+        repo.put("big.txt", &big)?;
+        for (path, text) in &left {
+            repo.put(path, text)?;
+        }
+        let end = if stopped { "sleep 600" } else { "exit 1" };
+        let hook = "git checkout -q -- .; rm neu* z.txt big.txt; touch ../started";
+        repo.hook("pre-commit", &format!("{hook}; {end}"))?;
+        let pieces = vec![whole(&repo.file("a.txt")?), hunk(&repo.file("p.txt")?, 0)?];
+        let started = repo.root.with_file_name("started");
+        let result = std::thread::scope(|scope| -> Result<_, Box<dyn Error>> {
+            let ours = scope.spawn(|| repo.commit(pieces));
+            wait("the hook", || Ok(started.exists() || ours.is_finished()))?;
+            assert!(!stopped || stop(&repo.root));
+            Ok(ours.join().map_err(|_| "the commit panicked")??)
+        })?;
+        let why = result.refused.ok_or("it was committed")?;
+        assert_eq!(why.starts_with("Stopped."), stopped, "{why}");
+        let note = result.note.ok_or("nothing was said")?;
+        let said = "Not ticked, but changed as the hooks ran: neu 日本.txt, p.txt, z.txt. [… 3 of 4 files named: KEPT_NAMED is 3; the command puts all of them back] `git -C ";
+        assert!(note.starts_with(said), "{note}");
+        let gone = "big.txt changed too: it is over 1048576 bytes (FILE_CAP), so no copy was kept.";
+        assert!(note.ends_with(gone), "{note}");
+        remedy(&repo, &note, 0)?;
+        for (path, text) in &left {
+            let now = std::fs::read_to_string(repo.root.join(path))?;
+            assert_eq!(&now, text, "{path}, stopped: {stopped}");
+        }
+        assert_eq!(repo.git(&["diff", "--cached", "--name-only"])?, "");
+    }
+    Ok(())
+}
+
 /// Dies when the first commit of a repository cannot be made from here.
 #[test]
 fn a_repository_with_no_commit_gets_its_first() -> TestResult {

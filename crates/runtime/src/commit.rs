@@ -330,17 +330,28 @@ fn measure<'a>(
 /// A file a commit takes, with its patch, or none where it is taken whole.
 type Picked<'a> = (&'a Found, Option<Vec<u8>>);
 
-/// Puts `fresh` in the index `seen` as files to come. Incident: git adds none of them when one is
-/// gone since, so a build's passing file hid every new file.
-fn intend(top: &Path, seen: &Path, at: &Path, mut fresh: Vec<&[u8]>) -> Result<(), String> {
-    let add = ["add", "-N", "-f", "--ignore-errors"];
-    let add = [&add[..], &["--pathspec-from-file=-", "--pathspec-file-nul"]].concat();
+/// Puts `fresh` in an index, with `more` only as files to come. Incident: git adds none of them when
+/// one is gone since, so a build's passing file hid every new file.
+fn add(
+    (top, index): (&Path, &Path),
+    at: &Path,
+    mut fresh: Vec<&[u8]>,
+    (set, more): (&[&str], &[&str]),
+) -> Result<(), String> {
+    let add = [
+        "add",
+        "-f",
+        "--ignore-errors",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ];
+    let add = [set, &add[..], more].concat();
     for _ in 0..3 {
         if fresh.is_empty() {
             return Ok(());
         }
         write(at, &list(fresh.iter().copied()))?;
-        match git(top, Some(seen), &add, Some(at)) {
+        match git(top, Some(index), &add, Some(at)) {
             Err(why) if why.contains("did not match any file") => {
                 fresh.retain(|name| std::fs::symlink_metadata(top.join(os(name))).is_ok());
             }
@@ -390,7 +401,12 @@ impl Look {
         if !out.is_empty() {
             forget(top, &seen, &scratch, out.iter().copied())?;
         }
-        intend(top, &seen, &scratch.at("names"), fresh.clone())?;
+        add(
+            (top, &seen),
+            &scratch.at("names"),
+            fresh.clone(),
+            (&[], &["-N"]),
+        )?;
         let listed = git(top, Some(&seen), &DIFF, None)?;
         let mut raw = raws(&listed).ok_or(UNREAD)?.0;
         // What `seen` no longer holds: what was taken out, and a file a folder now stands for.
@@ -946,7 +962,12 @@ mod tests {
         crate::lane::hostgit::git(&root, &["init", "-q"])?;
         std::fs::write(root.join("new 日本"), "x\n")?;
         let fresh = vec!["gone ü".as_bytes(), "new 日本".as_bytes()];
-        super::intend(&root, &root.join(".git/index"), &root.join("names"), fresh)?;
+        super::add(
+            (&root, &root.join(".git/index")),
+            &root.join("names"),
+            fresh,
+            (&[], &["-N"]),
+        )?;
         let listed = crate::lane::hostgit::git(&root, &["ls-files", "-z"])?;
         std::fs::remove_dir_all(&root)?;
         assert_eq!(listed, "new 日本\0");

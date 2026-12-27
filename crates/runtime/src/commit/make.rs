@@ -9,20 +9,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use yi_tools::{CancelFlag, HostRefused, LiveOutput, OUTPUT_CAP};
+use yi_tools::{HostRefused, LiveOutput, OUTPUT_CAP};
 use yi_types::commit::{CommitParams, CommitPiece, CommitResult, CommitRun, Doing, FileState};
 
 use super::push::hidden;
 use super::{
-    Found, Look, OWN, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold, let_run,
-    list, lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
+    FILE_CAP, Found, Look, OWN, Repo, SCRATCH, Scratch, asked, both, common, forget, git, hold,
+    let_run, list, lossy, names, os, own_reason, own_words, stamp, steady, surely, write,
 };
 use crate::lane::hostgit::writes::{self, By};
 
 /// Tenths of a second a commit past its hooks waits for another git to let go of the index.
 const LOCK_TRIES: u32 = 50;
+
+/// How long a stopped commit's hook has to end by itself. Incident: `pre-commit` keeps the unticked
+/// work aside while it runs, and one ended after two seconds, by TERM, never put it back.
+const HOOK_GRACE: Duration = Duration::from_secs(15);
 
 /// One commit or push on its way, for as long as a [`Guard`] holds it.
 pub struct Run {
@@ -48,7 +52,9 @@ impl Run {
         CommitRun {
             doing: self.doing.clone(),
             running: true,
-            output: self.waiting().unwrap_or_else(|| self.printed()),
+            output: (self.waiting())
+                .or_else(|| self.stopping())
+                .unwrap_or_else(|| self.printed()),
             ..CommitRun::default()
         }
     }
@@ -59,6 +65,21 @@ impl Run {
         let mut said = said.chars();
         let first = said.next()?.to_lowercase();
         Some(format!("Waiting: {first}{}", said.as_str()))
+    }
+
+    /// What was printed, and that a commit told to stop still waits.
+    fn stopping(&self) -> Option<String> {
+        let here = [&self.stop, &self.started].map(|flag| flag.load(Ordering::SeqCst));
+        (here == [true; 2] && self.doing != Doing::Push).then(|| {
+            let mut said = self.printed();
+            if !said.is_empty() && !said.ends_with('\n') {
+                said.push('\n');
+            }
+            let most = HOOK_GRACE.as_secs();
+            format!(
+                "{said}Stopping: a hook may still put files back, so it has up to {most} s to end."
+            )
+        })
     }
 
     /// All of what was printed that is still held, behind a `[…]` row once the front is gone.
@@ -257,12 +278,46 @@ pub(super) fn told(
         .current_dir(top)
         .args(args)
         .envs(envs.iter().copied());
-    let stop = Arc::clone(run);
-    let cancelled: CancelFlag = Arc::new(move || stop.stop.load(Ordering::SeqCst));
-    let (code, stopped) = yi_tools::run_told(command, &cancelled, &run.live)?;
+    let asked = OnceLock::new();
+    let cancelled = |git: u32| {
+        if !run.stop.load(Ordering::SeqCst) || run.doing == Doing::Push {
+            return run.stop.load(Ordering::SeqCst);
+        }
+        let (_, since) = asked.get_or_init(|| {
+            // What Ctrl-C in a terminal sends: a hook puts back on it what it set aside.
+            let _none_is_left = yi_tools::group_signal("INT", git);
+            (git, Instant::now())
+        });
+        since.elapsed() > HOOK_GRACE
+    };
+    let (code, killed) = yi_tools::run_told(command, &cancelled, &run.live)?;
+    if let Some((git, since)) = asked.get() {
+        ended(*git, *since);
+    }
+    let stopped = killed || asked.get().is_some();
     // What a hook changed is named in the result; the gits that see to the rest go on.
     let _the_result_names_it = yi_tools::restore_sealed();
     Ok(Ran { code, stopped })
+}
+
+/// Waits until nothing of a stopped git's group runs, its hook outliving it, and ends what does
+/// after [`HOOK_GRACE`].
+fn ended(git: u32, since: Instant) {
+    let gone = |within: Duration| {
+        while yi_tools::alive(git, &[]) {
+            if since.elapsed() > within {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    };
+    if !gone(HOOK_GRACE) {
+        let _gone_since = yi_tools::group_signal("TERM", git);
+        if !gone(since.elapsed().saturating_add(Duration::from_secs(2))) {
+            let _gone_since = yi_tools::group_signal("KILL", git);
+        }
+    }
 }
 
 /// [`let_run`] for the git that writes what a person pressed for: refused too when this repository's
@@ -570,6 +625,90 @@ fn by_hand(repo: &Repo, old: Option<&str>, new: &str) -> String {
     format!("git reset -- {}", quoted.join(" "))
 }
 
+/// The work a commit leaves out, as it was before its hooks. Incident: a hook that keeps it aside
+/// while it runs was stopped, and it was on no disk but in that hook's own patch.
+struct Unticked {
+    index: PathBuf,
+    /// That index as git's own object, for a command to take files out of.
+    tree: Result<String, String>,
+    /// New files too big to copy, by name, with the [`stamp`] they had.
+    big: Vec<(String, String)>,
+}
+
+impl Unticked {
+    /// Reads it against the index a commit was filled into, which lacks exactly this.
+    fn kept(look: &Look, pieces: &[CommitPiece]) -> Self {
+        let (top, index) = (&look.repo.top, look.scratch.at("unticked"));
+        let changed = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=d",
+        ];
+        let ticked = |found: &Found| pieces.iter().any(|piece| piece.path == found.file.path);
+        let new = |found: &&Found| found.file.state == FileState::New && !ticked(found);
+        let size = |name: &[u8]| std::fs::symlink_metadata(top.join(os(name))).map(|at| at.len());
+        let (big, new): (Vec<&Found>, Vec<&Found>) = (look.found.iter().filter(new))
+            .partition(|found| size(&found.raw.to).is_ok_and(|size| size > FILE_CAP));
+        let tree = git(top, Some(&look.base), &changed, None).and_then(|changed| {
+            let new = new.iter().map(|found| found.raw.to.as_slice());
+            let fixed = |name: &&[u8]| {
+                let is = |found: &Found| found.file.fixed && found.raw.to == *name;
+                !look.found.iter().any(is)
+            };
+            let all = names(&changed).filter(fixed).chain(new).collect();
+            let set = &["-c", "core.safecrlf=false"][..];
+            super::add((top, &index), &look.scratch.at("names"), all, (set, &[]))?;
+            git(top, Some(&index), &["write-tree"], None).map(|tree| lossy(&tree).trim().to_owned())
+        });
+        let big = (big.iter()).map(|found| (found.file.path.clone(), found.file.id.clone()));
+        Self {
+            big: big.collect(),
+            index,
+            tree,
+        }
+    }
+
+    /// Which of it the hooks changed or took away, and the command that puts it back.
+    fn lost(&self, repo: &Repo) -> Option<String> {
+        let changed = ["diff", "--name-only", "-z", "--no-renames"];
+        let tree = match &self.tree {
+            Ok(tree) => tree,
+            Err(why) => {
+                return Some(format!(
+                    "No copy of the unticked work could be made before the hooks ran ({why}), so look at it now."
+                ));
+            }
+        };
+        let changed = git(&repo.top, Some(&self.index), &changed, None).ok()?;
+        let changed: Vec<String> = names(&changed).map(lossy).collect();
+        let told = (!changed.is_empty()).then(|| {
+            let at = yi_tools::quoted(&repo.top.to_string_lossy());
+            let cut = (changed.len() > KEPT_NAMED).then(|| {
+                format!(" [… {KEPT_NAMED} of {} files named: KEPT_NAMED is {KEPT_NAMED}; the command puts all of them back]", changed.len())
+            });
+            let named = changed.iter().take(KEPT_NAMED).cloned().collect::<Vec<_>>().join(", ");
+            format!(
+                "Not ticked, but changed as the hooks ran: {named}.{} `git -C {at} restore --overlay --source={tree} --worktree -- .` puts back what was there before.",
+                cut.unwrap_or_default()
+            )
+        });
+        let moved = self
+            .big
+            .iter()
+            .filter(|(path, was)| stamp(&repo.top.join(path)) != *was);
+        let moved: Vec<&str> = moved.map(|(path, _)| path.as_str()).collect();
+        let big = (!moved.is_empty()).then(|| {
+            format!(
+                "{} changed too: it is over {FILE_CAP} bytes (FILE_CAP), so no copy was kept.",
+                moved.join(", ")
+            )
+        });
+        both(told, big)
+    }
+}
+
 /// Commits exactly `asked.pieces` with the person's hooks and signing, or says why not.
 pub fn commit(root: &Path, asked: &CommitParams, run: &Arc<Run>) -> CommitResult {
     let result = made_or_not(root, asked, run).unwrap_or_else(refused);
@@ -620,6 +759,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
         "-F",
         &message,
     ];
+    let left = Unticked::kept(&look, &ask.pieces);
     let ran = told(&repo.top, run, &envs, &[keep, &commit].concat());
     let code = ran.as_ref().ok().and_then(|ran| ran.code);
     let sha = surely(|| made(&look, code));
@@ -679,6 +819,7 @@ fn made_or_not(root: &Path, ask: &CommitParams, run: &Arc<Run>) -> Result<Commit
     };
     Ok(CommitResult {
         output,
+        note: left.lost(repo),
         ..refused(why)
     })
 }
