@@ -1,4 +1,6 @@
 ---
+version: 0.1616.0
+decisions: D943
 issue: Closes #3254
 growth: +200 the ending table, its three surfaces and per-reply billing; the respawn advice, the completed-only billing loop, the record's attributed flag and five skill sections are deleted, and what is left is one function a cause
 raise: tests +245, comments +15, crate runtime +180, crate types +18

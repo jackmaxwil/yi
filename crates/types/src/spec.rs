@@ -379,6 +379,9 @@ pub enum Outcome {
         exit: Exit,
         status: BTreeMap<ReqId, Status>,
         diag: BTreeMap<ReqId, String>,
+        /// The words of each id's own line, a green one's too.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        said: BTreeMap<ReqId, String>,
         metrics: BTreeMap<String, Finite>,
         unbound: u32,
     },
@@ -407,6 +410,15 @@ impl Run {
     pub fn diag(&self, id: &ReqId) -> Option<&str> {
         match &self.outcome {
             Outcome::Ran { diag, .. } => diag.get(id).map(String::as_str),
+            Outcome::NotRun(_) => None,
+        }
+    }
+
+    /// What the check's own line for `id` says it looks at.
+    #[must_use]
+    pub fn said(&self, id: &ReqId) -> Option<&str> {
+        match &self.outcome {
+            Outcome::Ran { said, .. } => said.get(id).map(String::as_str),
             Outcome::NotRun(_) => None,
         }
     }

@@ -83,6 +83,10 @@ pub struct DraftResult {
     /// Why the file is shown and not edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<String>,
+    /// The branch being brought in, when the draft is the file's part of a merge being settled:
+    /// it is saved by finishing the merge, never by a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merging: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -112,6 +116,9 @@ pub struct StoredDraft {
     /// Every line of the file ends `\r\n`; `was` and `text` hold `\n`, and a save puts it back.
     #[serde(default)]
     pub crlf: bool,
+    /// The clashes being settled, whose pieces make up `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling: Option<crate::settle::Settling>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -400,6 +407,7 @@ pub struct Buffer {
     opened: bool,
     clash: Option<Clash>,
     read_only: Option<String>,
+    merging: Option<String>,
     /// What takes back a change this app made another way, until its text is shown here.
     mine: Option<FileEdits>,
 }
@@ -442,6 +450,28 @@ impl Buffer {
             || self.wishes.discard.is_some()
             || matches!(sent, Some(DraftAsk::Keep { .. } | DraftAsk::Drop { .. }));
         self.clash.as_ref().filter(|_| !answered)
+    }
+
+    /// The branch being brought in, when this text is part of a merge.
+    #[must_use]
+    pub fn merging(&self) -> Option<&str> {
+        self.merging.as_deref()
+    }
+
+    /// Why no older version goes in the place of this text yet: it would answer every open clash
+    /// at once, and a merge's text is part of what that merge writes.
+    #[must_use]
+    pub fn settles_first(&self) -> Option<String> {
+        match (&self.merging, self.clash()) {
+            (Some(from), _) => Some(format!(
+                "{from} is being brought into this file. Finish that or abandon it, then go back to a version."
+            )),
+            (None, Some(_)) => Some(
+                "This file changed under your text. Settle that first, then go back to a version."
+                    .to_owned(),
+            ),
+            (None, None) => None,
+        }
     }
 
     /// The text the person's edits began from, which changed lines are marked against.
@@ -602,6 +632,7 @@ impl Buffer {
             self.read_only.clone_from(&result.read_only);
         }
         (self.disk, self.hash) = (result.disk.clone(), result.hash);
+        self.merging = result.merging;
         let shown = self.clash.take().filter(|clash| clash.disk == result.disk);
         if result.dirty && result.disk != result.base {
             let text = result.theirs.or_else(|| shown?.text);

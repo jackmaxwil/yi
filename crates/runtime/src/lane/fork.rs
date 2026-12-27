@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use yi_types::lane::SlotState;
+use yi_types::plan::op::Choice;
 
 use super::hostgit::{candidate_of, git, git_capped};
 use super::settle::{Candidate, Quiescence};
@@ -386,6 +387,7 @@ impl ChildTree {
     /// tree back, so a busy or late settle never loses it.
     pub fn settle(
         self,
+        choice: Choice,
         quiescence: &Quiescence,
         deadline: Option<Instant>,
     ) -> Result<SettledTree, (Box<Self>, LaneError)> {
@@ -393,6 +395,13 @@ impl ChildTree {
             Ok(candidate) => candidate,
             Err(error) => return Err((Box::new(self), error)),
         };
+        let kept = match choice {
+            Choice::Retained => keep_on_branch(&self.pool, &self.path, &candidate),
+            Choice::Discarded => Ok(()),
+        };
+        if let Err(error) = kept {
+            return Err((Box::new(self), error));
+        }
         let pool = self.pool.clone();
         let unchanged = candidate.commit == self.base;
         self.retire();
@@ -409,6 +418,23 @@ impl ChildTree {
         yi_tools::forget_first_use(&self.path);
         retire_at(&self.pool, &self.path);
     }
+}
+
+/// Invariant: a merge by hand and a later cut find a child's work by its branch's name alone, so
+/// one that left the branch has it moved to its commit, and one whose head parted is refused.
+fn keep_on_branch(pool: &Pool, tree: &Path, work: &Candidate) -> Result<(), LaneError> {
+    let (branch, tip) = (work.branch.as_str(), work.commit.as_str());
+    let name = format!("refs/heads/{branch}");
+    let holds = ["merge-base", "--is-ancestor", &name, tip];
+    if pool.branch_exists(&work.branch)? && git(pool.repo(), &holds).is_err() {
+        return Err(LaneError::Forge(format!(
+            "its checkout {} is at {}, which does not contain its branch {branch}: merge that branch there first, or discard the child",
+            tree.display(),
+            work.commit.short()
+        )));
+    }
+    // A child can write refs, so its branch may point at trunk's name: move only its own.
+    git(pool.repo(), &["update-ref", "--no-deref", &name, tip]).map(drop)
 }
 
 /// Where a cut starts from, held until it is done: a tree beside this ref is half made.
@@ -433,7 +459,7 @@ fn earlier_work(
     if path.exists() && (is_held(path) || !reclaim(pool.home(), path)) {
         let at = path.display();
         return Err(LaneError::Forge(format!(
-            "its checkout {at} is still in use, or its files could not be committed"
+            "its checkout {at} is still in use, or its files could not be committed onto {branch}"
         )));
     }
     // A reclaim ran inside the tree it moved away, so git still lists the branch as checked out.
@@ -466,7 +492,8 @@ fn earlier_work(
 fn lay_over(tree: &Path, (tip, child_id): (&Sha, &str)) -> Result<Option<String>, LaneError> {
     // A person's `merge.ff=false` or `only` refuses every squash.
     let squash = ["-c", "merge.ff=true", "merge", "-q", "--squash"];
-    let merged = git(tree, &[&squash[..], &[tip.as_str()]].concat());
+    let who = super::hostgit::identity(tree);
+    let merged = git(tree, &[&who[..], &squash[..], &[tip.as_str()]].concat());
     let torn = super::settle::unmerged(tree, None)?;
     if torn.trim().is_empty() {
         return merged.map(|_| None);
@@ -518,7 +545,9 @@ pub fn reclaim(home: &Path, tree: &Path) -> bool {
     let _gone_already_is_fine = std::fs::remove_dir_all(super::carry::temp_of(tree, &session));
     let started = ["rev-parse", "-q", "--verify", &recut_ref(&session)];
     if git(pool.repo(), &started).is_err()
-        && candidate_of(tree, &session, &branch, Some(base), &quiet, None).is_err()
+        && candidate_of(tree, &session, &branch, Some(base), &quiet, None)
+            .and_then(|work| keep_on_branch(&pool, tree, &work))
+            .is_err()
     {
         return false;
     }

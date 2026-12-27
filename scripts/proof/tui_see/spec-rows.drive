@@ -1,0 +1,12 @@
+#! solo --size 120x60 --faux scripts/proof/tui_see/spec-rows.jsonl
+# A spec turned down, then made, then checked with one request missing, then with all four met.
+wait-frame 5000 faux-1
+tick 1
+type hand back the session item by item
+key enter
+wait-frame 30000 ✕ What was finished before that
+snap one-missing
+tick 20000
+wait-frame 30000 ✓ R1 R2 R3 R4
+snap all-met
+quit

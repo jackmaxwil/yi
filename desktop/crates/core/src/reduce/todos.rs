@@ -1,14 +1,15 @@
-//! Todos with their evidence and checks, and the groups the plan panel counts.
+//! Todos with their evidence and checks, the groups their table counts, and the spec.
 
 use serde_json::Value;
 use yi_types::goal::Goal;
 use yi_types::message::Content;
 pub use yi_types::plan::doc::{BlockedOn, Todo, TodoLabel, TodoState, TodoStateName};
 pub use yi_types::plan_row::{Change, Places, PlanCall, Standing};
+pub use yi_types::spec_row::{Mark, SpecCall, SpecRow};
 use yi_types::todo::{Claim, TodoList};
 pub use yi_types::todo_row::{Moved, Placed};
 
-use crate::reduce::turns::ToolCall;
+use crate::reduce::turns::{ToolCall, ToolState, Transcript};
 
 /// What the agent says it is working through.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -88,27 +89,34 @@ impl Work {
         groups.filter(|group| !group.rows.is_empty()).collect()
     }
 
-    /// Done of total over the rows that count: an open plan's own where the list mirrors one,
-    /// else every row; a dropped row never counts.
-    pub fn count(&self) -> Option<(usize, usize)> {
-        let list = self.todos.as_deref()?;
+    /// The rows that count: an open plan's own where the list mirrors one, else every row; a
+    /// dropped row never counts.
+    pub fn counted(&self) -> Vec<&Todo> {
+        let Some(list) = self.todos.as_deref() else {
+            return Vec::new();
+        };
         let of_plan = |item: &Todo| item.extra.get(PLAN).is_some_and(Value::is_string);
         // Incident: a list whose rows lost their plan marks counted none of them: 0 of 0 done.
         let mirrored =
             list.extra.get(PLAN).is_some_and(Value::is_string) && list.items().any(of_plan);
         let counted = list.items().filter(|item| !mirrored || of_plan(item));
-        let counted = counted.filter(|item| !dropped(item));
-        Some(counted.fold((0, 0), |(d, t), item| {
-            (
-                d.saturating_add(usize::from(done(item))),
-                t.saturating_add(1),
-            )
-        }))
+        counted.filter(|item| !dropped(item)).collect()
+    }
+
+    /// Done of total over [`Self::counted`]; none when nothing counts.
+    pub fn count(&self) -> Option<(usize, usize)> {
+        let counted = self.counted();
+        let passed = counted.iter().filter(|item| done(item)).count();
+        (!counted.is_empty()).then_some((passed, counted.len()))
+    }
+
+    /// Where the step `id` stands in the list, counted from one.
+    pub fn place(&self, id: &str) -> Option<usize> {
+        let mut items = self.todos.iter().flat_map(|list| list.items());
+        let at = items.position(|item| item.id.as_ref().is_some_and(|own| own.as_str() == id));
+        at.map(|at| at.saturating_add(1))
     }
 }
-
-/// Rows of the list a side column shows before it says how many more there are.
-pub const LIST_ROWS: usize = 24;
 
 impl ToolCall {
     /// What this call's result says it moved in the list: a work call's last line, read as
@@ -123,6 +131,23 @@ impl ToolCall {
             (Some(said), _) => Moved::read(said.lines().next_back().unwrap_or_default()),
             (None, _) => Moved::default(),
         }
+    }
+}
+
+impl Transcript {
+    /// The newest record of the spec, stale once a call after it may have written a file.
+    pub fn spec(&self) -> Option<SpecCall> {
+        let ended = |call: &&ToolCall| matches!(call.state, ToolState::Done | ToolState::Failed);
+        let place = |call: &ToolCall| (call.started, call.order);
+        let calls = self.tools.values().filter(ended);
+        let specs = calls.clone().filter(|call| call.name == "spec");
+        let read = specs.filter_map(|call| Some((call, SpecCall::read(&call.details)?)));
+        // A freeze turned down lists no rows and leaves the spec before it standing.
+        let read = read.filter(|(_, record)| !record.rows.is_empty());
+        let (at, mut record) = read.max_by_key(|(call, _)| place(call))?;
+        let mut later = calls.filter(|call| place(call) > place(at));
+        record.stale |= later.any(|call| yi_types::event::writes(&call.name, &call.details));
+        Some(record)
     }
 }
 
