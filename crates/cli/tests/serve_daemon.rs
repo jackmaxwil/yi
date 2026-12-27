@@ -170,7 +170,7 @@ fn session_id_from(new: &Value) -> Result<String, Box<dyn Error>> {
     new["result"]["sessionId"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| "missing sessionId".into())
+        .ok_or_else(|| format!("no sessionId in {new}").into())
 }
 
 fn arm_heartbeat(client: &mut DaemonClient, id: &str, session_id: &str) -> TestResult {

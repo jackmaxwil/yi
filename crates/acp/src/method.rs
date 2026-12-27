@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use yi_types::acp_app::{AcpQuota, AcpQuotaResult, AcpSecretResult, AcpSkill, AcpSkillsResult};
 use yi_types::acp_method::{
     AcpDaemonListedMeta, AcpDaemonListedSession, AcpDaemonListedYi, AcpDaemonSessionList,
     AcpEmptyResult, AcpGoalResult, AcpKernelExecuteResult, AcpListedMeta, AcpListedSession,
@@ -31,6 +32,42 @@ pub fn empty() -> Value {
 pub fn text(text: String) -> Value {
     reply!(&AcpTextResult {
         text,
+        extra: Map::new(),
+    })
+}
+
+pub fn secret(kept: Result<String, String>) -> Value {
+    let ok = kept.is_ok();
+    let (Ok(text) | Err(text)) = kept;
+    reply!(&AcpSecretResult {
+        ok,
+        text,
+        extra: Map::new(),
+    })
+}
+
+pub fn quota(sections: Vec<AcpQuota>) -> Value {
+    reply!(&AcpQuotaResult {
+        sections,
+        extra: Map::new(),
+    })
+}
+
+/// Skills one `_yi/skills` answer names; the rest count in `more`.
+const SKILLS_CAP: usize = 1000;
+
+pub fn skills(found: impl ExactSizeIterator<Item = (String, String)>) -> Value {
+    let more = found.len().saturating_sub(SKILLS_CAP);
+    reply!(&AcpSkillsResult {
+        skills: found
+            .take(SKILLS_CAP)
+            .map(|(name, description)| AcpSkill {
+                name,
+                description,
+                extra: Map::new(),
+            })
+            .collect(),
+        more: (more > 0).then(|| u64::try_from(more).unwrap_or(u64::MAX)),
         extra: Map::new(),
     })
 }
@@ -272,6 +309,19 @@ impl crate::AcpState {
 mod tests {
     use super::*;
     use crate::daemon::SessionEntry;
+
+    /// Dies with a skills answer past its cap that names every skill, or cuts and says nothing.
+    #[test]
+    fn a_skills_answer_stops_at_its_cap_and_counts_the_rest() {
+        let answer = |count: usize| {
+            let named = |n: usize| (format!("größe-{n}"), String::new());
+            let answer = skills((0..count).map(named));
+            let listed = answer["skills"].as_array().map(Vec::len);
+            (listed, answer["more"].as_u64())
+        };
+        assert_eq!(answer(SKILLS_CAP), (Some(SKILLS_CAP), None));
+        assert_eq!(answer(SKILLS_CAP + 1), (Some(SKILLS_CAP), Some(1)));
+    }
 
     /// Dies with a daemon row field fed from its neighbour: every value here is distinct.
     #[test]

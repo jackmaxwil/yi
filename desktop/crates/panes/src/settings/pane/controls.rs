@@ -2,13 +2,14 @@
 //! slider, a colour or a field to type into.
 
 use rune::{
-    Cursor, El, Key, KeyEvent, PopupItem, PopupMenu, TextEdit, Tx, el, row, text, text_input,
+    Autocapitalize, Cursor, El, Key, KeyEvent, PopupItem, PopupMenu, TextEdit, Tx, el, row, text,
+    text_input,
 };
 use yd_core::command::table::Run;
 use yd_core::ids::{PaneId, SettingKey};
 use yd_core::pane::PaneKind;
 use yd_core::settings::schema::{Choice, Control, Setting, SettingValue};
-use yd_core::settings::store::value::{listed, reading, shown};
+use yd_core::settings::store::value::{listed, reading, shown, table};
 use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::a11y;
 use yd_ui::grid_view::picker;
@@ -19,7 +20,7 @@ use yd_ui::kit::slider::slider;
 use yd_ui::kit::toggle::toggle;
 use yd_ui::menu::command_box;
 use yd_ui::theme::look::{CODE, LABEL, NONE, colour};
-use yd_ui::theme::scale::LINE_SWATCH;
+use yd_ui::theme::scale::{HIT, LINE_SWATCH, touch};
 use yd_ui::win::Win;
 
 use super::act;
@@ -75,6 +76,8 @@ fn said(setting: &Setting, models: &[(String, String)]) -> String {
             few(names().map(|name| read(last(&name))).collect())
         }
         ("models.recent", Some(SettingValue::Number(n))) => format!("{n} models"),
+        _ if setting.control == Control::List => few(names().collect()),
+        _ if setting.control == Control::Json => few(table(setting)),
         _ => shown(setting),
     }
 }
@@ -197,7 +200,9 @@ fn swatch(tokens: &Tokens, hex: &str) -> Option<El> {
 /// The value as a chip of mono text that opens the row's own field when pressed.
 fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
     let (pane, tokens) = (d.pane, d.tokens);
-    if let Some(edit) = d.field {
+    // A list and a table are edited under their row, where there is room for them.
+    let below = matches!(control, Control::List | Control::Json);
+    if let Some(edit) = d.field.filter(|_| !below) {
         let key = setting.key.clone();
         return text_input(edit, LABEL.family(CODE))
             .single_line()
@@ -210,6 +215,8 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
             .color(colour(tokens.fg))
             .caret(colour(tokens.accent), a11y::selection(tokens))
             .autofocus()
+            .autocapitalize(Autocapitalize::None)
+            .autocorrect(false)
             .on_edit(move |win: &mut Win| act::field(win, pane, Part::Row))
             .on_submit(move |win: &mut Win, _: &mut Tx| act::commit(win, pane, &key))
             .on_input_key(move |win: &mut Win, event: &KeyEvent, _: &mut Tx| {
@@ -220,7 +227,13 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
                 leave
             });
     }
-    let value = text(said(setting, d.models))
+    let open = d.field.is_some();
+    let words = match (open, control) {
+        // Its entries are drawn under it, whole.
+        (true, Control::List) => format!("{} set", listed(setting).unwrap_or_default().len()),
+        _ => said(setting, d.models),
+    };
+    let value = text(words)
         .font(LABEL.family(CODE))
         .color(colour(tokens.dim))
         .truncate()
@@ -230,7 +243,6 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
         .flatten();
     let editable = !matches!(control, Control::Other(_));
     let chip = row()
-        .key(d.key.to_owned())
         .shrink()
         .h(20.0)
         .px(6.0)
@@ -241,11 +253,18 @@ fn typed(d: &Drawn<'_>, setting: &Setting, control: &Control) -> El {
         .children(swatch)
         .child(value);
     if !editable {
-        return chip;
+        return chip.key(d.key.to_owned());
     }
     let setting = setting.clone();
-    chip.cursor(Cursor::Pointer)
-        .on_press(move |win: &mut Win| act::begin(win, pane, &setting))
+    // A finger's height around the value, which stays as low as it is drawn.
+    let press = match touch(tokens) {
+        true => row().shrink().h(HIT.of(tokens)).center_y().child(chip),
+        false => chip,
+    };
+    press
+        .key(d.key.to_owned())
+        .cursor(Cursor::Pointer)
+        .on_press(move |win: &mut Win| act::turn(win, pane, &setting, open))
 }
 
 /// The control for `setting`, keyed `d.key`.

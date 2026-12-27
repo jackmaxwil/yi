@@ -70,6 +70,21 @@ pub(crate) fn last_good_notice() -> Option<String> {
     held.clone()
 }
 
+pub(crate) fn health_notices() -> bool {
+    let config = config();
+    config.health.as_ref().and_then(|health| health.notice) != Some(false)
+}
+
+/// A settings file in trouble speaks first; the health line waits for the next session, and a
+/// headless run leaves it for one a person sees.
+pub(crate) fn start_notice(headless: bool) -> Option<String> {
+    last_good_notice().or_else(|| {
+        (!headless && health_notices())
+            .then(|| yi_runtime::health::take_notice(home()))
+            .flatten()
+    })
+}
+
 /// The copy [`yi_runtime::settings::keep_last_good`] kept, and the line saying it is in use; with
 /// no copy that loads, the file's own error, so the key it names still ends the start.
 pub(crate) fn last_good(home: &Path, error: String) -> Result<(Loaded, String), String> {

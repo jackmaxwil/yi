@@ -6,12 +6,13 @@ use serde::Deserialize as _;
 use serde_json::Value;
 use yi_types::config::RewriteLength;
 use yi_types::manage::ManageRow;
-use yi_types::settings::SettingRow;
+use yi_types::settings::{SettingKind, SettingRow};
 use yi_types::settle::BringAsk;
 
 use crate::address::thing::Thing;
 use crate::ids::{AgentId, EntryId, Millis, ThreadId};
 use crate::reduce::approvals::Ask;
+use crate::reduce::chime::Typed;
 use crate::reduce::commits::{CommitAsk, Commits};
 use crate::reduce::debug::Debugs;
 use crate::reduce::drafts::{Brings, DraftId, Drafts, MergeAsk, Merges};
@@ -65,6 +66,18 @@ pub struct Wire {
     /// Each local inference engine as `_yi/local` last answered, and that verb's own words.
     pub local: Vec<LocalEngine>,
     pub local_said: Option<String>,
+    /// Why Yi refused the last change to a setting, a plugin or a server; gone with the next ask.
+    pub settings_refused: Option<String>,
+    /// The one secret being asked for, by `/secret`.
+    pub secret: Option<Secret>,
+    /// The skills last read, for the `$` list.
+    pub skills: Option<Skills>,
+    /// The usage limits being shown, by `/quota`.
+    pub limits: Option<Limits>,
+    /// The watchers being shown, by `/watch`.
+    pub watching: Option<Watching>,
+    /// The update of Yi asked for from here, running or over.
+    pub update: Option<Updating>,
     /// The square code the daemon last minted for a phone, or its refusal in its own words.
     pub square: Option<Result<crate::wire::PairSquareResult, String>>,
     /// The request that drew `square`: the daemon's end notice for another code leaves it.
@@ -107,6 +120,9 @@ pub struct Wire {
     /// Prompts typed into a running turn, which reads each at its next step: until it shows one
     /// they can be taken back.
     pub(crate) steered: Vec<Held>,
+    /// What was sent from here and which threads just answered it, for the finished-turn chime.
+    pub(crate) typed: Vec<Typed>,
+    pub(crate) finished: Vec<ThreadId>,
     /// Threads stopped with prompts unsent: those wait until the person sends them.
     pub(crate) stopped: BTreeSet<ThreadId>,
     pub(crate) next: u64,
@@ -216,6 +232,16 @@ pub enum Asked {
         to: Back,
     },
     Slash(ThreadId),
+    /// The secret of this name, given to a thread; its value is not told again.
+    Secret(ThreadId, String),
+    /// The skills of a folder.
+    Skills(String),
+    /// Yi's own update: `/update`, for no thread.
+    Update,
+    /// A thread's usage limits, and of which provider.
+    Limits(ThreadId, String),
+    /// A thread's watchers: all of them, or a check or an end of one.
+    Watch(ThreadId),
     /// The thread's plan ledger, for `/plantree`.
     Plan(ThreadId),
     /// A next prompt for the thread: `_yi/suggest`.
@@ -231,6 +257,11 @@ pub enum Asked {
         child: AgentId,
     },
     Settings,
+    /// A setting written; for a list or a table, with what it held before.
+    Setting {
+        id: String,
+        was: Option<Value>,
+    },
     /// The Plugins and MCP rows, listed or changed by one action.
     Manage,
     Local,
@@ -298,6 +329,122 @@ pub(crate) struct Later {
     pub(crate) things: Vec<Thing>,
 }
 
+/// A secret asked of the person for `thread`. Its value is in the view's field alone, never here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Secret {
+    pub thread: ThreadId,
+    pub name: yi_types::secret::SecretName,
+    pub state: Given,
+}
+
+/// Where a [`Secret`] stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Given {
+    Typing,
+    /// In the request that has this id: the answer to an earlier one is not this one's.
+    Sent(RequestId),
+    /// Yi did not keep it, and why.
+    Refused(String),
+    /// No answer will come, so nobody here knows.
+    Unsure,
+}
+
+impl Given {
+    /// What there is to tell the person.
+    pub fn said(&self) -> Option<String> {
+        match self {
+            Self::Typing => None,
+            Self::Sent(_) => Some("Keeping it…".to_owned()),
+            Self::Refused(why) => Some(format!("Not kept: {why}")),
+            Self::Unsure => Some(
+                "No answer came, so it may have been kept. If it was, giving it again is refused: it is there already.".to_owned(),
+            ),
+        }
+    }
+}
+
+/// What a `$` may name in `cwd`, or why the server did not say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skills {
+    pub cwd: String,
+    pub list: Result<Vec<yi_types::acp_app::AcpSkill>, String>,
+    /// How many more there are than the server names in one answer.
+    pub more: u64,
+}
+
+impl Skills {
+    /// The server's answer, or what about it this build cannot read.
+    pub fn of(cwd: String, mut result: Value) -> Self {
+        let list = result
+            .get_mut("skills")
+            .map(Value::take)
+            .unwrap_or_default();
+        let list = serde_json::from_value(list).map_err(|error| error.to_string());
+        let more = result.get("more").and_then(Value::as_u64);
+        let more = more.unwrap_or_default();
+        Self { cwd, list, more }
+    }
+
+    pub fn none(cwd: &str, why: String) -> Self {
+        let (cwd, list, more) = (cwd.to_owned(), Err(why), 0);
+        Self { cwd, list, more }
+    }
+}
+
+/// The usage limits `thread` shows, of the provider `of`: empty for its own, `all` for every login.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limits {
+    pub thread: ThreadId,
+    pub of: String,
+    pub read: Read,
+}
+
+/// The watchers `thread` shows, once Yi has said them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watching {
+    pub thread: ThreadId,
+    pub jobs: Option<Vec<yi_types::schedule::Job>>,
+    /// The watcher whose Stop was pressed once.
+    pub sure: Option<String>,
+    /// Why the last thing asked was refused.
+    pub said: Option<String>,
+}
+
+impl Watching {
+    /// The server's list, or what about it this build cannot read.
+    pub fn read(result: Value) -> Result<Vec<yi_types::schedule::Job>, String> {
+        serde_json::from_value::<yi_types::host_verb::HostWatchers>(result)
+            .map(|read| read.watchers)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Yi putting its newest release in its own place, as its machine tells it: its lines so far,
+/// with its answer or why there is none after them once it is over.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Updating {
+    pub said: Vec<String>,
+    pub over: bool,
+}
+
+/// Where a [`Limits`] stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Read {
+    Asked,
+    Said(Vec<yi_types::acp_app::AcpQuota>),
+    Refused(String),
+}
+
+impl Read {
+    /// The server's answer, or what about it this build cannot read.
+    pub fn of(result: Value) -> Self {
+        match serde_json::from_value::<yi_types::acp_app::AcpQuotaResult>(result) {
+            Ok(read) => Self::Said(read.sections),
+            Err(error) => Self::Refused(error.to_string()),
+        }
+    }
+}
+
 /// A request that got no result, for whoever asked to show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Failure {
@@ -308,11 +455,14 @@ pub struct Failure {
 }
 
 impl Asked {
-    /// An ask with no deadline: a prompt is answered when its turn ends, and what writes a folder,
-    /// starts a program, runs a hook or pushes when it is done, since only its answer tells of it.
+    /// An ask with no deadline: it waits on a turn, on the keychain's person, on a server's prompt, or
+    /// on a folder written, a program, a hook or a push, and only its answer says what was done.
     pub(crate) fn unhurried(&self) -> bool {
         match self {
             Self::Prompt { .. }
+            | Self::Slash(_)
+            | Self::Update
+            | Self::Secret(..)
             | Self::Debug { .. }
             | Self::Edits(_)
             | Self::Merge(_, MergeAsk::Go)
@@ -335,7 +485,11 @@ impl Asked {
         };
         match (method, thread) {
             (request::LIST, _) => Self::Threads(text("/cwd").map(str::to_owned)),
-            (request::SETTINGS | request::SET_DEFAULT, _) => Self::Settings,
+            (request::SETTINGS, _) => Self::Settings,
+            (request::SET_DEFAULT, _) => Self::Setting {
+                id: text("/id").unwrap_or_default().to_owned(),
+                was: params.get("was").cloned(),
+            },
             (request::EXT_LIST | request::EXT_ACT | request::LOGIN, _) => Self::Manage,
             (request::LOCAL, _) => Self::Local,
             (request::PAIR_CODE, _) => Self::Square,
@@ -388,7 +542,16 @@ impl Asked {
             },
             (request::FORK, Some(thread)) => Self::Fork(thread),
             (request::REWIND, Some(thread)) => Self::Rewind(thread),
+            (request::SLASH, Some(thread)) if thread.as_str().is_empty() => Self::Update,
             (request::SLASH, Some(thread)) => Self::Slash(thread),
+            (request::SECRET, Some(thread)) => {
+                Self::Secret(thread, text("/name").unwrap_or_default().to_owned())
+            }
+            (request::SKILLS, _) => Self::Skills(text("/cwd").unwrap_or_default().to_owned()),
+            (request::QUOTA, Some(thread)) => {
+                Self::Limits(thread, text("/provider").unwrap_or_default().to_owned())
+            }
+            (request::HOST, Some(thread)) => Self::Watch(thread),
             (request::PLAN, Some(thread)) => Self::Plan(thread),
             (request::SUGGEST, Some(thread)) => Self::Suggest(thread),
             (request::REWRITE, Some(thread)) => Self::rewrite(thread, params),
@@ -451,9 +614,14 @@ impl Wire {
             }
             // A square asked for again hides the last one, which may be spent.
             Asked::Square => (self.square, self.square_asked) = (None, None),
+            Asked::Settings | Asked::Setting { .. } | Asked::Manage => {
+                self.settings_refused = None;
+            }
+            Asked::Update => self.update = Some(Updating::default()),
+            Asked::Unsteer { thread, text, .. } => self.untyped(thread, text),
             Asked::Threads(_)
-            | Asked::Settings
-            | Asked::Manage
+            | Asked::Prompt { .. }
+            | Asked::Steer { .. }
             | Asked::Local
             | Asked::Job(_)
             | Asked::Draft(_)
@@ -468,21 +636,55 @@ impl Wire {
             | Asked::Commit(..)
             | Asked::Handoff
             | Asked::New { .. }
-            | Asked::Prompt { .. }
             | Asked::Options(_)
             | Asked::Pin(_)
             | Asked::Recap { .. }
             | Asked::Fork(_)
             | Asked::Rewind(_)
             | Asked::Again { .. }
-            | Asked::Steer { .. }
-            | Asked::Unsteer { .. }
             | Asked::Slash(_)
+            | Asked::Secret(..)
+            | Asked::Skills(..)
+            | Asked::Limits(..)
+            | Asked::Watch(_)
             | Asked::Suggest(_)
             | Asked::Rewrite { .. }
             | Asked::Child { .. }
             | Asked::Other { .. } => {}
         }
+    }
+
+    /// One more line of the update; the last once it is `over`.
+    pub(crate) fn updating(&mut self, line: String, over: bool) {
+        if let Some(update) = &mut self.update {
+            update.said.push(line);
+            update.over = over;
+        }
+    }
+
+    /// Whether a settings read or write is still unanswered, so the rows may be behind.
+    pub fn setting(&self) -> bool {
+        let read = |pending: &Pending| matches!(pending.asked, Asked::Settings);
+        self.saving() || self.pending.values().any(read)
+    }
+
+    /// Whether a write of a setting is still unanswered; its answer holds every row.
+    pub(crate) fn saving(&self) -> bool {
+        let write = |pending: &Pending| matches!(pending.asked, Asked::Setting { .. });
+        self.pending.values().any(write)
+    }
+
+    /// Puts `value` in the list or the table `id` ahead of Yi's answer and gives what it held:
+    /// the next change, made before that answer, is made from this one.
+    pub(crate) fn exchange(&mut self, id: &str, value: Value) -> Option<Value> {
+        let mut rows = self.settings.iter_mut().filter_map(|kept| match kept {
+            Kept::Known(row) => Some(row),
+            Kept::Raw(_) => None,
+        });
+        let row = rows.find(|row| row.id == id)?;
+        // An older Yi sends how many a list holds, which is no value to change.
+        let whole = matches!(row.kind, SettingKind::List | SettingKind::Json);
+        (whole && !row.value.is_number()).then(|| std::mem::replace(&mut row.value, value))
     }
 
     /// Whether any thread list is still unanswered.
@@ -501,6 +703,7 @@ impl Wire {
     ) -> RequestId {
         let asked = Asked::of(method, &params);
         self.presume(&asked);
+        self.typed(&asked, &params);
         let before = self.prompted(&asked);
         let request = Request::call(self.next, method, params);
         let id = RequestId::number(self.next);
@@ -519,6 +722,7 @@ impl Wire {
             (Some(method), Some(id)) => {
                 let asked = Asked::of(method, params);
                 self.presume(&asked);
+                self.typed(&asked, params);
                 let before = self.prompted(&asked);
                 if let Some(number) = id.as_u64() {
                     self.next = self.next.max(number.saturating_add(1));

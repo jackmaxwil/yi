@@ -681,10 +681,8 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         wide: true,
     }
     .view(&waiting, pick);
-    let answered = pane.state::<Chat>().map(|chat| chat.answers.as_slice());
-    let asked = crate::chat::question::waiting(thread);
-    let question =
-        crate::chat::question::card(tokens, &key, pane.pane, asked, answered.unwrap_or_default());
+    let chat = pane.state::<Chat>();
+    let question = crate::chat::question::card(tokens, &key, pane.pane, thread, chat);
     let composer = Composer {
         key: &key,
         pane: pane.pane,
@@ -713,10 +711,20 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
             .and_then(|u| u.0.as_deref()),
         again: again::standing(pane.hub, pane.pane, Some(thread)),
         back: back::standing(pane.hub, pane.pane, Some(thread)),
+        skills: crate::chat::composer::lists::known(&pane.hub.model.wire, &thread.cwd),
+        limits: crate::chat::composer::limits::standing(pane, Some(thread)),
+        watching: crate::chat::composer::watching::standing(pane, Some(thread)),
+        secret: crate::chat::composer::secret::standing(pane, Some(thread)),
         form: Form::Reading { gap: 10.0 },
         room: 0.0,
         send: Send::Prompt,
     };
+    let lost = down(pane).map(|down| bar(pane, &key, &down, &SERVER));
+    let above = [lost, crate::chat::tray::view(pane)];
+    let above = above.into_iter().flatten().collect();
+    let asks = [card, question].into_iter().flatten().collect();
+    let over = (composer.over(), composer.list());
+    let above = crate::chat::composer::lists::above(tokens, above, over, asks);
     let entries = turn_map::entries(&model.wire, thread, &turns);
     let (id, away) = (
         pane.pane,
@@ -747,19 +755,21 @@ pub fn document(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .w_full()
         .h_full()
         .child(jump(tokens, &key, id, format!("{key}.doc"), away, doc))
-        .child(column(
-            col()
-                .w(WIDTH)
-                .px(SIDE)
-                .pb(16.0)
-                .gap(10.0)
-                .children(orb)
-                .children(down(pane).map(|down| bar(pane, &key, &down, &SERVER)))
-                .children(crate::chat::tray::view(pane))
-                .children(card)
-                .children(question)
-                .child(composer.view()),
-        ))
+        .child(
+            column(
+                col()
+                    .w(WIDTH)
+                    .px(SIDE)
+                    .pb(16.0)
+                    .gap(10.0)
+                    .min_h(0.0)
+                    .children(orb)
+                    .children(above)
+                    .child(composer.under()),
+            )
+            .shrink()
+            .min_h(0.0),
+        )
         .child(
             row()
                 .pin(Some(0.0), Some(58.0), Some(0.0), None)

@@ -797,3 +797,23 @@ fn a_replace_made_here_is_the_persons_own_edit() -> Check {
     assert!(app.wait(1_000)?.is_empty(), "a file of another chat");
     Ok(())
 }
+
+/// Dies with a save dropped because its project restarted, or told as a refusal of Yi's: its
+/// worker ended with the ask out.
+#[test]
+fn a_save_its_worker_did_not_answer_is_asked_again() -> Check {
+    let mut app = opened()?;
+    let mine = TEXT.replace("limit", "mine");
+    app.act(2_000, DraftAct::Type(mine.clone()))?;
+    let sent = app.wait(2_200)?;
+    app.answer(&sent, stands(&mine, TEXT, true))?;
+    let save = app.act(2_300, DraftAct::Save)?;
+    let id = save.first().ok_or("no save")?["id"].clone();
+    let ended = json!({"code": -32603, "message": yi_types::acp_update::LEFT_OPEN});
+    let now = app.line(json!({"jsonrpc": "2.0", "id": id, "error": ended}))?;
+    assert!(now.is_empty(), "the new worker is not there yet");
+    assert_eq!(app.draft()?.refused, None);
+    let again = app.wait(4_400)?;
+    assert_eq!(again.first().ok_or("dropped")?["params"]["do"], "save");
+    Ok(())
+}

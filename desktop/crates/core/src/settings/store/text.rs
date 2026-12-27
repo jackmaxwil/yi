@@ -93,7 +93,7 @@ fn value_of(rest: &str) -> Result<Value, String> {
     let after = rest.get(stream.byte_offset()..).unwrap_or_default();
     match first {
         Some(Ok(value)) if comment_or_blank(after) => Ok(value),
-        _ => Err("a value is text in quotes, a number, true or false".to_owned()),
+        _ => Err("a value is text in quotes, a number, true, false or a [\"list\"]".to_owned()),
     }
 }
 

@@ -9,7 +9,9 @@ use crate::command::table::{Command, Route, Run, Target};
 use crate::ids::{AgentId, ApprovalId, CommandId, EntryId, Millis, ThreadId};
 use crate::kind::Kind;
 use crate::reduce::approvals::{Ask, Choice};
-use crate::reduce::state::{Asked, Back, Held, Later, Link, Wire};
+use crate::reduce::state::{
+    Asked, Back, Given, Held, Later, Limits, Link, Read, Secret, Skills, Watching, Wire,
+};
 use crate::reduce::step::put_back;
 use crate::reduce::step::rewrite;
 use crate::reduce::step::suggest::Suggestion;
@@ -39,6 +41,24 @@ pub const SEND_QUEUED: CommandId = CommandId("thread.send-queued");
 pub const STEER: CommandId = CommandId("thread.steer");
 /// The text is a slash command's line, such as `undo`.
 pub const SLASH: CommandId = CommandId("thread.slash");
+/// Asks for the value of the secret the text names; the view draws the field.
+pub const SECRET_ASK: CommandId = CommandId("thread.secret-ask");
+/// The text is the value of the secret asked for: it goes to Yi's keychain and is kept nowhere here.
+pub const SECRET_KEEP: CommandId = CommandId("thread.secret-keep");
+pub const SECRET_DROP: CommandId = CommandId("thread.secret-drop");
+/// Reads the skills of the folder it is aimed at.
+pub const SKILLS_READ: CommandId = CommandId("skills.read");
+/// Shows the usage limits of the provider the text names: none for the thread's own, `all` for
+/// every one with a login.
+pub const LIMITS_ASK: CommandId = CommandId("thread.limits");
+pub const LIMITS_CLOSE: CommandId = CommandId("thread.limits-close");
+/// Shows the thread's watchers, read now.
+pub const WATCH_LIST: CommandId = CommandId("thread.watchers");
+/// The text is the id of the watcher to check now.
+pub const WATCH_CHECK: CommandId = CommandId("thread.watcher-check");
+/// The text is the id of the watcher to stop, which the second time in a row does.
+pub const WATCH_STOP: CommandId = CommandId("thread.watcher-stop");
+pub const WATCH_CLOSE: CommandId = CommandId("thread.watchers-close");
 /// The text is `<option>=<value>`: `model`, `thought_level` or `mode`.
 pub const SET_OPTION: CommandId = CommandId("thread.set-option");
 /// The person is writing: takes the next prompt Yi offered away, and calls a due recap off.
@@ -72,6 +92,8 @@ pub const DENY: CommandId = CommandId("approval.deny");
 pub const ANSWER: CommandId = CommandId("approval.answer");
 /// Answers every waiting ask `cancelled`: what the app does as it quits.
 pub const CANCEL_ASKS: CommandId = CommandId("approval.cancel-all");
+/// Puts Yi's newest release in place of the one this app is joined to.
+pub const UPDATE_YI: CommandId = CommandId("yi.update");
 /// Asks for the Plugins and MCP rows.
 pub const MANAGE_READ: CommandId = CommandId("manage.read");
 /// The text is the action as JSON: `{kind, id, action, target?}`, as `_yi/ext_act` takes it.
@@ -206,11 +228,24 @@ impl Wire {
                     self.checkout = picked;
                 }
             }
+            SKILLS_READ => {
+                if let Some(cwd) = aimed(&run.target, Kind::Place) {
+                    if self.skills.as_ref().is_none_or(|read| read.cwd != cwd) {
+                        let (cwd, list) = (cwd.to_owned(), Ok(Vec::new()));
+                        self.skills = Some(Skills { cwd, list, more: 0 });
+                    }
+                    self.call(request::SKILLS, request::skills(cwd), at, out);
+                }
+            }
             RECONNECT => {
                 self.call(request::LIST, json!({}), at, out);
             }
             SETTINGS_READ => {
                 self.call(request::SETTINGS, json!({}), at, out);
+            }
+            UPDATE_YI => {
+                let none = ThreadId::new("");
+                self.call(request::SLASH, request::slash(&none, "update"), at, out);
             }
             MANAGE_READ => {
                 self.call(request::EXT_LIST, json!({}), at, out);
@@ -233,7 +268,8 @@ impl Wire {
                 if let (Some(setting), Some(text)) = (aimed(&run.target, Kind::Setting), text) {
                     // A value that is not JSON is the text itself: `high`, not `"high"`.
                     let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text));
-                    let params = request::set_default(setting, value);
+                    let was = self.exchange(setting, value.clone());
+                    let params = request::set_default(setting, value, was);
                     self.call(request::SET_DEFAULT, params, at, out);
                 }
             }
@@ -393,6 +429,66 @@ impl Wire {
             }
             (SLASH, Some("recap")) => return self.ask_recap(thread, false, at, out),
             (SLASH, Some(line)) => (request::SLASH, request::slash(thread, line)),
+            (SECRET_ASK, Some(name)) => return self.secret_ask(thread, name, at),
+            (LIMITS_ASK, Some(of)) => {
+                self.shut();
+                self.limits = Some(Limits {
+                    thread: thread.clone(),
+                    of: of.to_owned(),
+                    read: Read::Asked,
+                });
+                (request::QUOTA, request::quota(thread, of))
+            }
+            (LIMITS_CLOSE, _) => return self.limits = None,
+            (WATCH_LIST, _) => {
+                let shown = self.watching.take();
+                let shown = shown.filter(|shown| shown.thread == *thread);
+                self.shut();
+                self.watching = Some(Watching {
+                    thread: thread.clone(),
+                    jobs: shown.and_then(|shown| shown.jobs),
+                    sure: None,
+                    said: None,
+                });
+                (request::HOST, request::watch(thread, "list", None))
+            }
+            (WATCH_CHECK | WATCH_STOP, Some(id)) => {
+                let shown = self.watching.as_mut();
+                let Some(shown) = shown.filter(|shown| shown.thread == *thread) else {
+                    return;
+                };
+                shown.said = None;
+                let sure = shown.sure.take();
+                let stop = command == WATCH_STOP;
+                if stop && sure.as_deref() != Some(id) {
+                    return shown.sure = Some(id.to_owned());
+                }
+                let verb = if stop { "cancel" } else { "check" };
+                (request::HOST, request::watch(thread, verb, Some(id)))
+            }
+            (WATCH_CLOSE, _) => return self.watching = None,
+            (SECRET_DROP, _) => return self.secret = None,
+            (SECRET_KEEP, Some(value)) => {
+                let ticket = self.ticket();
+                let Some(secret) = self.secret.as_mut().filter(|s| s.thread == *thread) else {
+                    return;
+                };
+                if matches!(secret.state, Given::Sent(_)) {
+                    return;
+                }
+                // A key of several lines pasted into the one-line field would lose its breaks.
+                let why = match value.trim().lines().count() {
+                    0 => Some("a secret needs a value".to_owned()),
+                    1 => None,
+                    lines => Some(format!("a secret is one line, and this has {lines}")),
+                };
+                if let Some(why) = why {
+                    return secret.state = Given::Refused(why);
+                }
+                secret.state = Given::Sent(ticket);
+                let params = request::secret(thread, secret.name.as_str(), value);
+                (request::SECRET, params)
+            }
             (SET_OPTION, Some(text)) => match text.split_once('=') {
                 Some((option, value)) => {
                     let params = request::set_option(thread, option, value);
@@ -410,6 +506,29 @@ impl Wire {
             _ => return,
         };
         self.call(method, params, at, out);
+    }
+
+    /// One card at a time stands over the box: opening one closes whichever is open.
+    fn shut(&mut self) {
+        (self.secret, self.limits, self.watching) = (None, None, None);
+    }
+
+    fn secret_ask(&mut self, thread: &ThreadId, name: &str, at: Millis) {
+        if name.is_empty() {
+            let usage = "usage: /secret <name>, for example /secret github.token";
+            return self.thread(thread).answer(at, usage.to_owned());
+        }
+        match yi_types::secret::SecretName::parse(name) {
+            Ok(name) => {
+                self.shut();
+                self.secret = Some(Secret {
+                    thread: thread.clone(),
+                    name,
+                    state: Given::Typing,
+                });
+            }
+            Err(why) => self.thread(thread).answer(at, format!("/secret: {why}")),
+        }
     }
 
     pub(crate) fn unsteer(

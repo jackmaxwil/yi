@@ -518,7 +518,7 @@ impl Supervisor {
             verb if manage::VERBS.contains(&verb) => self.manage(client, id, &method, &frame),
             "_yi/local" => self.local(client, id, &frame),
             yi_types::workspace::WORKSPACES_METHOD => self.workspaces(client, id, &frame),
-            yi_types::workspace::FOLDERS_METHOD => self.folders(client, id, &frame),
+            verb if settings::LISTS.contains(&verb) => self.lists(client, id, &method, &frame),
             "_yi/open" => self.open(client, id, &frame),
             "_yi/worker_replace" => self.replace(client, id, &frame, false).await,
             "_yi/pair_code" | "_yi/relay_status" => self.relay_request(client, id, &frame),
@@ -898,6 +898,8 @@ pub fn run_daemon(options: DaemonOptions, runtime: tokio::runtime::Runtime) -> i
             }
         };
         let _stopped = std::fs::remove_file(stopped_marker(&options.socket));
+        // What a keychain refused one chat stays refused for all of this server's, one by one.
+        let _refusals = yi_runtime::secret::running(&options.home);
         let _recorded = record_invocation(&options.socket, &options.worker_args);
         let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
         let (ledger, ledger_writer) = spawn_ledger_writer(daemon_ledger_path(&options.socket));
@@ -1264,8 +1266,8 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// Dies when a paired device can start an app on the host's screen: a phone in another city
-    /// asking `_yi/open` is told why, while a client of the host's own socket is not refused.
+    /// Dies when a paired device can start an app, or open a server's file, on the host's screen: it
+    /// is told why, while a client of the host's own socket is not refused.
     #[tokio::test]
     async fn a_peers_open_is_refused_by_name_and_a_local_clients_is_not() -> Result<(), String> {
         let mut supervisor = supervisor_with_rows();
@@ -1275,15 +1277,19 @@ pub(crate) mod tests {
             .origins
             .insert(7, Origin::Peer("phone".to_owned()));
         supervisor.origins.insert(8, Origin::Local);
-        let open = json!({"jsonrpc": "2.0", "id": 1, "method": "_yi/open", "params": {"name": "nope", "text": ""}});
-        supervisor.handle_client_line(7, open.clone()).await;
-        supervisor.handle_client_line(8, open).await;
-        let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
-        assert!(
-            refused.contains("refused for phone, a paired device"),
-            "{refused}"
-        );
-        assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        let app = json!({"name": "nope", "text": ""});
+        let file = json!({"kind": "mcp", "id": "größe", "action": "openFile"});
+        for (method, params) in [("_yi/open", app), ("_yi/ext_act", file)] {
+            let open = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            supervisor.handle_client_line(7, open.clone()).await;
+            supervisor.handle_client_line(8, open).await;
+            let refused = far_seen.try_recv().map_err(|error| error.to_string())?;
+            assert!(
+                refused.contains("refused for phone, a paired device"),
+                "{refused}"
+            );
+            assert!(near_seen.try_recv().is_err(), "a local client was refused");
+        }
         Ok(())
     }
 

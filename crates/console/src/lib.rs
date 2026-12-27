@@ -938,6 +938,7 @@ fn configure(app: &mut App, options: &ConsoleOptions) {
     app.state.open_apps = options.open_apps.clone();
     app.state.sidebar = options.sidebar;
     app.state.side.order = options.project_order.clone();
+    app.state.side.saved = options.project_order.clone();
     app.state.chat_pace = options.pace;
     app.state.chat_follow = options.follow;
     app.state.chat_subagent_linger = options.subagent_linger;

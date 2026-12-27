@@ -25,5 +25,6 @@ yi-browser = { workspace = true }
 yd-ui = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 rune = { workspace = true, features = ["tooling", "metal-wgsl-compiler"] }
 yd-sources = { workspace = true, features = ["test-support"] }

@@ -142,7 +142,7 @@ pub(crate) fn find<'a>(hub: &'a Hub, address: &Address) -> Option<(&'a Thread, &
 }
 
 /// The pane of `window` that shows the conversation of `thread`: the focused one, else the first.
-fn chat(hub: &Hub, window: WindowId, thread: &ThreadId) -> PaneId {
+pub(crate) fn chat(hub: &Hub, window: WindowId, thread: &ThreadId) -> PaneId {
     let grid = &hub.model.grid;
     let own = |pane: &PaneId| {
         grid.kind(*pane) == Some(PaneKind::Chat)

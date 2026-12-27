@@ -4,6 +4,10 @@ use std::error::Error;
 
 use serde_json::{Value, json};
 use yi_acp::method::{self, parse};
+use yi_types::acp_app::{
+    AcpQuotaParams, AcpQuotaResult, AcpSecretParams, AcpSecretResult, AcpSkill, AcpSkillsParams,
+    AcpSkillsResult,
+};
 use yi_types::acp_method::{
     AcpChildAnswerParams, AcpChildParams, AcpGoalParams, AcpHeartbeatParams,
     AcpKernelExecuteParams, AcpPlanParams, AcpPlanResult, AcpRewindParams, AcpRewindResult,
@@ -214,6 +218,25 @@ fn every_recorded_reply_is_what_the_worker_writes() -> TestResult {
         assert_eq!(asked.length, old);
         Ok(result!(AcpRewriteResult, reply)
             .map(|(r, _)| method::rewrite(r.text.ok_or(r.reason.unwrap_or_default()))))
+    })?;
+    check("apps/secret-v1.jsonl", &|params, reply| {
+        let asked: AcpSecretParams = parse(params);
+        assert_eq!(asked.name, old_text(params, "name"));
+        assert_eq!(asked.value.expose(), old_text(params, "value"));
+        Ok(result!(AcpSecretResult, reply)
+            .map(|(r, _)| method::secret(if r.ok { Ok(r.text) } else { Err(r.text) })))
+    })?;
+    check("apps/quota-v1.jsonl", &|params, reply| {
+        let asked: AcpQuotaParams = parse(params);
+        assert_eq!(asked.provider, old_text(params, "provider"));
+        Ok(result!(AcpQuotaResult, reply).map(|(r, _)| method::quota(r.sections)))
+    })?;
+    check("apps/skills-v1.jsonl", &|params, reply| {
+        let asked: AcpSkillsParams = parse(params);
+        assert_eq!(asked.cwd, old_text(params, "cwd"));
+        let named = |skill: AcpSkill| (skill.name, skill.description);
+        Ok(result!(AcpSkillsResult, reply)
+            .map(|(r, _)| method::skills(r.skills.into_iter().map(named))))
     })?;
     check("session-list-v1.jsonl", &|_, reply| {
         let Some((list, _)) = result!(AcpSessionList, reply) else {
