@@ -35,6 +35,11 @@ pub enum Ask {
 /// The branch a push to the main branch is confirmed by; `None` for any other.
 pub type Push = Option<String>;
 
+/// Said of an answer typed ahead of its question, which stays asked.
+pub(crate) const UNSEEN: &str = "the question was not on screen yet, so nothing was done";
+/// Why a question is not on screen, in its place.
+const TOO_SHORT: &str = "too short to ask here: make it taller";
+
 /// What is asked about before it is done, a push by where it goes. The next key answers: `y`,
 /// which no key held down since the question can be.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +48,10 @@ pub(crate) enum Armed {
     /// The commit is made and only its push waits, for a `p`: the `y` may still be held.
     Owed(PushTo),
     PutBack(String),
+    /// The merge that is on its way is given up.
+    Stop,
+    /// The session's work goes to land under this title.
+    Land(String),
 }
 
 /// A row the cursor can stand on: a file, or one hunk of it.
@@ -103,6 +112,8 @@ pub struct Uncommitted {
     pub(crate) said: Option<(bool, String)>,
     pub(crate) output: String,
     pub(crate) armed: Option<Armed>,
+    /// Invariant: its question was drawn since it was asked. No key answers one that was not.
+    pub(crate) seen: bool,
     drawn: Drawn,
     /// The main branch's name, once a person has said yes to a push to it.
     pub(crate) confirm: Push,
@@ -120,6 +131,24 @@ impl Uncommitted {
 
     pub(crate) fn push(&self) -> Option<&PushTo> {
         self.shown.as_ref()?.push.as_ref()
+    }
+
+    pub(crate) fn arm(&mut self, armed: Armed) {
+        (self.armed, self.seen) = (Some(armed), false);
+    }
+
+    /// What is asked now; a commit's own questions only where its `live` view answers them.
+    pub(crate) fn question(&self, live: bool) -> Option<String> {
+        let live = live && !self.typing;
+        let said = match self.armed.as_ref()? {
+            Armed::Push(to) if live => format!("{} y pushes", to.question()),
+            Armed::Owed(to) if live => format!("{} p pushes", to.question()),
+            Armed::PutBack(_) if live => "y puts it back as the last commit has it".to_owned(),
+            Armed::Stop => format!("{} y stops", yi_types::settle_screen::STOP),
+            Armed::Land(title) => format!("y sends /land {title}"),
+            _ => return None,
+        };
+        Some(format!("{said} · any other key cancels"))
     }
 
     /// Whether a draft can go into the message: it is empty, or Yi's own as drafted.
@@ -389,13 +418,61 @@ fn file_row(
     padded(left, right, band, width)
 }
 
-/// The rows pinned under the scroll: the message, what is ticked, how it went and the keys.
-pub(crate) fn foot(
-    commit: &mut Uncommitted,
-    width: usize,
-    visible: usize,
+/// The rows of a question, and whether they fit in `room`: one that does not is not asked.
+pub(crate) fn question(
+    said: &str,
+    (width, room): (usize, usize),
+    theme: &Theme,
+) -> (Vec<Line<'static>>, bool) {
+    let warning = Style::default().fg(theme.warning);
+    let rows = wrapped(said, "", width, warning);
+    match rows.len() <= room {
+        true => (rows, true),
+        false => (vec![Line::styled(TOO_SHORT, warning)], false),
+    }
+}
+
+/// The rows pinned under a review's scroll. A question is drawn over whatever else a short pane
+/// holds, and only then is it one that a key answers.
+pub(crate) fn pinned(
+    diff: &mut SessionDiff,
+    live: bool,
+    (width, visible, under): (usize, usize, usize),
     theme: &Theme,
 ) -> Vec<Line<'static>> {
+    let asked = diff.commit.question(live);
+    let mut foot = match live {
+        true => foot(diff, asked.is_some(), (width, visible), theme),
+        false => Vec::new(),
+    };
+    if let Some(said) = asked {
+        let (rows, whole) = question(&said, (width, visible), theme);
+        diff.commit.seen |= whole;
+        let least = rows.len().saturating_add(1);
+        if !whole || least > visible {
+            return rows;
+        }
+        foot.extend(rows);
+        let room = (under / 2).max(least);
+        return fitted(foot, false, "the pane is short", room, theme);
+    }
+    // A short pane keeps half its body, but for the message while it is typed.
+    match diff.commit.typing {
+        true => fitted(foot, true, "the pane is short", under, theme),
+        false => fitted(foot, false, "half the pane", under / 2, theme),
+    }
+}
+
+/// The rows of an uncommitted view's own: the message, what is ticked, how it went and the keys,
+/// which a question `asked` under them takes.
+fn foot(
+    diff: &mut SessionDiff,
+    asked: bool,
+    (width, visible): (usize, usize),
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let brings = diff.bring.offered();
+    let commit = &mut diff.commit;
     let clean = commit.files().is_empty();
     if !commit.typing && (commit.shown.is_none() || clean && commit.push().is_none()) {
         return Vec::new();
@@ -431,24 +508,18 @@ pub(crate) fn foot(
         let color = if *well { theme.success } else { theme.error };
         out.extend(wrapped(said, "", width, Style::default().fg(color)));
     }
-    if let Some(armed) = &commit.armed {
-        let said = match armed {
-            Armed::Push(to) => format!("{} y pushes", to.question()),
-            Armed::Owed(to) => format!("{} p pushes", to.question()),
-            Armed::PutBack(_) => "y puts it back as the last commit has it".to_owned(),
-        };
-        let said = format!("{said} · any other key cancels");
-        let warning = Style::default().fg(theme.warning);
-        out.extend(wrapped(&said, "", width, warning));
+    if !asked {
+        out.extend(keys(commit, brings, width, theme));
     }
-    out.extend(keys(commit, width, theme));
     out
 }
 
-/// `foot` in `room` rows: its end, where the keys are, or its message while that is typed.
-pub(crate) fn fitted(
+/// `foot` in `room` rows, cut by `cap`: its end, where the keys and a question are, or its
+/// message while that is typed.
+fn fitted(
     mut foot: Vec<Line<'static>>,
     typing: bool,
+    cap: &str,
     room: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -458,17 +529,16 @@ pub(crate) fn fitted(
         return foot;
     }
     let kept = room.saturating_sub(1);
-    let next = "make it taller to see the rest";
-    let said = |end: &str, cap: &str| {
+    let said = |end: &str| {
         let what = format!("the {end} {kept} of {total} rows");
-        crate::panes::cap_row(&what, cap, next, theme)
+        crate::panes::cap_row(&what, cap, "make it taller to see the rest", theme)
     };
     if typing {
         foot.truncate(kept);
-        foot.push(said("first", "the pane is short"));
+        foot.push(said("first"));
     } else {
         foot.drain(..total.saturating_sub(kept));
-        foot.insert(0, said("last", "half the pane"));
+        foot.insert(0, said("last"));
     }
     foot
 }
@@ -494,13 +564,16 @@ fn key(name: &'static str, theme: &Theme) -> Span<'static> {
     Span::styled(name, style.add_modifier(Modifier::BOLD))
 }
 
+const BRING: (&str, &str) = ("b", "bring main in");
+const LAND: (&str, &str) = ("l", "land");
+
 /// The keys of the moment, on as many rows as the pane needs to name every one.
-fn keys(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+fn keys(commit: &Uncommitted, brings: bool, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     let ahead = commit.push().map_or(0, |push| push.ahead);
     let mut words = match (commit.typing, commit.files().is_empty()) {
         (true, _) => vec![("esc", "done"), ("enter", "new line")],
-        (false, true) if ahead > 0 => vec![("p", "push"), ("s", "scope")],
-        (false, true) => vec![("s", "scope")],
+        (false, true) if ahead > 0 => vec![("p", "push"), ("s", "scope"), BRING, LAND],
+        (false, true) => vec![("s", "scope"), BRING, LAND],
         (false, false) => vec![
             ("space", "pick"),
             ("a", "all"),
@@ -512,10 +585,12 @@ fn keys(commit: &Uncommitted, width: usize, theme: &Theme) -> Vec<Line<'static>>
             },
             ("c", "commit"),
             ("p", "commit and push"),
+            BRING,
+            LAND,
             ("u", "put back"),
         ],
     };
-    words.retain(|(name, _)| *name != "d" || commit.draftable());
+    words.retain(|word| (word.0 != "d" || commit.draftable()) && (*word != BRING || brings));
     let mut rows = vec![Line::default()];
     for (name, does) in words {
         let words = [
@@ -628,10 +703,8 @@ pub(crate) fn bringing(
     let Some(diff) = diff else {
         return Vec::new();
     };
-    let land = diff.land_armed.iter();
-    let land = land.map(|title| (0, format!("y sends /land {title} · any other key cancels")));
     let rows = crate::app::draft::settle::bring_rows(&diff.bring);
-    let rows = land.chain(rows.into_iter().enumerate());
+    let rows = rows.into_iter().enumerate();
     rows.flat_map(|(at, row)| {
         let color = if at == 0 { theme.warning } else { theme.text };
         wrapped(&row, "", width, Style::default().fg(color))

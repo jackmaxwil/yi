@@ -69,7 +69,16 @@ impl Desk {
         self.app.commit_answered(&self.session.clone(), &ask, reply);
     }
 
+    /// Keys a person presses one by one, each with the last one's row on screen.
     fn press(&mut self, keys: &str) {
+        for key in keys.chars() {
+            self.rows();
+            self.ahead(&key.to_string());
+        }
+    }
+
+    /// Keys that all come in before the next draw.
+    fn ahead(&mut self, keys: &str) {
         for key in keys.chars() {
             let code = match key {
                 '↓' => KeyCode::Down,
@@ -524,13 +533,13 @@ fn a_key_draws_no_piece_again() -> Result<(), Box<dyn Error>> {
     {
         file.patch = file.patch.replace("日本", "drawn again");
     }
-    desk.press("↓");
+    desk.ahead("↓");
     let after = desk.rows_in(60, 400);
     assert!(
         !after.iter().any(|row| row.contains("drawn again")),
         "{after:#?}"
     );
-    desk.press("↑");
+    desk.ahead("↑");
     assert_eq!(desk.rows_in(60, 400), before);
     let mut next = large(4);
     let file = &mut next["result"]["files"][1];

@@ -605,14 +605,9 @@ fn pane_view_content(
                 pane.scroll_from_bottom = crate::panes::TOP.saturating_sub(*row);
             }
             let under = visible.saturating_sub(review.head.len());
-            let mut foot = match &mut diff {
-                Some(diff) if live => crate::commit::foot(&mut diff.commit, width, visible, theme),
-                _ => Vec::new(),
-            };
-            // A short pane keeps half its body, but for the message while it is typed.
-            let typing = diff.as_ref().is_some_and(|diff| diff.commit.typing);
-            let room = if typing { under } else { under / 2 };
-            foot = crate::commit::fitted(foot, typing, room, theme);
+            let foot = diff.map_or_else(Vec::new, |diff| {
+                crate::commit::pinned(diff, live, (width, visible, under), theme)
+            });
             let rows = under.saturating_sub(foot.len());
             if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
                 pane.scroll_from_bottom =
@@ -634,7 +629,7 @@ fn pane_view_content(
             lines.extend(body);
             if !foot.is_empty() {
                 let filled = visible.saturating_sub(foot.len());
-                lines.resize(filled.max(lines.len()), Line::default());
+                lines.resize(filled, Line::default());
                 lines.extend(foot);
             }
             (review.title.clone(), lines, scroll)

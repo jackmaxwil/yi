@@ -306,8 +306,6 @@ pub struct SessionDiff {
     pub selected: usize,
     pub why: BTreeMap<String, Vec<String>>,
     pub why_due: Option<(String, Vec<u32>)>,
-    /// The title a second `l` lands under; any other key clears it.
-    pub land_armed: Option<String>,
     pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
