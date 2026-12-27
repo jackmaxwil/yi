@@ -104,7 +104,19 @@ pub(crate) fn context_block(kwargs: &Map<String, Value>) -> Result<Option<String
     Ok(Some(block))
 }
 
-const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message, and a followup=True with deadline_s=<seconds> gives it a new one";
+const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message";
+const REVOKED: &str = "never: its lease is revoked, and its inbox keeps the message";
+const SPENT: &str = "never: its token lease is spent, and its inbox keeps the message";
+
+/// What only the parent of an ordinary child can do about such a receipt.
+fn renewal(presented: &str) -> &'static str {
+    match presented {
+        UNWOKEN => "; followup=True with deadline_s=<seconds> gives it more time",
+        REVOKED => "; followup=True with tokens=<n> or deadline_s=<seconds> gives it a new one",
+        SPENT => "; followup=True with tokens=<n> gives it a new one",
+        _ => "",
+    }
+}
 
 const STOPPED: &str = "not now: it was told to stop, and only its parent's followup=True starts it again; its inbox keeps the message";
 
@@ -432,7 +444,10 @@ impl SubagentHost {
                 .values()
                 .map(|record| record.session_name.as_str())
                 .collect();
-            let ended = self.ended_names(&known);
+            let ended = match from == PARENT_NAME {
+                true => self.ended_names(&known),
+                false => String::new(),
+            };
             let known = match known.is_empty() {
                 true => "(none)".to_owned(),
                 false => known.join(", "),
@@ -459,15 +474,13 @@ impl SubagentHost {
                 (Delivery::Answered, presented_when(Delivery::Answered))
             }
             // A revoked child is admitted no new work; its inbox still keeps the message.
-            Some(record) if record.lease.revoked.is_some() && envelope.kind != Kind::Cancel => (
-                Delivery::Inboxed,
-                "never: its lease is revoked, and its inbox keeps the message; followup=True with tokens=<n> or deadline_s=<seconds> gives it a new one",
-            ),
+            Some(record) if record.lease.revoked.is_some() && envelope.kind != Kind::Cancel => {
+                (Delivery::Inboxed, REVOKED)
+            }
             // A spent lease admits no new work; its inbox still keeps the message.
-            Some(record) if record.spent.crossed && envelope.kind != Kind::Cancel => (
-                Delivery::Inboxed,
-                "never: its token lease is spent, and its inbox keeps the message; followup=True with tokens=<n> gives it a new one",
-            ),
+            Some(record) if record.spent.crossed && envelope.kind != Kind::Cancel => {
+                (Delivery::Inboxed, SPENT)
+            }
             // Incident: a message to a child on another host started a turn of its mirror here, on
             // this machine's files and model.
             Some(record) if record.remote && envelope.kind != Kind::Cancel => (
@@ -494,6 +507,11 @@ impl SubagentHost {
                 "never: it is gone, and its kept transcript holds the message",
             ),
         };
+        let service = record.is_some_and(|record| record.standing.incarnation().is_some());
+        let renewal = match from == PARENT_NAME && !service {
+            true => renewal(presented),
+            false => "",
+        };
         if let (Delivery::Woken, Some(key)) = (state, &key)
             && let Some(record) = children.get_mut(key)
             && record.step(Step::Resumed)
@@ -504,7 +522,7 @@ impl SubagentHost {
             target: name,
             id: envelope.id,
             state,
-            presented: presented.to_owned(),
+            presented: format!("{presented}{renewal}"),
         };
         serde_json::to_value(row).map_err(|error| error.to_string())
     }

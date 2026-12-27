@@ -142,16 +142,23 @@ impl super::SubagentHost {
     /// The names a refusal adds to the roster's: children a follow-up builds again. Takes no roster
     /// lock, since its caller holds it.
     pub(crate) fn ended_names(&self, held: &[&str]) -> String {
-        let Some(store) = (self.options.store)() else {
+        let base = self
+            .parent_file()
+            .and_then(|file| Some(file.parent()?.to_path_buf()));
+        let (Some(store), Some(base)) = ((self.options.store)(), base) else {
             return String::new();
         };
-        let mut names: Vec<String> = Vec::new();
-        for line in lines(&yi_session::lock_session(&store)) {
-            if let ChildTrail::Spawned(line) = line
-                && !names.contains(&line.name)
-                && !held.contains(&line.name.as_str())
+        let rows = lines(&yi_session::lock_session(&store));
+        let mut seen: Vec<&str> = held.to_vec();
+        let mut names: Vec<&str> = Vec::new();
+        for row in &rows {
+            if let ChildTrail::Spawned(line) = row
+                && !seen.contains(&line.name.as_str())
             {
-                names.push(line.name);
+                seen.push(&line.name);
+                if self.continuable(line, &base.join(&line.path)).is_ok() {
+                    names.push(&line.name);
+                }
             }
         }
         let all = names.len();

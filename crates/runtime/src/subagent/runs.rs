@@ -228,7 +228,7 @@ impl SubagentHost {
         let ending = loop {
             let requested = session.abort_epoch();
             let ending = complete(session, ended.take(), start, family.clone()).await;
-            let Some(notice) = self.carries_on(key, &ending) else {
+            let Some(notice) = self.carries_on(key, session, &ending) else {
                 break ending;
             };
             let word = "[The connection to your model dropped and your last reply was lost. Carry on from where you were.]";
@@ -254,7 +254,12 @@ impl SubagentHost {
 
     /// The line the parent reads when a run goes on by itself: only a dropped or timed-out
     /// connection or a provider's 5xx, after a tool call, and once in the restart window.
-    fn carries_on(&self, key: &str, (exit, error): &(ChildExit, Option<String>)) -> Option<String> {
+    fn carries_on(
+        &self,
+        key: &str,
+        session: &AgentSession,
+        (exit, error): &(ChildExit, Option<String>),
+    ) -> Option<String> {
         let class = FailClass::Provider;
         let cause = error.as_deref().unwrap_or_default();
         if *exit != (ChildExit::Failed { class }) || !super::ending::dropped(cause) {
@@ -264,7 +269,8 @@ impl SubagentHost {
         let now = self.lease_now();
         let record = children.get_mut(key)?;
         let worked = record.tool_use_count > 0 && !record.exhausted(now);
-        if !worked || matches!(record.standing, Standing::Service(_)) {
+        let gone = session.cancelled() || !std::ptr::eq(Arc::as_ptr(&record.session), session);
+        if !worked || gone || matches!(record.standing, Standing::Service(_)) {
             return None;
         }
         super::service::spend_restart(&mut record.carried_on, 1, now).ok()?;
@@ -283,6 +289,11 @@ impl SubagentHost {
         exit: ChildExit,
         error: Option<String>,
     ) {
+        // Incident: a deleted child's last run ended after a follow-up had built the child again,
+        // and its old answer was reported as the new run's.
+        if !self.runs_in(child_id, session) {
+            return;
+        }
         let messages = session.messages();
         let (exit, error) = self.lease_ending(child_id, &messages, exit, error);
         let (exit, error) = self.deadline_ending(child_id, exit, error);
@@ -297,6 +308,7 @@ impl SubagentHost {
         let mut ended = None;
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(child_id)
+            && std::ptr::eq(Arc::as_ptr(&record.session), session)
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;

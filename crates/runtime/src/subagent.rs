@@ -394,12 +394,27 @@ impl SubagentHost {
         }
     }
 
+    /// Whether the child `id` still runs in `session`; no record says yes, for a deleted child's
+    /// last events reach nothing.
+    pub(super) fn runs_in(&self, id: &str, session: *const AgentSession) -> bool {
+        let Ok(children) = self.children.lock() else {
+            return true;
+        };
+        let record = children.get(id);
+        record.is_none_or(|record| std::ptr::eq(Arc::as_ptr(&record.session), session))
+    }
+
     fn watch(self: &Arc<Self>, child_id: String, session: &Arc<AgentSession>) {
         let host = Arc::clone(self);
-        let mut events = session.subscribe();
+        let (mut events, watched) = (session.subscribe(), Arc::downgrade(session));
         tokio::spawn(async move {
             loop {
-                match events.recv().await {
+                let event = events.recv().await;
+                // A continued child keeps its id, so a dead session's last events are not its own.
+                if !host.runs_in(&child_id, watched.as_ptr()) {
+                    break;
+                }
+                match event {
                     Ok(event) => {
                         if matches!(event, AgentEvent::AgentStart) {
                             host.resume(&child_id);
