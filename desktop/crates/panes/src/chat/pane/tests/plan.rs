@@ -123,7 +123,7 @@ fn a_fold_keeps_both_tables_and_a_step_its_place_in_the_whole_list() -> Check {
     Ok(())
 }
 
-/// The recorded three-step turn with its `todo set` sent again while the second step runs.
+/// The recorded turn with its `todo set` sent again after the second step's first call.
 fn relisted(hub: &mut Hub) {
     const PLAN: &str = include_str!("../../../../../../fixtures/wire/plan-steps.jsonl");
     let ended = r#""type":"tool_execution_end","toolCallId":"p3""#;
@@ -145,6 +145,15 @@ fn relisted(hub: &mut Hub) {
         let held = line.contains(ended).then_some(&again);
         let sent = std::iter::once(line).chain(held.into_iter().flatten().map(String::as_str));
         for (nth, line) in sent.enumerate() {
+            // The turn draws the calls its messages name.
+            let line = match line.contains(r#""type":"message_end""#) {
+                true if line.contains(r#""toolCall","id":"p3""#) => line.replacen(
+                    r#"}}],"api""#,
+                    r#"}},{"type":"toolCall","id":"p9","name":"todo","arguments":{}}],"api""#,
+                    1,
+                ),
+                _ => line.to_owned(),
+            };
             let event = line.rsplit_once(r#""seq":"#);
             let line = match event.filter(|_| line.contains(r#""_yi/event""#)) {
                 Some((head, tail)) => {
@@ -158,7 +167,7 @@ fn relisted(hub: &mut Hub) {
                     }
                     format!(r#"{head}"seq":{last}{rest}"#)
                 }
-                None => line.to_owned(),
+                None => line,
             };
             let _ = play_line(&mut hub.model, &line);
         }
