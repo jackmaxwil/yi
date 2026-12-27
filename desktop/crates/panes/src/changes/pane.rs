@@ -500,6 +500,10 @@ fn body(
         heading,
         now,
     });
+    rows(tokens, key, draw, version.finish())
+}
+
+fn rows(tokens: &Tokens, key: &str, draw: Rc<Draw>, version: u64) -> El {
     let (keyed, built) = (draw.clone(), draw.clone());
     let stack = col()
         .key(format!("{key}.stack"))
@@ -511,7 +515,7 @@ fn body(
             move |_: &Win, at| Cow::Owned(keyed.key_at(at)),
             move |_: &Win, at| built.row_at(at),
         )
-        .virtual_rows_version(version.finish());
+        .virtual_rows_version(version);
     col()
         .key(format!("{key}.rows"))
         .w_full()
@@ -521,6 +525,43 @@ fn body(
             stick_bottom: false,
         })
         .child(stack)
+}
+
+/// One patch as this pane draws a file's lines, for a timeline: read only, on virtual rows.
+pub(crate) fn patch_rows(tokens: &Tokens, key: &str, pane: PaneId, patch: &str) -> El {
+    let files = parsed(("past", patch), || {
+        parse(patch).into_iter().map(File::of).collect()
+    });
+    let mut items = Vec::new();
+    for (file, hunks) in files.iter().enumerate() {
+        let hunks = hunks.diff.iter().flat_map(|diff| &diff.hunks).enumerate();
+        for (hunk, hunk_lines) in hunks {
+            items.extend((0..hunk_lines.lines.len()).map(|line| lines::Item::Line {
+                file,
+                hunk,
+                line,
+            }));
+        }
+    }
+    let draw = Rc::new(Draw {
+        tokens: tokens.clone(),
+        key: key.to_owned(),
+        pane,
+        fixed: files.len(),
+        ours: files.len(),
+        files: files.to_vec(),
+        items,
+        comments: Vec::new(),
+        draft: None,
+        commits: Vec::new(),
+        heading: String::new(),
+        open: String::new(),
+        on: None,
+        now: yd_core::ids::Millis(0),
+    });
+    let mut version = DefaultHasher::new();
+    patch.hash(&mut version);
+    rows(tokens, key, draw, version.finish())
 }
 
 /// The uncommitted hunk that holds the line `at` names, as its file and place, or why that line

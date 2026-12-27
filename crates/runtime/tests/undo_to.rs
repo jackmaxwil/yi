@@ -410,6 +410,8 @@ async fn an_undo_whose_turn_end_is_in_another_store_says_so() -> Result<(), Box<
         at: yi_types::checkpoint::CheckpointAt::TurnEnd,
         after: None,
         leaf: None,
+        root: None,
+        steps_off: None,
     };
     lock_session(&run.store).append_custom_record(&data)?;
     let outcome = yi_runtime::undo(&run.store, &run.project, &run.home);

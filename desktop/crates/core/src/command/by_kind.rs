@@ -89,6 +89,7 @@ ids! {
     COPY_ADDRESS "thing.copy-address", COPY_SELECTION "selection.copy", PASTE "selection.paste",
     REFERENCES "lines.references", WHICH_TURN "lines.which-turn", PUT_BACK "lines.put-back",
     BREAK_HERE "lines.break", REVEAL "file.reveal", FILE_CHANGES "file.changes",
+    TIMELINE "file.timeline",
     THREAD_FORK "thread.fork-end", THREAD_STOP "thread.stop",
     THREAD_TRACE "thread.trace", AGENT_STOP "agent.stop", AGENT_TRACE "agent.trace",
     LOG_AROUND "log-line.around", LOG_SOURCE "log-line.source", FINDING_ASSIGN "finding.assign",
@@ -440,9 +441,9 @@ pub fn items(kind: Kind) -> &'static [Item] {
             }
         }
         Kind::Place => const { &[plain(wire::NEW, "New chat here", Icon::Plus)] },
-        // A file's rows are the file screen's; a command and an approval are answered on their card.
-        Kind::File
-        | Kind::Command
+        Kind::File => const { &[plain(TIMELINE, "Timeline", Icon::Branch)] },
+        // A command and an approval are answered on their card.
+        Kind::Command
         | Kind::Approval
         | Kind::Comment
         | Kind::Step
@@ -529,6 +530,7 @@ pub const COMMANDS: &[Command] = &[
     aimed(WHICH_TURN, "Which Turn Wrote This", &[Kind::Lines]),
     aimed(PUT_BACK, "Put These Lines Back", &[Kind::Lines]),
     aimed(BREAK_HERE, "Stop Here in the Debugger", &[Kind::Lines]),
+    aimed(TIMELINE, "Timeline", &[Kind::File]),
     aimed(REVEAL, "Show in the File Tree", &[Kind::File]),
     aimed(FILE_CHANGES, "What This Thread Changed", &[Kind::File]),
     aimed(THREAD_FORK, "Fork Thread", &[Kind::Thread]),

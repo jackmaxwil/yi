@@ -26,6 +26,17 @@ impl App {
             self.draft_answered(*id, reply);
             return true;
         }
+        if let RequestKind::History(id) = kind {
+            self.past_answered(*id, reply);
+            return true;
+        }
+        if let RequestKind::WhoWrote(id, line) = kind {
+            self.told_who_wrote(*id, *line, reply);
+            return true;
+        }
+        if self.search_answered(kind, Some(reply)) {
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;
@@ -68,6 +79,12 @@ impl App {
         }
         if let RequestKind::Draft(id) = kind {
             return self.lose_draft(*id);
+        }
+        if let RequestKind::History(id) = kind {
+            return self.lose_past(*id);
+        }
+        if self.search_answered(kind, None) {
+            return;
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {
