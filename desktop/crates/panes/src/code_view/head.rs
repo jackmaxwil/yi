@@ -277,7 +277,7 @@ pub(super) fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>, key: &str, file: &str) -
                     return shown;
                 }
                 // Still pressed, to no end: a press on a disabled button takes the keyboard away.
-                let shown = off(shown, "Undo", "Nothing was typed since it opened");
+                let shown = off(shown, "Undo", "Nothing left to undo");
                 let shown = shown.disabled(false).aria_disabled(true);
                 shown.aria_disabled_pressable(true)
             });

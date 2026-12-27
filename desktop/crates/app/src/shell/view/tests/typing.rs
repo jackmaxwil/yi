@@ -68,7 +68,7 @@ impl Read {
     }
 
     /// The host says how the file stands: it can be typed into.
-    fn answered(&mut self) -> Check {
+    fn answered(&mut self) -> Result<Host, Box<dyn Error>> {
         let path = self.id.path.clone();
         let path = path.find("src/").and_then(|at| path.get(at..));
         let mut host = Host::on(&self.id, path.ok_or("no path")?, SAID);
@@ -86,7 +86,7 @@ impl Read {
             host.answer(model, asks);
         }
         settle(&mut self.runtime);
-        Ok(())
+        Ok(host)
     }
 
     /// The person is in the file's pane, with no field that takes the keys.
@@ -400,12 +400,12 @@ fn a_message_written_again_keeps_its_letters_from_the_file_beside_it() -> Check 
     Ok(())
 }
 
-/// Dies with a letter in a file the person has left, for a place that took the keyboard or one that
-/// did not, in another pane or in none. A step to the file brings the typing back.
+/// Dies with a letter in a file the person has left, read or typed into, for a place that took the
+/// keyboard or one that did not. A step to the file brings the typing back.
 #[test]
 fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
     let mut wrong = Vec::new();
-    for left in [
+    let places = [
         "chat-8.composer.input",
         "chat-8.message.5.meta",
         "chat-8.agents.unrecorded.headline",
@@ -413,10 +413,25 @@ fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
         "shell.thread.rate-limit-uploads.sidebar-row",
         "⌘K",
         "the menu",
-    ] {
+    ];
+    let begun = [
+        "chat-8.message.5.meta",
+        "chat-8.agents.unrecorded.headline",
+        "shell.title",
+    ];
+    let read_only = places.into_iter().map(|left| (left, false));
+    for (left, typed) in read_only.chain(begun.map(|left| (left, true))) {
         let mut read = Read::mac()?;
         read.answered()?;
         read.looked_at();
+        if typed {
+            let line = read.part("L2");
+            read.press(&line)?;
+            read.typed("a");
+            read.waits();
+            assert_ne!(read.said()?, SAID);
+        }
+        let was = read.said()?;
         if left == "⌘K" {
             for (key, cmd) in [(Key::Text("k".to_owned()), true), (Key::Escape, false)] {
                 let mods = Mods {
@@ -434,12 +449,10 @@ fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
         } else {
             read.press(left)?;
         }
-        read.runtime.update(|_, tx| tx.blur());
-        settle(&mut read.runtime);
         read.typed("ñ");
         read.waits();
-        if read.said()? != SAID {
-            wrong.push(left);
+        if read.said()? != was {
+            wrong.push((left, typed));
         }
         read.looked_at();
         read.typed("ö");
@@ -447,6 +460,102 @@ fn a_letter_goes_into_no_file_the_person_has_left() -> Check {
         assert!(read.said()?.contains('ö'), "back from {left}");
     }
     assert!(wrong.is_empty(), "left for {wrong:?}");
+    Ok(())
+}
+
+/// Dies with the keyboard taken from a file by a press on what belongs to it, or from the chat's
+/// box by a press in the chat; and with ⌘S or ⌘C lost after a press that took it.
+#[test]
+fn a_press_takes_the_keyboard_only_from_a_file_that_was_left() -> Check {
+    let holds = |read: &mut Read, key: &str| {
+        let holds = Rc::new(RefCell::new(false));
+        let (out, key) = (holds.clone(), key.to_owned());
+        read.runtime
+            .update(move |_, tx| *out.borrow_mut() = tx.focus_within(&key));
+        holds.take()
+    };
+    let typing = || -> Result<Read, Box<dyn Error>> {
+        let mut read = Read::mac()?;
+        read.answered()?;
+        let line = read.part("L2");
+        read.press(&line)?;
+        read.typed("a");
+        read.waits();
+        Ok(read)
+    };
+    let cmd = |read: &mut Read, letter: &str| {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        let key = Key::Text(letter.to_owned());
+        read.runtime.key(KeyEvent { key, mods });
+        settle(&mut read.runtime);
+    };
+
+    let mut read = typing()?;
+    let (text, sign, finds) = (
+        read.part("edit"),
+        read.part("menu"),
+        read.part("find.query"),
+    );
+    assert!(holds(&mut read, &text));
+    read.press(&sign)?;
+    assert!(holds(&mut read, &text), "its menu");
+    let (key, mods) = (Key::Escape, Mods::default());
+    read.runtime.key(KeyEvent { key, mods });
+    cmd(&mut read, "f");
+    read.press(&finds)?;
+    assert!(holds(&mut read, &finds), "its find bar");
+
+    let mut read = typing()?;
+    let boxed = "chat-8.composer.input";
+    read.press(boxed)?;
+    read.press("chat-8.message.5.meta")?;
+    assert!(holds(&mut read, boxed), "the chat's box");
+
+    // Words of the chat are picked with the pointer and copied, and the file is saved.
+    let mut read = Read::mac()?;
+    let mut host = read.answered()?;
+    let line = read.part("L2");
+    read.press(&line)?;
+    let clipboard = rune::clipboard::memory();
+    read.runtime.use_clipboard(&clipboard);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let mut hub = read.runtime.state.hub.try_borrow_mut()?;
+    hub.set_sink(move |effect| sink.borrow_mut().push(effect));
+    drop(hub);
+    read.typed("a");
+    let reveal = rune::rune_a11y::Action::ScrollIntoView;
+    let bubble = "chat-8.message.2.bubble";
+    read.runtime.accessibility_action(bubble, reveal, None);
+    settle(&mut read.runtime);
+    let shown = read.runtime.elements();
+    let asked = |text: &&str| text.starts_with("Uploads can be hammered.");
+    let asked = |e: &&ElementInfo| !e.exiting && e.text.as_deref().filter(asked).is_some();
+    // Its last line.
+    let [x, y, w, h] = shown.iter().find(asked).ok_or("no words")?.rect;
+    let (y, right) = (y + h - 6.0, x + w - 1.0);
+    let runtime = &mut read.runtime;
+    runtime.pointer_move(x + 1.0, y);
+    runtime.pointer_down(x + 1.0, y);
+    settle(runtime);
+    runtime.pointer_move(right, y);
+    settle(runtime);
+    runtime.pointer_up(right, y);
+    settle(runtime);
+    assert!(!holds(&mut read, &text), "the words of the chat");
+    cmd(&mut read, "c");
+    let copied = clipboard.text().map(|text| text.to_string());
+    assert_eq!(copied.as_deref(), Some("After."), "⌘C from the chat");
+    cmd(&mut read, "s");
+    for _ in 0..4 {
+        read.waits();
+        let asks = std::mem::take(&mut *sent.borrow_mut());
+        host.answer(&mut read.runtime.state.hub.try_borrow_mut()?.model, asks);
+    }
+    assert!(host.disk.contains('a'), "⌘S from the chat");
     Ok(())
 }
 

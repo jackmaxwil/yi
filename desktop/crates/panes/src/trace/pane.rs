@@ -86,7 +86,7 @@ fn picked(hub: &Hub, pane: PaneId, thread: &Thread) -> Option<u32> {
 
 /// Opens this window's Trace on the turn the message at `at` of `thread` is in.
 pub(crate) fn of_message(win: &mut Win, tx: &mut Tx, thread: ThreadId, at: usize) {
-    compact::over(win, tx, |win, tx| compact::show(win, tx, PaneKind::Trace));
+    compact::show(win, tx, PaneKind::Trace);
     turn(win, &thread, |turn| turn.first <= at, None);
 }
 

@@ -86,22 +86,3 @@ pub(super) fn back(win: &mut Win, tx: &mut Tx) {
         None => {}
     }
 }
-
-/// Runs `open`, which brings another panel to the front, and makes what it was opened from its
-/// back. A window that draws a grid only runs it.
-pub fn over(win: &mut Win, tx: &mut Tx, open: impl FnOnce(&mut Win, &mut Tx)) {
-    let from = win.hub.try_borrow().ok().and_then(|hub| {
-        let one = narrow::of(&hub, win.window)?;
-        let here = narrow::here(&hub, win.window);
-        let mut trail = one.trail.clone();
-        trail.retain(|step| Some(step) != here.as_ref());
-        trail.extend(here);
-        Some((one.from_all, trail))
-    });
-    open(win, tx);
-    if let Some(from) = from {
-        narrow::change(win, |one| (one.from_all, one.trail) = from);
-        // Drawn in this commit, so a row of the panel can be scrolled to at once.
-        narrow::keep(win);
-    }
-}

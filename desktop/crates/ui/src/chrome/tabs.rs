@@ -182,12 +182,12 @@ pub fn closes(own: bool, tab: &Tab) -> bool {
     (own || pane_of(tab.id).is_some()) && !tab.fixed
 }
 
-/// What names a tab in its key: its number, or `pane-<n>` for another pane of the stack.
 /// The key of `id`'s tab in the bar of the pane keyed `bar`.
 pub fn key_in(bar: &str, id: TabId) -> String {
     format!("{bar}.tab-{}.pane-tab", part(id))
 }
 
+/// What names a tab in its key: its number, or `pane-<n>` for another pane of the stack.
 fn part(tab: TabId) -> String {
     pane_of(tab).map_or_else(|| tab.0.to_string(), |pane| format!("pane-{}", pane.0))
 }

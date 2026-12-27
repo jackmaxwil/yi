@@ -17,7 +17,7 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::benches::{Bench, Row, RunState, TestPlace, TestsAct, TestsAsk, TestsOf};
 use yd_core::tokens::Tokens;
 use yd_ui::chrome::tabs::{Tab, Tabs};
-use yd_ui::grid_view::view::{focused, narrow, preview_file, show_pane};
+use yd_ui::grid_view::view::{focused, preview_file, show_pane};
 use yd_ui::kit::button::{Button, WORDS, button};
 use yd_ui::pane::{PaneCx, PaneDef};
 use yd_ui::shown;
@@ -26,7 +26,6 @@ use yd_ui::theme::look::{BODY, LABEL, META, colour, white};
 use yd_ui::theme::scale::{RADIUS_BUTTON, SOFT, code_line, touch, zoom};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
-use crate::compact;
 use crate::copy::empty::{SERVER, down, threadless};
 
 pub const DEF: PaneDef = PaneDef {
@@ -91,16 +90,12 @@ fn debugged(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
     let shows = shows
         .size(0.0, 0.0)
         .on_layout_tx(move |win: &mut Win, _, tx: &mut Tx| {
-            let narrow = win.hub.try_borrow_mut().is_ok_and(|mut hub| {
-                if let Some(state) = hub.panes.get_mut::<State>(Some(id)) {
-                    state.debugs = None;
-                }
-                narrow::of(&hub, win.window).is_some()
-            });
-            match narrow {
-                true => compact::show(win, tx, PaneKind::Debugger),
-                false => _ = show_pane(win, tx, PaneKind::Debugger),
+            if let Ok(mut hub) = win.hub.try_borrow_mut()
+                && let Some(state) = hub.panes.get_mut::<State>(Some(id))
+            {
+                state.debugs = None;
             }
+            show_pane(win, tx, PaneKind::Debugger);
         });
     (bench.debugs() != had).then_some(shows)
 }

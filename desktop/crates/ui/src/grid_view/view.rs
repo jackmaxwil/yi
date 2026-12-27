@@ -483,7 +483,7 @@ fn in_viewer(win: &mut Win, tx: &mut Tx, file: Address, text: Option<String>) {
     };
     dispatch(win, Msg::Command(Route::Model, run));
     // Incident: a layout with no Code pane took the press and showed nothing; it opens one.
-    show_pane(win, tx, PaneKind::Code);
+    bring(win, tx, PaneKind::Code);
 }
 
 fn with_tabs<T>(win: &mut Win, pane: PaneId, change: impl FnOnce(&mut Tabs) -> T) -> Option<T> {
@@ -731,9 +731,20 @@ pub(super) fn plain(win: &Win, kind: PaneKind) -> Option<PaneId> {
     })
 }
 
+/// [`bring`] for a press: on a phone, what the pane opens over is its back. A chat has a back of
+/// its own.
+pub fn show_pane(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
+    if kind != PaneKind::Chat {
+        narrow::under(win);
+    }
+    let shown = bring(win, tx, kind);
+    narrow::arrived(win);
+    shown
+}
+
 /// Puts a pane of `kind` in front in this window, opening one beside the largest pane when
 /// the window draws none. None when the grid cannot make room for it.
-pub fn show_pane(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
+pub fn bring(win: &mut Win, tx: &mut Tx, kind: PaneKind) -> Option<PaneId> {
     let window = win.window;
     let pane = match plain(win, kind) {
         Some(pane) => pane,

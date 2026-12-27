@@ -793,7 +793,7 @@ fn words_kept_from_another_app_show_at_once() -> Check {
     assert_eq!(desk.text(), "from the phone\n");
     assert!(desk.rect("code-0.save").is_some(), "to be saved from here");
     // Nothing of them was typed here, so an Undo that could be pressed would do nothing.
-    let off = "Undo: Nothing was typed since it opened";
+    let off = "Undo: Nothing left to undo";
     assert_eq!(desk.off("code-0.undo").as_deref(), Some(off));
     let editor = desk.rt.state.hub.try_borrow()?;
     let editor = editor

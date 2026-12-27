@@ -1,6 +1,7 @@
 //! A project's tests: the `_yi/tests` verb, its notice, and [`Bench`], the one client side every
 //! app lists, runs and reads them through.
 
+mod marks;
 mod outline;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -381,6 +382,7 @@ impl Bench {
         }
         self.say(None);
         self.pressed.push_back(ask);
+        self.stamp = self.stamp.wrapping_add(1);
         true
     }
 
@@ -472,8 +474,13 @@ impl Bench {
                 Err(at) => self.files.insert(at, moved),
             }
         }
+        let went = self.going();
         if notice.run.is_some() {
             self.run = notice.run;
+        }
+        // What was refused for the run that went can be pressed again.
+        if went && !self.going() {
+            self.said = None;
         }
         self.rebuild();
     }
@@ -795,25 +802,6 @@ impl Bench {
             (true, false) => "Import and list",
             (false, false) => "Build, import and list",
         }
-    }
-
-    /// Each test `found` in the text of `path` on screen with the state the list has for it, that
-    /// of an earlier text where this one is `unsaved`.
-    #[must_use]
-    pub fn marks(&self, path: &str, found: Vec<Found>, unsaved: bool) -> Vec<Mark> {
-        let file = (self.files).binary_search_by(|file| file.path.as_str().cmp(path));
-        let file = file.ok().and_then(|at| self.files.get(at));
-        let held: BTreeMap<&str, &Test> = (file.iter().flat_map(|file| &file.tests))
-            .map(|test| (test.name.as_str(), test))
-            .collect();
-        (found.into_iter())
-            .map(|found| {
-                let test = held.get(found.name.as_str());
-                let state = test.map(|test| test.state.clone()).unwrap_or_default();
-                let old = test.is_some_and(|test| test.old) || (unsaved && state.finished());
-                Mark { found, state, old }
-            })
-            .collect()
     }
 
     /// The picked row as the chat reads it: where, what it said, the end of its output.

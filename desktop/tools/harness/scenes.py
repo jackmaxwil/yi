@@ -38,7 +38,7 @@ SIZES |= {f"code/{name}-phone": "402x874" for name in ("carded", "outlined", "tr
 SIZES |= {f"search/{name}-phone": "402x874" for name in ("chosen", "replaced")}
 SIZES |= {f"{name}-phone": "402x874" for name in ["debugger/mockup", "debugger/not-started", "code/breakpoints", "code/margin"]}
 SIZES |= {f"tests/{name}-phone": "402x874" for name in ("listed", "failed")}
-SIZES |= {"code/test-signs-phone": "402x874"}
+SIZES |= {name: "402x874" for name in ("code/test-signs-phone", "code/test-signs-unbuilt-phone")}
 SIZES["code/margin-narrow"] = "320x640"
 SIZES |= {"shell/ipad-narrow": "719x1024", "shell/ipad-wide": "1024x768"}
 

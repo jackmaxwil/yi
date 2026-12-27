@@ -11,6 +11,7 @@ use yd_core::reduce::langs::Help;
 use yd_core::tokens::Tokens;
 use yd_ui::a11y;
 use yd_ui::code::edit::{self, code_input};
+use yd_ui::grid_view::view::show_pane;
 use yd_ui::kit::button::{Button, WORDS, button, finger, hides_keyboard};
 use yd_ui::kit::icons::{SEARCH, glyph};
 use yd_ui::line_icon;
@@ -23,6 +24,7 @@ use super::edit::{Editor, act, covering, draft_of, editing, insert, typing, undo
 use super::find::{self, Find, MOST, query_of, swap_of};
 use super::help::{self, help_of};
 use super::settle;
+use crate::testing::signs;
 use yd_ui::chrome::tabs::X;
 
 pub(super) static BACK: Icon = line_icon!("back", r#"<path d="m15 6-6 6 6 6"/>"#);
@@ -101,6 +103,18 @@ pub(super) fn unmarked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     let said = said.color(colour(pane.tokens().fg)).wrap();
     let bar = bar(pane.tokens(), format!("{key}.unmarked"));
     Some(bar.child(said.min_w(0.0).shrink()))
+}
+
+/// Why a sign pressed beside a test came to no result, and the way to all that was said of it.
+pub(super) fn untested(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+    let tokens = pane.tokens();
+    let said = text(signs::unmade(pane)?).font(LABEL);
+    let said = said.color(colour(tokens.bad)).wrap().grow(1.0).min_w(0.0);
+    let shows = button(tokens, Button::Ghost, "Show tests", None)
+        .key(format!("{key}.untested.show"))
+        .on_press(|win: &mut Win, tx: &mut Tx| _ = show_pane(win, tx, PaneKind::Tests));
+    let line = bar(tokens, format!("{key}.untested")).role("status");
+    Some(line.child(said).child(shows))
 }
 
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the

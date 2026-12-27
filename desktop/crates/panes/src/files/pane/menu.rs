@@ -20,7 +20,7 @@ use yd_ui::theme::look::{META, colour};
 use yd_ui::win::{Win, dispatch};
 
 use crate::code_view::{edit, help};
-use crate::{changes, compact, lsp as servers};
+use crate::{changes, lsp as servers};
 
 /// The one word that stays while a thread's panes read its project folder and not its own copy.
 pub fn project(pane: &PaneCx<'_>) -> Option<El> {
@@ -79,11 +79,11 @@ pub fn carry(
         COPY_PATH => tx.copy(file.id().to_owned()),
         PROJECT_FOLDER => flip(win),
         FILE_CHANGES => {
-            compact::over(win, tx, |win, tx| show(win, tx, PaneKind::Changes));
+            show(win, tx, PaneKind::Changes);
             changes::pane::find(win, tx, file.id());
         }
         REVEAL => {
-            compact::over(win, tx, |win, tx| show(win, tx, PaneKind::Files));
+            show(win, tx, PaneKind::Files);
             super::reveal(win, tx, file.id());
         }
         lsp::RESTART => {

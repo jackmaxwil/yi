@@ -62,10 +62,11 @@ fn answered(win: &Win, pane: PaneId) -> bool {
 
 /// The pane a letter with no field to go to is for: where the person's last press or step was. The
 /// keyboard gone elsewhere is such a step too, so a window's `poll` asks each frame.
-pub(super) fn went(win: &mut Win, tx: &Tx) -> Option<PaneId> {
+pub(super) fn went(win: &mut Win, tx: &mut Tx) -> Option<PaneId> {
     // A button of the phone's own rows is over or under the panel, and in no other.
     let holds = tx.focused().filter(|_| !compact::pressed(tx));
-    let here = holds.and_then(|holds| {
+    let holds = holds.map(str::to_owned);
+    let here = holds.as_deref().and_then(|holds| {
         let hub = win.hub.try_borrow().ok()?;
         let has = |pane: &PaneId| {
             let key = key_of(*pane);
@@ -76,8 +77,15 @@ pub(super) fn went(win: &mut Win, tx: &Tx) -> Option<PaneId> {
         edit::panes(win).into_iter().find(has)
     });
     // An open menu is of what it was opened from.
-    if view::moved(win, holds) && holds.is_some() && !menu::open(win) {
-        view::goes(win, here);
+    let moved = view::moved(win, holds.as_deref());
+    if holds.is_some() && !menu::open(win) {
+        if moved {
+            view::goes(win, here);
+        } else if here.is_some() && view::went(win) != here {
+            // Incident: a press in the chat took no keyboard, so letters went on into the file.
+            tx.blur();
+            return None;
+        }
     }
     let panes = edit::panes(win);
     match holds {

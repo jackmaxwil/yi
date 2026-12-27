@@ -8,7 +8,9 @@ use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
-use yd_core::reduce::benches::{self, AcpTestsChanged, Test, TestFile, TestState, TestsAct};
+use yd_core::reduce::benches::{
+    self, AcpTestsChanged, RunState, Test, TestFile, TestRun, TestState, TestsAct,
+};
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
@@ -24,7 +26,7 @@ use super::super::help::scenes::{shown as served, wrong};
 use super::super::pane::scenes::{FILE, file};
 use crate::debugger::pane::scenes::{marked, marks};
 
-pub(in crate::code_view) const SCENES: &[Scene; 15] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 17] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -58,6 +60,11 @@ pub(in crate::code_view) const SCENES: &[Scene; 15] = &[
     scene("code/test-signs", beside),
     scene("code/test-signs-phone", |hub| {
         beside(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/test-signs-unbuilt", unbuilt),
+    scene("code/test-signs-unbuilt-phone", |hub| {
+        unbuilt(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
     scene("code/breakpoints", marked),
@@ -248,6 +255,31 @@ fn beside(hub: &mut Hub) {
     told(hub, &mut host, DraftAct::Type(typed));
     let rows = [(13, (20, 27), "warning"), (17, (8, 23), "error")];
     wrong(hub, &mut host, rows);
+}
+
+/// Its signs after all of them were run again and did not build.
+fn unbuilt(hub: &mut Hub) {
+    let (_, mut bench) = signed(hub);
+    let mut files = bench.list.files.clone();
+    for test in files.iter_mut().flat_map(|file| &mut file.tests) {
+        match test.state.finished() {
+            true => (test.old, test.missed) = (true, true),
+            false => test.run = 2,
+        }
+    }
+    let run = TestRun {
+        id: 2,
+        what: FILE.to_owned(),
+        state: RunState::Done,
+        why: Some("The tests did not build".to_owned()),
+        ..TestRun::default()
+    };
+    let news = AcpTestsChanged {
+        files,
+        run: Some(run),
+        ..AcpTestsChanged::default()
+    };
+    bench.tell(&mut hub.model, news);
 }
 
 /// That file open, its tests' signs as the last run left them.

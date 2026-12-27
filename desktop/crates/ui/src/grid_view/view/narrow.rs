@@ -108,6 +108,36 @@ pub(crate) fn repicked(hub: &mut Hub, window: WindowId) {
     });
 }
 
+/// A panel opens over what the window shows, which becomes its back: that panel, else the page of
+/// every panel. The list of chats is no place a panel goes back to.
+pub fn under(win: &mut Win) {
+    leaving(win);
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let from = here(&hub, win.window);
+    edit(&mut hub, win.window, |one| match from {
+        Some(from) => {
+            one.trail.retain(|step| *step != from);
+            one.trail.push(from);
+        }
+        None => (one.from_all, one.trail) = (one.screen == Screen::All, Vec::new()),
+    });
+}
+
+/// The panel opened after [`under`] is drawn in this commit, so a row of it can be scrolled to at
+/// once. One that showed already is no way back to itself.
+pub fn arrived(win: &mut Win) {
+    keep(win);
+    let Ok(mut hub) = win.hub.try_borrow_mut() else {
+        return;
+    };
+    let now = here(&hub, win.window);
+    edit(&mut hub, win.window, |one| {
+        one.trail.pop_if(|step| Some(&*step) == now.as_ref());
+    });
+}
+
 /// The file at `to` opens over what the window shows, which becomes its back.
 /// Invariant: a file is in the trail once, so going back never comes by it twice.
 pub(super) fn onto(win: &mut Win, to: &str) {

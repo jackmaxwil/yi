@@ -83,6 +83,13 @@ pub(crate) fn marks(hub: &Hub, pane: PaneId, signs: &Signs, at: Text, text: &str
     read().unwrap_or_default()
 }
 
+/// Why the tests pressed in the shown file have no result.
+pub(crate) fn unmade(pane: &PaneCx<'_>) -> Option<String> {
+    let path = path_of(pane.hub, pane.pane)?;
+    let thread = shown::of_pane(pane.hub, pane.pane)?;
+    pane.hub.model.wire.benches.get(&thread.id)?.unmade(&path)
+}
+
 /// Asks how the tests of the shown file stand, the first time a file that may have some shows.
 pub(crate) fn asked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
     path_of(pane.hub, pane.pane)?;

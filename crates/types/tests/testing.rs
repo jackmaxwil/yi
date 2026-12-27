@@ -390,6 +390,69 @@ fn a_result_from_before_an_edit_says_so() {
     );
 }
 
+/// Dies with a press whose run came to nothing leaving the sign it was pressed on as it was, or
+/// with that said of a test the run was not of, or of a run that was stopped.
+#[test]
+fn a_run_that_comes_to_nothing_is_told_at_the_tests_it_was_of() {
+    const BUILD: &str = "The tests did not build";
+    let marked = |bench: &Bench| {
+        let found = |name: &str, line| Found {
+            name: format!("tests::{name}"),
+            line,
+        };
+        let marks = bench.marks(ONE, vec![found("adds", 4), found("takes", 9)], false);
+        marks.into_iter().map(|mark| mark.state).collect::<Vec<_>>()
+    };
+    use TestState::{Failed, Idle, Passed, Queued};
+    for was in [Idle, Passed] {
+        for (state, why, wanted) in [
+            (RunState::Done, Some(BUILD), Failed),
+            (RunState::Stopped, None, was.clone()),
+        ] {
+            let mut bench = opened();
+            let mut held = moved(4, was.clone());
+            held.run = None;
+            bench.changed(held);
+            assert!(bench.press(TestsAsk::Run(TestsOf::One {
+                path: ONE.to_owned(),
+                name: "tests::takes".to_owned(),
+            })));
+            assert_eq!(marked(&bench), [Idle, Queued], "nothing shows the press");
+            let (ask, _) = bench.ask("s").unwrap();
+            assert_eq!(marked(&bench), [Idle, Queued], "nor that it was sent");
+            bench.answered(ask, Ok(AcpTestsChanged::default()));
+            // As the host leaves it: a result stands as it did, of an earlier run now.
+            let mut ended = moved(5, was.clone());
+            let test = &mut ended.files[0].tests[0];
+            match was.finished() {
+                true => (test.old, test.missed) = (true, true),
+                false => test.run = 2,
+            }
+            ended.run = Some(TestRun {
+                id: 2,
+                what: "tests::takes".to_owned(),
+                state,
+                why: why.map(str::to_owned),
+                ..TestRun::default()
+            });
+            bench.changed(ended.clone());
+            assert_eq!(marked(&bench), [Idle, wanted], "{was:?}, {why:?}");
+            assert_eq!(bench.unmade(ONE), why.map(str::to_owned), "{was:?}");
+            assert_eq!(bench.unmade("tests/whole.rs"), None);
+            // The next runs are of others, and come to nothing too.
+            for (rev, what) in [(6, "tests/whole.rs"), (7, "failed tests")] {
+                let mut other = ended.clone();
+                (other.rev, other.files) = (rev, Vec::new());
+                other.run.iter_mut().for_each(|run| {
+                    (run.id, run.what) = (rev, what.to_owned());
+                });
+                bench.changed(other);
+                assert_eq!(marked(&bench), [Idle, was.clone()], "not of {what}");
+            }
+        }
+    }
+}
+
 /// Dies with a run shown as running for good, its Stop doing nothing: the host that had it died,
 /// and the one that answers knows no such run.
 #[test]

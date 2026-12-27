@@ -19,7 +19,7 @@ use yd_core::tokens::{Rgba, Tokens};
 use yd_ui::chrome::tabs::{X, icon_of};
 use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::narrow::{self, One, Screen, leaving, read};
-use yd_ui::grid_view::view::{Act, act, bare, focused, show_pane, tabs_of};
+use yd_ui::grid_view::view::{Act, act, bare, bring, focused, tabs_of};
 use yd_ui::kit::icons::{DOWN, SEARCH, glyph};
 use yd_ui::kit::status::thread_dot;
 use yd_ui::line_icon;
@@ -37,7 +37,6 @@ use crate::{changes, has, thread_list};
 mod top;
 mod up;
 
-pub use up::over;
 use up::{Up, back, parent};
 
 static BACK: Icon = line_icon!("back", r#"<path d="M15 5l-7 7 7 7"/>"#);
@@ -163,7 +162,7 @@ fn go(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
             act(win, tx, Act::Focus(pane));
         }
         None => {
-            show_pane(win, tx, kind);
+            bring(win, tx, kind);
         }
     }
     screen(win, Screen::Pane);
@@ -217,9 +216,15 @@ fn open(win: &mut Win, tx: &mut Tx, kind: PaneKind, from_all: bool) {
     });
 }
 
-/// Brings `kind` to the front as a press on its bar button does, for a button inside a panel.
+/// Brings `kind` to the front for a press inside a panel, which becomes its back. A chat's is
+/// the list, whatever it was opened from.
 pub fn show(win: &mut Win, tx: &mut Tx, kind: PaneKind) {
-    tab(win, tx, kind);
+    if kind == PaneKind::Chat {
+        return tab(win, tx, kind);
+    }
+    narrow::under(win);
+    go(win, tx, kind);
+    narrow::arrived(win);
 }
 
 /// A bar tab: a top level, with no back.

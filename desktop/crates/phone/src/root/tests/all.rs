@@ -3,6 +3,7 @@
 
 use rune::{Mods, TouchPhase};
 use yd_core::address::uri::Address;
+use yd_core::command::tools::debug;
 use yd_core::feed::{FILES, FeedEvent, FeedStatus};
 use yd_core::ids::Millis;
 use yd_core::kind::Kind;
@@ -11,7 +12,9 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg};
 use yd_core::row::Row;
+use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::open_here;
+use yd_ui::menu::command_box;
 use yi_types::settle::{BringFile, BringResult};
 
 use super::*;
@@ -216,6 +219,28 @@ fn an_empty_code_panel_picks_a_file_from_files() -> Check {
         phone.frame();
     }
     phone.rect("narrow.all.code")?;
+    Ok(())
+}
+
+/// Dies with a page a command opens over a file, in the app itself, having no way back to it.
+#[test]
+fn a_page_a_command_opens_over_a_file_has_it_as_its_back() -> Check {
+    let shows = picker::show(PaneKind::Debugger).ok_or("no command")?;
+    for command in [debug::LAUNCH, debug::ATTACH, shows] {
+        let (mut phone, _, _) = reading("fn é() {}\n")?;
+        let run = Ran::new(command);
+        phone
+            .runtime
+            .update(move |win, tx| _ = command_box::run(win, tx, run));
+        phone.frame();
+        let at = format!("{command:?}");
+        assert_eq!(filled(&phone)?, Some(PaneKind::Debugger), "{at}");
+        phone
+            .press("narrow.back")
+            .map_err(|error| format!("{at}: {error}"))?;
+        phone.frame();
+        assert_eq!(filled(&phone)?, Some(PaneKind::Code), "{at}");
+    }
     Ok(())
 }
 

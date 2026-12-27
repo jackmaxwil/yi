@@ -561,6 +561,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .children(head.into_iter().flatten())
         .children(debugger::refusal(pane, &key))
         .children(bars::unmarked(pane, &key))
+        .children(bars::untested(pane, &key))
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)

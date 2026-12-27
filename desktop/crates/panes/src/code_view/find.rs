@@ -16,7 +16,6 @@ use yd_ui::win::{Field, Win, field};
 
 use super::bars::key_of;
 use super::edit::{Editor, draft_of, put, start, stop, text_of, typed, with};
-use crate::compact;
 
 /// Matches counted and drawn; the bar says so when there are more.
 pub(super) const MOST: usize = 2_000;
@@ -222,9 +221,7 @@ pub(super) fn everywhere(win: &mut Win, pane: PaneId, tx: &mut Tx) {
     let (Some(find), Some(search)) = (find, picker::show(PaneKind::Search)) else {
         return;
     };
-    compact::over(win, tx, |win, tx| {
-        command_box::run(win, tx, Run::new(search));
-    });
+    command_box::run(win, tx, Run::new(search));
     crate::search::pane::seek(win, words.unwrap_or_default(), find.case, find.word);
 }
 

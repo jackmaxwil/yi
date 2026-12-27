@@ -3,15 +3,21 @@
 
 use rune::TouchPhase;
 use yd_core::address::uri::Address;
+use yd_core::command::tools::debug;
 use yd_core::feed::FeedEvent;
 use yd_core::ids::{RowId, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::Msg;
+use yd_core::pane::PaneKind;
+use yd_core::reduce::benches::stand_in::Host as Bench;
+use yd_core::reduce::benches::{AcpTestsChanged, Test, TestFile, TestState};
 use yd_core::reduce::drafts::{DraftAct, DraftMsg};
 use yd_core::reduce::threads::Run as State;
 use yd_core::row::Row;
 use yd_panes::code_view::edit::scenes::LONG;
+use yd_ui::grid_view::picker;
 use yd_ui::grid_view::view::{narrow, open_here};
+use yd_ui::menu::command_box;
 use yd_ui::theme::scale::code_line;
 use yd_ui::win::dispatch;
 
@@ -552,5 +558,147 @@ fn a_chat_picked_leaves_the_other_chats_way_back_behind() -> Check {
     let hub = runtime.state.hub.try_borrow()?;
     let one = narrow::of(&hub, root::MAIN).ok_or("no phone")?;
     assert!(one.trail.is_empty(), "{:?}", one.trail);
+    Ok(())
+}
+
+/// The kind of the panel that fills the phone.
+fn front(runtime: &Runtime<Win>) -> Result<Option<PaneKind>, Box<dyn Error>> {
+    let hub = runtime.state.hub.try_borrow()?;
+    let grid = &hub.model.grid;
+    Ok(grid.fills(root::MAIN).and_then(|pane| grid.kind(pane)))
+}
+
+/// Runs `command` as its row in the command list does.
+fn ran(runtime: &mut Runtime<Win>, command: CommandId, on: Target) {
+    let run = Run::new(command).on(on);
+    runtime.update(move |win, tx| _ = command_box::run(win, tx, run));
+    rest(runtime);
+}
+
+/// The tests of the session shown, one failed, answered by a stand-in for the host: the page of
+/// them is open once this returns, over what the phone showed.
+fn tests_page(runtime: &mut Runtime<Win>) -> Result<Rc<RefCell<Asked>>, Box<dyn Error>> {
+    let hub = runtime.state.hub.clone();
+    let asked = Rc::new(RefCell::new(Asked::default()));
+    {
+        let mut hub = hub.try_borrow_mut()?;
+        let thread = yd_ui::shown::thread(&hub, root::MAIN).ok_or("no chat")?;
+        let test = Test {
+            name: "tests::é".to_owned(),
+            line: 1,
+            state: TestState::Failed,
+            run: 1,
+            ..Test::default()
+        };
+        let file = TestFile {
+            path: "src/é.rs".to_owned(),
+            tests: vec![test],
+            ..TestFile::default()
+        };
+        let list = AcpTestsChanged {
+            files: vec![file],
+            ..AcpTestsChanged::default()
+        };
+        let host = Bench::on(thread.id.clone(), list);
+        asked.borrow_mut().host = Some(host);
+        // The file open already asked for its tests, with nothing there to answer.
+        hub.model.wire.benches = Default::default();
+        let sink = Rc::clone(&asked);
+        hub.set_sink(move |effect| sink.borrow_mut().owed.push(effect));
+    }
+    ran(
+        runtime,
+        picker::show(PaneKind::Tests).ok_or("no command")?,
+        Target::App,
+    );
+    answered(runtime, &asked)?;
+    Ok(asked)
+}
+
+/// What the app asked, and the host's side of it.
+#[derive(Default)]
+struct Asked {
+    host: Option<Bench>,
+    owed: Vec<Effect>,
+}
+
+/// Answers what the page of tests asked, until it asks no more.
+fn answered(runtime: &mut Runtime<Win>, asked: &Rc<RefCell<Asked>>) -> Check {
+    for _ in 0..4 {
+        let owed = std::mem::take(&mut asked.borrow_mut().owed);
+        let host = asked.borrow_mut().host.take();
+        let mut host = host.ok_or("no host")?;
+        let hub = runtime.state.hub.clone();
+        host.answer(&mut hub.try_borrow_mut()?.model, owed);
+        asked.borrow_mut().host = Some(host);
+        // A frame of the host's wakes the window, as the app's poll does.
+        runtime.update(|_, _| {});
+        rest(runtime);
+    }
+    Ok(())
+}
+
+/// Dies with a page opened from another that has no way back to it, or one to a third: from a
+/// file, from the page of tests, from a chat and from the page of every panel.
+#[test]
+fn a_page_opened_from_another_has_that_one_as_its_back() -> Check {
+    const FILE: &str = "src/middleware/rate_limit.rs";
+    let debugger = picker::show(PaneKind::Debugger).ok_or("no command")?;
+    let mut runtime = at("shell/narrow-file", 402.0)?;
+    let back = |runtime: &mut Runtime<Win>, to: PaneKind, at: &str| -> Check {
+        tap(runtime, "narrow.back").map_err(|error| format!("{at}: {error}"))?;
+        assert_eq!(front(runtime)?, Some(to), "{at}");
+        Ok(())
+    };
+    // From a file: by the command that shows the page, and by the ones that begin in it.
+    for command in [debugger, debug::LAUNCH, debug::ATTACH] {
+        ran(&mut runtime, command, Target::App);
+        assert_eq!(front(&runtime)?, Some(PaneKind::Debugger), "{command:?}");
+        back(&mut runtime, PaneKind::Code, command.0)?;
+        assert_eq!(named(&runtime)?, FILE);
+    }
+
+    // Asked for twice, it is no way back to itself.
+    ran(&mut runtime, debugger, Target::App);
+    ran(&mut runtime, debugger, Target::App);
+    back(&mut runtime, PaneKind::Code, "twice")?;
+
+    // From the page of tests, once the debugger has the test: a step at a time to the file.
+    let asked = tests_page(&mut runtime)?;
+    assert_eq!(front(&runtime)?, Some(PaneKind::Tests));
+    let end = |runtime: &Runtime<Win>, end: &str| -> Result<String, Box<dyn Error>> {
+        let shown = runtime.elements();
+        let found = keys(&shown).into_iter().find(|key| key.ends_with(end));
+        Ok(found.ok_or_else(|| format!("no {end}"))?.to_owned())
+    };
+    let row = end(&runtime, "tests::é")?;
+    tap(&mut runtime, &row)?;
+    let press = end(&runtime, ".debug")?;
+    tap(&mut runtime, &press)?;
+    answered(&mut runtime, &asked)?;
+    assert_eq!(front(&runtime)?, Some(PaneKind::Debugger));
+    back(&mut runtime, PaneKind::Tests, "Debug test")?;
+    // The two shown in turn are a step each, and then the file: never a circle.
+    let tests = picker::show(PaneKind::Tests).ok_or("no command")?;
+    ran(&mut runtime, debugger, Target::App);
+    ran(&mut runtime, tests, Target::App);
+    back(&mut runtime, PaneKind::Debugger, "in turn")?;
+    back(&mut runtime, PaneKind::Tests, "in turn")?;
+    back(&mut runtime, PaneKind::Code, "Tests")?;
+    assert_eq!(named(&runtime)?, FILE);
+
+    tap(&mut runtime, "narrow.bar.chat")?;
+    ran(&mut runtime, debugger, Target::App);
+    back(&mut runtime, PaneKind::Chat, "from a chat")?;
+
+    tap(&mut runtime, "narrow.bar.all")?;
+    ran(&mut runtime, debugger, Target::App);
+    assert_eq!(front(&runtime)?, Some(PaneKind::Debugger));
+    tap(&mut runtime, "narrow.back")?;
+    assert!(live(&runtime, "narrow.all.debugger"), "from every panel");
+
+    // The bar's own are no page of another's, whatever was opened before.
+    tap(&mut runtime, "narrow.bar.changes")?;
+    assert!(!live(&runtime, "narrow.back"));
     Ok(())
 }
