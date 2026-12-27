@@ -663,10 +663,6 @@ impl Bench {
                 let file = std::fs::File::options().write(true).open(&output);
                 let _full_disk_or_not = file.and_then(|file| file.set_len(PRINTED));
             }
-            // What a stopped run printed and nobody read yet is not waited for.
-            if stop.load(Ordering::SeqCst) && state != Some(JobState::Running) {
-                break state;
-            }
             let mut events = Vec::new();
             let mut raw = Vec::new();
             let mut read = 0_usize;
@@ -682,7 +678,8 @@ impl Bench {
             reader.partial(&tail.left(), &mut events);
             self.heard(root, places, events, &raw, begun);
             behind = read >= PASS;
-            if !behind && state != Some(JobState::Running) {
+            // Of what a stopped run printed no more than this is read.
+            if state != Some(JobState::Running) && (!behind || stop.load(Ordering::SeqCst)) {
                 break state;
             }
         };

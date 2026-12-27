@@ -1472,34 +1472,37 @@ fn a_result_is_marked_once_its_file_was_edited() -> TestResult {
 }
 
 /// Dies with a run that prints without end filling the disk, or going on after it was stopped to
-/// read what it printed.
+/// read what it printed, or with a result lost of one that was over before its output was looked at.
 #[test]
 fn a_run_that_prints_past_the_limit_is_stopped_and_says_so() -> TestResult {
     const PRINTED: u64 = 256 << 20;
     let mut desk = Desk::new(&["py"])?;
     let python = desk.play.root.join("py/.venv/bin/python");
     // Incident: a program without an end of its own filled the disk while this limit was out.
-    let loud = format!(
-        "echo 'tests/test_calc.py::test_adds PASSED [ 12%]'\nyes 'a loud line' | head -c {}",
-        PRINTED + (64 << 20)
-    );
-    desk.play.stand_in(&python, &loud)?;
-    desk.run(TestsOf::All)?;
-    let run = desk.app.run().ok_or("no run")?;
-    assert_eq!(run.state, RunState::Stopped);
-    let said = problems(&desk);
-    let named = format!(
-        "[… the run was stopped at {PRINTED} bytes of output (PRINTED {PRINTED}); run pytest"
-    );
-    assert!(said.iter().any(|text| text.starts_with(&named)), "{said:?}");
-    assert_eq!(
-        desk.test("py/tests/test_calc.py", "test_adds")?.state,
-        Passed
-    );
-    let kept =
-        (run.log.split(" is in ").nth(1)).and_then(|rest| rest.split(" on the machine").next());
-    let kept = std::fs::metadata(kept.ok_or("no path")?)?.len();
-    assert!(kept <= PRINTED, "{kept} bytes are kept");
+    let bytes = PRINTED + (64 << 20);
+    let slow = format!("yes 'a loud line' | head -c {bytes}");
+    // Printed whole before it is looked at once.
+    let part = desk.play.root.with_file_name("part");
+    write(&part, &"a loud line\n".repeat(700_000))?;
+    let fast = ["cat", &format!(" '{}'", part.display()).repeat(40)].concat();
+    for loud in [slow, fast] {
+        let loud = format!("echo 'tests/test_calc.py::test_adds PASSED [ 12%]'\n{loud}");
+        desk.play.stand_in(&python, &loud)?;
+        desk.run(TestsOf::All)?;
+        let run = desk.app.run().ok_or("no run")?;
+        assert_eq!(run.state, RunState::Stopped);
+        let said = problems(&desk);
+        let named = format!(
+            "[… the run was stopped at {PRINTED} bytes of output (PRINTED {PRINTED}); run pytest"
+        );
+        assert!(said.iter().any(|text| text.starts_with(&named)), "{said:?}");
+        let adds = desk.test("py/tests/test_calc.py", "test_adds")?;
+        assert_eq!((&adds.state, adds.missed), (&Passed, false), "{loud}");
+        let kept =
+            (run.log.split(" is in ").nth(1)).and_then(|rest| rest.split(" on the machine").next());
+        let kept = std::fs::metadata(kept.ok_or("no path")?)?.len();
+        assert!(kept <= PRINTED, "{kept} bytes are kept");
+    }
     Ok(())
 }
 

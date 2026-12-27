@@ -173,15 +173,16 @@ impl App {
 }
 
 /// `go` that says one test passed, then starts two processes that ignore the first signal, one of
-/// them in a group of its own, and never ends.
+/// them in a group of its own by way of bash, as dash gives none without a terminal.
 fn stuck(play: &Play) -> Result<PathBuf, Box<dyn Error>> {
     let pids = play.root.with_file_name("pids");
     let said = |action: &str, test: &str| {
         json!({"Action": action, "Package": "example.com/shop/calc", "Test": test}).to_string()
     };
-    let deep = r#"sh -c "trap '' TERM; echo \$\$ >> '$PIDS'; exec sleep 600" &"#;
+    let deep = r#"trap "" TERM; echo $$ >> "$PIDS"; exec sleep 60"#;
     let script = format!(
-        "export PIDS='{}'\necho $$ >> \"$PIDS\"\necho '{}'\necho '{}'\necho '{}'\n{deep}\nset -m\n{deep}\nwait",
+        "export PIDS='{}' DEEP='{deep}'\necho $$ >> \"$PIDS\"\necho '{}'\necho '{}'\necho '{}'\n\
+         sh -c \"$DEEP\" &\nbash -c 'set -m; sh -c \"$DEEP\" & wait' 2>/dev/null &\nwait",
         pids.display(),
         said("run", "TestAdd"),
         said("pass", "TestAdd"),
@@ -363,6 +364,9 @@ fn whatever_changes_a_tested_file_marks_its_results_until_its_text_is_back() -> 
         is(&mut app, false)?;
     }
 
+    if crate::settle_wire::too_old(&play.root)?.is_some() {
+        return Ok(());
+    }
     // Main brought in, without a clash and then with one.
     for n in 1..=2 {
         let main = std::fs::read_to_string(play.root.join(GO))?;
@@ -411,7 +415,7 @@ fn a_commit_leaves_a_run_alone_and_a_piece_put_back_marks_its_results() -> TestR
     std::fs::rename(&go, &real)?;
     let (began, end) = (dir.join("began"), dir.join("end"));
     let holds = format!(
-        "touch '{}'; n=0; until [ -e '{}' ] || [ $n -gt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexec '{}' \"$@\"",
+        "touch '{}'; n=0; until [ -e '{}' ] || [ $n -gt 50 ]; do sleep 1; n=$((n+1)); done\nexec '{}' \"$@\"",
         began.display(),
         end.display(),
         real.display()
