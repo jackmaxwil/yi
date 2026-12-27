@@ -47,13 +47,17 @@ The notice, `result()` and `status()` all end in the same `next:` line. Make tha
 
 | How it ended | What carries on |
 |---|---|
-| the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read |
+| the connection dropped, or the run just stopped | a follow-up: `'carry on'` is enough, it has read everything it had read. Yi has already tried this once by itself after a dropped connection |
 | you interrupted or cancelled it, or it sent you a `failure` | a follow-up holding your correction |
 | its replies kept reaching the output limit | a follow-up asking for the first part only |
 | no credential, or a quota spent | the same follow-up once that route answers, or a new child on another model |
 | the provider refused the request itself | a new child: the same request is refused again |
-| its transcript could not be saved, or it ran on another machine | a new child: this one takes no follow-up |
-| its deadline or tokens ran out | a new child with more, given what this one found |
+| its transcript could not be saved | a follow-up: it reads on from what was saved |
+| its deadline or tokens ran out | a follow-up with `deadline_s=` or `tokens=`, drawn from your own |
+| you deleted it, or Yi was restarted under it | the same follow-up: it is built again from its transcript |
+| it ran on another machine | a new child: this one takes no follow-up |
+
+A child that is built again keeps its role, tools, walls and model, and its checkout: work it had committed or left there is in it. After you merged that work, or discarded it, the checkout is cut from your own `HEAD`. Its kernel variables may be gone.
 
 Start a new child instead of a follow-up when the brief itself was wrong, when what the child has read is now misleading, or when the work needs another role or model. Give it the old one's findings: `partition=["history://porter/tail/20"]`.
 

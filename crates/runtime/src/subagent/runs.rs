@@ -75,7 +75,7 @@ fn has_tool_blocks(messages: &[AgentMessage]) -> bool {
 }
 
 /// Invariant: a supervisor's rows wake it as they end, so its run is over only once its own
-/// family holds nothing and no such wake is still running. Ended any other way, it closes them.
+/// family holds nothing and no such wake is still running.
 async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
     let gone = || session.is_retired() || exit_of(session).0 != ChildExit::Completed;
     loop {
@@ -86,12 +86,7 @@ async fn released(session: &AgentSession, family: Option<&Arc<SubagentHost>>) {
         if !gone() {
             family.quiet(&|| session.is_retired()).await;
         }
-        if gone() {
-            // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
-            drop(family.close());
-            return;
-        }
-        if session.status() == crate::session::Status::Idle {
+        if gone() || session.status() == crate::session::Status::Idle {
             return;
         }
     }
@@ -214,11 +209,76 @@ impl SubagentHost {
                 let ended = outcome
                     .err()
                     .map(|error| failed(FailClass::RefusedSpawn, error));
-                let family = self.family_of(&child_id);
-                complete(&session, ended, start, family).await
+                self.run_out(&child_id, &session, ended, start).await
             }
         };
         self.conclude(&child_id, &session_name, &session, exit, error);
+    }
+
+    /// A run to its ending. One the connection cut off after it had worked is no ending yet: it
+    /// goes on from its transcript, on what is left of its lease.
+    async fn run_out(
+        self: &Arc<Self>,
+        key: &str,
+        session: &AgentSession,
+        mut ended: Option<(ChildExit, Option<String>)>,
+        start: usize,
+    ) -> (ChildExit, Option<String>) {
+        let family = self.family_of(key);
+        let ending = loop {
+            let requested = session.abort_epoch();
+            let ending = complete(session, ended.take(), start, family.clone()).await;
+            let Some(notice) = self.carries_on(key, session, &ending) else {
+                break ending;
+            };
+            let word = "[The connection to your model dropped and your last reply was lost. Carry on from where you were.]";
+            // Invariant: a stop asked for since the run began holds, so the next run ends at once.
+            if session
+                .prompt_requested(crate::session::task(word), Some(requested))
+                .is_err()
+            {
+                break ending;
+            }
+            // Queued, not woken: the parent has nothing to do, so the line is not worth a turn.
+            let source = yi_types::message::HostSource::Lifecycle;
+            (self.options.report)(crate::session::host_text(source, &notice), false);
+        };
+        // Incident: a deleted supervisor's rows ran on and spent a lease already handed back.
+        if let Some(family) = family
+            && (session.is_retired() || ending.0 != ChildExit::Completed)
+        {
+            drop(family.close());
+        }
+        ending
+    }
+
+    /// The line the parent reads when a run goes on by itself: only a dropped or timed-out
+    /// connection or a provider's 5xx, and only after a tool call since the last time.
+    fn carries_on(
+        &self,
+        key: &str,
+        session: &AgentSession,
+        (exit, error): &(ChildExit, Option<String>),
+    ) -> Option<String> {
+        let class = FailClass::Provider;
+        let cause = error.as_deref().unwrap_or_default();
+        if *exit != (ChildExit::Failed { class }) || !super::ending::dropped(cause) {
+            return None;
+        }
+        let mut children = self.children.lock().ok()?;
+        let now = self.lease_now();
+        let record = children.get_mut(key)?;
+        // Else a provider silent for each whole read deadline is carried on from for ever.
+        let worked = record.tool_use_count > record.carried_on_at && !record.exhausted(now);
+        let gone = session.cancelled() || !record.runs(session);
+        if !worked || gone || matches!(record.standing, Standing::Service(_)) {
+            return None;
+        }
+        record.carried_on_at = record.tool_use_count;
+        let (name, calls) = (&record.session_name, record.tool_use_count);
+        Some(format!(
+            "[subagent {name} carried on by itself: its connection dropped after it had worked ({cause}); tool calls made: {calls}. Nothing to do; a drop before its next tool call ends it.]"
+        ))
     }
 
     /// A run's ending, unless it is a service's crash and the record was respawned instead.
@@ -230,6 +290,11 @@ impl SubagentHost {
         exit: ChildExit,
         error: Option<String>,
     ) {
+        // Incident: a deleted child's last run ended after a follow-up had built the child again,
+        // and its old answer was reported as the new run's.
+        if !self.runs_in(child_id, session) {
+            return;
+        }
         let messages = session.messages();
         let (exit, error) = self.lease_ending(child_id, &messages, exit, error);
         let (exit, error) = self.deadline_ending(child_id, exit, error);
@@ -244,6 +309,7 @@ impl SubagentHost {
         let mut ended = None;
         if let Ok(mut children) = self.children.lock()
             && let Some(record) = children.get_mut(child_id)
+            && record.runs(session)
         {
             record.concluding = false;
             record.concluded_runs = session.runs().1;
@@ -456,7 +522,7 @@ impl SubagentHost {
         let (host, key) = (Arc::clone(self), key.to_owned());
         let start = session.messages().len();
         tokio::spawn(async move {
-            let (exit, error) = complete(&session, None, start, host.family_of(&key)).await;
+            let (exit, error) = host.run_out(&key, &session, None, start).await;
             host.conclude(&key, &name, &session, exit, error);
         });
     }

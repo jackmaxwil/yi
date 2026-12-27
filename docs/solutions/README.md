@@ -923,5 +923,7 @@ edited by hand.
 - [D950](adr/d950.md) - the debugger is part of `yi-runtime`, one a session, started only when a...
 - [D951](adr/d951.md) - a debug adapter is found, never installed
 - [D952](adr/d952.md) - What a child was asked to be is stored with it
+- [D953](adr/d953.md) - Yi itself continues a child whose connection dropped after it had worked,...
+- [D954](adr/d954.md) - A plan's second attempt at a todo goes to the child that made the first
 
 D36-D51, D72, D73 and D74 have no ADR yet; ARCHITECTURE.md is the record for those rows.

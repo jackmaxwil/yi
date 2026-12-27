@@ -403,8 +403,8 @@ class RLMSpawnHandle:
         return await _await_child(self.name, self.rlm_child_id, schema, timeout)
 
     @_handed_out
-    async def send(self, message: str, followup: bool = False) -> dict[str, Any]:
-        return await send.__wrapped__(self.name, message, followup)
+    async def send(self, message: str, followup: bool = False, **options: Any) -> dict[str, Any]:
+        return await send.__wrapped__(self.name, message, followup, **options)
 
 
 @dataclass(frozen=True)
@@ -987,8 +987,15 @@ async def send(
     ref: str | None = None,
     conversation: str | None = None,
     deadline_ms: int | None = None,
+    tokens: int | None = None,
+    deadline_s: int | None = None,
 ) -> dict[str, Any]:
     """Send one agent message; ``followup=True`` also starts the target's turn.
+
+    A follow-up reaches a child however its run ended, and one you deleted or that ran before this
+    Yi was restarted: it is built again from its transcript with the role, tools, walls and model it
+    had, in its own checkout if it had one. ``tokens`` and ``deadline_s`` give it new limits, which a
+    child that used its limits up needs; they are drawn from this session's own.
 
     ``target`` is an agent name, ``"parent"``, or ``"all"``. A broadcast returns
     one receipt per target rather than failing whole on the first bad one. Each
@@ -1010,7 +1017,7 @@ async def send(
     since ``family://`` names the reader's own board; a long chain raises ``HopLimit``.
     """
     options = {"reply_to": reply_to, "kind": kind, "ref": ref}
-    options.update(conversation=conversation, deadline_ms=deadline_ms)
+    options.update(conversation=conversation, deadline_ms=deadline_ms, tokens=tokens, deadline_s=deadline_s)
     return await host_request("agent_message.send", _mail(target, message, followup=bool(followup), **options))
 
 
