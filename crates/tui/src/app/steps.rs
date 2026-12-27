@@ -37,6 +37,7 @@ impl App {
         if cell.name == "plan" && done {
             self.note_plan(&mut cell);
         }
+        self.note_spec(&cell);
         if said.closed.is_some() {
             self.close_step(said.proof.clone());
         }

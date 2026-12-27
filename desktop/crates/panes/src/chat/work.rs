@@ -13,7 +13,7 @@ use yd_ui::win::Win;
 use crate::chat::did;
 use crate::chat::messages::{FOLD, Frame, MAX_SHOWN, took};
 use crate::chat::pane::chat_mut;
-use crate::chat::plan::Rows;
+use crate::chat::plan::{self, Rows};
 use crate::chat::tools::{self, Why};
 use crate::chat_doc::view::CHEVRON;
 
@@ -62,7 +62,8 @@ impl<'a> Batch<'a> {
         self.items.iter().filter_map(call).collect()
     }
 
-    /// What no fold hides: a child agent, a picture, a file it shows you, an approval lost.
+    /// What no fold hides: a child agent, a picture, a file it shows you, an approval lost, a
+    /// table of the spec or the TODO list.
     fn kept(self, frame: &Frame) -> Vec<El> {
         let mut kept = Vec::new();
         for item in self.items {
@@ -77,6 +78,7 @@ impl<'a> Batch<'a> {
                 let key = format!("{}.step.{}", frame.key, call.id.as_str());
                 kept.extend(crate::chat::pictures::returned(&key, call));
             }
+            kept.extend(plan::table(frame, call));
             kept.extend(children);
         }
         kept
@@ -150,7 +152,7 @@ impl<'a> Run<'a> {
         let open = frame.open(&id, false) || (!live && !read.is_empty());
         let lines = if live && !open {
             trail(frame, (&key, id), run.batches)
-        } else if calls.is_empty() || (!open && calls.len() < 2) {
+        } else if calls.iter().all(|call| plan::told(frame, call)) || (!open && calls.len() < 2) {
             // One step says more as itself than as a count.
             rows(frame, run.batches)
         } else {
