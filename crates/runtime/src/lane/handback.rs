@@ -136,7 +136,7 @@ impl SubagentHost {
         };
         let choice = choice.unwrap_or(Choice::Retained);
         let quiescence = quiescence_of_jobs(held.path());
-        let settled = match held.settle(&quiescence, deadline) {
+        let settled = match held.settle(choice, &quiescence, deadline) {
             Ok(settled) => settled,
             Err((kept, error)) => {
                 *lane = Some(*kept);
@@ -192,7 +192,7 @@ impl SubagentHost {
         let pool = lane.pool().clone();
         let deadline = self.deadline();
         let quiescence = quiescence_of_jobs(lane.path());
-        let settled = match lane.settle(&quiescence, deadline) {
+        let settled = match lane.settle(Choice::Retained, &quiescence, deadline) {
             Ok(settled) => settled,
             Err((kept, error)) => {
                 self.put_back_worktree(target, *kept);
@@ -382,7 +382,7 @@ impl SubagentHost {
                 "{live} jobs are still running under its tree: rlm.discard_worktree(\"{target}\", force=True) once they finish"
             ));
         }
-        let settled = match lane.settle(&quiescence, self.deadline()) {
+        let settled = match lane.settle(Choice::Discarded, &quiescence, self.deadline()) {
             Ok(settled) => settled,
             Err((kept, error)) => {
                 self.put_back_worktree(target, *kept);
