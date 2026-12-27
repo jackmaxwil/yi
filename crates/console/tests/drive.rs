@@ -18,6 +18,8 @@ use yi_types::todo::{PhaseName, TodoList, TodoPhase};
 
 use crate::scratch::Scratch;
 
+mod gaps;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Responder = fn(&Value) -> Vec<Value>;
 
@@ -733,7 +735,7 @@ fn run_console(
             autostart,
             auto_side: true,
             auto_watch: false,
-            sound: false,
+            sound: true,
             title: None,
             open_apps,
             sidebar,
@@ -2569,6 +2571,11 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          key x\n\
          wait-frame 3000 !l again to /land\n\
          key l\n\
+         wait-frame 3000 l again to /land\n\
+         mouse down 75 3\n\
+         mouse up 75 3\n\
+         wait-frame 3000 !l again to /land\n\
+         key l\n\
          key l\n\
          wait-frame 3000 landing: the gate's jobs\n\
          quit\n",
@@ -3108,7 +3115,7 @@ fn cmd_hints_name_alt_for_chords_the_terminal_takes() -> TestResult {
         false,
         SidebarMode::Full,
         Some(dir.to_path_buf()),
-        (160, 40),
+        (160, 48),
     )?;
     let frame = last_frame(&dir)?;
     let row = |what: &str| {
@@ -4577,7 +4584,7 @@ fn the_keys_key_opens_settings_on_the_keys_tab() -> TestResult {
          wait-frame 3000 ctrl+b q\n\
          quit\n",
         SidebarMode::Full,
-        (160, 34),
+        (160, 40),
     )?;
     assert!(
         frame.contains("Interface  Keys "),
@@ -5326,10 +5333,10 @@ fn a_press_on_a_hint_runs_its_key() -> TestResult {
             Step::Expect("session/list", two_session_list),
             Step::Expect("session/list", empty_list),
         ],
-        "wait-frame 5000 command palette\nmouse down 84 33\nmouse up 84 33\n\
+        "wait-frame 5000 command palette\nmouse down 84 39\nmouse up 84 39\n\
          wait-frame 3000 stop the daemon and quit\nquit\n",
         SidebarMode::Rail,
-        (100, 34),
+        (100, 40),
     )?;
     Ok(())
 }

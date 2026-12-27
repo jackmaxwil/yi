@@ -20,6 +20,8 @@ pub enum Action {
     PrevTab,
     SelectTab(u8),
     NewSession,
+    /// A new session in a worktree, a project or a folder picked in the palette.
+    NewElsewhere,
     Navigator,
     ToggleZone,
     ScrollUp,
@@ -51,6 +53,12 @@ pub enum Action {
     Menu,
     Settings,
     Pin,
+    /// The lists pane: findings, the last turn's trace, and logs.
+    Records,
+    /// Pick a chat in the palette to attach to this one's prompt.
+    AttachChat,
+    /// Start a comment on a line of the chat's Review.
+    Comment,
     /// Move the focused panel to a zone of the screen.
     Snap(crate::layout::Snap),
     /// ⌥⇧ with an arrow: the editor panel's other file, or the project's other place in the sidebar.
@@ -110,6 +118,9 @@ pub fn direct(key: &KeyEvent) -> Option<Action> {
         KeyCode::Char('t') => Some(Action::NewTab),
         KeyCode::Char(']') => Some(Action::NextTab),
         KeyCode::Char('[') => Some(Action::PrevTab),
+        KeyCode::Char('a' | 'A') if shifted => Some(Action::AttachChat),
+        KeyCode::Char('f' | 'F') if shifted => Some(Action::Records),
+        KeyCode::Char('n' | 'N') if shifted => Some(Action::NewElsewhere),
         KeyCode::Char('n') => Some(Action::NewSession),
         KeyCode::Char('/') => Some(Action::Navigator),
         KeyCode::Char('k') => Some(Action::ScrollUp),
@@ -252,9 +263,16 @@ const fn chord(
     }
 }
 
-pub const CHORDS: [Chord; 36] = [
+pub const CHORDS: [Chord; 40] = [
     chord("command palette", "⌥/", "⌘P", "g", Some(Action::Navigator)),
     chord("new session", "⌥n", "⌘⇧N", "o", Some(Action::NewSession)),
+    chord(
+        "new session in a worktree or folder",
+        "⌥⇧N",
+        "⌥⇧N",
+        "",
+        Some(Action::NewElsewhere),
+    ),
     chord("jump to rail slot 1..9", "⌥1..9", "⌥1..9", "", None),
     chord("split right", "⌥v", "⌘\\", "v", Some(Action::SplitRight)),
     chord("split down", "⌥s", "⌘⇧\\", "s", Some(Action::SplitDown)),
@@ -276,6 +294,13 @@ pub const CHORDS: [Chord; 36] = [
         Some(Action::ToggleNotebook),
     ),
     chord("review pane", "⌥g", "⌘⇧R", "", Some(Action::ToggleDiff)),
+    chord(
+        "comment on a changed line",
+        "↵ in review",
+        "↵ in review",
+        "",
+        Some(Action::Comment),
+    ),
     chord(
         "terminal pane in the session's directory",
         "⌥y",
@@ -338,6 +363,20 @@ pub const CHORDS: [Chord; 36] = [
         "",
         "",
         Some(Action::StopDaemon),
+    ),
+    chord(
+        "findings, trace and logs",
+        "⌥⇧F",
+        "⌥⇧F",
+        "",
+        Some(Action::Records),
+    ),
+    chord(
+        "add another chat to the prompt",
+        "⌥⇧A",
+        "⌥⇧A",
+        "",
+        Some(Action::AttachChat),
     ),
     chord("browser pane", "⌥w", "⌘⇧B", "", Some(Action::OpenBrowser)),
     chord("tests, run and read", "⌥⇧T", "⌥⇧T", "", Some(Action::Tests)),

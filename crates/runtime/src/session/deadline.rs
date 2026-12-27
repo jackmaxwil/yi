@@ -1,7 +1,11 @@
 //! The root's limits: `--deadline` as one clock the environment line, the tool cancel and the
 //! stop all read, the turn cap, and `--tokens`, a child's token lease ruled for the root.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use yi_types::event::{AgentEvent, RunEnd};
+use yi_types::message::{AgentMessage, Content, StopReason};
 
 /// The longest request measured ran about 170 s; one started inside the margin must finish.
 const STOP_MARGIN: Duration = Duration::from_secs(240);
@@ -11,7 +15,7 @@ const LAST_WORD_CAP: Duration = Duration::from_secs(90);
 const LAST_WORD_FLOOR: Duration = Duration::from_secs(30);
 const SHUTDOWN: Duration = Duration::from_secs(10);
 
-pub(crate) type RunEnds = std::sync::Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
+pub(crate) type RunEnds = Arc<dyn Fn() -> Option<Instant> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadline {
@@ -69,9 +73,27 @@ impl Deadline {
     }
 }
 
+/// One reply as its run left it. Invariant: it carries its run's number, so a run that ends with
+/// no reply of its own never reads as the run before it.
+#[derive(Clone)]
+pub(crate) struct LastReply {
+    run: u64,
+    pub(crate) stop: StopReason,
+    pub(crate) error: Option<String>,
+    pub(crate) cut: bool,
+}
+
+#[derive(Default)]
+pub(super) struct RunClock {
+    turn: Option<Instant>,
+    longest_answer: Option<Duration>,
+    last: Option<LastReply>,
+    bill: Option<Arc<crate::subagent::AttributeFn>>,
+}
+
 impl super::Shared {
     pub(super) fn last_word_due(&self) -> bool {
-        let longest = self.turn_time.lock().ok().and_then(|clock| clock.1);
+        let longest = (self.turn_time.lock().ok()).and_then(|clock| clock.longest_answer);
         let clock = self.deadline.lock().ok().and_then(|slot| *slot);
         clock.is_some_and(|clock| clock.last_word_due(longest))
     }
@@ -80,25 +102,65 @@ impl super::Shared {
         self.winding_down() || self.last_word_due()
     }
 
-    pub(super) fn time_turn(&self, event: &yi_types::event::AgentEvent) {
-        use yi_types::event::AgentEvent;
-        let Ok(mut clock) = self.turn_time.lock() else {
-            return;
-        };
+    pub(super) fn time_turn(&self, event: &AgentEvent) {
         match event {
-            AgentEvent::TurnStart => clock.0 = Some(Instant::now()),
-            AgentEvent::MessageEnd {
-                message: yi_types::message::AgentMessage::Assistant { content, .. },
+            AgentEvent::TurnStart => {
+                if let Ok(mut clock) = self.turn_time.lock() {
+                    clock.turn = Some(Instant::now());
+                }
+            }
+            AgentEvent::MessageEnd { message } => self.heard(message),
+            AgentEvent::AgentEnd {
+                reason: Some(RunEnd::Length),
+                ..
             } => {
-                let answer = content
-                    .iter()
-                    .any(|block| matches!(block, yi_types::message::Content::Text { .. }));
-                if let Some(started) = clock.0.take().filter(|_| answer) {
-                    clock.1 = clock.1.max(Some(started.elapsed()));
+                if let Ok(mut clock) = self.turn_time.lock()
+                    && let Some(last) = &mut clock.last
+                {
+                    last.cut = true;
                 }
             }
             _ => {}
         }
+    }
+
+    fn heard(&self, message: &AgentMessage) {
+        let AgentMessage::Assistant {
+            content,
+            usage,
+            stop_reason,
+            error_message,
+            ..
+        } = message
+        else {
+            return;
+        };
+        let bill = {
+            let Ok(mut clock) = self.turn_time.lock() else {
+                return;
+            };
+            let answer = (content.iter()).any(|block| matches!(block, Content::Text { .. }));
+            if let Some(started) = clock.turn.take().filter(|_| answer) {
+                clock.longest_answer = clock.longest_answer.max(Some(started.elapsed()));
+            }
+            clock.last = Some(LastReply {
+                run: self.runs.load(std::sync::atomic::Ordering::SeqCst),
+                stop: stop_reason.clone(),
+                error: error_message.clone(),
+                cut: false,
+            });
+            clock.bill.clone()
+        };
+        // Invariant: a dropped reply's unknown usage is billed once, by the settlement that
+        // measures it; one that reported nothing has nothing to bill.
+        let broken = matches!(stop_reason, StopReason::Error | StopReason::Aborted);
+        if let Some(bill) = bill.filter(|_| !broken || (!usage.unknown && usage.total_tokens > 0)) {
+            bill(usage);
+        }
+    }
+
+    pub(super) fn bills_to(&self) -> Option<Arc<crate::subagent::AttributeFn>> {
+        self.turn_time.lock().ok()?.bill.clone()
     }
 
     /// The loop's check at its message boundary: out of clock, or cancelled by the parent.
@@ -133,9 +195,7 @@ impl super::Shared {
 impl super::Shared {
     /// Invariant: a crossing reply's tool calls never run, but a finished answer is kept; the
     /// next request, in this run or a later one, is never sent.
-    pub(super) fn lease_event(&self, event: &yi_types::event::AgentEvent) {
-        use yi_types::event::AgentEvent;
-        use yi_types::message::{AgentMessage, Content};
+    pub(super) fn lease_event(&self, event: &AgentEvent) {
         match event {
             AgentEvent::MessageEnd {
                 message: AgentMessage::Assistant { usage, content, .. },
@@ -196,6 +256,23 @@ impl super::AgentSession {
         self.shared.past_last_word()
     }
 
+    pub(crate) fn bill_into(&self, parent: Arc<crate::subagent::AttributeFn>) {
+        if let Ok(mut clock) = self.shared.turn_time.lock() {
+            clock.bill = Some(parent);
+        }
+    }
+
+    /// A reply another host's worker made for this session, whose own loop never ran it.
+    pub(crate) fn heard(&self, message: &AgentMessage) {
+        self.shared.heard(message);
+    }
+
+    pub(crate) fn last_reply(&self) -> Option<LastReply> {
+        let settled = self.runs().1;
+        let last = self.shared.turn_time.lock().ok()?.last.clone();
+        last.filter(|last| last.run >= settled)
+    }
+
     pub fn set_turn_cap(&self, turns: u32) {
         self.restore_turn_cap(Some(turns));
     }
@@ -244,6 +321,17 @@ impl super::AgentSession {
         self.abort();
     }
 
+    /// Why the transcript stopped taking entries; every run after that ends at its first save.
+    pub(crate) fn save_failure(&self) -> Option<String> {
+        self.shared.save_failure.lock().ok()?.clone()
+    }
+
+    /// Invariant: a stop holds until its owner asks for more, so only a follow-up lifts one.
+    pub(crate) fn uncancel(&self) {
+        let flag = &self.shared.cancelled;
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.shared
             .cancelled
@@ -255,7 +343,6 @@ impl super::AgentSession {
 mod tests {
     use super::*;
     use yi_ai::faux::{faux_assistant_message, faux_text, faux_thinking, faux_tool_call};
-    use yi_types::message::{AgentMessage, StopReason};
 
     fn begun(ago: u64, total: u64) -> Deadline {
         Deadline {

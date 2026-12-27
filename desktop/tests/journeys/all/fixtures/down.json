@@ -7,12 +7,21 @@
   {
    "server": [
     {
-     "after": "connected",
-     "settle": 2,
+     "after": "mark:shown",
      "do": "stop"
     }
    ],
    "steps": [
+    {
+     "t": 4,
+     "type": "mark",
+     "name": "shown"
+    },
+    {
+     "t": 4.2,
+     "type": "move",
+     "key": "chat-8.state.server.reconnect"
+    },
     {
      "t": 5,
      "type": "tap",

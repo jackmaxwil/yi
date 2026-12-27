@@ -201,7 +201,7 @@ fn a_review_taller_than_its_pane_opens_on_its_file_list() {
     );
     let hint = rows
         .iter()
-        .position(|row| row.starts_with("s scope · ↑/↓ file"))
+        .position(|row| row.ends_with("session's title"))
         .unwrap_or(usize::MAX);
     assert_eq!(
         rows.get(hint.saturating_add(1)).map(String::as_str),
@@ -217,7 +217,7 @@ fn a_review_taller_than_its_pane_opens_on_its_file_list() {
     );
     let hint = rows
         .iter()
-        .position(|row| row.starts_with("s scope · ↑/↓ file"))
+        .position(|row| row.ends_with("session's title"))
         .unwrap_or(usize::MAX);
     assert_eq!(
         rows.get(hint.saturating_add(1)).map(String::as_str),
@@ -501,7 +501,7 @@ fn a_click_on_a_scope_chip_or_a_file_row_works_the_review() -> Result<(), Box<dy
     let rows = pane_rows(&mut app, "Review");
     let hint = rows
         .iter()
-        .position(|row| row.starts_with("s scope · ↑/↓ file"))
+        .position(|row| row.ends_with("session's title"))
         .unwrap_or(usize::MAX);
     assert_eq!(
         rows.get(hint.saturating_add(1)).map(String::as_str),

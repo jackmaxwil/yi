@@ -499,6 +499,27 @@ fn markdown_raw(rows: &[Row]) -> Vec<bool> {
 /// Renders a unified patch as transcript rows. `budget` decides how much of a
 /// long change survives; the footer names what it dropped.
 pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> Vec<Line<'static>> {
+    let rows = numbered(patch, width, theme, budget).into_iter();
+    rows.flat_map(|(_, drawn)| drawn).collect()
+}
+
+/// The lines `patch` leaves in the file, each by its number there, and whether the patch put it in.
+pub fn kept(patch: &str) -> Vec<(u64, String, bool)> {
+    let rows = (parse(patch).into_iter()).flat_map(|file| file.hunks);
+    rows.flat_map(|hunk| hunk.rows)
+        .filter(|row| row.kind != DiffRowKind::Removed)
+        .map(|row| (row.number, row.text, row.kind == DiffRowKind::Added))
+        .collect()
+}
+
+/// [`render`]'s rows by patch line, each with the number it has in the file that results: none for
+/// a removed line or a row the drawing adds.
+pub fn numbered(
+    patch: &str,
+    width: usize,
+    theme: &Theme,
+    budget: DiffBudget,
+) -> Vec<(Option<u64>, Vec<Line<'static>>)> {
     let parsed = parse(patch);
     if parsed.is_empty() {
         return Vec::new();
@@ -507,27 +528,28 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
     let gutter_width = widest(&parsed);
     let cut = budgeted(parsed, budget);
     let mut out = Vec::new();
+    let chrome = |line: Line<'static>| (None, vec![line]);
     for file in &cut.files {
         let prose = [".md", ".markdown"]
             .iter()
             .any(|ext| file.path.to_ascii_lowercase().ends_with(ext));
         let mut lang = highlight::lang_for(&file.path);
         if named {
-            out.push(Line::from(Span::styled(
+            out.push(chrome(Line::from(Span::styled(
                 format!("{INDENT}{}", file.path),
                 theme.muted_style(),
-            )));
+            ))));
         }
         for (index, hunk) in file.hunks.iter().enumerate() {
             if index > 0 {
-                out.push(Line::from(Span::styled(
+                out.push(chrome(Line::from(Span::styled(
                     format!("{INDENT} {:>width$} {SEPARATOR}", "", width = gutter_width),
                     theme.dim_style(),
-                )));
+                ))));
             }
             let raw = (prose && hunk.top).then(|| markdown_raw(&hunk.rows));
-            for position in 0..hunk.rows.len() {
-                out.extend(row_lines(
+            for (position, row) in hunk.rows.iter().enumerate() {
+                let drawn = row_lines(
                     &hunk.rows,
                     position,
                     gutter_width,
@@ -536,7 +558,9 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                     lang.as_mut(),
                     raw.as_ref()
                         .is_some_and(|raw| raw.get(position) == Some(&false)),
-                ));
+                );
+                let stays = row.kind != DiffRowKind::Removed;
+                out.push((stays.then_some(row.number), drawn));
             }
         }
     }
@@ -549,7 +573,7 @@ pub fn render(patch: &str, width: usize, theme: &Theme, budget: DiffBudget) -> V
                 crate::cell::count_label(hunks, "more hunk")
             ),
         };
-        out.push(Line::from(Span::styled(said, theme.dim_style())));
+        out.push(chrome(Line::from(Span::styled(said, theme.dim_style()))));
     }
     out
 }

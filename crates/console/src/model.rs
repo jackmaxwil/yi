@@ -272,7 +272,7 @@ pub enum PaneContent {
         session: SessionId,
         scope: ReviewScope,
         drawn: Drawn<ReviewKey, crate::panes::Review>,
-        ui: crate::panes::ReviewUi,
+        ui: Box<crate::panes::ReviewUi>,
     },
     Terminal(Box<crate::pty::Pty>),
     Editor(Box<crate::editor_view::Tabs>),
@@ -281,6 +281,7 @@ pub enum PaneContent {
     Search(Box<crate::search_view::SearchPane>),
     Tests(Box<crate::tests_view::TestsPane>),
     Debugger(Box<crate::debugger::Debugger>),
+    Records(Box<crate::records::Records>),
 }
 
 pub use crate::commit::ReviewScope;
@@ -311,6 +312,7 @@ pub struct SessionDiff {
     pub bring: crate::app::draft::settle::Bring,
     pub rev: u64,
     pub dropped_at_turn: BTreeMap<String, u64>,
+    pub comments: crate::app::comment::Comments,
 }
 
 pub const MAX_DIFF_FILES: usize = 512;
@@ -386,12 +388,23 @@ impl Pane {
     }
 
     pub fn session(&self) -> Option<&SessionId> {
-        let (PaneContent::Session { session, .. } | PaneContent::Notebook { session, .. }) =
-            &self.content
-        else {
-            return None;
-        };
-        session.as_ref()
+        match &self.content {
+            PaneContent::Session { session, .. } | PaneContent::Notebook { session, .. } => {
+                session.as_ref()
+            }
+            PaneContent::Markdown { .. }
+            | PaneContent::Diff { .. }
+            | PaneContent::Child { .. }
+            | PaneContent::SessionDiff { .. }
+            | PaneContent::Terminal(_)
+            | PaneContent::Editor(_)
+            | PaneContent::Settings(_)
+            | PaneContent::Browser(_)
+            | PaneContent::Records(_)
+            | PaneContent::Search(_)
+            | PaneContent::Tests(_)
+            | PaneContent::Debugger(_) => None,
+        }
     }
 
     pub(crate) fn fills_frame(&self) -> bool {

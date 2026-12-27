@@ -40,13 +40,13 @@ pub const DEF: PaneDef = PaneDef {
     finder: None,
 };
 
-/// The pane's own state; the tests and which is picked are the wire's.
+/// The pane's own state, each with the chat it is of; the tests and which is picked are the wire's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// What the last press said, until the next one.
-    note: Option<String>,
+    note: Option<(ThreadId, String)>,
     /// How many tests its debugger had taken when a press here asked for one more.
-    debugs: Option<u64>,
+    debugs: Option<(ThreadId, u64)>,
 }
 
 pub(super) fn bench_of(hub: &Hub, pane: PaneId) -> Option<&Bench> {
@@ -54,10 +54,11 @@ pub(super) fn bench_of(hub: &Hub, pane: PaneId) -> Option<&Bench> {
 }
 
 fn note(win: &Win, pane: PaneId, words: Option<String>) {
-    if let Ok(mut hub) = win.hub.try_borrow_mut()
-        && let Some(state) = hub.panes.get_mut::<State>(Some(pane))
-    {
-        state.note = words;
+    if let Ok(mut hub) = win.hub.try_borrow_mut() {
+        let of = shown::of_pane(&hub, pane).map(|thread| thread.id.clone());
+        if let Some(state) = hub.panes.get_mut::<State>(Some(pane)) {
+            state.note = of.zip(words);
+        }
     }
 }
 
@@ -75,7 +76,10 @@ pub(super) fn act(win: &mut Win, pane: PaneId, act: TestsAct) {
 /// test is built first, and this pane says how that goes.
 fn debug(win: &mut Win, pane: PaneId, ask: TestsAsk) {
     let had = win.hub.try_borrow().ok();
-    let had = had.and_then(|hub| Some(bench_of(&hub, pane)?.debugs()));
+    let had = had.and_then(|hub| {
+        let thread = shown::of_pane(&hub, pane)?.id.clone();
+        Some((thread, bench_of(&hub, pane)?.debugs()))
+    });
     act(win, pane, TestsAct::Press(ask));
     if let Ok(mut hub) = win.hub.try_borrow_mut()
         && let Some(state) = hub.panes.get_mut::<State>(Some(pane))
@@ -86,7 +90,11 @@ fn debug(win: &mut Win, pane: PaneId, ask: TestsAsk) {
 
 /// Brings the debugger to the front as it is first laid out: the view itself cannot.
 fn debugged(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
-    let (id, had) = (pane.pane, pane.state::<State>()?.debugs?);
+    let (of, had) = pane.state::<State>()?.debugs.as_ref()?;
+    let id = pane.pane;
+    if pane.thread().is_none_or(|thread| thread.id != *of) {
+        return None;
+    }
     let shows = el().key(format!("{key}.debugged.{}", bench.debugs()));
     let shows = shows
         .size(0.0, 0.0)
@@ -102,7 +110,7 @@ fn debugged(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
                 false => _ = show_pane(win, tx, PaneKind::Debugger),
             }
         });
-    (bench.debugs() != had).then_some(shows)
+    (bench.debugs() != *had).then_some(shows)
 }
 
 /// Asks for the list the first time the tests of `thread` are on screen.
@@ -402,6 +410,8 @@ fn told(pane: &PaneCx<'_>, key: &str, bench: &Bench) -> Option<El> {
         .children(debugs)
         .children(chat);
     let note = pane.state::<State>().and_then(|state| state.note.clone());
+    let note = note.filter(|(of, _)| pane.thread().is_some_and(|thread| thread.id == *of));
+    let note = note.map(|(_, note)| note);
     let note = note.map(|note| {
         row()
             .key(format!("{key}.note"))

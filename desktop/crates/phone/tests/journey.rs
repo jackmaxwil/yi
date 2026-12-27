@@ -1245,7 +1245,15 @@ fn a_program_paused_from_a_phone_that_dies_is_stepped_and_stopped_from_the_next(
     })?;
     // The line begins with the file that is open.
     phone.typed(".start.input", " --é")?;
-    phone.runtime.key(KeyEvent::from(Key::Enter));
+    // Typed and left, and the phone is turned and back, before Start is pressed.
+    phone.reached(".breakpoints.heading")?;
+    for size in [(SIZE.1, SIZE.0), SIZE] {
+        phone.runtime.set_viewport(size, 3.0);
+        for _ in 0..30 {
+            phone.frame();
+        }
+    }
+    phone.reached(".source.state.start")?;
     phone.until("the program stops there", |_, model| paused(model, 6))?;
     drop(phone);
 

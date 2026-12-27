@@ -677,6 +677,8 @@ pub(crate) fn review(diff: &mut SessionDiff, note: &str, width: usize, theme: &T
         scopes,
         files: Vec::new(),
         heads,
+        lines: Vec::new(),
+        cursor: None,
     }
 }
 

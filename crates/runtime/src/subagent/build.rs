@@ -306,6 +306,7 @@ impl SubagentHost {
         })?;
         let bill = Some(std::sync::Arc::clone(&self.options.attribute));
         child.provider().settle_into(child.settle_hook(bill));
+        child.bill_into(std::sync::Arc::clone(&self.options.attribute));
         if let Some(clock) = clock {
             child.set_child_deadline(clock);
         }

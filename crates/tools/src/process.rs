@@ -285,7 +285,8 @@ fn kill_tree(child: &mut Child) -> Result<(), String> {
 }
 
 /// Prints when the process `$p` began, as its system has it.
-pub const BEGAN: &str = r#"s=$(sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "$p" 2>/dev/null); echo $s"#;
+/// Invariant: Linux cuts a program's name at 15 bytes, inside a letter too, so it is read as bytes.
+pub const BEGAN: &str = r#"s=$(LC_ALL=C sed 's/.*) //' "/proc/$p/stat" 2>/dev/null | cut -d' ' -f20); [ -n "$s" ] || s=$(LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "$p" 2>/dev/null); echo $s"#;
 
 /// A program by its number and when it began: once it is gone its number is given out again.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,7 +426,7 @@ pub fn descendants(root: u32) -> Result<Vec<u32>, String> {
 }
 
 /// `(pid, ppid)` for every visible process. `/proc/<pid>/stat` comm may hold
-/// spaces and parens, so the fields are split right of the closing paren.
+/// spaces and parens, and is cut at 15 bytes, maybe inside a letter.
 #[cfg(target_os = "linux")]
 fn process_table() -> Result<Vec<(u32, u32)>, String> {
     let entries = std::fs::read_dir("/proc").map_err(|error| format!("/proc: {error}"))?;
@@ -433,7 +434,8 @@ fn process_table() -> Result<Vec<(u32, u32)>, String> {
         .flatten()
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
-            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
             let (_, rest) = stat.rsplit_once(") ")?;
             let ppid = rest.split_whitespace().nth(1)?.parse::<u32>().ok()?;
             Some((pid, ppid))
@@ -964,6 +966,22 @@ mod tests {
         let wanted = plugin.dir(&home).join("config.json");
         assert_eq!(config, Some(wanted.as_os_str()));
         std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    /// Dies with a program whose name Linux cut inside a letter left out of its parent's tree, so
+    /// that a stop never ends it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_with_a_cut_name_is_in_the_table() -> Fallible {
+        let name = std::fs::read("/proc/self/comm")?;
+        std::fs::write("/proc/self/comm", "a) S 1 (日本語の道具")?;
+        let table = process_table();
+        let cut = std::fs::read("/proc/self/comm")?;
+        std::fs::write("/proc/self/comm", name)?;
+        assert!(std::str::from_utf8(&cut).is_err(), "{cut:?}");
+        let own = std::process::id();
+        assert!(table?.iter().any(|(pid, _)| *pid == own));
         Ok(())
     }
 
