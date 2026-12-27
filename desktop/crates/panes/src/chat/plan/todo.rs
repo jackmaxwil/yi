@@ -198,7 +198,15 @@ pub fn stamp(thread: &Thread, now: Millis) -> Option<u64> {
             return None;
         }
         item.label.as_str().hash(&mut hasher);
-        format!("{:?}", item.state).hash(&mut hasher);
+        match &item.state {
+            TodoState::Pending => 0u8.hash(&mut hasher),
+            TodoState::Running { by } => (1u8, by).hash(&mut hasher),
+            TodoState::Blocked { on, note } => (2u8, format!("{on:?}"), note).hash(&mut hasher),
+            TodoState::Done { output, resolution } => (3u8, output, resolution).hash(&mut hasher),
+            TodoState::Failed { cause, last } => (4u8, cause, last).hash(&mut hasher),
+            TodoState::Abandoned => 5u8.hash(&mut hasher),
+            TodoState::Other(tag) => (6u8, tag).hash(&mut hasher),
+        }
         if matches!(item.state, TodoState::Running { .. }) {
             (until(thread, now).0 / 1_000).hash(&mut hasher);
         }
