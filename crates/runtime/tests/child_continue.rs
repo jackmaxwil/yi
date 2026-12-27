@@ -351,26 +351,26 @@ fn spawned(family: &Family) -> Fallible<Vec<String>> {
     Ok(ids.collect())
 }
 
-/// Dies with every retry of a todo briefing a stranger: the child that knows the code was dropped,
-/// and the next one was told only that the last had failed.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one() -> Fallible<()>
-{
+type Said = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A plan whose todos run as this family's children, and what its engine says of them.
+fn planned(rig: &Rig, family: &Family) -> Fallible<(impl Fn(Value) + use<>, Said)> {
     use yi_runtime::plan::{dispatch::SessionDelegate, finish, ops, store::PlanStore, tool};
-    let rig = Rig::new("yi-continue-plan")?;
-    let family = rig.start(&rig.root.join("yi"))?;
-    let engine = Arc::new(
-        ops::PlanEngine::new(
-            PlanStore::open(rig.root.join("plans"))?,
-            Arc::new(SessionDelegate::new(
-                Arc::clone(&family.host),
-                Arc::new(|_, _| {}),
-                Arc::new(yi_runtime::fetch::FetchLog::new()),
-            )),
-        )
-        .with_cwd(rig.repo.clone()),
+    let delegate = SessionDelegate::new(
+        Arc::clone(&family.host),
+        Arc::new(|_, _| {}),
+        Arc::new(yi_runtime::fetch::FetchLog::new()),
     );
-    let said: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let plans = rig.root.join("plans");
+    let store = PlanStore::open(plans.clone())?;
+    let wall = yi_runtime::Wall::default();
+    let served = yi_runtime::fetch::Resolver::new(rig.repo.clone(), wall).with_plans_dir(plans);
+    let engine = ops::PlanEngine::new(store, Arc::new(delegate))
+        .with_output_resolve(Arc::new(served))
+        .with_lane_home(rig.root.join("home"), 1)
+        .with_cwd(rig.repo.clone());
+    let engine = Arc::new(engine);
+    let said = Said::default();
     let heard = Arc::clone(&said);
     let deliver = Arc::new(move |message: AgentMessage, _| {
         if let Ok(mut heard) = heard.lock() {
@@ -378,32 +378,48 @@ async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_o
         }
     });
     finish::install(&family.host, &engine, deliver);
-    let plan = tool::PlanTool::new(Arc::clone(&engine), ops::Actor::Owner);
-    let run = |args: Value| {
-        let context = yi_tools::ToolContext::new(rig.repo.clone());
+    let plan = tool::PlanTool::new(engine, ops::Actor::Owner);
+    let repo = rig.repo.clone();
+    let run = move |args: Value| {
+        let context = yi_tools::ToolContext::new(repo.clone());
         let output = yi_tools::Tool::execute(&plan, object(args), &context);
         assert!(!output.is_error, "{:?}", output.result.content);
     };
-    let failed = |times: usize| {
-        let said = Arc::clone(&said);
-        move || {
-            let said = said.lock().map(|said| said.clone()).unwrap_or_default();
-            said.iter()
-                .filter(|line| line.contains("plan: failed"))
-                .count()
-                == times
-        }
-    };
+    Ok((run, said))
+}
 
+fn told(said: &Said) -> Vec<String> {
+    said.lock().map(|said| said.clone()).unwrap_or_default()
+}
+
+async fn says(said: &Said, words: &str, times: usize) -> bool {
+    let count = || {
+        told(said)
+            .iter()
+            .filter(|line| line.contains(words))
+            .count()
+            == times
+    };
+    support::wait_until(20_000, count).await
+}
+
+/// Dies with every retry of a todo briefing a stranger: the child that knows the code was dropped,
+/// and the next one was told only that the last had failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_one() -> Fallible<()>
+{
+    let rig = Rig::new("yi-continue-plan")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let (run, said) = planned(&rig, &family)?;
     for _ in 0..3 {
         family.queue(vec![done("I ported it")])?;
     }
     let accept = json!({"command": "echo the pane is missing; test -f pane.txt"});
     let todo = json!({"label": "port", "delegation": {"spec": {}, "accept": accept}});
     run(json!({"op": "init", "goal": "port the panes", "todos": [todo]}));
-    assert!(support::wait_until(20_000, failed(1)).await, "{said:?}");
+    assert!(says(&said, "plan: failed", 1).await, "{said:?}");
     run(json!({"op": "retry", "label": "port"}));
-    assert!(support::wait_until(20_000, failed(2)).await, "{said:?}");
+    assert!(says(&said, "plan: failed", 2).await, "{said:?}");
     let ids = spawned(&family)?;
     assert_eq!(ids.len(), 1, "the retry is the same child: {ids:?}");
     let kept = family.host.trail(&ids[0]).ok_or("no transcript")?;
@@ -416,8 +432,36 @@ async fn a_todos_retry_goes_to_the_child_that_failed_it_and_the_third_to_a_new_o
     assert!(kept.contains("the pane is missing"), "{kept}");
 
     run(json!({"op": "retry", "label": "port"}));
-    assert!(support::wait_until(20_000, failed(3)).await, "{said:?}");
+    assert!(says(&said, "plan: failed", 3).await, "{said:?}");
     let ids = spawned(&family)?;
     assert_eq!(ids.len(), 2, "the third attempt is a new child: {ids:?}");
+    Ok(())
+}
+
+/// Dies with a retried todo's own files gone: its second attempt is cut a checkout that must hold
+/// what the first left there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_todo_finds_what_it_left_in_its_checkout() -> Fallible<()> {
+    let rig = Rig::new("yi-continue-plan-tree")?;
+    let family = rig.start(&rig.root.join("yi"))?;
+    let (run, said) = planned(&rig, &family)?;
+    family.queue(vec![call("echo half > left.txt"), support::hung_up("half")])?;
+    family.queue(vec![
+        call("cat left.txt && echo whole > right.txt"),
+        done("second"),
+    ])?;
+    let accept = json!({"command": "test -f left.txt && test -f right.txt"});
+    let delegation = json!({"spec": {"role": "worker", "isolation": "worktree"}, "accept": accept});
+    let todo = json!({"label": "port", "delegation": delegation});
+    run(json!({"op": "init", "goal": "port the panes", "todos": [todo]}));
+    assert!(support::wait_until(20_000, || !told(&said).is_empty()).await);
+    let first = told(&said);
+    run(json!({"op": "retry", "label": "port"}));
+    assert!(support::wait_until(20_000, || told(&said).len() > first.len()).await);
+    let ids = spawned(&family)?;
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    // The second attempt reads the first one's file, so acceptance proves it was there.
+    let last = told(&said).pop().unwrap_or_default();
+    assert!(last.contains("plan: accepted"), "{last}");
     Ok(())
 }

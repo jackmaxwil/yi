@@ -1,6 +1,6 @@
 ---
 issue: Closes #3257
-raise: tests +89, comments +4, crate runtime +63
+raise: tests +133, comments +3, crate runtime +56
 decision: A plan's second attempt at a todo goes to the child that made the first | the child has read the code and holds its own checkout, while a new one was told only that the last had failed and began again; the third attempt is still a new child, so one that is stuck does not keep the todo | briefing a new child on every attempt again
 ---
 A plan's retry goes back to the child that failed.
