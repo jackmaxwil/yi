@@ -28,7 +28,7 @@ raise: crate console +855
 raise: crate runtime +1868
 raise: crate tools +27
 raise: crate types +1427
-raise: tests +3968
+raise: tests +3960
 cut: crates/console/src/draft.rs | pub(crate) fn clash_patch(&self) -> Option<String> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
 cut: crates/console/src/editor_view.rs | fn compared(editor: &mut Editor, inner: Rect, theme: &Theme) -> Option<Compared> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
 cut: desktop/crates/panes/src/code_view/bars.rs | pub(super) fn compare(pane: &PaneCx<'_>, key: &str, wide: Option<f32>) -> Option<El> { | a clash is settled one at a time with both sides and the result in view, so the whole-file compare is gone
