@@ -79,3 +79,21 @@ pub const FILE_SAVED_ENTRY_TYPE: &str = "file_saved";
 impl crate::entry::CustomRecord for FileSaved {
     const TYPE: &'static str = FILE_SAVED_ENTRY_TYPE;
 }
+
+/// The `custom{merged_in}` entry payload: a merge the person finished in the folder `root`. `was`
+/// and `now` are the repository's own trees before and after it, which git lists as commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedIn {
+    pub root: String,
+    pub was: String,
+    pub now: String,
+    /// The milliseconds at which the folder had it.
+    pub at: u64,
+}
+
+pub const MERGED_IN_ENTRY_TYPE: &str = "merged_in";
+
+impl crate::entry::CustomRecord for MergedIn {
+    const TYPE: &'static str = MERGED_IN_ENTRY_TYPE;
+}

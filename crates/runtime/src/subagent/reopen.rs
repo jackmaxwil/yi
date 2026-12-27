@@ -381,8 +381,14 @@ impl SubagentHost {
         if !same || refused || ended.len() > 1 {
             return false;
         }
-        let Ok((session, note)) = self.bring_back(&line, &path, kwargs) else {
-            return false;
+        let (session, note) = match self.bring_back(&line, &path, kwargs) {
+            Ok(back) => back,
+            Err(why) => {
+                let source = yi_types::message::HostSource::Lifecycle;
+                let row = format!("[{name}'s next attempt goes to a new child: {why}]");
+                (self.options.report)(crate::session::host_text(source, &row), false);
+                return false;
+            }
         };
         session.deliver(crate::session::task(&format!("{note}\n\n{brief}")), true);
         true

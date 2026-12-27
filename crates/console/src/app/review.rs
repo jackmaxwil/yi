@@ -1,5 +1,5 @@
 use agent_client_protocol_schema::v2 as acp;
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 use yi_tui::port::SessionPort;
 use yi_types::history::HistoryRow;
@@ -52,6 +52,12 @@ impl App {
         let Some(session) = self.on_review() else {
             return;
         };
+        if key.code != KeyCode::Char('B') {
+            self.diff_mut(&session).bring.armed = false;
+        }
+        if !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            return;
+        }
         let Some(PaneContent::SessionDiff { scope, .. }) =
             self.state.focused_pane_mut().map(|pane| &mut pane.content)
         else {
@@ -85,6 +91,9 @@ impl App {
                     let lines = crate::render::hunk_lines(&patch);
                     self.diff_mut(&session).why_due = Some((path, lines));
                 }
+            }
+            KeyCode::Char('b' | 'B') => {
+                self.bring_key(&session, key.code == KeyCode::Char('B'));
             }
             KeyCode::Char('l') => match armed {
                 Some(title) => {
@@ -141,6 +150,7 @@ impl App {
 
     pub(super) fn refresh_branch(&mut self, session: &SessionId) {
         self.diff_mut(session).branch_due = true;
+        self.look_bring(session);
     }
 
     pub(super) fn ask_branches(&mut self, outbound: &crate::client::Outbound) {
@@ -164,6 +174,7 @@ impl App {
             .iter_mut()
             .filter_map(|(id, diff)| std::mem::take(&mut diff.branch_due).then(|| id.clone()))
             .collect();
+        self.send_brings(outbound);
         for session in due {
             self.send_request(
                 outbound,

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use yi_types::plan::doc::TodoStateName;
 use yi_types::plan_row::{Change, PlanCall};
+use yi_types::spec_row::SpecCall;
 
 use super::{App, SessionPort};
 use crate::cell::{Cell, ToolCell, ToolStatus, TranscriptMode};
@@ -21,6 +22,7 @@ pub(crate) struct PlanRows {
     places: yi_types::plan_row::Places,
     /// The last plan call's refusal; a call that refuses nothing forgets it.
     pub(crate) refusal: Option<Change>,
+    pub(crate) spec: Option<SpecCall>,
 }
 
 impl PlanRows {
@@ -68,6 +70,16 @@ impl App {
         }
         self.todos = todos;
     }
+    /// Keeps the spec as its newest call left it, until a file changes under it.
+    pub(super) fn note_spec(&mut self, cell: &ToolCell) {
+        let call = SpecCall::read(&cell.details);
+        if let Some(call) = call.filter(|call| !call.rows.is_empty()) {
+            self.plan_rows.spec = Some(call);
+        } else if let Some(call) = &mut self.plan_rows.spec {
+            call.stale |= yi_types::event::writes(&cell.name, &cell.details);
+        }
+    }
+
     pub(super) fn note_plan(&mut self, cell: &mut ToolCell) {
         let Some(mut call) = PlanCall::read(&cell.details) else {
             return;

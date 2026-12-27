@@ -303,7 +303,7 @@ fn a_checkpoint_with_a_leaf_anchor_round_trips_and_an_older_reader_still_accepts
 #[test]
 fn the_records_a_timeline_reads_round_trip_byte_identical() -> Result<(), Box<dyn std::error::Error>>
 {
-    use yi_types::checkpoint::{CheckpointData, FileSaved, TreeSnapshot};
+    use yi_types::checkpoint::{CheckpointData, FileSaved, MergedIn, TreeSnapshot};
     let stored = fs::read_to_string(fixtures()?.join("timeline/records-v1.jsonl"))?;
     let [step, turn, saved] = stored.lines().collect::<Vec<_>>()[..] else {
         return Err("three records".into());
@@ -323,6 +323,10 @@ fn the_records_a_timeline_reads_round_trip_byte_identical() -> Result<(), Box<dy
     let read: FileSaved = serde_json::from_str(&timed)?;
     assert_eq!(read.at, Some(1_798_099_200_123));
     assert_eq!(serde_json::to_string(&read)?, timed.trim_end());
+    let merged = fs::read_to_string(fixtures()?.join("timeline/merged-in-v1.json"))?;
+    let read: MergedIn = serde_json::from_str(&merged)?;
+    assert_eq!(read.at, 1_798_185_600_456);
+    assert_eq!(serde_json::to_string(&read)?, merged.trim_end());
     Ok(())
 }
 

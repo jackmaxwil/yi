@@ -35,6 +35,7 @@ pub mod render;
 pub mod search_view;
 pub mod select;
 pub mod settings;
+mod settle;
 pub mod sidebar;
 pub mod sound;
 mod start;

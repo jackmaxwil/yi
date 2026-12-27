@@ -14,6 +14,7 @@ use crate::lane::warm::{self, Asked, Verdict};
 use crate::lane::{Pool, Sha, tree as ops};
 use crate::lease::off_executor;
 use crate::wall::Wall;
+use yi_types::plan::op::Choice;
 
 const ROWS_SHOWN: usize = 8;
 const LOG_DEFAULT: u64 = 20;
@@ -712,7 +713,7 @@ fn discard_free(tree: ChildTree, deadline: Option<Instant>) -> Result<Option<Str
     let (stopped, quiescence) =
         crate::lane::settle::stop_jobs_under(tree.path(), Duration::from_secs(5));
     let settled = tree
-        .settle(&quiescence, deadline)
+        .settle(Choice::Discarded, &quiescence, deadline)
         .map_err(|(_kept, error)| error.to_string())?;
     settled.discard().map_err(|error| error.to_string())?;
     Ok(stopped)

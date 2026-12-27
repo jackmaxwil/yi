@@ -11,6 +11,8 @@ use proptest::prelude::*;
 use yi_runtime::lane::Pool;
 use yi_runtime::lane::carry::{Carried, carry_cargo, carry_includes, dep_info, include_list};
 use yi_runtime::lane::fork::{Carry, ChildTree, forks_dir, is_held, parent_state, reclaim};
+use yi_runtime::lane::settle::Quiescence;
+use yi_types::plan::op::Choice;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -36,6 +38,8 @@ impl Rig {
         std::os::unix::fs::symlink("deep/a.txt", repo.join("src/link"))?;
         git(&repo, &["add", "-A"])?;
         git(&repo, &["commit", "-q", "-m", "first"])?;
+        // A CI machine's git has no identity to guess, and neither has this one.
+        git(&repo, &["config", "user.useConfigOnly", "true"])?;
         Ok(Self { root, repo, home })
     }
 
@@ -50,6 +54,13 @@ impl Rig {
             id,
             &Carry::default(),
         )?)
+    }
+}
+
+fn quiet() -> Quiescence {
+    Quiescence {
+        at: 0,
+        running: Vec::new(),
     }
 }
 
@@ -142,14 +153,84 @@ fn a_child_cut_again_finds_its_work_on_the_parents_current_tree() -> TestResult 
     assert_eq!(torn.matches("<<<<<<<").count(), 1, "{torn}");
 
     yi_runtime::lane::fork::recut_done(&rig.pool()?, "c1")?;
-    let quiet = yi_runtime::lane::settle::Quiescence {
-        at: 0,
-        running: Vec::new(),
-    };
-    let settled = tree.settle(&quiet, None).map_err(|(_, error)| error)?;
+    let settled = tree
+        .settle(Choice::Discarded, &quiet(), None)
+        .map_err(|(_, error)| error)?;
     settled.discard()?;
     let left = git(&rig.repo, &["for-each-ref", "refs/yi"])?;
     assert_eq!(left, "", "discarded work leaves nothing in the repository");
+    Ok(())
+}
+
+/// Dies with the work of a child that left its branch stranded where no follow-up looks, or, on a
+/// detached head, on no ref at all once its checkout is gone.
+#[test]
+fn a_child_that_left_its_branch_finds_its_work_again() -> TestResult {
+    for left in [
+        &["checkout", "-qb", "feature"][..],
+        &["checkout", "-q", "--detach"],
+    ] {
+        let rig = Rig::new("left")?;
+        let (tree, _) = rig.fork("c1")?;
+        let at = tree.path().to_path_buf();
+        git(&at, left)?;
+        std::fs::write(at.join("pane.txt"), "ported\n")?;
+        drop(tree);
+        let (tree, _) = rig.fork("c1")?;
+        let found = std::fs::read_to_string(tree.path().join("pane.txt"));
+        assert_eq!(found.ok().as_deref(), Some("ported\n"), "{left:?}");
+    }
+    Ok(())
+}
+
+/// Dies with a merge that conflicts, or a red check, naming a branch the child's work is not on.
+#[test]
+fn a_child_that_left_its_branch_is_settled_onto_it() -> TestResult {
+    let rig = Rig::new("leftsettle")?;
+    let (tree, _) = rig.fork("c1")?;
+    git(tree.path(), &["checkout", "-q", "--detach"])?;
+    std::fs::write(tree.path().join("pane.txt"), "ported\n")?;
+    let settled = tree.settle(Choice::Retained, &quiet(), None);
+    let settled = settled.map_err(|(_, error)| error)?;
+    let on = format!("{}:pane.txt", settled.candidate.branch.as_str());
+    assert_eq!(git(&rig.repo, &["show", &on])?, "ported");
+    Ok(())
+}
+
+/// Dies with either side dropped when a child's head parted from its branch: the branch's commit
+/// deleted as nothing new, or the head's lost with the checkout. A discard still goes through.
+#[test]
+fn a_child_whose_head_parted_from_its_branch_keeps_both() -> TestResult {
+    let rig = Rig::new("parted")?;
+    let (tree, _) = rig.fork("c1")?;
+    let at = tree.path().to_path_buf();
+    std::fs::write(at.join("one.txt"), "one\n")?;
+    let one = tree.candidate(&quiet(), None)?.commit;
+    git(&at, &["checkout", "-q", "--detach", "HEAD~1"])?;
+
+    let (tree, refused) = (tree.settle(Choice::Retained, &quiet(), None).err()).ok_or("settled")?;
+    assert!(refused.to_string().contains("yi/c1"), "{refused}");
+    std::fs::write(at.join("two.txt"), "two\n")?;
+    drop(tree);
+    assert!(!reclaim(&rig.home, &at));
+    assert!(at.join("two.txt").is_file());
+    assert_eq!(git(&rig.repo, &["rev-parse", "yi/c1"])?, one.as_str());
+    let refused = rig.fork("c1").err().ok_or("cut over parted work")?;
+    assert!(refused.to_string().contains("yi/c1"), "{refused}");
+
+    let (tree, _) = rig.fork("c2")?;
+    std::fs::write(tree.path().join("one.txt"), "one\n")?;
+    tree.candidate(&quiet(), None)?;
+    git(tree.path(), &["checkout", "-q", "--detach", "HEAD~1"])?;
+    let settled = tree.settle(Choice::Discarded, &quiet(), None);
+    settled.map_err(|(_, error)| error)?.discard()?;
+    assert!(
+        git(
+            &rig.repo,
+            &["rev-parse", "-q", "--verify", "refs/heads/yi/c2"]
+        )
+        .is_err()
+    );
     Ok(())
 }
 
@@ -241,11 +322,7 @@ fn a_dirty_parent_stays_behind_and_the_candidate_is_only_the_childs() -> TestRes
         "{rows:?}"
     );
     std::fs::write(at.join("mine.txt"), "child\n")?;
-    let quiet = yi_runtime::lane::settle::Quiescence {
-        at: 0,
-        running: Vec::new(),
-    };
-    let candidate = tree.candidate(&quiet, None)?;
+    let candidate = tree.candidate(&quiet(), None)?;
     let files = git(
         at,
         &[
