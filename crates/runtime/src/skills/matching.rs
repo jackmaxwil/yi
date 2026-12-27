@@ -298,7 +298,7 @@ mod tests {
         for (phrase, message) in [
             ("rate it", "migrate it"),
             ("ship it", "the ship is late"),
-            ("create a plan", "create one very long technical plan"),
+            ("create a plan", "create one long technical plan"),
             ("create a plan", "the plan is to create a file"),
             ("create a plan", "create a file\nplan nothing"),
             ("ship pr", "shop pr"),

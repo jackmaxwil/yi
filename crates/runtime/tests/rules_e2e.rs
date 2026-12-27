@@ -1061,7 +1061,7 @@ fn auto_loading_requires_trust_and_a_review_marker() -> TestResult {
 fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestResult {
     let (_root, home, cwd) = scratch("whole-words")?;
     let land = "---\nname: land\ndescription: Commit and push work as a pull request\nmatch_phrases: |\n  action.publish: commit and pr\nauto-load: true\n---\nShip.\n";
-    let debug = "---\nname: debug\ndescription: Diagnose a failing build\nauto-load: true\n---\nDiagnose.\n";
+    let debug = "---\nname: debug\ndescription: Diagnose a failing build\nmatch_phrases: |\n  ask: find the crash\nauto-load: true\n---\nDiagnose.\n";
     for (name, source) in [("land", land), ("debug", debug)] {
         write_skill(&home.join(".agents/skills"), name, source)?;
         yi_runtime::TrustGate::new(&home).grant_skill(&home, name, source)?;
@@ -1084,6 +1084,13 @@ fn an_inferred_phrase_needs_whole_words_and_a_named_skill_loads_once() -> TestRe
         (skill_notes(&told).len(), pointer_texts(&told).len()),
         (0, 1),
         "a phrase inside a sentence only points"
+    );
+    engine.rearm();
+    let both = engine.observe_user(&typed("commit and pr\nfind the crash"));
+    assert_eq!(
+        (skill_notes(&both).len(), pointer_texts(&both).len()),
+        (0, 2),
+        "two requests in one message only point"
     );
     let named = engine.observe_user(&typed("use $debug: the build is failing, figure out why"));
     assert_eq!(skill_notes(&named).len(), 1);

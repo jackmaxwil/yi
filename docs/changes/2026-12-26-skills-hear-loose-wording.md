@@ -6,7 +6,7 @@ cut: none crates/cli/src/debug.rs
 cut: none crates/runtime/tests/rules_e2e.rs
 cut: none docs/YI_DESIGN.md
 cut: none skills/yi/write-skill/SKILL.md
-raise: tests +51, comments +12
+raise: tests +58, comments +12
 decision: One local matcher reads `trigger:` and `match_phrases:` for every `skills.routing` mode and for `yi debug skills`, and hears a phrase loosely: its words in order with at most two others between, word endings ignored, one-letter typos forgiven; whole-text scoring and the built-in word lists for `debug`, `assess` and `land` are gone (amends D829) | the letter-for-letter rule pointed at a fitting skill for 70 of 344 real messages that called for one, and the new matcher for 142, with a wrong pointer on 32 instead of 11 of 538 that called for none | set `GAP` to 0 and drop `near` in `skills/matching.rs`
 ledger~: local skill matching | preview | live
 ledger~: local skill matching | rare-anchor token matching, grouped match phrases and fielded BM25F recall with bounded profiles and explicit rival exclusions | the phrases a skill carries, heard in order with up to two words between, endings and one-letter typos ignored, on the person's own words alone; an even match goes to the repository, then Yi's own, then other bundles, and a skill whose plugin is missing or whose file is walled is not pointed at
