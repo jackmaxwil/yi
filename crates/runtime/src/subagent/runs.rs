@@ -269,7 +269,7 @@ impl SubagentHost {
         let now = self.lease_now();
         let record = children.get_mut(key)?;
         let worked = record.tool_use_count > 0 && !record.exhausted(now);
-        let gone = session.cancelled() || !std::ptr::eq(Arc::as_ptr(&record.session), session);
+        let gone = session.cancelled() || !record.runs(session);
         if !worked || gone || matches!(record.standing, Standing::Service(_)) {
             return None;
         }
