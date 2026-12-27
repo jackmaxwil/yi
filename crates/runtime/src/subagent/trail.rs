@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use yi_types::subagent::{CHILD_ENTRY, ChildEnded, ChildId, ChildSpawned, ChildTrail};
+use serde_json::{Map, Value};
+
+use yi_types::subagent::{
+    CHILD_ENTRY, ChildContract, ChildEnded, ChildId, ChildSpawned, ChildTrail,
+};
 
 use crate::session::AgentSession;
 
@@ -47,12 +51,10 @@ impl super::SubagentHost {
 
     pub(super) fn trail_admission(
         &self,
-        name: &str,
-        id: &str,
-        child: &AgentSession,
-        brief: &str,
-        role: Option<super::reader::Role>,
-        standing: &super::Standing,
+        (name, id, child): (&str, &str, &AgentSession),
+        (brief, description): (&str, Option<&str>),
+        (role, standing): (Option<super::reader::Role>, &super::Standing),
+        contract: &ChildContract,
     ) -> (Option<PathBuf>, super::record::ChildRows) {
         let session_id = child.store().and_then(|store| {
             let store = yi_session::lock_session(&store);
@@ -68,18 +70,32 @@ impl super::SubagentHost {
             (_, Some(super::reader::Role::Supervisor)) => "supervisor",
             _ => "root",
         };
-        let task = super::record::preview(brief, name);
-        let trail = self.trail_spawned(name, id, child, brief, role, &task);
+        let task = super::record::preview(description.unwrap_or(brief), name);
+        let trail = self.trail_spawned((name, id, child), brief, (role, &task), contract);
         (trail, super::record::ChildRows::new(session_id, role, task))
     }
-    pub(super) fn trail_spawned(
+
+    pub(super) fn contract(
         &self,
-        name: &str,
-        id: &str,
-        child: &AgentSession,
+        kwargs: &Map<String, Value>,
+        (model, effort, ..): &super::build::Cast,
+    ) -> ChildContract {
+        let mut kwargs = kwargs.clone();
+        kwargs.retain(|key, _| !matches!(key.as_str(), "context" | "context_chars" | "readers"));
+        ChildContract {
+            kwargs,
+            model: super::models::selector_of(model),
+            thinking: effort.to_string(),
+            cwd: self.options.cwd.to_string_lossy().into_owned(),
+        }
+    }
+
+    fn trail_spawned(
+        &self,
+        (name, id, child): (&str, &str, &AgentSession),
         brief: &str,
-        role: &str,
-        task: &str,
+        (role, task): (&str, &str),
+        contract: &ChildContract,
     ) -> Option<PathBuf> {
         let parent = (self.options.store)()?;
         let parent_file = yi_session::lock_session(&parent).file_path().cloned()?;
@@ -100,6 +116,7 @@ impl super::SubagentHost {
                 spawned_by: self.spawning_cell(),
                 role: Some(role.to_owned()),
                 task: Some(task.to_owned()),
+                contract: Some(contract.clone()),
             }),
         );
         Some(parent_file)

@@ -611,6 +611,7 @@ def _resolve_context(kwargs: dict[str, Any]) -> dict[str, Any]:
 async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     """Spawn a recursive Yi child and return once its task is admitted.
 
+    ``description`` is the child in three to six words: its row, and its name when ``name`` is absent.
     ``model`` selects a child with an exact ``provider/model`` selector.
     ``thinking`` sets the child reasoning level (e.g. 'off', 'low', 'medium', 'high');
     defaults to the parent level; levels invalid for the resolved model fail the spawn.
@@ -661,8 +662,9 @@ async def run(prompt: str, **kwargs: Any) -> RLMSpawnHandle:
     a list of URLs (``local://path#L1-40`` for those lines as they are now, ``#L1-40@TAG`` to refuse a changed
     file, ``history://…``, ``plan://…``) resolved now and
     inlined into its brief as numbered, fenced lines, for any role; a kernel value rides
-    ``context_keys``. ``schema`` (a reader's) names the answer's shape in its question and, on a
-    reader with ``tools=[]`` or ``turns=1``, asks the provider for it (the capped last turn
+    ``context_keys``. ``schema`` names the answer's shape in the brief of any child on this machine; a
+    last reply that misses it gets one repair turn, and it is refused beside ``check``. For a
+    reader with ``tools=[]`` or ``turns=1`` the provider is asked for it (the capped last turn
     still carries a reader's tools, so it gets the schema only in its question): strictly where the schema closes every
     object, as guidance otherwise.
     """

@@ -118,7 +118,10 @@ async fn complete(
     let repair = format!("schema retry: {error}; reply with JSON only.");
     let mut prompt = repair.clone();
     let mut cold = false;
-    if session.model().api == "anthropic-messages" {
+    let (tools, turn_cap) = (session.tools(), session.turn_cap());
+    // A full child's transcript is long and already cached under its tools: it is asked in place.
+    let full = turn_cap.is_none();
+    if !full && session.model().api == "anthropic-messages" {
         let converted = yi_context::convert_to_llm(&messages);
         cold = has_tool_blocks(&converted);
         if cold {
@@ -126,12 +129,13 @@ async fn complete(
             prompt = format!("{history}\n\n{repair}");
         }
     }
-    let (tools, turn_cap) = (session.tools(), session.turn_cap());
     if cold {
         session.seed_messages(Vec::new());
     }
     session.set_turn_cap(1);
-    session.set_tools(Vec::new());
+    if !full {
+        session.set_tools(Vec::new());
+    }
     let mut repaired = session
         .prompt_message(crate::session::task(&prompt))
         .err()
@@ -140,7 +144,9 @@ async fn complete(
         session.wait_idle().await;
         repaired = Some(exit_of(session));
     }
-    session.set_tools(tools);
+    if !full {
+        session.set_tools(tools);
+    }
     session.restore_turn_cap(turn_cap);
     if cold {
         let repair_messages = session.messages();
