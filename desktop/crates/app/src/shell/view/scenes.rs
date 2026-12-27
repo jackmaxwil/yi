@@ -10,6 +10,7 @@ use yd_core::ids::{Millis, ThreadId};
 use yd_core::kind::Kind;
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
+use yd_core::reduce::debug::DebugAsk;
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::grid_view::carried::{Carried, Hands};
@@ -300,6 +301,12 @@ fn played(hub: &mut Hub, recording: &str) {
         if let Some(now) = clock {
             step(&mut hub.model, Msg::Tick(now));
         }
+    }
+    // The app a scene stands for has asked all it asks of a thread as it shows.
+    let threads = hub.model.wire.listed();
+    let threads: Vec<ThreadId> = threads.iter().map(|thread| thread.id.clone()).collect();
+    for thread in threads {
+        step(&mut hub.model, Msg::Debug(thread, Box::new(DebugAsk::Look)));
     }
 }
 

@@ -1,203 +1,176 @@
-//! The pane's scenes: the paused stop of the mockup's frame 8, and a pane with nothing started.
-//! The mockup's lists are turned into the rows the debugger source sends, then folded as feed events.
+//! The pane's scenes: the paused stop of the mockup's frame 8, and how the pane stands without
+//! one. A server's notices put each there, so what shows is the reducer's own state.
 
-use yd_core::feed::{DEBUGGER, FILES, FeedEvent, FeedStatus};
-use yd_core::ids::RowId;
+use yd_core::ids::{RowId, ThreadId};
 use yd_core::msg::{Msg, step};
 use yd_core::pane::PaneKind;
-use yd_core::row::{Row, Value, rows_from_json};
+use yd_core::reduce::debug::{
+    AcpDebugChanged, Breakpoint, DebugAsk, DebugLaunch, DebugLine, DebugRole, DebugState,
+    DebugStatus, stand_in,
+};
 use yd_ui::list::state::Lists;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
+use yd_ui::theme::scale::phone;
 use yd_ui::win::Hub;
 
+use crate::code_view::edit::scenes::{THREAD, opened};
 use crate::debugger::desc::VARIABLES_PART;
 
 pub(super) const SCENES: &[Scene] = &[
-    Scene {
-        name: "debugger/mockup",
-        stage: Stage::Pane(PaneKind::Debugger),
-        setup: paused,
-    },
-    Scene {
-        name: "debugger/not-started",
-        stage: Stage::Pane(PaneKind::Debugger),
-        setup: not_started,
-    },
+    scene("debugger/mockup", paused),
+    scene("debugger/not-started", idle),
+    scene("debugger/missing", missing),
+    scene("debugger/running", running),
+    scene("debugger/older", older),
+    scene("debugger/cut", cut),
+    scene("debugger/mockup-phone", |hub| {
+        paused(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("debugger/not-started-phone", |hub| {
+        idle(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
 ];
 
-const VARIABLES: &str = include_str!("../../../../../fixtures/mockup/debugger-variables.rows.json");
-const WATCHES: &str = include_str!("../../../../../fixtures/mockup/debugger-watch.rows.json");
-const STACK: &str = include_str!("../../../../../fixtures/mockup/debugger-stack.rows.json");
-const BREAKPOINTS: &str =
-    include_str!("../../../../../fixtures/mockup/debugger-breakpoints.rows.json");
-/// The file the mockup's code viewer reads, as the files source would have read it.
-const FILE_ROWS: &str = include_str!("../../code_view/sample/fs.rows.json");
-/// The record's console (6.2), as the adapter's `out:` rows.
-const CONSOLE: &str = include_str!("sample/console.rows.json");
-
-const FILE: &str = "src/middleware/rate_limit.rs";
-/// Where the mockup's other file lives; its stack and breakpoints name files by their short name.
-const FILES_BY_NAME: [(&str, &str); 2] = [
-    ("rate_limit.rs", FILE),
-    ("upload.rs", "src/routes/upload.rs"),
-];
-/// The variables the mockup draws a disclosure arrow on.
-const EXPANDABLE: [&str; 3] = ["self", "refill_at", "now"];
-
-fn fixture(text: &str) -> Vec<Row> {
-    rows_from_json(text).unwrap_or_default()
-}
-
-fn text(row: &Row, field: &str) -> String {
-    row.words(field).unwrap_or_default().to_owned()
-}
-
-/// The row the source sends for a `file.rs:18` location: its `path` and `line` cells.
-fn located(row: Row, at: &str) -> Row {
-    let Some((name, line)) = at.rsplit_once(':') else {
-        return row;
-    };
-    let path = FILES_BY_NAME.iter().find(|(short, _)| *short == name);
-    match path {
-        Some((_, path)) => row.text("path", *path).text("line", line),
-        None => row,
+const fn scene(name: &'static str, setup: fn(&mut Hub)) -> Scene {
+    Scene {
+        name,
+        stage: Stage::Pane(PaneKind::Debugger),
+        setup,
     }
 }
 
-fn without_buttons(mut row: Row) -> Row {
-    row.cells.remove("actions");
-    row
+/// The chat of the scenes.
+pub(crate) fn thread() -> ThreadId {
+    ThreadId::new(THREAD)
 }
 
-fn variables() -> Vec<Row> {
-    let rows = fixture(VARIABLES);
-    let path = |row: &Row| {
-        let parent = row
-            .parent
-            .as_ref()
-            .and_then(|id| rows.iter().find(|r| r.id == *id));
-        match parent {
-            Some(parent) => format!("{}.{}", text(parent, "name"), text(row, "name")),
-            None => text(row, "name"),
-        }
-    };
-    rows.iter()
-        .map(|row| {
-            // The mockup writes a changed variable's type as `u32 · was 1`; the source sends both.
-            let kind = text(row, "type");
-            let (kind, was) = kind.split_once(" · was ").unwrap_or((&kind, ""));
-            let mut sent = without_buttons(row.clone()).text("type", kind);
-            sent.cells.remove("was");
-            if !was.is_empty() {
-                sent = sent.text("was", was);
-            }
-            let expandable = EXPANDABLE.contains(&text(row, "name").as_str());
-            Row {
-                id: RowId::new(format!("var:{}", path(row))),
-                parent: row.parent.as_ref().map(|id| {
-                    let parent = rows.iter().find(|r| r.id == *id);
-                    RowId::new(format!(
-                        "var:{}",
-                        parent.map(|p| text(p, "name")).unwrap_or_default()
-                    ))
-                }),
-                ..sent.cell("expandable", Value::Flag(expandable))
-            }
-        })
-        .collect()
+/// The mockup's stop, as a server tells of it.
+pub(crate) fn stop() -> AcpDebugChanged {
+    stand_in::read(include_str!("sample/paused.json"))
 }
 
-fn watches() -> Vec<Row> {
-    let rows = fixture(WATCHES);
-    (1..)
-        .zip(rows)
-        .map(|(n, row)| {
-            let was = text(&row, "was");
-            let bare = was
-                .strip_suffix(", one stop ago")
-                .unwrap_or(&was)
-                .to_owned();
-            let set_at = text(&row, "set_at");
-            let mut sent = without_buttons(row);
-            sent.id = RowId::new(format!("watch:{n}"));
-            sent.cells.remove("was");
-            if !bare.is_empty() {
-                sent = sent.text("was", bare);
-            }
-            located(sent, &set_at)
-        })
-        .collect()
-}
-
-fn frames() -> Vec<Row> {
-    let rows = fixture(STACK)
-        .into_iter()
-        .filter(|row| !text(row, "function").is_empty());
-    rows.map(|row| {
-        let n = text(&row, "frame").trim_start_matches('#').to_owned();
-        let at = text(&row, "at");
-        let mut sent = without_buttons(row);
-        sent.id = RowId::new(format!("frame:{n}"));
-        located(sent, &at)
-    })
-    .collect()
-}
-
-fn breakpoints() -> Vec<Row> {
-    let rows = fixture(BREAKPOINTS);
-    (1..)
-        .zip(rows)
-        .map(|(n, row)| {
-            let place = text(&row, "where");
-            let mut sent = without_buttons(row);
-            sent.id = RowId::new(format!("bp:{n}"));
-            located(sent, &place)
-        })
-        .collect()
-}
-
-fn state(status: &str) -> Row {
-    Row::new("state")
-        .text("adapter", "LLDB")
-        .text("program", "api")
-        .text("build", "debug build")
-        .text("pid", "48213")
-        .text("threads", "5")
-        .text("status", status)
-        .text("reason", "breakpoint 2")
-        .text("path", FILE)
-        .text("line", "18")
-}
-
-fn feed(hub: &mut Hub, rows: Vec<Row>) {
-    step(&mut hub.model, Msg::Feed(DEBUGGER, FeedEvent::Reset(rows)));
-    step(
-        &mut hub.model,
-        Msg::Feed(DEBUGGER, FeedEvent::Status(FeedStatus::Live)),
-    );
+/// A chat whose debugger did what `changed` says.
+fn told(hub: &mut Hub, changed: &AcpDebugChanged) {
+    drop(opened(hub, ""));
+    stand_in::told(&mut hub.model, &thread(), changed);
 }
 
 /// Frame 8's left pane: stopped at breakpoint 2 on line 18 with `tokens` open.
 fn paused(hub: &mut Hub) {
-    for read in fixture(FILE_ROWS) {
-        step(&mut hub.model, Msg::Feed(FILES, FeedEvent::Upsert(read)));
-    }
-    let mut rows = vec![state("paused")];
-    rows.extend(variables());
-    rows.extend(watches());
-    rows.extend(frames());
-    rows.extend(breakpoints());
-    rows.extend(fixture(CONSOLE));
-    feed(hub, rows);
+    told(hub, &stop());
     if let Some(lists) = hub.panes.get_mut::<Lists>(Some(SCENE_PANE)) {
-        lists
-            .list_mut(VARIABLES_PART)
-            .set_open(Some(RowId::new("var:self.tokens")));
+        let open = RowId::new("var:self.tokens");
+        lists.list_mut(VARIABLES_PART).set_open(Some(open));
     }
 }
 
-/// The source has said it is idle: nothing launched yet.
-fn not_started(hub: &mut Hub) {
-    let idle = Row::new("state").text("status", "idle");
-    feed(hub, vec![idle]);
+/// How a debugger stands with no program, its breakpoints kept.
+pub(crate) fn stands(status: DebugStatus) -> DebugState {
+    let stop = stop().state.unwrap_or_default();
+    DebugState {
+        began: stop.began,
+        rev: 1,
+        root: stop.root,
+        breakpoints: stop.breakpoints,
+        status,
+        ..DebugState::default()
+    }
+}
+
+fn noticed(state: DebugState) -> AcpDebugChanged {
+    AcpDebugChanged {
+        state: Some(Box::new(state)),
+        ..AcpDebugChanged::default()
+    }
+}
+
+fn idle(hub: &mut Hub) {
+    told(hub, &noticed(stands(DebugStatus::Idle)));
+}
+
+fn missing(hub: &mut Hub) {
+    let why = "Python needs debugpy in this project. Install it with:\n.venv/bin/python -m pip install debugpy";
+    let state = DebugState {
+        adapter: "debugpy".to_owned(),
+        program: "seed.py".to_owned(),
+        reason: why.to_owned(),
+        launch: Some(DebugLaunch {
+            program: "tools/seed.py".to_owned(),
+            args: vec!["--left".to_owned(), "3".to_owned()],
+            ..DebugLaunch::default()
+        }),
+        ..stands(DebugStatus::Missing)
+    };
+    told(hub, &noticed(state));
+}
+
+fn running(hub: &mut Hub) {
+    let mut stop = stop();
+    if let Some(state) = &mut stop.state {
+        state.status = DebugStatus::Running;
+        state.reason.clear();
+        state.threads.iter_mut().for_each(|one| one.paused = false);
+        state.frames.clear();
+        state.variables.clear();
+        state.watches.clear();
+    }
+    told(hub, &stop);
+}
+
+/// A stop with more frames, values and output than are sent at once.
+fn cut(hub: &mut Hub) {
+    let mut stop = stop();
+    if let Some(state) = &mut stop.state {
+        (state.frames_total, state.variables_total) = (Some(250), Some(140));
+        if let Some(own) = state.variables.first_mut() {
+            own.total = Some(1_000);
+        }
+    }
+    let lines = (9_001..=9_500).map(|n| DebugLine {
+        n,
+        role: DebugRole::Output,
+        text: "took one".to_owned(),
+    });
+    stop.lines = lines.collect();
+    told(hub, &stop);
+}
+
+/// A server that predates the debugger answers the pane's first ask.
+fn older(hub: &mut Hub) {
+    drop(opened(hub, ""));
+    let look = step(
+        &mut hub.model,
+        Msg::Debug(thread(), Box::new(DebugAsk::Look)),
+    );
+    stand_in::answer(&mut hub.model, &look, Err(-32601));
+}
+
+/// The file the program stands in, one of every kind of breakpoint beside its lines.
+pub(crate) fn marked(hub: &mut Hub) {
+    drop(opened(hub, ""));
+    marks(hub);
+}
+
+pub(crate) fn marks(hub: &mut Hub) {
+    let mut stop = stop();
+    if let Some(state) = &mut stop.state {
+        let on = |line| Breakpoint {
+            path: "/work/atlas-api/src/middleware/rate_limit.rs".to_owned(),
+            line,
+            ..Breakpoint::default()
+        };
+        state.breakpoints.extend([
+            Breakpoint {
+                log: Some("take {now}".to_owned()),
+                ..on(7)
+            },
+            Breakpoint {
+                off: true,
+                ..on(21)
+            },
+        ]);
+    }
+    stand_in::told(&mut hub.model, &thread(), &stop);
 }

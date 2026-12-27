@@ -280,6 +280,7 @@ pub enum PaneContent {
     Settings(Box<crate::settings::Settings>),
     Browser(Box<crate::browser::BrowserPane>),
     Search(Box<crate::search_view::SearchPane>),
+    Debugger(Box<crate::debugger::Debugger>),
     Records(Box<crate::records::Records>),
 }
 
@@ -364,7 +365,7 @@ impl Pane {
     }
 
     pub fn scroll_by(&mut self, delta: isize) -> bool {
-        let mut follows = false;
+        let mut follows = crate::debugger::moved(&mut self.content, delta);
         if delta < 0
             && self.scroll_from_bottom == 0
             && let PaneContent::Session {
@@ -398,7 +399,8 @@ impl Pane {
             | PaneContent::Settings(_)
             | PaneContent::Browser(_)
             | PaneContent::Records(_)
-            | PaneContent::Search(_) => None,
+            | PaneContent::Search(_)
+            | PaneContent::Debugger(_) => None,
         }
     }
 
@@ -468,7 +470,7 @@ pub struct ConsoleState {
     pub quit: bool,
     pub sidebar: SidebarMode,
     pub sidebar_cols: usize,
-    sidebar_focus: bool,
+    pub(crate) sidebar_focus: bool,
     pub cursor_moved: bool,
     pub diffs: BTreeMap<SessionId, SessionDiff>,
     pub notebooks: BTreeMap<SessionId, Vec<NbCell>>,
@@ -942,37 +944,6 @@ impl ConsoleState {
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active_tab = index;
-        }
-    }
-}
-
-impl ConsoleState {
-    pub fn cycle_zone(&mut self) {
-        match self.zone {
-            Zone::Sidebar => self.focus_panes(),
-            Zone::Panes if self.sidebar == SidebarMode::Hidden => self.focus_panes(),
-            Zone::Panes => self.zone = Zone::Sidebar,
-        }
-    }
-
-    pub fn focus_panes(&mut self) {
-        self.zone = Zone::Panes;
-        self.sidebar_focus = false;
-    }
-
-    pub(crate) fn cycle_sidebar(&mut self) {
-        let was_hidden = self.sidebar == SidebarMode::Hidden;
-        let held = self.zone == Zone::Sidebar;
-        let return_focus = self.sidebar_focus;
-        self.sidebar = self.sidebar.next();
-        self.header = None;
-        self.settle_visible();
-        if self.sidebar == SidebarMode::Hidden {
-            self.focus_panes();
-            self.sidebar_focus = held;
-        } else if was_hidden && return_focus {
-            self.zone = Zone::Sidebar;
-            self.sidebar_focus = false;
         }
     }
 }

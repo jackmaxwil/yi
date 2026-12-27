@@ -4,7 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Direction;
 
 use crate::layout::PaneId;
-use crate::model::PaneContent;
+use crate::model::{PaneContent, SessionId};
 use crate::pty::Pty;
 
 use super::App;
@@ -43,20 +43,24 @@ impl App {
         self.state.tab()?.chip_terminal
     }
 
+    /// The chat a pane shows, or whose review, lists or program it shows; a file is of none.
+    pub(super) fn chat_of(&self, pane: PaneId) -> Option<SessionId> {
+        let pane = self.state.panes.get(&pane)?;
+        match &pane.content {
+            PaneContent::SessionDiff { session, .. } => Some(session.clone()),
+            PaneContent::Debugger(pane) => Some(pane.session.clone()),
+            PaneContent::Records(records) => Some(records.session.clone()),
+            _ => pane.session().cloned(),
+        }
+    }
+
     pub(super) fn dir_of(&self, pane: PaneId) -> String {
         let session = match self.state.panes.get(&pane).map(|pane| &pane.content) {
             Some(PaneContent::Editor(tabs)) => return tabs.workdir.clone(),
             Some(PaneContent::Markdown { workdir, .. } | PaneContent::Diff { workdir, .. }) => {
                 return workdir.clone();
             }
-            Some(PaneContent::SessionDiff { session, .. }) => Some(session.clone()),
-            Some(PaneContent::Records(records)) => Some(records.session.clone()),
-            _ => self
-                .state
-                .panes
-                .get(&pane)
-                .and_then(|pane| pane.session())
-                .cloned(),
+            _ => self.chat_of(pane),
         };
         let workdir = session
             .as_ref()

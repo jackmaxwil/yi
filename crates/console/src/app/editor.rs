@@ -62,6 +62,8 @@ fn kept(path: &str) -> bool {
 pub(super) struct Show {
     /// A tab that waits, the keys left alone.
     pub quiet: bool,
+    /// The person did not ask for it, so a timeline that is open stays.
+    pub stay: bool,
     /// The file is known to be gone and opens empty, for its timeline.
     pub gone: bool,
 }
@@ -237,7 +239,7 @@ impl App {
         path: &str,
         workdir: String,
         line: Option<usize>,
-        Show { quiet, gone }: Show,
+        Show { quiet, stay, gone }: Show,
     ) -> Result<(), String> {
         if !quiet {
             self.state.zone = crate::model::Zone::Panes;
@@ -255,11 +257,10 @@ impl App {
             if !quiet {
                 tabs.show(index);
             }
-            if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.path == path))
-            {
+            if let (Some(row), Some(open)) = (row, tabs.files_mut().find(|file| file.is(path))) {
                 open.jump(row, 0);
                 // The person went to a line, and a timeline stands where the text would.
-                open.past = open.past.take().filter(|_| quiet);
+                open.past = open.past.take().filter(|_| quiet || stay);
             }
             self.dirty = true;
             return Ok(());

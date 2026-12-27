@@ -50,6 +50,10 @@ impl App {
         if self.search_answered(kind, Some(reply)) {
             return true;
         }
+        if let RequestKind::Debug(session, look) = kind {
+            self.debug_answered(session, *look, reply);
+            return true;
+        }
         if let RequestKind::Rewrite(session, ask) = kind {
             self.absorb_rewrite(session, *ask, reply);
             return true;

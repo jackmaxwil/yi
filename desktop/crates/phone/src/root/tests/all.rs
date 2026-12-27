@@ -64,7 +64,7 @@ fn every_panel_the_host_serves_is_a_tile_on_all() -> Check {
 }
 
 /// Dies with a Remote desktop tile saying "Open Yi on your Mac", which no Mac app fills: over a
-/// host with no Mac app, only the two panels a Mac app does put say it.
+/// host with no Mac app, only the one panel a Mac app does put says it.
 #[test]
 fn all_asks_for_the_mac_app_only_where_it_would_help() -> Check {
     let mut phone = opened(FAR_HOST, FAR_THREAD)?;
@@ -79,20 +79,14 @@ fn all_asks_for_the_mac_app_only_where_it_would_help() -> Check {
     let asks = labels.filter_map(|l| l.strip_suffix(yd_panes::compact::MAC_APP));
     let mut asks: Vec<&str> = asks.collect();
     asks.sort_unstable();
-    assert_eq!(asks, ["Debugger, ", "Language servers, "]);
-    // Incident: Debugger opened on a spinner, and Language servers on advice about opening files.
-    for slug in ["debugger", "lsp"] {
-        phone.press("narrow.bar.all")?;
-        phone.press(&format!("narrow.all.{slug}"))?;
-        let shown = phone.runtime.elements();
-        let shown = shown.iter().filter(|e| !e.exiting);
-        let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
-        assert!(
-            texts.contains(&yd_panes::compact::MAC_APP),
-            "{slug}: {texts:?}"
-        );
-        assert!(!texts.contains(&"Starting the debugger"), "{texts:?}");
-    }
+    assert_eq!(asks, ["Language servers, "]);
+    // Incident: Language servers opened on advice about opening files.
+    phone.press("narrow.bar.all")?;
+    phone.press("narrow.all.lsp")?;
+    let shown = phone.runtime.elements();
+    let shown = shown.iter().filter(|e| !e.exiting);
+    let texts: Vec<&str> = shown.filter_map(|e| e.text.as_deref()).collect();
+    assert!(texts.contains(&yd_panes::compact::MAC_APP), "{texts:?}");
     Ok(())
 }
 

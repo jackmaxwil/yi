@@ -8,6 +8,7 @@ use yd_core::pane::PaneKind;
 use yd_core::reduce::drafts::clashes::Side;
 use yd_core::reduce::drafts::stand_in::Host;
 use yd_core::reduce::drafts::{DraftAct, DraftId, DraftMsg, SettleAct};
+use yd_core::reduce::past::{PastAct, stand_in as past};
 use yd_core::row::Row;
 use yd_core::wire::replay::play;
 use yd_ui::pane::{SCENE_PANE, Scene, Stage};
@@ -16,8 +17,9 @@ use yd_ui::win::Hub;
 
 use super::super::pane::scenes::{FILE, file};
 use super::Editor;
+use crate::debugger::pane::scenes::{marked, marks};
 
-pub(in crate::code_view) const SCENES: &[Scene; 8] = &[
+pub(in crate::code_view) const SCENES: &[Scene; 12] = &[
     scene("code/unsaved", |hub| {
         unsaved(hub);
     }),
@@ -46,6 +48,16 @@ pub(in crate::code_view) const SCENES: &[Scene; 8] = &[
     }),
     scene("code/changed-under-phone", |hub| {
         changed_under(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/breakpoints", marked),
+    scene("code/breakpoints-phone", |hub| {
+        marked(hub);
+        hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
+    }),
+    scene("code/margin", margin),
+    scene("code/margin-phone", |hub| {
+        margin(hub);
         hub.model.tokens = phone(hub.model.tokens.clone(), 1.0);
     }),
 ];
@@ -79,7 +91,7 @@ fn told(hub: &mut Hub, host: &mut Host, act: DraftAct) {
 }
 
 /// The mockup's file open in a session that a server lists, holding `text`; as it is for none.
-pub(in crate::code_view) fn opened(hub: &mut Hub, text: &str) -> Host {
+pub(crate) fn opened(hub: &mut Hub, text: &str) -> Host {
     file(hub);
     if !text.is_empty() {
         let row = Row::new(format!("file:{FILE}"));
@@ -125,6 +137,15 @@ fn changed_under(hub: &mut Hub) {
     let mut host = unsaved(hub);
     let theirs = host.disk.replace("LIMIT: u32 = 20", "LIMIT: u32 = 25");
     host.yi_writes(&mut hub.model, &theirs);
+}
+
+/// Everything a file's margin and its bars show at once: breakpoints, lines not saved, who wrote
+/// one, and a change made under them.
+fn margin(hub: &mut Hub) {
+    changed_under(hub);
+    marks(hub);
+    let asks = step(&mut hub.model, Msg::Past(shown_file(), PastAct::Who(1)));
+    past::answers(&mut hub.model, asks);
 }
 
 /// Two clashes and a change only Yi made, the clashes shown and the first ones settled so.

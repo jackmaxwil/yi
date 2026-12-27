@@ -30,6 +30,8 @@ mod claims;
 mod classifier_e2e;
 mod client_read;
 mod compaction_faux;
+mod debug;
+mod debug_marks;
 mod documents;
 mod draft;
 mod effort_session;

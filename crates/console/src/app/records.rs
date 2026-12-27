@@ -35,7 +35,8 @@ impl App {
         if self.on_records() {
             return self.apply_action(outbound, Action::ClosePane);
         }
-        let Some(session) = self.state.focused_session().or_else(|| self.on_review()) else {
+        let pane = self.state.focused_pane_id();
+        let Some(session) = pane.and_then(|pane| self.chat_of(pane)) else {
             return self.note("open a chat first; the lists are of one chat's work");
         };
         let shown = (self.state.tab().into_iter())
@@ -343,6 +344,98 @@ mod tests {
             app.tick_records(&outbound, at);
             assert_eq!(listed(&mut app)?.builds, built + 1, "{list:?}");
         }
+        Ok(())
+    }
+
+    /// Dies with a press in one pane working another's control: the lists, the review and the
+    /// debugger side by side, each scrolled or cut to its own room, in tall and short windows.
+    #[test]
+    fn each_press_lands_on_what_its_own_pane_drew_there() -> Check {
+        use crate::debugger::Press;
+        use crate::hit::Hit;
+        use crate::model::{FileDiff, ReviewScope};
+        let mut app = listing(80, 10)?;
+        let (outbound, _sent) = Outbound::capture();
+        listed(&mut app)?.show(List::Trace);
+        app.tick_records(&outbound, Instant::now());
+        let session = listed(&mut app)?.session.clone();
+        let diff = app.state.diffs.entry(session.clone()).or_default();
+        for path in ["src/é.rs", "src/b.rs", "src/c.rs"] {
+            let lines: String = (1..=30).map(|at| format!("+{path} {at}\n")).collect();
+            let file = FileDiff {
+                patch: format!("--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,30 @@\n{lines}"),
+                added: 30,
+                removed: 0,
+                tracked: true,
+                serving: None,
+                turn: 0,
+            };
+            diff.insert(path.to_owned(), file);
+        }
+        app.split_share(Direction::Horizontal, 0.5);
+        app.state.focused_pane_mut().ok_or("a pane")?.content = PaneContent::SessionDiff {
+            session: session.clone(),
+            scope: ReviewScope::Session,
+            drawn: None,
+            ui: Box::default(),
+        };
+        app.split_share(Direction::Vertical, 0.5);
+        let debugger = crate::debugger::Debugger::new(session.clone());
+        app.state.focused_pane_mut().ok_or("a pane")?.content =
+            PaneContent::Debugger(Box::new(debugger));
+        let state = json!({"began": 1, "rev": 1, "status": "paused",
+            "frames": [{"name": "take", "line": 3}]});
+        app.debug_answered(&session, true, &json!({"result": {"state": state}}));
+        let theme = app.theme;
+        let mut seen = std::collections::HashSet::new();
+        for tall in 8..50 {
+            for pane in app.state.panes.values_mut() {
+                pane.scroll_from_bottom = 20;
+            }
+            let screen = ratatui::backend::TestBackend::new(180, tall);
+            let mut terminal = ratatui::Terminal::new(screen)?;
+            terminal.draw(|frame| {
+                let mut view = crate::render::compute_view(&mut app, frame.area(), &theme);
+                crate::render::render(&mut app, frame, &mut view, &theme);
+            })?;
+            let buffer = terminal.backend().buffer();
+            let hits = app.hits.as_ref().ok_or("nothing was drawn")?;
+            for (at, hit) in &hits.controls {
+                let (own, words) = match hit {
+                    Hit::Record(own, crate::records::Pick::Row(nth)) => {
+                        let pane = app.state.panes.get(own).map(|pane| &pane.content);
+                        let Some(PaneContent::Records(records)) = pane else {
+                            return Err("no lists".into());
+                        };
+                        (own, records.rows[*nth].text.chars().take(12).collect())
+                    }
+                    Hit::Review(own, crate::panes::ReviewPick::Line(_, line)) => {
+                        (own, format!("{line} │"))
+                    }
+                    Hit::Debug(own, Press::Key('x')) => (own, "stop".to_owned()),
+                    Hit::Record(own, _) | Hit::Review(own, _) | Hit::Debug(own, _) => {
+                        (own, String::new())
+                    }
+                    _ => continue,
+                };
+                let (_, room) = (hits.panes.iter())
+                    .find(|(id, _)| id == own)
+                    .ok_or("a control of no pane")?;
+                assert_eq!(at.intersection(*room), *at, "{hit:?} in {tall} rows");
+                let row: String = (room.x..room.right())
+                    .filter_map(|x| buffer.cell((x, at.y)).map(|cell| cell.symbol()))
+                    .collect();
+                assert!(row.contains(&words), "{hit:?} in {tall} rows: {row}");
+                if !words.is_empty() {
+                    seen.insert(std::mem::discriminant(hit));
+                }
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            3,
+            "a row, a line and a control were each looked for"
+        );
         Ok(())
     }
 }

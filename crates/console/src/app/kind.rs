@@ -37,6 +37,8 @@ pub enum RequestKind {
     Recap(SessionId, Option<u64>),
     Watch(PaneId),
     Handoff,
+    /// Whether it asks how the debugger stands, or something of it.
+    Debug(SessionId, bool),
     /// `_yi/folders` for the folder the palette's query names, as typed.
     Folders(String),
     /// `_yi/read` of the worker's log, for a lists pane.

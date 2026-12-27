@@ -19,7 +19,7 @@ struct Cursor {
 }
 
 /// What one list remembers between frames. It lives in the hub, so it travels with its pane.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ListState {
     open: Option<Open>,
     cursor: Option<Cursor>,
@@ -28,6 +28,9 @@ pub struct ListState {
     said: Option<String>,
     /// The columns the pane's width had room for, a bit each; none until it was laid out.
     fit: Option<u32>,
+    /// How tall what is open under a row was laid out, for a pane that gives its list just the
+    /// height it needs.
+    detail: Option<f32>,
 }
 
 impl ListState {
@@ -38,6 +41,15 @@ impl ListState {
 
     pub(super) fn set_fit(&mut self, fit: u32) {
         self.fit = Some(fit);
+    }
+
+    /// The height under the open row; none until one was laid out.
+    pub fn detail(&self) -> Option<f32> {
+        self.detail
+    }
+
+    pub(super) fn set_detail(&mut self, tall: f32) {
+        self.detail = Some(tall);
     }
 
     /// The one row open in place.
@@ -135,7 +147,7 @@ impl ListState {
 
 /// Every list of one pane, by the part of the pane it is. A pane that is one list has the
 /// part `""`. Rows of one list share one open slot; two lists never share one.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Lists(BTreeMap<&'static str, ListState>);
 
 impl Lists {

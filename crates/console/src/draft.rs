@@ -544,6 +544,41 @@ mod tests {
         );
     }
 
+    /// Dies with a breakpoint drawn over the bar of a line not saved, or the cursor and a press a
+    /// column off in a file that has one.
+    #[test]
+    fn a_breakpoint_and_an_unsaved_line_stand_side_by_side() {
+        let mut tabs = opened();
+        let plain = tabs.gutter();
+        tabs.text.insert_str("é");
+        tabs.touched(0, Instant::now());
+        tabs.debug = crate::app::FileMarks {
+            breakpoints: vec![yi_types::debug::Breakpoint {
+                line: 1,
+                ..Default::default()
+            }],
+            stopped: Some(2),
+        };
+        assert_eq!(tabs.gutter(), plain + 1);
+        let theme = Theme::new(ColorTier::TrueColor, true);
+        let area = Rect::new(0, 0, 80, 20);
+        let (_, rows, _) = crate::editor_view::view(&mut tabs, area, &theme, false);
+        let rows: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        for row in ["1●▎ébefore", "2▸ line"] {
+            assert!(
+                rows.iter().any(|drawn| drawn.trim_end() == row),
+                "{rows:#?}"
+            );
+        }
+        // Slid under a long line, the margin stays.
+        tabs.scroll_left = 3;
+        let (_, rows, _) = crate::editor_view::view(&mut tabs, area, &theme, false);
+        let slid = rows
+            .iter()
+            .any(|row| row.to_string().starts_with("1●▎fore"));
+        assert!(slid, "{rows:#?}");
+    }
+
     /// Dies with the lines read, the cursor or the words selected moving off their letters as
     /// another app writes above, beside or between them.
     #[test]

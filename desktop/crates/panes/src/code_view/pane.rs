@@ -33,6 +33,7 @@ use yd_ui::theme::scale::{HIT, touch};
 use yd_ui::win::{Hub, Win, ask, dispatch};
 
 use super::{bars, edit, past, refs, settle};
+use crate::debugger::{fields, pane as debugger, source};
 use crate::lsp::marks;
 use yd_ui::states::status::Status;
 
@@ -89,7 +90,6 @@ pub struct Viewer {
     /// Marks for the file at this path: a language server's, a debugger's, names to follow.
     pub marks: Option<(String, Rc<Marks>)>,
     pub slot: Option<Slot>,
-    pub gutter: Gutter,
     selected: Option<(RowId, Lines)>,
 }
 
@@ -254,7 +254,7 @@ impl<'a> Shown<'a> {
 
     /// The marks others put on this file under the green bars of a file new in this thread,
     /// and on those what the language server says of it.
-    fn marks(&self, hub: &Hub, viewer: Option<&Viewer>) -> Rc<Marks> {
+    fn marks(&self, hub: &Hub, pane: PaneId, viewer: Option<&Viewer>) -> Rc<Marks> {
         let theirs = viewer
             .and_then(|viewer| viewer.marks.as_ref())
             .filter(|(file, _)| file == self.path)
@@ -263,6 +263,10 @@ impl<'a> Shown<'a> {
         let base = match self.is_new() {
             true => base.tint_all(Tint::Added),
             false => base,
+        };
+        let base = match fields::beside(hub, pane).and_then(|(_, held)| held) {
+            Some(held) => source::onto(base, &held.view, self.path),
+            None => base,
         };
         Rc::new(match &self.loaded {
             Some(loaded) => marks::onto(base, &hub.model, self.path, &loaded.doc),
@@ -277,6 +281,10 @@ pub fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
     if let Some(reference) = refs::thing_at(hub, pane, key) {
         return Some(reference);
     }
+    // A line of a timeline's change has the number it had then.
+    if past::open_in(hub, pane).is_some() {
+        return None;
+    }
     let shown = Shown::of(hub, pane)?;
     let line = line_of(key)?;
     let viewer = hub.panes.get::<Viewer>(Some(pane));
@@ -286,6 +294,12 @@ pub fn thing_at(hub: &Hub, pane: PaneId, key: &str) -> Option<Thing> {
         .map(|(_, lines)| *lines);
     let lines = selected.unwrap_or(Lines::new(line, line));
     thing(shown.path, &shown.loaded?.doc, lines)
+}
+
+/// The first line the reader selected in the file `pane` shows.
+pub(super) fn selected(hub: &Hub, pane: PaneId) -> Option<LineNo> {
+    let (file, lines) = hub.panes.get::<Viewer>(Some(pane))?.selected.as_ref()?;
+    (Shown::of(hub, pane)?.id == *file).then(|| lines.first())
 }
 
 /// The file a surface was built for, kept by the handler that hears it.
@@ -320,11 +334,11 @@ fn heard(win: &mut Win, open: &Open, event: CodeEvent, tx: &mut Tx) {
             }
             tx.live_only();
         }
+        CodeEvent::GutterPress(line) => edit::gutter(win, open.pane, line),
         CodeEvent::HoverStart(_)
         | CodeEvent::HoverEnd(_)
         | CodeEvent::Press(_)
         | CodeEvent::CommandPress(_)
-        | CodeEvent::GutterPress(_)
         | CodeEvent::SecondaryPress { .. } => {}
     }
 }
@@ -398,8 +412,11 @@ fn surface(pane: &PaneCx<'_>, key: &str, shown: &Shown<'_>, wide: Option<f32>) -
         loaded.doc.clone(),
         loaded.colours.clone(),
     )
-    .marks(shown.marks(pane.hub, viewer))
-    .gutter(viewer.map(|viewer| viewer.gutter).unwrap_or_default())
+    .marks(shown.marks(pane.hub, id, viewer))
+    .gutter(Gutter {
+        marks: edit::marked(pane.hub, id, shown.path, wide).is_some(),
+        signs: true,
+    })
     .on_event(move |win, event, tx| heard(win, &open, event, tx))
     .on_place(move |win, line, col, tx| edit::place(win, id, line, col, tx))
     .on_visible(move |win, lines| {
@@ -482,7 +499,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .map(|row| cut_row(tokens, &key, row));
     let typed = || {
         let loaded = shown.as_ref()?.loaded.as_ref();
-        edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc))
+        edit::surface(pane, &key, loaded.map(|loaded| &*loaded.doc), wide)
     };
     let body = past::body(pane, &key, whole)
         .or_else(|| settle::view(pane, &key, whole))
@@ -509,6 +526,8 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .h_full()
         .fill(colour(tokens.pane_tint.alpha(tokens.glass_pane)))
         .children(crumb)
+        .children(debugger::refusal(pane, &key))
+        .children(bars::unmarked(pane, &key))
         .children(settle::writing(pane, &key).or_else(|| bars::over(pane, &key)))
         .children(past::wrote(pane, &key))
         .children(found)
@@ -516,6 +535,7 @@ fn view(pane: &PaneCx<'_>, cx: &mut Cx<Win>) -> El {
         .child(body)
         .children(bars::keys(pane, &key))
         .children(edit::opened(pane.hub, pane.pane, &key))
+        .children(debugger::look(pane.hub, pane.pane, &key))
         .children(shown.as_ref().and_then(|shown| {
             let rev = shown.loaded.as_ref()?.doc.rev();
             Some(told(&key, shown.path, rev))

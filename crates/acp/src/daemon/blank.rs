@@ -10,6 +10,7 @@ use yi_runtime::schedule::{jobs_path, schedules_root};
 use yi_runtime::session_store::session_directory_name;
 use yi_types::acp_method::AcpDaemonSessionList;
 use yi_types::checkpoint::{FILE_SAVED_ENTRY_TYPE, MERGED_IN_ENTRY_TYPE};
+use yi_types::debug::DEBUG_METHOD;
 
 use super::{SessionEntry, Supervisor};
 
@@ -49,12 +50,18 @@ impl Supervisor {
         list
     }
 
-    /// Invariant: a shell or a cell writes no session line, so asking for one keeps the session
-    /// listed until the daemon restarts.
+    /// Invariant: a shell, a cell or a program being debugged writes no session line, so asking
+    /// for one keeps the session listed until the daemon restarts.
     pub(super) fn keep_worked(&mut self, method: &str, frame: &Value) {
-        if matches!(method, "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host")
-            && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str)
-        {
+        let works = match method {
+            "_yi/pty_open" | "_yi/kernel_execute" | "_yi/host" => true,
+            DEBUG_METHOD => {
+                let ask = frame.pointer("/params/do").and_then(Value::as_str);
+                matches!(ask, Some("launch" | "attach"))
+            }
+            _ => false,
+        };
+        if works && let Some(id) = frame.pointer("/params/sessionId").and_then(Value::as_str) {
             self.blank.rows.insert(id.to_owned(), Log::Kept);
         }
     }
@@ -315,6 +322,13 @@ mod tests {
                 };
                 supervisor.keep_worked(method, &json!({"params": {"sessionId": id}}));
             }
+            "launch" | "attach" => {
+                for ask in ["look", "break", case] {
+                    assert_eq!(listed(supervisor), 0, "{ask}: nothing runs yet");
+                    let params = json!({"sessionId": id, "do": ask, "pid": 7, "program": "é"});
+                    supervisor.keep_worked("_yi/debug", &json!({"params": params}));
+                }
+            }
             "another-job-labelled-mail" => {
                 let other = json!({"jobs": [born("someone-else")]}).to_string();
                 write_jobs(supervisor, id, &other)?;
@@ -360,6 +374,8 @@ mod tests {
             "shell",
             "cell",
             "host-call",
+            "launch",
+            "attach",
             "another-job-labelled-mail",
             "linked-jobs",
             "linked-log",

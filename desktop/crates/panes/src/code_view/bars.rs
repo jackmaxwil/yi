@@ -18,7 +18,7 @@ use yd_ui::theme::look::{CODE_LINE, LABEL, META, colour, white};
 use yd_ui::theme::scale::{PRESS, RADIUS_CHIP, touch};
 use yd_ui::win::{Field, Win};
 
-use super::edit::{Editor, act, begin, draft_of, editing, insert, typing, undo, with};
+use super::edit::{Editor, act, begin, covering, draft_of, editing, insert, typing, undo, with};
 use super::find::{self, Find, MOST, query_of, swap_of};
 use super::settle;
 use yd_ui::chrome::tabs::X;
@@ -158,6 +158,15 @@ pub(super) fn why_not(pane: &PaneCx<'_>, key: &str) -> Option<El> {
         .min_w(0.0)
         .shrink();
     Some(bar(tokens, format!("{key}.why-not")).child(said))
+}
+
+/// Why F9 set no breakpoint here, until what covers the text is closed.
+pub(super) fn unmarked(pane: &PaneCx<'_>, key: &str) -> Option<El> {
+    pane.state::<Editor>().filter(|editor| editor.unmarked)?;
+    let said = text(covering(pane.hub, pane.pane)?).font(LABEL);
+    let said = said.color(colour(pane.tokens().fg)).wrap();
+    let bar = bar(pane.tokens(), format!("{key}.unmarked"));
+    Some(bar.child(said.min_w(0.0).shrink()))
 }
 
 /// What stands over the text or its clashes: a file that moved, what an ask came to, or why the

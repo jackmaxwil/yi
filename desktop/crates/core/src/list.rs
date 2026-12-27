@@ -65,6 +65,8 @@ pub struct Detail {
     pub main: Main,
     /// Buttons drawn quiet, as ghosts: no fill and no ring.
     pub quiet: Vec<CommandId>,
+    /// Run on the row as a person opens it, such as asking for what it holds.
+    pub opens: Option<CommandId>,
 }
 
 /// The main button of a detail.

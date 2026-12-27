@@ -42,9 +42,6 @@ pub struct Root {
     pub touch: bool,
     /// Whether this app's source of a feed does the commands it is sent; else they come to nothing.
     pub does: fn(FeedId) -> bool,
-    /// The debugger's buttons with nothing behind them here, which `jack/debug-on-host` (#3208)
-    /// rebuilds. One that is carried out fails until it is taken off, so the list only shrinks.
-    pub debugger: &'static [&'static [&'static str]],
 }
 
 thread_local! {
@@ -488,21 +485,9 @@ pub fn promises(root: &Root) -> Result<Vec<String>, Fault> {
     Ok(found)
 }
 
-/// The debugger's buttons nothing carries out on any app.
-pub const DEBUGGER: [&str; 8] = [
-    "debugger.stop-when-changes",
-    "debugger.add-condition",
-    "debugger.turn-off",
-    "debugger.edit-condition",
-    "debugger.turn-on",
-    "debugger.stop-when-set",
-    "debugger.edit-watch",
-    "debugger.remove-watch",
-];
-
 /// The rows no scene can run, each with the test that runs it: one needs a second window, a file
 /// on disk or a session under way. A row that is off in every scene and not named here fails.
-const LIVE: [(&str, &str); 14] = [
+const LIVE: [(&str, &str); 21] = [
     ("window.cycle", "windows::hub::tests::apart"),
     ("design.hand", "design::pane::tests"),
     (
@@ -516,6 +501,34 @@ const LIVE: [(&str, &str); 14] = [
     (
         "code.find",
         "find_steps_through_the_matches_and_replaces_them",
+    ),
+    (
+        "debug.pause",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.step-over",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.step-in",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.step-out",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.restart",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.stop",
+        "a_press_steps_and_a_running_program_can_be_paused_and_stopped_but_not_stepped",
+    ),
+    (
+        "debug.break",
+        "a_file_typed_into_keeps_them_and_f9_works_on_the_carets_line",
     ),
     ("findings.accept-all", "findings::pane::tests"),
     ("finding.fix-now", "findings::pane::tests"),
@@ -531,26 +544,18 @@ const LIVE: [(&str, &str); 14] = [
     ("plugins.open-source", "shell::view::tests::outside"),
 ];
 
-/// Fails with every row that was refused, one a line, and every one named above that was not.
-pub fn all_carried(root: &Root, pressed: &[Pressed]) -> Result<(), Fault> {
-    let known = |row: &&Pressed| {
-        root.debugger
-            .iter()
-            .any(|l| l.contains(&row.command.as_str()))
-    };
-    let (listed, rest): (Vec<&Pressed>, Vec<&Pressed>) = pressed.iter().partition(known);
-    let carried: Vec<&Pressed> = listed.into_iter().filter(|r| r.refused.is_none()).collect();
+/// Fails with every row that was refused, one a line.
+pub fn all_carried(pressed: &[Pressed]) -> Result<(), Fault> {
     let shut = |r: &&Pressed| r.off.is_some() && !LIVE.iter().any(|(id, _)| *id == r.command);
-    let refused = rest.into_iter().filter(|r| r.refused.is_some() || shut(r));
+    let refused = pressed.iter().filter(|r| r.refused.is_some() || shut(r));
     let refused: Vec<&Pressed> = refused.collect();
-    if pressed.is_empty() {
-        return Err("no row was pressed".into());
+    match (pressed.len(), refused.len()) {
+        (0, _) => Err("no row was pressed".into()),
+        (_, 0) => Ok(()),
+        (_, n) => Err(format!(
+            "{n} rows do nothing when pressed\n{}",
+            table(refused.into_iter())
+        )
+        .into()),
     }
-    if refused.is_empty() && carried.is_empty() {
-        return Ok(());
-    }
-    let (one, two) = (refused.len(), carried.len());
-    let said = format!("{one} rows do nothing when pressed, {two} listed as #3208's are carried");
-    let bad = refused.into_iter().chain(carried);
-    Err(format!("{said}\n{}", table(bad)).into())
 }
