@@ -124,6 +124,8 @@ struct Step {
     reads: Kind,
     /// It asks only for the names of its tests, which a command of their own then runs.
     names: bool,
+    /// It is of the doc tests, which the command before it left out.
+    docs: bool,
     command: String,
 }
 
@@ -209,6 +211,7 @@ fn plan_one(book: &Book, scan: &Scan, root: &Path, path: &str, name: &str) -> Re
         picks: Vec::new(),
         reads: Kind::Cargo,
         names: false,
+        docs: false,
         command: one::listed(&package),
     };
     Ok(Plan {
@@ -285,8 +288,11 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
         let asks = names.is_some();
         let command = match of {
             Some(_) => names.or_else(|| runners::run(&marks, unit, &picks, file, &report)),
-            None => runners::list(unit, &report),
+            None => runners::list(&marks, unit, &report),
         };
+        let docs = all
+            .then(|| runners::docs(&marks, unit, of.is_none()))
+            .flatten();
         if let Some(command) = command {
             runs.insert(at);
             steps.push(Step {
@@ -294,9 +300,18 @@ fn plan(book: &Book, scan: &Scan, root: &Path, goal: Goal<'_>, dir: &Path) -> Re
                 picks,
                 reads: unit.kind,
                 names: asks,
+                docs: false,
                 command,
             });
         }
+        steps.extend(docs.map(|command| Step {
+            unit: at,
+            picks: Vec::new(),
+            reads: Kind::Cargo,
+            names: false,
+            docs: true,
+            command,
+        }));
     }
     if steps.is_empty() {
         let why = problems.into_iter().map(|problem| problem.text).next();
@@ -513,9 +528,14 @@ impl Bench {
                 kind: step.reads,
                 ..unit.clone()
             };
+            // What did not build before does not now, and that is said.
+            if step.docs && locked(&self.book).unbuilt {
+                continue;
+            }
             let mut step = step.clone();
             loop {
-                let places = Places::new(scan, &marks, step.unit, &unit, &step.picks);
+                let mut places = Places::new(scan, &marks, step.unit, &unit, &step.picks);
+                places.docs = step.docs;
                 let Some(left) = self.step(&marks, &places, &step, begun) else {
                     return false;
                 };

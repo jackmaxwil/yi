@@ -10,9 +10,6 @@ use yi_tools::quoted;
 /// Tests named one by one in a command; past it their whole files or packages are run.
 pub(super) const NAMED: usize = 400;
 
-/// Else cargo takes only the package at the root of a workspace that has one there.
-const WORKSPACE: &str = " --workspace";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Kind {
     Nextest,
@@ -210,13 +207,39 @@ impl Marks<'_> {
         }
     }
 
+    /// Whether the manifest in `dir` is a workspace's.
+    fn workspace(&self, dir: &str) -> bool {
+        let mut lines = self.text(dir, "Cargo.toml").unwrap_or_default().lines();
+        lines.any(|line| line.trim() == "[workspace]")
+    }
+
+    /// The option by which cargo takes all there is in `dir`: without it only the package at the root
+    /// of a workspace, and with it, in a package of one, those outside the chat's folder too.
+    fn every(&self, dir: &str) -> &'static str {
+        if self.workspace(dir) {
+            " --workspace"
+        } else {
+            ""
+        }
+    }
+
+    /// Whether there is a library in `dir`, or in a package of the workspace there: cargo refuses to
+    /// look for doc tests where there is none.
+    fn library(&self, dir: &str) -> bool {
+        self.texts.iter().any(|(path, text)| {
+            let Some(at) = path.strip_suffix("Cargo.toml") else {
+                return false;
+            };
+            let at = at.trim_end_matches('/');
+            let below = self.workspace(dir) && (dir.is_empty() || under(dir, at) != at);
+            (at == dir || below) && (text.contains("[lib]") || self.there(at, "src/lib.rs"))
+        })
+    }
+
     fn rust(&self, path: &str) -> Option<Unit> {
         let holds = |dir: &&str| self.text(dir, "Cargo.toml").is_some();
-        let whole = |dir: &&str| {
-            let mut lines = self.text(dir, "Cargo.toml").unwrap_or_default().lines();
-            lines.any(|line| line.trim() == "[workspace]")
-        };
-        let dir = over(path).find(whole).or_else(|| over(path).find(holds))?;
+        let whole = over(path).find(|dir| self.workspace(dir));
+        let dir = whole.or_else(|| over(path).find(holds))?;
         let nextest = self.on_path("cargo-nextest");
         Some(Unit {
             kind: if nextest { Kind::Nextest } else { Kind::Cargo },
@@ -486,7 +509,7 @@ pub(super) fn run(
     Some(match unit.kind {
         Kind::Nextest | Kind::Cargo => {
             let packages = match picks.is_empty() {
-                true => WORKSPACE.to_owned(),
+                true => marks.every(&unit.dir).to_owned(),
                 false => marks.packages(picks),
             };
             if picks.first().is_some_and(Pick::doc) {
@@ -591,14 +614,31 @@ pub(super) fn names(marks: &Marks<'_>, unit: &Unit, picks: &[Pick]) -> Option<St
     ))
 }
 
+/// The command that runs the doc tests of `unit`, or `lists` them: nextest leaves them out, and
+/// plain cargo does not.
+pub(super) fn docs(marks: &Marks<'_>, unit: &Unit, lists: bool) -> Option<String> {
+    let there = unit.kind == Kind::Nextest && marks.library(&unit.dir);
+    let program = there.then(|| unit.shell())??;
+    let every = marks.every(&unit.dir);
+    let lists = if lists {
+        " -- --list --format terse"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{program} test --doc --no-fail-fast --color never{every}{lists}"
+    ))
+}
+
 /// The command that asks `unit` for its own names, none for a runner that has none to give.
-pub(super) fn list(unit: &Unit, report: &Path) -> Option<String> {
+pub(super) fn list(marks: &Marks<'_>, unit: &Unit, report: &Path) -> Option<String> {
     let program = unit.shell()?;
+    let every = marks.every(&unit.dir);
     Some(match unit.kind {
         Kind::Nextest => {
-            format!("{program} nextest list --color never --message-format json{WORKSPACE}")
+            format!("{program} nextest list --color never --message-format json{every}")
         }
-        Kind::Cargo => format!("{program} test --color never{WORKSPACE} -- --list --format terse"),
+        Kind::Cargo => format!("{program} test --color never{every} -- --list --format terse"),
         // Not `-q`: with one more in the project's settings a count stands in place of the names.
         Kind::Pytest => format!("{program} --collect-only --verbosity=-1 --color=no"),
         Kind::Vitest => format!(

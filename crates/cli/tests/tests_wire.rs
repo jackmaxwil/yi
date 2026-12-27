@@ -711,6 +711,35 @@ fn one_rust_test_pressed_is_the_only_one_that_runs() -> TestResult {
     Ok(())
 }
 
+/// Dies with Run all in a package of a workspace going to the packages beside it, which are not in
+/// the chat's folder, or with the examples in comments left out without a word: nextest runs none.
+#[test]
+fn run_all_is_of_the_chats_folder_and_of_the_doc_tests_too() -> TestResult {
+    for (at, every) in [("rs/crates/a", ""), ("rs", " --workspace")] {
+        for nextest in [true, false] {
+            let dir = Scratch::new("yi-tests-docs")?;
+            let play = Play::new(&dir, &["rs"])?;
+            if !nextest {
+                std::fs::remove_file(play.bin.join("cargo-nextest"))?;
+            }
+            let (_daemon, socket) = serve(&dir, &play)?;
+            let mut app = App::new(&socket, &play.root.join(at))?;
+            app.press(TestsAsk::Run(TestsOf::All))?;
+            app.until(|bench| bench.run().is_some() && !bench.going())?;
+            let ran = play.ran();
+            assert_eq!(ran.contains("--workspace"), !every.is_empty(), "{ran}");
+            let docs = format!("cargo test --doc --no-fail-fast --color never{every}\n");
+            assert_eq!(ran.contains(&docs), nextest, "{ran}");
+            let files = app.bench.files().iter();
+            let files = files.filter(|file| file.path == "alpha-one doc tests");
+            let mut tests = files.flat_map(|file| &file.tests);
+            let state = tests.next().map(|test| test.state.clone());
+            assert_eq!(state, Some(TestState::Passed), "{at} nextest {nextest}");
+        }
+    }
+    Ok(())
+}
+
 /// Dies with a test debugged beside others or from the folder cargo does not run it in, or with
 /// only the app that pressed told of its debugger.
 #[test]

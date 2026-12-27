@@ -207,6 +207,8 @@ pub(super) struct Places {
     by_path: HashMap<String, Range<usize>>,
     /// The rows the command is of, none for every one of the unit.
     only: Option<HashSet<String>>,
+    /// It is of the doc tests alone.
+    pub(super) docs: bool,
 }
 
 pub(super) struct Place {
@@ -283,12 +285,14 @@ impl Places {
             by_name,
             by_path,
             only,
+            docs: false,
         }
     }
 
     /// Whether the command is of tests at `path`.
     pub(super) fn asks(&self, path: &str) -> bool {
-        self.only.as_ref().is_none_or(|only| only.contains(path))
+        let only = self.only.as_ref();
+        only.is_none_or(|only| only.contains(path)) && (!self.docs || path.ends_with(" doc tests"))
     }
 
     /// The rows a program's tests are in, whether the reading found them or only their runner.

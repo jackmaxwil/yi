@@ -1718,6 +1718,9 @@ fn the_machines_own_cargo_runs_a_workspace() -> TestResult {
         ("tests::returns_an_error", Failed),
     ];
     assert_eq!(desk.states("rs/crates/a/src/lib.rs"), stated(&lib));
+    let docs = desk.states("alpha-one doc tests");
+    let docs: Vec<TestState> = docs.into_iter().map(|(_, state)| state).collect();
+    assert_eq!(docs, [Passed]);
     let whole = [("from_outside", Passed)];
     assert_eq!(desk.states("rs/crates/a/tests/whole.rs"), stated(&whole));
     let beta = [("from_outside", Failed)];
