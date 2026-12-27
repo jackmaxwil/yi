@@ -5,6 +5,7 @@ raise: tests +49
 raise: crate runtime +10
 raise: crate tui +5
 raise: crate types +3
+cut: none crates/tui/src/specrow.rs
 ---
 
 **What the spec tables had dropped is back.** A check that named a metric's id hid the measured
