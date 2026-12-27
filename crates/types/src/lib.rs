@@ -138,6 +138,7 @@ pub mod search;
 pub mod secret;
 pub mod settings;
 pub mod spec;
+pub mod spec_row;
 pub mod status_mark;
 pub mod steps;
 pub mod subagent;
