@@ -205,8 +205,8 @@ impl ChildTree {
         )
     }
 
-    /// Cut at `parent`'s HEAD: its dirt stays there, or carrying it would commit a person's edits
-    /// as the child's. Returns the tree and what the parent's model should hear.
+    /// Cut at `parent`'s HEAD, less its dirt, which would commit a person's edits as the child's,
+    /// and with this id's earlier work laid over it. Returns also what the parent should hear.
     pub fn fork(
         pool: &Pool,
         parent: &Path,
@@ -221,14 +221,16 @@ impl ChildTree {
         let parent = top.as_path();
         let base =
             Sha::parse(&head).ok_or_else(|| LaneError::Forge(format!("HEAD is no sha: {head}")))?;
+        let branch = BranchName::for_session(child_id)?;
+        let path = forks_dir(pool.home()).join(child_id);
         let base = plan.at.clone().unwrap_or(base);
+        let earlier = earlier_work(pool, &path, &branch, &base)?;
         let until = Instant::now().checked_add(LIST_BUDGET);
         let args = ["status", "--porcelain", "-z", "--ignored"];
         let status = git_capped(parent, &args, until, PLUMBING_CAP);
         let state = status.as_ref().ok().and_then(|status| parent_state(status));
         let forks = forks_dir(pool.home());
         std::fs::create_dir_all(&forks).map_err(io_error(&forks))?;
-        let path = forks.join(child_id);
         let held_path = forks.join(format!("{child_id}.held"));
         let held = yi_session::lock_file(&held_path).map_err(io_error(&held_path))?;
         let record = SlotState {
@@ -240,7 +242,6 @@ impl ChildTree {
             serde_json::to_vec(&record).map_err(|error| LaneError::Forge(error.to_string()))?;
         let record_path = path.with_extension("json");
         yi_session::replace_file(&record_path, &bytes).map_err(io_error(&record_path))?;
-        let branch = BranchName::for_session(child_id)?;
         let text = path.to_string_lossy().into_owned();
         let reason = format!("session:{child_id}");
         let add = [
@@ -251,7 +252,7 @@ impl ChildTree {
             "--lock",
             "--reason",
             &reason,
-            "-b",
+            "-B",
         ];
         let mut args: Vec<&str> = add.to_vec();
         args.extend([branch.as_str(), &text, base.as_str()]);
@@ -294,6 +295,9 @@ impl ChildTree {
                 let now = super::warm::snapshot(tree.path(), None)?;
                 super::tree::rewind(tree.path(), files, &now, &[])?;
             }
+        }
+        if let Some(tip) = &earlier {
+            rows.extend(lay_over(tree.path(), tip)?);
         }
         let ignored = state
             .as_ref()
@@ -396,10 +400,55 @@ impl ChildTree {
     }
 }
 
+/// The tip of the branch a child of this id worked on, unless `base` holds that work already. A
+/// tree a dead Yi left is committed there first.
+fn earlier_work(
+    pool: &Pool,
+    path: &Path,
+    branch: &BranchName,
+    base: &Sha,
+) -> Result<Option<Sha>, LaneError> {
+    if path.exists() && (is_held(path) || !reclaim(pool.home(), path)) {
+        let at = path.display();
+        return Err(LaneError::Forge(format!(
+            "its checkout {at} is still in use, or its files could not be committed"
+        )));
+    }
+    // A reclaim ran inside the tree it moved away, so git still lists the branch as checked out.
+    git(pool.repo(), &["worktree", "prune", "--expire=now"])?;
+    if !pool.branch_exists(branch)? {
+        return Ok(None);
+    }
+    let tip = git(pool.repo(), &["rev-parse", branch.as_str()])?;
+    let shared = git(pool.repo(), &["merge-base", base.as_str(), branch.as_str()])?;
+    Ok((shared.trim() != tip.trim())
+        .then(|| Sha::parse(tip.trim()))
+        .flatten())
+}
+
+/// The work up to `tip` as uncommitted changes of a clean tree; a row names the files where it
+/// conflicts, which carry git's own markers.
+fn lay_over(tree: &Path, tip: &Sha) -> Result<Option<String>, LaneError> {
+    let merged = git(
+        tree,
+        &["merge", "-q", "--squash", "--no-commit", tip.as_str()],
+    );
+    let torn = git(tree, &["diff", "--name-only", "--diff-filter=U"])?;
+    if torn.trim().is_empty() {
+        return merged.map(|_| None);
+    }
+    git(tree, &["add", "-A"])?;
+    let files = torn.trim().lines().collect::<Vec<_>>().join(", ");
+    Ok(Some(format!(
+        "earlier work conflicts with the repository it is now cut from, and git's conflict markers show where in: {files}"
+    )))
+}
+
 fn retire_at(pool: &Pool, path: &Path) {
     let text = path.to_string_lossy().into_owned();
     let _gone_already_is_fine = git(pool.repo(), &["worktree", "unlock", &text]);
-    let tomb = path.with_extension("gone");
+    // A child cut again leaves a second tree under its id, perhaps before the first is swept.
+    let tomb = path.with_extension(format!("{}.gone", yi_session::now_ms()));
     if std::fs::rename(path, &tomb).is_ok() {
         let _the_next_sweep_prunes = git(pool.repo(), &["worktree", "prune", "--expire=now"]);
     }

@@ -104,7 +104,7 @@ pub(crate) fn context_block(kwargs: &Map<String, Value>) -> Result<Option<String
     Ok(Some(block))
 }
 
-const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message";
+const UNWOKEN: &str = "not now: it can start no turn, its deadline being over or this host closing; its inbox keeps the message, and a followup=True with deadline_s=<seconds> gives it a new one";
 
 fn presented_when(state: Delivery) -> &'static str {
     match state {
@@ -152,8 +152,15 @@ pub fn register_child_messaging(
             if matches!(target.as_str(), "parent" | "all") {
                 return sender.send_mail(&target, &draft);
             }
-            own.route_mail(PARENT_NAME, &target, &draft)
-                .or_else(|_| sender.send_mail(&target, &draft))
+            crate::lease::off_executor("agent_message.send", move || {
+                own.revive(&target, &draft)?;
+                let sent = own.route_mail(PARENT_NAME, &target, &draft);
+                sent.or_else(|refused| match draft.limits.is_empty() {
+                    true => sender.send_mail(&target, &draft),
+                    false => Err(refused),
+                })
+            })
+            .await
         })
     });
     let (sender, own) = (link.clone(), Arc::clone(local));
@@ -251,12 +258,15 @@ impl SubagentHost {
     /// `agent_message.send` for a sender the registry fixed: the payload names the target,
     /// the message and its kind, never who sent it.
     pub fn send(
-        &self,
+        self: &Arc<Self>,
         from: &str,
         payload: &Map<String, Value>,
     ) -> Result<Map<String, Value>, String> {
         let (target, draft) = Draft::from_payload(payload)?;
-        self.route_mail(from, &target, &draft)
+        match from {
+            PARENT_NAME => self.send_down(&target, &draft),
+            _ => self.route_mail(from, &target, &draft),
+        }
     }
 
     /// §12 routing, one seam for all three directions: a child reaches its
@@ -444,12 +454,12 @@ impl SubagentHost {
             // A revoked child is admitted no new work; its inbox still keeps the message.
             Some(record) if record.lease.revoked.is_some() && envelope.kind != Kind::Cancel => (
                 Delivery::Inboxed,
-                "never: its lease is revoked, and its inbox keeps the message",
+                "never: its lease is revoked, and its inbox keeps the message; followup=True with tokens=<n> or deadline_s=<seconds> gives it a new one",
             ),
             // A spent lease admits no new work; its inbox still keeps the message.
             Some(record) if record.spent.crossed && envelope.kind != Kind::Cancel => (
                 Delivery::Inboxed,
-                "never: its token lease is spent, and its inbox keeps the message",
+                "never: its token lease is spent, and its inbox keeps the message; followup=True with tokens=<n> gives it a new one",
             ),
             // Incident: a message to a child on another host started a turn of its mirror here, on
             // this machine's files and model.

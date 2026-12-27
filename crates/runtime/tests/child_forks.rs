@@ -83,6 +83,47 @@ fn the_child_is_a_clean_tree_at_head_and_writes_reach_only_it() -> TestResult {
     Ok(())
 }
 
+/// Dies with a child cut again losing the work it had, or handed it on a tree its parent has
+/// since moved past: a Yi that died leaves the checkout behind, uncommitted files and all.
+#[test]
+fn a_child_cut_again_finds_its_work_on_the_parents_current_tree() -> TestResult {
+    let rig = Rig::new("again")?;
+    let (tree, _) = rig.fork("c1")?;
+    let at = tree.path().to_path_buf();
+    std::fs::write(at.join("src/deep/a.txt"), "the child's\n")?;
+    std::fs::write(at.join("pane.txt"), "ported\n")?;
+    let busy = rig.fork("c1").err().ok_or("cut under a live child")?;
+    assert!(busy.to_string().contains("still in use"), "{busy}");
+    // What a killed process leaves: the lock goes with it, the files stay.
+    drop(tree);
+    assert!(at.join("pane.txt").is_file());
+    std::fs::write(rig.repo.join("later.txt"), "the parent's\n")?;
+    git(&rig.repo, &["add", "-A"])?;
+    git(&rig.repo, &["commit", "-q", "-m", "later"])?;
+
+    let (tree, rows) = rig.fork("c1")?;
+    let read = |file: &str| std::fs::read_to_string(tree.path().join(file));
+    assert_eq!(read("src/deep/a.txt")?, "the child's\n");
+    assert_eq!(read("pane.txt")?, "ported\n");
+    assert_eq!(read("later.txt")?, "the parent's\n");
+    assert!(!rows.iter().any(|row| row.contains("conflict")), "{rows:?}");
+    drop(tree);
+
+    std::fs::write(rig.repo.join("src/deep/a.txt"), "the parent's\n")?;
+    git(&rig.repo, &["commit", "-qam", "clash"])?;
+    let (tree, rows) = rig.fork("c1")?;
+    let torn = std::fs::read_to_string(tree.path().join("src/deep/a.txt"))?;
+    assert!(
+        torn.contains("<<<<<<<") && torn.contains("the child's"),
+        "{torn}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("src/deep/a.txt")),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_session_in_a_subdirectory_still_forks_the_whole_repository() -> TestResult {
     let rig = Rig::new("subdir")?;

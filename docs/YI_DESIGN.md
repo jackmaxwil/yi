@@ -986,8 +986,18 @@ A detached `AgentSession` admitted by `SubagentHost` under a lease, a wall and a
   its cause, as hint-graph edges out of `rlm.wait` on `child_ended(<fact>)`: the finish notice,
   `result`'s error and the member's `note` in `rlm.status` and `rlm.wait` end in the same line.
   Most name `rlm.send(name, …, followup=True)`, which starts the kept child's next run and lifts a
-  cancel; a refused request, a spent limit, a transcript that stopped saving and a child on
-  another host name a new child. A child on another host takes no message after its brief.
+  cancel, with `deadline_s=` or `tokens=` where its limit is used up; a refused request and a
+  child on another host name a new child. A child on another host takes no message after its brief.
+- A parent's follow-up reaches a child that could not take a turn as it stands: its limits used
+  up, its transcript no longer saving, its worktree given back, deleted, or cut off with the Yi
+  that ran it. `SubagentHost::revive` builds the session again over the kept transcript, from the
+  contract on its last `spawned` line: same id, role, tools, model and walls (under the parent's
+  own of today), a new lease drawn from the parent's, billed from its next turn. Limits are renewed
+  only when named (`tokens`, `deadline_s` on `rlm.send`, which need `followup`). Its worktree is
+  cut from the parent's HEAD under the same branch, with work HEAD lacks laid over it uncommitted
+  and conflicts marked. One rebuild runs at a time, and a service's respawn is the same rebuild.
+  Refused by name: a line with no contract, a service, a child in a forked `tree`, on another host,
+  or of a session that worked in another directory. Nothing runs again unasked after a restart.
 - A child's replies are billed to its parent as each one ends, whatever ending follows; a dropped
   reply of unknown usage is billed by its settlement alone.
 - `ChildUpdate` adds optional `session`, `role`, `task`, and terminal `elapsedMs`; the spawn trail

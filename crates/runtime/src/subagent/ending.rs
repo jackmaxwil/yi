@@ -78,7 +78,8 @@ fn fact(exit: ChildExit, error: &str) -> Option<&'static str> {
             FailClass::Provider => provider(error),
             FailClass::KernelDeath => graph::CHILD_KERNEL,
             FailClass::OutputLimit => graph::CHILD_CUT,
-            FailClass::Unsaved | FailClass::RefusedSpawn => graph::CHILD_CLOSED,
+            FailClass::Unsaved => graph::CHILD_OPEN,
+            FailClass::RefusedSpawn => graph::CHILD_CLOSED,
             FailClass::Deadline | FailClass::LeaseSpent => graph::CHILD_SPENT,
             // A child's own verdict on its work, or its check's: it needs an answer, not a nudge.
             FailClass::RedCheck | FailClass::Other => graph::CHILD_STEER,

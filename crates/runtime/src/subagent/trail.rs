@@ -39,7 +39,7 @@ impl super::SubagentHost {
         (file.extension().is_some_and(|ext| ext == "jsonl")).then(|| file.with_extension(""))
     }
 
-    fn parent_file(&self) -> Option<PathBuf> {
+    pub(super) fn parent_file(&self) -> Option<PathBuf> {
         let store = (self.options.store)()?;
         yi_session::lock_session(&store).file_path().cloned()
     }
@@ -133,24 +133,28 @@ impl super::SubagentHost {
     }
 
     pub fn trail(&self, name: &str) -> Option<PathBuf> {
+        Some(self.last_spawned(name)?.1)
+    }
+
+    /// The newest spawn line of a child of this session, by name or id, and its transcript.
+    pub(super) fn last_spawned(&self, name: &str) -> Option<(ChildSpawned, PathBuf)> {
         let base = self.parent_file()?.parent()?.to_path_buf();
         let store = (self.options.store)()?;
-        let store = yi_session::lock_session(&store);
-        spawned_path(&store, &base, name)
+        let line = spawned(&yi_session::lock_session(&store), name)?;
+        let path = base.join(&line.path);
+        Some((line, path))
     }
 }
 
-/// The file of the child `name` (or id) that `store`'s trail records as spawned, under `base`.
-pub(crate) fn spawned_path(
-    store: &yi_session::SessionStore,
-    base: &std::path::Path,
-    name: &str,
-) -> Option<PathBuf> {
+/// The last child `name` (or id) that `store`'s trail records as spawned: a name is free again
+/// once its child is deleted, so an earlier line may name another child.
+pub(crate) fn spawned(store: &yi_session::SessionStore, name: &str) -> Option<ChildSpawned> {
     let query = yi_session::EntryQuery {
         custom_type: Some(CHILD_ENTRY.to_owned()),
         ..Default::default()
     };
-    store.find_entries(&query).ok()?.iter().find_map(|entry| {
+    let lines = store.find_entries(&query).ok()?;
+    lines.iter().find_map(|entry| {
         let yi_types::entry::Entry::Custom {
             data: Some(data), ..
         } = entry
@@ -159,7 +163,7 @@ pub(crate) fn spawned_path(
         };
         match serde_json::from_value(data.clone()).ok()? {
             ChildTrail::Spawned(line) if line.name == name || line.id.as_str() == name => {
-                Some(base.join(line.path))
+                Some(line)
             }
             _ => None,
         }

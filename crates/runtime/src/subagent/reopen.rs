@@ -1,0 +1,374 @@
+//! A follow-up to a child that can start no run as it stands: the session is built again over its
+//! kept transcript, from the contract it was spawned with.
+
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
+
+use serde_json::{Map, Value};
+use yi_types::lease::Lease;
+use yi_types::subagent::{ChildContract, ChildExit, ChildSpawned, FailClass};
+
+use super::{ChildRecord, Isolation, PARENT_NAME, Standing, SubagentHost, build, reader, record};
+use crate::lease::Ask;
+use crate::mail::Draft;
+use crate::session::AgentSession;
+
+fn isolation_of(host: &SubagentHost, contract: &ChildContract) -> Result<Isolation, String> {
+    let asked = build::parse_isolation(&contract.kwargs)?;
+    Ok(build::under_image(asked, host.held_wall().image))
+}
+
+/// The spawn's own limits, with any the follow-up named in their place.
+fn ask_of(contract: &ChildContract, limits: &Map<String, Value>) -> Result<Ask, String> {
+    let mut kwargs = contract.kwargs.clone();
+    kwargs.extend(limits.clone());
+    Ask::from_kwargs(&kwargs)
+}
+
+/// What a rebuilt child is told before the message that woke it.
+fn waking(tree: Option<&(crate::lane::fork::ChildTree, Vec<String>)>) -> String {
+    let checkout = tree.map_or_else(String::new, |(tree, rows)| {
+        let rows: String = rows.iter().map(|row| format!("\n- {row}")).collect();
+        format!(
+            " Your checkout is a new one at {}, cut from the repository as it is now. Your earlier work there is in it, uncommitted, unless it was merged already or your parent discarded it.{rows}",
+            tree.path().display()
+        )
+    });
+    format!(
+        "[You were continued. This session was built again from its transcript, so check a kernel variable is still there before you use it.{checkout}]"
+    )
+}
+
+impl ChildRecord {
+    /// Invariant: a spent, late or revoked child runs again only on limits its parent named.
+    pub(crate) fn exhausted(&self, now: u64) -> bool {
+        self.spent.crossed
+            || self.deadline_hit
+            || self.lease.revoked.is_some()
+            || self.lease.deadline_ms.is_some_and(|ends| ends <= now)
+    }
+}
+
+impl SubagentHost {
+    /// The parent's word to a child, which is built again first when it could not take a turn.
+    pub(crate) fn send_down(
+        self: &Arc<Self>,
+        target: &str,
+        draft: &Draft,
+    ) -> Result<Map<String, Value>, String> {
+        self.revive(target, draft)?;
+        self.route_mail(PARENT_NAME, target, draft)
+    }
+
+    /// A refusal here is this host's own child's; a name it never held is the family's to find.
+    pub(crate) fn revive(self: &Arc<Self>, target: &str, draft: &Draft) -> Result<(), String> {
+        let one_child = !matches!(target, "all" | PARENT_NAME) && !target.contains("://");
+        if !draft.followup || !one_child {
+            return Ok(());
+        }
+        draft.admit(PARENT_NAME)?;
+        let limits = &draft.limits;
+        // Invariant: two follow-ups at once build one child; the second finds the first's record.
+        let _one_at_a_time = self.reviving.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = {
+            let children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            match Self::key_of(&children, target) {
+                Err(error) if error.contains(super::AMBIGUOUS) => return Err(error),
+                key => key.ok().filter(|key| children.get(key).is_some()),
+            }
+        };
+        match held {
+            Some(key) => self.reseat(&key, limits),
+            None => self.reopen(target, limits),
+        }
+    }
+
+    /// A child still in the roster: untouched when a message alone wakes it.
+    fn reseat(self: &Arc<Self>, key: &str, limits: &Map<String, Value>) -> Result<(), String> {
+        let (contract, renew, treeless) = {
+            let children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            let record = children.get(key).ok_or("the child is gone")?;
+            let name = &record.session_name;
+            if !limits.is_empty() {
+                if record.remote {
+                    return Err(format!(
+                        "child \"{name}\" runs on another machine, which takes no new limits; give a new child what it found"
+                    ));
+                }
+                if record.exit.is_none() {
+                    return Err(format!(
+                        "child \"{name}\" is still running: await rlm.extend(\"{name}\", by_s=…) moves its deadline"
+                    ));
+                }
+            }
+            let fixed = record.remote || matches!(record.standing, Standing::Service(_));
+            let isolated = isolation_of(self, &record.contract)? != Isolation::None;
+            let treeless = isolated && record.worktree.is_none();
+            let class = FailClass::Unsaved;
+            let unsaved = record.exit == Some(ChildExit::Failed { class });
+            let renew = !limits.is_empty();
+            let stuck = (unsaved || treeless) && !record.exhausted(self.lease_now());
+            if record.exit.is_none() || fixed || !(renew || stuck) {
+                return Ok(());
+            }
+            (record.contract.clone(), renew, treeless)
+        };
+        let lease = match renew {
+            true => Some(self.renew(key, &ask_of(&contract, limits)?)?),
+            false => None,
+        };
+        let mut tree = None;
+        if treeless {
+            let mut cast = self.cast_again(&contract)?;
+            let in_image = matches!(isolation_of(self, &contract)?, Isolation::Container(_));
+            tree = Some(self.fork_child_tree(key, &contract.kwargs, in_image, &mut cast)?);
+        }
+        let note = waking(tree.as_ref());
+        if let Some((tree, _)) = tree {
+            let container = self.contain(&isolation_of(self, &contract)?, Some(tree.path()))?;
+            let mut children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            let record = children.get_mut(key).ok_or("the child is gone")?;
+            // The plan disposed of the tree it managed; this one is the parent's to merge.
+            (record.worktree, record.container, record.managed) = (Some(tree), container, false);
+        }
+        let session = self.rebuild(key, &|_| false)?;
+        if let Ok(mut children) = self.children.lock()
+            && let Some(record) = children.get_mut(key)
+        {
+            (record.concluding, record.concluded_runs) = (false, 0);
+            if lease.is_some() {
+                record.deadline_hit = false;
+                record.spent = record::Billing::default();
+            }
+        }
+        self.schedule_deadline(lease.and_then(|lease| lease.deadline_ms));
+        self.watch(key.to_owned(), &session);
+        session.deliver(crate::session::task(&note), false);
+        Ok(())
+    }
+
+    /// Settles what the last lease left and draws the next one on the same record.
+    pub(super) fn renew(&self, key: &str, ask: &Ask) -> Result<Lease, String> {
+        let (drawn, settled) = {
+            let mut children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            let record = children.get_mut(key).ok_or("the child is gone")?;
+            let settled = self.settle_lease(record);
+            record.lease.tokens = None;
+            // Invariant: the kept transcript was charged to the lease that ended with it, so the
+            // next one is billed from where its own turns begin.
+            record.billed_from = record.session.messages().len();
+            let name = record.session_name.clone();
+            let drawn = self.draw(&children, &name, ask);
+            if let (Ok(lease), Some(record)) = (&drawn, children.get_mut(key)) {
+                record.lease = lease.clone();
+            }
+            (drawn, settled)
+        };
+        self.journal_settled(settled);
+        drawn
+    }
+
+    fn cast_again(&self, contract: &ChildContract) -> Result<build::Cast, String> {
+        let mut kwargs = contract.kwargs.clone();
+        let (now, _) = (self.options.defaults)();
+        if !kwargs.contains_key("model") && super::models::selector_of(&now) != contract.model {
+            kwargs.insert("model".to_owned(), contract.model.as_str().into());
+        }
+        kwargs.insert("thinking".to_owned(), contract.thinking.as_str().into());
+        let mut cast = self.cast(&kwargs, &isolation_of(self, contract)?)?;
+        if let Some(reader) = cast.3.as_mut() {
+            let partition = kwargs.get("partition").and_then(Value::as_array);
+            reader.fenced = partition.is_some_and(|urls| !urls.is_empty());
+        }
+        Ok(cast)
+    }
+
+    /// The record's next session over the same transcript, in its own tree and under its own wall.
+    /// `stopped` is asked again under the lock, since nothing held the record while it was built.
+    pub(super) fn rebuild(
+        self: &Arc<Self>,
+        key: &str,
+        stopped: &dyn Fn(&Standing) -> bool,
+    ) -> Result<Arc<AgentSession>, String> {
+        let (name, contract, dir, store, lease, tree, container) = {
+            let children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            let record = children.get(key).ok_or("the child is gone")?;
+            let tree = record
+                .worktree
+                .as_ref()
+                .map(|tree| tree.path().to_path_buf());
+            let container = record.container.as_ref().map(|up| up.name().to_owned());
+            let store = record.session.store();
+            (
+                record.session_name.clone(),
+                record.contract.clone(),
+                record.session_dir.clone(),
+                store,
+                record.lease.clone(),
+                tree,
+                container,
+            )
+        };
+        // A store that refused one entry refuses every later one; its file is a true prefix.
+        let refused = store.as_ref().and_then(|store| {
+            let store = yi_session::lock_session(store);
+            store.refusal().and_then(|_| store.file_path().cloned())
+        });
+        let store = match refused {
+            None => store,
+            Some(file) => Some(yi_session::open_shared(&file).ok_or_else(|| {
+                format!("child \"{name}\" cannot be continued: its transcript {} no longer opens; give a new child what it found", file.display())
+            })?),
+        };
+        let mut cast = self.cast_again(&contract)?;
+        if let Some(tree) = &tree {
+            cast.2 = self.wall_into(std::mem::take(&mut cast.2), tree);
+        }
+        cast.2.container = container.or(cast.2.container);
+        let (session, family) = self.build(cast, &name, &dir, tree.as_deref(), &lease, store)?;
+        reader::shape_root(&session, &contract.kwargs);
+        let session = Arc::new(session);
+        let dead = {
+            let mut children = self
+                .children
+                .lock()
+                .map_err(|_| "subagent state poisoned")?;
+            match children.get_mut(key) {
+                Some(record) if !stopped(&record.standing) => {
+                    if matches!(record.standing, Standing::Service(_)) {
+                        super::service::watch_kernel(&session);
+                    }
+                    record.family = family;
+                    std::mem::replace(&mut record.session, Arc::clone(&session))
+                }
+                _ => {
+                    drop(children);
+                    Self::retire_child(&session);
+                    return Err("it was stopped while its next run was being built".to_owned());
+                }
+            }
+        };
+        self.options.family_live.enroll(&session);
+        // A queued or woken receipt is owed a turn: what the dead run never drained moves on.
+        session.adopt_pending(&dead);
+        Self::retire_child(&dead);
+        // A request parked on the dead session is refused by name, never answered by this one.
+        if let Ok(mut desk) = self.mail.lock() {
+            desk.drop_respondent(&name, "respawned");
+        }
+        Ok(session)
+    }
+
+    /// A child no record names: deleted, or spawned before this Yi started. A name no ledger line
+    /// holds is left to the delivery, which answers it.
+    fn reopen(self: &Arc<Self>, target: &str, limits: &Map<String, Value>) -> Result<(), String> {
+        let Some((line, path)) = self.last_spawned(target) else {
+            return Ok(());
+        };
+        let name = line.name.as_str();
+        let refused = |why: &str| {
+            format!(
+                "child \"{name}\" cannot be continued: {why}. Read history://{name}/tail/20 and give a new child what it found"
+            )
+        };
+        let contract = self.continuable(&line).map_err(|why| refused(&why))?;
+        let kept = self.reaped.get(name).filter(|store| {
+            let store = yi_session::lock_session(store);
+            store.file_path() == Some(&path) && store.refusal().is_none()
+        });
+        let store = kept.or_else(|| yi_session::open_shared(&path));
+        let store = store.ok_or_else(|| refused("its transcript is gone"))?;
+        let ask = ask_of(&contract, limits)?;
+        let check = super::optional_string(&contract.kwargs, "check")?;
+        self.admits_one(check.as_deref())?;
+        let isolation = isolation_of(self, &contract)?;
+        let mut cast = self.cast_again(&contract)?;
+        let reads = (cast.3.as_ref()).is_some_and(|reader| reader.role == reader::Role::Reader);
+        let standing = if reads {
+            Standing::Reader
+        } else {
+            Standing::Worker
+        };
+        let (reserved, lease) = self.reserve(name, &ask, &standing)?;
+        let id = line.id.as_str();
+        let tree = match isolation {
+            Isolation::None => None,
+            _ => {
+                let in_image = matches!(isolation, Isolation::Container(_));
+                Some(self.fork_child_tree(id, &contract.kwargs, in_image, &mut cast)?)
+            }
+        };
+        let note = waking(tree.as_ref());
+        let tree = tree.map(|(tree, _)| tree);
+        let cwd = tree.as_ref().map(|tree| tree.path());
+        let container = self.contain(&isolation, cwd)?;
+        cast.2.container = (container.as_ref().map(|up| up.name().to_owned())).or(cast.2.container);
+        let dir = path.parent().map_or_else(PathBuf::new, PathBuf::from);
+        let (session, family) = self.build(cast, name, &dir, cwd, &lease, Some(store))?;
+        reader::shape_root(&session, &contract.kwargs);
+        let session = Arc::new(session);
+        self.options.family_live.enroll(&session);
+        let role = line.role.as_deref().unwrap_or("root");
+        let task = line.task.clone().unwrap_or_default();
+        let rows = record::ChildRows::new(Some(line.session.clone()), role, task);
+        let deadline_ms = lease.deadline_ms;
+        let mut record = ChildRecord::new(name, dir, (contract, lease), standing, rows, &session);
+        record.trail = self.parent_file();
+        record.spawned_by = line.spawned_by.clone();
+        (record.worktree, record.container, record.family) = (tree, container, family);
+        (record.parent_close, record.check) = (ask.parent_close, check);
+        record.billed_from = session.messages().len();
+        // Ended until the message that asked for it wakes it, as any idle child is.
+        (record.exit, record.concluding) = (Some(ChildExit::Interrupted), false);
+        self.enter(id, record)?;
+        drop(reserved);
+        self.schedule_deadline(deadline_ms);
+        self.watch(id.to_owned(), &session);
+        session.deliver(crate::session::task(&note), false);
+        Ok(())
+    }
+
+    fn continuable(&self, line: &ChildSpawned) -> Result<ChildContract, String> {
+        let Some(contract) = line.contract.clone() else {
+            return Err(
+                "an older Yi spawned it and kept no record of its role, tools and walls".to_owned(),
+            );
+        };
+        if line.role.as_deref() == Some("service") {
+            return Err("it was a service, and rlm.service starts one".to_owned());
+        }
+        if matches!(
+            super::remote::host_of(&contract.kwargs),
+            Ok(Some(_)) | Err(_)
+        ) {
+            return Err("it ran on another machine".to_owned());
+        }
+        if contract.kwargs.contains_key("tree") {
+            return Err(
+                "it worked in a tree you forked, and that tree is no longer its own".to_owned(),
+            );
+        }
+        if contract.cwd != self.options.cwd.to_string_lossy() {
+            return Err(format!(
+                "it worked in {}, and this session is somewhere else",
+                contract.cwd
+            ));
+        }
+        Ok(contract)
+    }
+}
