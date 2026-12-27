@@ -117,7 +117,7 @@ impl App {
             return;
         }
         if let RequestKind::Commit(session, ask) = kind {
-            return self.commit_lost(session, ask);
+            return self.commit_lost(session, ask, &gone());
         }
         if let RequestKind::SetRewriteLength(session) = kind {
             return self.fan_out(session, || {

@@ -70,14 +70,38 @@ impl App {
         self.dirty = true;
     }
 
+    fn land(&mut self, session: &SessionId, title: &str) {
+        let chat = self.state.chats_mut(session).into_iter().next();
+        let sent = chat.map(|chat| {
+            let land = super::port::PortRequest::Slash(format!("land {title}"));
+            chat.port.queue.push(land);
+        });
+        self.note(if sent.is_some() {
+            "landing: the gate's jobs show in the status row as they run"
+        } else {
+            "no chat holds this session, so nothing was sent to land"
+        });
+    }
+
     pub(super) fn review_key(&mut self, key: KeyEvent) {
         let Some(session) = self.on_review() else {
             return;
         };
-        if key.code != KeyCode::Char('B') {
-            self.diff_mut(&session).bring.armed = false;
+        let connected = self.connected();
+        let diff = self.diff_mut(&session);
+        let stop = std::mem::take(&mut diff.bring.armed);
+        let land = diff.land_armed.take();
+        if key.code == KeyCode::Char('y') && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            if stop && connected {
+                return diff.bring.stop();
+            }
+            if stop {
+                return self.note(super::commit::OFFLINE);
+            }
+            if let Some(title) = land {
+                return self.land(&session, &title);
+            }
         }
-        let armed = self.diff_mut(&session).land_armed.take();
         if self.commit_key(key) || self.comment_key(&session, key) {
             return;
         }
@@ -128,32 +152,13 @@ impl App {
             KeyCode::Char('b' | 'B') => {
                 self.bring_key(&session, key.code == KeyCode::Char('B'));
             }
-            KeyCode::Char('l') => match armed {
-                Some(title) => {
-                    let chat = self.state.chats_mut(&session).into_iter().next();
-                    let sent = chat.map(|chat| {
-                        chat.port
-                            .queue
-                            .push(super::port::PortRequest::Slash(format!("land {title}")));
-                    });
-                    self.note(if sent.is_some() {
-                        "landing: the gate's jobs show in the status row as they run"
-                    } else {
-                        "no chat holds this session, so nothing was sent to land"
-                    });
-                }
-                None => match self
-                    .state
-                    .sessions
-                    .get(&session)
-                    .and_then(|row| row.name.clone())
-                {
-                    Some(title) => {
-                        self.diff_mut(&session).land_armed = Some(title);
-                    }
+            KeyCode::Char('l') => {
+                let row = self.state.sessions.get(&session);
+                match row.and_then(|row| row.name.clone()) {
+                    Some(title) => self.diff_mut(&session).land_armed = Some(title),
                     None => self.note("this session has no title yet: /land <title> in its chat"),
-                },
-            },
+                }
+            }
             _ => {}
         }
         if matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Char('s')) {

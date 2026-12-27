@@ -2688,10 +2688,10 @@ fn why_from_review_asks_for_the_marked_file_and_names_what_it_could_not_answer()
     Ok(())
 }
 
-/// Dies with one stray `l` in Review landing the branch: the first press shows what a second
-/// would run, another key cancels it, and only the second press sends it.
+/// Dies with `l` in Review landing the branch by itself, held down or not: it shows what `y` would
+/// run, another key cancels it, and only `y` sends it.
 #[test]
-fn landing_from_review_asks_for_a_second_press() -> TestResult {
+fn landing_from_review_asks_for_a_yes() -> TestResult {
     run(
         "review-land",
         vec![
@@ -2708,16 +2708,17 @@ fn landing_from_review_asks_for_a_second_press() -> TestResult {
          wait-frame 3000 Review · session\n\
          key alt-right\n\
          key l\n\
-         wait-frame 3000 │ l again to /land s-alpha · any other\n\
-         key x\n\
-         wait-frame 3000 !l again to /land\n\
          key l\n\
-         wait-frame 3000 l again to /land\n\
+         wait-frame 3000 │ y sends /land s-alpha · any other\n\
+         key x\n\
+         wait-frame 3000 !y sends /land\n\
+         key l\n\
+         wait-frame 3000 y sends /land\n\
          mouse down 75 3\n\
          mouse up 75 3\n\
-         wait-frame 3000 !l again to /land\n\
+         wait-frame 3000 !y sends /land\n\
          key l\n\
-         key l\n\
+         key y\n\
          wait-frame 3000 landing: the gate's jobs\n\
          quit\n",
     )
@@ -2752,7 +2753,7 @@ fn an_untitled_session_does_not_land_from_review() -> TestResult {
          wait-frame 3000 Review · session\n\
          key alt-right\n\
          key l\n\
-         key l\n\
+         key y\n\
          wait-frame 3000 this session has no title yet: /land <title> in its chat\n\
          wait-frame 1000 !landing: the gate's jobs\n\
          quit\n",

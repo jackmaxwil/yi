@@ -15,6 +15,8 @@ use crate::app::App;
 use crate::client::{ClientEvent, Outbound};
 use crate::model::{PaneContent, ReviewScope, SessionId};
 
+mod press;
+
 const RECORDED: &str = include_str!("../../../../types/tests/fixtures/acp/methods/commit-v1.jsonl");
 const TOLD: &str = include_str!("../../../../types/tests/fixtures/acp/commit-changed-v1.jsonl");
 
@@ -38,6 +40,7 @@ impl Desk {
         let theme = yi_tui::colors::Theme::new(yi_tui::colors::ColorTier::TrueColor, true);
         let mut app = App::new("/r".to_owned(), theme);
         app.state.zone = crate::model::Zone::Panes;
+        app.state.link = crate::model::Link::Connected;
         let (outbound, _) = Outbound::capture();
         let session = SessionId("s-a".to_owned());
         if let Some(pane) = app.state.focused_pane_mut() {
@@ -71,6 +74,7 @@ impl Desk {
             let code = match key {
                 '↓' => KeyCode::Down,
                 '→' => KeyCode::Right,
+                '←' => KeyCode::Left,
                 '⎋' => KeyCode::Esc,
                 '⏎' => KeyCode::Enter,
                 key => KeyCode::Char(key),
@@ -265,11 +269,12 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     desk.answer(Ask::Changes, &answer);
     desk.press("eAll⎋p");
     assert_eq!(desk.sent(), []);
-    let asks = "Push to origin/main? The project's work lands there. p again pushes · any other key cancels";
+    let asks =
+        "Push to origin/main? The project's work lands there. y pushes · any other key cancels";
     assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
-    desk.press("↓p");
+    desk.press("↓y");
     assert_eq!(desk.sent(), [], "a press between the two still counted");
-    desk.press("p");
+    desk.press("py");
     let sent = desk.sent();
     assert_eq!(
         sent.first().map(|(method, _)| *method),
@@ -284,7 +289,7 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     let mut desk = Desk::told()?;
     desk.press("↓u↓u");
     assert_eq!(desk.sent(), []);
-    desk.press("u");
+    desk.press("y");
     let hunk = &recorded("changes")?["result"]["files"][0]["hunks"][1];
     let back = json!({"path": "src/limit 日本.rs", "id": hunk});
     assert_eq!(desk.sent(), [(yi_types::lane::REVERT_HUNK_METHOD, back)]);
@@ -293,8 +298,9 @@ fn the_main_branch_and_a_put_back_each_take_a_second_press() -> Result<(), Box<d
     answer["result"]["id"] = json!("moved");
     answer["result"]["files"][0]["hunks"][1] = json!("another piece");
     desk.answer(Ask::Changes, &answer);
-    desk.press("u");
+    desk.press("y");
     assert_eq!(desk.sent(), [], "the piece moved between the two presses");
+    assert!(desk.has("That piece changed, so nothing was put back."));
     Ok(())
 }
 
@@ -313,7 +319,8 @@ fn a_made_commit_is_pushed_past_what_was_left_out() -> Result<(), Box<dyn Error>
         Ask::Push,
         &json!({"result": {"confirm": "work", "output": ""}}),
     );
-    let asks = "Push to origin/work? The project's work may land there. p again pushes · any other key cancels";
+    let asks =
+        "Push to origin/work? The project's work may land there. p pushes · any other key cancels";
     assert!(said(&desk.rows(), asks), "{:#?}", desk.rows());
     desk.press("p");
     let branch = recorded("changes")?["result"]["branch"].clone();
@@ -426,14 +433,13 @@ fn an_edited_file_waits_a_draft_is_marked_and_a_long_piece_says_its_rest()
             .any(|row| row.contains(" drafted by Yi "))
     };
     assert!(marked(&mut desk), "{:#?}", desk.rows());
-    desk.press("e!");
-    assert!(!marked(&mut desk), "{:#?}", desk.rows());
     // A draft asked for again never goes over words typed while it was made.
-    desk.press("⎋de?");
+    desk.press("de!");
+    assert!(!marked(&mut desk), "{:#?}", desk.rows());
     desk.answer(Ask::Draft, &json!({"result": {"text": "Another"}}));
     let kept = desk.rows();
     let shows = |words: &str| kept.iter().any(|row| row.contains(words));
-    assert!(shows("Why.!?") && !shows("Another"), "{kept:#?}");
+    assert!(shows("Why.!") && !shows("Another"), "{kept:#?}");
     Ok(())
 }
 

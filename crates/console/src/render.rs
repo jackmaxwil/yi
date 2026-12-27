@@ -609,8 +609,10 @@ fn pane_view_content(
                 Some(diff) if live => crate::commit::foot(&mut diff.commit, width, visible, theme),
                 _ => Vec::new(),
             };
-            // A short pane keeps the last of these rows, which hold the keys, and half its body.
-            foot.drain(..foot.len().saturating_sub(under / 2));
+            // A short pane keeps half its body, but for the message while it is typed.
+            let typing = diff.as_ref().is_some_and(|diff| diff.commit.typing);
+            let room = if typing { under } else { under / 2 };
+            foot = crate::commit::fitted(foot, typing, room, theme);
             let rows = under.saturating_sub(foot.len());
             if let Some(row) = review.cursor.filter(|_| std::mem::take(&mut ui.follow)) {
                 pane.scroll_from_bottom =

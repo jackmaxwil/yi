@@ -174,24 +174,31 @@ fn the_timeline_shows_over_the_clashes_and_changes_none() -> TestResult {
     Ok(())
 }
 
-/// Dies with answers thrown away by one key, or by none, or by a second `0` that a paste or a
+/// Dies with answers thrown away by one key, or by none, or by a `y` that a paste or a
 /// click came before.
 #[test]
 fn starting_over_takes_two_presses() -> TestResult {
     let mut desk = clashing()?;
     desk.play("type 10")?;
     desk.rest()?;
-    assert!(desk.says().starts_with("0 again"), "{}", desk.says());
+    assert!(desk.says().starts_with("y starts over"), "{}", desk.says());
     for other in ["key down", "paste é", "mouse down 100 20\nmouse up 100 20"] {
         desk.play(other)?;
-        desk.play("type 0")?;
+        desk.play("type y0")?;
         desk.rest()?;
         assert!(
             row(&desk.rows()?, "1 left before you can save").is_ok(),
             "after {other}"
         );
     }
-    desk.play("type 0")?;
+    desk.play("type 000")?;
+    desk.rest()?;
+    let held = desk.rows()?;
+    assert!(
+        row(&held, "1 left before you can save").is_ok(),
+        "it was held"
+    );
+    desk.play("type y")?;
     desk.rest()?;
     row(&desk.rows()?, "2 left before you can save")?;
     Ok(())
@@ -481,7 +488,7 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     let rows = review(&mut desk)?;
     row(&rows, "main clashes in 1 file · b settle the next · B stop")?;
     row(&rows, "  ● limit.rs · 1 to settle")?;
-    // A press of another program's shortcut is not an answer, and any key, paste or click forgets the first `B`.
+    // A press of another program's shortcut is not an answer, and any key, paste or click forgets the `B`.
     let before = desk.says();
     let who = "open a file to ask who wrote a line";
     for (held, said) in [("ctrl-s", &*before), ("ctrl-l", &before), ("alt-l", who)] {
@@ -495,19 +502,19 @@ fn main_is_brought_in_from_the_review_file_by_file() -> TestResult {
     }
     desk.play("type B")?;
     desk.rest()?;
-    assert!(desk.says().starts_with("B again"), "{}", desk.says());
-    desk.play("key down\ntype B")?;
+    assert!(desk.says().starts_with("y for yes"), "{}", desk.says());
+    desk.play("key down\ntype yBB")?;
     desk.rest()?;
     assert!(stands(&desk)?.active, "one press stops nothing");
-    let asks = "B again: Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
+    let asks = "y for yes: Stop settling? Answers are dropped, unless Yi is writing the files already: it then says what was written.";
     assert_eq!(desk.says(), asks);
     let review_pane = desk.app.state.focused_pane_id().ok_or("no pane")?;
     for other in ["paste é", "mouse down 100 20\nmouse up 100 20"] {
         desk.play(other)?;
         focus(&mut desk, review_pane)?;
-        desk.play("type B")?;
+        desk.play("type yB")?;
         desk.rest()?;
-        assert!(stands(&desk)?.active, "{other} left the first B standing");
+        assert!(stands(&desk)?.active, "{other} left the B standing");
     }
     desk.play("type b")?;
     desk.rest()?;
@@ -559,7 +566,7 @@ fn the_review_says_when_it_lists_only_some_of_the_files_that_clash() -> TestResu
         let said = rows.iter().find(|row| row.contains("files listed"));
         assert_eq!(said.is_some(), cut.is_some(), "{rows:#?}");
         assert!(cut.is_none_or(|cut| said.is_some_and(|row| row.starts_with(cut))));
-        desk.play("type BB")?;
+        desk.play("type By")?;
         desk.rest()?;
         let home = desk.dir.join("home");
         let stands = yi_runtime::draft::bring(&home, &desk.root(), BringAsk::Look)?;

@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{Value, json};
 use yi_types::commit::{
     CHANGES_METHOD, COMMIT_MESSAGE_METHOD, COMMIT_METHOD, COMMIT_STOP_METHOD, ChangesResult,
-    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks, PushStep,
+    CommitResult, CommitRun, Doing, PUSH_METHOD, Picks, PushStep, PushTo,
 };
 
 use crate::client::Outbound;
@@ -17,6 +17,11 @@ use super::{App, RequestKind};
 
 /// How often a review on show asks whether the folder moved; a folder that did not answers `same`.
 const LOOK: Duration = Duration::from_secs(3);
+/// Said of a key pressed with no host to ask: held back, it would go off by itself on the next one.
+pub(super) const OFFLINE: &str =
+    "not connected, so nothing was asked: press it again once Yi is back";
+const LOST: &str = "The connection went away before the answer came. What shows here once it is back is how things stand.";
+const PUSH_MOVED: &str = "A push goes somewhere else now, so nothing was pushed.";
 
 impl App {
     fn commit_mut(&mut self, session: &SessionId) -> &mut Uncommitted {
@@ -40,11 +45,13 @@ impl App {
             return false;
         };
         let commit = self.commit_mut(&session);
-        if commit.typing {
-            let text = yi_tui::composer::normalize_newlines(text);
-            commit.message.textarea.insert_str(text);
-            commit.typed();
+        if !commit.typing {
+            self.note("press e first: a paste goes into the message");
+            return true;
         }
+        let text = yi_tui::composer::normalize_newlines(text);
+        commit.message.textarea.insert_str(text);
+        commit.typed();
         self.dirty = true;
         true
     }
@@ -55,6 +62,7 @@ impl App {
             return false;
         };
         self.dirty = true;
+        let connected = self.connected();
         let commit = self.commit_mut(&session);
         let armed = commit.armed.take();
         if commit.typing {
@@ -68,7 +76,18 @@ impl App {
             return true;
         }
         let running = commit.running().is_some();
-        if key.code == KeyCode::Char('x') && (running || commit.drafting) {
+        let stops = running || commit.drafting;
+        let asks = match key.code {
+            KeyCode::Char('c' | 'p' | 'u' | 'd') => true,
+            KeyCode::Char('x') => stops,
+            KeyCode::Char('y') => armed.is_some(),
+            _ => false,
+        };
+        if asks && !connected && (key.modifiers - KeyModifiers::SHIFT).is_empty() {
+            self.note(OFFLINE);
+            return true;
+        }
+        if key.code == KeyCode::Char('x') && stops {
             commit.ask(Ask::Stop);
             return true;
         }
@@ -129,6 +148,10 @@ impl App {
             if rested && !commit.older && !waiting {
                 commit.ask(Ask::Changes);
             }
+        }
+        // A push follows its commit whether or not the review is still on show.
+        for (session, diff) in &mut self.state.diffs {
+            let commit = &mut diff.commit;
             for (ask, method, params) in std::mem::take(&mut commit.asks) {
                 if ask == Ask::Changes {
                     commit.asked = Some(now);
@@ -167,6 +190,8 @@ impl App {
         }
         let commit = self.commit_mut(session);
         match ask {
+            // A commit made since took the message the draft was for.
+            Ask::Draft if !commit.drafting => {}
             Ask::Draft => {
                 commit.drafting = false;
                 match super::rewrite::side_outcome(reply, true) {
@@ -223,7 +248,14 @@ impl App {
         }
         let any = !answer.files.is_empty();
         let commit = self.commit_mut(session);
-        if !any {
+        if let Some(Armed::Push(asked) | Armed::Owed(asked)) = &commit.armed
+            && commit.push().map(PushTo::name) != answer.push.as_ref().map(PushTo::name)
+            && answer.push.as_ref().map(PushTo::name) != Some(asked.name())
+        {
+            commit.armed = None;
+            commit.said = Some((false, PUSH_MOVED.to_owned()));
+        }
+        if !any && answer.refused.is_none() {
             // What a person unticked stays out of every later commit until the folder is clean.
             commit.picks = Picks::default();
         }
@@ -262,13 +294,35 @@ impl App {
         self.dirty = true;
     }
 
-    pub(super) fn commit_lost(&mut self, session: &SessionId, ask: &Ask) {
+    pub(super) fn commit_lost(&mut self, session: &SessionId, ask: &Ask, why: &str) {
         let commit = self.commit_mut(session);
         commit.drafting &= *ask != Ask::Draft;
+        if matches!(ask, Ask::Commit(_) | Ask::Push) {
+            commit.run = None;
+        }
         if *ask != Ask::Changes {
-            commit.said = Some((false, "the daemon did not answer".to_owned()));
+            commit.said = Some((false, why.to_owned()));
         }
         self.dirty = true;
+    }
+
+    /// What was asked for goes with the connection: a press is never sent on a later one.
+    pub(super) fn lose_commits(&mut self) {
+        let mut lost = Vec::new();
+        self.pending.retain(|_, one| {
+            let RequestKind::Commit(session, ask) = &one.kind else {
+                return true;
+            };
+            lost.push((session.clone(), ask.clone()));
+            false
+        });
+        for (session, diff) in &mut self.state.diffs {
+            let waits = std::mem::take(&mut diff.commit.asks).into_iter();
+            lost.extend(waits.map(|(ask, ..)| (session.clone(), ask)));
+        }
+        for (session, ask) in lost {
+            self.commit_lost(&session, &ask, LOST);
+        }
     }
 }
 
@@ -280,13 +334,20 @@ impl Uncommitted {
     }
 
     fn open_here(&mut self, open: bool) {
-        let Some(id) = self.here().map(|(_, id)| id.to_owned()) else {
+        let Some((file, id)) = self.here() else {
             return;
         };
-        if open {
-            self.open.insert(id);
-        } else {
-            self.open.remove(&id);
+        // A file's own row stands for each of its pieces.
+        let ids = match id == file.id && !file.hunks.is_empty() {
+            true => file.hunks.clone(),
+            false => vec![id.to_owned()],
+        };
+        for id in ids {
+            if open {
+                self.open.insert(id);
+            } else {
+                self.open.remove(&id);
+            }
         }
     }
 
@@ -298,10 +359,15 @@ impl Uncommitted {
         match key.code {
             KeyCode::Char(' ') => self.toggle(),
             KeyCode::Char('a') => {
-                let files = self.shown.as_ref().map_or(&[][..], |shown| &shown.files);
-                self.picks.toggle_all(files);
+                let free = self.files().iter().filter(|file| !file.editing);
+                let free: Vec<_> = free.cloned().collect();
+                self.picks.toggle_all(&free);
             }
             KeyCode::Char('e') => (self.typing, self.said) = (true, None),
+            KeyCode::Char('d') if !self.draftable() => {
+                let said = "The message is yours: clear it, and d has Yi draft one.";
+                self.said = Some((false, said.to_owned()));
+            }
             KeyCode::Char('d') if !self.drafting && self.picked() => {
                 (self.drafting, self.said) = (true, None);
                 self.before = self.message.text();
@@ -309,7 +375,21 @@ impl Uncommitted {
             }
             KeyCode::Char('c') => self.commit(None),
             KeyCode::Char('p') => self.commit_and_push(armed),
-            KeyCode::Char('u') => self.put_back(armed),
+            KeyCode::Char('u') => {
+                let here = self.here().map(|(_, id)| id.to_owned());
+                self.armed = here.map(Armed::PutBack);
+            }
+            KeyCode::Char('y') => match armed {
+                Some(Armed::PutBack(id)) if self.here().is_some_and(|(_, now)| now == id) => {
+                    self.ask(Ask::PutBack);
+                }
+                Some(Armed::PutBack(_)) => {
+                    let said = "That piece changed, so nothing was put back.";
+                    self.said = Some((false, said.to_owned()));
+                }
+                Some(push) => self.commit_and_push(Some(push)),
+                None => return false,
+            },
             _ => return false,
         }
         true
@@ -334,6 +414,7 @@ impl Uncommitted {
             return;
         }
         self.began(Doing::Commit);
+        self.drafting = false;
         self.ask(Ask::Commit(push));
     }
 
@@ -350,34 +431,25 @@ impl Uncommitted {
     /// What may be the main branch is asked for twice, by its name; with nothing ticked the branch
     /// goes as it stands.
     fn commit_and_push(&mut self, armed: Option<Armed>) {
-        let Some(push) = self.push() else {
+        let Some(push) = self.push().cloned() else {
             let said = "There is nowhere to push from here.";
             self.said = Some((false, said.to_owned()));
             return;
         };
-        let question = push.question();
-        let owed = armed == Some(Armed::Owed(question.clone()));
-        let sure = owed || armed == Some(Armed::Push(question.clone()));
-        let confirm = sure.then(|| push.branch.clone());
-        match push.step(sure, owed, self.picks.tally(self.files()).picked) {
-            PushStep::Ask => (self.armed, self.said) = (Some(Armed::Push(question)), None),
+        let owed = matches!(armed, Some(Armed::Owed(_)));
+        let confirm = armed.and_then(|armed| match armed {
+            Armed::Push(to) | Armed::Owed(to) => Some(to.branch),
+            Armed::PutBack(_) => None,
+        });
+        let picked = self.picks.tally(self.files()).picked;
+        match push.step(confirm.is_some(), owed, picked) {
+            PushStep::Ask => (self.armed, self.said) = (Some(Armed::Push(push)), None),
             PushStep::Push => {
                 self.confirm = confirm;
                 self.began(Doing::Push);
                 self.ask(Ask::Push);
             }
             PushStep::Commit => self.commit(Some(confirm)),
-        }
-    }
-
-    fn put_back(&mut self, armed: Option<Armed>) {
-        let Some(id) = self.here().map(|(_, id)| id.to_owned()) else {
-            return;
-        };
-        if armed == Some(Armed::PutBack(id.clone())) {
-            self.ask(Ask::PutBack);
-        } else {
-            self.armed = Some(Armed::PutBack(id));
         }
     }
 
@@ -442,8 +514,12 @@ impl Uncommitted {
             self.said = Some((false, tell(why.clone())));
         }
         // The branch became the project's main one since the last look: it is asked for by name.
-        if let (Some(_), Some(push)) = (&answer.confirm, self.push()) {
-            self.armed = Some(Armed::Owed(push.question()));
+        if let (Some(branch), Some(push)) = (answer.confirm, self.push()) {
+            let push = PushTo {
+                branch,
+                ..push.clone()
+            };
+            self.armed = Some(Armed::Owed(push));
         }
     }
 }
