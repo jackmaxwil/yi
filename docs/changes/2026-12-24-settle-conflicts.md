@@ -41,6 +41,10 @@ cut: none crates/console/src/app/draft.rs
 cut: none desktop/crates/core/src/reduce/drafts.rs
 cut: none desktop/tests/journeys/daily/run.py
 cut: none scripts/guardrails/baselines/schemas.lock
+cut: none crates/acp/src/daemon/blank.rs
+cut: none crates/acp/src/history.rs
+cut: none crates/cli/tests/draft_wire.rs
+cut: none crates/runtime/src/timeline/events.rs
 decision: merges resolve in the session's copy, and a clash never leaves the project folder half merged: a merge that would clash is refused before anything is written, no clock ends one that writes files, one git at a time writes a folder, a person can stop it, and what one that ended early left is named with a command that takes out only that, main is merged in git's object store, each clashing file is settled as a draft, and the session's branch takes the result in one fast-forward | plan section 4.7, approved by the owner 2026-12-23; `git merge` in the project folder left its markers there for a person to find | delete `_yi/settle` and `_yi/bring` with `runtime/src/draft/`, and give the changed-file bar its two-text comparison back
 ledger+: console editor and viewers | clashes of a changed file are settled one at a time with `1`, `2`, `3`, `4` for neither, or typed words over a result that shows what gets saved, and main is brought into a chat from the review, file by file (`console_editor::settle::clashes_are_settled_one_at_a_time_and_then_saved`, `console_editor::settle::main_is_brought_in_from_the_review_file_by_file`, T2)
 ledger+: desktop app | on the Mac, iPhone and iPad a file that clashes is settled a clash at a time with both sides and the result in view, and main is brought into a chat's own copy from Changes (`code_view::edit::tests::settle`, `changes::pane::tests::bring`, T0)
