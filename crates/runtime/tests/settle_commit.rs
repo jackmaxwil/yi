@@ -287,3 +287,54 @@ fn a_commit_made_while_clashes_are_open_is_merged_too() -> TestResult {
     assert!(subjects.contains("by hand 日本"), "{subjects}");
     Ok(())
 }
+
+/// Dies when a merge git cannot make by itself, though it names no file for it, is committed to the
+/// project folder or begun in a chat: a folder main split in two, and a new file in it here.
+#[test]
+fn a_merge_git_refuses_without_naming_a_file_is_not_made() -> TestResult {
+    let file = |at: &Path, name: &str| -> TestResult {
+        let at = at.join(name);
+        std::fs::create_dir_all(at.parent().ok_or("no folder")?)?;
+        Ok(std::fs::write(&at, format!("{name}\n").repeat(20))?)
+    };
+    let names = ["süd/1", "süd/2", "süd/3", "süd/4"];
+    let repo = Repo::of(
+        |at| names.iter().try_for_each(|name| file(at, name)),
+        |at| file(at, "süd/neu"),
+        |at| {
+            for (name, to) in names.iter().zip(["y", "y", "z", "z"]) {
+                std::fs::create_dir_all(at.join(to))?;
+                git(at, &["mv", name, to])?;
+            }
+            Ok(())
+        },
+    )?;
+    if !brings(&repo)? {
+        return Ok(());
+    }
+    // A second git, asked to make it in the folder, would look into this one.
+    let ran = plant_nested(&repo.project)?;
+    git(&repo.project, &["commit", "-qm", "a repository inside"])?;
+    let heads = || -> Result<_, Box<dyn std::error::Error>> {
+        let head = ["rev-parse", "HEAD"];
+        Ok((git(&repo.project, &head)?, git(&repo.lane, &head)?))
+    };
+    let was = heads()?;
+    for ask in ["dry", "merge"] {
+        let merged = merge(&repo, ask);
+        let why = merged.refused.or(merged.said).ok_or("nothing was said")?;
+        assert!(why.contains("CONFLICT (directory rename split)"), "{why}");
+        assert_eq!(heads()?, was, "{why}");
+        assert!(!ran.exists(), "{ask} went into the repository inside");
+    }
+    for at in [&repo.project, &repo.lane] {
+        let status = ["status", "--porcelain", "--ignore-submodules=all"];
+        assert_eq!(git(at, &status)?, "");
+    }
+    let begun = repo.bring(BringAsk::Start)?;
+    let why = begun.refused.ok_or("the merge began")?;
+    assert!(why.contains("CONFLICT (directory rename split)"), "{why}");
+    assert!(!repo.bring(BringAsk::Look)?.active);
+    assert_eq!(heads()?, was);
+    Ok(())
+}
